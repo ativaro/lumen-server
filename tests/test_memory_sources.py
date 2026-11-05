@@ -28,6 +28,7 @@ def test_worker_context_receipts_recheck_sources_and_followups(isolated_database
     out=client.get('/api/tasks/'+first['id']).json()
     assert out['state']=='completed', out.get('error')
     assert len(seen)==1 and 'blue alpine train' in seen[0]
+    assert 'Source-kind: note; revision: 1; reader: lumen_notes_read' in seen[0]
     url='/api/tasks/'+first['id']+'/sources'
     result=client.get(url).json()
     assert result['items'][0]['id']==note['id'] and result['items'][0]['state']=='current'

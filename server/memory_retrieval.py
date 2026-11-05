@@ -165,7 +165,7 @@ def documents(db, query, *, kind, limit, offset=0, browse=False, destination=Non
         matches = [entry for entry in matches if memory_category_matches(metadata[entry.id], category)]
     # Recheck current RLS, confirmation and revision after the model worker returns.
     fresh = db.execute(
-        'SELECT id,data_owner,title,body,revision,collection,updated FROM documents WHERE kind=%s '
+        'SELECT id,data_owner,title,body,kind,revision,collection,updated FROM documents WHERE kind=%s '
         f'AND {permission} AND NOT deleted AND id=ANY(%s)',
         (kind, [UUID(e.id) for e in matches[offset : offset + limit]]),
     ).fetchall()
