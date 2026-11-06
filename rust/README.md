@@ -162,4 +162,4 @@ over real HTTP, including project/shared-file isolation, inherited roles,
 Mobile areas, Inbox attachments, Compose/PDF/Audio/Inbox/Code artifacts, changed
 source permissions/revisions and share revocation during a PostgreSQL lock wait.
 UUID v5 uses SHA-1 only to preserve existing result IDs; byte integrity remains
-SHA-256. No storage stream or content-route parity is claimed yet.
+SHA-256. Content-route and storage-stream coverage is recorded separately above.

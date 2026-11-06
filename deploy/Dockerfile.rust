@@ -11,6 +11,7 @@ FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d
 ARG LUMEN_SOURCE_REVISION
 LABEL org.opencontainers.image.revision=$LUMEN_SOURCE_REVISION
 COPY --from=build /build/rust/target/release/lumen-backend /usr/local/bin/lumen-backend
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /rust-notices /usr/share/lumen/licenses/rust-standard-library
 COPY licenses/rust /usr/share/lumen/licenses/rust
 COPY LICENSE THIRD_PARTY_NOTICES.md /usr/share/lumen/
