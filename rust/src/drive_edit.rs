@@ -42,7 +42,7 @@ fn name(body: &Value) -> Result<&str, ApiError> {
     }
     Ok(name)
 }
-fn id(body: &Value, key: &str) -> Result<Option<Uuid>, ApiError> {
+pub(crate) fn id(body: &Value, key: &str) -> Result<Option<Uuid>, ApiError> {
     if body[key].is_null() {
         return Ok(None);
     }
@@ -52,7 +52,7 @@ fn id(body: &Value, key: &str) -> Result<Option<Uuid>, ApiError> {
         .map(Some)
         .ok_or_else(invalid)
 }
-fn revision(body: &Value) -> Result<i64, ApiError> {
+pub(crate) fn revision(body: &Value) -> Result<i64, ApiError> {
     body["revision"]
         .as_i64()
         .filter(|n| *n >= 1)
@@ -143,7 +143,7 @@ async fn folder_access(
     }
     Ok(())
 }
-async fn mobile(
+pub(crate) async fn mobile(
     tx: &mut RequestTransaction,
     owner: &Owner,
     folder: Option<Uuid>,
@@ -154,7 +154,7 @@ async fn mobile(
     }
     Ok(())
 }
-async fn row(
+pub(crate) async fn row(
     tx: &mut RequestTransaction,
     identity: Uuid,
     folder: bool,
@@ -170,7 +170,7 @@ async fn row(
         row.try_get::<SqlJson<Value>, _>("value")?.0,
     ))
 }
-async fn event(
+pub(crate) async fn event(
     tx: &mut RequestTransaction,
     owner: &Owner,
     kind: &str,

@@ -283,7 +283,12 @@ are native. Eleven HTTP cases cover Python readback, bounded trees, shared priva
 ancestors, concurrent revisions, transaction rollback and revocation during lock
 wait. Browser, Mobile and paired clients retain their distinct access contracts.
 
+Native share views and writes retain owner-only management, individual/inherited
+visibility, Mobile consent and revision/share-ID checks. Six HTTP cases include
+Python retry/readback, waiting for an active consumer before revocation and atomic
+rollback when event publication fails.
+
 R08 remains open: historical native device-binding APIs, copy/version restore/app-file save,
-shares and sync mutations, installed writable-mount qualification and scoped cutover.
+sync journal, installed writable-mount qualification and scoped cutover.
 The live R06 image and GET-only routing remain unchanged. No schema/data migration
 or broad `/api/files` routing is authorized by this local qualification alone.

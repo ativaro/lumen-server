@@ -59,6 +59,16 @@ pub fn router(database: Database) -> Router {
         .route("/readyz", get(ready))
         .route("/api/me", get(me).head(not_allowed))
         .route(
+            "/api/drive/shares/{kind}/{identity}",
+            get(crate::drive_share::handle)
+                .head(not_allowed)
+                .post(crate::drive_share::handle),
+        )
+        .route(
+            "/api/drive/shares/{kind}/{identity}/{share}",
+            axum::routing::delete(crate::drive_share::handle),
+        )
+        .route(
             "/api/files/{identity}/content",
             get(crate::file_content::download).head(not_allowed),
         )
