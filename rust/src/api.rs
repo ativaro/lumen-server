@@ -59,6 +59,10 @@ pub fn router(database: Database) -> Router {
         .route("/readyz", get(ready))
         .route("/api/me", get(me).head(not_allowed))
         .route(
+            "/api/files/{identity}/save",
+            axum::routing::post(crate::file_save::save),
+        )
+        .route(
             "/api/files/{identity}/copy",
             axum::routing::post(crate::file_copy::copy),
         )

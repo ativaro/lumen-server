@@ -41,10 +41,11 @@ fn reserve(file: &std::fs::File, size: u64) -> Result<(), ApiError> {
     }
     Ok(())
 }
-async fn verified(
+pub(crate) async fn verified(
     mut original: Object,
     row: &Value,
     output: Option<std::fs::File>,
+    reserve_space: bool,
 ) -> Result<Option<tokio::fs::File>, ApiError> {
     let size = row["size"].as_u64().ok_or(CHANGED)?;
     if size != original.size {
@@ -52,6 +53,7 @@ async fn verified(
     }
     let reserve_file = output
         .as_ref()
+        .filter(|_| reserve_space)
         .map(|f| {
             reserve(f, size)?;
             f.try_clone().map_err(|_| STORAGE)
@@ -179,7 +181,7 @@ pub(crate) async fn restore(
                 .await
                 .map_err(|_| STORAGE)?
                 .map_err(|_| STORAGE)?;
-            let pinned = verified(stored, &original, Some(temporary))
+            let pinned = verified(stored, &original, Some(temporary), true)
                 .await?
                 .ok_or(STORAGE)?;
             file_read::same_binding(&mut tx, identity, binding).await?;
@@ -306,7 +308,7 @@ pub(crate) async fn copy(
                 .map_err(|_| STORAGE)?
                 .map_err(|_| STORAGE)?;
             let stored = Object::open(tx.file_storage(identity).await?, false).await?;
-            let pinned = verified(stored, &original, Some(temporary))
+            let pinned = verified(stored, &original, Some(temporary), true)
                 .await?
                 .ok_or(STORAGE)?;
             let saved =
@@ -365,7 +367,7 @@ async fn publish_copy(
             return Err(CHANGED);
         }
         let stored = Object::open(tx.file_storage(identity).await?, true).await?;
-        verified(stored, &old, None).await?;
+        verified(stored, &old, None, false).await?;
         return Ok(file_upload::public(old));
     }
     tx.upload_quota(&owner, size as u64, file_upload::quota()?)
@@ -377,8 +379,9 @@ async fn publish_copy(
         .write_upload(&target, identity, pinned.into_std().await, true)
         .await?;
     // Keep the existing immutable-file insert contract; the folder is set in the same transaction.
-    let saved:SqlJson<Value>=sqlx::query_scalar("INSERT INTO files(id,data_owner,author_id,name,mime,size,sha256,family,storage_target,purpose,saved_from) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,$6,$7,$1,$8,'user',$9) RETURNING to_jsonb(files)")
-        .bind(identity).bind(owner.sql()).bind(user).bind(name).bind(mime).bind(size).bind(sha).bind(&target).bind(source).fetch_one(tx.connection()).await.map_err(copy_conflict)?;
+    let saved = insert(tx, identity, name, original, &target)
+        .await
+        .map_err(copy_conflict)?;
     sqlx::query("UPDATE files SET folder_id=$1 WHERE id=$2")
         .bind(folder)
         .bind(identity)
@@ -387,9 +390,21 @@ async fn publish_copy(
         .map_err(copy_conflict)?;
     crate::drive_edit::event(tx, &owner, "file.created", json!({"id":identity})).await?;
     tx.complete_upload(&target, identity).await?;
-    let mut saved = saved.0;
+    let mut saved = saved;
     saved["folder_id"] = json!(folder);
     Ok(file_upload::public(saved))
+}
+pub(crate) async fn insert(
+    tx: &mut RequestTransaction,
+    identity: Uuid,
+    name: &str,
+    original: &Value,
+    target: &str,
+) -> Result<Value, sqlx::Error> {
+    let user = tx.session.id;
+    let owner = file_upload::Owner(user, None);
+    Ok(sqlx::query_scalar::<_,SqlJson<Value>>("INSERT INTO files(id,data_owner,author_id,name,mime,size,sha256,family,storage_target,purpose,saved_from) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,$6,$7,$1,$8,'user',$9::text::uuid) RETURNING to_jsonb(files)")
+        .bind(identity).bind(owner.sql()).bind(user).bind(name).bind(original["mime"].as_str()).bind(original["size"].as_i64()).bind(original["sha256"].as_str()).bind(target).bind(original["id"].as_str()).fetch_one(tx.connection()).await?.0)
 }
 fn copy_conflict(error: sqlx::Error) -> ApiError {
     if error

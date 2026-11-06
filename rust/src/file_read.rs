@@ -152,7 +152,7 @@ pub(crate) async fn authorize(
     Ok(())
 }
 
-fn public(mut row: Value) -> Value {
+pub(crate) fn public(mut row: Value) -> Value {
     if let Some(object) = row.as_object_mut() {
         for key in ["data_owner", "owner_user_id", "owner_project_id"] {
             object.remove(key);

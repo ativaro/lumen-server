@@ -296,7 +296,14 @@ Native copies and restored versions retain exact source bytes and Python receipt
 Fourteen HTTP cases cover all three stores, read-only shares, independent copies,
 version history, quotas, processing/storage limits and conflicting reservations.
 
-R08 remains open: historical native device-binding APIs, app-file save,
+Native app-result saves release source-reader locks during I/O, then recheck
+source and session before atomic publication. Sixteen cases cover exact copies,
+unchanged user edits on retries, PDF and unbound large files, quotas and Mobile
+grants. Actual S3 barriers prove logout, expiry and source changes prevent saving.
+Bound text stays in a bounded anonymous memory file; PDFs use the existing
+processing slots and external scratch. All thirty derived-file tests pass.
+
+R08 remains open: historical native device-binding APIs,
 installed writable-mount qualification and scoped cutover.
 The live R06 image and GET-only routing remain unchanged. No schema/data migration
 or broad `/api/files` routing is authorized by this local qualification alone.
