@@ -1,9 +1,15 @@
-# Rust backend — R06 pilot qualification in progress
+# Rust backend — R06 read pilot deployed
 
-This Linux package implements all fifteen R05 read routes. The first Staging
-pilot passed native Desktop/iOS reads and rollback. **Production ownership remains with Python** until the complete
-Drive read contract and R06 gates pass. There is no Python forwarding or fallback
+This Linux package owns all fifteen R05 read routes on Staging and Production.
+The pinned R06 image passed web, native Desktop/iOS reads, load, database failure,
+100 process restarts and an actual Staging rollback with unchanged new file bytes.
+There is no Python forwarding or fallback
 inside Rust. Unimplemented paths return 404; no queue job has moved.
+
+R06 evidence: `../../test/functional-acceptance/rust-r06-qualified.json` and
+`../../release/rust-pilot-indexed/`. Local API latency gains include indexed SQL
+changes; they are not a Rust-only or whole-server speedup. The ten-account HTTPS
+Staging target, external review and human acceptance remain explicit R25 items.
 
 Implemented GET routes: `/api/me`, `/api/drive/browse`, `/api/drive/inventory`,
 `/api/files`, `/api/file-folders`, `/api/file-destinations`, `/api/files-storage`,
