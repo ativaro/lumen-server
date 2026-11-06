@@ -288,7 +288,11 @@ visibility, Mobile consent and revision/share-ID checks. Six HTTP cases include
 Python retry/readback, waiting for an active consumer before revocation and atomic
 rollback when event publication fails.
 
+The native sync journal preserves v3 cursors and 200-event pages, including old
+ID-only events resolved in one batch. Three HTTP cases cover Python parity,
+pagination across a real process restart, grant changes and actor isolation.
+
 R08 remains open: historical native device-binding APIs, copy/version restore/app-file save,
-sync journal, installed writable-mount qualification and scoped cutover.
+installed writable-mount qualification and scoped cutover.
 The live R06 image and GET-only routing remain unchanged. No schema/data migration
 or broad `/api/files` routing is authorized by this local qualification alone.

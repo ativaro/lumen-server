@@ -59,6 +59,10 @@ pub fn router(database: Database) -> Router {
         .route("/readyz", get(ready))
         .route("/api/me", get(me).head(not_allowed))
         .route(
+            "/bridge/drive/changes",
+            get(crate::drive::changes).head(not_allowed),
+        )
+        .route(
             "/api/drive/shares/{kind}/{identity}",
             get(crate::drive_share::handle)
                 .head(not_allowed)

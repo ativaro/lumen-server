@@ -187,6 +187,98 @@ pub(crate) async fn bridge_inventory(
     inventory(request, &uri).await.map(Json)
 }
 
+pub(crate) async fn changes(
+    State(database): State<Database>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    reject_retired_scope(&uri)?;
+    let mut tx = database.begin_device(&headers, "drive").await?;
+    let Query(params) =
+        Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid())?;
+    let cursor = params
+        .get("cursor")
+        .filter(|v| v.chars().count() <= 150)
+        .ok_or_else(invalid)?;
+    let reset = || {
+        ApiError(
+            StatusCode::CONFLICT,
+            "Drive-Bestand erneut vollständig laden.",
+        )
+    };
+    let parts: Vec<_> = cursor.split(':').collect();
+    if parts.len() != 3 || parts[0] != "3" {
+        return Err(reset());
+    }
+    let after = parts[2]
+        .trim()
+        .parse::<i64>()
+        .ok()
+        .filter(|n| *n >= 0)
+        .ok_or_else(reset)?;
+    let stamp = account_stamp(&mut tx).await?;
+    if stamp != parts[1] {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Drive-Freigaben geändert. Bestand erneut vollständig laden.",
+        ));
+    }
+    let high: i64 = sqlx::query_scalar("SELECT coalesce(max(id),0) FROM events")
+        .fetch_one(tx.connection())
+        .await?;
+    if after > high {
+        return Err(reset());
+    }
+    let events =
+        sqlx::query("SELECT id,kind,payload FROM events WHERE id>$1 ORDER BY id LIMIT 201")
+            .bind(after)
+            .fetch_all(tx.connection())
+            .await?;
+    let mut families = Vec::new();
+    let mut folders = Vec::new();
+    let mut files = Vec::new();
+    let mut next = high;
+    for event in events.iter().take(200) {
+        next = event.try_get("id")?;
+        let kind: &str = event.try_get("kind")?;
+        let payload: SqlJson<Value> = event.try_get("payload")?;
+        let parse = |value: &Value| {
+            value
+                .as_str()
+                .and_then(|v| Uuid::parse_str(v).ok())
+                .ok_or_else(|| ApiError::from(crate::access::Error::Database))
+        };
+        if kind.starts_with("file.") {
+            if !payload.0["family"].is_null() {
+                families.push(parse(&payload.0["family"])?);
+            } else if !payload.0["id"].is_null() {
+                files.push(parse(&payload.0["id"])?);
+            }
+        } else if kind.starts_with("folder.") {
+            folders.push(parse(&payload.0["id"])?);
+        }
+    }
+    // Resolve historical ID-only events once for the page, not once per event.
+    if !files.is_empty() {
+        families.extend(
+            sqlx::query_scalar::<_, Uuid>("SELECT family FROM files WHERE id=ANY($1)")
+                .bind(files)
+                .fetch_all(tx.connection())
+                .await?,
+        );
+    }
+    let hidden = matches!(tx.session.device, Device::Mobile(_))
+        && !tx.session.capabilities.iter().any(|v| v == "photos");
+    let items:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT (to_jsonb(f)-'data_owner'-'owner_user_id'-'owner_project_id')||jsonb_build_object('can_write',coalesce(lumen_data_role(data_owner) IN ('manager','editor'),false) OR family IN(SELECT family FROM lumen_drive_shared_families(true))) FROM files f WHERE purpose='user' AND current AND family=ANY($1) AND (NOT $2 OR NOT lumen_photo_contains(data_owner,folder_id))")
+        .bind(families).bind(hidden).fetch_all(tx.connection()).await?;
+    let dirs:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT (to_jsonb(f)-'data_owner'-'owner_user_id'-'owner_project_id')||jsonb_build_object('can_write',coalesce(lumen_data_role(data_owner) IN ('manager','editor'),false) OR id IN(SELECT id FROM lumen_drive_shared_folders(true))) FROM file_folders f WHERE id=ANY($1) AND (NOT $2 OR NOT lumen_photo_contains(data_owner,id))")
+        .bind(folders).bind(hidden).fetch_all(tx.connection()).await?;
+    tx.commit().await?;
+    Ok(Json(
+        json!({"items":items.into_iter().map(public_row).collect::<Vec<_>>(),"folders":dirs.into_iter().map(public_row).collect::<Vec<_>>(),"cursor":format!("3:{stamp}:{next}"),"more":events.len()>200}),
+    ))
+}
+
 async fn inventory(mut request: RequestTransaction, uri: &Uri) -> Result<Value, ApiError> {
     let Query(params) =
         Query::<HashMap<String, String>>::try_from_uri(uri).map_err(|_| invalid())?;
