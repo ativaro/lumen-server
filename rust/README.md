@@ -246,7 +246,12 @@ Evidence: `../../test/functional-acceptance/rust-r08-upload-qualified.json`.
 RustSec reports no known vulnerabilities or warnings for the recorded snapshot;
 original notices for Axum's newly enabled multipart dependencies are included.
 
-R08 remains open: staged/resumable uploads, metadata/trash, shares and
+`DELETE /api/drive/uploads/{identity}` and its bridge equivalent cancel only the
+current principal's saved transfer, including old transfers. Unlink and directory
+fsync retain the transfer lock; a failed metadata commit can be retried. Published
+files survive cancellation, and directory symlinks are rejected.
+
+R08 remains open: resumable begin/status/chunks/finish, metadata/trash, shares and
 sync mutations, installed writable-mount qualification, and the scoped cutover.
 The live R06 image and GET-only routing remain unchanged. No schema/data migration
 or broad `/api/files` routing is authorized by this local qualification alone.

@@ -99,6 +99,14 @@ pub fn router(database: Database) -> Router {
                 .layer(axum::extract::DefaultBodyLimit::disable()),
         )
         .route(
+            "/api/drive/uploads/{identity}",
+            axum::routing::delete(crate::drive_upload::cancel),
+        )
+        .route(
+            "/bridge/drive/uploads/{identity}",
+            axum::routing::delete(crate::drive_upload::cancel),
+        )
+        .route(
             "/api/file-destinations",
             get(crate::drive_listing::destinations).head(not_allowed),
         )

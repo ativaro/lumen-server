@@ -2,6 +2,7 @@ pub mod access;
 pub mod api;
 mod drive;
 mod drive_listing;
+mod drive_upload;
 mod file_content;
 mod file_read;
 mod file_storage;
