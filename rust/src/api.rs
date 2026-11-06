@@ -131,12 +131,27 @@ async fn boundaries(request: Request, next: Next) -> Response {
         "HEAD" => "HEAD",
         _ => "OTHER",
     };
-    let mut response = next.run(request).await;
+    let (mut response, pool_ms) = crate::telemetry::POOL_MS
+        .scope(std::cell::Cell::new(0.0), async {
+            let response = next.run(request).await;
+            (
+                response,
+                crate::telemetry::POOL_MS.with(std::cell::Cell::get),
+            )
+        })
+        .await;
+    let duration_ms = started.elapsed().as_secs_f64() * 1000.0;
     let status = response.status().as_u16();
     let headers = response.headers_mut();
     headers.insert(
         "x-request-id",
         id.parse().expect("generated request ID is ASCII"),
+    );
+    headers.insert(
+        "server-timing",
+        format!("app;dur={duration_ms:.3},db_pool;dur={pool_ms:.3}")
+            .parse()
+            .expect("numeric timing header"),
     );
     headers
         .entry("x-frame-options")
@@ -155,7 +170,7 @@ async fn boundaries(request: Request, next: Next) -> Response {
     if route != "/readyz" {
         eprintln!(
             "{}",
-            json!({"event":"request.completed","request_id":id,"route":route,"method":method,"status":status,"duration_ms":started.elapsed().as_secs_f64()*1000.0})
+            json!({"event":"request.completed","request_id":id,"route":route,"method":method,"status":status,"duration_ms":duration_ms,"db_pool_ms":pool_ms})
         );
     }
     response

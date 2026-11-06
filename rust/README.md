@@ -1,7 +1,7 @@
-# Rust backend — R05 read-route qualification in progress
+# Rust backend — R06 pilot qualification in progress
 
-This Linux package implements all fifteen R05 read routes for local
-qualification. **Production ownership remains with Python** until the complete
+This Linux package implements all fifteen R05 read routes. The first Staging
+pilot passed native Desktop/iOS reads and rollback. **Production ownership remains with Python** until the complete
 Drive read contract and R06 gates pass. There is no Python forwarding or fallback
 inside Rust. Unimplemented paths return 404; no queue job has moved.
 
@@ -38,6 +38,14 @@ standard-library notices from the pinned compiler. The R04 library now uses SQLx
 UUIDs. Optional MySQL/SQLite/macros appear in Cargo's lock/metadata inventory but
 are not compiled. Object Store and Reqwest now implement S3 reads, using the same
 ring provider as SQLx. No AWS-LC/OpenSSL implementation is added alongside it.
+
+## Request timing
+
+Each request reports its header-ready time (`app`) and database pool acquisition
+(`db_pool`) in `Server-Timing` and its bounded request log. Acquisition includes
+connection setup/checks and queueing, but excludes `BEGIN` and later SQL work.
+Concurrent requests have separate task-local counters. Download-body work after
+headers is outside this measurement; total SQL execution time is not reported.
 
 ## Request boundary
 

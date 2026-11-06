@@ -45,7 +45,7 @@ def test_percentile_contract():
 @pytest.mark.skipif(
     not os.getenv("LUMEN_BACKEND_BASELINE_OUTPUT"), reason="Explicit isolated performance qualification only"
 )
-@pytest.mark.parametrize("phase", ("api", "background", "memory"))
+@pytest.mark.parametrize("phase", ("api", "warm", "background", "memory"))
 def test_real_http_backend_baseline(phase):
     from server.db import connection, migrate, close_pool
     from server.identity import create_user
@@ -55,6 +55,11 @@ def test_real_http_backend_baseline(phase):
 
     output = Path(os.environ["LUMEN_BACKEND_BASELINE_OUTPUT"]).resolve()
     assert not output.exists()
+    rust_image = os.environ.get("LUMEN_BACKEND_RUST_IMAGE")
+    if rust_image:
+        import re
+
+        assert re.fullmatch(r"git\.example.com/lumen/server-rust@sha256:[a-f0-9]{64}", rust_image)
     dsn = os.environ["LUMEN_DATABASE_URL"]
     db_settings = conninfo_to_dict(dsn)
     assert db_settings["host"] == "127.0.0.1" and db_settings["port"] == "18672"
@@ -69,6 +74,7 @@ def test_real_http_backend_baseline(phase):
     report = {
         "started_at": datetime.now(timezone.utc).isoformat(),
         "image": IMAGE,
+        "rust_image": rust_image,
         "source": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
         "source_sha256": {
             str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()
@@ -87,6 +93,7 @@ def test_real_http_backend_baseline(phase):
             "Cold API process/pool; DB and OS page cache stay warm. No machine reboot.",
             "RSS sampled every 100 ms; process high-water includes startup, cgroup CPU covers all API work.",
             "Read-only source overlay on installed runtime image; not a publishable release image.",
+            "Rust uses its pinned image without code overlay; only app and pool-acquisition timing are available, total SQL time is unmeasured.",
         ],
     }
 
@@ -96,7 +103,7 @@ def test_real_http_backend_baseline(phase):
     envfile = data / "api.env"
     clients, containers = [], set()
 
-    def runtime_env(role):
+    def runtime_env(role, rust=False):
         values = {key: os.environ[key] for key in ("LUMEN_SECRET_KEY", "LUMEN_SETUP_TOKEN")}
         values.update(
             LUMEN_DATABASE_URL=make_conninfo(dsn, application_name="r02-" + role),
@@ -107,12 +114,18 @@ def test_real_http_backend_baseline(phase):
             LUMEN_PHOTO_PREVIEWS="true",
             LUMEN_NATIVE_MEMORY_TOOLS="false",
         )
+        if rust:
+            from test_rust_access import rust_test_database_url
+
+            values["LUMEN_DATABASE_URL"] = rust_test_database_url() + "?application_name=r02-api"
+            values["LUMEN_RUST_LISTEN"] = f"127.0.0.1:{port}"
         assert all("\n" not in str(v) for v in values.values())
         envfile.write_text("\n".join(k + "=" + str(v) for k, v in values.items()) + "\n")
         envfile.chmod(0o600)
 
-    def start(role):
-        runtime_env(role)
+    def start(role, rust=False):
+        assert not rust or (role == "api" and rust_image)
+        runtime_env(role, rust)
         target = name + "-" + role
         command = [
             "docker",
@@ -147,11 +160,8 @@ def test_real_http_backend_baseline(phase):
             str(ROOT / "server") + ":/app/server:ro",
             "-v",
             str(data) + ":" + str(data),
-            "--entrypoint",
-            "python",
-            IMAGE,
         ]
-        command += (
+        command += [rust_image, "api"] if rust else ["--entrypoint", "python", IMAGE] + (
             ["-m", "uvicorn", "server.app:app", "--host", "127.0.0.1", "--port", str(port), "--no-access-log"]
             if role == "api"
             else ["-m", "server.worker"]
@@ -194,7 +204,8 @@ def test_real_http_backend_baseline(phase):
 
     def timing(r):
         fields = dict(part.strip().split(";dur=") for part in r.headers["server-timing"].split(","))
-        assert {"app", "db", "db_pool", "db_connect"} <= fields.keys()
+        required = {"app", "db_pool"} if rust_image else {"app", "db", "db_pool", "db_connect"}
+        assert required <= fields.keys()
         return {key + "_ms": float(value) for key, value in fields.items()}
 
     def read(client, owned):
@@ -311,10 +322,12 @@ def test_real_http_backend_baseline(phase):
         report["accounts"] = [str(u["id"]) for u in users]
         report["cross_account_content_status"] = 404
         save()
-        # Restart removes Argon2 login peaks from the measured API process.
+        # Restart removes Argon2 login peaks; Rust consumes the same Python-issued sessions.
         stop(api)
-        api = start("api")
-        ready(clients[0])
+        api = start("api", rust=bool(rust_image))
+        ready(clients[0], "/readyz" if rust_image else "/api/status")
+        assert clients[0].get("/api/files/" + seeds[1] + "/content").status_code == 404
+        assert clients[1].get("/api/files/" + seeds[1] + "/content").content == b"Synthetic fixture"
         for client, owned in zip(clients, owners):
             read(client, owned)
 
@@ -341,6 +354,7 @@ def test_real_http_backend_baseline(phase):
                 "latency": {
                     key: percentiles([s[key] for s in samples])
                     for key in ("ms", "app_ms", "db_ms", "db_pool_ms", "db_connect_ms")
+                    if key in samples[0]
                 },
                 "resources": measured,
             }
@@ -356,10 +370,14 @@ def test_real_http_backend_baseline(phase):
             save()
             print(f"Isolated HTTP: {concurrency} users, background={bool(worker)}, 1000 requests", flush=True)
 
-        if phase == "api":
+        if phase in ("api", "warm"):
             for concurrency in (1, 10, 50):
                 profile(concurrency)
         if phase in ("background", "memory"):
+            if rust_image:
+                stop(api)
+                api = start("api")
+                ready(clients[0])
             job_count = 1 if phase == "memory" else 50
             # Seed libraries through the real UI API, then use the unchanged production worker.
             for client, user in zip(clients[:job_count], users[:job_count]):
@@ -373,6 +391,10 @@ def test_real_http_backend_baseline(phase):
                     json={"enabled": True, "auto_analysis": False, "folder_id": folder},
                 )
                 assert r.status_code == 200
+            if rust_image:
+                stop(api)
+                api = start("api", rust=True)
+                ready(clients[0], "/readyz")
             worker = start("worker")
             deadline = time.monotonic() + 60
             while time.monotonic() < deadline:
@@ -419,6 +441,10 @@ def test_real_http_backend_baseline(phase):
             report["published_photos"] = previews
             with connection(users[0]["id"]) as db:
                 picture = str(db.execute("SELECT id FROM files WHERE mime='image/png'").fetchone()["id"])
+            if rust_image:
+                stop(api)
+                api = start("api")
+                ready(clients[0])
             preview = clients[0].get("/api/photos/" + picture + "/thumbnail")
             assert preview.status_code == 200 and preview.content[:4] == b"RIFF"
             assert preview.content[8:12] == b"WEBP"
@@ -429,7 +455,7 @@ def test_real_http_backend_baseline(phase):
             for cycle in range(100):
                 stop(api)
                 begun = time.perf_counter()
-                api = start("api")
+                api = start("api", rust=bool(rust_image))
                 with httpx.Client(
                     base_url=origin, cookies=clients[0].cookies, timeout=35, trust_env=False
                 ) as cold:
@@ -450,6 +476,7 @@ def test_real_http_backend_baseline(phase):
             report["cold_summary"] = {
                 key: percentiles([s[key] for s in report["cold_starts"]])
                 for key in ("ms", "process_start_to_list_ms", "db_pool_ms")
+                if key in report["cold_starts"][0]
             }
         report["passed"] = True
     except BaseException as error:

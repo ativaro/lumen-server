@@ -75,12 +75,17 @@ def test_me_http_parity_and_revocation(rust_server):
         assert actual.json() == expected.json()
         assert actual.headers['cache-control'] == 'no-store'
         assert len(actual.headers['x-request-id']) == 32
+        timing = dict(part.strip().split(';dur=') for part in actual.headers['server-timing'].split(','))
+        assert set(timing) == {'app', 'db_pool'}
+        assert 0 <= float(timing['db_pool']) <= float(timing['app'])
         for name in ['x-frame-options', 'x-content-type-options', 'referrer-policy']:
             assert actual.headers[name] == expected.headers[name]
     with connection() as db:
         db.execute('UPDATE users SET admin=true WHERE id=%s', (user['id'],))
     assert rust_server.get('/api/me', headers=auth(browser)).json() == browser.get('/api/me').json()
-    assert rust_server.get('/api/me').status_code == 401
+    anonymous = rust_server.get('/api/me')
+    assert anonymous.status_code == 401
+    assert 'db_pool;dur=0.000' in anonymous.headers['server-timing']
     assert rust_server.get('/api/me?workspace=obsolete', headers=auth(browser)).status_code == 410
     assert rust_server.head('/api/me', headers=auth(browser)).status_code == browser.head('/api/me').status_code == 405
     previous = auth(browser)
@@ -232,7 +237,8 @@ def test_drive_inventory_and_native_search_parity(rust_server,tmp_path):
     for private in [headers['Authorization'],auth(owner)['Cookie'],auth(reader)['Cookie'],'riverneedle','Quarterly100',str(sample['id'])]:
         assert private not in log
     records=[json.loads(line) for line in log.splitlines() if line.startswith('{')]
-    assert records and all(set(row)=={'event','request_id','route','method','status','duration_ms'} for row in records)
+    assert records and all(set(row)=={'event','request_id','route','method','status','duration_ms','db_pool_ms'} for row in records)
+    assert all(0 <= row['db_pool_ms'] <= row['duration_ms'] for row in records)
 
 
 def test_folders_destinations_files_and_usage_parity(rust_server):

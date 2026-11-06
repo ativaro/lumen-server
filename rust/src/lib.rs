@@ -6,3 +6,4 @@ mod file_content;
 mod file_read;
 mod file_storage;
 mod task_read;
+mod telemetry;

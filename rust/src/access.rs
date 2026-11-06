@@ -264,7 +264,7 @@ async fn reset(connection: &mut PgConnection) -> Result<(), sqlx::Error> {
 
 impl Database {
     pub(crate) async fn pdf_read_slot(&self) -> Result<Option<PdfReadSlot>, Error> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.transaction().await?;
         for key in [86249067_i64, 86249068_i64] {
             if sqlx::query_scalar::<_, bool>("SELECT pg_try_advisory_xact_lock($1)")
                 .bind(key)
@@ -298,7 +298,7 @@ impl Database {
             return Err(Error::InvalidDeviceToken);
         }
         let hash = digest(token);
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.transaction().await?;
         let user = sqlx::query("SELECT u.id,u.name FROM users u WHERE u.active AND EXISTS(SELECT 1 FROM devices d WHERE d.user_id=u.id AND NOT d.revoked AND d.token_hash=$1) FOR SHARE OF u")
             .bind(&hash).fetch_optional(&mut *tx).await?.ok_or(Error::RevokedDeviceToken)?;
         let id: Uuid = user.try_get("id")?;
@@ -356,6 +356,14 @@ impl Database {
         Self::connect_with_limit(url, origin, 8).await
     }
 
+    async fn transaction(&self) -> Result<Transaction<'static, Postgres>, Error> {
+        let started = std::time::Instant::now();
+        let connection = self.pool.acquire().await;
+        crate::telemetry::pool_acquired(started.elapsed());
+        // Same owned-connection transaction as PgPool::begin, with acquisition measured separately.
+        Ok(Transaction::begin(connection?, None).await?)
+    }
+
     async fn connect_with_limit(url: &str, origin: &str, limit: u32) -> Result<Self, Error> {
         let options = sqlx::postgres::PgConnectOptions::from_str(url)?.disable_statement_logging();
         let pool = PgPoolOptions::new()
@@ -396,7 +404,7 @@ impl Database {
             return Err(Error::Origin);
         }
         let hash = digest(session_cookie(headers)?);
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.transaction().await?;
         let row = sqlx::query("SELECT u.id,u.name,u.email,u.admin,s.csrf,s.device_id FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires>clock_timestamp() AND u.active FOR SHARE OF u,s")
             .bind(&hash).fetch_optional(&mut *tx).await?.ok_or(Error::Login)?;
         let csrf: String = row.try_get("csrf")?;
