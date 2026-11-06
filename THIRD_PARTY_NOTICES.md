@@ -501,8 +501,10 @@ binary bytes; pinned inputs and a measured artifact digest are recorded.
 
 ## Rust backend foundation
 
-The separately built Rust foundation uses Axum 0.8.9 (MIT) and Tokio 1.54.1
-(MIT). Exact transitive versions, declared expressions and original notice texts
+The separately built Rust foundation uses Axum 0.8.9 (MIT), Tokio 1.54.1 (MIT),
+SQLx 0.9.0, SHA-2 0.11.1 and UUID 1.29.0 (MIT OR Apache-2.0), and Subtle 2.6.1
+(BSD-3-Clause). Serde JSON 1.0.154 (MIT OR Apache-2.0) is used by contract tests.
+Exact resolved versions, declared expressions and original notice texts
 are supplied in `licenses/rust/manifest.json` and the referenced files. Rust
 standard-library notices are copied from the pinned Rust 1.99.1 build image.
 The Lumen EULA does not replace any of these third-party licenses.
