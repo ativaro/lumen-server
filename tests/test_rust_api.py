@@ -31,17 +31,28 @@ def rust_server(tmp_path, request):
     env = {**os.environ, 'LUMEN_DATABASE_URL': url, 'LUMEN_RUST_LISTEN': f'127.0.0.1:{port}', 'LUMEN_ORIGIN': 'http://testserver'}
     with (tmp_path/'rust.log').open('w+') as log, httpx.Client(base_url=f'http://127.0.0.1:{port}', timeout=3) as client:
         process = subprocess.Popen([str(target/'debug/lumen-backend'), 'api'], env=env, stdout=log, stderr=log)
-        try:
+        def wait_ready():
             deadline = time.monotonic()+6
             while True:
                 assert process.poll() is None, 'Rust API exited during startup'
                 try:
                     if client.get('/readyz').status_code == 204:
                         break
-                except httpx.ConnectError:
+                except httpx.HTTPError:
                     pass
                 assert time.monotonic() < deadline, 'Rust readiness timeout'
                 time.sleep(.02)
+        def restart():
+            nonlocal process
+            previous = process.pid
+            process.kill()
+            assert process.wait(timeout=3) == -signal.SIGKILL
+            process = subprocess.Popen([str(target/'debug/lumen-backend'), 'api'], env=env, stdout=log, stderr=log)
+            wait_ready()
+            return previous, process.pid
+        client.rust_restart = restart
+        try:
+            wait_ready()
             yield client
         finally:
             process.send_signal(getattr(request, 'param', signal.SIGTERM))

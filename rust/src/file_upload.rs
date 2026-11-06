@@ -1,0 +1,634 @@
+//! Immutable upload publication using the same version, quota and receipt contract as Files.
+use crate::{
+    access::{Database, Device, RequestTransaction, Scope},
+    api::{ApiError, invalid},
+    drive::public_row,
+};
+use axum::{
+    Json,
+    extract::{FromRequest, Multipart, Request, State},
+    http::{HeaderMap, Method, StatusCode},
+};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use sqlx::{Row, types::Json as SqlJson};
+use std::{collections::HashMap, time::Duration};
+use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+use uuid::Uuid;
+
+const CHANGED: ApiError = ApiError(StatusCode::CONFLICT, "Übertragungsprüfung fehlgeschlagen.");
+const QUOTA: ApiError = ApiError(StatusCode::PAYLOAD_TOO_LARGE, "Speicherlimit erreicht.");
+const WRITE: ApiError = ApiError(
+    StatusCode::FORBIDDEN,
+    "Dieser Inhalt ist nicht zum Bearbeiten freigegeben.",
+);
+const UNAVAILABLE: ApiError = ApiError(
+    StatusCode::SERVICE_UNAVAILABLE,
+    "Die Übertragung konnte nicht abgeschlossen werden. Bitte erneut versuchen.",
+);
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Owner(Uuid, Option<Uuid>);
+impl Owner {
+    pub(crate) fn sql(&self) -> String {
+        format!(
+            "({},{})",
+            self.0,
+            self.1.map(|v| v.to_string()).unwrap_or_default()
+        )
+    }
+    pub(crate) fn key(&self) -> String {
+        format!(
+            "{}{}",
+            self.0,
+            self.1.map(|v| format!("/{v}")).unwrap_or_default()
+        )
+    }
+    fn row(row: &sqlx::postgres::PgRow) -> Result<Self, ApiError> {
+        Ok(Self(row.try_get("owner")?, row.try_get("project")?))
+    }
+}
+struct Upload {
+    name: String,
+    mime: String,
+    size: u64,
+    sha: String,
+    source: tokio::fs::File,
+    folder: Option<Uuid>,
+    replaces: Option<Uuid>,
+    request: Option<Uuid>,
+    revision: Option<i64>,
+    photos: bool,
+}
+fn io(error: std::io::Error) -> ApiError {
+    if matches!(error.raw_os_error(), Some(28 | 122)) {
+        ApiError(
+            StatusCode::INSUFFICIENT_STORAGE,
+            "Der Zielspeicher ist voll. Es wurde keine Datei ersetzt.",
+        )
+    } else {
+        UNAVAILABLE
+    }
+}
+fn quota() -> Result<u64, ApiError> {
+    match std::env::var("LUMEN_USER_QUOTA_BYTES") {
+        Ok(v) => v
+            .parse::<u64>()
+            .ok()
+            .filter(|v| *v <= i64::MAX as u64)
+            .ok_or(UNAVAILABLE),
+        Err(std::env::VarError::NotPresent) => Ok(10 * 1024 * 1024 * 1024),
+        Err(_) => Err(UNAVAILABLE),
+    }
+}
+fn filename(value: &str) -> Result<String, ApiError> {
+    let normalized = value.replace('\\', "/");
+    let name: String = normalized
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or("Datei")
+        .chars()
+        .take(200)
+        .collect();
+    let name = name.trim();
+    if name.is_empty()
+        || matches!(name, "." | "..")
+        || name.chars().any(|c| c < ' ' || c == '/' || c == '\\')
+    {
+        return Err(ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Ungültiger Dateiname.",
+        ));
+    }
+    Ok(name.into())
+}
+fn optional<T: std::str::FromStr>(
+    fields: &HashMap<String, String>,
+    name: &str,
+) -> Result<Option<T>, ApiError> {
+    fields
+        .get(name)
+        .filter(|v| !v.is_empty())
+        .map(|v| v.parse().map_err(|_| invalid()))
+        .transpose()
+}
+
+async fn actor(database: &Database, headers: &HeaderMap) -> Result<RequestTransaction, ApiError> {
+    let tx = database
+        .begin(headers, &Method::POST, Scope::Profile)
+        .await?;
+    // Desktop app sessions use their owning app's staged upload route, never generic /files.
+    match &tx.session.device {
+        Device::Desktop { .. } | Device::Paired(_) => {
+            return Err(crate::access::Error::FileScope.into());
+        }
+        Device::Mobile(_)
+            if !tx
+                .session
+                .capabilities
+                .iter()
+                .any(|v| v == "drive" || v == "photos") =>
+        {
+            return Err(crate::access::Error::Scope.into());
+        }
+        _ => (),
+    }
+    Ok(tx)
+}
+
+pub(crate) async fn upload(
+    State(database): State<Database>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let headers = request.headers().clone();
+    let initial = actor(&database, &headers).await?;
+    initial.commit().await?;
+    let slot = database.upload_slot()?;
+    let mut multipart = Multipart::from_request(request, &database)
+        .await
+        .map_err(|_| invalid())?;
+    let limit = quota()?;
+    let mut fields = HashMap::new();
+    let mut file = None;
+    while let Some(mut field) =
+        tokio::time::timeout(Duration::from_secs(60), multipart.next_field())
+            .await
+            .map_err(|_| UNAVAILABLE)?
+            .map_err(|_| invalid())?
+    {
+        let key = field.name().unwrap_or("").to_owned();
+        if matches!(key.as_str(), "workspace" | "workspace_id") {
+            return Err(ApiError(
+                StatusCode::GONE,
+                "Die alte Zielauswahl wird nicht mehr unterstützt. Bitte Lumen aktualisieren und die Übertragung prüfen.",
+            ));
+        }
+        if key == "file" {
+            if file.is_some() {
+                return Err(invalid());
+            }
+            let name = filename(field.file_name().unwrap_or("Datei"))?;
+            let mime = field
+                .content_type()
+                .unwrap_or("application/octet-stream")
+                .to_owned();
+            if mime.len() > 200 {
+                return Err(invalid());
+            }
+            let mut source = tokio::fs::File::from_std(tempfile::tempfile().map_err(io)?);
+            let mut size = 0_u64;
+            let mut hash = Sha256::new();
+            while let Some(chunk) = tokio::time::timeout(Duration::from_secs(60), field.chunk())
+                .await
+                .map_err(|_| UNAVAILABLE)?
+                .map_err(|_| invalid())?
+            {
+                size = size.checked_add(chunk.len() as u64).ok_or(QUOTA)?;
+                if size > limit {
+                    return Err(QUOTA);
+                }
+                hash.update(&chunk);
+                source.write_all(&chunk).await.map_err(io)?;
+            }
+            source.sync_all().await.map_err(io)?;
+            source.rewind().await.map_err(io)?;
+            let sha = hash
+                .finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>();
+            file = Some((name, mime, size, sha, source));
+        } else {
+            if fields.len() >= 32 || fields.contains_key(&key) {
+                return Err(invalid());
+            }
+            let mut text = Vec::new();
+            while let Some(chunk) = tokio::time::timeout(Duration::from_secs(60), field.chunk())
+                .await
+                .map_err(|_| UNAVAILABLE)?
+                .map_err(|_| invalid())?
+            {
+                if text.len() + chunk.len() > 2048 {
+                    return Err(invalid());
+                }
+                text.extend_from_slice(&chunk);
+            }
+            fields.insert(key, String::from_utf8(text).map_err(|_| invalid())?);
+        }
+    }
+    let (name, mime, size, sha, source) = file.ok_or_else(invalid)?;
+    if fields
+        .get("sha256")
+        .is_some_and(|v| !v.is_empty() && *v != sha)
+    {
+        return Err(CHANGED);
+    }
+    let photos = match fields
+        .get("photos")
+        .map(|v| v.to_ascii_lowercase())
+        .as_deref()
+    {
+        None | Some("" | "false" | "0" | "off" | "no" | "n" | "f") => false,
+        Some("true" | "1" | "on" | "yes" | "y" | "t") => true,
+        _ => return Err(invalid()),
+    };
+    let body = Upload {
+        name,
+        mime,
+        size,
+        sha,
+        source,
+        photos,
+        folder: optional(&fields, "folder")?,
+        replaces: optional(&fields, "replaces")?,
+        request: optional(&fields, "request_id")?,
+        revision: optional(&fields, "expected_revision")?,
+    };
+    // The task owns its descriptor and transaction even if the HTTP client disconnects.
+    let (result, pool_ms) = tokio::spawn(async move {
+        let _slot = slot;
+        crate::telemetry::POOL_MS
+            .scope(std::cell::Cell::new(0.0), async {
+                let result = tokio::time::timeout(
+                    Duration::from_secs(240),
+                    publish(database, headers, body),
+                )
+                .await
+                .map_err(|_| UNAVAILABLE)
+                .and_then(|v| v);
+                (result, crate::telemetry::POOL_MS.with(std::cell::Cell::get))
+            })
+            .await
+    })
+    .await
+    .map_err(|_| UNAVAILABLE)?;
+    crate::telemetry::pool_acquired(Duration::from_secs_f64(pool_ms / 1000.0));
+    result.map(Json)
+}
+
+async fn access(tx: &mut RequestTransaction, owner: &Owner, body: &Upload) -> Result<(), ApiError> {
+    if let Some(id) = body.replaces {
+        let previous = sqlx::query("SELECT folder_id,lumen_drive_file_write(data_owner,family) AS allowed FROM files WHERE id=$1 AND data_owner=$2::text::lumen_data_owner AND purpose='user' AND current AND NOT trashed")
+            .bind(id).bind(owner.sql()).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Die zu ersetzende Datei ist nicht verfügbar."))?;
+        if !previous.try_get::<bool, _>("allowed")? {
+            return Err(WRITE);
+        }
+        if previous.try_get::<Option<Uuid>, _>("folder_id")? == body.folder {
+            return Ok(());
+        }
+    }
+    let allowed: bool =
+        sqlx::query_scalar("SELECT lumen_drive_folder_write($1::text::lumen_data_owner,$2)")
+            .bind(owner.sql())
+            .bind(body.folder)
+            .fetch_one(tx.connection())
+            .await?;
+    if !allowed {
+        return Err(WRITE);
+    }
+    Ok(())
+}
+async fn photo_folder(
+    tx: &mut RequestTransaction,
+    owner: &Owner,
+    folder: Option<Uuid>,
+) -> Result<Uuid, ApiError> {
+    let root: Uuid = sqlx::query_scalar("SELECT folder_id FROM photo_libraries WHERE data_owner=$1::text::lumen_data_owner AND enabled")
+        .bind(owner.sql()).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::CONFLICT,"Photos zuerst in den Einstellungen aktivieren und ein Verzeichnis auswählen."))?;
+    let folder = folder.unwrap_or(root);
+    if !is_photo(tx, owner, Some(folder)).await? {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Dieser Ordner gehört nicht mehr zur Fotobibliothek. Bitte Ziel neu auswählen.",
+        ));
+    }
+    Ok(folder)
+}
+async fn is_photo(
+    tx: &mut RequestTransaction,
+    owner: &Owner,
+    folder: Option<Uuid>,
+) -> Result<bool, ApiError> {
+    Ok(
+        sqlx::query_scalar("SELECT lumen_photo_contains($1::text::lumen_data_owner,$2)")
+            .bind(owner.sql())
+            .bind(folder)
+            .fetch_one(tx.connection())
+            .await?,
+    )
+}
+async fn mobile_lock(tx: &mut RequestTransaction, photos: bool) -> Result<(), ApiError> {
+    if let Device::Mobile(id) = tx.session.device {
+        let area = if photos { "photos" } else { "drive" };
+        if !tx.session.capabilities.iter().any(|v| v == area) {
+            return Err(crate::access::Error::Device.into());
+        }
+        sqlx::query("SELECT lumen_lock_mobile($1,$2)")
+            .bind(id)
+            .bind(area)
+            .execute(tx.connection())
+            .await
+            .map_err(|_| ApiError::from(crate::access::Error::Device))?;
+    }
+    Ok(())
+}
+fn fingerprint(owner: &Owner, body: &Upload) -> String {
+    // Existing receipts use Python json.dumps defaults, including ASCII escapes and spaces.
+    let values = [
+        json!(owner.key()),
+        json!(body.name),
+        json!(body.folder.map(|v| v.to_string()).unwrap_or("None".into())),
+        json!(
+            body.replaces
+                .map(|v| v.to_string())
+                .unwrap_or("None".into())
+        ),
+        json!(body.revision),
+        json!(body.sha),
+    ];
+    let text = format!(
+        "[{}]",
+        values
+            .iter()
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let mut ascii = String::new();
+    for c in text.chars() {
+        if c <= '~' {
+            ascii.push(c)
+        } else {
+            for unit in c.encode_utf16(&mut [0; 2]).iter() {
+                ascii.push_str(&format!("\\u{unit:04x}"));
+            }
+        }
+    }
+    Sha256::digest(ascii.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+async fn publish(
+    database: Database,
+    headers: HeaderMap,
+    mut body: Upload,
+) -> Result<Value, ApiError> {
+    let mut tx = actor(&database, &headers).await?;
+    let mut owner = Owner(tx.session.id, None);
+    if let Some(id) = body.replaces {
+        let previous = sqlx::query("SELECT (data_owner).user_id AS owner,(data_owner).project_id AS project,folder_id FROM files WHERE id=$1 AND current AND NOT trashed AND purpose='user'")
+            .bind(id).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Die zu ersetzende Datei ist nicht verfügbar."))?;
+        owner = Owner::row(&previous)?;
+        if body.folder.is_none() {
+            body.folder = previous.try_get("folder_id")?;
+        }
+    }
+    if let Some(folder) = body.folder {
+        // A file-level share can grant replacement without exposing its parent directory.
+        let same_parent: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM files WHERE id=$1 AND folder_id=$2 AND data_owner=$3::text::lumen_data_owner)")
+            .bind(body.replaces).bind(folder).bind(owner.sql()).fetch_one(tx.connection()).await?;
+        if !same_parent {
+            let row = sqlx::query("SELECT (data_owner).user_id AS owner,(data_owner).project_id AS project FROM file_folders WHERE id=$1 AND NOT trashed")
+                .bind(folder).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Zielordner nicht gefunden."))?;
+            let scope = Owner::row(&row)?;
+            if body.replaces.is_some() && scope != owner {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "Die Datei und der Zielordner sind unterschiedlich freigegeben.",
+                ));
+            }
+            owner = scope;
+        }
+    }
+    // All version/quota/share mutations already serialize on this owner key in Python.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(owner.key())
+        .execute(tx.connection())
+        .await?;
+    access(&mut tx, &owner, &body).await?;
+    let photo_mime = photo_mime(&body.name, &body.mime);
+    let mut photo_area = body.photos;
+    if body.photos {
+        body.mime = photo_mime
+            .ok_or(ApiError(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Dieses Dateiformat wird von Photos nicht unterstützt.",
+            ))?
+            .into();
+        body.folder = Some(photo_folder(&mut tx, &owner, body.folder).await?);
+    }
+    let inside = is_photo(&mut tx, &owner, body.folder).await?;
+    if matches!(tx.session.device, Device::Mobile(_)) {
+        photo_area = inside;
+    }
+    if !body.photos
+        && inside
+        && let Some(mime) = photo_mime
+    {
+        body.photos = true;
+        body.mime = mime.into();
+    }
+    mobile_lock(&mut tx, photo_area).await?;
+    let id = body
+        .request
+        .map(|r| Uuid::new_v5(&tx.session.id, format!("{}:{r}", owner.key()).as_bytes()))
+        .unwrap_or_else(Uuid::new_v4);
+    if let Some(request) = body.request {
+        let (key, seed) = if matches!(tx.session.device, Device::Mobile(_)) {
+            (
+                format!("mobile-upload:{}:{}:{request}", tx.session.id, owner.key()),
+                0_i64,
+            )
+        } else {
+            (format!("file-upload:{id}"), 1_i64)
+        };
+        let locked: bool =
+            sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1,$2))")
+                .bind(key)
+                .bind(seed)
+                .fetch_one(tx.connection())
+                .await?;
+        if !locked {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Diese Dateiübertragung wird gerade verarbeitet. Erneut versuchen.",
+            ));
+        }
+    }
+    let fingerprint = fingerprint(&owner, &body);
+    if let Device::Mobile(device) = tx.session.device {
+        tx.upload_receipt(device, id, &fingerprint).await?;
+    }
+    if let Some(SqlJson(old)) =
+        sqlx::query_scalar::<_, SqlJson<Value>>("SELECT to_jsonb(f) FROM files f WHERE id=$1")
+            .bind(id)
+            .fetch_optional(tx.connection())
+            .await?
+    {
+        if old["upload_fingerprint"] != fingerprint {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Anfragekennung bereits anders verwendet.",
+            ));
+        }
+        tx.commit().await?;
+        return Ok(public(old));
+    }
+    tx.upload_quota(&owner, body.size, quota()?).await?;
+    let target = tx.upload_target(body.photos).await?;
+    database.register_upload(&target, id).await?;
+    tx.upload_publication_lock(&target, id).await?;
+    database
+        .write_upload(
+            &target,
+            id,
+            body.source.try_clone().await.map_err(io)?.into_std().await,
+        )
+        .await?;
+    mobile_lock(&mut tx, photo_area).await?;
+    if body.photos {
+        photo_folder(&mut tx, &owner, body.folder).await?;
+    }
+    tx.upload_quota(&owner, body.size, quota()?).await?;
+    access(&mut tx, &owner, &body).await?;
+    if let Some(folder) = body.folder
+        && !tx
+            .upload_folder_exists(&owner, folder, body.replaces.is_some())
+            .await?
+    {
+        return Err(ApiError(StatusCode::NOT_FOUND, "Ordner nicht gefunden."));
+    }
+    let previous=sqlx::query("SELECT id,family,version,revision FROM files WHERE data_owner=$1::text::lumen_data_owner AND name=$2 AND folder_id IS NOT DISTINCT FROM $3 AND purpose='user' AND current AND NOT trashed FOR UPDATE")
+        .bind(owner.sql()).bind(&body.name).bind(body.folder).fetch_optional(tx.connection()).await?;
+    let (family, version) = if let Some(previous) = previous {
+        let old: Uuid = previous.try_get("id")?;
+        if body.replaces != Some(old) {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Diese Datei existiert bereits. Bitte eine neue Version ausdrücklich bestätigen.",
+            ));
+        }
+        if body
+            .revision
+            .is_some_and(|v| v != i64::from(previous.get::<i32, _>("revision")))
+        {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Dateimetadaten inzwischen geändert.",
+            ));
+        }
+        sqlx::query("UPDATE files SET current=false WHERE id=$1")
+            .bind(old)
+            .execute(tx.connection())
+            .await?;
+        (
+            previous.try_get::<Uuid, _>("family")?,
+            previous.try_get::<i32, _>("version")? + 1,
+        )
+    } else {
+        if body.replaces.is_some() {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Die Datei wurde inzwischen geändert. Bitte neu laden.",
+            ));
+        }
+        (id, 1)
+    };
+    let author = tx.session.id;
+    let SqlJson(row)=sqlx::query_scalar::<_,SqlJson<Value>>("INSERT INTO files(id,data_owner,author_id,name,mime,size,sha256,family,version,folder_id,storage_target,upload_fingerprint) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING to_jsonb(files)")
+        .bind(id).bind(owner.sql()).bind(author).bind(&body.name).bind(&body.mime).bind(body.size as i64).bind(&body.sha).bind(family).bind(version).bind(body.folder).bind(&target).bind(fingerprint).fetch_one(tx.connection()).await?;
+    sqlx::query("INSERT INTO events(data_owner,kind,payload) VALUES($1::text::lumen_data_owner,'file.created',$2)")
+        .bind(owner.sql()).bind(SqlJson(json!({"id":id,"family":family}))).execute(tx.connection()).await?;
+    tx.complete_upload(&target, id).await?;
+    tx.commit().await?;
+    Ok(public(row))
+}
+fn public(mut row: Value) -> Value {
+    for field in ["data_owner", "owner_user_id", "owner_project_id"] {
+        row.as_object_mut()
+            .expect("database file row")
+            .remove(field);
+    }
+    row["can_write"] = json!(true);
+    public_row(SqlJson(row))
+}
+fn photo_mime(name: &str, declared: &str) -> Option<&'static str> {
+    let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();
+    let expected = match ext.as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "gif" => "image/gif",
+        "bmp" => "image/bmp",
+        "tif" | "tiff" => "image/tiff",
+        "webp" => "image/webp",
+        "heic" => "image/heic",
+        "heif" => "image/heif",
+        "avif" => "image/avif",
+        "jxl" => "image/jxl",
+        "dng" => "image/x-adobe-dng",
+        "cr2" => "image/x-canon-cr2",
+        "cr3" => "image/x-canon-cr3",
+        "nef" => "image/x-nikon-nef",
+        "arw" => "image/x-sony-arw",
+        "raf" => "image/x-fuji-raf",
+        "orf" => "image/x-olympus-orf",
+        "rw2" => "image/x-panasonic-rw2",
+        "mp4" | "m4v" => "video/mp4",
+        "mov" => "video/quicktime",
+        "webm" => "video/webm",
+        "avi" => "video/x-msvideo",
+        "mkv" => "video/x-matroska",
+        _ => return None,
+    };
+    let actual = match declared {
+        "image/x-ms-bmp" => "image/bmp",
+        "image/x-tiff" => "image/tiff",
+        "image/dng" | "image/x-dng" => "image/x-adobe-dng",
+        "image/x-fujifilm-raf" => "image/x-fuji-raf",
+        "video/x-m4v" => "video/mp4",
+        v => v,
+    };
+    (matches!(actual, "" | "application/octet-stream")
+        || actual == expected
+        || (matches!(actual, "image/heic" | "image/heif")
+            && matches!(expected, "image/heic" | "image/heif")))
+    .then_some(expected)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn fingerprints_match_python_receipts() {
+        for (name, expected) in [
+            (
+                "Grüezi 🪶.txt",
+                "37ea4751862715353b10ca302a1ddbe5098d2526c24c5d88071e3cca66e5b426",
+            ),
+            (
+                "DEL\x7f.txt",
+                "cecd9ae80c117ec86bd08d6f7d9cdeb35de054d46b58ace5cc9445afe782e734",
+            ),
+        ] {
+            let body = Upload {
+                name: name.into(),
+                mime: "text/plain".into(),
+                size: 0,
+                sha: "0".repeat(64),
+                source: tokio::fs::File::from_std(tempfile::tempfile().unwrap()),
+                folder: None,
+                replaces: None,
+                request: None,
+                revision: None,
+                photos: false,
+            };
+            assert_eq!(
+                fingerprint(&Owner(Uuid::from_u128(1), None), &body),
+                expected
+            );
+        }
+    }
+}

@@ -214,3 +214,37 @@ heartbeat/pruning, foreign queues, duplicate delivery, and SIGKILL before claim,
 after claim/start/progress, before publication commit, and after commit. Existing
 Python enqueue/recovery/process contracts also pass. These are direct checks, not
 elapsed-time stability or independent human review. No test hook ships in the binary.
+
+## R08 storage and direct upload (source qualified, not deployed)
+
+`POST /api/files` now has a native Browser/Mobile implementation. It streams the
+multipart body into a private temporary file, preserves upload IDs/fingerprints,
+versions, quota and Photo MIME normalization, and publishes through the existing
+owner lock and committed `storage_gc` marker. The existing Python reader and sync
+API can consume the bytes. Two uploads per API process leave pool capacity for
+reads; fields are bounded, idle body reads time out after 60 seconds, and the
+owned publication task after 240 seconds. The ten-second shutdown budget includes
+owned publishers after an HTTP disconnect. Body parsing does not hold a DB slot.
+
+The storage writer uses the existing `LUMOBJ01`/HKDF/AES-GCM format and create-only
+local/filesystem/S3 writes. It verifies decoded bytes before publishing metadata.
+S3 uses the installed Object Store SDK, with a small signed conditional completion
+request because its public multipart completion defaults to overwrite. HTTP 200
+with an S3 error body is a failure; uncertain replies are resolved by readback.
+Part buffers are capped at 32 MiB (files above roughly 312 GiB are rejected; the
+normal user quota remains 10 GiB). A process kill may leave an unfinished remote
+multipart upload; no complete file metadata is claimed for it. Bucket lifecycle
+cleanup of abandoned multipart parts is not provided by this slice.
+
+Checks include Python crypto vectors, all three storage types, encryption on/off,
+exact retries, quota/lock/path failures, native HTTP versions and shares, all
+Photo input formats, Mobile revocation, slow/disconnected requests, actual SIGKILL
+and restart before publication, with and without collecting the orphan first.
+Evidence: `../../test/functional-acceptance/rust-r08-upload-qualified.json`.
+RustSec reports no known vulnerabilities or warnings for the recorded snapshot;
+original notices for Axum's newly enabled multipart dependencies are included.
+
+R08 remains open: staged/resumable and bridge uploads, metadata/trash, shares and
+sync mutations, installed writable-mount qualification, and the scoped cutover.
+The live R06 image and GET-only routing remain unchanged. No schema/data migration
+or broad `/api/files` routing is authorized by this local qualification alone.

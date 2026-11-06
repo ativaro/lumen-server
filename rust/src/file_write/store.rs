@@ -1,0 +1,398 @@
+use std::{str::FromStr, time::Duration};
+
+use axum::http::{Request, StatusCode};
+use object_store::{
+    ObjectStore, PutMode, PutOptions,
+    aws::AwsAuthorizer,
+    client::{HttpClient, HttpRequestBody},
+    multipart::{MultipartStore, PartId},
+};
+use rustix::fs::{AtFlags, linkat};
+use serde_json::Value;
+use sqlx::{ConnectOptions, Connection, PgConnection, Row};
+
+use tokio_stream::StreamExt;
+
+use super::{CHANGED, Prepared, digest, encode, header, io_error};
+use crate::{
+    api::ApiError,
+    file_storage::{Location, Object, UNAVAILABLE, config, connector, local_target, s3_target},
+};
+
+const EXISTS: ApiError = ApiError(
+    StatusCode::CONFLICT,
+    "Dieses Speicherobjekt existiert bereits mit anderem Inhalt.",
+);
+const RESERVE: ApiError = ApiError(
+    StatusCode::INSUFFICIENT_STORAGE,
+    "Speicherreserve oder Speicherbudget erreicht. Neue Schreibvorgänge sind pausiert.",
+);
+
+async fn verify(location: &Location, size: u64, digest: &str) -> Result<(), ApiError> {
+    use sha2::{Digest, Sha256};
+    let mut object = Object::open(
+        Location {
+            target: location.target.clone(),
+            key: location.key.clone(),
+            kind: location.kind.clone(),
+            checked: location.checked,
+            config: location.config.clone(),
+            header: location.header.clone(),
+        },
+        false,
+    )
+    .await?;
+    if object.size != size {
+        return Err(EXISTS);
+    }
+    let mut hash = Sha256::new();
+    let mut offset = 0;
+    while offset < size {
+        let bytes = object.read(offset, 65536).await?;
+        if bytes.is_empty() {
+            return Err(EXISTS);
+        }
+        offset += bytes.len() as u64;
+        hash.update(&bytes);
+    }
+    if hash
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>()
+        != digest
+    {
+        return Err(EXISTS);
+    }
+    Ok(())
+}
+
+/// Internal storage boundary. Caller holds the authorized publication transaction/GC marker.
+/// Never expose `target` or `key` as an unauthenticated write endpoint.
+pub async fn put(
+    url: &str,
+    target: &str,
+    key: &str,
+    source: std::fs::File,
+    encrypt: bool,
+) -> Result<(), ApiError> {
+    // Upload keys are immutable IDs; other internal key families qualify with their owning domain.
+    if uuid::Uuid::parse_str(key).is_err() {
+        return Err(CHANGED);
+    }
+    let options = sqlx::postgres::PgConnectOptions::from_str(url)
+        .map_err(|_| UNAVAILABLE)?
+        .disable_statement_logging()
+        .application_name("lumen-rust-storage-writer");
+    // A session advisory lock spans the committed reservation. This connection must never be pooled.
+    let mut db = tokio::time::timeout(Duration::from_secs(3), PgConnection::connect_with(&options))
+        .await
+        .map_err(|_| UNAVAILABLE)?
+        .map_err(|_| UNAVAILABLE)?;
+    sqlx::raw_sql("SET statement_timeout='5s'; SET lock_timeout='2s'; SET idle_in_transaction_session_timeout='15s'").execute(&mut db).await?;
+    let row = sqlx::query("SELECT kind,checked_at IS NOT NULL AS checked,config_cipher,encryption_enabled,budget_bytes,reserve_bytes,reserve_percent FROM storage_targets WHERE id=$1")
+        .bind(target).fetch_optional(&mut db).await?.ok_or(UNAVAILABLE)?;
+    let mut location = Location {
+        target: target.into(),
+        key: key.into(),
+        kind: row.try_get("kind")?,
+        checked: row.try_get("checked")?,
+        config: row.try_get("config_cipher")?,
+        header: None,
+    };
+    let cfg = config(location.config.as_deref())?;
+    if !matches!(location.kind.as_str(), "local" | "filesystem" | "s3") {
+        return Err(UNAVAILABLE);
+    }
+    let dedicated = std::env::var("LUMEN_EXTERNAL_CONTENT_ONLY").as_deref() == Ok("true");
+    let local = if location.kind != "s3" {
+        Some(local_target(&location, &cfg, dedicated, true)?)
+    } else {
+        if dedicated && !location.checked {
+            return Err(UNAVAILABLE);
+        }
+        None
+    };
+    let resource = match &local {
+        Some((dir, _)) => format!(
+            "filesystem:{}",
+            rustix::fs::fstat(dir).map_err(|_| UNAVAILABLE)?.st_dev
+        ),
+        None => format!("s3:{target}"),
+    };
+    let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtextextended($1,0))")
+        .bind(resource)
+        .fetch_one(&mut db)
+        .await?;
+    if !locked {
+        return Err(ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Speicher ist beschäftigt. Bitte später erneut versuchen.",
+        ));
+    }
+    let mut source = tokio::fs::File::from_std(source);
+    if !source.metadata().await.map_err(io_error)?.is_file() {
+        return Err(CHANGED);
+    }
+    let (size, sha) = digest(&mut source).await?;
+    let item =
+        sqlx::query("SELECT size,sha256,header FROM storage_objects WHERE target_id=$1 AND key=$2")
+            .bind(target)
+            .bind(key)
+            .fetch_optional(&mut db)
+            .await?;
+    if let Some(item) = &item {
+        if item.try_get::<i64, _>("size")? != size as i64
+            || item.try_get::<String, _>("sha256")? != sha
+        {
+            return Err(EXISTS);
+        }
+        location.header = item.try_get("header")?;
+        if encrypt && location.header.is_none() {
+            return Err(EXISTS);
+        }
+        match verify(&location, size, &sha).await {
+            Ok(()) => return Ok(()),
+            Err(error) if error.0 == StatusCode::NOT_FOUND => (),
+            Err(error) => return Err(error),
+        }
+    } else if encrypt || row.try_get::<bool, _>("encryption_enabled")? {
+        location.header = Some(header(size)?.to_vec());
+    }
+    let used:i64 = sqlx::query_scalar("SELECT coalesce(sum(size+CASE WHEN header IS NULL THEN 0 ELSE 48+16*greatest(1,(size+65535)/65536) END),0)::bigint FROM storage_objects WHERE target_id=$1")
+        .bind(target).fetch_one(&mut db).await?;
+    let needed = size
+        + if location.header.is_some() {
+            48 + size.div_ceil(65536).max(1) * 16
+        } else {
+            0
+        };
+    if item.is_none()
+        && (used as u64).saturating_add(needed) > row.try_get::<i64, _>("budget_bytes")? as u64
+    {
+        return Err(RESERVE);
+    }
+    if let Some((dir, _)) = &local {
+        let stats = rustix::fs::fstatvfs(dir).map_err(|_| UNAVAILABLE)?;
+        let reserve = (row.try_get::<i64, _>("reserve_bytes")? as u64).max(
+            stats.f_blocks * stats.f_frsize * row.try_get::<i32, _>("reserve_percent")? as u64
+                / 100,
+        );
+        if stats.f_bavail * stats.f_frsize < needed.saturating_add(reserve) {
+            return Err(RESERVE);
+        }
+    }
+    if item.is_none() {
+        sqlx::query(
+            "INSERT INTO storage_objects(target_id,key,size,sha256,header) VALUES($1,$2,$3,$4,$5)",
+        )
+        .bind(target)
+        .bind(key)
+        .bind(size as i64)
+        .bind(&sha)
+        .bind(&location.header)
+        .execute(&mut db)
+        .await?;
+    }
+    let context = format!("{target}/{key}");
+    if let Some((dir, name)) = local {
+        let path = format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&dir));
+        let temporary = tempfile::Builder::new()
+            .prefix(".upload-")
+            .tempfile_in(path)
+            .map_err(io_error)?;
+        let mut output = tokio::fs::File::from_std(temporary.reopen().map_err(io_error)?);
+        if let Some(raw) = &location.header {
+            encode(&mut source, &mut output, raw, context.as_bytes(), &sha).await?;
+        } else {
+            tokio::io::copy(&mut source, &mut output)
+                .await
+                .map_err(io_error)?;
+            output.sync_all().await.map_err(io_error)?;
+        }
+        let basename = temporary.path().file_name().ok_or(UNAVAILABLE)?;
+        match linkat(&dir, basename, &dir, name, AtFlags::empty()) {
+            Ok(()) => rustix::fs::fsync(&dir).map_err(|_| UNAVAILABLE)?,
+            Err(error) if error == rustix::io::Errno::EXIST => (),
+            Err(error) => return Err(io_error(error.into())),
+        }
+    } else {
+        let (store, path) = s3_target(&location, &cfg)?;
+        let mut prepared =
+            Prepared::new(&mut source, location.header.as_deref(), context.as_bytes()).await?;
+        let result = s3_create(&store, &path, &cfg, &mut prepared, &sha).await;
+        if result.is_err() {
+            // Completion can succeed despite a lost reply. Readback decides, never overwrite/replay.
+            if verify(&location, size, &sha).await.is_ok() {
+                return Ok(());
+            }
+            result?;
+        }
+    }
+    verify(&location, size, &sha).await
+}
+
+async fn s3_create(
+    store: &object_store::aws::AmazonS3,
+    path: &object_store::path::Path,
+    cfg: &Value,
+    source: &mut Prepared<'_>,
+    expected_sha: &str,
+) -> Result<(), ApiError> {
+    let size = source.size;
+    if size <= 8 * 1024 * 1024 {
+        let bytes = source.read(0, size as usize).await?;
+        if digest(source.source).await?.1 != expected_sha {
+            return Err(CHANGED);
+        }
+        return store
+            .put_opts(
+                path,
+                bytes.into(),
+                PutOptions {
+                    mode: PutMode::Create,
+                    ..Default::default()
+                },
+            )
+            .await
+            .map(|_| ())
+            .map_err(|error| match error {
+                object_store::Error::AlreadyExists { .. }
+                | object_store::Error::Precondition { .. } => EXISTS,
+                _ => UNAVAILABLE,
+            });
+    }
+    let part_size = (8 * 1024 * 1024u64).max(size.div_ceil(10000));
+    // shortcut: bounded part buffer; larger-than-312-GiB uploads need a streaming part transport.
+    if part_size > 32 * 1024 * 1024 {
+        return Err(ApiError(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Datei überschreitet die sichere Multipart-Grenze.",
+        ));
+    }
+    let id = store
+        .create_multipart(path)
+        .await
+        .map_err(|_| UNAVAILABLE)?;
+    let result = async {
+        let mut parts = Vec::new();
+        let mut offset = 0;
+        while offset < size {
+            let data = source
+                .read(offset, (size - offset).min(part_size) as usize)
+                .await?;
+            offset += data.len() as u64;
+            parts.push(
+                store
+                    .put_part(path, &id, parts.len(), data.into())
+                    .await
+                    .map_err(|_| UNAVAILABLE)?,
+            );
+        }
+        if digest(source.source).await?.1 != expected_sha {
+            return Err(CHANGED);
+        }
+        complete(store, path, cfg, &id, &parts).await
+    }
+    .await;
+    if result.is_err() {
+        let _ = store.abort_multipart(path, &id).await;
+    }
+    result
+}
+
+async fn complete(
+    store: &object_store::aws::AmazonS3,
+    path: &object_store::path::Path,
+    cfg: &Value,
+    id: &str,
+    parts: &[PartId],
+) -> Result<(), ApiError> {
+    let mut xml = String::from("<CompleteMultipartUpload>");
+    for (i, part) in parts.iter().enumerate() {
+        xml.push_str(&format!(
+            "<Part><PartNumber>{}</PartNumber><ETag>{}</ETag></Part>",
+            i + 1,
+            quick_xml::escape::escape(&part.content_id)
+        ));
+    }
+    xml.push_str("</CompleteMultipartUpload>");
+    let mut url = reqwest::Url::parse(cfg["endpoint"].as_str().ok_or(UNAVAILABLE)?)
+        .map_err(|_| UNAVAILABLE)?;
+    {
+        let mut segments = url.path_segments_mut().map_err(|_| UNAVAILABLE)?;
+        segments
+            .pop_if_empty()
+            .push(cfg["bucket"].as_str().ok_or(UNAVAILABLE)?);
+        for part in path.as_ref().split('/') {
+            segments.push(part);
+        }
+    }
+    url.query_pairs_mut().append_pair("uploadId", id);
+    let mut request = Request::builder()
+        .method("POST")
+        .uri(url.as_str())
+        .header("if-none-match", "*")
+        .header("content-type", "application/xml")
+        .body(HttpRequestBody::from(xml))
+        .map_err(|_| UNAVAILABLE)?;
+    let credential = store
+        .credentials()
+        .get_credential()
+        .await
+        .map_err(|_| UNAVAILABLE)?;
+    AwsAuthorizer::new(
+        &credential,
+        "s3",
+        cfg["region"].as_str().ok_or(UNAVAILABLE)?,
+    )
+    .try_authorize(&mut request, None)
+    .map_err(|_| UNAVAILABLE)?;
+    let response = tokio::time::timeout(
+        Duration::from_secs(30),
+        HttpClient::new(connector()?.0).execute(request),
+    )
+    .await
+    .map_err(|_| UNAVAILABLE)?
+    .map_err(|_| UNAVAILABLE)?;
+    if response.status() == StatusCode::PRECONDITION_FAILED {
+        return Err(EXISTS);
+    }
+    if response.status() != StatusCode::OK {
+        return Err(UNAVAILABLE);
+    }
+    let mut stream = response.into_body().bytes_stream();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|_| UNAVAILABLE)?;
+        if bytes.len() + chunk.len() > 65536 {
+            return Err(UNAVAILABLE);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    // S3 can return HTTP 200 with an Error body. Require the actual success root and valid XML.
+    let mut reader = quick_xml::Reader::from_reader(bytes.as_slice());
+    let mut root = false;
+    let mut closed = false;
+    loop {
+        match reader.read_event().map_err(|_| UNAVAILABLE)? {
+            quick_xml::events::Event::Start(e) if !root => {
+                if e.local_name().as_ref() != b"CompleteMultipartUploadResult" {
+                    return Err(UNAVAILABLE);
+                }
+                root = true;
+            }
+            quick_xml::events::Event::End(e)
+                if e.local_name().as_ref() == b"CompleteMultipartUploadResult" =>
+            {
+                closed = true
+            }
+            quick_xml::events::Event::Eof => break,
+            _ => (),
+        }
+    }
+    if !root || !closed {
+        return Err(UNAVAILABLE);
+    }
+    Ok(())
+}

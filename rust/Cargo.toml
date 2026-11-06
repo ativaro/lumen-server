@@ -7,7 +7,7 @@ license-file = "../LICENSE"
 publish = false
 
 [dependencies]
-axum = { version = "=0.8.9", default-features = false, features = ["http1", "tokio", "json", "query", "matched-path"] }
+axum = { version = "=0.8.9", default-features = false, features = ["http1", "tokio", "json", "query", "matched-path", "multipart"] }
 tokio = { version = "=1.54.1", features = ["macros", "rt-multi-thread", "net", "signal", "time", "sync", "fs", "io-util"] }
 sqlx = { version = "=0.9.0", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-ring-native-roots", "uuid", "json"] }
 sha2 = "=0.11.1"
@@ -26,6 +26,7 @@ percent-encoding = "=2.3.2"
 tempfile = "=3.27.0"
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider", "stream"] }
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+quick-xml = "=0.41.0"
 
 [lints.rust]
 unsafe_code = "forbid"

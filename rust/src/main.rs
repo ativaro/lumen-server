@@ -60,12 +60,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
         _ = interrupt.recv() => {},
     }
     let _ = stop.send(());
-    tokio::time::timeout(Duration::from_secs(10), &mut serving)
-        .await
-        .map_err(|_| "Shutdown drain exceeded 10 seconds")??;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        (&mut serving).await?;
+        if let Some(database) = database {
+            database.close().await;
+        }
+        Ok::<(), std::io::Error>(())
+    })
+    .await
+    .map_err(|_| "Shutdown drain exceeded 10 seconds")??;
     eprintln!("lumen-backend stopped mode={mode}");
-    if let Some(database) = database {
-        database.close().await;
-    }
     Ok(())
 }

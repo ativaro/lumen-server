@@ -11,7 +11,7 @@ use sqlx::Row;
 
 use crate::access::{Database, Device, Error, Scope};
 
-pub(crate) struct ApiError(pub StatusCode, pub &'static str);
+pub struct ApiError(pub StatusCode, pub &'static str);
 
 impl From<Error> for ApiError {
     fn from(value: Error) -> Self {
@@ -84,7 +84,10 @@ pub fn router(database: Database) -> Router {
         )
         .route(
             "/api/files",
-            get(crate::drive_listing::files).head(not_allowed),
+            get(crate::drive_listing::files)
+                .head(not_allowed)
+                .post(crate::file_upload::upload)
+                .layer(axum::extract::DefaultBodyLimit::disable()),
         )
         .route(
             "/api/file-folders",
@@ -129,6 +132,10 @@ async fn boundaries(request: Request, next: Next) -> Response {
     let method = match request.method().as_str() {
         "GET" => "GET",
         "HEAD" => "HEAD",
+        "POST" => "POST",
+        "PUT" => "PUT",
+        "PATCH" => "PATCH",
+        "DELETE" => "DELETE",
         _ => "OTHER",
     };
     let (mut response, pool_ms) = crate::telemetry::POOL_MS

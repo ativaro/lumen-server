@@ -22,20 +22,20 @@ pub(crate) const DAMAGED: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
     "Speicherobjekt beschädigt oder Schlüssel nicht verfügbar.",
 );
-const UNAVAILABLE: ApiError = ApiError(
+pub(crate) const UNAVAILABLE: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
     "Speicherziel nicht erreichbar oder nicht beschreibbar. Verbindung und Berechtigungen prüfen.",
 );
 const MISSING: ApiError = ApiError(StatusCode::NOT_FOUND, "Datei nicht erreichbar.");
 
 #[derive(Debug)]
-struct Connector(reqwest::Client);
+pub(crate) struct Connector(pub(crate) reqwest::Client);
 impl object_store::client::HttpConnector for Connector {
     fn connect(&self, _: &ClientOptions) -> object_store::Result<object_store::client::HttpClient> {
         Ok(object_store::client::HttpClient::new(self.0.clone()))
     }
 }
-fn connector() -> Result<Connector, ApiError> {
+pub(crate) fn connector() -> Result<Connector, ApiError> {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     if CLIENT.get().is_none() {
         let _ = rustls::crypto::ring::default_provider().install_default();
@@ -77,7 +77,21 @@ fn secret() -> Result<String, ApiError> {
     Ok(value)
 }
 
-fn config(cipher: Option<&str>) -> Result<Value, ApiError> {
+pub(crate) fn object_cipher(header: &[u8], context: &[u8]) -> Result<aead::LessSafeKey, ApiError> {
+    if header.len() != HEADER as usize || &header[..8] != b"LUMOBJ01" {
+        return Err(DAMAGED);
+    }
+    let info = [b"lumen-object-v1\0".as_slice(), context].concat();
+    let salt = hkdf::Salt::new(hkdf::HKDF_SHA256, &header[16..]);
+    let prk = salt.extract(secret()?.as_bytes());
+    let key = aead::UnboundKey::from(
+        prk.expand(&[&info], &aead::AES_256_GCM)
+            .map_err(|_| DAMAGED)?,
+    );
+    Ok(aead::LessSafeKey::new(key))
+}
+
+pub(crate) fn config(cipher: Option<&str>) -> Result<Value, ApiError> {
     let Some(cipher) = cipher.filter(|s| !s.is_empty()) else {
         return Ok(serde_json::json!({}));
     };
@@ -99,11 +113,12 @@ fn open_dir(path: impl rustix::path::Arg) -> Result<OwnedFd, ApiError> {
     .map_err(|_| UNAVAILABLE)
 }
 
-fn local_file(
+pub(crate) fn local_target(
     location: &Location,
     config: &Value,
     dedicated: bool,
-) -> Result<std::fs::File, ApiError> {
+    create: bool,
+) -> Result<(OwnedFd, String), ApiError> {
     let data = PathBuf::from(env::var_os("LUMEN_DATA").unwrap_or_else(|| ".runtime/data".into()));
     let (directory, name) = if location.kind == "local" {
         if dedicated {
@@ -111,6 +126,14 @@ fn local_file(
                 StatusCode::CONFLICT,
                 "Bitte zuerst zusätzlichen geprüften Speicher für Vault und Sicherungen einrichten.",
             ));
+        }
+        if create {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(data.join("files"))
+                .map_err(|_| UNAVAILABLE)?;
         }
         (open_dir(data.join("files"))?, location.key.clone())
     } else if location.kind == "filesystem" {
@@ -148,6 +171,22 @@ fn local_file(
                 "Speicherkennung fehlt oder stimmt nicht. Kein lokaler Ersatzspeicher wird verwendet.",
             ));
         }
+        if create {
+            if location.target.is_empty()
+                || location.target.contains('/')
+                || location.target.contains("..")
+            {
+                return Err(UNAVAILABLE);
+            }
+            if let Err(error) = rustix::fs::mkdirat(
+                &directory,
+                location.target.as_str(),
+                Mode::from_raw_mode(0o700),
+            ) && error != rustix::io::Errno::EXIST
+            {
+                return Err(UNAVAILABLE);
+            }
+        }
         let child = openat(
             &directory,
             location.target.as_str(),
@@ -176,6 +215,15 @@ fn local_file(
     } else {
         return Err(UNAVAILABLE);
     };
+    Ok((directory, name))
+}
+
+fn local_file(
+    location: &Location,
+    config: &Value,
+    dedicated: bool,
+) -> Result<std::fs::File, ApiError> {
+    let (directory, name) = local_target(location, config, dedicated, false)?;
     // Walk relative components by descriptor; neither a symlink nor an absolute key escapes the root.
     let mut directory = directory;
     let parts: Vec<_> = name.split('/').collect();
@@ -206,6 +254,53 @@ fn local_file(
         return Err(MISSING);
     }
     Ok(file)
+}
+
+pub(crate) fn s3_target(
+    location: &Location,
+    config: &Value,
+) -> Result<(object_store::aws::AmazonS3, object_store::path::Path), ApiError> {
+    let endpoint = field(config, "endpoint")?;
+    if !env::var("LUMEN_STORAGE_S3_ORIGINS")
+        .unwrap_or_default()
+        .split(',')
+        .any(|s| !s.trim().is_empty() && s.trim().trim_end_matches('/') == endpoint)
+    {
+        return Err(ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "S3-Adresse ist nicht mehr freigegeben.",
+        ));
+    }
+    let store = AmazonS3Builder::new()
+        .with_endpoint(endpoint)
+        .with_region(field(config, "region")?)
+        .with_bucket_name(field(config, "bucket")?)
+        .with_access_key_id(field(config, "access_key")?)
+        .with_secret_access_key(field(config, "secret_key")?)
+        .with_virtual_hosted_style_request(false)
+        .with_http_connector(connector()?)
+        .with_client_options(
+            ClientOptions::new()
+                .with_allow_http(endpoint.starts_with("http://"))
+                .with_connect_timeout(Duration::from_secs(5))
+                .with_timeout(Duration::from_secs(30))
+                .with_pool_max_idle_per_host(8),
+        )
+        .with_retry(RetryConfig {
+            max_retries: 2,
+            retry_timeout: Duration::from_secs(30),
+            ..Default::default()
+        })
+        .build()
+        .map_err(|_| UNAVAILABLE)?;
+    let prefix = config["prefix"].as_str().unwrap_or("");
+    let name = [prefix, "lumen", &location.target, &location.key]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("/");
+    let path = object_store::path::Path::parse(name).map_err(|_| UNAVAILABLE)?;
+    Ok((store, path))
 }
 
 enum Raw {
@@ -352,46 +447,7 @@ impl Object {
         }
         let config = config(location.config.as_deref())?;
         let (raw, length) = if location.kind == "s3" {
-            let endpoint = field(&config, "endpoint")?;
-            if !env::var("LUMEN_STORAGE_S3_ORIGINS")
-                .unwrap_or_default()
-                .split(',')
-                .any(|s| !s.trim().is_empty() && s.trim().trim_end_matches('/') == endpoint)
-            {
-                return Err(ApiError(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "S3-Adresse ist nicht mehr freigegeben.",
-                ));
-            }
-            let store = AmazonS3Builder::new()
-                .with_endpoint(endpoint)
-                .with_region(field(&config, "region")?)
-                .with_bucket_name(field(&config, "bucket")?)
-                .with_access_key_id(field(&config, "access_key")?)
-                .with_secret_access_key(field(&config, "secret_key")?)
-                .with_virtual_hosted_style_request(false)
-                .with_http_connector(connector()?)
-                .with_client_options(
-                    ClientOptions::new()
-                        .with_allow_http(endpoint.starts_with("http://"))
-                        .with_connect_timeout(Duration::from_secs(5))
-                        .with_timeout(Duration::from_secs(30))
-                        .with_pool_max_idle_per_host(8),
-                )
-                .with_retry(RetryConfig {
-                    max_retries: 2,
-                    retry_timeout: Duration::from_secs(30),
-                    ..Default::default()
-                })
-                .build()
-                .map_err(|_| UNAVAILABLE)?;
-            let prefix = config["prefix"].as_str().unwrap_or("");
-            let name = [prefix, "lumen", &location.target, &location.key]
-                .into_iter()
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join("/");
-            let path = object_store::path::Path::parse(name).map_err(|_| UNAVAILABLE)?;
+            let (store, path) = s3_target(&location, &config)?;
             let meta = store.head(&path).await.map_err(|e| {
                 if matches!(e, object_store::Error::NotFound { .. }) {
                     MISSING
@@ -445,16 +501,9 @@ impl Object {
                 return Err(DAMAGED);
             }
             let context = format!("{}/{}", location.target, location.key).into_bytes();
-            let info = [b"lumen-object-v1\0".as_slice(), &context].concat();
-            let salt = hkdf::Salt::new(hkdf::HKDF_SHA256, &header[16..]);
-            let prk = salt.extract(secret()?.as_bytes());
-            let key = aead::UnboundKey::from(
-                prk.expand(&[&info], &aead::AES_256_GCM)
-                    .map_err(|_| DAMAGED)?,
-            );
             result.size = size;
             result.encryption = Some(Encryption {
-                key: aead::LessSafeKey::new(key),
+                key: object_cipher(header, &context)?,
                 header: header.clone(),
                 context,
                 cached: None,

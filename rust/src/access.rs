@@ -9,6 +9,8 @@ use sqlx::{
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
+mod upload;
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
     Login,
@@ -250,6 +252,8 @@ impl RequestTransaction {
 pub struct Database {
     pool: PgPool,
     origin: String,
+    storage_url: String,
+    upload_slots: std::sync::Arc<tokio::sync::Semaphore>,
 }
 
 pub(crate) struct PdfReadSlot {
@@ -388,6 +392,8 @@ impl Database {
         Ok(Self {
             pool,
             origin: origin.to_owned(),
+            storage_url: url.to_owned(),
+            upload_slots: std::sync::Arc::new(tokio::sync::Semaphore::new(2)),
         })
     }
 
