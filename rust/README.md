@@ -1,6 +1,6 @@
 # Rust backend — R05 read-route qualification in progress
 
-This Linux package implements thirteen of the fifteen R05 read routes for local
+This Linux package implements all fifteen R05 read routes for local
 qualification. **Production ownership remains with Python** until the complete
 Drive read contract and R06 gates pass. There is no Python forwarding or fallback
 inside Rust. Unimplemented paths return 404; no queue job has moved.
@@ -8,8 +8,8 @@ inside Rust. Unimplemented paths return 404; no queue job has moved.
 Implemented GET routes: `/api/me`, `/api/drive/browse`, `/api/drive/inventory`,
 `/api/files`, `/api/file-folders`, `/api/file-destinations`, `/api/files-storage`,
 `/bridge/drive/inventory`, `/bridge/drive/search`, and `/api/files/{identity}`
-with `/access`, `/activity` and `/versions`. The two remaining routes are
-web/native file content. Do not
+with `/access`, `/activity`, `/versions` and `/content`, plus
+`/bridge/drive/files/{identity}/content`. Do not
 route `/api/*` or the entire Drive area to this candidate.
 
 ```
@@ -26,7 +26,8 @@ on loopback. API requires `LUMEN_DATABASE_URL` and `LUMEN_ORIGIN`; `/readyz` che
 the real database with a one-second bound. Worker mode still reports only process
 readiness and needs no credentials. No model/provider is contacted. SIGINT and
 SIGTERM stop accepting work and allow at most ten seconds to drain; a forced
-expiry exits nonzero. There are no child processes or background jobs yet.
+expiry exits nonzero. Download tasks live only for their response; no queue jobs
+or child processes have moved.
 
 Axum 0.8.9 and Tokio 1.54.1 are exact dependencies; Cargo.lock binds transitives.
 The Docker build pins Rust 1.99.1 and Debian by image digest. It starts from a
@@ -35,7 +36,8 @@ texts and their lock hash are in `../licenses/rust/manifest.json`; the build add
 standard-library notices from the pinned compiler. The R04 library now uses SQLx
 0.9.0 (PostgreSQL/Tokio/rustls only), SHA-256, constant-time CSRF comparison and
 UUIDs. Optional MySQL/SQLite/macros appear in Cargo's lock/metadata inventory but
-are not compiled. Reqwest is not installed ahead of its use.
+are not compiled. Object Store and Reqwest now implement S3 reads, using the same
+ring provider as SQLx. No AWS-LC/OpenSSL implementation is added alongside it.
 
 ## Request boundary
 
@@ -48,7 +50,8 @@ pairing, login or second-factor flow has moved; no schema/data migration exists.
 
 Privileged operations are fixed identity queries, the actor-bound backup-size
 aggregate, a visible Code result's project membership lock, and name resolution
-for RLS-visible file members/share recipients. None accepts arbitrary SQL or a
+for RLS-visible file members/share recipients, the storage locator of an
+actor-visible file, and the two existing global PDF reader slots. None accepts arbitrary SQL or a
 caller-selected actor. They restore `lumen_app` before returning; failures roll
 back the request. Backup paths, device keys and a global user directory are never
 returned.
@@ -61,6 +64,8 @@ superuser nor RLS-bypass. A dropped transaction rolls back. Pool return resets
 role/settings and rejects connections that retain an actor. Statements are
 bounded to five seconds, lock waits to two, idle transactions to fifteen.
 Close/drop the transaction before unrelated provider/network work.
+The PDF slot is the sole exception: it holds only a global advisory lock, never
+actor rows; its idle timeout is disabled until the bounded response drops it.
 
 `Scope::Profile` is exclusively the identity/logout boundary. `Scope::Area`
 checks primary app grants; neither replaces a route's method/object-specific
@@ -72,6 +77,46 @@ versions, length and SHA-256. Those policies move with each route (R05
 onward); the access module is not a complete port of desktop/mobile
 allowlists. Do not expose generic SQL or the private pool to handlers. Original
 query errors and credentials are not returned or logged by this layer.
+
+## File bytes
+
+`file_content` and `file_storage` read the existing plaintext and authenticated
+LUMOBJ01/AES-256-GCM objects, including the existing Fernet-encrypted storage
+configuration. They do not migrate or rewrite data. The process needs the same
+`LUMEN_SECRET_KEY`, `LUMEN_DATA`, deployment-allowlisted `LUMEN_STORAGE_ROOTS` and
+`LUMEN_STORAGE_S3_ORIGINS`; bound PDFs also require `LUMEN_COMPOSE_SCRATCH` on a
+separate volume with at least 256 MiB free. There is no local storage fallback.
+
+Filesystem opens use directory descriptors, regular-file checks and NOFOLLOW;
+S3 uses explicit credentials/region, path-style keys, a shared HTTP pool,
+five-second connect/30-second request timeouts, at most two retries and no
+redirects. S3 ranged reads are pinned to the HEAD ETag, check returned ranges and
+lengths, and retain at most one 4 MiB cache. Decryption retains one 64 KiB record;
+response chunks are at most 128 KiB with a one-item channel. Catalogue headers,
+lengths, record tags and object identity are authenticated before release.
+
+Single Range/If-Range, ETag, 416 and safe inline MIME contracts match Python.
+Bound results are checked against their saved hash before headers; PDF snapshots
+use the same two PostgreSQL reader slots as Python and an unlinked external spool.
+Preparation is bounded to 120 seconds, a PDF response to 180 seconds. Client
+disconnect drops the source, spool, and reader slot. Synchronous filesystem
+syscalls still depend on the host's mount timeout; no real NAS outage was claimed.
+
+Fresh authority and exact file/task bindings are checked after storage I/O and
+before every chunk. This also covers ordinary owner/device reads, extending
+revocation protection beyond Python's shared/bound-file-only validation. Bytes
+already validated and queued in bounded transport buffers cannot be recalled.
+No database actor transaction remains open while waiting for network/storage.
+
+`tests/test_rust_content.py` compares real Rust HTTP bytes/headers against Python
+on synthetic browser/native/mobile/Inbox sessions. Python produces the objects;
+the same tests cover local/filesystem storage and a local Moto S3 service. The
+six S3 transport cases also run against the existing isolated MinIO test image
+to verify actual signed requests, with per-test buckets removed afterwards.
+No production bucket is used. A controlled HTTP server checks ETag conditions, malformed
+ranges/bodies, redirect denial, and revocation during an in-flight storage read.
+Long response tests cover user/session/device/share revocation, disconnects and
+PDF slot/spool cleanup. Real client/staging/performance acceptance remains separate.
 
 `tests/test_rust_access.py` uses the existing disposable-DB runner and real
 Python-issued browser/desktop/mobile sessions. It passes a mode-0600 fixture to

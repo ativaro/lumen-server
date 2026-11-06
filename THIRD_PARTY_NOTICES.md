@@ -506,6 +506,13 @@ SQLx 0.9.0, SHA-2 0.11.1 and UUID 1.29.0 (MIT OR Apache-2.0), and Subtle 2.6.1
 (BSD-3-Clause). Serde 1.0.229 and Serde JSON 1.0.154 (MIT OR Apache-2.0)
 serialize API responses. UUID v5 uses sha1_smol 1.0.1 (MIT OR Apache-2.0)
 to preserve existing result identifiers; content integrity uses SHA-256.
+File reading adds Object Store 0.14.1 (MIT OR Apache-2.0), Reqwest 0.13.5
+(MIT OR Apache-2.0), Rustls 0.23.46 (Apache-2.0 OR ISC OR MIT), ring 0.17.14
+(Apache-2.0 AND ISC), rustix 1.1.5 (Apache-2.0 OR Apache-2.0 WITH
+LLVM-exception OR MIT), and Fernet 0.2.2 (MPL-2.0). The unmodified Fernet source
+archive is included at `licenses/rust/sources/fernet-0.2.2.crate`; its license
+applies to those files. Base64, percent-encoding, tempfile and tokio-stream
+retain their original notices and exact resolved versions in the manifest.
 Exact resolved versions, declared expressions and original notice texts
 are supplied in `licenses/rust/manifest.json` and the referenced files. Rust
 standard-library notices are copied from the pinned Rust 1.99.1 build image.

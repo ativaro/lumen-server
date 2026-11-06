@@ -1,0 +1,498 @@
+//! The two existing content contracts; bounded reads recheck authority before releasing bytes.
+use std::{
+    collections::HashMap,
+    os::{fd::AsRawFd, unix::fs::MetadataExt},
+    path::PathBuf,
+    time::Duration,
+};
+
+use axum::{
+    body::{Body, Bytes},
+    extract::{MatchedPath, Path, Query, State},
+    http::{HeaderMap, Method, StatusCode, Uri},
+    response::{IntoResponse, Response},
+};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use tokio::{io::AsyncWriteExt, sync::mpsc};
+use uuid::Uuid;
+
+use crate::{
+    access::{Database, PdfReadSlot, Scope},
+    api::{ApiError, invalid, reject_retired_scope},
+    file_read,
+    file_storage::{DAMAGED, Location, Object},
+};
+
+const CHANGED: ApiError = ApiError(
+    StatusCode::CONFLICT,
+    "Die Ergebnisdatei wurde während des Lesens geändert oder entzogen.",
+);
+const PDF_BUSY: ApiError = ApiError(
+    StatusCode::SERVICE_UNAVAILABLE,
+    "Die PDF-Vorschau ist beschäftigt. Bitte erneut versuchen.",
+);
+const QUOTE: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'~')
+    .remove(b'/');
+const FIELDS: &[&str] = &[
+    "id",
+    "family",
+    "version",
+    "revision",
+    "purpose",
+    "author_id",
+    "data_owner",
+    "mime",
+    "current",
+    "trashed",
+    "size",
+    "sha256",
+    "storage_target",
+    "storage_key",
+];
+
+struct Reader {
+    database: Database,
+    headers: HeaderMap,
+    identity: Uuid,
+    bridge: bool,
+}
+impl Reader {
+    async fn inspect(
+        &self,
+        storage: bool,
+    ) -> Result<(Value, bool, Option<Uuid>, Option<Location>), ApiError> {
+        let mut request = if self.bridge {
+            self.database.begin_device(&self.headers, "drive").await?
+        } else {
+            self.database
+                .begin(
+                    &self.headers,
+                    &Method::GET,
+                    Scope::File { inbox_copy: true },
+                )
+                .await?
+        };
+        if self.bridge {
+            let purpose: String = sqlx::query_scalar("SELECT purpose FROM files WHERE id=$1")
+                .bind(self.identity)
+                .fetch_optional(request.connection())
+                .await?
+                .ok_or(ApiError(StatusCode::NOT_FOUND, "Datei nicht gefunden."))?;
+            if purpose != "user" {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "Diese Datei gehört zu einer Lumen-App. Für Änderungen zuerst in Drive speichern.",
+                ));
+            }
+        } else {
+            file_read::authorize(&mut request, self.identity, true).await?;
+        }
+        let binding = file_read::binding(&mut request, self.identity).await?;
+        let (row, bound) =
+            file_read::file(&mut request, self.identity, binding, self.database.origin()).await?;
+        file_read::same_binding(&mut request, self.identity, binding).await?;
+        let location = if storage {
+            Some(request.file_storage(self.identity).await?)
+        } else {
+            None
+        };
+        request.commit().await?;
+        Ok((row, bound, binding, location))
+    }
+    async fn validate(
+        &self,
+        row: &Value,
+        bound: bool,
+        binding: Option<Uuid>,
+    ) -> Result<(), ApiError> {
+        let (current, current_bound, current_binding, _) = self.inspect(false).await?;
+        if current_bound != bound
+            || current_binding != binding
+            || FIELDS.iter().any(|key| current[*key] != row[*key])
+        {
+            return Err(CHANGED);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct Range {
+    start: u64,
+    end: u64,
+    partial: bool,
+}
+fn range(
+    size: u64,
+    requested: Option<&str>,
+    if_range: Option<&str>,
+    etag: &str,
+) -> Result<Range, ()> {
+    let mut result = Range {
+        start: 0,
+        end: size,
+        partial: false,
+    };
+    if let Some(value) = requested
+        .filter(|s| !s.is_empty())
+        .filter(|_| if_range.is_none_or(|s| s.is_empty() || s == etag))
+    {
+        let (start, end) = value
+            .strip_prefix("bytes=")
+            .and_then(|s| s.split_once('-'))
+            .ok_or(())?;
+        if size == 0
+            || (start.is_empty() && end.is_empty())
+            || !start.bytes().all(|b| b.is_ascii_digit())
+            || !end.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Err(());
+        }
+        // Saturating parses retain Python's arbitrary-length suffix/end semantics.
+        let number = |s: &str| {
+            s.bytes().fold(0_u64, |n, b| {
+                n.saturating_mul(10).saturating_add((b - b'0') as u64)
+            })
+        };
+        if start.is_empty() {
+            let suffix = number(end);
+            if suffix == 0 {
+                return Err(());
+            }
+            result.start = size.saturating_sub(suffix);
+        } else {
+            result.start = number(start);
+            if !end.is_empty() {
+                result.end = number(end).saturating_add(1).min(size);
+            }
+            if result.start >= result.end {
+                return Err(());
+            }
+        }
+        result.partial = true;
+    }
+    Ok(result)
+}
+
+fn scratch_file() -> Result<std::fs::File, ApiError> {
+    let path = PathBuf::from(std::env::var_os("LUMEN_COMPOSE_SCRATCH").ok_or(DAMAGED)?);
+    let data =
+        PathBuf::from(std::env::var_os("LUMEN_DATA").unwrap_or_else(|| ".runtime/data".into()));
+    if !path.is_absolute()
+        || path.canonicalize().map_err(|_| DAMAGED)? != path
+        || path.ancestors().any(|p| p.is_symlink())
+    {
+        return Err(DAMAGED);
+    }
+    let dir = rustix::fs::open(
+        &path,
+        rustix::fs::OFlags::RDONLY
+            | rustix::fs::OFlags::DIRECTORY
+            | rustix::fs::OFlags::NOFOLLOW
+            | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )
+    .map_err(|_| DAMAGED)?;
+    let stat = rustix::fs::fstatvfs(&dir).map_err(|_| DAMAGED)?;
+    if rustix::fs::fstat(&dir).map_err(|_| DAMAGED)?.st_dev
+        == data.metadata().map_err(|_| DAMAGED)?.dev()
+        || stat.f_bavail.saturating_mul(stat.f_frsize) < 256 * 1024 * 1024
+    {
+        return Err(DAMAGED);
+    }
+    tempfile::tempfile_in(format!("/proc/self/fd/{}", dir.as_raw_fd())).map_err(|_| DAMAGED)
+}
+
+async fn verified(mut source: Object, row: &Value, pdf: bool) -> Result<Object, ApiError> {
+    let expected = row["size"].as_u64().ok_or(DAMAGED)?;
+    let limit = if pdf {
+        64 * 1024 * 1024
+    } else {
+        2 * 1024 * 1024
+    };
+    if pdf && (expected == 0 || expected > limit) {
+        return Err(ApiError(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Die PDF-Datei überschreitet die Lesegrenze.",
+        ));
+    }
+    if source.size != expected || source.size > limit {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Der Dateiinhalt stimmt nicht mit dieser Ergebnisfassung überein.",
+        ));
+    }
+    let mut file = if pdf {
+        Some(tokio::fs::File::from_std(
+            tokio::task::spawn_blocking(scratch_file)
+                .await
+                .map_err(|_| DAMAGED)??,
+        ))
+    } else {
+        None
+    };
+    let mut data = Vec::new();
+    let mut digest = Sha256::new();
+    let mut position = 0;
+    while position < source.size {
+        let chunk = source.read(position, 128 * 1024).await?;
+        if chunk.is_empty() {
+            return Err(DAMAGED);
+        }
+        position += chunk.len() as u64;
+        digest.update(&chunk);
+        if let Some(file) = file.as_mut() {
+            file.write_all(&chunk).await.map_err(|_| DAMAGED)?;
+        } else {
+            data.extend_from_slice(&chunk);
+        }
+    }
+    let hash = digest
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    if row["sha256"] != hash {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            if pdf {
+                "Die PDF-Datei stimmt nicht mit ihrer bestätigten Fassung überein."
+            } else {
+                "Der Dateiinhalt stimmt nicht mit dieser Ergebnisfassung überein."
+            },
+        ));
+    }
+    if let Some(mut file) = file {
+        file.flush().await.map_err(|_| DAMAGED)?;
+        Ok(Object::snapshot(file, expected))
+    } else {
+        Ok(Object::memory(data))
+    }
+}
+
+pub(crate) async fn download(
+    State(database): State<Database>,
+    Path(identity): Path<String>,
+    route: MatchedPath,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    reject_retired_scope(&uri)?;
+    let bridge = route.as_str().starts_with("/bridge/");
+    let Query(params) =
+        Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid())?;
+    let preview = if bridge {
+        false
+    } else {
+        match params
+            .get("preview")
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref()
+        {
+            None | Some("false" | "0" | "off" | "no") => false,
+            Some("true" | "1" | "on" | "yes") => true,
+            _ => return Err(invalid()),
+        }
+    };
+    let reader = Reader {
+        database,
+        headers,
+        identity: Uuid::parse_str(&identity).map_err(|_| invalid())?,
+        bridge,
+    };
+    let (row, bound, binding, location) = reader.inspect(true).await?;
+    let pdf = bound && row["mime"] == "application/pdf";
+    let slot: Option<PdfReadSlot> = if pdf {
+        Some(reader.database.pdf_read_slot().await?.ok_or(PDF_BUSY)?)
+    } else {
+        None
+    };
+    let prepare = async {
+        let source = Object::open(location.ok_or(DAMAGED)?, pdf).await?;
+        if bound {
+            verified(source, &row, pdf).await
+        } else {
+            Ok(source)
+        }
+    };
+    let mut source = tokio::time::timeout(Duration::from_secs(120), prepare)
+        .await
+        .map_err(|_| DAMAGED)??;
+    // Recheck every download, including owner/device reads, after storage I/O and before each chunk.
+    reader.validate(&row, bound, binding).await?;
+    let size = row["size"].as_u64().ok_or(DAMAGED)?;
+    let etag = format!("\"{}\"", row["sha256"].as_str().ok_or(DAMAGED)?);
+    let range = match range(
+        size,
+        reader
+            .headers
+            .get("range")
+            .map(|s| s.to_str().unwrap_or("invalid")),
+        reader
+            .headers
+            .get("if-range")
+            .map(|s| s.to_str().unwrap_or("invalid")),
+        &etag,
+    ) {
+        Ok(range) => range,
+        Err(()) => {
+            let mut response = ApiError(
+                StatusCode::RANGE_NOT_SATISFIABLE,
+                "Ungültiger Dateibereich.",
+            )
+            .into_response();
+            response.headers_mut().insert(
+                "content-range",
+                format!("bytes */{size}").parse().map_err(|_| DAMAGED)?,
+            );
+            return Ok(response);
+        }
+    };
+    let mime = row["mime"].as_str().ok_or(DAMAGED)?;
+    let inline = preview
+        && matches!(
+            mime,
+            "image/png"
+                | "image/jpeg"
+                | "image/webp"
+                | "image/gif"
+                | "text/plain"
+                | "audio/mpeg"
+                | "audio/wav"
+                | "audio/x-wav"
+                | "audio/ogg"
+                | "audio/webm"
+                | "audio/mp4"
+                | "audio/flac"
+                | "video/mp4"
+                | "video/webm"
+                | "video/ogg"
+        );
+    let mut response = Response::builder()
+        .status(if range.partial {
+            StatusCode::PARTIAL_CONTENT
+        } else {
+            StatusCode::OK
+        })
+        .header(
+            "content-type",
+            if inline {
+                if mime == "text/plain" {
+                    "text/plain; charset=utf-8"
+                } else {
+                    mime
+                }
+            } else {
+                "application/octet-stream"
+            },
+        )
+        .header("content-security-policy", "default-src 'none'; sandbox")
+        .header(
+            "content-disposition",
+            format!(
+                "{}; filename*=UTF-8''{}",
+                if inline { "inline" } else { "attachment" },
+                utf8_percent_encode(row["name"].as_str().ok_or(DAMAGED)?, QUOTE)
+            ),
+        )
+        .header("etag", &etag)
+        .header("accept-ranges", "bytes")
+        .header("content-length", range.end - range.start);
+    if range.partial {
+        response = response.header(
+            "content-range",
+            format!("bytes {}-{}/{size}", range.start, range.end - 1),
+        );
+    }
+    let (send, receive) = mpsc::channel::<Result<Bytes, std::io::Error>>(1);
+    tokio::spawn(async move {
+        let _slot = slot;
+        let transfer = async {
+            let mut position = range.start;
+            while position < range.end {
+                let data = source
+                    .read(position, (range.end - position).min(128 * 1024) as usize)
+                    .await?;
+                if data.is_empty() {
+                    return Err(DAMAGED);
+                }
+                reader.validate(&row, bound, binding).await?;
+                position += data.len() as u64;
+                if send.send(Ok(Bytes::from(data))).await.is_err() {
+                    return Ok(());
+                }
+            }
+            Ok::<_, ApiError>(())
+        };
+        let expires = async {
+            if pdf {
+                tokio::time::sleep(Duration::from_secs(180)).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+        let outcome = tokio::select! { _=send.closed()=>return, _=expires=>Err(DAMAGED), result=transfer=>result };
+        if outcome.is_err() {
+            let _ = send.try_send(Err(std::io::Error::other("Dateiübertragung beendet.")));
+        }
+    });
+    response
+        .body(Body::from_stream(
+            tokio_stream::wrappers::ReceiverStream::new(receive),
+        ))
+        .map_err(|_| DAMAGED)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn ranges_match_existing_single_range_contract() {
+        assert_eq!(
+            range(10, Some("bytes=2-4"), None, "e"),
+            Ok(Range {
+                start: 2,
+                end: 5,
+                partial: true
+            })
+        );
+        assert_eq!(range(10, Some("bytes=-3"), None, "e").unwrap().start, 7);
+        assert_eq!(
+            range(10, Some("bytes=3-99999999999999999999999999"), None, "e")
+                .unwrap()
+                .end,
+            10
+        );
+        assert_eq!(
+            range(10, Some("bytes=-99999999999999999999999999"), None, "e")
+                .unwrap()
+                .start,
+            0
+        );
+        for value in [
+            "bytes=10-",
+            "bytes=3-2",
+            "bytes=-0",
+            "bytes=-",
+            "bytes=+1-",
+            "bytes=0-2,5-7",
+            "bytes=1-2x",
+            " bytes=1-2",
+        ] {
+            assert!(range(10, Some(value), None, "e").is_err(), "{value}");
+        }
+        assert!(range(0, Some("bytes=0-"), None, "e").is_err());
+        assert!(!range(0, None, None, "e").unwrap().partial);
+        assert!(
+            !range(10, Some("broken"), Some("other"), "e")
+                .unwrap()
+                .partial
+        );
+    }
+}

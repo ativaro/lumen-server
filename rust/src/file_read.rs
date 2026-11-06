@@ -96,7 +96,7 @@ pub(crate) async fn read(
     Ok(Json(value))
 }
 
-async fn authorize(
+pub(crate) async fn authorize(
     request: &mut RequestTransaction,
     identity: Uuid,
     inbox_copy: bool,
@@ -166,7 +166,7 @@ fn uuid(row: &Value, key: &str) -> Result<Uuid, ApiError> {
         .and_then(|v| Uuid::parse_str(v).ok())
         .ok_or_else(|| crate::access::Error::Database.into())
 }
-async fn binding(
+pub(crate) async fn binding(
     request: &mut RequestTransaction,
     identity: Uuid,
 ) -> Result<Option<Uuid>, ApiError> {
@@ -179,7 +179,7 @@ async fn binding(
     }
     Ok(values.first().copied())
 }
-async fn same_binding(
+pub(crate) async fn same_binding(
     request: &mut RequestTransaction,
     identity: Uuid,
     expected: Option<Uuid>,
@@ -193,7 +193,7 @@ async fn same_binding(
     Ok(())
 }
 
-async fn file(
+pub(crate) async fn file(
     request: &mut RequestTransaction,
     identity: Uuid,
     expected: Option<Uuid>,

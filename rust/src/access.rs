@@ -107,6 +107,34 @@ pub struct RequestTransaction {
 }
 
 impl RequestTransaction {
+    /// Resolve only a file already visible to this actor; never accept caller-chosen storage locators.
+    pub(crate) async fn file_storage(
+        &mut self,
+        identity: Uuid,
+    ) -> Result<crate::file_storage::Location, Error> {
+        let locator = sqlx::query(
+            "SELECT storage_target,coalesce(storage_key,id::text) AS key FROM files WHERE id=$1",
+        )
+        .bind(identity)
+        .fetch_one(self.connection())
+        .await?;
+        let target: String = locator.try_get("storage_target")?;
+        let key: String = locator.try_get("key")?;
+        sqlx::query("RESET ROLE").execute(self.connection()).await?;
+        let row = sqlx::query("SELECT t.kind,t.checked_at IS NOT NULL AS checked,t.config_cipher,o.header FROM storage_targets t LEFT JOIN storage_objects o ON o.target_id=t.id AND o.key=$2 WHERE t.id=$1")
+            .bind(&target).bind(&key).fetch_one(self.connection()).await?;
+        sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(self.connection())
+            .await?;
+        Ok(crate::file_storage::Location {
+            target,
+            key,
+            kind: row.try_get("kind")?,
+            checked: row.try_get("checked")?,
+            config: row.try_get("config_cipher")?,
+            header: row.try_get("header")?,
+        })
+    }
     /// Only the visible Code result's associated project may cross this private lookup.
     pub(crate) async fn lock_file_result_project(&mut self, project: Uuid) -> Result<bool, Error> {
         let visible: bool =
@@ -224,6 +252,10 @@ pub struct Database {
     origin: String,
 }
 
+pub(crate) struct PdfReadSlot {
+    _transaction: Transaction<'static, Postgres>,
+}
+
 async fn reset(connection: &mut PgConnection) -> Result<(), sqlx::Error> {
     sqlx::raw_sql("RESET ROLE; RESET ALL; SET statement_timeout='5s'; SET lock_timeout='2s'; SET idle_in_transaction_session_timeout='15s'")
         .execute(connection).await?;
@@ -231,6 +263,23 @@ async fn reset(connection: &mut PgConnection) -> Result<(), sqlx::Error> {
 }
 
 impl Database {
+    pub(crate) async fn pdf_read_slot(&self) -> Result<Option<PdfReadSlot>, Error> {
+        let mut tx = self.pool.begin().await?;
+        for key in [86249067_i64, 86249068_i64] {
+            if sqlx::query_scalar::<_, bool>("SELECT pg_try_advisory_xact_lock($1)")
+                .bind(key)
+                .fetch_one(&mut *tx)
+                .await?
+            {
+                // The bounded PDF response owns this slot, including time spent waiting on its reader.
+                sqlx::query("SET LOCAL idle_in_transaction_session_timeout=0")
+                    .execute(&mut *tx)
+                    .await?;
+                return Ok(Some(PdfReadSlot { _transaction: tx }));
+            }
+        }
+        Ok(None)
+    }
     pub(crate) fn origin(&self) -> &str {
         &self.origin
     }

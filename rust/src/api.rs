@@ -59,6 +59,14 @@ pub fn router(database: Database) -> Router {
         .route("/readyz", get(ready))
         .route("/api/me", get(me).head(not_allowed))
         .route(
+            "/api/files/{identity}/content",
+            get(crate::file_content::download).head(not_allowed),
+        )
+        .route(
+            "/bridge/drive/files/{identity}/content",
+            get(crate::file_content::download).head(not_allowed),
+        )
+        .route(
             "/api/files/{identity}",
             get(crate::file_read::read).head(not_allowed),
         )
