@@ -82,13 +82,29 @@ impl RequestTransaction {
     pub(crate) async fn previous_transfer(
         &mut self,
         request: Uuid,
+        wait: bool,
     ) -> Result<Option<Uuid>, ApiError> {
         let user = self.session.id;
         let device = principal(&self.session);
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,1))")
-            .bind(format!("drive-request:{device}:{request}"))
-            .execute(self.connection())
-            .await?;
+        let key = format!("drive-request:{device}:{request}");
+        if wait {
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,1))")
+                .bind(key)
+                .execute(self.connection())
+                .await?;
+        } else {
+            let locked: bool =
+                sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1,1))")
+                    .bind(key)
+                    .fetch_one(self.connection())
+                    .await?;
+            if !locked {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "Diese Übertragung wird gerade verarbeitet.",
+                ));
+            }
+        }
         sqlx::query("RESET ROLE").execute(self.connection()).await?;
         let keys: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM drive_uploads WHERE user_id=$1 AND device_id=$2 AND metadata->>'request_id'=$3 LIMIT 2")
             .bind(user).bind(device).bind(request.to_string()).fetch_all(self.connection()).await?;

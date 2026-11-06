@@ -270,25 +270,17 @@ pub(crate) async fn upload(
         return Err(invalid());
     }
     // The task owns its descriptor and transaction even if the HTTP client disconnects.
-    let (result, pool_ms) = tokio::spawn(async move {
+    crate::telemetry::owned_request(async move {
         let _slot = slot;
-        crate::telemetry::POOL_MS
-            .scope(std::cell::Cell::new(0.0), async {
-                let result = tokio::time::timeout(
-                    Duration::from_secs(240),
-                    publish(database, headers, body, bridge),
-                )
-                .await
-                .map_err(|_| UNAVAILABLE)
-                .and_then(|v| v);
-                (result, crate::telemetry::POOL_MS.with(std::cell::Cell::get))
-            })
-            .await
+        tokio::time::timeout(
+            Duration::from_secs(240),
+            publish(database, headers, body, bridge),
+        )
+        .await
+        .map_err(|_| UNAVAILABLE)?
     })
     .await
-    .map_err(|_| UNAVAILABLE)?;
-    crate::telemetry::pool_acquired(Duration::from_secs_f64(pool_ms / 1000.0));
-    result.map(Json)
+    .map(Json)
 }
 
 pub(crate) async fn lock_project_owner(

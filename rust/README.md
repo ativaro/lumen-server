@@ -272,7 +272,13 @@ The final upload suite has 49 passing cases, plus two project-revocation cases
 with real S3 publication barriers. Actual process kills retain resumable bytes
 and preserve exactly one publication, with/without orphan storage collection.
 
-R08 remains open: historical review/adopt and binding APIs, metadata/trash,
+Native Mobile `review`/`adopt` also matches the existing Python preview and receipt
+format. Eleven additional cases cover both runtimes, current/historical stages,
+original metadata, expiry/grant changes and conflicting receipts. Review writes
+no receipt; adoption requires the exact fresh fingerprint and changes no file
+metadata. Owned requests now share pool-timing propagation with direct uploads.
+
+R08 remains open: historical native device-binding APIs, metadata/trash,
 shares and sync mutations, installed writable-mount qualification and scoped cutover.
 The live R06 image and GET-only routing remain unchanged. No schema/data migration
 or broad `/api/files` routing is authorized by this local qualification alone.

@@ -35,11 +35,11 @@ pub(super) fn optional_uuid(value: &Value, name: &str) -> Result<Option<Uuid>, A
     }
     string(value, name)?.parse().map(Some).map_err(|_| CHANGED)
 }
-fn digest(value: &Value) -> String {
+pub(super) fn digest(value: &Value) -> String {
     python_digest(&value.to_string())
 }
 
-async fn mobile_authority(
+pub(super) async fn mobile_authority(
     tx: &mut RequestTransaction,
     id: Uuid,
     revision: Option<i32>,
@@ -89,6 +89,40 @@ pub(crate) async fn check(
     transfer: &Transfer,
     headers: &HeaderMap,
 ) -> Result<Option<Value>, ApiError> {
+    check_inner(tx, transfer, headers, Mode::Current).await
+}
+pub(super) async fn review_mobile(
+    tx: &mut RequestTransaction,
+    transfer: &Transfer,
+) -> Result<Option<Value>, ApiError> {
+    if !matches!(tx.session.device, Device::Mobile(_)) {
+        return Err(DENIED);
+    }
+    check_inner(tx, transfer, &HeaderMap::new(), Mode::MobileReview).await
+}
+enum Mode {
+    Current,
+    MobileReview,
+    MobileApproval,
+}
+pub(super) async fn approved_mobile(
+    tx: &mut RequestTransaction,
+    row: &Transfer,
+    headers: &HeaderMap,
+) -> Result<(), ApiError> {
+    if !matches!(tx.session.device, Device::Mobile(_)) {
+        return Err(DENIED);
+    }
+    check_inner(tx, row, headers, Mode::MobileApproval).await?;
+    Ok(())
+}
+async fn check_inner(
+    tx: &mut RequestTransaction,
+    transfer: &Transfer,
+    headers: &HeaderMap,
+    mode: Mode,
+) -> Result<Option<Value>, ApiError> {
+    let review = matches!(mode, Mode::MobileReview);
     let meta = &transfer.metadata;
     let folder = optional_uuid(meta, "folder")?;
     let replaces = optional_uuid(meta, "replaces")?;
@@ -99,7 +133,8 @@ pub(crate) async fn check(
     );
     let legacy = meta.get("workspace").is_some()
         || meta.get("workspace_id").is_some()
-        || transfer.id != expected;
+        || transfer.id != expected
+        || matches!(mode, Mode::MobileApproval);
     let mobile_revision = if let Device::Mobile(id) = tx.session.device {
         Some(mobile_authority(tx, id, None, None).await?)
     } else {
@@ -122,15 +157,8 @@ pub(crate) async fn check(
         .await?;
     crate::file_upload::lock_project_owner(tx, &transfer.owner).await?;
     let mut approval_snapshot = None;
-    if legacy {
-        let members: Json<Value> = sqlx::query_scalar("SELECT coalesce(jsonb_agg(to_jsonb(m) ORDER BY user_id),'[]'::jsonb) FROM lumen_data_members($1::text::lumen_data_owner) m")
-            .bind(transfer.owner.sql()).fetch_one(tx.connection()).await?;
-        let proof = digest(&json!([
-            transfer.owner.key(),
-            meta,
-            transfer.size,
-            members.0
-        ]));
+    if legacy && !review {
+        let proof = resume_proof(tx, transfer).await?;
         let user = tx.session.id;
         match tx.session.device {
             Device::Mobile(id) => {
@@ -145,11 +173,8 @@ pub(crate) async fn check(
                 {
                     return Err(APPROVAL);
                 }
-                let csrf_hash = Sha256::digest(tx.session.csrf.as_bytes())
-                    .iter()
-                    .map(|v| format!("{v:02x}"))
-                    .collect::<String>();
-                let proof = digest(&json!([proof, id, mobile_revision, csrf_hash]));
+                let proof =
+                    mobile_proof(&proof, id, mobile_revision.ok_or(DENIED)?, &tx.session.csrf);
                 let receipt = sqlx::query("SELECT id,result FROM drive_binding_receipts WHERE user_id=$1 AND device_id=$2 AND fingerprint=$3 AND result->'mobile_resume'->>'id'=$4 AND result->'mobile_resume'->>'proof'=$5")
                     .bind(user).bind(id).bind(approval).bind(transfer.id.to_string()).bind(proof).fetch_optional(tx.connection()).await?.ok_or(APPROVAL)?;
                 let Json(result): Json<Value> = receipt.try_get("result")?;
@@ -279,7 +304,7 @@ pub(crate) async fn check(
             ));
         }
     }
-    if legacy && mobile_revision.is_some() {
+    if (legacy || review) && mobile_revision.is_some() {
         if saved["folder_id"] != json!(folder) {
             return Err(CHANGED);
         }
@@ -315,15 +340,17 @@ pub(crate) async fn check(
         if hash != string(meta, "sha256")? {
             return Err(CHANGED);
         }
-        let mut snapshot = public_row(Json(saved.clone()));
-        snapshot["data_owner"] = json!([transfer.owner.0, transfer.owner.1]);
-        if let Some(expected) = &approval_snapshot {
-            if digest(&snapshot) != *expected {
-                return Err(CHANGED);
-            }
-            if meta["workspace"].is_null() && meta["workspace_id"].is_null() {
-                fingerprints.push(fingerprint.into());
-            }
+        if approval_snapshot
+            .as_ref()
+            .is_some_and(|expected| snapshot(transfer, &saved) != *expected)
+        {
+            return Err(CHANGED);
+        }
+        if (review || approval_snapshot.is_some())
+            && meta["workspace"].is_null()
+            && meta["workspace_id"].is_null()
+        {
+            fingerprints.push(fingerprint.into());
         }
     }
     if !fingerprints
@@ -392,4 +419,30 @@ pub(crate) async fn check(
         return Err(DENIED);
     }
     Ok(Some(saved))
+}
+
+pub(super) async fn resume_proof(
+    tx: &mut RequestTransaction,
+    row: &Transfer,
+) -> Result<String, ApiError> {
+    let members:Json<Value>=sqlx::query_scalar("SELECT coalesce(jsonb_agg(to_jsonb(m) ORDER BY user_id),'[]'::jsonb) FROM lumen_data_members($1::text::lumen_data_owner) m")
+        .bind(row.owner.sql()).fetch_one(tx.connection()).await?;
+    Ok(digest(&json!([
+        row.owner.key(),
+        row.metadata,
+        row.size,
+        members.0
+    ])))
+}
+pub(super) fn mobile_proof(proof: &str, id: Uuid, revision: i32, csrf: &str) -> String {
+    let csrf_hash = Sha256::digest(csrf.as_bytes())
+        .iter()
+        .map(|v| format!("{v:02x}"))
+        .collect::<String>();
+    digest(&json!([proof, id, revision, csrf_hash]))
+}
+pub(super) fn snapshot(row: &Transfer, saved: &Value) -> String {
+    let mut value = public_row(Json(saved.clone()));
+    value["data_owner"] = json!([row.owner.0, row.owner.1]);
+    digest(&value)
 }

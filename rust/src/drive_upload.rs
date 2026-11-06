@@ -19,6 +19,7 @@ use std::{
 };
 use uuid::Uuid;
 pub(super) mod authority;
+pub(crate) mod mobile;
 const CHUNK: usize = 4 * 1024 * 1024;
 const STAGE: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
@@ -175,11 +176,11 @@ pub(crate) async fn begin(
         serde_json::from_slice(&bytes).map_err(|_| crate::api::invalid())?,
         intent,
     )?;
-    tokio::spawn(async move {
+    crate::telemetry::owned_request(async move {
         let _slot=slot;
         database.reconcile_transfers().await?;
         let mut tx=actor(&database,&headers,Method::POST,&uri).await?;
-        if let Some(id)=tx.previous_transfer(intent).await? {
+        if let Some(id)=tx.previous_transfer(intent,true).await? {
             let row=tx.transfer(id).await?;
             if row.metadata!=meta { return Err(ApiError(StatusCode::CONFLICT,"Anfragekennung bereits anders verwendet.")); }
             authority::check(&mut tx,&row,&headers).await?;
@@ -209,7 +210,7 @@ pub(crate) async fn begin(
         check_staging(&mut tx,&directory,0).await?;
         tx.commit().await?;
         Ok(Json(row.result()))
-    }).await.map_err(|_|STAGE)?
+    }).await
 }
 
 pub(crate) fn stage_keys() -> Result<Vec<Uuid>, ApiError> {
@@ -278,7 +279,7 @@ pub(crate) async fn append(
             "Übertragungsabschnitt zu groß.",
         )
     })?;
-    tokio::spawn(async move {
+    crate::telemetry::owned_request(async move {
         let _slot = slot;
         let mut tx = actor(&database, &headers, Method::PUT, &uri).await?;
         let mut row = tx.transfer(id).await?;
@@ -312,7 +313,6 @@ pub(crate) async fn append(
         Ok(Json(row.result()))
     })
     .await
-    .map_err(|_| STAGE)?
 }
 
 pub(crate) async fn finish(
@@ -326,7 +326,7 @@ pub(crate) async fn finish(
         .commit()
         .await?;
     let slot = database.upload_slot()?;
-    tokio::spawn(async move {
+    crate::telemetry::owned_request(async move {
         let _slot = slot;
         tokio::time::timeout(Duration::from_secs(240), async {
             let mut tx = actor(&database, &headers, Method::POST, &uri).await?;
@@ -360,7 +360,6 @@ pub(crate) async fn finish(
         .map_err(|_| STAGE)?
     })
     .await
-    .map_err(|_| STAGE)?
 }
 
 fn open_source(id: Uuid, size: i64) -> Result<std::fs::File, ApiError> {
@@ -473,13 +472,12 @@ pub(crate) async fn cancel(
             .await?
     };
     // A disconnected HTTP request must not release its transfer lock halfway through unlink/fsync.
-    tokio::spawn(async move {
+    crate::telemetry::owned_request(async move {
         let completed = tx.cancel_transfer(id).await?;
         tx.commit().await?;
         Ok(Json(json!({"cancelled":true,"completed":completed})))
     })
     .await
-    .map_err(|_| ApiError::from(crate::access::Error::Database))?
 }
 
 pub(crate) fn discard(id: Uuid) -> Result<(), ApiError> {

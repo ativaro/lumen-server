@@ -117,6 +117,14 @@ pub fn router(database: Database) -> Router {
                 .layer(axum::extract::DefaultBodyLimit::disable()),
         )
         .route(
+            "/api/drive/uploads/{identity}/review",
+            axum::routing::post(crate::drive_upload::mobile::handle),
+        )
+        .route(
+            "/api/drive/uploads/{identity}/adopt",
+            axum::routing::post(crate::drive_upload::mobile::handle),
+        )
+        .route(
             "/api/drive/uploads/{identity}/finish",
             axum::routing::post(crate::drive_upload::finish),
         )
