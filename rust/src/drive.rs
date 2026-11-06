@@ -1,0 +1,447 @@
+use std::collections::{BTreeMap, HashMap};
+
+use axum::{
+    Json,
+    extract::{Query, State},
+    http::{HeaderMap, Method, StatusCode, Uri},
+};
+use serde::Serialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use sqlx::{PgConnection, Postgres, QueryBuilder, Row, types::Json as SqlJson};
+use uuid::Uuid;
+
+use crate::{
+    access::{Database, Device, RequestTransaction, Scope},
+    api::{ApiError, invalid, reject_retired_scope},
+};
+
+pub(crate) async fn browse(
+    State(database): State<Database>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<impl axum::response::IntoResponse, ApiError> {
+    reject_retired_scope(&uri)?;
+    let mut request = database
+        .begin(&headers, &Method::GET, Scope::Area("drive"))
+        .await?;
+    let Query(params) =
+        Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid())?;
+    let scope = params.get("scope").map(String::as_str).unwrap_or("all");
+    if !["all", "recent", "favorites", "shared", "trash"].contains(&scope) {
+        return Err(invalid());
+    }
+    let order = match params.get("sort").map(String::as_str).unwrap_or("updated") {
+        "updated" => "f.updated DESC,f.id",
+        "name" => "lower(f.name),f.id",
+        "size" => "f.size DESC,f.id",
+        _ => return Err(invalid()),
+    };
+    let filter = params.get("filter").map(String::as_str).unwrap_or("all");
+    if !["all", "images", "docs"].contains(&filter) {
+        return Err(invalid());
+    }
+    let query = params.get("query").map(String::as_str).unwrap_or("");
+    if query.chars().count() > 200 {
+        return Err(invalid());
+    }
+    let folder = params
+        .get("folder")
+        .map(|v| Uuid::parse_str(v))
+        .transpose()
+        .map_err(|_| invalid())?;
+    let offset = params
+        .get("offset")
+        .map(|v| v.parse::<i32>())
+        .transpose()
+        .map_err(|_| invalid())?
+        .unwrap_or(0);
+    if offset < 0 {
+        return Err(invalid());
+    }
+    let hide_photos = matches!(request.session.device, Device::Mobile(_))
+        && !request.session.capabilities.iter().any(|c| c == "photos");
+    let pattern = format!(
+        "%{}%",
+        query
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_")
+    );
+    let mut sql = QueryBuilder::<Postgres>::new(
+        r#"SELECT to_jsonb(page) FROM (
+        SELECT f.id,f.family,f.name,f.mime,f.size,f.created,f.updated,
+        f.version,f.revision,f.current,f.folder_id,f.trashed,
+        (coalesce(lumen_data_role(f.data_owner) IN ('manager','editor'),false)
+         OR f.family IN(SELECT family FROM lumen_drive_shared_families(true))) AS can_write,
+        (f.data_owner).user_id<>lumen_uid() AS shared_with_me,
+        EXISTS(SELECT 1 FROM file_favorites v WHERE v.family=f.family AND v.user_id=lumen_uid()) AS favorite
+        FROM files f WHERE f.purpose='user' AND f.current AND f.trashed=$1
+        AND ($2::uuid IS NULL OR f.folder_id=$2)
+        AND ($3!='all' OR (f.data_owner).user_id=lumen_uid())
+        AND ($3!='shared' OR (f.data_owner).user_id<>lumen_uid())
+        AND ($3!='favorites' OR EXISTS(SELECT 1 FROM file_favorites v WHERE v.family=f.family AND v.user_id=lumen_uid()))
+        AND ($4='all' OR (f.mime LIKE 'image/%')=($4='images'))
+        AND (f.name ILIKE $5 OR ($6 AND f.id IN(SELECT s.file_id FROM document_sections s WHERE s.search @@ websearch_to_tsquery('simple',$7))))
+        AND (NOT $8 OR NOT lumen_photo_contains(f.data_owner,f.folder_id))
+        ORDER BY "#,
+    );
+    sql.push(order).push(" LIMIT 101 OFFSET $9) page");
+    let rows: Vec<SqlJson<Value>> = sql
+        .build_query_scalar()
+        .bind(scope == "trash")
+        .bind(folder)
+        .bind(scope)
+        .bind(filter)
+        .bind(pattern)
+        .bind(!query.is_empty() && scope != "trash")
+        .bind(query)
+        .bind(hide_photos)
+        .bind(offset)
+        .fetch_all(request.connection())
+        .await?;
+    let next = if rows.len() > 100 {
+        Some(i64::from(offset) + 100)
+    } else {
+        None
+    };
+    let items: Vec<Value> = rows.into_iter().take(100).map(public_row).collect();
+    let folders: Vec<SqlJson<Value>> = sqlx::query_scalar(r#"SELECT to_jsonb(folder) FROM (
+        SELECT d.id,d.name,d.parent_id,d.revision,d.trashed,
+        (coalesce(lumen_data_role(d.data_owner) IN ('manager','editor'),false)
+         OR d.id IN(SELECT id FROM lumen_drive_shared_folders(true))) AS can_write,
+        (d.data_owner).user_id<>lumen_uid() AS shared_with_me,coalesce(c.n,0) AS count
+        FROM file_folders d LEFT JOIN (
+            SELECT folder_id,count(*) AS n FROM files WHERE purpose='user' AND current AND NOT trashed GROUP BY folder_id
+        ) c ON c.folder_id=d.id WHERE NOT $1 OR NOT lumen_photo_contains(d.data_owner,d.id)
+        ORDER BY d.id LIMIT 100001) folder"#).bind(hide_photos).fetch_all(request.connection()).await?;
+    if folders.len() > 100000 {
+        return Err(ApiError(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Drive-Bestand zu groß für diese Ansicht.",
+        ));
+    }
+    let trash: i64 = sqlx::query_scalar("SELECT count(*) FROM files WHERE purpose='user' AND current AND trashed AND (NOT $1 OR NOT lumen_photo_contains(data_owner,folder_id))").bind(hide_photos).fetch_one(request.connection()).await?;
+    let ids: Vec<Uuid> = items
+        .iter()
+        .map(|r| {
+            r["id"]
+                .as_str()
+                .unwrap_or_default()
+                .parse()
+                .map_err(|_| ApiError::from(crate::access::Error::Database))
+        })
+        .collect::<Result<_, _>>()?;
+    let matches = if !query.is_empty() && scope != "trash" {
+        matches(request.connection(), &ids, query).await?
+    } else {
+        vec![]
+    };
+    request.commit().await?;
+    Ok((
+        [("cache-control", "no-store")],
+        Json(
+            json!({"items":items,"folders":folders.into_iter().map(|v|v.0).collect::<Vec<_>>(),"trash_count":trash,"next_offset":next,"matches":matches}),
+        ),
+    ))
+}
+
+pub(crate) fn public_row(SqlJson(mut row): SqlJson<Value>) -> Value {
+    // PostgreSQL trims fractional trailing zeros; the existing JSON contract keeps six digits.
+    for key in ["created", "updated"] {
+        if let Some(Value::String(value)) = row.get_mut(key)
+            && let Some(dot) = value.find('.')
+            && let Some(digits) = value[dot + 1..].find(['+', '-', 'Z'])
+            && (1..6).contains(&digits)
+        {
+            value.insert_str(dot + 1 + digits, &"0".repeat(6 - digits));
+        }
+    }
+    row
+}
+
+pub(crate) async fn web_inventory(
+    State(database): State<Database>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    reject_retired_scope(&uri)?;
+    let request = database
+        .begin(&headers, &Method::GET, Scope::Area("drive"))
+        .await?;
+    inventory(request, &uri).await.map(Json)
+}
+
+pub(crate) async fn bridge_inventory(
+    State(database): State<Database>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    reject_retired_scope(&uri)?;
+    let request = database.begin_device(&headers, "drive").await?;
+    inventory(request, &uri).await.map(Json)
+}
+
+async fn inventory(mut request: RequestTransaction, uri: &Uri) -> Result<Value, ApiError> {
+    let Query(params) =
+        Query::<HashMap<String, String>>::try_from_uri(uri).map_err(|_| invalid())?;
+    let after = params
+        .get("after")
+        .map(|v| Uuid::parse_str(v))
+        .transpose()
+        .map_err(|_| invalid())?;
+    let limit = params
+        .get("limit")
+        .map(|v| v.parse::<i32>())
+        .transpose()
+        .map_err(|_| invalid())?
+        .unwrap_or(200);
+    if !(1..=500).contains(&limit) {
+        return Err(invalid());
+    }
+    let hide_photos = matches!(request.session.device, Device::Mobile(_))
+        && !request.session.capabilities.iter().any(|c| c == "photos");
+    let stamp = account_stamp(&mut request).await?;
+    let cursor: i64 = sqlx::query_scalar("SELECT coalesce(max(id),0) FROM events")
+        .fetch_one(request.connection())
+        .await?;
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(r#"SELECT (to_jsonb(f)-'data_owner'-'owner_user_id'-'owner_project_id') || jsonb_build_object(
+        'can_write',coalesce(lumen_data_role(f.data_owner) IN ('manager','editor'),false) OR f.family IN(SELECT family FROM lumen_drive_shared_families(true)),
+        'shared_with_me',(f.data_owner).user_id<>lumen_uid(),
+        'favorite',EXISTS(SELECT 1 FROM file_favorites v WHERE v.family=f.family AND v.user_id=lumen_uid()))
+        FROM files f WHERE purpose='user' AND current AND family>$1
+        AND (NOT $2 OR NOT lumen_photo_contains(f.data_owner,f.folder_id)) ORDER BY family LIMIT $3"#)
+        .bind(after.unwrap_or(Uuid::nil())).bind(hide_photos).bind(limit+1).fetch_all(request.connection()).await?;
+    let next = if rows.len() > limit as usize {
+        rows[limit as usize - 1].0["family"].clone()
+    } else {
+        Value::Null
+    };
+    let folders: Vec<SqlJson<Value>> = if after.is_none() {
+        sqlx::query_scalar(r#"SELECT (to_jsonb(f)-'data_owner'-'owner_user_id'-'owner_project_id') || jsonb_build_object(
+            'can_write',coalesce(lumen_data_role(f.data_owner) IN ('manager','editor'),false) OR f.id IN(SELECT id FROM lumen_drive_shared_folders(true)),
+            'shared_with_me',(f.data_owner).user_id<>lumen_uid()) FROM file_folders f
+            WHERE NOT $1 OR NOT lumen_photo_contains(data_owner,id) ORDER BY id LIMIT 100001"#)
+            .bind(hide_photos).fetch_all(request.connection()).await?
+    } else {
+        vec![]
+    };
+    if folders.len() > 100000 {
+        return Err(ApiError(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Drive-Bestand zu groß für diesen Abgleich.",
+        ));
+    }
+    request.commit().await?;
+    Ok(
+        json!({"items":rows.into_iter().take(limit as usize).map(public_row).collect::<Vec<_>>(),
+        "folders":folders.into_iter().map(public_row).collect::<Vec<_>>(),"next":next,"cursor":format!("3:{stamp}:{cursor}")}),
+    )
+}
+
+async fn account_stamp(request: &mut RequestTransaction) -> Result<String, ApiError> {
+    let grants = sqlx::query("WITH destinations AS (SELECT lumen_data_destinations() AS id) SELECT lumen_data_key(id) AS id,lumen_data_role(id) AS role FROM destinations ORDER BY lumen_data_key(id)")
+        .fetch_all(request.connection()).await?;
+    let mut values = Vec::with_capacity(grants.len());
+    for grant in grants {
+        let id: String = grant.try_get("id")?;
+        let role: Option<String> = grant.try_get("role")?;
+        sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))")
+            .bind(&id)
+            .execute(request.connection())
+            .await?;
+        values.push(json!([id, role]));
+    }
+    let shares: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM drive_shares WHERE recipient_id=lumen_uid() ORDER BY id",
+    )
+    .fetch_all(request.connection())
+    .await?;
+    let mut families: Vec<Uuid> = vec![];
+    let mut folders: Vec<Uuid> = vec![];
+    if !shares.is_empty() {
+        families =
+            sqlx::query_scalar("SELECT family FROM lumen_drive_shared_families() ORDER BY family")
+                .fetch_all(request.connection())
+                .await?;
+        folders = sqlx::query_scalar("SELECT id FROM lumen_drive_shared_folders() ORDER BY id")
+            .fetch_all(request.connection())
+            .await?;
+    }
+    let mut capabilities = request.session.capabilities.clone();
+    capabilities.sort();
+    let value = json!([
+        request.session.id.to_string(),
+        values,
+        capabilities,
+        shares.iter().map(Uuid::to_string).collect::<Vec<_>>(),
+        families.iter().map(Uuid::to_string).collect::<Vec<_>>(),
+        folders.iter().map(Uuid::to_string).collect::<Vec<_>>()
+    ]);
+    let mut bytes = Vec::new();
+    value
+        .serialize(&mut serde_json::Serializer::with_formatter(
+            &mut bytes,
+            CursorFormat,
+        ))
+        .map_err(|_| ApiError::from(crate::access::Error::Database))?;
+    Ok(Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
+// Cursor v3 hashes Python's existing ASCII JSON, including spaces between array values.
+struct CursorFormat;
+#[cfg(test)]
+#[test]
+fn cursor_json_matches_existing_ascii_contract() {
+    let value = json!(["Öl, ü 🦀\u{7f}\n", ["a\\b", "\""], null]);
+    let mut bytes = Vec::new();
+    value
+        .serialize(&mut serde_json::Serializer::with_formatter(
+            &mut bytes,
+            CursorFormat,
+        ))
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        r#"["\u00d6l, \u00fc \ud83e\udd80\u007f\n", ["a\\b", "\""], null]"#
+    );
+}
+impl serde_json::ser::Formatter for CursorFormat {
+    fn begin_array_value<W: ?Sized + std::io::Write>(
+        &mut self,
+        writer: &mut W,
+        first: bool,
+    ) -> std::io::Result<()> {
+        if first {
+            Ok(())
+        } else {
+            writer.write_all(b", ")
+        }
+    }
+    fn write_string_fragment<W: ?Sized + std::io::Write>(
+        &mut self,
+        writer: &mut W,
+        fragment: &str,
+    ) -> std::io::Result<()> {
+        for c in fragment.chars() {
+            if c < '\u{7f}' {
+                write!(writer, "{c}")?;
+            } else {
+                for unit in c.encode_utf16(&mut [0; 2]) {
+                    write!(writer, "\\u{unit:04x}")?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) async fn search(
+    State(database): State<Database>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    reject_retired_scope(&uri)?;
+    let mut request = database.begin_device(&headers, "drive").await?;
+    let Query(params) =
+        Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid())?;
+    let query = params.get("query").map(String::as_str).unwrap_or("");
+    let offset = params
+        .get("offset")
+        .map(|v| v.parse::<i32>())
+        .transpose()
+        .map_err(|_| invalid())?
+        .unwrap_or(0);
+    if query.chars().count() > 200 || !(0..=5000).contains(&offset) {
+        return Err(invalid());
+    }
+    let pattern = format!(
+        "%{}%",
+        query
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_")
+    );
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(r#"SELECT to_jsonb(page) FROM (SELECT id,name,mime,size,version,revision,folder_id,updated FROM files
+        WHERE current AND NOT trashed AND purpose='user' AND (name ILIKE $1 OR id IN(SELECT s.file_id FROM document_sections s WHERE s.search @@ websearch_to_tsquery('simple',$2)))
+        ORDER BY updated DESC,id LIMIT 50 OFFSET $3) page"#).bind(pattern).bind(query).bind(offset).fetch_all(request.connection()).await?;
+    let mut items: Vec<Value> = rows.into_iter().map(public_row).collect();
+    let ids: Vec<Uuid> = items
+        .iter()
+        .map(|r| {
+            r["id"]
+                .as_str()
+                .unwrap_or_default()
+                .parse()
+                .map_err(|_| ApiError::from(crate::access::Error::Database))
+        })
+        .collect::<Result<_, _>>()?;
+    let passages = if query.is_empty() || ids.is_empty() {
+        vec![]
+    } else {
+        matches(request.connection(), &ids, query).await?
+    };
+    for row in &mut items {
+        let id = row["id"]
+            .as_str()
+            .ok_or_else(|| ApiError::from(crate::access::Error::Database))?
+            .to_owned();
+        row["open_url"] = json!(format!("/?app=reader&file={id}"));
+        row["download_url"] = json!(format!("/api/files/{id}/content"));
+        row["matches"] = passages
+            .iter()
+            .find(|p| p["id"] == id)
+            .map(|p| p["matches"].clone())
+            .unwrap_or_else(|| json!([]));
+    }
+    request.commit().await?;
+    Ok(Json(json!(items)))
+}
+
+async fn matches(
+    connection: &mut PgConnection,
+    ids: &[Uuid],
+    query: &str,
+) -> Result<Vec<Value>, ApiError> {
+    let rows = sqlx::query(
+        r#"WITH hits AS (
+        SELECT *,row_number() OVER(PARTITION BY file_id ORDER BY offset_start) AS position
+        FROM document_sections WHERE file_id=ANY($1) AND search @@ websearch_to_tsquery('simple',$2)
+    ) SELECT s.file_id,s.offset_start,coalesce(b.location,'{}') AS location,
+      ts_headline('simple',s.payload->>'text',websearch_to_tsquery('simple',$2),
+                  'StartSel="", StopSel="", MaxWords=28, MinWords=10') AS snippet
+    FROM hits s LEFT JOIN LATERAL (
+        SELECT block->'location' AS location FROM jsonb_array_elements(s.payload->'blocks') block
+        WHERE to_tsvector('simple',substring(s.payload->>'text'
+            FROM greatest(1,(block->>'start')::int-s.offset_start+1)
+            FOR greatest(0,(block->>'end')::int-(block->>'start')::int)))
+            @@ websearch_to_tsquery('simple',$2) LIMIT 1
+    ) b ON true WHERE s.position<=3 ORDER BY s.file_id,s.offset_start"#,
+    )
+    .bind(ids)
+    .bind(query)
+    .fetch_all(connection)
+    .await?;
+    let mut grouped = BTreeMap::<String, Vec<Value>>::new();
+    for row in rows {
+        let id: Uuid = row.try_get("file_id")?;
+        let offset: i32 = row.try_get("offset_start")?;
+        let SqlJson(location): SqlJson<Value> = row.try_get("location")?;
+        let snippet: String = row.try_get("snippet")?;
+        let mut url = format!("/?app=reader&file={id}&offset={offset}");
+        if let Some(page) = location.get("page").and_then(Value::as_i64) {
+            url.push_str(&format!("&page={page}"));
+        }
+        grouped
+            .entry(id.to_string())
+            .or_default()
+            .push(json!({"snippet":snippet,"location":location,"offset":offset,"open_url":url}));
+    }
+    Ok(grouped
+        .into_iter()
+        .map(|(id, matches)| json!({"id":id,"matches":matches}))
+        .collect())
+}

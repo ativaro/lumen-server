@@ -1,13 +1,14 @@
 use std::{env, error::Error, future::IntoFuture, net::SocketAddr, time::Duration};
 
 use axum::{Router, http::StatusCode, routing::get};
+use lumen_backend::{access::Database, api};
 use tokio::{
     net::TcpListener,
     signal::unix::{SignalKind, signal},
     sync::oneshot,
 };
 
-const USAGE: &str = "Usage: lumen-backend api|worker\nLUMEN_RUST_LISTEN defaults to 127.0.0.1:8090.\nFoundation only: no business routes or queue handlers yet.";
+const USAGE: &str = "Usage: lumen-backend api|worker\nLUMEN_RUST_LISTEN defaults to 127.0.0.1:8090.\nAPI requires LUMEN_DATABASE_URL and LUMEN_ORIGIN. Worker has no queue handlers yet.";
 
 #[tokio::main(worker_threads = 2)]
 async fn main() -> Result<(), Box<dyn Error>> {
@@ -30,7 +31,21 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let listener = TcpListener::bind(address).await?;
-    let router = Router::new().route("/readyz", get(|| async { StatusCode::NO_CONTENT }));
+    let database = if mode == "api" {
+        let url = env::var("LUMEN_DATABASE_URL").map_err(|_| "LUMEN_DATABASE_URL is required")?;
+        let origin = env::var("LUMEN_ORIGIN").map_err(|_| "LUMEN_ORIGIN is required")?;
+        Some(
+            Database::connect(&url, &origin)
+                .await
+                .map_err(|_| "Database initialization failed")?,
+        )
+    } else {
+        None
+    };
+    let router = match &database {
+        Some(database) => api::router(database.clone()),
+        None => Router::new().route("/readyz", get(|| async { StatusCode::NO_CONTENT })),
+    };
     let (stop, stopped) = oneshot::channel();
     let serving = axum::serve(listener, router)
         .with_graceful_shutdown(async {
@@ -49,5 +64,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .await
         .map_err(|_| "Shutdown drain exceeded 10 seconds")??;
     eprintln!("lumen-backend stopped mode={mode}");
+    if let Some(database) = database {
+        database.close().await;
+    }
     Ok(())
 }

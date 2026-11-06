@@ -1,0 +1,183 @@
+use axum::{
+    Json, Router,
+    extract::{MatchedPath, Request, State},
+    http::{HeaderMap, Method, StatusCode, Uri},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use serde_json::{Value, json};
+use sqlx::Row;
+
+use crate::access::{Database, Device, Error, Scope};
+
+pub(crate) struct ApiError(pub StatusCode, pub &'static str);
+
+impl From<Error> for ApiError {
+    fn from(value: Error) -> Self {
+        let (status, detail) = value.response();
+        Self(status, detail)
+    }
+}
+impl From<sqlx::Error> for ApiError {
+    fn from(_: sqlx::Error) -> Self {
+        Error::Database.into()
+    }
+}
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (
+            self.0,
+            [("cache-control", "no-store")],
+            Json(json!({"detail":self.1})),
+        )
+            .into_response()
+    }
+}
+pub(crate) fn invalid() -> ApiError {
+    ApiError(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "Bitte prüfe deine Eingaben.",
+    )
+}
+
+impl IntoResponse for Error {
+    fn into_response(self) -> Response {
+        ApiError::from(self).into_response()
+    }
+}
+
+pub fn router(database: Database) -> Router {
+    Router::new()
+        .route("/readyz", get(ready))
+        .route("/api/me", get(me).head(not_allowed))
+        .route(
+            "/api/drive/browse",
+            get(crate::drive::browse).head(not_allowed),
+        )
+        .route(
+            "/api/drive/inventory",
+            get(crate::drive::web_inventory).head(not_allowed),
+        )
+        .route(
+            "/bridge/drive/inventory",
+            get(crate::drive::bridge_inventory).head(not_allowed),
+        )
+        .route(
+            "/bridge/drive/search",
+            get(crate::drive::search).head(not_allowed),
+        )
+        .layer(middleware::from_fn(boundaries))
+        .with_state(database)
+}
+
+async fn boundaries(request: Request, next: Next) -> Response {
+    let started = std::time::Instant::now();
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let route = request
+        .extensions()
+        .get::<MatchedPath>()
+        .map(|p| p.as_str().to_owned())
+        .unwrap_or_else(|| "unmatched".to_owned());
+    let method = match request.method().as_str() {
+        "GET" => "GET",
+        "HEAD" => "HEAD",
+        _ => "OTHER",
+    };
+    let mut response = next.run(request).await;
+    let status = response.status().as_u16();
+    let headers = response.headers_mut();
+    headers.insert(
+        "x-request-id",
+        id.parse().expect("generated request ID is ASCII"),
+    );
+    headers
+        .entry("x-frame-options")
+        .or_insert(axum::http::HeaderValue::from_static("DENY"));
+    headers.insert(
+        "x-content-type-options",
+        axum::http::HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        "referrer-policy",
+        axum::http::HeaderValue::from_static("no-referrer"),
+    );
+    headers
+        .entry("cache-control")
+        .or_insert(axum::http::HeaderValue::from_static("no-store"));
+    if route != "/readyz" {
+        eprintln!(
+            "{}",
+            json!({"event":"request.completed","request_id":id,"route":route,"method":method,"status":status,"duration_ms":started.elapsed().as_secs_f64()*1000.0})
+        );
+    }
+    response
+}
+
+async fn not_allowed() -> impl IntoResponse {
+    (
+        StatusCode::METHOD_NOT_ALLOWED,
+        [("allow", "GET")],
+        Json(json!({"detail":"Method Not Allowed"})),
+    )
+}
+
+async fn ready(State(database): State<Database>) -> Result<StatusCode, Error> {
+    database.ready().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(crate) fn reject_retired_scope(uri: &Uri) -> Result<(), ApiError> {
+    let params =
+        axum::extract::Query::<Vec<(String, String)>>::try_from_uri(uri).map_err(|_| invalid())?;
+    if params
+        .iter()
+        .any(|(key, _)| matches!(key.as_str(), "workspace" | "workspace_id"))
+    {
+        return Err(ApiError(
+            StatusCode::GONE,
+            "Dieser alte Bereichsfilter wird nicht mehr unterstützt. Lumen aktualisieren.",
+        ));
+    }
+    Ok(())
+}
+
+async fn me(State(database): State<Database>, uri: Uri, headers: HeaderMap) -> Response {
+    if let Err(error) = reject_retired_scope(&uri) {
+        return error.into_response();
+    }
+    match profile(&database, &headers).await {
+        Ok(value) => ([("cache-control", "no-store")], Json(value)).into_response(),
+        Err(error) => error.into_response(),
+    }
+}
+
+async fn profile(database: &Database, headers: &HeaderMap) -> Result<Value, Error> {
+    let mut request = database
+        .begin(headers, &Method::GET, Scope::Profile)
+        .await?;
+    let id = request.session.id;
+    let admin = request.session.admin;
+    let row = sqlx::query("SELECT lumen_data_role(ROW($1,NULL)::lumen_data_owner) IN ('manager','editor') AS can_create, $2 AND EXISTS(SELECT 1 FROM installation_setup WHERE user_id=$1 AND NOT completed) AS pending")
+        .bind(id).bind(admin).fetch_one(request.connection()).await?;
+    let session = &request.session;
+    let mut user = json!({"id":session.id.to_string(), "name":session.name, "email":session.email, "admin":session.admin, "csrf":session.csrf});
+    match &session.device {
+        Device::Paired(_) => return Err(Error::Scope),
+        Device::Browser => {}
+        Device::Mobile(id) => {
+            user["device_id"] = json!(id.to_string());
+            user["device_kind"] = json!("mobile");
+            user["capabilities"] = json!(session.capabilities);
+        }
+        Device::Desktop { id, app } => {
+            user["device_id"] = json!(id.to_string());
+            user["device_kind"] = json!("desktop");
+            user["desktop_app"] = json!(app);
+            user["capabilities"] = json!(session.capabilities);
+        }
+    }
+    let value = json!({"user":user,"can_create":row.try_get::<Option<bool>,_>("can_create")?.unwrap_or(false),"installation_pending":row.try_get::<bool,_>("pending")?});
+    request.commit().await?;
+    Ok(value)
+}

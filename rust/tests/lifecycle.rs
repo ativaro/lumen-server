@@ -55,8 +55,8 @@ fn request(address: &str, path: &str) -> String {
 }
 
 #[test]
-fn modes_are_ready_and_signals_release_the_listener() {
-    for mode in ["api", "worker"] {
+fn worker_is_ready_and_signals_release_the_listener() {
+    for mode in ["worker"] {
         for signal in ["-TERM", "-INT"] {
             let (mut process, address) = start(mode);
             assert!(request(&address, "/readyz").starts_with("HTTP/1.1 204"));
@@ -95,11 +95,19 @@ fn invalid_mode_or_listen_address_fails_without_starting() {
             .unwrap();
         assert!(!output.status.success());
     }
+    let output = Command::new(env!("CARGO_BIN_EXE_lumen-backend"))
+        .arg("api")
+        .env_remove("LUMEN_DATABASE_URL")
+        .env_remove("LUMEN_ORIGIN")
+        .env("LUMEN_RUST_LISTEN", "127.0.0.1:0")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
 }
 
 #[test]
 fn incomplete_http_request_cannot_keep_the_process_alive() {
-    let (mut process, address) = start("api");
+    let (mut process, address) = start("worker");
     let mut slow = TcpStream::connect(&address).unwrap();
     slow.write_all(b"GET /readyz HTTP/1.1\r\nHost:").unwrap();
     thread::sleep(Duration::from_millis(30));
