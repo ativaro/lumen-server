@@ -68,7 +68,9 @@ pub fn router(database: Database) -> Router {
         )
         .route(
             "/api/files/{identity}",
-            get(crate::file_read::read).head(not_allowed),
+            get(crate::file_read::read)
+                .head(not_allowed)
+                .patch(crate::drive_edit::handle),
         )
         .route(
             "/api/files/{identity}/access",
@@ -91,7 +93,29 @@ pub fn router(database: Database) -> Router {
         )
         .route(
             "/api/file-folders",
-            get(crate::drive_listing::folders).head(not_allowed),
+            get(crate::drive_listing::folders)
+                .head(not_allowed)
+                .post(crate::drive_edit::handle),
+        )
+        .route(
+            "/api/file-folders/{identity}",
+            axum::routing::patch(crate::drive_edit::handle),
+        )
+        .route(
+            "/api/files/{identity}/favorite",
+            axum::routing::put(crate::drive_edit::handle),
+        )
+        .route(
+            "/bridge/drive/folders",
+            axum::routing::post(crate::drive_edit::handle),
+        )
+        .route(
+            "/bridge/drive/folders/{identity}",
+            axum::routing::post(crate::drive_edit::handle),
+        )
+        .route(
+            "/bridge/drive/files/{identity}",
+            axum::routing::post(crate::drive_edit::handle),
         )
         .route(
             "/bridge/drive/upload",

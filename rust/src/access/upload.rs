@@ -48,6 +48,32 @@ impl Database {
 }
 
 impl RequestTransaction {
+    /// Private ancestry validation after the caller has locked an authorized owner's mutation.
+    pub(crate) async fn folder_tree(
+        &mut self,
+        owner: &Owner,
+    ) -> Result<std::collections::HashMap<Uuid, (Option<Uuid>, bool)>, ApiError> {
+        sqlx::query("RESET ROLE").execute(self.connection()).await?;
+        let rows=sqlx::query("SELECT id,parent_id,trashed FROM file_folders WHERE data_owner=$1::text::lumen_data_owner LIMIT 10001")
+            .bind(owner.sql()).fetch_all(self.connection()).await?;
+        sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(self.connection())
+            .await?;
+        if rows.len() > 10000 {
+            return Err(ApiError(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Maximal 10000 Drive-Ordner pro Bereich.",
+            ));
+        }
+        rows.iter()
+            .map(|r| {
+                Ok((
+                    r.try_get("id")?,
+                    (r.try_get("parent_id")?, r.try_get("trashed")?),
+                ))
+            })
+            .collect()
+    }
     pub(crate) async fn cancel_transfer(&mut self, id: Uuid) -> Result<bool, ApiError> {
         if matches!(self.session.device, super::Device::Desktop { .. }) {
             return Err(super::Error::Scope.into());

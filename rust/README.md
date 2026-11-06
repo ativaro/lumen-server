@@ -278,7 +278,12 @@ original metadata, expiry/grant changes and conflicting receipts. Review writes
 no receipt; adoption requires the exact fresh fingerprint and changes no file
 metadata. Owned requests now share pool-timing propagation with direct uploads.
 
-R08 remains open: historical native device-binding APIs, metadata/trash,
+File-family rename/move/trash/restore and favorites, plus folder creation/editing,
+are native. Eleven HTTP cases cover Python readback, bounded trees, shared private
+ancestors, concurrent revisions, transaction rollback and revocation during lock
+wait. Browser, Mobile and paired clients retain their distinct access contracts.
+
+R08 remains open: historical native device-binding APIs, copy/version restore/app-file save,
 shares and sync mutations, installed writable-mount qualification and scoped cutover.
 The live R06 image and GET-only routing remain unchanged. No schema/data migration
 or broad `/api/files` routing is authorized by this local qualification alone.
