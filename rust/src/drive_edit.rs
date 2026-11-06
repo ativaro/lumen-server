@@ -30,7 +30,7 @@ const CONFLICT: ApiError = ApiError(
     "Die Datei wurde inzwischen geändert. Bitte neu laden.",
 );
 
-fn name(body: &Value) -> Result<&str, ApiError> {
+pub(crate) fn name(body: &Value) -> Result<&str, ApiError> {
     let value = body["name"].as_str().ok_or_else(invalid)?;
     let name = value.trim();
     if value.chars().count() > 200

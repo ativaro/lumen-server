@@ -180,7 +180,7 @@ fn range(
     Ok(result)
 }
 
-fn scratch_file() -> Result<std::fs::File, ApiError> {
+pub(crate) fn scratch_file() -> Result<std::fs::File, ApiError> {
     let path = PathBuf::from(std::env::var_os("LUMEN_COMPOSE_SCRATCH").ok_or(DAMAGED)?);
     let data =
         PathBuf::from(std::env::var_os("LUMEN_DATA").unwrap_or_else(|| ".runtime/data".into()));

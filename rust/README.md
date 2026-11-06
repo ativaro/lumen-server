@@ -292,7 +292,11 @@ The native sync journal preserves v3 cursors and 200-event pages, including old
 ID-only events resolved in one batch. Three HTTP cases cover Python parity,
 pagination across a real process restart, grant changes and actor isolation.
 
-R08 remains open: historical native device-binding APIs, copy/version restore/app-file save,
+Native copies and restored versions retain exact source bytes and Python receipts.
+Fourteen HTTP cases cover all three stores, read-only shares, independent copies,
+version history, quotas, processing/storage limits and conflicting reservations.
+
+R08 remains open: historical native device-binding APIs, app-file save,
 installed writable-mount qualification and scoped cutover.
 The live R06 image and GET-only routing remain unchanged. No schema/data migration
 or broad `/api/files` routing is authorized by this local qualification alone.

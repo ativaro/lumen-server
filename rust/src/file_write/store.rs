@@ -75,6 +75,7 @@ pub async fn put(
     key: &str,
     source: std::fs::File,
     encrypt: bool,
+    dedicated: bool,
 ) -> Result<(), ApiError> {
     // Upload keys are immutable IDs; other internal key families qualify with their owning domain.
     if uuid::Uuid::parse_str(key).is_err() {
@@ -104,13 +105,17 @@ pub async fn put(
     if !matches!(location.kind.as_str(), "local" | "filesystem" | "s3") {
         return Err(UNAVAILABLE);
     }
-    let dedicated = std::env::var("LUMEN_EXTERNAL_CONTENT_ONLY").as_deref() == Ok("true");
+    let dedicated =
+        dedicated || std::env::var("LUMEN_EXTERNAL_CONTENT_ONLY").as_deref() == Ok("true");
+    if dedicated && (!location.checked || location.kind == "local") {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Bitte zuerst zusätzlichen geprüften Speicher einrichten.",
+        ));
+    }
     let local = if location.kind != "s3" {
         Some(local_target(&location, &cfg, dedicated, true)?)
     } else {
-        if dedicated && !location.checked {
-            return Err(UNAVAILABLE);
-        }
         None
     };
     let resource = match &local {

@@ -42,12 +42,43 @@ impl Database {
         target: &str,
         id: Uuid,
         source: std::fs::File,
+        dedicated: bool,
     ) -> Result<(), ApiError> {
-        crate::file_write::put(&self.storage_url, target, &id.to_string(), source, false).await
+        crate::file_write::put(
+            &self.storage_url,
+            target,
+            &id.to_string(),
+            source,
+            false,
+            dedicated,
+        )
+        .await
     }
 }
 
 impl RequestTransaction {
+    /// Verify the reservation of an already visible immutable receipt, never a caller locator.
+    pub(crate) async fn copy_reservation(
+        &mut self,
+        identity: Uuid,
+        size: i64,
+        sha: &str,
+    ) -> Result<bool, ApiError> {
+        let row = sqlx::query(
+            "SELECT storage_target,coalesce(storage_key,id::text) AS key FROM files WHERE id=$1",
+        )
+        .bind(identity)
+        .fetch_one(self.connection())
+        .await?;
+        let target: String = row.try_get("storage_target")?;
+        let key: String = row.try_get("key")?;
+        sqlx::query("RESET ROLE").execute(self.connection()).await?;
+        let matches:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM storage_objects WHERE target_id=$1 AND key=$2 AND size=$3 AND sha256=$4)").bind(target).bind(key).bind(size).bind(sha).fetch_one(self.connection()).await?;
+        sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(self.connection())
+            .await?;
+        Ok(matches)
+    }
     /// Private ancestry validation after the caller has locked an authorized owner's mutation.
     pub(crate) async fn folder_tree(
         &mut self,

@@ -6,6 +6,7 @@ mod drive_listing;
 mod drive_share;
 mod drive_upload;
 mod file_content;
+mod file_copy;
 mod file_read;
 mod file_storage;
 mod file_upload;

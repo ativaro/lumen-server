@@ -620,6 +620,7 @@ async fn publish_in_tx(
             &target,
             id,
             body.source.try_clone().await.map_err(io)?.into_std().await,
+            false,
         )
         .await?;
     mobile_lock(&mut tx, photo_area).await?;
@@ -685,6 +686,27 @@ async fn publish_in_tx(
     }
     tx.commit().await?;
     Ok(public(row))
+}
+pub(crate) async fn restore_version(
+    database: &Database,
+    tx: RequestTransaction,
+    source: tokio::fs::File,
+    original: &Value,
+    current: &Value,
+) -> Result<Value, ApiError> {
+    let body = Upload {
+        name: current["name"].as_str().ok_or(CHANGED)?.into(),
+        mime: original["mime"].as_str().ok_or(CHANGED)?.into(),
+        size: original["size"].as_u64().ok_or(CHANGED)?,
+        sha: original["sha256"].as_str().ok_or(CHANGED)?.into(),
+        source,
+        folder: crate::drive_edit::id(current, "folder_id")?,
+        replaces: crate::drive_edit::id(current, "id")?,
+        revision: current["revision"].as_i64(),
+        request: None,
+        photos: false,
+    };
+    publish_in_tx(database, tx, body, None).await
 }
 pub(crate) fn public(mut row: Value) -> Value {
     for field in ["data_owner", "owner_user_id", "owner_project_id"] {
