@@ -67,6 +67,8 @@ licenses or rights in your own document outputs.
 | mcp | 2.3.0 | MIT License |
 | mcp-types | 2.3.0 | MIT License |
 | opentelemetry-api | 1.45.1 | Apache-2.0 |
+| opentelemetry-sdk | 1.45.1 | Apache-2.0 |
+| opentelemetry-semantic-conventions | 0.66b1 | Apache-2.0 |
 | packaging | 26.3 | Apache-2.0 OR BSD-2-Clause |
 | procrastinate | 3.10.0 | MIT License |
 | psycopg | 3.3.6 | LGPL-3.0-only |

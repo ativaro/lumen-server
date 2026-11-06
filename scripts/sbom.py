@@ -63,8 +63,9 @@ def main():
                 }
             )
             backend.append(ref)
-    engine = (ROOT / "deploy/fetch_engine.py").read_text()
-    version = re.search(r"/releases/download/v([^/]+)/", engine)[1]
+    engine = (ROOT / "deploy/engine/build-engine.py").read_text()
+    version = json.loads((ROOT / "deploy/engine-sdk/package.json").read_text())["dependencies"]["@opencode-ai/plugin"]
+    commit = re.search(r'^COMMIT = "([a-f0-9]{40})"', engine, re.M)[1]
     ref = "pkg:generic/opencode@" + version
     packages.append(
         {
@@ -77,7 +78,7 @@ def main():
             "externalReferences": [
                 {
                     "type": "distribution",
-                    "url": "https://github.com/anomalyco/opencode/releases/tag/v" + version,
+                    "url": "https://github.com/anomalyco/opencode/tree/" + commit,
                 }
             ],
         }

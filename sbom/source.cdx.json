@@ -2,10 +2,10 @@
   "$schema": "http://cyclonedx.org/schema/bom-1.5.schema.json",
   "bomFormat": "CycloneDX",
   "specVersion": "1.5",
-  "serialNumber": "urn:uuid:af40f341-1b92-4deb-97dd-50c8ff43ecdf",
+  "serialNumber": "urn:uuid:75f5d150-4311-472b-ae9d-a15e9268efe8",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-10-26T16:51:24.601071Z",
+    "timestamp": "2026-11-06T08:04:14.443Z",
     "lifecycles": [
       {
         "phase": "pre-build"
@@ -36,7 +36,7 @@
       },
       {
         "name": "lumen:requirements-sha256",
-        "value": "76149edcb85b96ea5cf0782669eb999f271bd81cc3cb0a8fbec7cfe631e8aa17"
+        "value": "0538828023e311c7be087401add5f78e2c7560cc25bfb2b13e5455ce65690ab3"
       }
     ]
   },
@@ -5321,6 +5321,34 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:pypi/h2@4.4.1",
+      "name": "h2",
+      "version": "4.4.1",
+      "purl": "pkg:pypi/h2@4.4.1",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:pypi/hpack@4.2.0",
+      "name": "hpack",
+      "version": "4.2.0",
+      "purl": "pkg:pypi/hpack@4.2.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:pypi/httpcore@1.0.9",
       "name": "httpcore",
       "version": "1.0.9",
@@ -5391,6 +5419,20 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:pypi/hyperframe@6.1.0",
+      "name": "hyperframe",
+      "version": "6.1.0",
+      "purl": "pkg:pypi/hyperframe@6.1.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT License"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:pypi/icalendar@7.3.0",
       "name": "icalendar",
       "version": "7.3.0",
@@ -5399,6 +5441,20 @@
         {
           "license": {
             "name": "BSD-2-Clause"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:pypi/imapclient@4.1.0",
+      "name": "imapclient",
+      "version": "4.1.0",
+      "purl": "pkg:pypi/imapclient@4.1.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied notices"
           }
         }
       ]
@@ -5493,6 +5549,34 @@
       "name": "opentelemetry-api",
       "version": "1.45.1",
       "purl": "pkg:pypi/opentelemetry-api@1.45.1",
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:pypi/opentelemetry-sdk@1.45.1",
+      "name": "opentelemetry-sdk",
+      "version": "1.45.1",
+      "purl": "pkg:pypi/opentelemetry-sdk@1.45.1",
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:pypi/opentelemetry-semantic-conventions@0.66b1",
+      "name": "opentelemetry-semantic-conventions",
+      "version": "0.66b1",
+      "purl": "pkg:pypi/opentelemetry-semantic-conventions@0.66b1",
       "licenses": [
         {
           "license": {
@@ -5909,14 +5993,56 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:pypi/pypdf@6.19.0",
-      "name": "pypdf",
-      "version": "6.19.0",
-      "purl": "pkg:pypi/pypdf@6.19.0",
+      "bom-ref": "pkg:pypi/pyside6-essentials@6.12.0",
+      "name": "pyside6-essentials",
+      "version": "6.12.0",
+      "purl": "pkg:pypi/pyside6-essentials@6.12.0",
       "licenses": [
         {
           "license": {
-            "name": "BSD-3-Clause"
+            "name": "See supplied notices"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:pypi/shiboken6@6.12.0",
+      "name": "shiboken6",
+      "version": "6.12.0",
+      "purl": "pkg:pypi/shiboken6@6.12.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied notices"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:pypi/pillow@13.0.0",
+      "name": "pillow",
+      "version": "13.0.0",
+      "purl": "pkg:pypi/pillow@13.0.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT-CMU"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:pypi/pypdfium2@5.14.0",
+      "name": "pypdfium2",
+      "version": "5.14.0",
+      "purl": "pkg:pypi/pypdfium2@5.14.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied notices"
           }
         }
       ]
@@ -5957,12 +6083,12 @@
     },
     {
       "type": "container",
-      "bom-ref": "container:golang:1.26.5-bookworm@sha256:1ecb7edf62a0408027bd5729dfd6b1b8766e578e8df93995b225dfd0944eb651",
-      "name": "golang:1.26.5-bookworm",
+      "bom-ref": "container:node:24.18.0-bookworm@sha256:5711a0d445a1af54af9589066c646df387d1831a608226f4cd694fc59e745059",
+      "name": "node:24.18.0-bookworm",
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "1ecb7edf62a0408027bd5729dfd6b1b8766e578e8df93995b225dfd0944eb651"
+          "content": "5711a0d445a1af54af9589066c646df387d1831a608226f4cd694fc59e745059"
         }
       ],
       "properties": [
@@ -5991,12 +6117,12 @@
     },
     {
       "type": "container",
-      "bom-ref": "container:node:24.18.0-bookworm@sha256:5711a0d445a1af54af9589066c646df387d1831a608226f4cd694fc59e745059",
-      "name": "node:24.18.0-bookworm",
+      "bom-ref": "container:golang:1.26.9-bookworm@sha256:d9c68c2c51161e12fd77e4c6320687c9cd86e1af1e3ad6e6cd63ff970641453c",
+      "name": "golang:1.26.9-bookworm",
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "5711a0d445a1af54af9589066c646df387d1831a608226f4cd694fc59e745059"
+          "content": "d9c68c2c51161e12fd77e4c6320687c9cd86e1af1e3ad6e6cd63ff970641453c"
         }
       ],
       "properties": [
@@ -6039,7 +6165,7 @@
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://github.com/anomalyco/opencode/releases/tag/v1.18.34"
+          "url": "https://github.com/anomalyco/opencode/tree/aec0b9a6d8898f68f923aaf08b7306d931fd9d76"
         }
       ]
     },
@@ -6187,10 +6313,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:golang/stdlib@1.26.5",
+      "bom-ref": "pkg:golang/stdlib@1.26.9",
       "name": "stdlib",
-      "version": "1.26.5",
-      "purl": "pkg:golang/stdlib@1.26.5",
+      "version": "1.26.9",
+      "purl": "pkg:golang/stdlib@1.26.9",
       "licenses": [
         {
           "license": {
@@ -6294,118 +6420,6 @@
       "licenses": [
         {
           "expression": "LicenseRef-Lumen-EULA"
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/h2@4.4.1",
-      "name": "h2",
-      "version": "4.4.1",
-      "purl": "pkg:pypi/h2@4.4.1",
-      "licenses": [
-        {
-          "license": {
-            "name": "MIT"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/hpack@4.2.0",
-      "name": "hpack",
-      "version": "4.2.0",
-      "purl": "pkg:pypi/hpack@4.2.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "MIT"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/hyperframe@6.1.0",
-      "name": "hyperframe",
-      "version": "6.1.0",
-      "purl": "pkg:pypi/hyperframe@6.1.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "See supplied notices"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/imapclient@4.1.0",
-      "name": "imapclient",
-      "version": "4.1.0",
-      "purl": "pkg:pypi/imapclient@4.1.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "BSD-3-Clause"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/pyside6-essentials@6.12.0",
-      "name": "pyside6-essentials",
-      "version": "6.12.0",
-      "purl": "pkg:pypi/pyside6-essentials@6.12.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "See supplied notices"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/shiboken6@6.12.0",
-      "name": "shiboken6",
-      "version": "6.12.0",
-      "purl": "pkg:pypi/shiboken6@6.12.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "See supplied notices"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/pillow@13.0.0",
-      "name": "pillow",
-      "version": "13.0.0",
-      "purl": "pkg:pypi/pillow@13.0.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "MIT-CMU"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/pypdfium2@5.14.0",
-      "name": "pypdfium2",
-      "version": "5.14.0",
-      "purl": "pkg:pypi/pypdfium2@5.14.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "See supplied notices"
-          }
         }
       ]
     }
@@ -7732,12 +7746,16 @@
         "pkg:pypi/defusedxml@0.7.1",
         "pkg:pypi/fastapi@0.142.2",
         "pkg:pypi/h11@0.16.0",
+        "pkg:pypi/h2@4.4.1",
+        "pkg:pypi/hpack@4.2.0",
         "pkg:pypi/httpcore@1.0.9",
         "pkg:pypi/httpcore2@2.13.1",
         "pkg:pypi/httptools@0.8.0",
         "pkg:pypi/httpx@0.28.1",
         "pkg:pypi/httpx2@2.13.1",
+        "pkg:pypi/hyperframe@6.1.0",
         "pkg:pypi/icalendar@7.3.0",
+        "pkg:pypi/imapclient@4.1.0",
         "pkg:pypi/idna@3.20",
         "pkg:pypi/jmespath@1.1.0",
         "pkg:pypi/jsonschema@4.26.0",
@@ -7745,6 +7763,8 @@
         "pkg:pypi/mcp@2.3.0",
         "pkg:pypi/mcp-types@2.3.0",
         "pkg:pypi/opentelemetry-api@1.45.1",
+        "pkg:pypi/opentelemetry-sdk@1.45.1",
+        "pkg:pypi/opentelemetry-semantic-conventions@0.66b1",
         "pkg:pypi/packaging@26.3",
         "pkg:pypi/procrastinate@3.10.0",
         "pkg:pypi/psycopg@3.3.6",
@@ -7774,12 +7794,15 @@
         "pkg:pypi/uvloop@0.23.0",
         "pkg:pypi/watchfiles@1.3.0",
         "pkg:pypi/websockets@17.2",
-        "pkg:pypi/pypdf@6.19.0",
+        "pkg:pypi/pyside6-essentials@6.12.0",
+        "pkg:pypi/shiboken6@6.12.0",
+        "pkg:pypi/pillow@13.0.0",
+        "pkg:pypi/pypdfium2@5.14.0",
         "container:postgres:18.3-bookworm@sha256:80630f83606d8db77d30b3851b16a9f78be2d0d4dda6f7b82a1fdca5ebe3acba",
         "container:restic/rest-server:0.14.0@sha256:d2aff06f47eb38637dff580c3e6bce4af98f386c396a25d32eb6727ec96214a5",
-        "container:golang:1.26.5-bookworm@sha256:1ecb7edf62a0408027bd5729dfd6b1b8766e578e8df93995b225dfd0944eb651",
-        "container:python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56",
         "container:node:24.18.0-bookworm@sha256:5711a0d445a1af54af9589066c646df387d1831a608226f4cd694fc59e745059",
+        "container:python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56",
+        "container:golang:1.26.9-bookworm@sha256:d9c68c2c51161e12fd77e4c6320687c9cd86e1af1e3ad6e6cd63ff970641453c",
         "container:caddy:2.11.2-alpine@sha256:834468128c7696cec0ceea6172f7d692daf645ae51983ca76e39da54a97c570d",
         "pkg:generic/opencode@1.18.34",
         "pkg:generic/whisper.cpp@1.9.4",
@@ -7787,18 +7810,10 @@
         "pkg:generic/llama.cpp@b11433",
         "pkg:generic/Qwen3-TTS-12Hz-1.7B-Base-Q4_K_M.gguf@ca27d74bc954b73dadab5b71ca265d87fc861a7c",
         "pkg:generic/mmproj-Qwen3-TTS-12Hz-1.7B-Base-Q8_0.gguf@ca27d74bc954b73dadab5b71ca265d87fc861a7c",
-        "pkg:golang/stdlib@1.26.5",
+        "pkg:golang/stdlib@1.26.9",
         "pkg:golang/github.com/disintegration/imaging@v1.6.2",
         "pkg:golang/github.com/rwcarlsen/goexif@v0.0.0-20190401172101-9e8deecbddbd",
-        "pkg:golang/golang.org/x/image@v0.43.0",
-        "pkg:pypi/h2@4.4.1",
-        "pkg:pypi/hpack@4.2.0",
-        "pkg:pypi/hyperframe@6.1.0",
-        "pkg:pypi/imapclient@4.1.0",
-        "pkg:pypi/pyside6-essentials@6.12.0",
-        "pkg:pypi/shiboken6@6.12.0",
-        "pkg:pypi/pillow@13.0.0",
-        "pkg:pypi/pypdfium2@5.14.0"
+        "pkg:golang/golang.org/x/image@v0.43.0"
       ]
     }
   ]
