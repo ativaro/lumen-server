@@ -359,8 +359,12 @@ async fn edit_file(
     Ok(file_upload::public(new))
 }
 
-type Tree = HashMap<Uuid, (Option<Uuid>, bool)>;
-fn parent(rows: &Tree, identity: Uuid, mut target: Option<Uuid>) -> Result<(), ApiError> {
+pub(crate) type Tree = HashMap<Uuid, (Option<Uuid>, bool)>;
+pub(crate) fn parent(
+    rows: &Tree,
+    identity: Uuid,
+    mut target: Option<Uuid>,
+) -> Result<(), ApiError> {
     let mut seen = HashSet::from([identity]);
     for _ in 0..32 {
         let Some(id) = target else { return Ok(()) };

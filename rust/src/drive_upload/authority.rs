@@ -35,7 +35,7 @@ pub(super) fn optional_uuid(value: &Value, name: &str) -> Result<Option<Uuid>, A
     }
     string(value, name)?.parse().map(Some).map_err(|_| CHANGED)
 }
-pub(super) fn digest(value: &Value) -> String {
+pub(crate) fn digest(value: &Value) -> String {
     python_digest(&value.to_string())
 }
 
@@ -421,7 +421,7 @@ async fn check_inner(
     Ok(Some(saved))
 }
 
-pub(super) async fn resume_proof(
+pub(crate) async fn resume_proof(
     tx: &mut RequestTransaction,
     row: &Transfer,
 ) -> Result<String, ApiError> {

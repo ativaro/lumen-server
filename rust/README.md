@@ -303,7 +303,14 @@ grants. Actual S3 barriers prove logout, expiry and source changes prevent savin
 Bound text stays in a bounded anonymous memory file; PDFs use the existing
 processing slots and external scratch. All thirty derived-file tests pass.
 
-R08 remains open: historical native device-binding APIs,
+Historical native binding APIs retain explicit preview/confirmation, cancellation,
+resume and original receipts. Twenty HTTP cases include fifteen existing Python
+contracts routed through Rust, actual lock waits and full Unicode name conflicts.
+Name folding uses the existing PostgreSQL 18 `casefold` with `pg_unicode_fast`
+([documented behavior](https://www.postgresql.org/docs/18/functions-string.html));
+Stage/Prod already run the pinned PostgreSQL 18.3 image. No new dependency/schema.
+
+R08 remains open:
 installed writable-mount qualification and scoped cutover.
 The live R06 image and GET-only routing remain unchanged. No schema/data migration
 or broad `/api/files` routing is authorized by this local qualification alone.

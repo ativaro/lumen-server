@@ -59,6 +59,21 @@ pub fn router(database: Database) -> Router {
         .route("/readyz", get(ready))
         .route("/api/me", get(me).head(not_allowed))
         .route(
+            "/bridge/drive/migrations/preview",
+            axum::routing::post(crate::drive_binding::preview),
+        )
+        .route(
+            "/bridge/drive/migrations/uploads/{identity}/resume",
+            axum::routing::post(crate::drive_binding::resume),
+        )
+        .route(
+            "/bridge/drive/migrations/{identity}",
+            get(crate::drive_binding::status)
+                .head(not_allowed)
+                .post(crate::drive_binding::apply)
+                .delete(crate::drive_binding::cancel),
+        )
+        .route(
             "/api/files/{identity}/save",
             axum::routing::post(crate::file_save::save),
         )

@@ -37,7 +37,7 @@ pub(crate) struct Transfer {
     pub completed: bool,
 }
 impl Transfer {
-    fn result(&self) -> Value {
+    pub(crate) fn result(&self) -> Value {
         json!({"id":self.id,"offset":self.received,"size":self.size,"completed":self.completed,"chunk_size":CHUNK})
     }
 }
