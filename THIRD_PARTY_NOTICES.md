@@ -498,3 +498,11 @@ snapshot, MIT notices and measured build receipt in
 `/app/licenses/opencode/build/`. Only Linux x64 has been qualified;
 other targets fail the recipe explicitly. Absolute build paths may change
 binary bytes; pinned inputs and a measured artifact digest are recorded.
+
+## Rust backend foundation
+
+The separately built Rust foundation uses Axum 0.8.9 (MIT) and Tokio 1.54.1
+(MIT). Exact transitive versions, declared expressions and original notice texts
+are supplied in `licenses/rust/manifest.json` and the referenced files. Rust
+standard-library notices are copied from the pinned Rust 1.99.1 build image.
+The Lumen EULA does not replace any of these third-party licenses.

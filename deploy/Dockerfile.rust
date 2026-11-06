@@ -1,0 +1,22 @@
+FROM rust:1.99.1-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd AS build
+WORKDIR /build
+COPY LICENSE ./LICENSE
+COPY rust ./rust
+RUN cargo build --release --locked --manifest-path rust/Cargo.toml && \
+    mkdir /rust-notices && \
+    cp -r "$(rustc --print sysroot)/share/doc/rust/licenses" /rust-notices/ && \
+    cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" /rust-notices/
+
+FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc
+ARG LUMEN_SOURCE_REVISION
+LABEL org.opencontainers.image.revision=$LUMEN_SOURCE_REVISION
+COPY --from=build /build/rust/target/release/lumen-backend /usr/local/bin/lumen-backend
+COPY --from=build /rust-notices /usr/share/lumen/licenses/rust-standard-library
+COPY licenses/rust /usr/share/lumen/licenses/rust
+COPY LICENSE THIRD_PARTY_NOTICES.md /usr/share/lumen/
+ENV LUMEN_RUST_LISTEN=0.0.0.0:8090
+USER 10001:10001
+EXPOSE 8090
+STOPSIGNAL SIGTERM
+ENTRYPOINT ["/usr/local/bin/lumen-backend"]
+CMD ["api"]

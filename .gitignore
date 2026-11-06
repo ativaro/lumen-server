@@ -21,3 +21,5 @@ web/public/pdfjs/
 web/tests/.code-content-capabilities.json
 
 /media-tools/.test-lumen-media
+
+/rust/target/

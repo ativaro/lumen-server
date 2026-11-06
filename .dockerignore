@@ -34,3 +34,7 @@ web/*.tsbuildinfo
 !media-tools/go.sum
 !media-tools/main.go
 !media-tools/main_test.go
+
+!rust/
+!rust/**
+rust/target/
