@@ -68,6 +68,7 @@ pub(crate) async fn browse(
             .replace('%', "\\%")
             .replace('_', "\\_")
     );
+    // Prune unrelated owners via the existing index; RLS still decides every visible row.
     let mut sql = QueryBuilder::<Postgres>::new(
         r#"SELECT to_jsonb(page) FROM (
         SELECT f.id,f.family,f.name,f.mime,f.size,f.created,f.updated,
@@ -77,6 +78,10 @@ pub(crate) async fn browse(
         (f.data_owner).user_id<>lumen_uid() AS shared_with_me,
         EXISTS(SELECT 1 FROM file_favorites v WHERE v.family=f.family AND v.user_id=lumen_uid()) AS favorite
         FROM files f WHERE f.purpose='user' AND f.current AND f.trashed=$1
+        AND (f.data_owner).user_id=ANY(ARRAY(
+            SELECT (d.data_owner).user_id FROM (SELECT lumen_data_destinations() AS data_owner) d
+            UNION SELECT owner_id FROM drive_shares WHERE recipient_id=lumen_uid()
+        ))
         AND ($2::uuid IS NULL OR f.folder_id=$2)
         AND ($3!='all' OR (f.data_owner).user_id=lumen_uid())
         AND ($3!='shared' OR (f.data_owner).user_id<>lumen_uid())
@@ -111,9 +116,9 @@ pub(crate) async fn browse(
         (coalesce(lumen_data_role(d.data_owner) IN ('manager','editor'),false)
          OR d.id IN(SELECT id FROM lumen_drive_shared_folders(true))) AS can_write,
         (d.data_owner).user_id<>lumen_uid() AS shared_with_me,coalesce(c.n,0) AS count
-        FROM file_folders d LEFT JOIN (
-            SELECT folder_id,count(*) AS n FROM files WHERE purpose='user' AND current AND NOT trashed GROUP BY folder_id
-        ) c ON c.folder_id=d.id WHERE NOT $1 OR NOT lumen_photo_contains(d.data_owner,d.id)
+        FROM file_folders d LEFT JOIN LATERAL (
+            SELECT count(*) AS n FROM files WHERE folder_id=d.id AND purpose='user' AND current AND NOT trashed
+        ) c ON true WHERE NOT $1 OR NOT lumen_photo_contains(d.data_owner,d.id)
         ORDER BY d.id LIMIT 100001) folder"#).bind(hide_photos).fetch_all(request.connection()).await?;
     if folders.len() > 100000 {
         return Err(ApiError(

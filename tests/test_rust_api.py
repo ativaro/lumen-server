@@ -93,6 +93,47 @@ def test_me_http_parity_and_revocation(rust_server):
     assert rust_server.get('/api/me', headers=previous).status_code == 401
 
 
+def test_browse_queries_do_not_scan_foreign_libraries(rust_server, record_property):
+    import json
+    import re
+
+    owner, user = account()
+    _, other = account()
+    folder = owner.post('/api/file-folders', json={'name': 'Visible folder'}).json()['id']
+    own = create(user, 'Visible.txt')
+    foreign = create(other, 'Foreign.txt')
+    with connection() as db:
+        db.execute('UPDATE files SET folder_id=%s WHERE id=%s', (folder, own['id']))
+        db.execute("""INSERT INTO files(id,family,data_owner,author_id,name,mime,size,sha256,storage_target)
+            SELECT gen_random_uuid(),gen_random_uuid(),data_owner,author_id,'Foreign '||n||'.txt',
+            mime,size,sha256,storage_target FROM files CROSS JOIN generate_series(1,3000) n WHERE id=%s""", (foreign['id'],))
+        db.execute('ANALYZE files')
+        db.execute('ANALYZE file_folders')
+    actual = rust_server.get('/api/drive/browse', headers=auth(owner))
+    assert actual.status_code == 200
+    visible = next(row for row in actual.json()['folders'] if row['id'] == folder)
+    assert visible['count'] == 1
+    source = (Path(__file__).parents[1] / 'rust/src/drive.rs').read_text()
+    statements = {
+        'folder_count': re.search(r'r#"(SELECT to_jsonb\(folder\).*?)"#', source, re.S).group(1).replace('$1', 'false'),
+        'recent': re.search(r'r#"(SELECT to_jsonb\(page\).*?)"#', source, re.S).group(1) + 'f.updated DESC,f.id LIMIT 101 OFFSET $9) page',
+    }
+    for name, statement in statements.items():
+        for index, literal in enumerate(('false', 'NULL', "'recent'", "'all'", "'%%'", 'false', "''", 'false', '0'), 1):
+            statement = statement.replace(f'${index}', literal)
+        with connection(user['id']) as db:
+            plan = db.execute('EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) '+statement).fetchone()['QUERY PLAN'][0]
+        record_property(name+'_plan', json.dumps(plan))
+        nodes = [plan['Plan']]
+        files = []
+        while nodes:
+            node = nodes.pop()
+            nodes.extend(node.get('Plans', []))
+            if node.get('Relation Name') == 'files':
+                files.append(node)
+        assert files and all(node.get('Rows Removed by Filter', 0) < 10 for node in files), name
+
+
 def test_drive_browse_http_parity(rust_server):
     from psycopg.types.json import Jsonb
     owner, user = account()
@@ -156,6 +197,28 @@ def test_browse_mobile_grants_and_desktop_app_denial(rust_server):
     assert desktop.get('/api/drive/browse').status_code == 403
     assert rust_server.get('/api/drive/browse', headers=auth(desktop)).status_code == 403
     assert rust_server.get('/api/drive/inventory', headers=auth(desktop)).status_code == desktop.get('/api/drive/inventory').status_code == 403
+
+
+def test_browse_project_owner_pruning_keeps_rls_and_revocation(rust_server):
+    from server.files import immutable_file
+    from test_project_collections import shared_project
+
+    _, owner = account()
+    reader, person = account()
+    project = shared_project(owner, person)
+    visible = immutable_file(uuid4(), project['data_owner'], owner, 'Project file', b'Synthetic')
+    private = create(owner, 'Private file from same owner')
+    for scope in ('all', 'recent', 'shared', 'trash'):
+        expected = reader.get('/api/drive/browse', params={'scope': scope})
+        actual = rust_server.get('/api/drive/browse', params={'scope': scope}, headers=auth(reader))
+        assert actual.status_code == expected.status_code == 200
+        assert actual.json() == expected.json()
+        ids = {row['id'] for row in actual.json()['items']}
+        assert str(private['id']) not in ids
+        assert (str(visible['id']) in ids) == (scope in ('recent', 'shared'))
+    with connection() as db:
+        db.execute('DELETE FROM project_collection_members WHERE project_id=%s AND user_id=%s', (project['id'], person['id']))
+    assert rust_server.get('/api/drive/browse', params={'scope': 'recent'}, headers=auth(reader)).json()['items'] == []
 
 
 def test_drive_inventory_and_native_search_parity(rust_server,tmp_path):

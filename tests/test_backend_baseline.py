@@ -45,7 +45,7 @@ def test_percentile_contract():
 @pytest.mark.skipif(
     not os.getenv("LUMEN_BACKEND_BASELINE_OUTPUT"), reason="Explicit isolated performance qualification only"
 )
-@pytest.mark.parametrize("phase", ("api", "warm", "background", "memory"))
+@pytest.mark.parametrize("phase", ("api", "warm", "background", "memory", "fault"))
 def test_real_http_backend_baseline(phase):
     from server.db import connection, migrate, close_pool
     from server.identity import create_user
@@ -60,6 +60,7 @@ def test_real_http_backend_baseline(phase):
         import re
 
         assert re.fullmatch(r"git\.example.com/lumen/server-rust@sha256:[a-f0-9]{64}", rust_image)
+    assert phase != "fault" or rust_image, "The failure probe qualifies the Rust pilot image"
     dsn = os.environ["LUMEN_DATABASE_URL"]
     db_settings = conninfo_to_dict(dsn)
     assert db_settings["host"] == "127.0.0.1" and db_settings["port"] == "18672"
@@ -284,7 +285,7 @@ def test_real_http_backend_baseline(phase):
             )
         users, owners, seeds = [], [], []
         password = secrets.token_urlsafe(24)
-        for index in range(2 if phase == "memory" else 50):
+        for index in range(2 if phase in ("memory", "fault") else 50):
             user = create_user(f"r02-{index}@test.invalid", f"Synthetic {index}", password)
             owner = DataOwner(user["id"])
             seed = immutable_file(uuid4(), owner, user, "Seed.txt", b"Synthetic fixture", mime="text/plain")
@@ -373,6 +374,33 @@ def test_real_http_backend_baseline(phase):
         if phase in ("api", "warm"):
             for concurrency in (1, 10, 50):
                 profile(concurrency)
+        if phase == "fault":
+            from psycopg import sql
+
+            with psycopg.connect(make_conninfo(dsn, dbname="postgres"), autocommit=True) as control:
+                database = sql.Identifier(db_settings["dbname"])
+                try:
+                    control.execute(sql.SQL("ALTER DATABASE {} ALLOW_CONNECTIONS false").format(database))
+                    control.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=%s AND application_name='r02-api'", (db_settings["dbname"],))
+                    failures = []
+                    for path in ("/readyz", "/api/drive/browse"):
+                        started = time.perf_counter()
+                        response = clients[0].get(path)
+                        elapsed = time.perf_counter() - started
+                        assert response.status_code == 503 and elapsed < 3
+                        assert db_settings["password"] not in response.text
+                        failures.append({"route": path, "status": response.status_code, "seconds": elapsed})
+                finally:
+                    control.execute(sql.SQL("ALTER DATABASE {} ALLOW_CONNECTIONS true").format(database))
+            deadline = time.monotonic() + 10
+            while clients[0].get("/readyz").status_code != 204:
+                assert time.monotonic() < deadline
+                time.sleep(0.1)
+            for client, owned in zip(clients, owners):
+                read(client, owned)
+            assert clients[0].get("/api/files/" + seeds[1] + "/content").status_code == 404
+            assert clients[1].get("/api/files/" + seeds[1] + "/content").content == b"Synthetic fixture"
+            report["database_outage"] = {"failures": failures, "recovered_without_restart": True, "isolation_after_recovery": True}
         if phase in ("background", "memory"):
             if rust_image:
                 stop(api)
