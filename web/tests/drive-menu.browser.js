@@ -47,7 +47,7 @@ async page => {
     }
     if(p==='/api/events/stream') return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});
     if(p==='/api/me') return route.fulfill({json:{user:{id:'drive-fixture',name:'Synthetic Drive',email:'drive@test.invalid',csrf:'drive-fixture',admin:true},can_create:true}});
-    if(p==='/api/drive/inventory') return route.fulfill({json:{items:files,folders,next:null}});
+    if(p==='/api/drive/browse') return route.fulfill({json:{items:files,folders,next_offset:null,matches:[]}});
     if(p==='/api/files-storage') return route.fulfill({json:{used:2000,limit:100000,files:2000,application:0}});
     if(p==='/api/photos/settings') return route.fulfill({json:{libraries:[{id:'photos',folder_id:'pictures',enabled:true,available:true,can_manage:true,revision:1}],can_create:true}});
     if(p.startsWith('/api/drive/shares/')) return route.fulfill({json:{owner:{id:'drive-fixture',name:'Synthetic Drive'},can_manage:true,revision:3,members:[],inherited:[]}});

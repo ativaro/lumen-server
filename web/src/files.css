@@ -84,3 +84,5 @@
 .pdf-workshop nav button{border:1px solid transparent;border-radius:10px}.pdf-workshop nav button[aria-pressed=true]{border-color:var(--accent)}.pdf-workshop-scroll{height:48vh;max-height:48vh}.pdf-workshop-page{max-width:none}.pdf-workshop-zoom{display:flex;flex-direction:row;align-items:center;gap:12px;font-size:12px;margin-top:10px}.pdf-workshop-zoom select{width:auto}@media(max-width:700px){.pdf-workshop-scroll{height:38vh;max-height:38vh}}
 
 .pdf-workshop-coordinates{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;padding:16px;margin:12px 0;border:1px solid var(--line);border-radius:10px}.pdf-workshop-coordinates>button{grid-column:1/-1;justify-self:start}.pdf-workshop-coordinates input{min-width:0;width:100%}@media(max-width:700px){.pdf-workshop-coordinates{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+.lf-pagination{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:24px;flex-wrap:wrap}

@@ -1,6 +1,8 @@
 import { tr } from "./i18n";
+import { invalidateReads, readRequest } from "./read-requests";
 export let csrf = "";
 export function setCsrf(value: string) {
+  if (value !== csrf) invalidateReads(true);
   csrf = value;
 }
 export async function api<T = any>(
@@ -9,10 +11,18 @@ export async function api<T = any>(
   method?: string,
   signal?: AbortSignal,
 ): Promise<T> {
+  const verb = (method ?? (body === undefined ? "GET" : "POST")).toUpperCase();
+  if (verb === "GET" && body === undefined)
+    return readRequest(path, shared => request<T>(path, body, verb, shared), signal);
+  invalidateReads();
+  try { return await request<T>(path, body, verb, signal); }
+  finally { invalidateReads(); }
+}
+async function request<T>(path: string, body: unknown, method: string, signal?: AbortSignal): Promise<T> {
   const form = body instanceof FormData;
   const response = await fetch("/api" + path, {
     signal,
-    method: method ?? (body === undefined ? "GET" : "POST"),
+    method,
     headers: {
       ...(body !== undefined && !form
         ? { "Content-Type": "application/json" }

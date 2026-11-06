@@ -1,3 +1,4 @@
+import {Loading} from "./loading";
 import { desktopSessionApp, isDesktopApp, isDesktopPresentation, isMobilePresentation, readAppRoute, useAppHistory, useDesktopReferenceNavigation, type AppRoute } from "./app-routes";
 import { refreshQueue } from "./refresh-queue";
 import { invitationToken } from "./invitation-link";
@@ -725,7 +726,7 @@ function App() {
     return (
       <div className="loading">
         <Logo />
-        <p>{tr("Lumen wird geladen …")}</p>
+        <Loading label="Lumen wird geladen …"/>
       </div>
     );
   if ((desktop || mobile) && (!profile || desktop && (!isDesktopApp(page) || profile.user.desktop_app !== desktopSessionApp(page)))) return <main className="auth"><section className="auth-form">
@@ -847,7 +848,7 @@ function App() {
           className={page === "home" ? "content dashboard-content" : page === "settings" ? "content settings-content" : "content"}
           key={profile.user.id}
         >
-          <React.Suspense fallback={<p role="status">{tr("Wird geladen …")}</p>}>
+          <React.Suspense fallback={<Loading/>}>
           {!connected && (
             <div className="notice" role="status">
               {tr("Verbindung unterbrochen. Lumen verbindet sich automatisch erneut.")}
@@ -1087,7 +1088,7 @@ function App() {
               }}
             />
           </div>}
-          {page === "photos" && <React.Suspense fallback={<p role="status">{tr("Fotos werden geladen …")}</p>}>
+          {page === "photos" && <React.Suspense fallback={<Loading label="Fotos werden geladen …"/>}>
             <Photos key={profile.user.id} ready={!!desktop || !!mobile || photoReadyUser === profile.user.id} canCreate={canCreate} user={profile.user.id} navigation={photoNavigation} serverRevision={photoRevision + photoContentRevision} accessRevision={photoRevision}
               initialId={jump?.kind === "photo" ? jump.id : new URLSearchParams(location.search).get("photo") ?? undefined}
               openProject={id => { setJump({id, kind: "project"}); setPage("projects"); }}
@@ -1096,7 +1097,7 @@ function App() {
           </React.Suspense>}
           {page === "reader" && <div>
             <React.Suspense
-              fallback={<p role="status">{tr("Reader wird geladen …")}</p>}
+              fallback={<Loading label="Reader wird geladen …"/>}
             >
               <Reader
                 key={profile.user.id}

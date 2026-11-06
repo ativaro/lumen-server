@@ -1,3 +1,4 @@
+import {Loading} from "./loading";
 import {useEffect,useRef,useState} from 'react';
 import {ArrowLeft,Check,Mail,MoreHorizontal,Phone,Plus,Search,Star,Trash2,UserRound} from 'lucide-react';
 import {api} from './api';
@@ -58,7 +59,7 @@ export function InboxContacts({accounts,canCreate,onDirty,onContext,compose,init
    <aside className="li-contact-list" aria-label={tr('Kontaktliste')}>
     <label className="li-search"><Search size={17}/><input type="search" aria-label={tr('Kontakte durchsuchen')} placeholder={tr('Name, E-Mail, Firma …')} disabled={dirty||busy} value={query} onChange={e=>setQuery(e.target.value)}/></label>
     <div className="li-contact-filters" aria-label={tr('Kontakte filtern')}>{[['all','Alle'],['favorites','Favoriten'],['suggestions','Vorschläge'],['trash','Papierkorb']].map(([id,title])=><button key={id} disabled={dirty||busy} aria-pressed={filter===id} onClick={()=>{choose(null);setFilter(id);}}>{tr(title)}</button>)}</div>
-    {loading&&!rows.length&&<p role="status">{tr('Kontakte werden geladen …')}</p>}
+    {loading&&!rows.length&&<Loading label="Kontakte werden geladen …"/>}
     {!loading&&!rows.length&&<p className="li-empty">{tr(query?'Keine passenden Kontakte.':filter==='trash'?'Der Papierkorb ist leer.':filter==='suggestions'?'Keine weiteren Kontakte aus deinen Verbindungen.':filter==='favorites'?'Noch keine Favoriten.':'Noch keine Kontakte. Lege deinen ersten Kontakt an.')}</p>}
     <div className="li-contact-rows" aria-busy={loading}>{rows.map(person=><button className="li-contact-row" key={person.id} disabled={dirty||busy} aria-pressed={selected?.id===person.id} onClick={()=>choose(person)}><span className="li-avatar" aria-hidden="true">{person.name.split(' ').map(v=>v[0]).slice(0,2).join('')}</span><span><strong>{person.name}</strong><small>{person.organization||person.email}</small></span>{person.favorite&&<Star size={14} aria-label={tr('Favorit')}/>}</button>)}</div>
     {next&&<button disabled={loading||busy||dirty} onClick={()=>void load(next)}>{tr('Mehr laden')}</button>}{limited&&<p className="muted">{tr('Suche nach einer Person, um weitere Vorschläge zu finden.')}</p>}

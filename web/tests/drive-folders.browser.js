@@ -19,7 +19,7 @@ async page => {
     const request = route.request(), path = new URL(request.url()).pathname;
     if (!['GET','HEAD'].includes(request.method())) { writes.push(path); return route.fulfill({status:500,json:{detail:'No fixture writes'}}); }
     if (path === '/api/me') return route.fulfill({json:{user:{id:'folder-fixture',name:'Synthetic Drive',email:'drive@test.invalid',csrf:'fixture',admin:true},can_create:true}});
-    if (path === '/api/drive/inventory') return route.fulfill({json:{items:files,folders,next:null}});
+    if (path === '/api/drive/browse') return route.fulfill({json:{items:files,folders,next_offset:null,matches:[]}});
     if (path === '/api/files-storage') return route.fulfill({json:{used:400,limit:100000,files:400,application:0}});
     if (path === '/api/photos/settings') return route.fulfill({json:{libraries:[],can_create:true}});
     if (path === '/api/events/stream') return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});

@@ -5622,5 +5622,6 @@
   "Mehrere automatische Starts in kurzer Zeit. Weitere Änderungen werden nach einer kurzen Pause geprüft.": "Several automatic starts occurred close together. Further changes will be checked after a short pause.",
   "Die Kette automatischer Auslöser ist zu lang. Dieser Ablauf wurde pausiert.": "The automatic trigger chain is too long. This workflow was paused.",
   "Das KI-Budget überschreitet die Grenze dieses Servers.": "The AI budget exceeds this server’s limit.",
-  "Das KI-Budget wurde inzwischen geändert. Bitte neu laden.": "The AI budget has changed. Reload it before saving."
+  "Das KI-Budget wurde inzwischen geändert. Bitte neu laden.": "The AI budget has changed. Reload it before saving.",
+  "Diese Seite auswählen": "Select this page"
 }

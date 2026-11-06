@@ -23,10 +23,10 @@ async page => {
     await pause(150);
     return route.fulfill({json:{user:{id:'drive-fixture',name:'Synthetic Drive',email:'drive@test.invalid',csrf:'drive-fixture',admin:true,...(mode==='no-photos'?{capabilities:['drive']}: {})},can_create:true}});
    }
-   if(path==='/api/drive/inventory'){
+   if(path==='/api/drive/browse'){
     await pause(180);
     if(mode==='offline')return route.abort('failed');
-    return route.fulfill({json:{items:[file],folders:[],next:null}});
+    return route.fulfill({json:{items:[file],folders:[],next_offset:null,matches:[]}});
    }
    if(path==='/api/files-storage'){await pause(120);return route.fulfill({json:{used:80,limit:10000,files:80,application:0}});}
    if(path==='/api/photos/settings'){await pause(30);return route.fulfill({json:{libraries:[],can_create:true}});}
@@ -46,7 +46,7 @@ async page => {
    await p.waitForFunction(()=>typeof window.__drivePainted==='number');
    const paint_ms=await p.evaluate(()=>window.__drivePainted);
    check(await p.evaluate(async()=>{await Promise.all([400,500,600].map(w=>document.fonts.load(w+' 14px "DM Sans"')));return [400,500,600].every(w=>document.fonts.check(w+' 14px "DM Sans"'));}),mode+' loads the actual product fonts');
-   const inventory=reads.find(r=>r.path==='/api/drive/inventory');
+   const inventory=reads.find(r=>r.path==='/api/drive/browse');
    const profile=reads.filter(r=>r.path==='/api/me'&&r.start<=inventory.start).at(-1);
    const storage=reads.find(r=>r.path==='/api/files-storage');
    const overlapping=inventory.start<profile.start+150&&storage.start<profile.start+150;
