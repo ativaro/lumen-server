@@ -36,7 +36,7 @@ async def forward(request, provider, check):
     query = [(name, value) for name, value in parse_qsl(request.url.query) if name.lower() not in ('key', 'api_key', 'token')]
     if query:
         url += '?' + urlencode(query)
-    client = httpx.AsyncClient(timeout=None, follow_redirects=False)
+    client = httpx.AsyncClient(timeout=httpx.Timeout(180, connect=10, write=30, pool=10), follow_redirects=False)
     try:
         upstream = await client.send(client.build_request(request.method, url, headers=headers,
                                                           content=await request.body()), stream=True)

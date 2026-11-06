@@ -18,6 +18,35 @@ def create(client, title="Reference project"):
     return result.json()
 
 
+def test_project_source_page_batches_note_reads_and_retains_source_rights(monkeypatch):
+    from server.db import TimedCursor
+    owner, user = account()
+    _, stranger = account()
+    project = create(owner)
+    with connection() as db:
+        for index in range(13):
+            author = user if index < 12 else stranger
+            identity = uuid4()
+            db.execute("INSERT INTO documents(id,data_owner,author_id,kind,title,body) VALUES(%s,%s,%s,'note',%s,'private body')",
+                       (identity, author['data_owner'], author['id'], 'Source '+str(index)))
+            db.execute("INSERT INTO project_collection_links(project_id,kind,resource_id) VALUES(%s,'note',%s)", (project['id'],identity))
+    queries = []
+    original = TimedCursor.execute
+
+    def count(cursor, query, *args, **kwargs):
+        if isinstance(query, str) and 'FROM documents' in query:
+            queries.append(query)
+        return original(cursor, query, *args, **kwargs)
+
+    monkeypatch.setattr(TimedCursor, 'execute', count)
+    response = owner.get('/api/project-collections/'+project['id'])
+    assert response.status_code == 200
+    links = response.json()['links']
+    assert len(links) == 13 and sum(row['available'] for row in links) == 12
+    assert 'private body' not in response.text and 'Source 12' not in response.text
+    assert len(queries) == 1
+
+
 def test_collections_reference_originals_and_recheck_permissions(monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()

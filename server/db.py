@@ -5,10 +5,24 @@ import atexit
 from contextlib import contextmanager
 from pathlib import Path
 from threading import Lock, local
+from time import perf_counter
 import psycopg
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 from .data_ownership import register_owner
+from .request_telemetry import queries
+
+
+class TimedCursor(psycopg.Cursor):
+    def execute(self, *args, **kwargs):
+        stats = queries.get()
+        if stats is None:
+            return super().execute(*args, **kwargs)
+        started = perf_counter()
+        try:
+            return super().execute(*args, **kwargs)
+        finally:
+            stats.add(perf_counter() - started)
 
 _pool = None
 _pool_dsn = None
@@ -46,7 +60,7 @@ def _connections():
             if _pool is not None:
                 _pool.close()
             _pool = ConnectionPool(dsn, min_size=1, max_size=8, open=True,
-                                   kwargs={"row_factory": dict_row},
+                                   kwargs={"row_factory": dict_row, "cursor_factory": TimedCursor},
                                    configure=_configure, reset=_reset)
             _pool_dsn = dsn
         return _pool
@@ -57,7 +71,7 @@ def connection(user_id=None, *, pooled=True):
     # Nested independent transactions must not wait for their own pool slot.
     active = _active.__dict__
     direct = not pooled or active.get("depth", 0) > 0
-    manager = (psycopg.connect(os.environ["LUMEN_DATABASE_URL"], row_factory=dict_row)
+    manager = (psycopg.connect(os.environ["LUMEN_DATABASE_URL"], row_factory=dict_row, cursor_factory=TimedCursor)
                if direct else _connections().connection())
     with manager as db:
         active["depth"] = active.get("depth", 0) + 1

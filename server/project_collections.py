@@ -135,19 +135,47 @@ def file_link_anchor(db, project_id, source_id, *, historical=False):
         (project_id, source_id, historical)).fetchone()
 
 
+def resolve_links(db, links, user):
+    # Batch metadata under the same transaction/RLS; grants are still checked per reference.
+    targets = {}
+    for kind, query in {
+        'note': "SELECT id AS lookup_id,id,title,revision,ai_allowed FROM documents WHERE id=ANY(%s) AND kind='note' AND NOT deleted",
+        'file': """SELECT a.id AS lookup_id,f.id,f.family AS anchor_id,f.name AS title,f.mime,f.size,f.version AS revision
+            FROM files a JOIN files f ON f.family=a.family AND f.data_owner=a.data_owner
+            WHERE a.id=ANY(%s) AND a.purpose='user' AND NOT a.trashed
+            AND f.purpose='user' AND f.current AND NOT f.trashed""",
+        'task': "SELECT id AS lookup_id,id,title,kind,state,revision FROM tasks WHERE id=ANY(%s) AND kind!='assistant' AND NOT dismissed",
+        'folder': "SELECT id AS lookup_id,id,name AS title,revision FROM file_folders WHERE id=ANY(%s) AND NOT trashed",
+        'url': "SELECT id AS lookup_id,id,title,url,revision FROM project_web_links WHERE id=ANY(%s)",
+    }.items():
+        identities = [link['resource_id'] for link in links if link['kind'] == kind]
+        if identities:
+            targets[kind] = {}
+            for row in db.execute(query, (identities,)).fetchall():
+                targets[kind][row.pop('lookup_id')] = row
+    result = []
+    for link in links:
+        try:
+            grant(user, link['kind'], db=db, identity=link['resource_id'])
+            target = (targets[link['kind']].get(link['resource_id']) if link['kind'] in targets
+                      else resource(db, link['kind'], link['resource_id']))
+            if target:
+                grant(user, link['kind'], db=db, identity=target['id'])
+        except HTTPException:
+            target = None
+        result.append(dict(link, available=target is not None, resource=target))
+    return result
+
+
 def linked_resources(db, identity, user):
     if user.get('device_kind')=='mobile':
         from .mobile_devices import lock
         lock(db,user,'projects')
     result = {"notes": [], "files": [], "tasks": []}
     seen_files = set()
-    for link in db.execute("SELECT kind,resource_id FROM project_collection_links WHERE project_id=%s AND kind IN ('note','file','task','conversation')", (identity,)).fetchall():
-        try:
-            grant(user, link["kind"], db=db, identity=link["resource_id"])
-            value = file_link_resource(db, link['resource_id']) if link['kind'] == 'file' else resource(db, link["kind"], link["resource_id"])
-            if value:grant(user,link['kind'],db=db,identity=value['id'])
-        except HTTPException:
-            continue
+    links = db.execute("SELECT kind,resource_id FROM project_collection_links WHERE project_id=%s AND kind IN ('note','file','task','conversation')", (identity,)).fetchall()
+    for link in resolve_links(db, links, user):
+        value = link['resource']
         if value:
             if link["kind"] == "file":
                 if value['id'] not in seen_files:
@@ -299,15 +327,7 @@ def read(identity: UUID, offset: int = Query(0, ge=0, le=5000), user=Depends(cur
             lock(db,user,'projects')
         item = project(db, identity)
         links = db.execute("SELECT kind,resource_id,created FROM project_collection_links WHERE project_id=%s ORDER BY created,kind,resource_id LIMIT 51 OFFSET %s", (identity, offset)).fetchall()
-        result = []
-        for link in links[:50]:
-            try:
-                grant(user, link["kind"], db=db, identity=link["resource_id"])
-                target = file_link_resource(db, link['resource_id']) if link['kind'] == 'file' else resource(db, link["kind"], link["resource_id"])
-                if target:grant(user,link['kind'],db=db,identity=target['id'])
-            except HTTPException:
-                target = None
-            result.append(dict(link, available=target is not None, resource=target))
+        result = resolve_links(db, links[:50], user)
         return dict(project=public(item), links=result, next_offset=offset + 50 if len(links) > 50 else None)
 
 

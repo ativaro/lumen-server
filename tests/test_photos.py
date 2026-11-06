@@ -108,8 +108,8 @@ def test_photo_jobs_process_real_bytes_preserve_original_and_reuse_task_controls
     assert detail["metadata"]["format"] == "png"
     for kind in ("thumbnail", "preview"):
         response = owner.get("/api/photos/" + photo["id"] + "/" + kind)
-        assert response.status_code == 200 and response.headers["content-type"] == "image/jpeg"
-        assert response.content.startswith(b"\xff\xd8") and "no-store" in response.headers["cache-control"]
+        assert response.status_code == 200 and response.headers["content-type"] == "image/webp"
+        assert response.content.startswith(b"RIFF") and "no-store" in response.headers["cache-control"]
         assert stranger.get("/api/photos/" + photo["id"] + "/" + kind).status_code == 404
     assert owner.get("/api/files/" + photo["id"] + "/content").content == png()
     assert len(owner.get("/api/files", params={}).json()) == 1
@@ -205,7 +205,7 @@ def test_photo_processing_reads_encrypted_external_storage_and_fails_closed(
     execute(task["id"])
     assert owner.get("/api/tasks/" + task["id"]).json()["state"] == "completed"
     assert owner.get("/api/files/" + photo["id"] + "/content").content == png()
-    assert owner.get("/api/photos/" + photo["id"] + "/preview").content.startswith(b"\xff\xd8")
+    assert owner.get("/api/photos/" + photo["id"] + "/preview").content.startswith(b"RIFF")
     with connection() as db:
         assert (
             db.execute(
@@ -428,7 +428,7 @@ def test_photo_queue_recovers_after_worker_death(monkeypatch, tmp_path, isolated
             )
             assert again.status_code == 200, again.text
             wait_for(lambda: owner.get("/api/tasks/" + again.json()["id"]).json()["state"] == "completed")
-            assert owner.get("/api/photos/" + photo["id"] + "/preview").content.startswith(b"\xff\xd8")
+            assert owner.get("/api/photos/" + photo["id"] + "/preview").content.startswith(b"RIFF")
             assert owner.get("/api/files/" + photo["id"] + "/content").content == png()
             assert not list((tmp_path / "data/photo-jobs").glob("*"))
         finally:

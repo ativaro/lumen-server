@@ -37,6 +37,25 @@ def test_provider_key_stays_in_trusted_proxy_and_cookie_is_not_forwarded(monkeyp
     assert b'runtime-capability' not in observed[0].content
 
 
+def test_unresponsive_provider_is_bounded_and_connection_is_closed(monkeypatch):
+    real_client = httpx.AsyncClient
+    clients = []
+
+    async def upstream(request):
+        assert request.extensions['timeout'] == {'connect': 10, 'read': 180, 'write': 30, 'pool': 10}
+        raise httpx.ReadTimeout('synthetic private provider failure', request=request)
+
+    def client(**kwargs):
+        value = real_client(**kwargs, transport=httpx.MockTransport(upstream))
+        clients.append(value)
+        return value
+    monkeypatch.setattr(code_model_proxy.httpx, 'AsyncClient', client)
+    result = asyncio.run(code_model_proxy.forward(incoming('/model/responses'),
+        dict(base_url='https://provider.invalid/v1'), lambda: None))
+    assert result.status_code == 502 and clients[0].is_closed
+    assert b'private' not in result.body
+
+
 @pytest.mark.parametrize('path,method', [('/model/files', 'POST'), ('/model/responses', 'DELETE'),
                                         ('/model/../keys', 'POST')])
 def test_inference_capability_cannot_manage_provider_account(path, method):

@@ -200,7 +200,7 @@ def authorize(request, user):
     elif (method, path) == ('POST','/api/files'):
         # The parsed destination is checked again by accept_upload, including retries.
         required = 'drive' if 'drive' in user['capabilities'] else 'photos'
-    elif (method, path) == ('GET','/api/drive/inventory'):
+    elif method == 'GET' and path in ('/api/drive/inventory', '/api/drive/browse'):
         required = 'drive'
     elif path in ('/api/files/{identity}', '/api/files/{identity}/content', '/api/files/{identity}/favorite',
                   '/api/files/{identity}/access', '/api/files/{identity}/activity',

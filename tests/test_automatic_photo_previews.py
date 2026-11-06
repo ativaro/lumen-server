@@ -56,7 +56,7 @@ def test_library_prepares_existing_and_new_images_without_open_gallery(monkeypat
     for photo in (first, second):
         response = client.get("/api/photos/" + photo["id"])
         assert response.status_code == 200 and response.json()["ready"] and response.json()["processed_at"]
-        assert client.get("/api/photos/" + photo["id"] + "/thumbnail").content.startswith(b"\xff\xd8")
+        assert client.get("/api/photos/" + photo["id"] + "/thumbnail").content.startswith(b"RIFF")
         assert client.get("/api/files/" + photo["id"] + "/content").content == png()
     assert all(t["artifact_id"] is None and t["state"] == "completed" for t in attempts())
     assert client.get("/api/tasks", params={"include_dismissed": True}).json() == []
@@ -315,7 +315,7 @@ asyncio.run(worker.main())
                 assert ready and ready["thumbnail_id"] and ready["preview_id"] and ready["processed_at"]
                 assert db.execute("SELECT state FROM tasks WHERE id=%s", (background["id"],)).fetchone()["state"] == "completed"
                 assert {r["status"] for r in db.execute("SELECT status FROM procrastinate_jobs").fetchall()} == {"succeeded"}
-            assert client.get("/api/photos/" + photo["id"] + "/thumbnail").content.startswith(b"\xff\xd8")
+            assert client.get("/api/photos/" + photo["id"] + "/thumbnail").content.startswith(b"RIFF")
         finally:
             release.touch()
             if process.poll() is None:

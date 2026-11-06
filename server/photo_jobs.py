@@ -164,13 +164,16 @@ def process(task, check, progress):
             or data["height"] <= 0
         ):
             raise RuntimeError("Die Bildverarbeitung lieferte ungültige Metadaten.")
+        from .photo_analysis import python
+        if run([python(), "-m", "server.photo_decode", temporary, str(os.getpid()), row["mime"], "delivery"], "delivery.log", 90):
+            raise RuntimeError("Die Bildvorschau konnte nicht für die Anzeige aufbereitet werden. Das Original bleibt erhalten.")
         images = {}
         for kind in ("thumbnail", "preview"):
-            path = directory / (kind + ".jpg")
+            path = directory / (kind + ".webp")
             if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= 8 * 1024**2:
                 raise RuntimeError("Die erzeugte Bildvorschau ist ungültig.")
             images[kind] = path.read_bytes()
-            if not images[kind].startswith(b"\xff\xd8"):
+            if images[kind][:4] != b"RIFF" or images[kind][8:12] != b"WEBP":
                 raise RuntimeError("Die erzeugte Bildvorschau ist ungültig.")
         result = {"metadata": data, "images": images}
         if row['mime'].startswith('video/'):
@@ -288,8 +291,8 @@ def publish(db, task, processed):
             Objects(target(old["storage_target"])).put(new_key, io.BytesIO(content))
             if new_key != old_key:
                 db.execute(
-                    "UPDATE files SET storage_key=%s,sha256=%s,size=%s,version=version+1,revision=revision+1,updated=now() WHERE id=%s",
-                    (new_key, digest, len(content), old["id"]),
+                    "UPDATE files SET storage_key=%s,sha256=%s,size=%s,name=%s,mime='image/webp',version=version+1,revision=revision+1,updated=now() WHERE id=%s",
+                    (new_key, digest, len(content), kind + ".webp", old["id"]),
                 )
                 db.execute(
                     "INSERT INTO storage_gc(target_id,key) SELECT %s,%s WHERE NOT EXISTS(SELECT 1 FROM files WHERE storage_target=%s AND coalesce(storage_key,id::text)=%s) ON CONFLICT DO NOTHING",
@@ -310,12 +313,12 @@ def publish(db, task, processed):
         db.execute(
             """INSERT INTO files(id,data_owner,author_id,name,mime,size,sha256,family,
                       storage_target,purpose,saved_from)
-                      VALUES(%s,%s,%s,%s,'image/jpeg',%s,%s,%s,%s,'photo_preview',%s)""",
+                      VALUES(%s,%s,%s,%s,'image/webp',%s,%s,%s,%s,'photo_preview',%s)""",
             (
                 identity,
                 task["data_owner"],
                 task["actor_id"],
-                kind + ".jpg",
+                kind + ".webp",
                 len(content),
                 hashlib.sha256(content).hexdigest(),
                 identity,

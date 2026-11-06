@@ -159,6 +159,8 @@ def test_drive_does_not_leak_photo_area_or_foreign_account(mobile_storage):
     inventory = mobile.get('/api/drive/inventory')
     assert inventory.status_code == 200
     assert inventory.json()['items'] == [] and inventory.json()['folders'] == []
+    browse = mobile.get('/api/drive/browse')
+    assert browse.status_code == 200 and browse.json()['items'] == [] and browse.json()['folders'] == []
     assert mobile.get('/api/files/'+photo['id']+'/content').status_code == 403
     assert mobile.get('/api/drive/inventory',params={'workspace':str(uuid4())}).status_code == 410
     foreign = upload(other, DataOwner(stranger['id']))

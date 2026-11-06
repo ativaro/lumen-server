@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from typing import Literal
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Form, UploadFile, Request
 from . import files, drive_folders
@@ -73,6 +74,54 @@ def web_inventory(request: Request, after: UUID | None = None,
     from .sync_migration import reject_scope
     reject_scope(request)
     return inventory(user, after, limit)
+
+
+@web_router.get('/browse')
+def browse(scope: Literal['all', 'recent', 'favorites', 'shared', 'trash'] = 'all',
+           folder: UUID | None = None, query: str = Query('', max_length=200),
+           sort: Literal['updated', 'name', 'size'] = 'updated',
+           filter: Literal['all', 'images', 'docs'] = 'all',
+           offset: int = Query(0, ge=0, le=2_147_483_647), user=Depends(current_user)):
+    """A visible Drive page, rather than the full desktop synchronization inventory."""
+    pattern = '%' + query.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
+    order = {'updated': 'f.updated DESC,f.id', 'name': 'lower(f.name),f.id', 'size': 'f.size DESC,f.id'}[sort]
+    with connection(user['id']) as db:
+        files.mobile_list_access(db, user)
+        rows = db.execute("""SELECT f.id,f.family,f.name,f.mime,f.size,f.created,f.updated,
+            f.version,f.revision,f.current,f.folder_id,f.trashed,
+            (coalesce(lumen_data_role(f.data_owner) IN ('manager','editor'),false)
+             OR f.family IN(SELECT family FROM lumen_drive_shared_families(true))) AS can_write,
+            (f.data_owner).user_id<>lumen_uid() AS shared_with_me,
+            EXISTS(SELECT 1 FROM file_favorites v WHERE v.family=f.family AND v.user_id=lumen_uid()) AS favorite
+            FROM files f WHERE f.purpose='user' AND f.current AND f.trashed=%s
+            AND (%s::uuid IS NULL OR f.folder_id=%s)
+            AND (%s!='all' OR (f.data_owner).user_id=lumen_uid())
+            AND (%s!='shared' OR (f.data_owner).user_id<>lumen_uid())
+            AND (%s!='favorites' OR EXISTS(SELECT 1 FROM file_favorites v WHERE v.family=f.family AND v.user_id=lumen_uid()))
+            AND (%s='all' OR (f.mime LIKE 'image/%%')=(%s='images'))
+            AND (f.name ILIKE %s OR (%s AND f.id IN(SELECT s.file_id FROM document_sections s
+                 WHERE s.search @@ websearch_to_tsquery('simple',%s))))
+            AND (NOT %s OR NOT lumen_photo_contains(f.data_owner,f.folder_id))
+            ORDER BY """ + order + ' LIMIT 101 OFFSET %s',
+            (scope == 'trash', folder, folder, scope, scope, scope, filter, filter, pattern,
+             bool(query) and scope != 'trash', query, files.hide_photos(user), offset)).fetchall()
+        folders = db.execute("""SELECT d.id,d.name,d.parent_id,d.revision,d.trashed,
+            (coalesce(lumen_data_role(d.data_owner) IN ('manager','editor'),false)
+             OR d.id IN(SELECT id FROM lumen_drive_shared_folders(true))) AS can_write,
+            (d.data_owner).user_id<>lumen_uid() AS shared_with_me,coalesce(c.n,0) AS count
+            FROM file_folders d LEFT JOIN (
+                SELECT folder_id,count(*) AS n FROM files WHERE purpose='user' AND current AND NOT trashed
+                GROUP BY folder_id) c ON c.folder_id=d.id
+            WHERE NOT %s OR NOT lumen_photo_contains(d.data_owner,d.id)
+            ORDER BY d.id LIMIT 100001""", (files.hide_photos(user),)).fetchall()
+        if len(folders) > 100000:
+            raise HTTPException(413, 'Drive-Bestand zu groß für diese Ansicht.')
+        trash_count = db.execute("""SELECT count(*) AS n FROM files WHERE purpose='user' AND current AND trashed
+            AND (NOT %s OR NOT lumen_photo_contains(data_owner,folder_id))""", (files.hide_photos(user),)).fetchone()['n']
+        from .document_index import matches
+        passages = matches(db, [row['id'] for row in rows[:100]], query) if query and scope != 'trash' else {}
+        return dict(items=rows[:100], folders=folders, trash_count=trash_count, next_offset=offset+100 if len(rows)>100 else None,
+                    matches=[dict(id=identity, matches=values) for identity, values in passages.items()])
 
 
 @router.get("/inventory")

@@ -48,9 +48,9 @@ def test_prepare_creates_real_previews_once_and_preserves_original(monkeypatch, 
     assert prepare(client, photo).json() == {"ready": True, "task": None}
     for kind in ("thumbnail", "preview"):
         image = client.get("/api/photos/" + photo["id"] + "/" + kind)
-        assert image.status_code == 200 and image.headers["content-type"] == "image/jpeg"
-        assert image.content.startswith(b"\xff\xd8")
-        (tmp_path / (kind + ".jpg")).write_bytes(image.content)
+        assert image.status_code == 200 and image.headers["content-type"] == "image/webp"
+        assert image.content.startswith(b"RIFF")
+        (tmp_path / (kind + ".webp")).write_bytes(image.content)
     original = client.get("/api/files/" + photo["id"] + "/content").content
     assert original == png()
     (tmp_path / "original.png").write_bytes(original)

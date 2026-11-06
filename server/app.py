@@ -230,6 +230,8 @@ async def boundaries(request: Request, call_next):
     return response
 
 
+from .request_telemetry import RequestTelemetry
+app.add_middleware(RequestTelemetry)
 
 app.include_router(skill_catalog_router)
 app.include_router(engine_extensions_router)

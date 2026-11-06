@@ -88,6 +88,8 @@ def working_image(path, mime=None, *, editing=False):
 
 def run(directory, parent, mime=None, mode="preview"):
     from PIL import Image  # Load decoder libraries before restriction.
+    if mode == "delivery":
+        __import__("PIL.WebPImagePlugin")  # Load the installed encoder before sandboxing.
     from .sandbox import restrict
     # Load native codec libraries before dropping filesystem/network access.
     from .photo_formats import RAW_MIMES, ALIASES
@@ -110,6 +112,11 @@ def run(directory, parent, mime=None, mode="preview"):
     resource.setrlimit(resource.RLIMIT_FSIZE, (512 * 1024**2, 512 * 1024**2))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     Image.MAX_IMAGE_PIXELS = None
+    if mode == "delivery":
+        for kind in ("thumbnail", "preview"):
+            with Image.open(Path(directory) / (kind + ".jpg")) as source:
+                source.convert("RGB").save(Path(directory) / (kind + ".webp"), format="WEBP", quality=84, method=4)
+        return
     if mode not in ("preview", "edit"):
         raise ValueError("Unsupported working raster")
     if mode == "preview" and mime not in RAW_MIMES and mime not in ("image/jxl", "image/heic", "image/heif"):
