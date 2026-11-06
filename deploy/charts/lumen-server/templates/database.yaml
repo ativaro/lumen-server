@@ -1,0 +1,63 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ .Release.Name }}-db
+  labels:
+    {{- include "lumen.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ .Release.Name }}-db
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "lumen.selector" . | nindent 6 }}
+      app.kubernetes.io/component: db
+  template:
+    metadata:
+      labels:
+        {{- include "lumen.selector" . | nindent 8 }}
+        app.kubernetes.io/component: db
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile: {type: RuntimeDefault}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- include "lumen.placement" . | nindent 6 }}
+      containers:
+        - name: postgres
+          image: {{ .Values.images.database | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          securityContext:
+            {{- include "lumen.security" . | nindent 12 }}
+          env:
+            - {name: POSTGRES_USER, value: lumen}
+            - {name: POSTGRES_DB, value: lumen}
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret | quote }}
+                  key: LUMEN_DB_PASSWORD
+          ports:
+            - {name: postgres, containerPort: 5432}
+          resources:
+            {{- toYaml .Values.resources.database | nindent 12 }}
+          readinessProbe:
+            exec:
+              command: [pg_isready, -U, lumen, -d, lumen]
+            periodSeconds: 5
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/postgresql}
+            - {name: run, mountPath: /var/run/postgresql}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ .Release.Name }}-db
+        - {name: run, emptyDir: {}}
+        - {name: tmp, emptyDir: {}}

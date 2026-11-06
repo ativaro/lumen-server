@@ -1,0 +1,7 @@
+Lumen: {{ .Values.server.origin }}
+
+The Secret {{ .Values.secrets.existingSecret }} and PVCs contain installation keys
+and data. Keep them across upgrades and restores. helm uninstall retains the PVCs.
+Open Lumen and use LUMEN_SETUP_TOKEN from your existing Secret for the first setup.
+
+Run: helm test {{ .Release.Name }} --namespace {{ .Release.Namespace }}

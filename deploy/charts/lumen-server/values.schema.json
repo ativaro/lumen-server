@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": ["images", "server", "secrets"],
+  "properties": {
+    "images": {
+      "type": "object",
+      "required": ["api", "web", "code", "database", "backups"],
+      "additionalProperties": false,
+      "properties": {
+        "api": {"type": "string", "minLength": 1},
+        "web": {"type": "string", "minLength": 1},
+        "code": {"type": "string", "minLength": 1},
+        "database": {"type": "string", "minLength": 1},
+        "backups": {"type": "string", "minLength": 1}
+      }
+    },
+    "server": {
+      "type": "object",
+      "required": ["origin", "cookieSecure"],
+      "properties": {
+        "origin": {"type": "string", "pattern": "^https?://[^\\s/?#@]+$"},
+        "previewOrigin": {"type": "string", "pattern": "^(https://[^\\s/?#@]+)?$"},
+        "cookieSecure": {"type": "boolean"}
+      }
+    },
+    "secrets": {
+      "type": "object",
+      "required": ["existingSecret"],
+      "properties": {"existingSecret": {"type": "string", "minLength": 1}}
+    },
+    "imagePullPolicy": {"enum": ["Always", "IfNotPresent", "Never"]},
+    "imagePullSecrets": {"type": "array"},
+    "persistence": {
+      "type": "object",
+      "properties": {
+        "storageClass": {"type": "string"},
+        "appSize": {"type": "string", "minLength": 1},
+        "databaseSize": {"type": "string", "minLength": 1},
+        "backupSize": {"type": "string", "minLength": 1}
+      }
+    },
+    "ingress": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "className": {"type": "string"},
+        "annotations": {"type": "object", "additionalProperties": {"type": "string"}},
+        "tlsSecretName": {"type": "string"}
+      }
+    },
+    "networkPolicy": {"type": "object", "properties": {"enabled": {"type": "boolean"}}},
+    "extraEnv": {"type": "array"},
+    "extraVolumes": {"type": "array"},
+    "extraVolumeMounts": {"type": "array"},
+    "resources": {"type": "object"},
+    "nodeSelector": {"type": "object", "additionalProperties": {"type": "string"}},
+    "tolerations": {"type": "array"},
+    "affinity": {"type": "object"}
+  }
+}

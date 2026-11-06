@@ -1,0 +1,17 @@
+{{- if and .Values.server.previewOrigin (eq (urlParse .Values.server.origin).hostname (urlParse .Values.server.previewOrigin).hostname) }}
+{{- fail "server.previewOrigin needs a different hostname from server.origin" }}
+{{- end }}
+{{- range .Values.extraEnv }}
+{{- if has .name (list "LUMEN_DATABASE_URL" "PGPASSWORD" "LUMEN_SECRET_KEY" "LUMEN_SETUP_TOKEN" "LUMEN_DATA" "LUMEN_ORIGIN" "LUMEN_COOKIE_SECURE" "LUMEN_GUIDED_SETUP" "LUMEN_SERVICE_KEY_FILE" "LUMEN_REST_URL" "LUMEN_VAULT_CONNECTOR_URL" "LUMEN_CODE_PREVIEW_ORIGIN" "FORWARDED_ALLOW_IPS") }}
+{{- fail (printf "extraEnv duplicates managed setting %s; use server/secrets settings instead" .name) }}
+{{- end }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-init
+  labels:
+    {{- include "lumen.labels" . | nindent 4 }}
+data:
+  init.py: |
+    {{- .Files.Get "files/init.py" | nindent 4 }}

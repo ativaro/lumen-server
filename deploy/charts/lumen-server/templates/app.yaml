@@ -1,0 +1,148 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ .Release.Name }}-app
+  labels:
+    {{- include "lumen.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ .Release.Name }}-web
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "lumen.selector" . | nindent 6 }}
+      app.kubernetes.io/component: app
+  template:
+    metadata:
+      labels:
+        {{- include "lumen.selector" . | nindent 8 }}
+        app.kubernetes.io/component: app
+      annotations:
+        checksum/init: {{ .Files.Get "files/init.py" | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile: {type: RuntimeDefault}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- include "lumen.placement" . | nindent 6 }}
+      initContainers:
+        - name: initialize
+          image: {{ .Values.images.api | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          workingDir: /app
+          command: [python, -c, "import runpy; runpy.run_path('/chart/init.py', run_name='__main__')"]
+          securityContext:
+            {{- include "lumen.security" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources.api | nindent 12 }}
+          env:
+            {{- include "lumen.env" . | nindent 12 }}
+          volumeMounts:
+            - {name: app, mountPath: /state}
+            - {name: init, mountPath: /chart, readOnly: true}
+            - {name: init-tmp, mountPath: /tmp}
+      containers:
+        {{- range $role := list "api" "worker" }}
+        - name: {{ $role }}
+          image: {{ $.Values.images.api | quote }}
+          imagePullPolicy: {{ $.Values.imagePullPolicy }}
+          securityContext:
+            {{- include "lumen.security" $ | nindent 12 }}
+          env:
+            {{- include "lumen.env" $ | nindent 12 }}
+          resources:
+            {{- index $.Values.resources $role | toYaml | nindent 12 }}
+          {{- if eq $role "worker" }}
+          command: [python, -c, "import asyncio; from server.worker import main; asyncio.run(main())"]
+          livenessProbe:
+            exec:
+              command: [python, -c, "from server.db import connection; db=connection(); c=db.__enter__(); r=c.execute(\"SELECT seen>now()-interval '45 seconds' AS ok FROM service_health WHERE name='worker'\").fetchone(); assert r and r['ok']"]
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 6
+          {{- else }}
+          ports:
+            - {name: api, containerPort: 8000}
+          startupProbe:
+            httpGet: {path: /api/status, port: api}
+            periodSeconds: 5
+            failureThreshold: 120
+          readinessProbe:
+            httpGet: {path: /api/status, port: api}
+            periodSeconds: 10
+            timeoutSeconds: 5
+          {{- end }}
+          volumeMounts:
+            - {name: app, mountPath: /data, subPath: data}
+            - {name: app, mountPath: /service-keys, subPath: keys}
+            - {name: {{ $role }}-tmp, mountPath: /tmp}
+            {{- with $.Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+        {{- end }}
+        - name: code-runtime
+          image: {{ .Values.images.code | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          securityContext:
+            {{- include "lumen.security" . | nindent 12 }}
+          env:
+            - {name: LUMEN_CODE_ROOT, value: /code-projects}
+            - {name: LUMEN_CODE_RUNTIME_TOKEN_FILE, value: /runtime-key/token}
+          resources:
+            {{- toYaml .Values.resources.code | nindent 12 }}
+          livenessProbe:
+            exec:
+              command: [python, -c, "import urllib.request; from code_runtime_auth import token; r=urllib.request.Request('http://127.0.0.1:8033/health',headers={'Authorization':'Bearer '+token()}); urllib.request.urlopen(r,timeout=3)"]
+            initialDelaySeconds: 15
+            periodSeconds: 15
+            timeoutSeconds: 5
+          volumeMounts:
+            - {name: app, mountPath: /code-projects, subPath: data/code-projects}
+            - {name: app, mountPath: /runtime-key, subPath: data/code-runtime, readOnly: true}
+            - {name: code-tmp, mountPath: /tmp}
+        - name: web
+          image: {{ .Values.images.web | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          securityContext:
+            {{- include "lumen.security" . | nindent 12 }}
+          env:
+            - {name: LUMEN_ORIGIN, value: {{ .Values.server.origin | quote }}}
+            {{- with .Values.server.previewOrigin }}
+            - {name: LUMEN_CODE_PREVIEW_ORIGIN, value: {{ . | quote }}}
+            {{- end }}
+            - {name: LUMEN_WEB_ADDRESS, value: ":8080"}
+            - {name: LUMEN_WEB_TLS, value: ""}
+            - {name: LUMEN_API_UPSTREAM, value: "127.0.0.1:8000"}
+          resources:
+            {{- toYaml .Values.resources.web | nindent 12 }}
+          ports:
+            - {name: web, containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /, port: web}
+            periodSeconds: 10
+          volumeMounts:
+            - {name: web-tmp, mountPath: /tmp}
+            - {name: web-data, mountPath: /data}
+            - {name: web-config, mountPath: /config}
+      volumes:
+        - name: app
+          persistentVolumeClaim:
+            claimName: {{ .Release.Name }}-app
+        - name: init
+          configMap:
+            name: {{ .Release.Name }}-init
+        {{- range $name := list "init-tmp" "api-tmp" "worker-tmp" "code-tmp" "web-tmp" "web-data" "web-config" }}
+        - name: {{ $name }}
+          emptyDir: {}
+        {{- end }}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}

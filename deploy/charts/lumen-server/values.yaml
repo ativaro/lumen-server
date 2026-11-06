@@ -1,0 +1,50 @@
+# Build/push these images first, then provide complete tags or immutable digests.
+images:
+  api: ""
+  web: ""
+  code: ""
+  database: postgres:18.3-bookworm@sha256:80630f83606d8db77d30b3851b16a9f78be2d0d4dda6f7b82a1fdca5ebe3acba
+  backups: restic/rest-server:0.14.0@sha256:d2aff06f47eb38637dff580c3e6bce4af98f386c396a25d32eb6727ec96214a5
+imagePullPolicy: IfNotPresent
+imagePullSecrets: []
+
+server:
+  origin: ""
+  # Separate HTTPS origin for private Code previews, e.g. https://preview.example.org.
+  previewOrigin: ""
+  cookieSecure: true
+# Keys: LUMEN_SECRET_KEY, LUMEN_SETUP_TOKEN, LUMEN_DB_PASSWORD.
+secrets:
+  existingSecret: ""
+
+persistence:
+  # Empty uses the cluster's default StorageClass.
+  storageClass: ""
+  appSize: 20Gi
+  databaseSize: 10Gi
+  backupSize: 100Gi
+
+ingress:
+  enabled: true
+  className: ""
+  annotations: {}
+  # Empty uses the ingress controller's default TLS certificate.
+  tlsSecretName: ""
+
+# Applied only to API and worker, never to OpenCode or the web container.
+extraEnv: []
+extraVolumes: []
+extraVolumeMounts: []
+resources:
+  api: {}
+  worker: {}
+  code: {}
+  web: {}
+  database: {}
+  backups: {}
+nodeSelector:
+  kubernetes.io/arch: amd64
+tolerations: []
+affinity: {}
+networkPolicy:
+  enabled: true

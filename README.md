@@ -49,6 +49,15 @@ Der Assistent fragt nach Webadresse, Datenordner und optional einer E-Mail-Adres
 
 Die vollständige Anleitung einschließlich interner HTTPS-Adressen, Betreiberkonfiguration und Fehlersuche steht unter [Containerpaket installieren und betreiben](deploy/container/README.md).
 
+### Externe Tester und Kubernetes
+
+Externe Tester können die drei Lumen-Images direkt aus diesem Repository bauen,
+ohne Zugang zur internen Lumen-Registry. Das
+[Helm-Chart mit Bau-, Secret-, Ingress- und Installationsanleitung](deploy/charts/lumen-server/README.md)
+paketiert API, Worker, Web, Code, PostgreSQL und Backups für eine eigene neue
+Kubernetes-Installation. Ein anpassbares Argo-CD-Beispiel liegt ebenfalls bei.
+Bestehende Serverdaten werden dabei nicht automatisch übernommen.
+
 ### Geräte verbinden
 
 **Lumen Mobile:** Verwende die privat bereitgestellte App und die mobile Geräteanmeldung deines Servers. Bestätige die Zuordnung und prüfe die freigegebenen Bereiche. Die App bekommt nur ihre eigenen Geräteberechtigungen; eine Verbindung schaltet nicht sämtliche Serverfunktionen frei. [Mobile-Freigaben](docs/mobile-access.md).

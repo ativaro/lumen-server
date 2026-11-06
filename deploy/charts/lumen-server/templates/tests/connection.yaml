@@ -1,0 +1,44 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ .Release.Name }}-test
+  labels:
+    {{- include "lumen.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    seccompProfile: {type: RuntimeDefault}
+  {{- with .Values.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- include "lumen.placement" . | nindent 2 }}
+  containers:
+    - name: http
+      image: {{ .Values.images.api | quote }}
+      imagePullPolicy: {{ .Values.imagePullPolicy }}
+      securityContext:
+        {{- include "lumen.security" . | nindent 8 }}
+      resources:
+        {{- toYaml .Values.resources.api | nindent 8 }}
+      command: [python, -c]
+      args:
+        - |
+          import urllib.request, urllib.error
+          base = 'http://{{ .Release.Name }}-web'
+          with urllib.request.urlopen(base + '/', timeout=10) as r:
+              assert r.status == 200 and b'<div id="root">' in r.read()
+          try:
+              urllib.request.urlopen(base + '/api/me', timeout=10)
+          except urllib.error.HTTPError as e:
+              assert e.code == 401
+          else:
+              raise AssertionError('Anonymous account access must be rejected')
+          print('Web UI and authentication boundary: PASS')

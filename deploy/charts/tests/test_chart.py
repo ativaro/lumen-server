@@ -1,0 +1,144 @@
+"""Exercise real Helm rendering; no cluster, application data or credentials needed."""
+import copy
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import unittest
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+CHART = ROOT / 'lumen-server'
+HELM = os.environ.get('LUMEN_HELM_BIN', 'helm')
+VALUES = yaml.safe_load((ROOT / 'tests/values.yaml').read_text())
+
+
+def render(values, name='lumen-test'):
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.json') as file:
+        json.dump(values, file)
+        file.flush()
+        return subprocess.run([HELM, 'template', name, str(CHART), '-f', file.name],
+                              capture_output=True, text=True, timeout=30)
+
+
+class ChartTests(unittest.TestCase):
+    def test_external_dockerfiles_have_no_internal_registry_base(self):
+        for name in ('Dockerfile', 'Dockerfile.web', 'Dockerfile.code-runtime'):
+            text = (ROOT.parent / name).read_text()
+            bases = re.findall(r'^FROM\s+(?:--platform=\S+\s+)?(\S+)', text, re.MULTILINE)
+            self.assertTrue(bases, name)
+            self.assertFalse(any(base.startswith('git.example.com/') for base in bases), name)
+
+    def documents(self, values=None):
+        result = render(values or VALUES)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return [d for d in yaml.safe_load_all(result.stdout) if d]
+
+    def test_missing_image_secret_and_origin_fail_before_installation(self):
+        for section, name in [('images', 'api'), ('images', 'web'), ('images', 'code'),
+                              ('server', 'origin'), ('secrets', 'existingSecret')]:
+            with self.subTest(section=section, name=name):
+                values = copy.deepcopy(VALUES)
+                values[section][name] = ''
+                result = render(values)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(name, result.stderr)
+
+    def test_render_is_deterministic_and_does_not_generate_credentials(self):
+        first, second = render(VALUES), render(VALUES)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(first.stdout, second.stdout)
+        self.assertNotIn('git.example.com', first.stdout)
+        self.assertFalse(any(d['kind'] in ('Secret', 'Role', 'ClusterRole', 'RoleBinding',
+                                          'ClusterRoleBinding') for d in self.documents()))
+
+    def test_code_never_gets_database_master_key_or_unrelated_data(self):
+        app = next(d for d in self.documents() if d['kind'] == 'StatefulSet'
+                   and d['metadata']['name'].endswith('-app'))
+        pod = app['spec']['template']['spec']
+        containers = {c['name']: c for c in pod['containers']}
+        self.assertFalse(pod['automountServiceAccountToken'])
+        self.assertEqual(pod['securityContext']['seccompProfile']['type'], 'RuntimeDefault')
+        for c in containers.values():
+            self.assertFalse(c['securityContext']['allowPrivilegeEscalation'])
+            self.assertTrue(c['securityContext']['readOnlyRootFilesystem'])
+            self.assertNotIn('privileged', c['securityContext'])
+        for role in ('api', 'worker'):
+            env = {e['name']: e for e in containers[role]['env']}
+            for name in ('PGPASSWORD', 'LUMEN_SECRET_KEY', 'LUMEN_SETUP_TOKEN'):
+                self.assertEqual(env[name]['valueFrom']['secretKeyRef']['name'], 'lumen-test-secrets')
+            self.assertNotIn('password', env['LUMEN_DATABASE_URL']['value'])
+        code = containers['code-runtime']
+        self.assertEqual({e['name'] for e in code['env']},
+                         {'LUMEN_CODE_ROOT', 'LUMEN_CODE_RUNTIME_TOKEN_FILE'})
+        self.assertEqual({m['mountPath'] for m in code['volumeMounts']},
+                         {'/code-projects', '/runtime-key', '/tmp'})
+        self.assertTrue(next(m for m in code['volumeMounts']
+                             if m['mountPath'] == '/runtime-key')['readOnly'])
+        self.assertFalse(any('hostPath' in v for v in pod['volumes']))
+        self.assertEqual(containers['web']['env'][-1]['value'], '127.0.0.1:8000')
+
+    def test_data_survives_uninstall_and_backends_are_internal(self):
+        docs = self.documents()
+        pvcs = [d for d in docs if d['kind'] == 'PersistentVolumeClaim']
+        self.assertEqual(len(pvcs), 3)
+        self.assertTrue(all(d['metadata']['annotations']['helm.sh/resource-policy'] == 'keep'
+                            for d in pvcs))
+        self.assertTrue(all(d['spec']['type'] == 'ClusterIP'
+                            for d in docs if d['kind'] == 'Service'))
+        policies = [d for d in docs if d['kind'] == 'NetworkPolicy']
+        self.assertEqual(len(policies), 2)
+        for policy in policies:
+            source = policy['spec']['ingress'][0]['from'][0]['podSelector']['matchLabels']
+            self.assertEqual(source['app.kubernetes.io/instance'], 'lumen-test')
+            self.assertEqual(source['app.kubernetes.io/component'], 'app')
+
+    def test_origin_selects_ingress_host_and_tls_without_hardcoded_domain(self):
+        ingress = next(d for d in self.documents() if d['kind'] == 'Ingress')
+        self.assertEqual(ingress['spec']['rules'][0]['host'], 'lumen.example.invalid')
+        self.assertEqual(ingress['spec']['tls'][0]['hosts'], ['lumen.example.invalid'])
+        values = copy.deepcopy(VALUES)
+        values.update(ingress={'enabled': False})
+        values['server'] = {'origin': 'http://localhost:18080', 'cookieSecure': False}
+        docs = self.documents(values)
+        self.assertFalse(any(d['kind'] == 'Ingress' for d in docs))
+
+    def test_long_release_names_and_operator_placement_are_valid(self):
+        values = copy.deepcopy(VALUES)
+        values['tolerations'] = [{'key': 'lumen', 'operator': 'Exists', 'effect': 'NoSchedule'}]
+        values['affinity'] = {'nodeAffinity': {'preferredDuringSchedulingIgnoredDuringExecution': []}}
+        for d in self.documents(values):
+            if d['kind'] in ('StatefulSet', 'Deployment'):
+                pod = d['spec']['template']['spec']
+                self.assertEqual(pod['tolerations'], values['tolerations'])
+                self.assertEqual(pod['affinity'], values['affinity'])
+        result = render(values, 'a' * 53)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for d in yaml.safe_load_all(result.stdout):
+            if d:
+                self.assertLessEqual(len(d['metadata']['name']), 63)
+
+    def test_preview_is_separate_and_managed_env_cannot_be_duplicated(self):
+        values = copy.deepcopy(VALUES)
+        values['server']['previewOrigin'] = 'https://preview.example.invalid'
+        ingress = next(d for d in self.documents(values) if d['kind'] == 'Ingress')
+        self.assertEqual(ingress['spec']['rules'][1]['host'], '*.preview.example.invalid')
+        self.assertIn('*.preview.example.invalid', ingress['spec']['tls'][0]['hosts'])
+        values['server']['origin'] = 'http://lumen.example.invalid'
+        ingress = next(d for d in self.documents(values) if d['kind'] == 'Ingress')
+        self.assertEqual(ingress['spec']['tls'][0]['hosts'], ['*.preview.example.invalid'])
+        values['server']['origin'] = VALUES['server']['origin']
+        values['server']['previewOrigin'] = values['server']['origin']
+        result = render(values)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('different hostname', result.stderr)
+        values = copy.deepcopy(VALUES)
+        values['extraEnv'] = [{'name': 'LUMEN_SECRET_KEY', 'value': 'must-not-be-used'}]
+        self.assertNotEqual(render(values).returncode, 0)
+
+
+if __name__ == '__main__':
+    unittest.main()
