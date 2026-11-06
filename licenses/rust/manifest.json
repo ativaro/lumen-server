@@ -1,5 +1,5 @@
 {
-  "cargo_lock_sha256": "6edb3af1820771a5bca5389cd0d91b8b49e6183e16708d5ba457d080e0b48a8a",
+  "cargo_lock_sha256": "c715e372cc400b6f3eb775e8f363c743ba55e445ac6a17b019bf0a5e25368971",
   "target": "x86_64-unknown-linux-gnu",
   "scope": "Resolved Rust dependencies including test-only and optional packages; original notice texts. Standard-library notices are copied from the pinned compiler image during build.",
   "packages": [
@@ -1969,6 +1969,19 @@
           "upstream_path": "LICENSE-MIT",
           "file": "831e0f43ad0bf014c1c4fec5767aae470434c1d66d6e671be2d823e729063e25.txt",
           "sha256": "831e0f43ad0bf014c1c4fec5767aae470434c1d66d6e671be2d823e729063e25"
+        }
+      ]
+    },
+    {
+      "name": "sha1_smol",
+      "version": "1.0.1",
+      "license": "BSD-3-Clause",
+      "repository": "https://github.com/mitsuhiko/sha1-smol",
+      "notices": [
+        {
+          "upstream_path": "LICENSE",
+          "file": "282a21b0710441c364025461a447362daf18f5798a7b72ae2f801a2aa536da51.txt",
+          "sha256": "282a21b0710441c364025461a447362daf18f5798a7b72ae2f801a2aa536da51"
         }
       ]
     },

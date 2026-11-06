@@ -1,0 +1,315 @@
+//! File-result readers keep the current session and the original task's domain contract.
+use crate::{
+    access::{Device, RequestTransaction},
+    api::ApiError,
+};
+use axum::http::StatusCode;
+use serde_json::Value;
+use sqlx::{Row, types::Json};
+use uuid::Uuid;
+
+pub(crate) const DENIED: &str = "Die App-Sitzung oder Auftragsfreigabe wurde entzogen.";
+pub(crate) const BUSY: &str = "Die Lesefreigabe ist gerade beschäftigt. Bitte erneut versuchen.";
+pub(crate) fn policy(error: sqlx::Error, detail: &'static str) -> ApiError {
+    match error.as_database_error().and_then(|e| e.code()).as_deref() {
+        Some("42501") => ApiError(StatusCode::FORBIDDEN, detail),
+        Some("55P03") => ApiError(StatusCode::SERVICE_UNAVAILABLE, BUSY),
+        _ => error.into(),
+    }
+}
+fn denied(detail: &'static str) -> ApiError {
+    ApiError(StatusCode::FORBIDDEN, detail)
+}
+pub(crate) fn device(request: &RequestTransaction) -> Option<Uuid> {
+    match request.session.device {
+        Device::Browser => None,
+        Device::Mobile(id) | Device::Paired(id) | Device::Desktop { id, .. } => Some(id),
+    }
+}
+fn reader(
+    request: &RequestTransaction,
+) -> Result<(&'static str, Option<Uuid>, Option<String>), ApiError> {
+    Ok(match &request.session.device {
+        Device::Browser => ("browser", None, Some(request.session.csrf.clone())),
+        Device::Mobile(id) => ("mobile", Some(*id), Some(request.session.csrf.clone())),
+        Device::Paired(id) => ("native", Some(*id), None),
+        _ => return Err(denied(DENIED)),
+    })
+}
+async fn check_reader(request: &mut RequestTransaction, origin: &str) -> Result<(), ApiError> {
+    let (kind, device, csrf) = reader(request)?;
+    sqlx::query("SELECT lumen_lock_task_result_reader($1,$2,$3,$4,'artifacts')")
+        .bind(origin)
+        .bind(kind)
+        .bind(device)
+        .bind(csrf)
+        .execute(request.connection())
+        .await
+        .map_err(|e| policy(e, DENIED))?;
+    Ok(())
+}
+pub(crate) async fn pdf(
+    request: &mut RequestTransaction,
+    id: Uuid,
+    origin: &str,
+) -> Result<Option<Value>, ApiError> {
+    let (kind, device, csrf) = reader(request)?;
+    Ok(sqlx::query_scalar::<_, Option<Json<Value>>>(
+        "SELECT lumen_read_compose_pdf_task($1,$2,$3,$4,$5,'artifacts')",
+    )
+    .bind(id)
+    .bind(origin)
+    .bind(kind)
+    .bind(device)
+    .bind(csrf)
+    .fetch_one(request.connection())
+    .await
+    .map_err(|e| policy(e, DENIED))?
+    .map(|v| v.0))
+}
+
+fn inbox_context(refs: &Value) -> Result<bool, ApiError> {
+    let invalid = || denied("Der gespeicherte Gesprächskontext ist ungültig.");
+    let refs = refs.as_array().ok_or_else(invalid)?;
+    if refs
+        .iter()
+        .any(|r| !r.is_object() || !r["kind"].is_string())
+    {
+        return Err(invalid());
+    }
+    let mut matches = refs.iter().filter(|r| r["kind"] == "inbox");
+    let Some(value) = matches.next() else {
+        return Ok(false);
+    };
+    if matches.next().is_some() {
+        return Err(denied(
+            "Der gespeicherte Gesprächskontext ist nicht eindeutig.",
+        ));
+    }
+    let scope = &value["scope"];
+    let valid = scope.as_object().is_some_and(|v| {
+        v.keys()
+            .all(|k| ["area", "resource", "calendar", "occurrence"].contains(&k.as_str()))
+    }) && scope["area"].as_str().is_some_and(|v| {
+        [
+            "mail",
+            "drafts",
+            "calendar",
+            "tasks",
+            "contacts",
+            "rules",
+            "accounts",
+            "preferences",
+        ]
+        .contains(&v)
+    }) && ["resource", "calendar"].iter().all(|k| {
+        scope[k].is_null()
+            || scope[k]
+                .as_str()
+                .is_some_and(|v| Uuid::parse_str(v).is_ok())
+    }) && (scope["occurrence"].is_null()
+        || scope["occurrence"]
+            .as_str()
+            .is_some_and(|v| v.chars().count() <= 100));
+    if !valid {
+        return Err(denied("Der gespeicherte Inbox-Kontext ist ungültig."));
+    }
+    Ok(true)
+}
+
+pub(crate) async fn result(
+    request: &mut RequestTransaction,
+    id: Uuid,
+    origin: &str,
+) -> Result<bool, ApiError> {
+    let task = sqlx::query(
+        "SELECT kind,target,tools_enabled,attachments,conversation_id FROM tasks WHERE id=$1",
+    )
+    .bind(id)
+    .fetch_optional(request.connection())
+    .await?;
+    if let Some(task) = task {
+        let mut inbox = inbox_context(&task.try_get::<Json<Value>, _>("attachments")?.0)?;
+        let conversation: Uuid = task.try_get("conversation_id")?;
+        if !inbox && conversation != id {
+            let refs =
+                sqlx::query_scalar::<_, Json<Value>>("SELECT attachments FROM tasks WHERE id=$1")
+                    .bind(conversation)
+                    .fetch_optional(request.connection())
+                    .await?;
+            if let Some(refs) = refs {
+                inbox = inbox_context(&refs.0)?;
+            }
+        }
+        if inbox {
+            if matches!(request.session.device, Device::Desktop { .. }) {
+                return Err(denied(DENIED));
+            }
+            if device(request).is_some()
+                && !["inbox", "tasks"]
+                    .iter()
+                    .all(|area| request.session.capabilities.iter().any(|v| v == area))
+            {
+                return Err(denied("Diese Gerätefähigkeit ist nicht freigegeben."));
+            }
+            let device = device(request);
+            sqlx::query("SELECT lumen_lock_inbox_task($1)")
+                .bind(device)
+                .execute(request.connection())
+                .await
+                .map_err(|e| policy(e, "Die Inbox-Freigabe wurde entzogen."))?;
+            if task.try_get::<&str, _>("kind")? != "assistant"
+                || task.try_get::<&str, _>("target")? != "server"
+                || !task.try_get::<bool, _>("tools_enabled")?
+            {
+                return Err(denied("Ungültiges Inbox-Gespräch."));
+            }
+            check_reader(request, origin).await?;
+            return Ok(false);
+        }
+    }
+    // No desktop app except Inbox can enter the generic file routes. Inbox cannot read task artifacts.
+    if matches!(request.session.device, Device::Desktop { .. }) {
+        return Err(denied(DENIED));
+    }
+    let code: bool = sqlx::query_scalar("SELECT lumen_lock_code_native_turn($1,false)")
+        .bind(id)
+        .fetch_one(request.connection())
+        .await
+        .map_err(|e| policy(e, "Die Code-Auftragsfreigabe wurde geändert oder entzogen."))?;
+    if code {
+        let row = sqlx::query("SELECT c.kind,c.archived,c.project_id FROM code_library c JOIN code_native_turns n ON n.entry_id=c.id WHERE n.task_id=$1")
+            .bind(id).fetch_optional(request.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Eintrag nicht gefunden."))?;
+        if row.try_get::<&str, _>("kind")? != "code" || row.try_get::<bool, _>("archived")? {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Das Code-Projekt ist nicht zur Bearbeitung verfügbar.",
+            ));
+        }
+        if let Some(project) = row.try_get::<Option<Uuid>, _>("project_id")? {
+            let available: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project_collections WHERE id=$1 AND lumen_collection_role(id) IS NOT NULL)")
+                .bind(project).fetch_one(request.connection()).await?;
+            if !available {
+                return Err(ApiError(
+                    StatusCode::NOT_FOUND,
+                    "Projekt nicht gefunden oder nicht mehr freigegeben.",
+                ));
+            }
+            if !request.lock_file_result_project(project).await? {
+                return Err(ApiError(
+                    StatusCode::NOT_FOUND,
+                    "Projekt nicht mehr freigegeben.",
+                ));
+            }
+        }
+        check_reader(request, origin).await?;
+        return Ok(false);
+    }
+    let audio: Option<i32> = sqlx::query_scalar("SELECT lumen_audio_task($1,false)")
+        .bind(id)
+        .fetch_one(request.connection())
+        .await
+        .map_err(|e| {
+            policy(
+                e,
+                "Die ursprüngliche Audio-Auftragsfreigabe ist nicht mehr gültig.",
+            )
+        })?;
+    if audio.is_some() {
+        audio_sources(request, id).await?;
+        check_reader(request, origin).await?;
+        let kind: String = sqlx::query_scalar("SELECT kind FROM tasks WHERE id=$1")
+            .bind(id)
+            .fetch_one(request.connection())
+            .await?;
+        return Ok(kind != "speech");
+    }
+    if pdf(request, id, origin).await?.is_some() {
+        check_reader(request, origin).await?;
+        return Ok(true);
+    }
+    let (kind, device, csrf) = reader(request)?;
+    sqlx::query_scalar("SELECT lumen_lock_desktop_task_result($1,$2,$3,$4,$5,'artifacts')")
+        .bind(id)
+        .bind(origin)
+        .bind(kind)
+        .bind(device)
+        .bind(csrf)
+        .fetch_one(request.connection())
+        .await
+        .map_err(|e| policy(e, DENIED))
+}
+
+async fn audience(
+    request: &mut RequestTransaction,
+    source: &str,
+    destination: &str,
+) -> Result<(), ApiError> {
+    let allowed: bool = sqlx::query_scalar("SELECT lumen_data_role($1::text::lumen_data_owner) IS NOT NULL AND lumen_data_role($2::text::lumen_data_owner) IS NOT NULL AND NOT EXISTS(SELECT 1 FROM lumen_data_members($2::text::lumen_data_owner) recipient WHERE NOT EXISTS(SELECT 1 FROM lumen_data_members($1::text::lumen_data_owner) allowed WHERE allowed.user_id=recipient.user_id))")
+        .bind(source).bind(destination).fetch_one(request.connection()).await?;
+    if !allowed {
+        return Err(denied(
+            "Eine Quelle ist nicht für alle Leser dieses Gesprächs freigegeben. Bitte ein persönliches Gespräch verwenden.",
+        ));
+    }
+    Ok(())
+}
+
+async fn audio_sources(request: &mut RequestTransaction, id: Uuid) -> Result<(), ApiError> {
+    let task = sqlx::query(
+        "SELECT context_ids,attachments,data_owner::text AS owner FROM tasks WHERE id=$1",
+    )
+    .bind(id)
+    .fetch_one(request.connection())
+    .await?;
+    let owner: String = task.try_get("owner")?;
+    let ids: Json<Vec<Uuid>> = task.try_get("context_ids")?;
+    let refs: Json<Vec<Value>> = task.try_get("attachments")?;
+    // Hold actual source rows and account/project grants through the result decision.
+    let owners = sqlx::query_scalar::<_,String>("WITH d AS (SELECT data_owner FROM documents WHERE id IN(SELECT jsonb_array_elements_text(context_ids)::uuid FROM tasks WHERE id=$1) OR id IN(SELECT (ref->>'id')::uuid FROM tasks t, jsonb_array_elements(t.attachments) ref WHERE t.id=$1 AND ref->>'mode'='reference' AND ref->>'kind'='note') FOR SHARE), f AS (SELECT data_owner FROM files WHERE id IN(SELECT (ref->>'id')::uuid FROM tasks t, jsonb_array_elements(t.attachments) ref WHERE t.id=$1 AND ref->>'mode'='reference' AND ref->>'kind'='file') FOR SHARE), t AS (SELECT data_owner FROM tasks WHERE id IN(SELECT (ref->>'id')::uuid FROM tasks source, jsonb_array_elements(source.attachments) ref WHERE source.id=$1 AND ref->>'mode'='reference' AND ref->>'kind'='conversation') FOR SHARE) SELECT DISTINCT data_owner::text FROM (SELECT * FROM d UNION ALL SELECT * FROM f UNION ALL SELECT * FROM t) owners ORDER BY 1")
+        .bind(id).fetch_all(request.connection()).await?;
+    for owner in owners {
+        sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner)")
+            .bind(owner)
+            .execute(request.connection())
+            .await
+            .map_err(|e| policy(e, "Eine Audio-Quellfreigabe wurde entzogen."))?;
+    }
+    if !ids.0.is_empty() {
+        let docs = sqlx::query("SELECT data_owner::text AS owner FROM documents WHERE id=ANY($1) AND NOT deleted AND (kind!='note' OR ai_allowed) AND (kind!='memory' OR (confirmed AND coalesce((SELECT enabled FROM memory_preferences WHERE user_id=lumen_uid()),EXISTS(SELECT 1 FROM documents WHERE kind='memory' AND confirmed AND NOT deleted)) AND (coalesce((SELECT solutions FROM memory_preferences WHERE user_id=lumen_uid()),true) OR memory_meta->>'kind' IS DISTINCT FROM 'solution')))")
+            .bind(&ids.0).fetch_all(request.connection()).await?;
+        let unique: std::collections::HashSet<_> = ids.0.iter().collect();
+        if docs.len() != unique.len() {
+            return Err(denied(
+                "Ein gewählter Kontext ist nicht mehr für Lumen freigegeben.",
+            ));
+        }
+        for doc in docs {
+            audience(request, doc.try_get("owner")?, &owner).await?;
+        }
+    }
+    for reference in refs.0.iter().filter(|r| r["mode"] == "reference") {
+        let id = reference["id"]
+            .as_str()
+            .and_then(|v| Uuid::parse_str(v).ok())
+            .ok_or_else(|| denied("Der gespeicherte Gesprächskontext ist ungültig."))?;
+        let (row, missing, changed) = match reference["kind"].as_str() {
+            Some("note") => (sqlx::query("SELECT data_owner::text AS owner,revision,ai_allowed,false AS personal FROM documents WHERE id=$1 AND kind='note' AND NOT deleted").bind(id).fetch_optional(request.connection()).await?, "Die Kontextnotiz ist nicht mehr freigegeben.", "Die Kontextnotiz wurde geändert. Bitte die neue Fassung prüfen."),
+            Some("conversation") => (sqlx::query("SELECT data_owner::text AS owner,context_revision AS revision,true AS ai_allowed,false AS personal FROM tasks WHERE id=$1 AND kind='assistant' AND NOT dismissed AND state='completed'").bind(id).fetch_optional(request.connection()).await?, "Der ausgewählte abgeschlossene Gesprächsbeitrag ist nicht mehr freigegeben.", "Der Gesprächsbeitrag wurde geändert. Bitte erneut auswählen."),
+            _ => (sqlx::query("SELECT data_owner::text AS owner,version AS revision,true AS ai_allowed,purpose='user' AND ($2::text::lumen_data_owner).project_id IS NULL AND ($2::text::lumen_data_owner).user_id=lumen_uid() AND lumen_data_role($2::text::lumen_data_owner) IS NOT NULL AS personal FROM files WHERE id=$1 AND NOT trashed").bind(id).bind(&owner).fetch_optional(request.connection()).await?, "Die Kontextdatei ist nicht mehr freigegeben.", "Die Dateiversion stimmt nicht überein."),
+        };
+        let row = row.ok_or(ApiError(StatusCode::NOT_FOUND, missing))?;
+        if !row.try_get::<bool, _>("ai_allowed")? {
+            return Err(denied(
+                "Diese Notiz ist für Lumen gesperrt. Bitte zuerst in Lumen Notes freigeben.",
+            ));
+        }
+        if !row.try_get::<bool, _>("personal")? {
+            audience(request, row.try_get("owner")?, &owner).await?;
+        }
+        if Some(i64::from(row.try_get::<i32, _>("revision")?)) != reference["revision"].as_i64() {
+            return Err(ApiError(StatusCode::CONFLICT, changed));
+        }
+    }
+    Ok(())
+}

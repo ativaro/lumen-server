@@ -1,6 +1,7 @@
 """Rust consumes real Python-issued sessions in the existing disposable DB runner."""
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 from urllib.parse import quote
@@ -19,7 +20,7 @@ from test_project_collections import shared_project
 
 def rust_test_database_url():
     config = conninfo_to_dict(os.environ['LUMEN_DATABASE_URL'])
-    if not config['dbname'].startswith('lumen_acceptance_test_'):
+    if not re.fullmatch(r'lumen_(acceptance_test_[a-f0-9]{12}|case_[a-f0-9]{32})', config['dbname']):
         pytest.skip('Use run-local.py; this contract must not modify a shared database.')
     assert config['host'] == '127.0.0.1' and config['port'] == '18672'
     return 'postgresql://{}:{}@127.0.0.1:18672/{}'.format(quote(config['user'], safe=''), quote(config['password'], safe=''), config['dbname'])

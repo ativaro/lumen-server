@@ -26,12 +26,19 @@ impl From<sqlx::Error> for ApiError {
 }
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (
+        let busy = self.1 == crate::task_read::BUSY;
+        let mut response = (
             self.0,
             [("cache-control", "no-store")],
             Json(json!({"detail":self.1})),
         )
-            .into_response()
+            .into_response();
+        if busy {
+            response
+                .headers_mut()
+                .insert("retry-after", "1".parse().expect("constant header"));
+        }
+        response
     }
 }
 pub(crate) fn invalid() -> ApiError {
@@ -51,6 +58,22 @@ pub fn router(database: Database) -> Router {
     Router::new()
         .route("/readyz", get(ready))
         .route("/api/me", get(me).head(not_allowed))
+        .route(
+            "/api/files/{identity}",
+            get(crate::file_read::read).head(not_allowed),
+        )
+        .route(
+            "/api/files/{identity}/access",
+            get(crate::file_read::read).head(not_allowed),
+        )
+        .route(
+            "/api/files/{identity}/activity",
+            get(crate::file_read::read).head(not_allowed),
+        )
+        .route(
+            "/api/files/{identity}/versions",
+            get(crate::file_read::read).head(not_allowed),
+        )
         .route(
             "/api/files",
             get(crate::drive_listing::files).head(not_allowed),

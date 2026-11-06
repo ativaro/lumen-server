@@ -17,6 +17,7 @@ pub enum Error {
     Device,
     Desktop,
     Scope,
+    FileScope,
     MissingDeviceToken,
     InvalidDeviceToken,
     RevokedDeviceToken,
@@ -41,6 +42,10 @@ impl Error {
             Self::Scope => (
                 StatusCode::FORBIDDEN,
                 "Dieser Zugriff ist für diese Sitzung nicht freigegeben.",
+            ),
+            Self::FileScope => (
+                StatusCode::FORBIDDEN,
+                "Dieser Zugriff ist für die Lumen-App-Sitzung nicht freigegeben.",
             ),
             Self::MissingDeviceToken => (StatusCode::UNAUTHORIZED, "Geräteschlüssel fehlt."),
             Self::InvalidDeviceToken => (StatusCode::UNAUTHORIZED, "Gerät nicht verbunden."),
@@ -90,6 +95,10 @@ pub struct Session {
 pub enum Scope<'a> {
     Profile,
     Area(&'a str),
+    /// The file reader applies its object-specific Mobile/Inbox grant before returning data.
+    File {
+        inbox_copy: bool,
+    },
 }
 
 pub struct RequestTransaction {
@@ -98,6 +107,94 @@ pub struct RequestTransaction {
 }
 
 impl RequestTransaction {
+    /// Only the visible Code result's associated project may cross this private lookup.
+    pub(crate) async fn lock_file_result_project(&mut self, project: Uuid) -> Result<bool, Error> {
+        let visible: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project_collections WHERE id=$1)")
+                .bind(project)
+                .fetch_one(&mut *self.transaction)
+                .await?;
+        if !visible {
+            return Ok(false);
+        }
+        sqlx::query("RESET ROLE")
+            .execute(&mut *self.transaction)
+            .await?;
+        let owner: Option<Uuid> =
+            sqlx::query_scalar("SELECT owner_id FROM project_collections WHERE id=$1 FOR SHARE")
+                .bind(project)
+                .fetch_optional(&mut *self.transaction)
+                .await?;
+        let member = if owner == Some(self.session.id) {
+            true
+        } else {
+            sqlx::query("SELECT user_id FROM project_collection_members WHERE project_id=$1 AND user_id=lumen_uid() FOR SHARE")
+                .bind(project).fetch_optional(&mut *self.transaction).await?.is_some()
+        };
+        sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(&mut *self.transaction)
+            .await?;
+        Ok(member)
+    }
+
+    /// Resolve names only for membership and share IDs obtained under this actor's RLS.
+    pub(crate) async fn file_people(
+        &mut self,
+        identity: Uuid,
+    ) -> Result<Vec<serde_json::Value>, Error> {
+        use serde_json::json;
+        let members = sqlx::query("SELECT m.user_id,m.role FROM files f,LATERAL lumen_data_members(f.data_owner) m WHERE f.id=$1")
+            .bind(identity).fetch_all(&mut *self.transaction).await?;
+        let file = sqlx::query("SELECT (data_owner).user_id AS owner,purpose='user' AND NOT trashed AS shared FROM files WHERE id=$1")
+            .bind(identity).fetch_one(&mut *self.transaction).await?;
+        let mut ids: Vec<Uuid> = members
+            .iter()
+            .map(|r| r.try_get("user_id"))
+            .collect::<Result<_, _>>()?;
+        let mut grants = Vec::new();
+        let owner: Option<Uuid> = file.try_get("owner")?;
+        if file.try_get::<bool, _>("shared")? {
+            if let Some(owner) = owner {
+                grants.push((owner, "manager".to_owned()));
+            }
+            grants.extend(sqlx::query("WITH RECURSIVE parents AS (SELECT d.id,d.parent_id,ARRAY[d.id] AS path FROM files f JOIN file_folders d ON d.id=f.folder_id WHERE f.id=$1 AND NOT d.trashed UNION ALL SELECT f.id,f.parent_id,p.path||f.id FROM file_folders f JOIN parents p ON f.id=p.parent_id WHERE NOT f.trashed AND cardinality(p.path)<32 AND NOT f.id=ANY(p.path)), grants AS (SELECT s.recipient_id,s.role,s.created,s.id,0 AS rank FROM files f JOIN drive_shares s ON s.resource_kind='file' AND s.resource_id=f.family WHERE f.id=$1 UNION ALL SELECT s.recipient_id,s.role,s.created,s.id,1 AS rank FROM parents p JOIN drive_shares s ON s.resource_kind='folder' AND s.resource_id=p.id) SELECT recipient_id,role FROM grants ORDER BY rank,created,id")
+                .bind(identity).fetch_all(&mut *self.transaction).await?.iter()
+                .map(|r| Ok((r.try_get::<Uuid,_>("recipient_id")?,r.try_get::<String,_>("role")?))).collect::<Result<Vec<_>,sqlx::Error>>()?);
+            ids.extend(grants.iter().map(|r| r.0));
+        }
+        sqlx::query("RESET ROLE")
+            .execute(&mut *self.transaction)
+            .await?;
+        let names = sqlx::query("SELECT id,name FROM users WHERE id=ANY($1) ORDER BY name,id")
+            .bind(ids)
+            .fetch_all(&mut *self.transaction)
+            .await?;
+        sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(&mut *self.transaction)
+            .await?;
+        let mut people = Vec::new();
+        for row in &names {
+            let id: Uuid = row.try_get("id")?;
+            if let Some(member) = members.iter().find(|m| m.get::<Uuid, _>("user_id") == id) {
+                people.push(json!({"id":id,"name":row.try_get::<String,_>("name")?,"role":member.try_get::<String,_>("role")?}));
+            }
+        }
+        for (id, role) in grants {
+            if let Some(name) = names.iter().find(|n| n.get::<Uuid, _>("id") == id) {
+                if let Some(old) = people.iter_mut().find(|p| p["id"] == id.to_string()) {
+                    if old["role"] == "reader" && role == "editor" {
+                        old["role"] = json!(role);
+                    }
+                } else {
+                    people.push(
+                        json!({"id":id,"name":name.try_get::<String,_>("name")?,"role":role}),
+                    );
+                }
+            }
+        }
+        Ok(people)
+    }
+
     /// Backup metadata has no lumen_app grant; expose only this actor's aggregate.
     pub(crate) async fn backup_usage(&mut self) -> Result<(i64, bool), Error> {
         sqlx::query("RESET ROLE")
@@ -134,6 +231,9 @@ async fn reset(connection: &mut PgConnection) -> Result<(), sqlx::Error> {
 }
 
 impl Database {
+    pub(crate) fn origin(&self) -> &str {
+        &self.origin
+    }
     /// Bearer credentials are accepted only by explicitly registered bridge routes.
     pub async fn begin_device(
         &self,
@@ -286,6 +386,14 @@ impl Database {
                     let area = desktop_area(&app).ok_or(Error::Desktop)?;
                     if !session.capabilities.iter().any(|value| value == area) {
                         return Err(Error::Desktop);
+                    }
+                    if let Scope::File { inbox_copy } = scope {
+                        if app != "inbox" || !inbox_copy {
+                            return Err(Error::FileScope);
+                        }
+                        if !session.capabilities.iter().any(|value| value == "drive") {
+                            return Err(Error::DeviceCapability);
+                        }
                     }
                     session.capabilities = vec![area.to_owned()];
                     session.device = Device::Desktop { id: device_id, app };

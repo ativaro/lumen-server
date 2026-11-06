@@ -1,14 +1,15 @@
 # Rust backend — R05 read-route qualification in progress
 
-This Linux package implements nine of the fifteen R05 read routes for local
+This Linux package implements thirteen of the fifteen R05 read routes for local
 qualification. **Production ownership remains with Python** until the complete
 Drive read contract and R06 gates pass. There is no Python forwarding or fallback
 inside Rust. Unimplemented paths return 404; no queue job has moved.
 
 Implemented GET routes: `/api/me`, `/api/drive/browse`, `/api/drive/inventory`,
 `/api/files`, `/api/file-folders`, `/api/file-destinations`, `/api/files-storage`,
-`/bridge/drive/inventory`, `/bridge/drive/search`. The six remaining routes are
-file metadata, access, activity, versions and web/native file content. Do not
+`/bridge/drive/inventory`, `/bridge/drive/search`, and `/api/files/{identity}`
+with `/access`, `/activity` and `/versions`. The two remaining routes are
+web/native file content. Do not
 route `/api/*` or the entire Drive area to this candidate.
 
 ```
@@ -45,9 +46,12 @@ Origin and CSRF, and verifies live device/account/app/origin/revision bindings.
 Device sessions never inherit administration rights. No passwords, refresh,
 pairing, login or second-factor flow has moved; no schema/data migration exists.
 
-Fixed identity queries and one actor-bound backup-size aggregate are the only
-privileged operations. The latter never returns backup paths or device keys,
-uses the transaction's `lumen_uid()` and restores `lumen_app` before returning.
+Privileged operations are fixed identity queries, the actor-bound backup-size
+aggregate, a visible Code result's project membership lock, and name resolution
+for RLS-visible file members/share recipients. None accepts arbitrary SQL or a
+caller-selected actor. They restore `lumen_app` before returning; failures roll
+back the request. Backup paths, device keys and a global user directory are never
+returned.
 Session, user,
 device and desktop-proof rows stay locked until the request commits or drops;
 revocation serializes with that transaction. Expiry is checked again after lock
@@ -60,7 +64,11 @@ Close/drop the transaction before unrelated provider/network work.
 
 `Scope::Profile` is exclusively the identity/logout boundary. `Scope::Area`
 checks primary app grants; neither replaces a route's method/object-specific
-policy or delegated cross-app proof. Those policies move with each route (R05
+policy or delegated cross-app proof. `Scope::File` additionally restricts desktop
+apps to a confirmed Inbox copy with its live Drive grant. The object reader
+checks the Mobile file area and current file/task associations, retains existing
+Compose/PDF/Audio/Inbox/Code result policies and validates bound Markdown IDs,
+versions, length and SHA-256. Those policies move with each route (R05
 onward); the access module is not a complete port of desktop/mobile
 allowlists. Do not expose generic SQL or the private pool to handlers. Original
 query errors and credentials are not returned or logged by this layer.
@@ -103,3 +111,10 @@ R03 release integration and rollback qualification remain recorded in
 `../tasks/todo.md`. Passing a process test does not authorize replacing the
 current Python API with this candidate. The R03 image is an older foundation;
 API image qualification must supply the database and origin for this new source.
+
+`tests/test_rust_files.py` compares all four object-read responses with Python
+over real HTTP, including project/shared-file isolation, inherited roles,
+Mobile areas, Inbox attachments, Compose/PDF/Audio/Inbox/Code artifacts, changed
+source permissions/revisions and share revocation during a PostgreSQL lock wait.
+UUID v5 uses SHA-1 only to preserve existing result IDs; byte integrity remains
+SHA-256. No storage stream or content-route parity is claimed yet.
