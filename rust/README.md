@@ -310,8 +310,8 @@ Name folding uses the existing PostgreSQL 18 `casefold` with `pg_unicode_fast`
 ([documented behavior](https://www.postgresql.org/docs/18/functions-string.html));
 Stage/Prod already run the pinned PostgreSQL 18.3 image. No new dependency/schema.
 
-R08 remains open: nine inventoried internal agent tools, the bridge document
-reader, installed writable-mount qualification
+R08 remains open: nine inventoried internal agent tools, decoder packaging,
+installed writable-mount qualification
 and scoped cutover. The previous subtask list omitted these inventoried entries.
 The live R06 image and GET-only routing remain unchanged. No schema/data migration
 or broad `/api/files` routing is authorized by this local qualification alone.
@@ -320,3 +320,22 @@ The grouped file regression run passes 237 cases. Mobile confirmation routes now
 register only under `/api/drive/uploads`: the accidental Bridge aliases could
 never authenticate a Mobile actor and are removed. Fifteen targeted confirmation
 and inventory cases pass; these changes are not installed yet.
+
+The native `/bridge/drive/documents/read` transport now streams explicit originals
+(up to 512 MiB) to the existing dedicated scratch volume, admits two decoder
+requests, and rechecks paired-device authority before and after extraction. It
+uses the existing credential-free `resource_portion_worker.py` sandbox; the
+library runtime is not claimed to be rewritten or removed. The operator supplies
+`LUMEN_READER_PYTHON` and `LUMEN_READER_WORKER` as absolute paths (defaults:
+`/usr/local/bin/python3`, `/app/server/resource_portion_worker.py`). The current
+Rust-only image does not yet contain that decoder runtime; do not route this
+endpoint until the packaged image is qualified.
+
+Sixteen HTTP/process cases pass: all nine modern Office formats, PDF, text and
+real PNG OCR, Unicode portions, protected/broken files, device revocation during
+decoding, the two-request bound, parent SIGKILL and a streamed 514-MiB rejection.
+The parent-death check observes child exit before test cleanup. SIGKILL can leave
+its private scratch directory; the tests remove only their own remainder. The
+existing Python document sandbox remains responsible for codec isolation and
+CPU/memory limits. [Tokio child lifecycle](https://docs.rs/tokio/latest/tokio/process/struct.Command.html)
+uses `kill_on_drop`; no secret environment or shell is passed to the decoder.

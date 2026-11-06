@@ -1,5 +1,6 @@
 pub mod access;
 pub mod api;
+mod document_read;
 mod drive;
 mod drive_binding;
 mod drive_edit;

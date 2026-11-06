@@ -59,6 +59,11 @@ pub fn router(database: Database) -> Router {
         .route("/readyz", get(ready))
         .route("/api/me", get(me).head(not_allowed))
         .route(
+            "/bridge/drive/documents/read",
+            axum::routing::post(crate::document_read::read)
+                .layer(axum::extract::DefaultBodyLimit::disable()),
+        )
+        .route(
             "/bridge/drive/migrations/preview",
             axum::routing::post(crate::drive_binding::preview),
         )
