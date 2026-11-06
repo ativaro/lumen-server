@@ -100,11 +100,29 @@ pub fn router(database: Database) -> Router {
         )
         .route(
             "/api/drive/uploads/{identity}",
-            axum::routing::delete(crate::drive_upload::cancel),
+            axum::routing::delete(crate::drive_upload::cancel)
+                .post(crate::drive_upload::begin)
+                .get(crate::drive_upload::status)
+                .head(not_allowed)
+                .put(crate::drive_upload::append)
+                .layer(axum::extract::DefaultBodyLimit::disable()),
         )
         .route(
             "/bridge/drive/uploads/{identity}",
-            axum::routing::delete(crate::drive_upload::cancel),
+            axum::routing::delete(crate::drive_upload::cancel)
+                .post(crate::drive_upload::begin)
+                .get(crate::drive_upload::status)
+                .head(not_allowed)
+                .put(crate::drive_upload::append)
+                .layer(axum::extract::DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/api/drive/uploads/{identity}/finish",
+            axum::routing::post(crate::drive_upload::finish),
+        )
+        .route(
+            "/bridge/drive/uploads/{identity}/finish",
+            axum::routing::post(crate::drive_upload::finish),
         )
         .route(
             "/api/file-destinations",

@@ -49,39 +49,15 @@ impl Database {
 
 impl RequestTransaction {
     pub(crate) async fn cancel_transfer(&mut self, id: Uuid) -> Result<bool, ApiError> {
-        let user = self.session.id;
-        let principal = match self.session.device {
-            super::Device::Paired(id) => id,
-            super::Device::Browser | super::Device::Mobile(_) => user,
-            super::Device::Desktop { .. } => return Err(super::Error::Scope.into()),
-        };
-        let locked: bool =
-            sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1,1))")
-                .bind(id.to_string())
-                .fetch_one(self.connection())
-                .await?;
-        if !locked {
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                "Übertragung wird gerade verarbeitet. Bitte kurz warten.",
-            ));
+        if matches!(self.session.device, super::Device::Desktop { .. }) {
+            return Err(super::Error::Scope.into());
         }
-        sqlx::query("RESET ROLE").execute(self.connection()).await?;
-        let completed: Option<bool> = sqlx::query_scalar(
-            "SELECT completed FROM drive_uploads WHERE id=$1 AND user_id=$2 AND device_id=$3",
-        )
-        .bind(id)
-        .bind(user)
-        .bind(principal)
-        .fetch_optional(self.connection())
-        .await?;
-        sqlx::query("SET LOCAL ROLE lumen_app")
+        let completed = self.transfer(id).await?.completed;
+        let user = self.session.id;
+        let principal = crate::drive_upload::principal(&self.session);
+        sqlx::query("SET LOCAL idle_in_transaction_session_timeout=0")
             .execute(self.connection())
             .await?;
-        let completed = completed.ok_or(ApiError(
-            StatusCode::NOT_FOUND,
-            "Übertragung nicht gefunden.",
-        ))?;
         tokio::task::spawn_blocking(move || crate::drive_upload::discard(id))
             .await
             .map_err(|_| ApiError::from(super::Error::Database))??;

@@ -9,6 +9,7 @@ use sqlx::{
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
+mod transfer;
 mod upload;
 
 #[derive(Debug, PartialEq, Eq)]

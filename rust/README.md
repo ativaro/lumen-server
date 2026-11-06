@@ -215,7 +215,7 @@ after claim/start/progress, before publication commit, and after commit. Existin
 Python enqueue/recovery/process contracts also pass. These are direct checks, not
 elapsed-time stability or independent human review. No test hook ships in the binary.
 
-## R08 storage and direct upload (source qualified, not deployed)
+## R08 storage and uploads (source qualified, not deployed)
 
 `POST /api/files` has a native Browser/Mobile implementation;
 `POST /bridge/drive/upload` uses the same publisher with a paired-device identity
@@ -251,7 +251,28 @@ current principal's saved transfer, including old transfers. Unlink and director
 fsync retain the transfer lock; a failed metadata commit can be retried. Published
 files survive cancellation, and directory symlinks are rejected.
 
-R08 remains open: resumable begin/status/chunks/finish, metadata/trash, shares and
-sync mutations, installed writable-mount qualification, and the scoped cutover.
+The native `/api/drive/uploads/{identity}` and bridge contracts now also support
+begin/status/chunks/finish. Bytes are fsynced before acknowledging the offset;
+retries truncate uncommitted suffixes. Publication uses the same writer as direct
+uploads, without a second whole-file copy. Completion and the saved file commit
+together; uncertain Python finishes are recovered using the original receipt.
+Browser/Mobile user principals and native/Code device principals stay distinct.
+Code requires its existing Code/Tasks/Drive/Artifacts grants. Project membership
+and exact device/session/receipt authority stay locked during publication.
+
+Existing approved historical receipts remain readable: original IDs, JSON hashes,
+metadata, lineage and Mobile approval snapshots are checked; no old destination
+selector is accepted for a new request. Historical completed Mobile files are
+also byte verified. Revoked/orphan stage cleanup retains per-transfer locks;
+active stages are excluded in one query rather than checked in separate DB
+transactions on each begin. A blocked fsync retains the lock until completion or
+process exit; no hung-NFS or power-loss durability claim is made.
+
+The final upload suite has 49 passing cases, plus two project-revocation cases
+with real S3 publication barriers. Actual process kills retain resumable bytes
+and preserve exactly one publication, with/without orphan storage collection.
+
+R08 remains open: historical review/adopt and binding APIs, metadata/trash,
+shares and sync mutations, installed writable-mount qualification and scoped cutover.
 The live R06 image and GET-only routing remain unchanged. No schema/data migration
 or broad `/api/files` routing is authorized by this local qualification alone.

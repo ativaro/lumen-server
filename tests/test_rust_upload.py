@@ -241,7 +241,8 @@ def test_slow_uploads_leave_read_capacity_and_release_slots(destination, request
 
 @pytest.mark.parametrize('destination',['s3'],indirect=True)
 @pytest.mark.parametrize('collect',[False,True])
-def test_process_kill_during_upload_never_publishes_half_file(destination, request, monkeypatch, collect):
+@pytest.mark.parametrize('staged',[False,True])
+def test_process_kill_during_upload_never_publishes_half_file(destination, request, monkeypatch, collect, staged):
     import concurrent.futures
     import threading
     import httpx
@@ -262,10 +263,22 @@ def test_process_kill_during_upload_never_publishes_half_file(destination, reque
         return result
 
     monkeypatch.setattr(S3Response,'_key_response_put',delayed)
+    monkeypatch.setenv('LUMEN_DRIVE_STAGE_RESERVE_BYTES','0')
+    monkeypatch.setenv('LUMEN_DRIVE_STAGE_RESERVE_PERCENT','0')
     rust = request.getfixturevalue('rust_server')
     intent = str(uuid4())
+    stage_path = None
+    if staged:
+        import hashlib
+        body = {'name':'Crash.txt','size':14,'mime':'text/plain','sha256':hashlib.sha256(b'complete bytes').hexdigest()}
+        begin=rust.post('/api/drive/uploads/'+intent,headers=auth(owner),json=body)
+        assert begin.status_code==200,begin.text
+        stage_path='/api/drive/uploads/'+begin.json()['id']
+        assert rust.put(stage_path,headers=auth(owner),params={'offset':0},content=b'complete bytes').status_code==200
+    def attempt():
+        return rust.post(stage_path+'/finish',headers=auth(owner),timeout=30) if staged else send(rust,owner,name='Crash.txt',data=b'complete bytes',fields={'request_id':intent})
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-        future=executor.submit(send,rust,owner,name='Crash.txt',data=b'complete bytes',fields={'request_id':intent})
+        future=executor.submit(attempt)
         try:
             assert arrived.wait(5)
             before,after=rust.rust_restart()
@@ -280,7 +293,10 @@ def test_process_kill_during_upload_never_publishes_half_file(destination, reque
             assert stored.wait(3)
             if collect:
                 collect_deleted()
-            retry=send(rust,owner,name='Crash.txt',data=b'complete bytes',fields={'request_id':intent})
+            if staged:
+                status=rust.get(stage_path,headers=auth(owner)).json()
+                assert status['offset']==14 and not status['completed']
+            retry=attempt()
             assert retry.status_code==200,retry.text
             row=retry.json()
             assert row['id']==marker['key'] and row['version']==1

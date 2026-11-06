@@ -28,7 +28,7 @@ const UNAVAILABLE: ApiError = ApiError(
 );
 
 #[derive(Clone, PartialEq, Eq)]
-pub(crate) struct Owner(Uuid, Option<Uuid>);
+pub(crate) struct Owner(pub(crate) Uuid, pub(crate) Option<Uuid>);
 impl Owner {
     pub(crate) fn sql(&self) -> String {
         format!(
@@ -44,7 +44,7 @@ impl Owner {
             self.1.map(|v| format!("/{v}")).unwrap_or_default()
         )
     }
-    fn row(row: &sqlx::postgres::PgRow) -> Result<Self, ApiError> {
+    pub(crate) fn row(row: &sqlx::postgres::PgRow) -> Result<Self, ApiError> {
         Ok(Self(row.try_get("owner")?, row.try_get("project")?))
     }
 }
@@ -70,7 +70,7 @@ fn io(error: std::io::Error) -> ApiError {
         UNAVAILABLE
     }
 }
-fn quota() -> Result<u64, ApiError> {
+pub(crate) fn quota() -> Result<u64, ApiError> {
     match std::env::var("LUMEN_USER_QUOTA_BYTES") {
         Ok(v) => v
             .parse::<u64>()
@@ -81,7 +81,7 @@ fn quota() -> Result<u64, ApiError> {
         Err(_) => Err(UNAVAILABLE),
     }
 }
-fn filename(value: &str) -> Result<String, ApiError> {
+pub(crate) fn filename(value: &str) -> Result<String, ApiError> {
     let normalized = value.replace('\\', "/");
     let name: String = normalized
         .trim_end_matches('/')
@@ -291,7 +291,25 @@ pub(crate) async fn upload(
     result.map(Json)
 }
 
+pub(crate) async fn lock_project_owner(
+    tx: &mut RequestTransaction,
+    owner: &Owner,
+) -> Result<(), ApiError> {
+    if owner.1.is_some() {
+        let writable:bool=sqlx::query_scalar("SELECT coalesce(lumen_data_role($1::text::lumen_data_owner) IN ('manager','editor'),false)")
+            .bind(owner.sql()).fetch_one(tx.connection()).await?;
+        if writable {
+            sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner,true)")
+                .bind(owner.sql())
+                .execute(tx.connection())
+                .await
+                .map_err(|_| WRITE)?;
+        }
+    }
+    Ok(())
+}
 async fn access(tx: &mut RequestTransaction, owner: &Owner, body: &Upload) -> Result<(), ApiError> {
+    lock_project_owner(tx, owner).await?;
     if let Some(id) = body.replaces {
         let previous = sqlx::query("SELECT folder_id,lumen_drive_file_write(data_owner,family) AS allowed FROM files WHERE id=$1 AND data_owner=$2::text::lumen_data_owner AND purpose='user' AND current AND NOT trashed")
             .bind(id).bind(owner.sql()).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Die zu ersetzende Datei ist nicht verfügbar."))?;
@@ -329,7 +347,7 @@ async fn photo_folder(
     }
     Ok(folder)
 }
-async fn is_photo(
+pub(crate) async fn is_photo(
     tx: &mut RequestTransaction,
     owner: &Owner,
     folder: Option<Uuid>,
@@ -342,7 +360,7 @@ async fn is_photo(
             .await?,
     )
 }
-async fn mobile_lock(tx: &mut RequestTransaction, photos: bool) -> Result<(), ApiError> {
+pub(crate) async fn mobile_lock(tx: &mut RequestTransaction, photos: bool) -> Result<(), ApiError> {
     if let Device::Mobile(id) = tx.session.device {
         let area = if photos { "photos" } else { "drive" };
         if !tx.session.capabilities.iter().any(|v| v == area) {
@@ -358,31 +376,47 @@ async fn mobile_lock(tx: &mut RequestTransaction, photos: bool) -> Result<(), Ap
     Ok(())
 }
 fn fingerprint(owner: &Owner, body: &Upload) -> String {
-    // Existing receipts use Python json.dumps defaults, including ASCII escapes and spaces.
+    fingerprint_fields(
+        &owner.key(),
+        &body.name,
+        body.folder,
+        body.replaces,
+        body.revision,
+        &body.sha,
+    )
+}
+pub(crate) fn fingerprint_fields(
+    owner: &str,
+    name: &str,
+    folder: Option<Uuid>,
+    replaces: Option<Uuid>,
+    revision: Option<i64>,
+    sha: &str,
+) -> String {
+    // Existing upload receipts use json.dumps defaults; approval proofs use compact sorted JSON.
     let values = [
-        json!(owner.key()),
-        json!(body.name),
-        json!(body.folder.map(|v| v.to_string()).unwrap_or("None".into())),
-        json!(
-            body.replaces
-                .map(|v| v.to_string())
-                .unwrap_or("None".into())
-        ),
-        json!(body.revision),
-        json!(body.sha),
+        json!(owner),
+        json!(name),
+        json!(folder.map(|v| v.to_string()).unwrap_or("None".into())),
+        json!(replaces.map(|v| v.to_string()).unwrap_or("None".into())),
+        json!(revision),
+        json!(sha),
     ];
     let text = format!(
         "[{}]",
         values
             .iter()
-            .map(|v| v.to_string())
+            .map(Value::to_string)
             .collect::<Vec<_>>()
             .join(", ")
     );
+    python_digest(&text)
+}
+pub(crate) fn python_digest(text: &str) -> String {
     let mut ascii = String::new();
     for c in text.chars() {
         if c <= '~' {
-            ascii.push(c)
+            ascii.push(c);
         } else {
             for unit in c.encode_utf16(&mut [0; 2]).iter() {
                 ascii.push_str(&format!("\\u{unit:04x}"));
@@ -398,28 +432,36 @@ fn fingerprint(owner: &Owner, body: &Upload) -> String {
 async fn publish(
     database: Database,
     headers: HeaderMap,
-    mut body: Upload,
+    body: Upload,
     bridge: bool,
 ) -> Result<Value, ApiError> {
-    let mut tx = actor(&database, &headers, bridge).await?;
+    let tx = actor(&database, &headers, bridge).await?;
+    publish_in_tx(&database, tx, body, None).await
+}
+
+pub(super) async fn destination(
+    tx: &mut RequestTransaction,
+    folder: &mut Option<Uuid>,
+    replaces: Option<Uuid>,
+) -> Result<Owner, ApiError> {
     let mut owner = Owner(tx.session.id, None);
-    if let Some(id) = body.replaces {
+    if let Some(id) = replaces {
         let previous = sqlx::query("SELECT (data_owner).user_id AS owner,(data_owner).project_id AS project,folder_id FROM files WHERE id=$1 AND current AND NOT trashed AND purpose='user'")
             .bind(id).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Die zu ersetzende Datei ist nicht verfügbar."))?;
         owner = Owner::row(&previous)?;
-        if body.folder.is_none() {
-            body.folder = previous.try_get("folder_id")?;
+        if folder.is_none() {
+            *folder = previous.try_get("folder_id")?;
         }
     }
-    if let Some(folder) = body.folder {
+    if let Some(selected) = *folder {
         // A file-level share can grant replacement without exposing its parent directory.
         let same_parent: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM files WHERE id=$1 AND folder_id=$2 AND data_owner=$3::text::lumen_data_owner)")
-            .bind(body.replaces).bind(folder).bind(owner.sql()).fetch_one(tx.connection()).await?;
+            .bind(replaces).bind(selected).bind(owner.sql()).fetch_one(tx.connection()).await?;
         if !same_parent {
             let row = sqlx::query("SELECT (data_owner).user_id AS owner,(data_owner).project_id AS project FROM file_folders WHERE id=$1 AND NOT trashed")
-                .bind(folder).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Zielordner nicht gefunden."))?;
+                .bind(selected).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Zielordner nicht gefunden."))?;
             let scope = Owner::row(&row)?;
-            if body.replaces.is_some() && scope != owner {
+            if replaces.is_some() && scope != owner {
                 return Err(ApiError(
                     StatusCode::CONFLICT,
                     "Die Datei und der Zielordner sind unterschiedlich freigegeben.",
@@ -428,6 +470,74 @@ async fn publish(
             owner = scope;
         }
     }
+    Ok(owner)
+}
+
+pub(super) async fn publish_staged(
+    database: &Database,
+    tx: RequestTransaction,
+    row: &crate::drive_upload::Transfer,
+    headers: &HeaderMap,
+    source: std::fs::File,
+) -> Result<Value, ApiError> {
+    let mut source = tokio::fs::File::from_std(source);
+    use tokio::io::AsyncReadExt;
+    let mut hash = Sha256::new();
+    let mut size = 0_u64;
+    let mut buffer = vec![0; 128 * 1024];
+    loop {
+        let n = source.read(&mut buffer).await.map_err(io)?;
+        if n == 0 {
+            break;
+        }
+        size += n as u64;
+        if size > row.size as u64 {
+            return Err(CHANGED);
+        }
+        hash.update(&buffer[..n]);
+    }
+    let sha = hash
+        .finalize()
+        .iter()
+        .map(|v| format!("{v:02x}"))
+        .collect::<String>();
+    if size != row.size as u64 || row.metadata["sha256"] != sha {
+        return Err(CHANGED);
+    }
+    source.rewind().await.map_err(io)?;
+    let meta = &row.metadata;
+    let uuid = |key| {
+        meta[key]
+            .as_str()
+            .map(|v| Uuid::parse_str(v).map_err(|_| CHANGED))
+            .transpose()
+    };
+    let body = Upload {
+        name: filename(meta["name"].as_str().ok_or(CHANGED)?)?,
+        mime: meta["mime"].as_str().ok_or(CHANGED)?.into(),
+        size,
+        sha,
+        source,
+        folder: uuid("folder")?,
+        replaces: uuid("replaces")?,
+        request: uuid("request_id")?,
+        revision: meta["revision"].as_i64(),
+        photos: false,
+    };
+    publish_in_tx(database, tx, body, Some((row, headers))).await
+}
+
+async fn publish_in_tx(
+    database: &Database,
+    mut tx: RequestTransaction,
+    mut body: Upload,
+    staged: Option<(&crate::drive_upload::Transfer, &HeaderMap)>,
+) -> Result<Value, ApiError> {
+    let owner = if let Some((row, _)) = staged {
+        row.owner.clone()
+    } else {
+        destination(&mut tx, &mut body.folder, body.replaces).await?
+    };
     // All version/quota/share mutations already serialize on this owner key in Python.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(owner.key())
@@ -461,9 +571,12 @@ async fn publish(
         Device::Paired(id) => id,
         _ => tx.session.id,
     };
-    let id = body
-        .request
-        .map(|r| Uuid::new_v5(&principal, format!("{}:{r}", owner.key()).as_bytes()))
+    let id = staged
+        .map(|(row, _)| row.id)
+        .or_else(|| {
+            body.request
+                .map(|r| Uuid::new_v5(&principal, format!("{}:{r}", owner.key()).as_bytes()))
+        })
         .unwrap_or_else(Uuid::new_v4);
     if let Some(request) = body.request {
         let (key, seed) = if matches!(tx.session.device, Device::Mobile(_)) {
@@ -518,6 +631,9 @@ async fn publish(
         )
         .await?;
     mobile_lock(&mut tx, photo_area).await?;
+    if let Some((row, headers)) = staged {
+        crate::drive_upload::authority::check(&mut tx, row, headers).await?;
+    }
     if body.photos {
         photo_folder(&mut tx, &owner, body.folder).await?;
     }
@@ -572,10 +688,13 @@ async fn publish(
     sqlx::query("INSERT INTO events(data_owner,kind,payload) VALUES($1::text::lumen_data_owner,'file.created',$2)")
         .bind(owner.sql()).bind(SqlJson(json!({"id":id,"family":family}))).execute(tx.connection()).await?;
     tx.complete_upload(&target, id).await?;
+    if staged.is_some() {
+        tx.complete_transfer(id).await?;
+    }
     tx.commit().await?;
     Ok(public(row))
 }
-fn public(mut row: Value) -> Value {
+pub(crate) fn public(mut row: Value) -> Value {
     for field in ["data_owner", "owner_user_id", "owner_project_id"] {
         row.as_object_mut()
             .expect("database file row")
@@ -584,7 +703,7 @@ fn public(mut row: Value) -> Value {
     row["can_write"] = json!(true);
     public_row(SqlJson(row))
 }
-fn photo_mime(name: &str, declared: &str) -> Option<&'static str> {
+pub(crate) fn photo_mime(name: &str, declared: &str) -> Option<&'static str> {
     let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();
     let expected = match ext.as_str() {
         "jpg" | "jpeg" => "image/jpeg",
