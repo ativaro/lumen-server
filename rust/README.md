@@ -340,3 +340,10 @@ markers and FIFOs are retained; the recovery test checks all three boundaries. T
 existing Python document sandbox remains responsible for codec isolation and
 CPU/memory limits. [Tokio child lifecycle](https://docs.rs/tokio/1.54.1/tokio/process/struct.Command.html)
 uses `kill_on_drop`; no secret environment or shell is passed to the decoder.
+
+The immutable candidate `a624d93a878bc36257c26541caaa18d711fafe88b3b17f6250d756dae616ddd5`
+(source `277a0d7`) passed the existing `write` image profile: read-only rootfs,
+512-MiB cgroup, upload/edit, actual SIGKILL resume and exact retry, followed by
+readback with the unchanged previous Python image (no source overlay) and a
+second native start. This is a two-actor loopback contract test, not the final
+HTTPS load or installed mount qualification. The candidate remains uninstalled.
