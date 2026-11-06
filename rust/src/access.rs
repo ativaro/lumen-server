@@ -98,6 +98,19 @@ pub struct RequestTransaction {
 }
 
 impl RequestTransaction {
+    /// Backup metadata has no lumen_app grant; expose only this actor's aggregate.
+    pub(crate) async fn backup_usage(&mut self) -> Result<(i64, bool), Error> {
+        sqlx::query("RESET ROLE")
+            .execute(&mut *self.transaction)
+            .await?;
+        let row = sqlx::query("SELECT (SELECT coalesce(sum(b.size),0)::bigint FROM storage_backup_objects b JOIN devices d ON d.id=b.device_id WHERE d.user_id=lumen_uid()) AS size, NOT EXISTS(SELECT 1 FROM devices WHERE user_id=lumen_uid() AND backup_target='local-backup') AS complete")
+            .fetch_one(&mut *self.transaction).await?;
+        sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(&mut *self.transaction)
+            .await?;
+        Ok((row.try_get("size")?, row.try_get("complete")?))
+    }
+
     /// Only RLS-protected application queries belong here, never identity/admin SQL.
     pub fn connection(&mut self) -> &mut PgConnection {
         &mut self.transaction

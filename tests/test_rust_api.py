@@ -233,3 +233,71 @@ def test_drive_inventory_and_native_search_parity(rust_server,tmp_path):
         assert private not in log
     records=[json.loads(line) for line in log.splitlines() if line.startswith('{')]
     assert records and all(set(row)=={'event','request_id','route','method','status','duration_ms'} for row in records)
+
+
+def test_folders_destinations_files_and_usage_parity(rust_server):
+    from server.data_ownership import DataOwner
+    from test_project_sync import paired
+    owner, user = account()
+    reader, other = account()
+    assert owner.post('/api/file-folders',json={'name':'Owned folder'}).status_code==200
+    shared = owner.post('/api/file-folders',json={'name':'Shared folder'}).json()
+    sample = create(user,'Owned.txt')
+    share_file = create(user,'Nested.txt')
+    hidden = create(user,'Hidden.txt')
+    outsider = create(other,'Other.txt')
+    grant(owner,shared,other,kind='folder')
+    _, device = paired(owner,['drive'])
+    _, other_device = paired(reader,['drive'])
+    with connection() as db:
+        db.execute('UPDATE files SET folder_id=%s WHERE id=%s',(shared['id'],share_file['id']))
+        db.execute('UPDATE files SET trashed=true WHERE id=%s',(hidden['id'],))
+        db.execute("INSERT INTO documents(id,data_owner,author_id,kind,title,body) VALUES(%s,%s,%s,'note','Synthetic','äöü')",(uuid4(),DataOwner(user['id']),user['id']))
+        for value, size in [(device,1234),(other_device,987654)]:
+            db.execute("INSERT INTO storage_backup_objects(device_id,path,size,sha256) VALUES(%s,'synthetic',%s,%s)",(value['id'],size,'a'*64))
+    cases=[('/api/file-folders',{}),('/api/files-storage',{}),('/api/files',{}),('/api/files',{'trash':True}),
+        ('/api/files',{'destination':True}),('/api/files',{'destination':True,'folder':shared['id']}),
+        ('/api/files',{'name':'Owned.txt'}),('/api/files',{'folder':shared['id']}),
+        ('/api/file-destinations',{}),('/api/file-destinations',{'personal':True}),
+        ('/api/file-destinations',{'file':[str(sample['id']),str(share_file['id'])]}),
+        ('/api/file-destinations',{'file':[str(outsider['id']),str(share_file['id'])]}),
+        ('/api/file-destinations',{'file':[str(share_file['id']),str(share_file['id'])]}),
+        ('/api/file-destinations',{'folder':shared['id']}),('/api/file-destinations',{'folder':str(uuid4())}),
+        ('/api/file-destinations',{'library':str(uuid4())}),('/api/files',{'destination':True,'folder':str(uuid4())})]
+    for client in [owner,reader]:
+        for path,params in cases:
+            expected=client.get(path,params=params)
+            actual=rust_server.get(path,params=params,headers=auth(client))
+            assert actual.status_code==expected.status_code, (path,params,actual.text,expected.text)
+            assert actual.json()==expected.json(), (path,params,actual.text,expected.text)
+    usage=rust_server.get('/api/files-storage',headers=auth(owner)).json()
+    assert usage['backups']==1234 and usage['knowledge']==6 and not usage['backups_complete']
+    # Empty storage, malformed selection and no cross-app access.
+    empty, _=account()
+    assert rust_server.get('/api/files-storage',headers=auth(empty)).json()==empty.get('/api/files-storage').json()
+    for path,params in [('/api/files',{'trash':'maybe'}),('/api/files',{'name':'x'*201}),('/api/file-destinations',{'file':[str(sample['id'])]*1001}),('/api/file-destinations',{'personal':'maybe'})]:
+        assert rust_server.get(path,params=params,headers=auth(owner)).status_code==owner.get(path,params=params).status_code==422
+    _, _, _, _, desktop, _, _=connect()
+    for path in ['/api/files','/api/file-folders','/api/file-destinations','/api/files-storage']:
+        assert rust_server.get(path,headers=auth(desktop)).status_code==desktop.get(path).status_code==403
+
+
+def test_mobile_list_photo_visibility(rust_server):
+    from server.data_ownership import DataOwner
+    from test_photos import upload
+    owner,user,mobile,identity=paired_mobile()
+    photo=upload(owner,DataOwner(user['id']))
+    create(user,'Readable.txt')
+    path='/api/devices/'+identity+'/data-access'
+    library=owner.get('/api/photos/settings').json()['libraries'][0]
+    for areas in [['drive'],['drive','photos'],['notes']]:
+        assert owner.put(path,json={'areas':areas,'revision':owner.get(path).json()['revision']}).status_code==200
+        cases=[('/api/files',{}),('/api/file-folders',{}),('/api/files-storage',{}),('/api/file-destinations',{}),
+            ('/api/file-destinations',{'file':photo['id']}),('/api/file-destinations',{'library':library['id']}),
+            ('/api/files',{'destination':True,'folder':library['folder_id']})]
+        for route,params in cases:
+            expected=mobile.get(route,params=params)
+            actual=rust_server.get(route,params=params,headers=auth(mobile))
+            assert actual.status_code==expected.status_code,(route,params,actual.text,expected.text)
+            if 'drive' in areas:
+                assert actual.json()==expected.json(),(route,params,actual.text,expected.text)

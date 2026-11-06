@@ -52,6 +52,22 @@ pub fn router(database: Database) -> Router {
         .route("/readyz", get(ready))
         .route("/api/me", get(me).head(not_allowed))
         .route(
+            "/api/files",
+            get(crate::drive_listing::files).head(not_allowed),
+        )
+        .route(
+            "/api/file-folders",
+            get(crate::drive_listing::folders).head(not_allowed),
+        )
+        .route(
+            "/api/file-destinations",
+            get(crate::drive_listing::destinations).head(not_allowed),
+        )
+        .route(
+            "/api/files-storage",
+            get(crate::drive_listing::storage).head(not_allowed),
+        )
+        .route(
             "/api/drive/browse",
             get(crate::drive::browse).head(not_allowed),
         )

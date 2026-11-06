@@ -487,6 +487,7 @@ async fn postgres_contract() {
     let mut held = db.begin_device(&native, "drive").await.unwrap();
     assert!(!held.session.admin);
     assert_eq!(held.session.device, Device::Paired(native_id));
+    assert_eq!(held.backup_usage().await.unwrap(), (0, false));
     let state = sqlx::query("SELECT current_user role,lumen_uid() actor")
         .fetch_one(held.connection())
         .await
