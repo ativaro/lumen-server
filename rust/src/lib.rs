@@ -5,5 +5,6 @@ mod drive_listing;
 mod file_content;
 mod file_read;
 mod file_storage;
+pub mod queue;
 mod task_read;
 mod telemetry;

@@ -177,3 +177,40 @@ Mobile areas, Inbox attachments, Compose/PDF/Audio/Inbox/Code artifacts, changed
 source permissions/revisions and share revocation during a PostgreSQL lock wait.
 UUID v5 uses SHA-1 only to preserve existing result IDs; byte integrity remains
 SHA-256. Content-route and storage-stream coverage is recorded separately above.
+
+## R07 — pinned queue contract
+
+`queue.rs` calls the existing Procrastinate **3.10.0** PostgreSQL functions:
+`fetch_job_v2`, `register_worker_v1`, `update_heartbeat_v1`,
+`finish_job_v1`, `retry_job_v2`, and `unregister_worker_v1` (all with the
+`procrastinate_` prefix). No schema change or replacement broker is introduced.
+The upstream [architecture](https://procrastinate.readthedocs.io/en/stable/discussions.html)
+puts these operations in SQL specifically to permit compatible non-Python consumers.
+The installed pinned package's `sql/schema.sql` is the version-specific authority.
+
+- A consumer has one assigned queue/task pair. An unexpected task rolls back the
+  claim and returns an error. It must stop for operator correction, not spin.
+- Claims use upstream priority/schedule/lock/SKIP LOCKED semantics. Each checkpoint
+  locks the registered worker and compares job ID, worker ID, attempt, task, queue
+  and `doing` state. Old claims cannot acknowledge a redelivered job.
+- The caller sends heartbeats on a bounded interval (existing Python workers use
+  10 seconds, stale threshold 30 seconds). Worker deletion fences old processes.
+- Domain progress, generation-guarded publication and queue acknowledgement can
+  share the same short transaction. Cancellation refuses success and rolls back
+  pending domain writes. Never hold this transaction across external work.
+- Retry is an explicit handler decision, never automatic transport recovery.
+  Unknown external outcomes remain interrupted for inspection. Existing Python
+  recovery currently owns expired domain leases; native recovery ownership and
+  production handler activation remain the later per-domain/R23 work.
+- The core is qualified, **not yet wired to production jobs**. The only Rust handler
+  is a test-only synthetic task with no source/provider/file access. Domain grants,
+  source revocation, process supervision and handlers must be qualified when each
+  real domain moves; a queue claim is not authorization.
+
+`test_rust_queue.py` runs the real compiled Rust test executable against a disposable
+PostgreSQL database created by the existing runner. Ten tests cover concurrent
+claim, Python/Rust mutual ownership, generation, cancellation, explicit retry,
+heartbeat/pruning, foreign queues, duplicate delivery, and SIGKILL before claim,
+after claim/start/progress, before publication commit, and after commit. Existing
+Python enqueue/recovery/process contracts also pass. These are direct checks, not
+elapsed-time stability or independent human review. No test hook ships in the binary.
