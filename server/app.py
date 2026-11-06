@@ -12,6 +12,7 @@ from .knowledge_permissions import router as knowledge_permissions_router, bridg
 from .skill_catalog import router as skill_catalog_router
 from .engine_extensions import router as engine_extensions_router
 from .db import migrate
+from .request_telemetry import RequestTelemetry
 from .note_collections_sync import router as note_collections_router
 from .storage import router as storage_router, prepare_clients as prepare_storage_clients
 from .storage_assistant import router as storage_assistant_router
@@ -46,6 +47,7 @@ from .task_control import router as task_control_router
 from .engine import router as engine_router
 from .vision import router as vision_router
 from .devices import router as devices_router, bridge
+from .desktop_browser import router as desktop_browser_router
 from .note_sync import router as note_sync_router
 from .native_conversations import router as native_conversations_router
 from .vault_shared import router as vault_shared_router
@@ -182,6 +184,7 @@ async def boundaries(request: Request, call_next):
         if not service_event and request.headers.get("Origin") != os.environ.get("LUMEN_ORIGIN", "https://localhost:18443"):
             return JSONResponse({"detail": "Ungültiger Ursprung."}, status_code=403)
     request_id = uuid4().hex
+    request.state.request_id = request_id
     try:
         if request.url.path.startswith(('/api/', '/bridge/')):
             from .sync_migration import reject_scope
@@ -230,7 +233,6 @@ async def boundaries(request: Request, call_next):
     return response
 
 
-from .request_telemetry import RequestTelemetry
 app.add_middleware(RequestTelemetry)
 
 app.include_router(skill_catalog_router)
@@ -362,7 +364,6 @@ app.include_router(audio_records_router)
 app.include_router(household_router)
 app.include_router(assistant_tools_router)
 app.include_router(browsers_router)
-from .desktop_browser import router as desktop_browser_router
 app.include_router(desktop_browser_router)
 
 app.include_router(voice_router)

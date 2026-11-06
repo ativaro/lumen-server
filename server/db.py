@@ -2,7 +2,7 @@
 
 import os
 import atexit
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from threading import Lock, local
 from time import perf_counter
@@ -71,9 +71,17 @@ def connection(user_id=None, *, pooled=True):
     # Nested independent transactions must not wait for their own pool slot.
     active = _active.__dict__
     direct = not pooled or active.get("depth", 0) > 0
-    manager = (psycopg.connect(os.environ["LUMEN_DATABASE_URL"], row_factory=dict_row, cursor_factory=TimedCursor)
-               if direct else _connections().connection())
-    with manager as db:
+    with ExitStack() as stack:
+        stats = queries.get()
+        started = perf_counter()
+        try:
+            manager = (psycopg.connect(os.environ["LUMEN_DATABASE_URL"], row_factory=dict_row, cursor_factory=TimedCursor)
+                       if direct else _connections().connection())
+            db = stack.enter_context(manager)
+        finally:
+            # Acquisition includes pool waiting/checks; failed acquisition is timed too.
+            if stats is not None:
+                stats.add_acquire(perf_counter() - started, pooled=not direct)
         active["depth"] = active.get("depth", 0) + 1
         try:
             if direct:
