@@ -1,128 +1,152 @@
-# Lumen Server · Containerpaket
+# Lumen Server installieren und betreiben
 
-Dieses Paket startet eine vollständige Lumen-Installation aus festen geprüften
-Container-Images. Es enthält keinen Quellcode-Build. Benötigt werden ein lokaler
-Linux-x86_64-Docker-Host mit Docker Compose (Volume-Subpfade und gemeinsame Container-Netzwerkumgebung) und eine POSIX-Shell. Dieses erste
-Paket unterstützt reguläre UID-Zuordnungen; Rootless Docker und ARM sind nicht
-qualifiziert. Die KI-Sandbox benötigt einen passenden Linux-Kernel (Landlock ABI6+),
-die gebündelte Bedeutungssuche AVX2. Die Code-Ausführung verwendet reguläre getrennte Container mit RuntimeDefault.
-Ein vertrauenswürdiger Controller darf über den lokalen Docker-Socket ausschließlich
-feste Projektvorlagen starten. Dieser Socket verleiht Host-Verwaltungsrechte und
-gehört nur in diesen Controller, niemals in API, OpenCode oder Apps. Der Launcher
-ermittelt dafür die lokale Socket-Gruppe; keine manuelle Rechteöffnung nötig.
-OpenCode erhält nur die Arbeitsfassung und das aktuelle private Gesprächsprofil.
-Builds, Tests und App-Server laufen getrennt davon, im Planmodus mit schreibgeschützten
-Projektdateien. Weder Projekte noch Controller erhalten DB-/Anbieter-/Serverhauptschlüssel.
-Der interne Controller-Schlüssel liegt unter app/code-runtime, Projektdateien unter
-app/code-projects. Beide gehören zur App-Datensicherung. Es werden weder verschachtelte
-Container noch Bubblewrap, Unconfined-Profile oder Host-Sysctl-Ausnahmen benötigt.
-Prozessprotokolle rotieren im Projekt-Datenordner (standardmäßig16MiB je
-Ausführungscontainer, siebenTage für beendete Protokolle); sie füllen keine
-Systemdisk und werden nicht im Controller verdoppelt. LOG_BYTES/RETENTION_DAYS
-werden mit LUMEN_CODE_ vorangestellt konfiguriert. Große Diffs werden abschnittsweise
-gelesen oder vollständig als Patch heruntergeladen; Git lässt sich abbrechen.
+Der gemeinsame Installer unterstützt selbst gebaute Images sowie feste
+Releasepakete. Docker ist der Standard für einen einzelnen Linux-x86_64-Host;
+Kubernetes verwendet dasselbe Programm mit dem vorhandenen Helm-Chart.
+Die Anwendung und ihre Datenverträge bleiben identisch.
 
-Die Betreiberwerte LUMEN_CODE_MEMORY_BYTES, LUMEN_CODE_CPUS und LUMEN_CODE_PIDS
-bestimmen die Kapazität pro Ausführungscontainer. Sie sind keine Datei-/Projektgrößenlimits.
+## Einfache Installation aus dem Repository
 
-Das vollständige API-Image belegt entpackt rund 5,7 GiB, einschließlich der
-vorhandenen Medien- und KI-Laufzeiten. Zusätzlichen Platz für Docker, Updates und
-eigene Daten einplanen. Die gemeinsame Bedeutungssuche ist bereits enthalten und
-bleibt nach dem Start im Speicher; Datenbank und Auftragsdienst kommen hinzu.
+Voraussetzungen: Linux x86_64, Docker Engine und Docker Compose, Zugriff auf den
+lokalen Docker-Dienst und Internet für öffentliche Build-Abhängigkeiten. Der
+Installer prüft AVX2 und Landlock ABI6 vor dem großen Image-Build. Python und Node
+müssen auf dem Host nicht installiert sein.
 
-## Start
-
-Für die private Installation ist der [geprüfte Einzeiler](../../docs/private-install.md)
-der vorgesehene Einstieg. Er fragt den Forgejo-Lesetoken einmal ab, prüft Installer
-und Paket und meldet die Registry nur vorübergehend an. Eine vorhandene Docker-
-Anmeldung wird nicht verändert. Der Installer benötigt Bash; der Launcher im
-entpackten Paket verwendet eine POSIX-Shell.
-
-Die folgenden `./lumen`-Beispiele gelten für ein bereits vertrauenswürdig bezogenes,
-entpacktes Paket, dessen feste Registry-Images erreichbar sind. Bei diesem manuellen
-Weg Archivhash vor dem Entpacken prüfen und den Datenpfad ausdrücklich wählen.
-Der Einzeiler verwaltet das Paket unter `releases/` und erstellt einen separaten
-Starter, der den gewählten Datenpfad bereits kennt.
-Der Assistent fragt nach Webadresse, Datenordner und optional einer E-Mail für ein
-öffentliches HTTPS-Zertifikat. Ohne E-Mail verwendet Lumen eine lokale CA.
-
-Für eine reproduzierbare Installation ohne Eingabefragen:
-
-```
-./lumen install --origin https://localhost:18443 --directory /srv/lumen --name lumen-server
+```sh
+./lumen install --build
 ```
 
-Für eine öffentliche Domain zusätzlich `--bind 0.0.0.0 --email admin@example.org`.
-Die Domain muss auf den Host zeigen und deren gewählter HTTPS-Port erreichbar sein.
-Standardmäßig ist localhost ausschließlich lokal erreichbar. Bestehende Reverse-
-Proxys müssen Webadresse und TLS-Verbindung passend weiterreichen; keine direkte
-API-/Datenbankfreigabe hinzufügen.
+Der Ablauf zeigt seine Schritte, baut API, Web und Code, erzeugt einmalig private
+Schlüssel und wartet auf die Dienste. Anschließend prüft er die tatsächliche
+Webseite und öffnet den privaten Einrichtungslink. Ohne grafische Sitzung oder
+mit `--no-open` wird nur der Link angezeigt. Er enthält den Einrichtungscode im
+URL-Fragment; nicht teilen oder in Tickets kopieren. Nach der ersten Anmeldung
+ist die Administratoreinrichtung gesperrt.
 
-Der gewählte Datenordner muss bei der ersten Vorbereitung leer, lokal und dauerhaft
-verfügbar sein. Darin liegen private Installationsschlüssel und die getrennten
-Unterordner für Datenbank, App-Daten, Sicherungen, Dienstschlüssel und HTTPS.
-Vorhandene fremde Installationen werden nicht übernommen. Wiederholtes Starten
-verwendet dieselben Schlüssel. Geänderte private Konfiguration wird nicht ersetzt.
-Ein kopierter oder verschobener Datenordner wird abgewiesen; ein Umzug benötigt
-eine geprüfte Wiederherstellung. Ein bereits verwendeter Installationsname darf
-keine andere Datenablage verwalten.
-Installationsordner und Zugriff auf Docker gehören ausschließlich dem Betreiber.
+Standardadresse: **http://localhost:18080**. Standarddaten:
+`${XDG_DATA_HOME:-$HOME/.local/share}/lumen-server/instance`.
+HTTP ist ausschließlich mit einer lokalen Bind-Adresse erlaubt. Der Installer
+öffnet dafür keinen unverschlüsselten Zugriff auf andere Geräte.
 
-## Browser einrichten
-
-Nach erfolgreichem Start wird ein geschützter Einrichtungslink ausgegeben. Er ist
-nur für den Besitzer bestimmt und enthält den Einrichtungscode im URL-Fragment.
-Nicht teilen oder in Tickets kopieren. Der Browser entfernt ihn aus der Adresse;
-nach dem ersten Administratorkonto ist die Konto-Ersteinrichtung gesperrt.
-Anschließend führt Lumen durch KI, Speicher und Geräte. Diese Schritte können
-später ergänzt werden; ihr Fortschritt bleibt kontogebunden auf dem Server.
-
-Bei lokalem HTTPS zunächst die öffentliche CA exportieren und auf den verwendeten
-Geräten vertrauen: `./lumen certificate > lumen-server-ca.crt`. Nur dieses öffentliche
-Zertifikat weitergeben, niemals CA-Schlüssel oder den privaten Installationsordner.
-Die Browserwarnung nicht durch Abschalten der TLS-Prüfung umgehen.
-
-Zusätzliche Datenträger/NAS müssen vom Betreiber gezielt bereitgestellt werden,
-bevor Lumen darauf zugreifen kann. S3-Ursprünge werden administrativ freigegeben.
-Danach verwendet der Browser die bestehende geführte Speicherprüfung. Ein fehlendes
-optionales Ziel wird nicht still durch einen neuen lokalen Bestand ersetzt.
-
-Solche erweiterten Betreiberangaben liegen in `compose.override.yaml` im privaten
-Datenordner. Der Launcher liest sie zusätzlich zur unveränderten Paketkonfiguration.
-Beispiel für einen freigegebenen S3-Ursprung (API und Worker müssen dieselben
-Freigaben erhalten):
-
-```yaml
-services:
-  api:
-    environment:
-      LUMEN_STORAGE_S3_ORIGINS: https://s3.example.org
-  worker:
-    environment:
-      LUMEN_STORAGE_S3_ORIGINS: https://s3.example.org
+```sh
+./lumen install --build --directory /srv/lumen --no-open
 ```
 
-Danach `./lumen start --directory /srv/lumen` verwenden. Datenträger zusätzlich
-gezielt in API und Worker einbinden und mit `LUMEN_STORAGE_ROOTS` freigeben; der
-vollständige Betreiberablauf steht in der Speicher-Dokumentation des Quellprojekts.
-Der lokale Datenstamm muss auch ohne optionales Speicherziel verfügbar bleiben.
+Ein neuer Datenordner muss leer sein. Fremde Bestände, Symlinks und veränderte
+private Konfiguration werden abgewiesen. Eine bestehende Installation verwendet
+weiter ihre Schlüssel und Daten. Die versionierten Image-Verweise liegen in `images.env`
+im privaten Datenordner; spätere Änderungen eines Docker-Tags wechseln eine
+laufende Installation nicht still auf ein anderes Image.
 
-## Betrieb
+Der API-Build enthält vorhandene Medien- und KI-Laufzeiten und belegt mehrere
+GiB. Der Installer zeigt den verfügbaren Docker-Speicher; der tatsächliche Platz-
+und Zeitbedarf hängt von Buildcache, Modellen und Docker-Dateisystem ab. Er
+bereinigt keine fremden Images, Container, Caches oder Datenträger.
 
-`./lumen status`, `./lumen logs`, `./lumen stop` und `./lumen start` verwalten nur
-diese Installation. `./lumen link` zeigt den privaten Einrichtungslink erneut.
-Bei direktem Aufruf des Paket-Launchers den gewählten Datenordner jeweils mit
-`--directory /srv/lumen` ergänzen. Der vom Einzeiler erzeugte Starter benötigt
-diese Wiederholung nicht; sein Standardbefehl ist `status`.
-Starten/Stoppen löscht keine Daten. Das Paket bietet absichtlich keinen pauschalen
-Löschbefehl für Datenträger oder Docker-Volumes.
+## Betrieb und neue Quellstände
 
-Für Sicherungen alle privaten Installationsschlüssel, App-Dateien, HTTPS-Daten und
-einen konsistenten PostgreSQL-Export verschlüsselt sichern. Die Datenablage ist
-kein Backup. Vor Updates eine getrennte Wiederherstellungsprobe verwenden.
-Die älteren Host-Werkzeuge `deploy/recovery.py` und `deploy/update.py` bleiben
-für Quellcodeinstallationen verfügbar. Sie sind **kein freigegebener direkter
-Restore-/Updateweg für dieses Paket**. Ein vollständiger Paket-Restore und ein
-Selbst-Updater sind noch offen; vor einem Versionswechsel einen passenden
-Wiederherstellungsweg separat prüfen. Kein blindes Zurücksetzen eines
-Images nach einer Datenbankmigration oder neuen Schreibzugriffen.
+```sh
+./lumen status
+./lumen logs
+./lumen stop
+./lumen start
+./lumen link
+```
+
+Bei abweichendem Datenordner jedes Mal `--directory /srv/lumen` ergänzen.
+Start und Stop löschen keine Daten und bauen keine Images. `install --build`
+baut dagegen den aktuellen Quellstand und startet damit die gewählte Installation.
+Die vorherigen Image-Verweise bleiben in `images.previous.env`; das ist kein
+Datenbank-Backup und kein automatischer Daten-Rollback. Vor Updates die privaten
+Schlüssel, App-Daten und einen konsistenten Datenbankstand verschlüsselt sichern.
+
+Die früheren Aufrufe `./install-source.sh` und `./install.sh --from-source` führen
+zum selben Ablauf. Für automatisierte Aufrufe stehen `--no-open` und explizite
+Werte zur Verfügung. Bei Fehlern meldet der Installer keinen erfolgreichen Start;
+angelegte Daten bleiben für Diagnose und Wiederaufnahme erhalten.
+
+## Von anderen Geräten erreichbar machen
+
+```sh
+./lumen install --build --directory /srv/lumen \
+  --origin https://lumen.example.org --bind 0.0.0.0 --email admin@example.org
+```
+
+DNS muss auf diesen Host zeigen; der HTTPS-Port muss erreichbar sein. Eine
+bestehende Installation behält ihre gespeicherte Adresse. Ein Adresswechsel ist
+kein normaler Neustart und benötigt eine geprüfte Umstellung.
+
+Ohne `--email` verwendet der direkte Docker-Betrieb eine lokale Zertifizierungsstelle.
+Deren öffentliches Zertifikat kann exportiert und auf den eigenen Geräten
+vertraut werden:
+
+```sh
+./lumen certificate --directory /srv/lumen > lumen-server-ca.crt
+```
+
+Die Zertifikatsprüfung wird nicht abgeschaltet. Für localhost ist der einfache
+HTTP-Standardweg vorgesehen. Datenbank und Code-Controller werden nicht als
+öffentliche Ports freigegeben. OpenCode erhält die eigene Arbeitsfassung und
+sein privates Profil; Builds/Tests verwenden das in Lumen eingerichtete SSH-Ziel.
+Kein Docker-Socket wird in Anwendung oder Code-Runtime eingebunden.
+
+## Vorhandenes Kubernetes verwenden
+
+Zusätzlich werden `kubectl` und Helm benötigt. Der Installer legt selbst keinen
+Cluster an und ändert nicht den gespeicherten aktuellen Kontext.
+
+Für einen vorhandenen lokalen Kind-Cluster:
+
+```sh
+./lumen install --build --kubernetes --context kind-mein-cluster
+```
+
+Die Images werden gebaut und automatisch in den ausgewählten Cluster geladen.
+Der Helm-Release heißt standardmäßig `lumen-server`, der Namespace `lumen-test`.
+Mit `--name` und `--namespace` sind beide wählbar. Nach Installation und Helm-Test
+stellt der Installer die lokale Verbindung zu `http://localhost:18080` her und
+öffnet die Einrichtung. Dieser Aufruf hält die Verbindung im Terminal offen.
+Strg+C beendet nur den lokalen Zugang; die Installation läuft im Cluster weiter.
+
+Andere Cluster benötigen eine vom Betreiber erreichbare Registry:
+
+```sh
+./lumen install --build --kubernetes --context mein-cluster \
+  --registry registry.example.org/mein-team --values lumen-values.local.yaml
+```
+
+Vorher gegebenenfalls mit `docker login` anmelden. Es werden ausschließlich die
+selbst gebauten Images dort bereitgestellt; GHCR oder eine interne Lumen-Registry
+sind keine Voraussetzung. Die Tags enthalten den Image-Hash, damit ein neues
+Build automatisch den passenden Kubernetes-Rollout auslöst. Die Values-Datei ist
+optional und wird an das vorhandene Helm-Chart übergeben, etwa für Ingress, TLS,
+StorageClass oder Ressourcen. `--origin` setzt bei HTTPS den Ingress aktiv.
+Eine Registry-Anmeldung für die Cluster-Nodes bleibt Sache des Betreibers
+(`imagePullSecrets` im Chart). Die DNS-/TLS-Erreichbarkeit einer externen Domain
+wird dadurch nicht automatisch eingerichtet.
+
+```sh
+./lumen status --kubernetes --context mein-cluster
+./lumen logs --kubernetes --context mein-cluster
+```
+
+Details zu PVCs, automatischen Secrets, Upgrades und Entfernen:
+[Helm-Chart](../charts/lumen-server/README.md). Eine vorhandene Datenablage wird
+auch hier nicht automatisch übernommen.
+
+## Vorbereitetes privates Releasepaket
+
+Der [private Installationsstart](../../docs/private-install.md) bleibt für ein
+geprüftes Paket mit festgelegten Registry-Images verfügbar. Der Launcher darin
+verwendet die enthaltenen Image-Digests und lädt sie aus der freigegebenen
+Registry. `--build` ist ausschließlich im Quellrepository verfügbar.
+
+```sh
+./lumen install --origin https://localhost:18443 --directory /srv/lumen
+```
+
+Ohne explizite Werte fragt das Paket nach Adresse, Datenordner und optionaler
+Zertifikats-E-Mail. Es behält seinen bisherigen HTTPS-Standard. Die Vorbereitungs-
+und Prüfregeln sind dieselben wie beim Selbstbau. Der private Installer verwaltet
+seinen gewählten Datenpfad in einem separaten Starter; direkte Paketaufrufe müssen
+einen abweichenden Datenpfad erneut angeben.
