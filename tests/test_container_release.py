@@ -32,7 +32,6 @@ def test_package_contains_only_fixed_images_launcher_and_public_metadata(tmp_pat
         manifest = json.load(archive.extractfile("lumen-server/release.json"))
         assert manifest["images"] == images
         assert archive.getmember("lumen-server/lumen").mode == 0o755
-        assert b"--build" not in archive.extractfile("lumen-server/lumen").read()
     with pytest.raises(FileExistsError):
         m.pack(tmp_path / "out", images, "b" * 40)
 

@@ -1,0 +1,224 @@
+"""Exercise the real launcher with a synthetic Docker boundary and private data."""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+TOOL = r"""#!/usr/bin/python3
+import json, os, pathlib, sys
+root=pathlib.Path(ROOT)
+fixture=pathlib.Path(FIXTURE)
+args=sys.argv[1:]
+with (fixture/'calls.jsonl').open('a') as log:
+    log.write(json.dumps(args)+'\n')
+if args[:2]==['compose','version']:
+    print('Docker Compose version v2.39.0')
+elif args[:2]==['context','inspect']:
+    print('unix:///var/run/docker.sock')
+elif args[:1]==['info']:
+    fmt=args[args.index('--format')+1] if '--format' in args else ''
+    print('amd64' if 'Architecture' in fmt else '/tmp' if 'DockerRootDir' in fmt else '[]')
+elif args[:1]==['build']:
+    if (fixture/'fail-build').exists():
+        sys.exit(19)
+elif args[:2]==['image','inspect']:
+    image=args[-1]
+    char='1' if 'api' in image else '2' if 'web' in image else '3' if 'code' in image else '4'
+    print('sha256:'+char*64)
+elif args[:2]==['network','ls']:
+    print('fixture-network')
+elif args[:2]==['network','inspect']:
+    print('172.17.0.0/16')
+elif args[:1]==['run']:
+    if 'server.container_install' in args:
+        command=args[args.index('server.container_install')+1:]
+        if command[0] not in ('preflight','probe'):
+            mount=next(a for a in args if a.startswith('type=bind,src='))
+            directory=mount.split('src=',1)[1].split(',dst=',1)[0]
+            sys.path.insert(0,str(root))
+            from server import container_install
+            container_install.own=lambda *a:None
+            sys.argv=['container_install']+command+['--directory',directory]
+            container_install.main()
+elif 'compose' in args:
+    if 'ps' in args and 'web' in args: print('fixture-web')
+    if 'up' in args and (fixture/'fail-start').exists():sys.exit(23)
+"""
+
+
+class SourceInstallerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="lumen-source-install-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        docker = self.bin / "docker"
+        docker.write_text(TOOL.replace("ROOT", repr(str(ROOT))).replace("FIXTURE", repr(str(self.root))))
+        docker.chmod(0o755)
+        self.data = self.root / "instance"
+        self.env = dict(os.environ, PATH=str(self.bin) + ":/usr/bin:/bin", HOME=str(self.root))
+
+    def run_installer(self, *args, entry="lumen", directory=True, open_browser=False):
+        command = ["sh", str(ROOT / entry), *args]
+        if directory:
+            command += ["--directory", str(self.data)]
+        if not open_browser:
+            command += ["--no-open"]
+        return subprocess.run(command, env=self.env, capture_output=True, text=True, timeout=20)
+
+    def calls(self):
+        path = self.root / "calls.jsonl"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def test_self_build_starts_without_private_registry_and_retains_keys(self):
+        first = self.run_installer("install", "--build")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(len([c for c in self.calls() if c[0] == "build"]), 4)
+        self.assertTrue(all(':building-' in c[c.index('-t')+1]
+                            for c in self.calls() if c[0]=='build'))
+        self.assertFalse(any("git.example.com" in " ".join(c) for c in self.calls()))
+        settings = (self.data / ".env").read_bytes()
+        self.assertIn(b"http://localhost:18080", settings)
+        self.assertIn(b'LUMEN_COOKIE_SECURE="false"', settings)
+        images = (self.data / "images.env").read_text()
+        self.assertIn("LUMEN_API_IMAGE=lumen-server-api:build-" + "1" * 64, images)
+        self.assertEqual(len([c for c in self.calls() if c[0] == "tag"]), 3)
+        (self.data / "app" / "keep").write_text("private content")
+        second = self.run_installer("start")
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual((self.data / ".env").read_bytes(), settings)
+        self.assertEqual((self.data / "app" / "keep").read_text(), "private content")
+        self.assertEqual(len([c for c in self.calls() if c[0] == "build"]), 4)
+
+    def test_failed_build_does_not_create_installation_keys(self):
+        (self.root / "fail-build").touch()
+        result = self.run_installer("install", "--build")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.data / ".lumen-install.json").exists())
+        self.assertFalse(any("up" in call for call in self.calls()))
+
+    def test_foreign_data_is_not_adopted(self):
+        self.data.mkdir()
+        (self.data / "foreign").write_text("keep")
+        result = self.run_installer("install", "--build")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((self.data / "foreign").read_text(), "keep")
+        self.assertFalse((self.data / ".env").exists())
+
+    def test_old_source_entry_uses_the_same_launcher(self):
+        result = self.run_installer(entry="install-source.sh")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.data / "images.env").exists())
+
+    def test_failed_service_start_is_not_reported_as_ready(self):
+        (self.root / "fail-start").touch()
+        result = self.run_installer("install", "--build")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("ist bereit", result.stdout)
+        self.assertTrue((self.data / ".env").exists())
+
+    def test_modified_image_manifest_is_not_executed(self):
+        first = self.run_installer("install", "--build")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        marker = self.root / "must-not-exist"
+        (self.data / "images.env").write_text("touch " + str(marker) + "\n")
+        result = self.run_installer("start")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(marker.exists())
+
+    def test_fixed_release_package_still_works_and_rejects_source_build(self):
+        package = self.root / "package"
+        package.mkdir()
+        for name in ("lumen", "compose.yaml"):
+            shutil.copyfile(ROOT / "deploy/container" / name, package / name)
+        (package / "images.env").write_text(
+            "".join(
+                "LUMEN_"
+                + name
+                + "_IMAGE=registry.invalid/lumen/"
+                + name.lower()
+                + "@sha256:"
+                + "a" * 64
+                + "\n"
+                for name in ("API", "WEB", "CODE_RUNTIME", "DB", "REST")
+            )
+        )
+        base = ["sh", str(package / "lumen"), "install", "--directory", str(self.data), "--no-open"]
+        rejected = subprocess.run(
+            base + ["--build"], env=self.env, capture_output=True, text=True, timeout=20
+        )
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertEqual(self.calls(), [])
+        result = subprocess.run(base, env=self.env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len([c for c in self.calls() if c[0] == "build"]), 0)
+        self.assertIn(b"https://localhost:18443", (self.data / ".env").read_bytes())
+
+    def test_browser_opens_the_existing_one_time_setup_flow(self):
+        opened = self.root / "opened-url"
+        browser = self.bin / "xdg-open"
+        browser.write_text('#!/bin/sh\nprintf "%s" "$1" > ' + str(opened) + "\n")
+        browser.chmod(0o755)
+        self.env["DISPLAY"] = "synthetic-display"
+        result = self.run_installer("install", "--build", open_browser=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        end = time.monotonic() + 2
+        while not opened.exists() and time.monotonic() < end:
+            time.sleep(0.01)
+        self.assertTrue(opened.read_text().startswith("http://localhost:18080/#setup="))
+
+    def test_non_kind_cluster_requires_an_explicit_registry_before_building(self):
+        for name in ("kubectl", "helm"):
+            path = self.bin / name
+            path.write_text("#!/bin/sh\nexit 0\n")
+            path.chmod(0o755)
+        result = self.run_installer(
+            "install", "--kubernetes", "--context", "existing-cluster", directory=False
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--registry", result.stderr)
+        self.assertFalse(any(c[0] == "build" for c in self.calls()))
+        self.assertFalse(self.data.exists())
+
+    def test_registry_backend_publishes_only_own_images_and_encodes_setup_token(self):
+        tools = {
+            "helm": '#!/bin/sh\nprintf "%s\\n" "$@" > ' + str(self.root / "helm-args") + "\n",
+            "kubectl": """#!/bin/sh
+case "$*" in
+ *'get secret'*) printf 'YSArJiU=';;
+ *LUMEN_ORIGIN*) printf 'https://lumen.example.invalid';;
+ *LUMEN_SETUP_TOKEN*) printf 'lumen-secret';;
+esac
+""",
+        }
+        for name, body in tools.items():
+            path = self.bin / name
+            path.write_text(body)
+            path.chmod(0o755)
+        result = self.run_installer(
+            "install",
+            "--kubernetes",
+            "--context",
+            "test-cluster",
+            "--registry",
+            "registry.invalid/team",
+            directory=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        pushed = [args[-1] for args in self.calls() if args[0] == "push"]
+        self.assertEqual(len(pushed), 3)
+        self.assertTrue(all(value.startswith("registry.invalid/team/lumen-") for value in pushed))
+        self.assertIn("#setup=%61%20%2b%26%25", result.stdout)
+        self.assertFalse(self.data.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
