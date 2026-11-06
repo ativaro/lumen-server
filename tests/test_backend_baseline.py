@@ -90,7 +90,7 @@ def test_real_http_backend_baseline(phase):
         "limits": [
             "Isolated loopback profile, never compare its absolute latency with HTTPS Staging.",
             "API 2 CPU/2 GiB, worker 2 CPU/6 GiB, PostgreSQL limits recorded by operator.",
-            "2 identities for one-job memory, otherwise 50 identities; 112 metadata rows each, only seed text and PNG bytes exist.",
+            "2 identities for memory/fault/write, otherwise 50 identities; 112 metadata rows each, only seed text and PNG bytes exist.",
             "Cold API process/pool; DB and OS page cache stay warm. No machine reboot.",
             "RSS sampled every 100 ms; process high-water includes startup, cgroup CPU covers all API work.",
             "Read-only source overlay on installed runtime image; not a publishable release image.",
@@ -128,7 +128,7 @@ def test_real_http_backend_baseline(phase):
         envfile.write_text("\n".join(k + "=" + str(v) for k, v in values.items()) + "\n")
         envfile.chmod(0o600)
 
-    def start(role, rust=False):
+    def start(role, rust=False, source_overlay=True):
         assert not rust or (role == "api" and rust_image)
         runtime_env(role, rust)
         target = name + "-" + role
@@ -162,10 +162,10 @@ def test_real_http_backend_baseline(phase):
             "--env-file",
             str(envfile),
             "-v",
-            str(ROOT / "server") + ":/app/server:ro",
-            "-v",
             str(data) + ":" + str(data),
         ]
+        if source_overlay and not rust:
+            command += ["-v", str(ROOT / "server") + ":/app/server:ro"]
         command += [rust_image, "api"] if rust else ["--entrypoint", "python", IMAGE] + (
             ["-m", "uvicorn", "server.app:app", "--host", "127.0.0.1", "--port", str(port), "--no-access-log"]
             if role == "api"
@@ -429,7 +429,7 @@ def test_real_http_backend_baseline(phase):
             assert client.post(transfer_path + "/finish").json() == saved
             # Actual previous Python runtime reads the native writes and resumes the same receipt.
             stop(api)
-            api = start("api")
+            api = start("api", source_overlay=False)
             ready(client)
             assert client.get("/api/files/" + created["id"]).json() == changed.json()
             assert client.get("/api/files/" + created["id"] + "/content").content == payload
@@ -442,7 +442,8 @@ def test_real_http_backend_baseline(phase):
             assert client.get("/api/files/" + saved["id"] + "/content").content == payload
             report["write_contract"] = {"bytes": len(payload), "sha256": checksum, "initial_write_seconds": elapsed,
                 "resources": measured, "actual_sigkill_resume": True, "exact_retry": True,
-                "previous_python_runtime_readback": True, "native_reinstalled_readback": True, "cross_account_denied": True,
+                "previous_python_runtime_readback": True, "rollback_without_source_overlay": True,
+                "native_reinstalled_readback": True, "cross_account_denied": True,
                 "memory_limit_bytes": 512 * 1024**2, "readonly_rootfs": True, "temporary_data_on_mounted_volume": True}
         if phase == "fault":
             from psycopg import sql
