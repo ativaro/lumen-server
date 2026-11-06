@@ -45,7 +45,7 @@ def test_percentile_contract():
 @pytest.mark.skipif(
     not os.getenv("LUMEN_BACKEND_BASELINE_OUTPUT"), reason="Explicit isolated performance qualification only"
 )
-@pytest.mark.parametrize("phase", ("api", "warm", "background", "memory", "fault"))
+@pytest.mark.parametrize("phase", ("api", "warm", "background", "memory", "fault", "write"))
 def test_real_http_backend_baseline(phase):
     from server.db import connection, migrate, close_pool
     from server.identity import create_user
@@ -60,7 +60,7 @@ def test_real_http_backend_baseline(phase):
         import re
 
         assert re.fullmatch(r"git\.example.com/lumen/server-rust@sha256:[a-f0-9]{64}", rust_image)
-    assert phase != "fault" or rust_image, "The failure probe qualifies the Rust pilot image"
+    assert phase not in ("fault", "write") or rust_image, "The failure probe qualifies the Rust pilot image"
     dsn = os.environ["LUMEN_DATABASE_URL"]
     db_settings = conninfo_to_dict(dsn)
     assert db_settings["host"] == "127.0.0.1" and db_settings["port"] == "18672"
@@ -120,6 +120,10 @@ def test_real_http_backend_baseline(phase):
 
             values["LUMEN_DATABASE_URL"] = rust_test_database_url() + "?application_name=r02-api"
             values["LUMEN_RUST_LISTEN"] = f"127.0.0.1:{port}"
+            if phase == "write":
+                values["TMPDIR"] = str(data)
+                values["LUMEN_DRIVE_STAGE_RESERVE_BYTES"] = "0"
+                values["LUMEN_DRIVE_STAGE_RESERVE_PERCENT"] = "0"
         assert all("\n" not in str(v) for v in values.values())
         envfile.write_text("\n".join(k + "=" + str(v) for k, v in values.items()) + "\n")
         envfile.chmod(0o600)
@@ -144,9 +148,9 @@ def test_real_http_backend_baseline(phase):
             "--cpus",
             "2",
             "--memory",
-            "2g" if role == "api" else "6g",
+            ("512m" if rust and phase == "write" else "2g") if role == "api" else "6g",
             "--memory-swap",
-            "2g" if role == "api" else "6g",
+            ("512m" if rust and phase == "write" else "2g") if role == "api" else "6g",
             "--pids-limit",
             "256",
             "--cap-drop",
@@ -285,7 +289,7 @@ def test_real_http_backend_baseline(phase):
             )
         users, owners, seeds = [], [], []
         password = secrets.token_urlsafe(24)
-        for index in range(2 if phase in ("memory", "fault") else 50):
+        for index in range(2 if phase in ("memory", "fault", "write") else 50):
             user = create_user(f"r02-{index}@test.invalid", f"Synthetic {index}", password)
             owner = DataOwner(user["id"])
             seed = immutable_file(uuid4(), owner, user, "Seed.txt", b"Synthetic fixture", mime="text/plain")
@@ -385,6 +389,61 @@ def test_real_http_backend_baseline(phase):
         if phase in ("api", "warm"):
             for concurrency in (1, 10, 50):
                 profile(concurrency)
+        if phase == "write":
+            assert rust_image
+            client = clients[0]
+            payload = b"immutable image publication\n" * 10000
+            checksum = hashlib.sha256(payload).hexdigest()
+            with resources(api) as measured:
+                started = time.perf_counter()
+                first = client.post("/api/files", files={"file": ("Image.txt", payload, "text/plain")})
+                first.raise_for_status()
+                created = first.json()
+                assert created["sha256"] == checksum
+                folder = client.post("/api/file-folders", json={"name": "Image folder"})
+                folder.raise_for_status()
+                changed = client.patch("/api/files/" + created["id"], json={"name": "Renamed.txt", "folder_id": folder.json()["id"], "revision": 1})
+                changed.raise_for_status()
+                assert client.get("/api/files/" + created["id"] + "/content").content == payload
+                assert clients[1].get("/api/files/" + created["id"]).status_code == 404
+                transfer_body = {"name": "Resumed.txt", "size": len(payload), "sha256": checksum, "mime": "text/plain"}
+                transfer = client.post("/api/drive/uploads/" + str(uuid4()), json=transfer_body)
+                transfer.raise_for_status()
+                transfer = transfer.json()
+                transfer_path = "/api/drive/uploads/" + transfer["id"]
+                split = len(payload) // 2
+                part = client.put(transfer_path, params={"offset": 0}, content=payload[:split])
+                part.raise_for_status()
+                assert part.json()["offset"] == split
+                elapsed = time.perf_counter() - started
+            subprocess.run(["docker", "kill", "--signal", "KILL", api], check=True, stdout=subprocess.DEVNULL)
+            stop(api)
+            api = start("api", rust=True)
+            ready(client, "/readyz")
+            assert client.get(transfer_path).json()["offset"] == split
+            client.put(transfer_path, params={"offset": split}, content=payload[split:]).raise_for_status()
+            finished = client.post(transfer_path + "/finish")
+            finished.raise_for_status()
+            saved = finished.json()
+            assert saved["id"] == transfer["id"] and saved["sha256"] == checksum
+            assert client.post(transfer_path + "/finish").json() == saved
+            # Actual previous Python runtime reads the native writes and resumes the same receipt.
+            stop(api)
+            api = start("api")
+            ready(client)
+            assert client.get("/api/files/" + created["id"]).json() == changed.json()
+            assert client.get("/api/files/" + created["id"] + "/content").content == payload
+            assert client.get("/api/files/" + saved["id"] + "/content").content == payload
+            assert client.post(transfer_path + "/finish").json() == saved
+            assert clients[1].get("/api/files/" + saved["id"]).status_code == 404
+            stop(api)
+            api = start("api", rust=True)
+            ready(client, "/readyz")
+            assert client.get("/api/files/" + saved["id"] + "/content").content == payload
+            report["write_contract"] = {"bytes": len(payload), "sha256": checksum, "initial_write_seconds": elapsed,
+                "resources": measured, "actual_sigkill_resume": True, "exact_retry": True,
+                "previous_python_runtime_readback": True, "native_reinstalled_readback": True, "cross_account_denied": True,
+                "memory_limit_bytes": 512 * 1024**2, "readonly_rootfs": True, "temporary_data_on_mounted_volume": True}
         if phase == "fault":
             from psycopg import sql
 
