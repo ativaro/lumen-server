@@ -25,6 +25,15 @@ def render(values, name='lumen-test'):
 
 
 class ChartTests(unittest.TestCase):
+    def test_install_notes_use_the_configured_local_port(self):
+        for origin, expected in [('http://localhost:18081', '18081:80'),
+                                 ('http://localhost', '80:80')]:
+            result = subprocess.run([HELM, 'install', 'lumen-test', str(CHART),
+                                     '--dry-run=client', '--set-string', 'server.origin='+origin],
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('port-forward service/lumen-test-web '+expected, result.stdout)
+
     def test_external_dockerfiles_have_no_internal_registry_base(self):
         for name in ('Dockerfile', 'Dockerfile.web', 'Dockerfile.code-runtime'):
             text = (ROOT.parent / name).read_text()

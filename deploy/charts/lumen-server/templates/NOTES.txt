@@ -1,8 +1,12 @@
 Lumen: {{ .Values.server.origin }}
 
 {{- if not .Values.ingress.enabled }}
+{{- if hasPrefix "http://" .Values.server.origin }}
 Local access:
-  kubectl --namespace {{ .Release.Namespace }} port-forward service/{{ .Release.Name }}-web 18080:80
+  kubectl --namespace {{ .Release.Namespace }} port-forward service/{{ .Release.Name }}-web {{ default "80" (trimPrefix ":" (regexFind ":[0-9]+$" .Values.server.origin)) }}:80
+{{- else }}
+Provide an HTTPS reverse proxy for {{ .Values.server.origin }} or enable ingress.
+{{- end }}
 {{- end }}
 
 Installation keys: Secret {{ include "lumen.secretName" . }}.
