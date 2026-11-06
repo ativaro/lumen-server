@@ -1,7 +1,17 @@
 Lumen: {{ .Values.server.origin }}
 
-The Secret {{ .Values.secrets.existingSecret }} and PVCs contain installation keys
-and data. Keep them across upgrades and restores. helm uninstall retains the PVCs.
-Open Lumen and use LUMEN_SETUP_TOKEN from your existing Secret for the first setup.
+{{- if not .Values.ingress.enabled }}
+Local access:
+  kubectl --namespace {{ .Release.Namespace }} port-forward service/{{ .Release.Name }}-web 18080:80
+{{- end }}
+
+Installation keys: Secret {{ include "lumen.secretName" . }}.
+{{- if not .Values.secrets.existingSecret }}
+Created automatically on first start and reused on later starts and upgrades.
+{{- end }}
+Read the initial setup token locally:
+  kubectl --namespace {{ .Release.Namespace }} get secret {{ include "lumen.secretName" . }} -o jsonpath='{.data.LUMEN_SETUP_TOKEN}' | base64 --decode
+
+Keep this Secret and the PVCs for restores. helm uninstall retains these data.
 
 Run: helm test {{ .Release.Name }} --namespace {{ .Release.Namespace }}

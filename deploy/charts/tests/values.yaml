@@ -6,3 +6,5 @@ server:
   origin: https://lumen.example.invalid
 secrets:
   existingSecret: lumen-test-secrets
+ingress:
+  enabled: true

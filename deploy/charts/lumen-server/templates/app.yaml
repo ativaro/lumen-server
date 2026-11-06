@@ -18,8 +18,12 @@ spec:
         app.kubernetes.io/component: app
       annotations:
         checksum/init: {{ .Files.Get "files/init.py" | sha256sum }}
+        checksum/credentials: {{ .Files.Get "files/credentials.py" | sha256sum }}
     spec:
       automountServiceAccountToken: false
+      {{- if not .Values.secrets.existingSecret }}
+      serviceAccountName: {{ .Release.Name }}-init
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -43,11 +47,21 @@ spec:
           resources:
             {{- toYaml .Values.resources.api | nindent 12 }}
           env:
-            {{- include "lumen.env" . | nindent 12 }}
+            {{- include "lumen.env" (dict "Values" .Values "Release" .Release "bootstrap" (not .Values.secrets.existingSecret)) | nindent 12 }}
+            {{- if not .Values.secrets.existingSecret }}
+            - name: LUMEN_BOOTSTRAP_SECRET
+              value: {{ include "lumen.secretName" . | quote }}
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef: {fieldPath: metadata.namespace}
+            {{- end }}
           volumeMounts:
             - {name: app, mountPath: /state}
             - {name: init, mountPath: /chart, readOnly: true}
             - {name: init-tmp, mountPath: /tmp}
+            {{- if not .Values.secrets.existingSecret }}
+            - {name: init-api, mountPath: /var/run/secrets/lumen, readOnly: true}
+            {{- end }}
       containers:
         {{- range $role := list "api" "worker" }}
         - name: {{ $role }}
@@ -139,6 +153,16 @@ spec:
         - name: init
           configMap:
             name: {{ .Release.Name }}-init
+        {{- if not .Values.secrets.existingSecret }}
+        - name: init-api
+          projected:
+            defaultMode: 0444
+            sources:
+              - serviceAccountToken: {path: token, expirationSeconds: 600}
+              - configMap:
+                  name: kube-root-ca.crt
+                  items: [{key: ca.crt, path: ca.crt}]
+        {{- end }}
         {{- range $name := list "init-tmp" "api-tmp" "worker-tmp" "code-tmp" "web-tmp" "web-data" "web-config" }}
         - name: {{ $name }}
           emptyDir: {}

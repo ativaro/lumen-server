@@ -17,17 +17,17 @@
     },
     "server": {
       "type": "object",
-      "required": ["origin", "cookieSecure"],
+      "required": ["origin"],
       "properties": {
         "origin": {"type": "string", "pattern": "^https?://[^\\s/?#@]+$"},
         "previewOrigin": {"type": "string", "pattern": "^(https://[^\\s/?#@]+)?$"},
-        "cookieSecure": {"type": "boolean"}
+        "cookieSecure": {"type": ["boolean", "null"]}
       }
     },
     "secrets": {
       "type": "object",
       "required": ["existingSecret"],
-      "properties": {"existingSecret": {"type": "string", "minLength": 1}}
+      "properties": {"existingSecret": {"type": "string"}}
     },
     "imagePullPolicy": {"enum": ["Always", "IfNotPresent", "Never"]},
     "imagePullSecrets": {"type": "array"},

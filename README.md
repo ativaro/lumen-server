@@ -55,7 +55,9 @@ Externe Tester können die drei Lumen-Images direkt aus diesem Repository bauen,
 ohne Zugang zur internen Lumen-Registry. Das
 [Helm-Chart mit Bau-, Secret-, Ingress- und Installationsanleitung](deploy/charts/lumen-server/README.md)
 paketiert API, Worker, Web, Code, PostgreSQL und Backups für eine eigene neue
-Kubernetes-Installation. Ein anpassbares Argo-CD-Beispiel liegt ebenfalls bei.
+Kubernetes-Installation. Die Standardwerte passen zu den selbst gebauten Images;
+Installationsschlüssel werden beim ersten Start erzeugt und bleiben erhalten.
+Ein anpassbares Argo-CD-Beispiel liegt ebenfalls bei.
 Bestehende Serverdaten werden dabei nicht automatisch übernommen.
 
 ### Geräte verbinden

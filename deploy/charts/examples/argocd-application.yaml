@@ -1,5 +1,5 @@
-# Replace repository credentials, image addresses, domain, TLS and namespace first.
-# The application Secret must already exist in lumen-test.
+# Load the self-built default images into the Kubernetes nodes before syncing.
+# Override only values that differ in your installation, e.g. an external domain.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -12,19 +12,7 @@ spec:
     targetRevision: main
     path: deploy/charts/lumen-server
     helm:
-      releaseName: lumen
-      valuesObject:
-        images:
-          api: registry.example.org/mein-team/lumen-api:DEIN-COMMIT
-          web: registry.example.org/mein-team/lumen-web:DEIN-COMMIT
-          code: registry.example.org/mein-team/lumen-code:DEIN-COMMIT
-        server:
-          origin: https://lumen.example.org
-        secrets:
-          existingSecret: lumen-server
-        ingress:
-          className: traefik
-          tlsSecretName: lumen-tls
+      releaseName: lumen-test
   destination:
     server: https://kubernetes.default.svc
     namespace: lumen-test

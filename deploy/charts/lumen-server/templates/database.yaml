@@ -41,7 +41,7 @@ spec:
             - name: POSTGRES_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.secrets.existingSecret | quote }}
+                  name: {{ include "lumen.secretName" . | quote }}
                   key: LUMEN_DB_PASSWORD
           ports:
             - {name: postgres, containerPort: 5432}

@@ -36,18 +36,27 @@ capabilities:
 - name: PGPASSWORD
   valueFrom:
     secretKeyRef:
-      name: {{ .Values.secrets.existingSecret | quote }}
+      name: {{ include "lumen.secretName" . | quote }}
       key: LUMEN_DB_PASSWORD
+      {{- if .bootstrap }}
+      optional: true
+      {{- end }}
 - name: LUMEN_SECRET_KEY
   valueFrom:
     secretKeyRef:
-      name: {{ .Values.secrets.existingSecret | quote }}
+      name: {{ include "lumen.secretName" . | quote }}
       key: LUMEN_SECRET_KEY
+      {{- if .bootstrap }}
+      optional: true
+      {{- end }}
 - name: LUMEN_SETUP_TOKEN
   valueFrom:
     secretKeyRef:
-      name: {{ .Values.secrets.existingSecret | quote }}
+      name: {{ include "lumen.secretName" . | quote }}
       key: LUMEN_SETUP_TOKEN
+      {{- if .bootstrap }}
+      optional: true
+      {{- end }}
 - name: LUMEN_DATA
   value: /data
 - name: LUMEN_ORIGIN
@@ -57,7 +66,11 @@ capabilities:
   value: {{ . | quote }}
 {{- end }}
 - name: LUMEN_COOKIE_SECURE
+  {{- if kindIs "bool" .Values.server.cookieSecure }}
   value: {{ .Values.server.cookieSecure | quote }}
+  {{- else }}
+  value: {{ eq (urlParse .Values.server.origin).scheme "https" | quote }}
+  {{- end }}
 - name: LUMEN_GUIDED_SETUP
   value: "1"
 - name: LUMEN_SERVICE_KEY_FILE
@@ -71,4 +84,8 @@ capabilities:
 {{- with .Values.extraEnv }}
 {{ toYaml . }}
 {{- end }}
+{{- end -}}
+
+{{- define "lumen.secretName" -}}
+{{- default (printf "%s-secret" .Release.Name) .Values.secrets.existingSecret -}}
 {{- end -}}

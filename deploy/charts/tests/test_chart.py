@@ -37,15 +37,55 @@ class ChartTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return [d for d in yaml.safe_load_all(result.stdout) if d]
 
-    def test_missing_image_secret_and_origin_fail_before_installation(self):
+    def test_missing_image_and_origin_fail_before_installation(self):
         for section, name in [('images', 'api'), ('images', 'web'), ('images', 'code'),
-                              ('server', 'origin'), ('secrets', 'existingSecret')]:
+                              ('server', 'origin')]:
             with self.subTest(section=section, name=name):
                 values = copy.deepcopy(VALUES)
                 values[section][name] = ''
                 result = render(values)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(name, result.stderr)
+
+    def test_defaults_need_no_values_file_and_keep_tokens_out_of_runtime_containers(self):
+        first, second = render({}), render({})
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(first.stdout, second.stdout)
+        docs = list(filter(None, yaml.safe_load_all(first.stdout)))
+        app = next(d for d in docs if d['kind'] == 'StatefulSet'
+                   and d['metadata']['name'].endswith('-app'))
+        pod = app['spec']['template']['spec']
+        self.assertFalse(pod['automountServiceAccountToken'])
+        self.assertFalse(any(d['kind'] in ('Secret', 'ClusterRole', 'ClusterRoleBinding')
+                             for d in docs))
+        self.assertFalse(any(d['kind'] == 'Ingress' for d in docs))
+        token_volume = next(v['name'] for v in pod['volumes'] if 'projected' in v)
+        self.assertTrue(any(m['name'] == token_volume
+                            for m in pod['initContainers'][0]['volumeMounts']))
+        self.assertFalse(any(m['name'] == token_volume for c in pod['containers']
+                             for m in c['volumeMounts']))
+        for c in pod['containers'][:2]:
+            env = {e['name']: e for e in c['env']}
+            self.assertEqual(env['LUMEN_ORIGIN']['value'], 'http://localhost:18080')
+            self.assertEqual(env['LUMEN_COOKIE_SECURE']['value'], 'false')
+            self.assertEqual(env['LUMEN_SECRET_KEY']['valueFrom']['secretKeyRef']['name'],
+                             'lumen-test-secret')
+            self.assertNotIn('optional', env['LUMEN_SECRET_KEY']['valueFrom']['secretKeyRef'])
+        role = next(d for d in docs if d['kind'] == 'Role')
+        self.assertEqual(role['rules'], [
+            {'apiGroups': [''], 'resources': ['secrets'], 'resourceNames': ['lumen-test-secret'],
+             'verbs': ['get']},
+            {'apiGroups': [''], 'resources': ['secrets'], 'verbs': ['create']},
+        ])
+
+    def test_cookie_security_follows_origin_and_can_be_overridden(self):
+        for override, expected in [(None, 'true'), (False, 'false')]:
+            values = copy.deepcopy(VALUES)
+            values['server']['cookieSecure'] = override
+            app = next(d for d in self.documents(values) if d['kind'] == 'StatefulSet'
+                       and d['metadata']['name'].endswith('-app'))
+            env = {e['name']: e for e in app['spec']['template']['spec']['containers'][0]['env']}
+            self.assertEqual(env['LUMEN_COOKIE_SECURE']['value'], expected)
 
     def test_render_is_deterministic_and_does_not_generate_credentials(self):
         first, second = render(VALUES), render(VALUES)
@@ -101,6 +141,7 @@ class ChartTests(unittest.TestCase):
         self.assertEqual(ingress['spec']['rules'][0]['host'], 'lumen.example.invalid')
         self.assertEqual(ingress['spec']['tls'][0]['hosts'], ['lumen.example.invalid'])
         values = copy.deepcopy(VALUES)
+        values['ingress'] = {'enabled': True}
         values.update(ingress={'enabled': False})
         values['server'] = {'origin': 'http://localhost:18080', 'cookieSecure': False}
         docs = self.documents(values)
@@ -123,6 +164,7 @@ class ChartTests(unittest.TestCase):
 
     def test_preview_is_separate_and_managed_env_cannot_be_duplicated(self):
         values = copy.deepcopy(VALUES)
+        values['ingress'] = {'enabled': True}
         values['server']['previewOrigin'] = 'https://preview.example.invalid'
         ingress = next(d for d in self.documents(values) if d['kind'] == 'Ingress')
         self.assertEqual(ingress['spec']['rules'][1]['host'], '*.preview.example.invalid')

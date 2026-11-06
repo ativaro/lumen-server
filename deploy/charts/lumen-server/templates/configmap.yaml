@@ -13,5 +13,7 @@ metadata:
   labels:
     {{- include "lumen.labels" . | nindent 4 }}
 data:
+  credentials.py: |
+    {{- .Files.Get "files/credentials.py" | nindent 4 }}
   init.py: |
     {{- .Files.Get "files/init.py" | nindent 4 }}
