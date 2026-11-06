@@ -1,47 +1,63 @@
 {
- auto_https disable_redirects
- admin off
+	auto_https disable_redirects
+	admin off
 }
-{$LUMEN_ORIGIN} {
- tls {$LUMEN_TLS:internal}
- encode zstd gzip
- header {
-  X-Content-Type-Options nosniff
-  Referrer-Policy no-referrer
-  Permissions-Policy "camera=(), microphone=(self), geolocation=()"
- }
- @standard not path /bridge/code-library/*/preview/* /inbox-message.html
- header @standard {
-  X-Frame-Options DENY
-  Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; font-src 'self'; img-src 'self' blob:; media-src 'self' blob:; connect-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
- }
- @mail_frame path /inbox-message.html
- header @mail_frame {
-  X-Frame-Options SAMEORIGIN
-  Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; img-src blob:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'; sandbox allow-same-origin allow-popups allow-popups-to-escape-sandbox"
- }
- @code_stream path /api/code-library/*/runtime/* /bridge/code-library/*/runtime/* /bridge/code-library/*/preview/*
- handle @code_stream {
-  reverse_proxy lumen-proxy-api:8000
- }
- @backend path /api/* /bridge/* /mcp* /backup/*
- handle @backend {
-  request_body {
-   max_size 130MB
-  }
-  reverse_proxy lumen-proxy-api:8000
- }
- handle /assets/* {
-  root * /srv
-  @asset file
-  header @asset Cache-Control "public, max-age=31536000, immutable"
-  file_server
- }
- handle {
-  root * /srv
-  @entry not path /assets/*
-  header @entry Cache-Control "no-cache"
-  try_files {path} /index.html
-  file_server
- }
+{$LUMEN_WEB_ADDRESS} {
+	{$LUMEN_WEB_TLS}
+	encode zstd gzip
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		Permissions-Policy "camera=(), microphone=(self), geolocation=()"
+	}
+	@preview host {$LUMEN_PREVIEW_HOST:preview-not-configured.invalid}
+	handle @preview {
+		reverse_proxy {$LUMEN_API_UPSTREAM:lumen-proxy-api:8000} {
+			header_up X-Forwarded-Proto https
+		}
+	}
+	@standard {
+		not path /bridge/code-library/*/preview/* /inbox-message.html
+		not host {$LUMEN_PREVIEW_HOST:preview-not-configured.invalid}
+	}
+	header @standard {
+		X-Frame-Options DENY
+		Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; font-src 'self'; img-src 'self' blob:; media-src 'self' blob:; connect-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+	}
+	@mail_frame {
+		path /inbox-message.html
+		not host {$LUMEN_PREVIEW_HOST:preview-not-configured.invalid}
+	}
+	header @mail_frame {
+		X-Frame-Options SAMEORIGIN
+		Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; img-src blob:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'; sandbox allow-same-origin allow-popups allow-popups-to-escape-sandbox"
+	}
+	@code_stream path /api/code-library/*/runtime/* /bridge/code-library/*/runtime/* /bridge/code-library/*/preview/*
+	handle @code_stream {
+		reverse_proxy {$LUMEN_API_UPSTREAM:lumen-proxy-api:8000} {
+			header_up X-Forwarded-Proto {$LUMEN_PROXY_SCHEME}
+		}
+	}
+	@backend path /api/* /bridge/* /mcp* /backup/*
+	handle @backend {
+		request_body {
+			max_size 130MB
+		}
+		reverse_proxy {$LUMEN_API_UPSTREAM:lumen-proxy-api:8000} {
+			header_up X-Forwarded-Proto {$LUMEN_PROXY_SCHEME}
+		}
+	}
+	handle /assets/* {
+		root * /srv
+		@asset file
+		header @asset Cache-Control "public, max-age=31536000, immutable"
+		file_server
+	}
+	handle {
+		root * /srv
+		@entry not path /assets/*
+		header @entry Cache-Control "no-cache"
+		try_files {path} /index.html
+		file_server
+	}
 }

@@ -17,7 +17,7 @@ os.environ["LUMEN_COOKIE_SECURE"] = "false"
 def engine_sdk(monkeypatch, tmp_path):
     import json
     import shutil
-    from server import engine
+    from server import engine_sdk
 
     sdk = tmp_path / 'engine-sdk'
     plugin = sdk / 'node_modules/@opencode-ai/plugin'
@@ -26,7 +26,7 @@ def engine_sdk(monkeypatch, tmp_path):
     (plugin / 'dist/index.js').write_text('export {};\n')
     for name in ('package.json', 'package-lock.json'):
         shutil.copyfile(Path(__file__).parents[1] / 'deploy/engine-sdk' / name, sdk / name)
-    monkeypatch.setattr(engine, 'ENGINE_SDK', sdk)
+    monkeypatch.setattr(engine_sdk, 'ENGINE_SDK', sdk)
     return sdk
 
 

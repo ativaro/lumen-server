@@ -1,7 +1,7 @@
 FROM node:24.18.0-bookworm@sha256:5711a0d445a1af54af9589066c646df387d1831a608226f4cd694fc59e745059 AS build
 WORKDIR /build
 COPY web/package*.json ./
-RUN npm ci
+RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY web ./
 COPY deploy/code-execution.md /deploy/code-execution.md
 RUN npm run build
@@ -9,6 +9,9 @@ FROM caddy:2.11.2-alpine@sha256:834468128c7696cec0ceea6172f7d692daf645ae51983ca7
 RUN setcap -r /usr/bin/caddy
 COPY --from=build /build/dist /srv
 COPY deploy/Caddyfile /etc/caddy/Caddyfile
+COPY --chmod=755 deploy/web-entrypoint.sh /usr/local/bin/lumen-web
+ENTRYPOINT ["/usr/local/bin/lumen-web"]
+CMD ["run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
 
 COPY licenses /srv/notices
 COPY THIRD_PARTY_NOTICES.md /srv/THIRD_PARTY_NOTICES.md

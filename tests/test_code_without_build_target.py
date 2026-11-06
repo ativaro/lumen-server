@@ -69,7 +69,7 @@ def test_revoked_target_does_not_block_file_access_or_select_a_replacement(proje
     assert repo.read('kept.txt')==b'editable'
 
 
-def test_engine_starts_in_existing_service_without_workload_or_inherited_secrets(project,monkeypatch):
+def test_engine_starts_in_existing_service_without_workload_or_inherited_secrets(project,monkeypatch,engine_sdk):
     projects,repo=project
     monkeypatch.setenv('LUMEN_CODE_RUNTIME_TOKEN','must-not-inherit')
     process=SimpleNamespace(poll=lambda:None)
@@ -79,6 +79,7 @@ def test_engine_starts_in_existing_service_without_workload_or_inherited_secrets
                 engine=projects.start(repo,{'permission':{'*':'allow'}})
     args,kwargs=launch.call_args
     assert args[0][1].endswith('code_engine.py')
+    assert (engine['profile'] / 'config/opencode/node_modules').resolve() == engine_sdk / 'node_modules'
     assert kwargs['close_fds'] and kwargs['start_new_session'] and kwargs['cwd']==repo.working
     assert 'LUMEN_CODE_RUNTIME_TOKEN' not in kwargs['env']
     assert 'LUMEN_CODE_WORKLOAD_URL' not in kwargs['env']
@@ -108,7 +109,7 @@ def test_slow_engine_metadata_never_blocks_project_operations(project):
     assert request.call_args.kwargs['timeout']==10
 
 
-def test_replacing_an_engine_does_not_wait_for_its_retired_broker(project):
+def test_replacing_an_engine_does_not_wait_for_its_retired_broker(project, engine_sdk):
     projects,repo=project
     projects.engines[str(repo.root)]=dict(profile=repo.root/'profiles/old',
         process=SimpleNamespace(poll=lambda:None),port=12341,session_id='ses_previous')

@@ -34,7 +34,7 @@ for (const id of ['first-session', 'another-session']) {
     assert result.returncode == 0, result.stderr
 
 
-def test_code_runtime_uses_only_bundled_plugin_and_keeps_model_choice(monkeypatch, tmp_path):
+def test_code_runtime_uses_only_bundled_plugin_and_keeps_model_choice(monkeypatch, tmp_path, engine_sdk):
     from server import code_runner
     projects = code_runner.Projects(tmp_path)
     repo = SimpleNamespace(root=tmp_path / 'project', working=tmp_path / 'project/working')

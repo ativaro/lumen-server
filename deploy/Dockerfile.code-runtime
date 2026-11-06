@@ -10,7 +10,7 @@ RUN python /engine-inputs/build-engine.py --work /engine-build --output /engine-
 
 FROM python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 LUMEN_DATA=/data LUMEN_OPENCODE_BIN=/usr/local/bin/opencode
-RUN apt-get update && apt-get install -y --no-install-recommends git build-essential curl openssh-client ca-certificates ripgrep libseccomp2 && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends git build-essential curl openssh-client ca-certificates ripgrep libseccomp2 && mkdir -p /usr/local/share/lumen && dpkg-query -W > /usr/local/share/lumen/os-packages.txt && rm -rf /var/lib/apt/lists/*
 COPY requirements-hashed.txt /tmp/lumen-code-requirements.txt
 RUN pip install --no-cache-dir --only-binary=:all: --require-hashes -r /tmp/lumen-code-requirements.txt && pip check && rm /tmp/lumen-code-requirements.txt
 COPY --from=engine-build /engine-output/opencode /usr/local/bin/opencode
@@ -25,7 +25,7 @@ COPY licenses /app/licenses
 COPY requirements.lock requirements-hashed.txt deploy/Dockerfile.code-runtime /app/licenses/qt/build/
 ADD --checksum=sha256:a951bd163c7b80fc6b8c88d7668fb56abf91c152373e13c10666763238131307 --chmod=0644 https://download.qt.io/official_releases/qt/6.12/6.12.0/submodules/qtbase-everywhere-src-6.12.0.tar.xz /app/licenses/qt/sources/qtbase-everywhere-src-6.12.0.tar.xz
 ADD --checksum=sha256:099c1a597cf33c1b000e11cf68a0b82d216fb802bf81726efc720394f10c7751 --chmod=0644 https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.12.0-src/pyside-setup-everywhere-src-6.12.0.tar.xz /app/licenses/qt/sources/pyside-setup-everywhere-src-6.12.0.tar.xz
-COPY server/code_runtime_auth.py server/code_runner.py server/code_repository.py server/code_git.py server/code_git_exec.py server/code_engine.py server/code_shell.py server/code_job_output.py server/code_workload.py server/code_workload_client.py server/sandbox.py /runner/
+COPY server/code_runtime_auth.py server/engine_sdk.py server/code_runner.py server/code_repository.py server/code_git.py server/code_git_exec.py server/code_engine.py server/code_shell.py server/code_job_output.py server/code_workload.py server/code_workload_client.py server/sandbox.py /runner/
 RUN chmod 755 /runner/code_shell.py
 COPY server/code_ssh_registry.py server/code_ssh.py server/code_ssh_agent.py server/code_transfer.py server/code_stdio.py server/code_git_actions.py server/code_pull_requests.py server/code_events.py server/code_evidence.py server/code_parallel.py server/browser_runtime.py server/browser_relay.py /runner/
 COPY server/skills/lumen-code /runner/skills/lumen-code

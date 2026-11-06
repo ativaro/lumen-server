@@ -28,12 +28,14 @@ try:
     from .code_repository import Repository
     from .code_workload_client import Process, request as workload_request
     from .code_runtime_auth import token as runtime_token
+    from .engine_sdk import prepare_sdk
 except ImportError:
     import code_git, code_git_actions, code_ssh, code_stdio, code_events, code_evidence, code_parallel, code_ssh_registry, browser_runtime
     from code_transfer import snapshot as project_snapshot
     from code_repository import Repository
     from code_workload_client import Process, request as workload_request
     from code_runtime_auth import token as runtime_token
+    from engine_sdk import prepare_sdk
 
 
 def free_port():
@@ -301,6 +303,7 @@ class Projects:
                 'XDG_STATE_HOME': str(profile / 'state'),
                 'XDG_CACHE_HOME': str(profile / 'cache')}
             (profile/'tmp').mkdir(mode=0o700, exist_ok=True)
+            prepare_sdk(profile / 'config' / 'opencode')
             if execution['available'] and mode=='build':
                 box=self.workload(repo,mode=mode)
                 environment.update(LUMEN_CODE_WORKLOAD_URL='http://127.0.0.1:'+str(box['port']),

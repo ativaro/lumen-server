@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from server import engine
+from server import engine, engine_sdk as sdk_module
 from test_engine_lifecycle import engines as engines
 
 
@@ -57,7 +57,7 @@ def test_external_configuration_directory_link_is_rejected(engine_sdk, tmp_path,
 @pytest.mark.parametrize('broken', ['missing', 'manifest', 'lock', 'version', 'entrypoint'])
 def test_missing_or_invalid_sdk_rejects_engine_before_start(engines, engine_sdk, monkeypatch, broken):
     if broken == 'missing':
-        monkeypatch.setattr(engine, 'ENGINE_SDK', engine_sdk / 'missing')
+        monkeypatch.setattr(sdk_module, 'ENGINE_SDK', engine_sdk / 'missing')
     elif broken == 'manifest':
         (engine_sdk / 'package.json').write_text('null')
     elif broken == 'lock':
