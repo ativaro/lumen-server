@@ -24,6 +24,66 @@ const SOURCE_LIMIT: u64 = 512 * 1024 * 1024;
 const MAX_TEXT: usize = 60000;
 const TIMEOUT: Duration = Duration::from_secs(150);
 static SLOTS: Semaphore = Semaphore::const_new(2);
+const SCRATCH_PREFIX: &str = "lumen-rust-reader-";
+
+fn scratch() -> std::io::Result<(tempfile::TempDir, File)> {
+    use rustix::fs::{FlockOperation, Mode, OFlags, flock, open};
+    let root = PathBuf::from(
+        std::env::var_os("LUMEN_COMPOSE_SCRATCH")
+            .ok_or_else(|| std::io::Error::other("Missing scratch volume"))?,
+    );
+    for entry in std::fs::read_dir(&root)? {
+        let entry = entry?;
+        if !entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(SCRATCH_PREFIX)
+            || !entry.file_type()?.is_dir()
+        {
+            continue;
+        }
+        let Ok(fd) = open(
+            entry.path(),
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) else {
+            continue;
+        };
+        if flock(&fd, FlockOperation::NonBlockingLockExclusive).is_err() {
+            continue;
+        }
+        let Ok(marker_fd) = rustix::fs::openat(
+            &fd,
+            "lease",
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+            Mode::empty(),
+        ) else {
+            continue;
+        };
+        let mut file = File::from(marker_fd);
+        if !file.metadata()?.is_file() {
+            continue;
+        }
+        let mut marker = String::new();
+        if (&mut file).take(32).read_to_string(&mut marker).is_ok()
+            && marker == "lumen-rust-reader-v1"
+        {
+            // A live parser owns this lease; only an abandoned native directory reaches here.
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+    let directory = tempfile::Builder::new()
+        .prefix(SCRATCH_PREFIX)
+        .tempdir_in(&root)?;
+    let lease = open(
+        directory.path(),
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    flock(&lease, FlockOperation::NonBlockingLockExclusive)?;
+    std::fs::write(directory.path().join("lease"), b"lumen-rust-reader-v1")?;
+    Ok((directory, File::from(lease)))
+}
 
 #[derive(Deserialize)]
 pub(crate) struct Input {
@@ -81,12 +141,7 @@ fn detail(code: &str) -> &'static str {
 
 async fn decode(mut source: File, format: &str, offset: u64) -> Result<Value, &'static str> {
     let unavailable = |_| "parser_unavailable";
-    let root =
-        PathBuf::from(std::env::var_os("LUMEN_COMPOSE_SCRATCH").ok_or("parser_unavailable")?);
-    let scratch = tempfile::Builder::new()
-        .prefix("lumen-reader-")
-        .tempdir_in(root)
-        .map_err(unavailable)?;
+    let (scratch, _lease) = scratch().map_err(unavailable)?;
     let mut output = tempfile::tempfile_in(scratch.path()).map_err(unavailable)?;
     source.rewind().map_err(unavailable)?;
     let python = PathBuf::from(

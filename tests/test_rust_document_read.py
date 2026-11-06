@@ -132,9 +132,9 @@ def test_bridge_reader_bounded_slots_and_process_death(ready, monkeypatch, reque
     with ThreadPoolExecutor(max_workers=2) as threads:
         requests = [threads.submit(rust.post, path, headers=dict(native.headers), content=b"x", timeout=15) for _ in range(2)]
         until = monotonic() + 5
-        while len(list(ready["scratch"].glob("lumen-reader-*/child"))) < 2 and monotonic() < until:
+        while len(list(ready["scratch"].glob("lumen-rust-reader-*/child"))) < 2 and monotonic() < until:
             sleep(.01)
-        children = [int(p.read_text()) for p in ready["scratch"].glob("lumen-reader-*/child")]
+        children = [int(p.read_text()) for p in ready["scratch"].glob("lumen-rust-reader-*/child")]
         try:
             assert len(children) == 2
             response = rust.post(path, headers=dict(native.headers), content=b"x")
@@ -154,10 +154,24 @@ def test_bridge_reader_bounded_slots_and_process_death(ready, monkeypatch, reque
             import httpx
             with pytest.raises(httpx.TransportError):
                 result.result(timeout=5)
-    # SIGKILL cannot run filesystem destructors; remove only this test's empty scratch.
-    for child in ready["scratch"].glob("lumen-reader-*/child"):
-        child.unlink()
-        child.parent.rmdir()
+    original = Path(__file__).resolve().parents[1] / "server/resource_portion_worker.py"
+    worker.write_text(f"import runpy\nrunpy.run_path({str(original)!r},run_name='__main__')\n")
+    orphan = ready["scratch"] / "lumen-rust-reader-foreign"
+    orphan.mkdir()
+    (orphan / "lease").write_text("unrelated")
+    fifo = ready["scratch"] / "lumen-rust-reader-fifo"
+    fifo.mkdir()
+    os.mkfifo(fifo / "lease")
+    try:
+        response = rust.post(path, headers=dict(native.headers), content=b"After restart", timeout=20)
+        assert response.status_code == 200, response.text
+        assert response.json()["text"] == "After restart"
+        assert set(ready["scratch"].iterdir()) == {orphan, fifo}
+    finally:
+        (orphan / "lease").unlink()
+        orphan.rmdir()
+        (fifo / "lease").unlink()
+        fifo.rmdir()
 
 
 def test_bridge_reader_stream_enforces_size_without_a_content_length(reader):

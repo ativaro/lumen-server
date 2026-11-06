@@ -334,8 +334,9 @@ endpoint until the packaged image is qualified.
 Sixteen HTTP/process cases pass: all nine modern Office formats, PDF, text and
 real PNG OCR, Unicode portions, protected/broken files, device revocation during
 decoding, the two-request bound, parent SIGKILL and a streamed 514-MiB rejection.
-The parent-death check observes child exit before test cleanup. SIGKILL can leave
-its private scratch directory; the tests remove only their own remainder. The
+The parent-death check observes child exit before test cleanup. After SIGKILL, the next request reclaims only native reader directories with
+the exact marker and an unlocked directory lease. Active directories, foreign
+markers and FIFOs are retained; the recovery test checks all three boundaries. The
 existing Python document sandbox remains responsible for codec isolation and
-CPU/memory limits. [Tokio child lifecycle](https://docs.rs/tokio/latest/tokio/process/struct.Command.html)
+CPU/memory limits. [Tokio child lifecycle](https://docs.rs/tokio/1.54.1/tokio/process/struct.Command.html)
 uses `kill_on_drop`; no secret environment or shell is passed to the decoder.
