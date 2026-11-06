@@ -8,8 +8,11 @@ import os
 from pathlib import Path
 import re
 import secrets
+import ssl
 import stat
+import time
 from urllib.parse import urlsplit
+from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener
 
 FOLDERS = {"app": 10001, "app/code-projects": 10001, "app/code-runtime": 10001,
            "keys": 10001, "db": 999, "backups": 0, "caddy-data": 0, "caddy-config": 0}
@@ -91,6 +94,22 @@ def preflight():
         raise ValueError("Die KI-Sandbox benötigt Landlock ABI 6 oder neuer.")
 
 
+def probe(origin):
+    certificate = Path('/data/caddy/pki/authorities/local/root.crt')
+    context = ssl.create_default_context(cafile=str(certificate) if certificate.is_file() else None)
+    client = build_opener(ProxyHandler({}), HTTPSHandler(context=context))
+    for attempt in range(15):
+        try:
+            with client.open(Request(origin + '/', headers={'User-Agent': 'Lumen-Installer'}), timeout=5) as response:
+                if response.status == 200 and b'<div id="root">' in response.read(65536):
+                    return
+        except OSError:
+            pass
+        if attempt < 14:
+            time.sleep(1)
+    raise ValueError('Weboberfläche ist noch nicht erreichbar; Webadresse, Zertifikat und Containerlogs prüfen.')
+
+
 def proxy_network():
     occupied = []
     for line in os.environ.get("LUMEN_USED_NETWORKS", "").splitlines():
@@ -118,7 +137,7 @@ def prepare(state, *, origin, bind, name, uid, gid, host_dir=None, email=""):
     state = Path(state)
     u = urlsplit(origin)
     if (
-        u.scheme != "https"
+        u.scheme not in ("http", "https")
         or not u.hostname
         or not re.fullmatch(r"[a-zA-Z0-9.-]+", u.hostname)
         or u.username
@@ -128,8 +147,8 @@ def prepare(state, *, origin, bind, name, uid, gid, host_dir=None, email=""):
         or u.fragment
         or any(c.isspace() for c in origin)
     ):
-        raise ValueError("Eine reine HTTPS-Adresse verwenden.")
-    port = u.port or 443
+        raise ValueError("Eine reine HTTP(S)-Adresse verwenden.")
+    port = u.port or (443 if u.scheme == 'https' else 80)
     if not 1 <= port <= 65535:
         raise ValueError("Ungültiger Port.")
     if (
@@ -142,6 +161,10 @@ def prepare(state, *, origin, bind, name, uid, gid, host_dir=None, email=""):
     address = ipaddress.ip_address(bind)
     if address.version != 4:
         raise ValueError("Eine IPv4-Bind-Adresse verwenden.")
+    if u.scheme == 'http' and (u.hostname not in ('localhost', '127.0.0.1') or not address.is_loopback):
+        raise ValueError("HTTP ist ausschließlich für localhost mit lokaler Bind-Adresse erlaubt.")
+    if u.scheme == 'http' and email:
+        raise ValueError("Eine Zertifikatsadresse benötigt HTTPS.")
     if not re.fullmatch("[a-z0-9][a-z0-9_-]{0,62}", name):
         raise ValueError("Ungültiger Installationsname.")
     root = str(host_dir or state.absolute())
@@ -196,6 +219,8 @@ def prepare(state, *, origin, bind, name, uid, gid, host_dir=None, email=""):
         "COMPOSE_PROJECT_NAME": name,
         "LUMEN_GUIDED_SETUP": "1",
     }
+    if u.scheme == 'http':
+        env['LUMEN_COOKIE_SECURE'] = 'false'
     block = ipaddress.ip_network(value["network"])
     if block.version != 4 or block.prefixlen != 27:
         raise ValueError("Unbekannte Installationsnetze. Bestehenden geprüften Launcher verwenden.")
@@ -233,7 +258,7 @@ def prepare(state, *, origin, bind, name, uid, gid, host_dir=None, email=""):
 
 def main():
     p = argparse.ArgumentParser(description="Lumen Server · Containerinstallation")
-    p.add_argument("action", choices=["prepare", "check", "info", "link", "preflight"])
+    p.add_argument("action", choices=["prepare", "check", "info", "link", "preflight", "probe"])
     p.add_argument("--directory", default="/install")
     p.add_argument("--field", choices=["name", "origin"])
     p.add_argument("--host-dir")
@@ -247,6 +272,8 @@ def main():
     try:
         if a.action == "preflight":
             preflight()
+        elif a.action == 'probe':
+            probe(a.origin)
         elif a.action == "prepare":
             print(
                 json.dumps(

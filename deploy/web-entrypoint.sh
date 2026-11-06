@@ -11,6 +11,9 @@ if [ -n "${LUMEN_CODE_PREVIEW_ORIGIN:-}" ]; then
     export LUMEN_PREVIEW_HOST="*.$preview_host"
 fi
 if [ "${LUMEN_WEB_TLS+x}" != x ]; then
-    export LUMEN_WEB_TLS="tls ${LUMEN_TLS:-internal}"
+    case "$LUMEN_PROXY_SCHEME" in
+        http) export LUMEN_WEB_TLS= ;;
+        *) export LUMEN_WEB_TLS="tls ${LUMEN_TLS:-internal}" ;;
+    esac
 fi
 exec caddy "$@"

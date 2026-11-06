@@ -3,6 +3,11 @@ WORKDIR /sdk
 COPY deploy/engine-sdk/package.json deploy/engine-sdk/package-lock.json ./
 RUN npm ci --ignore-scripts --omit=dev --no-audit --no-fund && chmod -R a-w /sdk
 
+FROM python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56 AS preflight
+WORKDIR /app
+COPY server/__init__.py server/container_install.py server/memory_install.py server/memory_embedding.py /app/server/
+ENTRYPOINT ["python", "-B", "-m", "server.container_install"]
+
 FROM python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56 AS engine-build
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY deploy/engine /engine-inputs

@@ -36,6 +36,60 @@ def test_prepare_preserves_keys_and_existing_data_on_repeated_start(tmp_path):
     assert (state / ".env").read_bytes() == secret
 
 
+def test_local_http_needs_no_certificate_and_uses_http_cookie(tmp_path):
+    import json
+
+    prepare(tmp_path, origin='http://localhost:18080', bind='127.0.0.1',
+            name='lumen-local', uid=os.getuid(), gid=os.getgid())
+    env = dict(line.split('=', 1) for line in (tmp_path / '.env').read_text().splitlines())
+    assert json.loads(env['LUMEN_COOKIE_SECURE']) == 'false'
+    assert json.loads(env['LUMEN_PORT']) == '18080'
+    original = (tmp_path / '.env').read_bytes()
+    from server.container_install import check
+    check(tmp_path, str(tmp_path))
+    assert (tmp_path / '.env').read_bytes() == original
+
+
+@pytest.mark.parametrize('origin,bind', [('http://example.org', '127.0.0.1'),
+                                         ('http://localhost:18080', '0.0.0.0'),
+                                         ('http://127.0.0.1:18080', '192.168.1.2')])
+def test_http_never_opens_an_unencrypted_remote_listener(tmp_path, origin, bind):
+    with pytest.raises(ValueError, match='HTTP'):
+        prepare(tmp_path, origin=origin, bind=bind, name='lumen',
+                uid=os.getuid(), gid=os.getgid())
+    assert not list(tmp_path.iterdir())
+
+
+def test_existing_https_configuration_does_not_gain_new_environment_keys(tmp_path):
+    prepare(tmp_path, origin='https://localhost:18443', bind='127.0.0.1',
+            name='lumen', uid=os.getuid(), gid=os.getgid())
+    assert 'LUMEN_COOKIE_SECURE' not in (tmp_path / '.env').read_text()
+
+
+def test_readiness_requires_the_actual_lumen_page(monkeypatch):
+    from contextlib import contextmanager
+    from server.container_install import probe
+
+    class Client:
+        @contextmanager
+        def open(self, *_args, **_kwargs):
+            yield self
+
+        status = 200
+        body = b'<div id="root"></div>'
+
+        def read(self, _limit):
+            return self.body
+
+    client = Client()
+    monkeypatch.setattr('server.container_install.build_opener', lambda *_: client)
+    monkeypatch.setattr('server.container_install.time.sleep', lambda _: None)
+    probe('http://localhost:18080')
+    client.body = b'An unrelated service'
+    with pytest.raises(ValueError, match='Weboberfläche'):
+        probe('http://localhost:18080')
+
+
 @pytest.mark.parametrize(
     "origin",
     [
