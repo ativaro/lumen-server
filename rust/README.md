@@ -310,7 +310,13 @@ Name folding uses the existing PostgreSQL 18 `casefold` with `pg_unicode_fast`
 ([documented behavior](https://www.postgresql.org/docs/18/functions-string.html));
 Stage/Prod already run the pinned PostgreSQL 18.3 image. No new dependency/schema.
 
-R08 remains open:
-installed writable-mount qualification and scoped cutover.
+R08 remains open: nine inventoried internal agent tools, the bridge document
+reader, installed writable-mount qualification
+and scoped cutover. The previous subtask list omitted these inventoried entries.
 The live R06 image and GET-only routing remain unchanged. No schema/data migration
 or broad `/api/files` routing is authorized by this local qualification alone.
+
+The grouped file regression run passes 237 cases. Mobile confirmation routes now
+register only under `/api/drive/uploads`: the accidental Bridge aliases could
+never authenticate a Mobile actor and are removed. Fifteen targeted confirmation
+and inventory cases pass; these changes are not installed yet.

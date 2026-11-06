@@ -17,6 +17,24 @@ from test_mobile_drive_uploads import upload_mobile as upload_mobile
 from test_mobile_upload_migration import old_upload as old_upload, preview, approve, complete
 
 
+def test_mobile_confirmation_has_no_native_bridge_alias(old_upload, request):
+    from server.app import app
+
+    # The two confirmations require a Mobile cookie, not a paired-device bearer.
+    from scripts.backend_inventory import effective_routes
+
+    paths = {route.path for route in effective_routes(app.routes)}
+    assert not any(path.startswith("/bridge/drive/uploads/") and path.endswith(("/review", "/adopt")) for path in paths)
+    c = old_upload
+    rust = request.getfixturevalue("rust_server")
+    native, _ = paired(c["owner"], ["drive"])
+    for action in ("review", "adopt"):
+        path = "/bridge/drive/uploads/" + str(c["request"]) + "/" + action
+        for client, headers in ((c["mobile"], auth(c["mobile"])), (native, dict(native.headers))):
+            assert client.post(path, json=c["expected"]).status_code == 404
+            assert rust.post(path, headers=headers, json=c["expected"]).status_code == 404
+
+
 def transport(kind, owner):
     if kind == "bridge":
         client, device = paired(owner, ["drive"])

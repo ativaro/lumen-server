@@ -14,7 +14,6 @@ from starlette.datastructures import Headers
 
 from . import files
 from .auth import current_user
-from .content import access
 from .db import connection
 from .devices import device_user, require
 
@@ -354,8 +353,3 @@ def cancel(key: UUID, request: Request, user=Depends(upload_user)):
         discard(key)
         db.execute("DELETE FROM drive_uploads WHERE id=%s", (key,))
     return {"cancelled": True, "completed": row["completed"]}
-
-
-from .mobile_upload_migration import review as review_mobile_upload,adopt as adopt_mobile_upload
-router.add_api_route('/{request_id}/review',review_mobile_upload,methods=['POST'])
-router.add_api_route('/{request_id}/adopt',adopt_mobile_upload,methods=['POST'])
