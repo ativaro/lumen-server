@@ -475,6 +475,80 @@ async fn postgres_contract() {
     assert_eq!(revoke.await.unwrap().unwrap().rows_affected(), 1);
     denied(&db, &mobile, Method::GET, Scope::Profile, Error::Login).await;
 
+    // Native authentication holds the same revocation and pool-cleanup fences.
+    let mut native = HeaderMap::new();
+    native.insert(
+        "authorization",
+        format!("Bearer {}", f["native"]["token"].as_str().unwrap())
+            .parse()
+            .unwrap(),
+    );
+    let native_id: Uuid = f["native"]["id"].as_str().unwrap().parse().unwrap();
+    let mut held = db.begin_device(&native, "drive").await.unwrap();
+    assert!(!held.session.admin);
+    assert_eq!(held.session.device, Device::Paired(native_id));
+    let state = sqlx::query("SELECT current_user role,lumen_uid() actor")
+        .fetch_one(held.connection())
+        .await
+        .unwrap();
+    assert_eq!(state.get::<String, _>("role"), "lumen_app");
+    assert_eq!(state.get::<Uuid, _>("actor"), held.session.id);
+    let actual: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM documents WHERE id=ANY($1) ORDER BY id")
+            .bind(&ids)
+            .fetch_all(held.connection())
+            .await
+            .unwrap();
+    assert_eq!(actual, expected_a);
+    let mut revoker = admin.acquire().await.unwrap();
+    let revoker_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *revoker)
+        .await
+        .unwrap();
+    let revoke = tokio::spawn(async move {
+        sqlx::query("UPDATE devices SET capabilities='{}' WHERE id=$1")
+            .bind(native_id)
+            .execute(&mut *revoker)
+            .await
+    });
+    waiting(&admin, revoker_pid).await;
+    held.commit().await.unwrap();
+    assert_eq!(revoke.await.unwrap().unwrap().rows_affected(), 1);
+    assert!(matches!(
+        db.begin_device(&native, "drive").await,
+        Err(Error::DeviceCapability)
+    ));
+    clean_pool(&db, pid).await;
+    sqlx::query("UPDATE devices SET capabilities=ARRAY['drive'] WHERE id=$1")
+        .bind(native_id)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let mut failed = db.begin_device(&native, "drive").await.unwrap();
+    assert!(
+        sqlx::query("SELECT 1/0")
+            .execute(failed.connection())
+            .await
+            .is_err()
+    );
+    drop(failed);
+    clean_pool(&db, pid).await;
+    let cancel_db = db.clone();
+    let cancel_headers = native.clone();
+    let (ready, received) = tokio::sync::oneshot::channel();
+    let pending = tokio::spawn(async move {
+        let _request = cancel_db
+            .begin_device(&cancel_headers, "drive")
+            .await
+            .unwrap();
+        ready.send(()).unwrap();
+        std::future::pending::<()>().await;
+    });
+    received.await.unwrap();
+    pending.abort();
+    assert!(pending.await.unwrap_err().is_cancelled());
+    clean_pool(&db, pid).await;
+
     // Another valid session cannot keep a revoked/expired token alive.
     let hash_b = digest(session_cookie(&b).unwrap());
     sqlx::query("UPDATE sessions SET expires=now()-interval '1 second' WHERE token_hash=$1")
@@ -496,6 +570,10 @@ async fn postgres_contract() {
         .await
         .unwrap();
     denied(&db, &a, Method::GET, Scope::Profile, Error::Login).await;
+    assert!(matches!(
+        db.begin_device(&native, "drive").await,
+        Err(Error::RevokedDeviceToken)
+    ));
     clean_pool(&db, pid).await;
     admin.close().await;
     db.close().await;

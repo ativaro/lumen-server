@@ -1,4 +1,4 @@
-//! Existing web sessions only. Route/object policies remain the caller's responsibility.
+//! Existing sessions and paired devices. Object policies remain the caller's responsibility.
 use std::{str::FromStr, time::Duration};
 
 use axum::http::{HeaderMap, Method, StatusCode};
@@ -17,6 +17,10 @@ pub enum Error {
     Device,
     Desktop,
     Scope,
+    MissingDeviceToken,
+    InvalidDeviceToken,
+    RevokedDeviceToken,
+    DeviceCapability,
     Database,
 }
 
@@ -38,6 +42,16 @@ impl Error {
                 StatusCode::FORBIDDEN,
                 "Dieser Zugriff ist für diese Sitzung nicht freigegeben.",
             ),
+            Self::MissingDeviceToken => (StatusCode::UNAUTHORIZED, "Geräteschlüssel fehlt."),
+            Self::InvalidDeviceToken => (StatusCode::UNAUTHORIZED, "Gerät nicht verbunden."),
+            Self::RevokedDeviceToken => (
+                StatusCode::UNAUTHORIZED,
+                "Gerät nicht verbunden oder Zugriff beendet.",
+            ),
+            Self::DeviceCapability => (
+                StatusCode::FORBIDDEN,
+                "Diese Gerätefähigkeit ist nicht freigegeben.",
+            ),
             Self::Database => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Der Dienst ist vorübergehend nicht verfügbar.",
@@ -58,6 +72,7 @@ pub enum Device {
     Browser,
     Mobile(Uuid),
     Desktop { id: Uuid, app: String },
+    Paired(Uuid),
 }
 
 pub struct Session {
@@ -106,6 +121,75 @@ async fn reset(connection: &mut PgConnection) -> Result<(), sqlx::Error> {
 }
 
 impl Database {
+    /// Bearer credentials are accepted only by explicitly registered bridge routes.
+    pub async fn begin_device(
+        &self,
+        headers: &HeaderMap,
+        capability: &str,
+    ) -> Result<RequestTransaction, Error> {
+        let value = single_header(headers, "authorization").ok_or(Error::MissingDeviceToken)?;
+        let (scheme, token) = value.split_once(' ').unwrap_or((value, ""));
+        if !scheme.eq_ignore_ascii_case("bearer") {
+            return Err(Error::MissingDeviceToken);
+        }
+        if token.is_empty() || token.chars().count() > 200 {
+            return Err(Error::InvalidDeviceToken);
+        }
+        let hash = digest(token);
+        let mut tx = self.pool.begin().await?;
+        let user = sqlx::query("SELECT u.id,u.name FROM users u WHERE u.active AND EXISTS(SELECT 1 FROM devices d WHERE d.user_id=u.id AND NOT d.revoked AND d.token_hash=$1) FOR SHARE OF u")
+            .bind(&hash).fetch_optional(&mut *tx).await?.ok_or(Error::RevokedDeviceToken)?;
+        let id: Uuid = user.try_get("id")?;
+        let device = sqlx::query("SELECT id,kind,capabilities FROM devices WHERE user_id=$1 AND NOT revoked AND token_hash=$2 FOR UPDATE")
+            .bind(id).bind(&hash).fetch_optional(&mut *tx).await?.ok_or(Error::RevokedDeviceToken)?;
+        let device_id: Uuid = device.try_get("id")?;
+        let capabilities: Vec<String> = device.try_get("capabilities")?;
+        if !capabilities.iter().any(|value| value == capability) {
+            return Err(Error::DeviceCapability);
+        }
+        if device.try_get::<&str, _>("kind")? == "mobile" {
+            let live: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions WHERE device_id=$1 AND expires>clock_timestamp())")
+                .bind(device_id).fetch_one(&mut *tx).await?;
+            if !live {
+                return Err(Error::DeviceCapability);
+            }
+        }
+        sqlx::query("UPDATE devices SET last_seen=now() WHERE id=$1")
+            .bind(device_id)
+            .execute(&mut *tx)
+            .await?;
+        let session = Session {
+            id,
+            name: user.try_get("name")?,
+            email: String::new(),
+            csrf: String::new(),
+            admin: false,
+            device: Device::Paired(device_id),
+            capabilities,
+        };
+        sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("SELECT set_config('lumen.user_id',$1,true)")
+            .bind(id.to_string())
+            .execute(&mut *tx)
+            .await?;
+        Ok(RequestTransaction {
+            session,
+            transaction: tx,
+        })
+    }
+
+    pub async fn ready(&self) -> Result<(), Error> {
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            sqlx::query("SELECT 1").execute(&self.pool),
+        )
+        .await
+        .map_err(|_| Error::Database)??;
+        Ok(())
+    }
+
     pub async fn connect(url: &str, origin: &str) -> Result<Self, Error> {
         Self::connect_with_limit(url, origin, 8).await
     }
