@@ -217,7 +217,9 @@ elapsed-time stability or independent human review. No test hook ships in the bi
 
 ## R08 storage and direct upload (source qualified, not deployed)
 
-`POST /api/files` now has a native Browser/Mobile implementation. It streams the
+`POST /api/files` has a native Browser/Mobile implementation;
+`POST /bridge/drive/upload` uses the same publisher with a paired-device identity
+and its required request ID, digest and replacement revision. It streams the
 multipart body into a private temporary file, preserves upload IDs/fingerprints,
 versions, quota and Photo MIME normalization, and publishes through the existing
 owner lock and committed `storage_gc` marker. The existing Python reader and sync
@@ -244,7 +246,7 @@ Evidence: `../../test/functional-acceptance/rust-r08-upload-qualified.json`.
 RustSec reports no known vulnerabilities or warnings for the recorded snapshot;
 original notices for Axum's newly enabled multipart dependencies are included.
 
-R08 remains open: staged/resumable and bridge uploads, metadata/trash, shares and
+R08 remains open: staged/resumable uploads, metadata/trash, shares and
 sync mutations, installed writable-mount qualification, and the scoped cutover.
 The live R06 image and GET-only routing remain unchanged. No schema/data migration
 or broad `/api/files` routing is authorized by this local qualification alone.

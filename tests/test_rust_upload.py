@@ -290,3 +290,35 @@ def test_process_kill_during_upload_never_publishes_half_file(destination, reque
                 assert db.execute("SELECT count(*) n FROM events WHERE kind='file.created' AND payload->>'id'=%s",(row['id'],)).fetchone()['n']==1
         finally:
             release.set()
+
+
+def test_bridge_upload_identity_replay_and_device_revocation(destination, request):
+    from hashlib import sha256
+    from uuid import uuid5
+    from test_project_sync import paired
+    owner,user,_=destination
+    with connection() as db:
+        db.execute("UPDATE storage_targets SET reserve_bytes=0,reserve_percent=0 WHERE id='local-data'")
+    native,device=paired(owner,['drive'])
+    second,_=paired(owner,['drive'])
+    denied,_=paired(owner,['notes'])
+    rust=request.getfixturevalue('rust_server')
+    intent=str(uuid4())
+    fields={'request_id':intent,'sha256':sha256(b'Native bytes').hexdigest()}
+    files={'file':('Native.txt',b'Native bytes','text/plain')}
+    path='/bridge/drive/upload'
+    assert rust.post(path,files=files,data=fields,headers=auth(owner)).status_code==401
+    assert rust.post(path,files=files,data=fields,headers=dict(denied.headers)).status_code==403
+    assert rust.post(path,files=files,data={},headers=dict(native.headers)).status_code==422
+    first=rust.post(path,files=files,data=fields,headers=dict(native.headers))
+    assert first.status_code==200,first.text
+    row=first.json()
+    assert row['id']==str(uuid5(UUID(device['id']),f"{user['id']}:{intent}"))
+    assert native.post(path,files=files,data=fields).json()==row
+    assert rust.post(path,files=files,data=fields,headers=dict(native.headers)).json()==row
+    assert rust.post(path,files=files,data=fields,headers=dict(second.headers)).status_code==409
+    assert native.get(f"/bridge/drive/files/{row['id']}/content").content==b'Native bytes'
+    assert rust.post(path,files=files,data={**fields,'replaces':row['id']},headers=dict(native.headers)).status_code==422
+    with connection() as db:
+        db.execute('UPDATE devices SET revoked=true WHERE id=%s',(device['id'],))
+    assert rust.post(path,files=files,data=fields,headers=dict(native.headers)).status_code==401

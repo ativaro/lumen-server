@@ -114,7 +114,14 @@ fn optional<T: std::str::FromStr>(
         .transpose()
 }
 
-async fn actor(database: &Database, headers: &HeaderMap) -> Result<RequestTransaction, ApiError> {
+async fn actor(
+    database: &Database,
+    headers: &HeaderMap,
+    bridge: bool,
+) -> Result<RequestTransaction, ApiError> {
+    if bridge {
+        return Ok(database.begin_device(headers, "drive").await?);
+    }
     let tx = database
         .begin(headers, &Method::POST, Scope::Profile)
         .await?;
@@ -142,7 +149,8 @@ pub(crate) async fn upload(
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
     let headers = request.headers().clone();
-    let initial = actor(&database, &headers).await?;
+    let bridge = request.uri().path() == "/bridge/drive/upload";
+    let initial = actor(&database, &headers, bridge).await?;
     initial.commit().await?;
     let slot = database.upload_slot()?;
     let mut multipart = Multipart::from_request(request, &database)
@@ -224,15 +232,16 @@ pub(crate) async fn upload(
     {
         return Err(CHANGED);
     }
-    let photos = match fields
-        .get("photos")
-        .map(|v| v.to_ascii_lowercase())
-        .as_deref()
-    {
-        None | Some("" | "false" | "0" | "off" | "no" | "n" | "f") => false,
-        Some("true" | "1" | "on" | "yes" | "y" | "t") => true,
-        _ => return Err(invalid()),
-    };
+    let photos = !bridge
+        && match fields
+            .get("photos")
+            .map(|v| v.to_ascii_lowercase())
+            .as_deref()
+        {
+            None | Some("" | "false" | "0" | "off" | "no" | "n" | "f") => false,
+            Some("true" | "1" | "on" | "yes" | "y" | "t") => true,
+            _ => return Err(invalid()),
+        };
     let body = Upload {
         name,
         mime,
@@ -243,8 +252,23 @@ pub(crate) async fn upload(
         folder: optional(&fields, "folder")?,
         replaces: optional(&fields, "replaces")?,
         request: optional(&fields, "request_id")?,
-        revision: optional(&fields, "expected_revision")?,
+        revision: optional(
+            &fields,
+            if bridge {
+                "revision"
+            } else {
+                "expected_revision"
+            },
+        )?,
     };
+    if bridge
+        && (body.request.is_none()
+            || fields.get("sha256").is_none_or(|v| v.len() != 64)
+            || (body.replaces.is_some() && body.revision.is_none())
+            || body.revision.is_some_and(|v| v < 1))
+    {
+        return Err(invalid());
+    }
     // The task owns its descriptor and transaction even if the HTTP client disconnects.
     let (result, pool_ms) = tokio::spawn(async move {
         let _slot = slot;
@@ -252,7 +276,7 @@ pub(crate) async fn upload(
             .scope(std::cell::Cell::new(0.0), async {
                 let result = tokio::time::timeout(
                     Duration::from_secs(240),
-                    publish(database, headers, body),
+                    publish(database, headers, body, bridge),
                 )
                 .await
                 .map_err(|_| UNAVAILABLE)
@@ -375,8 +399,9 @@ async fn publish(
     database: Database,
     headers: HeaderMap,
     mut body: Upload,
+    bridge: bool,
 ) -> Result<Value, ApiError> {
-    let mut tx = actor(&database, &headers).await?;
+    let mut tx = actor(&database, &headers, bridge).await?;
     let mut owner = Owner(tx.session.id, None);
     if let Some(id) = body.replaces {
         let previous = sqlx::query("SELECT (data_owner).user_id AS owner,(data_owner).project_id AS project,folder_id FROM files WHERE id=$1 AND current AND NOT trashed AND purpose='user'")
@@ -432,9 +457,13 @@ async fn publish(
         body.mime = mime.into();
     }
     mobile_lock(&mut tx, photo_area).await?;
+    let principal = match tx.session.device {
+        Device::Paired(id) => id,
+        _ => tx.session.id,
+    };
     let id = body
         .request
-        .map(|r| Uuid::new_v5(&tx.session.id, format!("{}:{r}", owner.key()).as_bytes()))
+        .map(|r| Uuid::new_v5(&principal, format!("{}:{r}", owner.key()).as_bytes()))
         .unwrap_or_else(Uuid::new_v4);
     if let Some(request) = body.request {
         let (key, seed) = if matches!(tx.session.device, Device::Mobile(_)) {
@@ -459,7 +488,7 @@ async fn publish(
         }
     }
     let fingerprint = fingerprint(&owner, &body);
-    if let Device::Mobile(device) = tx.session.device {
+    if let Device::Mobile(device) | Device::Paired(device) = tx.session.device {
         tx.upload_receipt(device, id, &fingerprint).await?;
     }
     if let Some(SqlJson(old)) =

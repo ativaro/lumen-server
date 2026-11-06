@@ -94,6 +94,11 @@ pub fn router(database: Database) -> Router {
             get(crate::drive_listing::folders).head(not_allowed),
         )
         .route(
+            "/bridge/drive/upload",
+            axum::routing::post(crate::file_upload::upload)
+                .layer(axum::extract::DefaultBodyLimit::disable()),
+        )
+        .route(
             "/api/file-destinations",
             get(crate::drive_listing::destinations).head(not_allowed),
         )
