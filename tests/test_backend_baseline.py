@@ -334,6 +334,15 @@ def test_real_http_backend_baseline(phase):
 
         def profile(concurrency, worker=None):
             barrier = threading.Barrier(concurrency)
+            if worker:
+                deadline = time.monotonic() + 60
+                while True:
+                    with connection() as db:
+                        running = db.execute("SELECT count(*) FROM tasks WHERE kind='photo_process' AND state='running'").fetchone()['count']
+                    if running:
+                        break
+                    assert time.monotonic() < deadline, 'Photo processing must run during the burst'
+                    time.sleep(.05)
 
             def lane(index):
                 barrier.wait(timeout=10)
@@ -361,6 +370,8 @@ def test_real_http_backend_baseline(phase):
             }
             if worker:
                 result["worker_resources"] = worker_measured
+                result['photo_jobs_running_before'] = running
+                assert worker_measured['after']['cpu_usec'] - worker_measured['before']['cpu_usec'] > 10000, 'No measured background CPU overlap'
                 with connection() as db:
                     jobs = db.execute(
                         "SELECT state,count(*) FROM tasks WHERE kind='photo_process' GROUP BY state"
