@@ -1,5 +1,5 @@
 {
-  "cargo_lock_sha256": "7f195a898b754b80ac8070727f9c0265ad00e5d120d028c8d40e73a8b49c6e2d",
+  "cargo_lock_sha256": "310db99ba4be3764c504eae13f0a731aeb021ab6a06171f77d0ca5dfecad1440",
   "target": "x86_64-unknown-linux-gnu",
   "scope": "Resolved Rust dependencies including test-only and optional packages; original notice texts. Standard-library notices are copied from the pinned compiler image during build.",
   "packages": [
@@ -1989,6 +1989,11 @@
           "upstream_path": "sqlcipher/LICENSE",
           "file": "ea4fcb309f14a22065e1ea45362d494d320012249ed865fe9c7c0946db754131.txt",
           "sha256": "ea4fcb309f14a22065e1ea45362d494d320012249ed865fe9c7c0946db754131"
+        },
+        {
+          "upstream_path": "sqlite3/sqlite3.h (public-domain notice)",
+          "file": "a4073095982a84421da1a1e49bd26e97ba1a09c2de5dda5eac776cd4a420d41a.txt",
+          "sha256": "a4073095982a84421da1a1e49bd26e97ba1a09c2de5dda5eac776cd4a420d41a"
         }
       ]
     },

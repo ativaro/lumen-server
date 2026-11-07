@@ -63,7 +63,9 @@ pub fn router(database: Database) -> Router {
         )
         .route(
             "/bridge/notes/{identity}",
-            get(crate::notes::read).head(not_allowed),
+            get(crate::notes::read)
+                .post(crate::notes::change)
+                .head(not_allowed),
         )
         .route(
             "/bridge/note-collections",

@@ -518,6 +518,12 @@ are supplied in `licenses/rust/manifest.json` and the referenced files. Rust
 standard-library notices are copied from the pinned Rust 1.99.1 build image.
 The Lumen EULA does not replace any of these third-party licenses.
 
+Notes cache revocation enables SQLx's minimal `sqlite-bundled` feature, using
+the already pinned libsqlite3-sys 0.37.0 and SQLite 3.51.3. SQLite's source is in
+the public domain (the original notice is in the bundled sqlite3.h/sqlite3.c);
+the Rust binding retains its MIT license. Dynamic extension-loading features
+are not enabled. Existing cache databases and their journaling remain in place.
+
 Opaque photo-key envelopes use RustCrypto PKCS#1 0.8.0, SPKI 0.8.1 and DER 0.8.3
 (MIT OR Apache-2.0) to parse public-key formats. Original notices and exact
 lockfile versions are included in `licenses/rust/manifest.json`.

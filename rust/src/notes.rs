@@ -3,16 +3,261 @@ use crate::{
     access::Database,
     api::{ApiError, invalid, reject_retired_scope},
     file_read,
+    file_upload::Owner,
 };
 use axum::{
     Json,
-    extract::{Path, Query, State},
+    extract::{Path, Query, Request, State},
     http::{HeaderMap, StatusCode, Uri},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
+use std::{
+    collections::BTreeSet,
+    path::{Component, Path as FilePath, PathBuf},
+    time::Duration,
+};
 use uuid::Uuid;
+
+static BODIES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
+pub(crate) async fn paired_input(
+    db: &Database,
+    request: Request,
+    limit: usize,
+) -> Result<(HeaderMap, Value, tokio::sync::SemaphorePermit<'static>), ApiError> {
+    reject_retired_scope(request.uri())?;
+    let headers = request.headers().clone();
+    db.begin_device(&headers, "notes").await?.commit().await?;
+    let slot = tokio::time::timeout(Duration::from_secs(2), BODIES.acquire())
+        .await
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, crate::task_read::BUSY))?
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, crate::task_read::BUSY))?;
+    let bytes = tokio::time::timeout(
+        Duration::from_secs(60),
+        axum::body::to_bytes(request.into_body(), limit),
+    )
+    .await
+    .map_err(|_| invalid())?
+    .map_err(|_| invalid())?;
+    let value: Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    let object = value.as_object().ok_or_else(invalid)?;
+    if [
+        "workspace",
+        "workspace_id",
+        "data_owner",
+        "owner_user_id",
+        "owner_project_id",
+        "legacy_receipt_owner",
+    ]
+    .iter()
+    .any(|k| object.contains_key(*k))
+    {
+        return Err(invalid());
+    }
+    Ok((headers, value, slot))
+}
+
+fn valid_path(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= 512
+        && !value.starts_with('/')
+        && value.to_ascii_lowercase().ends_with(".md")
+        && !value.contains('\\')
+        && !value.chars().any(|c| c < ' ')
+        && value.split('/').next() != Some("attachments")
+        && value
+            .split('/')
+            .all(|p| !p.is_empty() && !p.starts_with('.') && p.len() <= 200)
+}
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Asset {
+    path: String,
+    sha256: String,
+}
+impl Asset {
+    fn valid(&self) -> bool {
+        let path = FilePath::new(&self.path);
+        let parts: Vec<_> = path.components().collect();
+        let normalized: PathBuf = parts.iter().collect();
+        self.sha256.len() == 64
+            && !self.path.contains('\0')
+            && self
+                .sha256
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+            && !path.is_absolute()
+            && parts.len() == 2
+            && parts[0].as_os_str() == "attachments"
+            && parts
+                .iter()
+                .all(|v| matches!(v,Component::Normal(p) if !p.to_string_lossy().starts_with('.')))
+            && normalized.to_string_lossy().chars().count() <= 512
+            && path.file_stem().is_some_and(|v| v == self.sha256.as_str())
+    }
+}
+
+#[derive(Deserialize)]
+struct Change {
+    revision: i64,
+    title: String,
+    body: String,
+    #[serde(default)]
+    deleted: bool,
+    assets: Option<Vec<Asset>>,
+    path: Option<String>,
+}
+
+fn policy(error: sqlx::Error) -> ApiError {
+    if error.as_database_error().and_then(|e| e.code()).as_deref() == Some("23505") {
+        ApiError(
+            StatusCode::CONFLICT,
+            "Unter diesem Pfad besteht bereits eine Notiz.",
+        )
+    } else {
+        crate::task_read::policy(error, "Dieser Bereich ist nicht freigegeben.")
+    }
+}
+
+pub(crate) async fn change(
+    State(db): State<Database>,
+    Path(identity): Path<String>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let id = Uuid::parse_str(&identity).map_err(|_| invalid())?;
+    let (headers, value, _slot) = paired_input(&db, request, 4 * 1024 * 1024).await?;
+    let assets_provided = value.get("assets").is_some();
+    if assets_provided && value["assets"].is_null() {
+        return Err(invalid());
+    }
+    let body: Change = serde_json::from_value(value).map_err(|_| invalid())?;
+    if body.revision < 0
+        || body.title.is_empty()
+        || body.title.contains('\0')
+        || body.body.contains('\0')
+        || body.title.chars().count() > 200
+        || body.body.chars().count() > 200000
+        || body.path.as_ref().is_some_and(|p| !valid_path(p))
+        || body
+            .assets
+            .as_ref()
+            .is_some_and(|a| a.len() > 16 || a.iter().any(|v| !v.valid()))
+    {
+        return Err(invalid());
+    }
+    let mut tx = db.begin_device(&headers, "notes").await?;
+    let owner=sqlx::query("SELECT (data_owner).user_id AS owner,(data_owner).project_id AS project FROM documents WHERE id=$1 AND kind='note'")
+        .bind(id).fetch_optional(tx.connection()).await?;
+    let owner = owner
+        .as_ref()
+        .map(Owner::row)
+        .transpose()?
+        .unwrap_or(Owner(tx.session.id, None));
+    for key in [
+        format!("memory-sync:{}", owner.key()),
+        format!("note-sync:{}", owner.key()),
+    ] {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(key)
+            .execute(tx.connection())
+            .await?;
+    }
+    sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner,true)")
+        .bind(owner.sql())
+        .execute(tx.connection())
+        .await
+        .map_err(policy)?;
+    let checksums: Vec<_> = body
+        .assets
+        .as_ref()
+        .into_iter()
+        .flatten()
+        .map(|v| v.sha256.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if !checksums.is_empty() {
+        let present:i64=sqlx::query_scalar("SELECT count(DISTINCT sha256) FROM files WHERE purpose='note_asset' AND data_owner=$1::text::lumen_data_owner AND sha256=ANY($2)")
+            .bind(owner.sql()).bind(&checksums).fetch_one(tx.connection()).await?;
+        if present != checksums.len() as i64 {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Notizanhang zuerst vollständig übertragen.",
+            ));
+        }
+    }
+    let old=sqlx::query_scalar::<_,SqlJson<Value>>("SELECT to_jsonb(d) FROM documents d WHERE id=$1 AND data_owner=$2::text::lumen_data_owner AND kind='note' FOR UPDATE OF d")
+        .bind(id).bind(owner.sql()).fetch_optional(tx.connection()).await?;
+    let title = if body.deleted { "" } else { &body.title };
+    let text = if body.deleted { "" } else { &body.body };
+    let row = if let Some(old) = old {
+        let assets = if assets_provided {
+            json!(body.assets)
+        } else {
+            old.0["note_assets"].clone()
+        };
+        let path = body
+            .path
+            .as_ref()
+            .map_or_else(|| old.0["note_path"].clone(), |v| json!(v));
+        if old.0["title"] == title
+            && old.0["body"] == text
+            && old.0["deleted"] == body.deleted
+            && old.0["note_path"] == path
+            && old.0["note_assets"] == assets
+        {
+            tx.commit().await?;
+            return Ok(Json(
+                json!({"applied":true,"note":file_read::public(old.0)}),
+            ));
+        }
+        if old.0["revision"] != body.revision {
+            tx.commit().await?;
+            return Ok(Json(
+                json!({"applied":false,"note":file_read::public(old.0)}),
+            ));
+        }
+        sqlx::query_scalar::<_,SqlJson<Value>>("UPDATE documents SET title=$1,body=$2,deleted=$3,note_path=$4,note_assets=$5,revision=revision+1,updated=now() WHERE id=$6 RETURNING to_jsonb(documents)")
+            .bind(title).bind(text).bind(body.deleted).bind(path.as_str()).bind(SqlJson(assets)).bind(id).fetch_one(tx.connection()).await.map_err(policy)?.0
+    } else {
+        if body.revision != 0 || body.deleted {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Notiz fehlt. Abgleich erneut laden.",
+            ));
+        }
+        let count:i64=sqlx::query_scalar("SELECT count(*) FROM documents WHERE data_owner=$1::text::lumen_data_owner AND kind='note'").bind(owner.sql()).fetch_one(tx.connection()).await?;
+        if count >= 5000 {
+            return Err(ApiError(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Maximal 5000 synchronisierte Notizen an diesem Speicherziel.",
+            ));
+        }
+        let actor = tx.session.id;
+        sqlx::query_scalar::<_,SqlJson<Value>>("INSERT INTO documents(id,data_owner,author_id,kind,title,body,note_path,note_assets) VALUES($1,$2::text::lumen_data_owner,$3,'note',$4,$5,$6,$7) ON CONFLICT(id) DO NOTHING RETURNING to_jsonb(documents)")
+            .bind(id).bind(owner.sql()).bind(actor).bind(title).bind(text).bind(body.path).bind(SqlJson(json!(body.assets.unwrap_or_default())))
+            .fetch_optional(tx.connection()).await.map_err(policy)?.ok_or(ApiError(StatusCode::CONFLICT,"Notizkennung ist nicht verfügbar."))?.0
+    };
+    crate::drive_edit::event(
+        &mut tx,
+        &owner,
+        if body.deleted {
+            "document.deleted"
+        } else {
+            "document.changed"
+        },
+        json!({"id":id,"kind":"note","revision":row["revision"]}),
+    )
+    .await?;
+    let data =
+        PathBuf::from(std::env::var_os("LUMEN_DATA").unwrap_or_else(|| ".runtime/data".into()));
+    crate::memory_cache::revoke(&data).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"applied":true,"note":file_read::public(row)})))
+}
 
 #[derive(Deserialize)]
 struct Cursor {

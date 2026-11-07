@@ -12,12 +12,8 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::Row;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    time::Duration,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
-static BODIES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 const DENIED: &str = "Dieser Bereich ist nicht freigegeben.";
 
 pub(crate) fn valid_name(value: &str) -> bool {
@@ -62,35 +58,9 @@ pub(crate) async fn reconcile(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(request.uri())?;
-    let headers = request.headers().clone();
-    db.begin_device(&headers, "notes").await?.commit().await?;
-    let _slot = BODIES
-        .try_acquire()
-        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, crate::task_read::BUSY))?;
     // Both 5,000-name lists fit even when every Unicode scalar uses JSON surrogate escapes.
-    let bytes = tokio::time::timeout(
-        Duration::from_secs(60),
-        axum::body::to_bytes(request.into_body(), 64 * 1024 * 1024),
-    )
-    .await
-    .map_err(|_| invalid())?
-    .map_err(|_| invalid())?;
-    let value: Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-    let object = value.as_object().ok_or_else(invalid)?;
-    if [
-        "workspace",
-        "workspace_id",
-        "data_owner",
-        "owner_user_id",
-        "owner_project_id",
-        "legacy_receipt_owner",
-    ]
-    .iter()
-    .any(|k| object.contains_key(*k))
-    {
-        return Err(invalid());
-    }
+    let (headers, value, _slot) =
+        crate::notes::paired_input(&db, request, 64 * 1024 * 1024).await?;
     let folders: Folders = serde_json::from_value(value).map_err(|_| invalid())?;
     if folders.before.len() > 5000
         || folders.after.len() > 5000
@@ -114,7 +84,6 @@ pub(crate) async fn reconcile(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    drop(bytes);
     let mut tx = db.begin_device(&headers, "notes").await?;
     let targets = sqlx::query("SELECT (d.data_owner).user_id AS owner,(d.data_owner).project_id AS project FROM (SELECT lumen_data_destinations() AS data_owner) d ORDER BY d.data_owner")
         .fetch_all(tx.connection()).await?;
