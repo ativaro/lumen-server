@@ -258,53 +258,6 @@ def control_access(db, user, *, identity=None, project_id=None, sources=False, l
     return row
 
 
-def control(task, user, revision, action, next_review_at=None, *, identity=None, project_id=None):
-    """Change timing or pause an existing grant; never create, enable or widen it."""
-    from .routines import quiet_until
-    from .service_tasks import guard
-    from .desktop_app_tasks import lock as lock_task
-    from psycopg.errors import InsufficientPrivilege
-    if (action == 'schedule') != (next_review_at is not None):
-        raise HTTPException(422, 'Eine Wiedervorlage benötigt einen Zeitpunkt; Pausieren keinen.')
-    try:
-        with connection(user['id']) as db:
-            if user.get('device_id'):
-                fence = 'lumen_lock_mobile' if user.get('device_kind') == 'mobile' else 'lumen_lock_desktop_device'
-                for area in (('tasks', 'projects') if project_id else ('tasks',)):
-                    db.execute('SELECT ' + fence + '(%s,%s)', (user['device_id'], area))
-            lock_task(db, task['id'])
-            current = guard(db, task['id'], user, task['generation'], ('running',))
-            if current['tool_device_id'] != user.get('device_id'):
-                raise HTTPException(403, 'Die Gerätefreigabe des Auftrags wurde geändert.')
-            row = control_access(db, user, identity=identity, project_id=project_id, lock=True)
-            if row['revision'] != revision:
-                raise HTTPException(409, 'Die Beobachtung wurde inzwischen geändert. Bitte neu lesen.')
-            if action == 'schedule':
-                if not row['enabled']:
-                    raise HTTPException(409, 'Die Beobachtung ist pausiert. Eine Wiedervorlage aktiviert sie nicht.')
-                lock_sources(db, {'context_ids':[]}, row)
-                control_access(db, user, identity=identity, project_id=project_id, sources=True, lock=True)
-            saved = db.execute('''UPDATE routines SET enabled=%s,next_review_at=%s,
-                next_run=CASE WHEN %s::timestamptz IS NULL THEN next_run ELSE LEAST(next_run,%s) END,
-                revision=revision+1 WHERE id=%s RETURNING *''',
-                (action == 'schedule', next_review_at, next_review_at, next_review_at, row['id'])).fetchone()
-            if action == 'schedule':
-                from .content import event
-                from .observation_tools import preparation_revision
-                # Commit timing-only continuity with the write, even if its acknowledgement is lost.
-                base = preparation_revision(db, dict(actor_id=user['id'], routine_id=row['id'], routine_revision=revision))
-                event(db, personal_owner(user, transaction=db), 'observation.rescheduled',
-                      dict(id=str(row['id']), revision=saved['revision'], preparation_revision=base))
-            budget = budget_status(db, user['id'])
-            effective = max(next_review_at, budget['resumes_at']) if next_review_at and budget['resumes_at'] else next_review_at
-            return dict(budget=budget, id=saved['id'], revision=saved['revision'], state='active' if saved['enabled'] else 'paused',
-                        next_review_at=saved['next_review_at'], timezone=saved['timezone'],
-                        effective_review_at=(quiet_until(saved, effective) or effective) if effective else None,
-                        receipt=True, url=f'/?app=projects&project={project_id}' if project_id else f'/?app=home&observation={saved["id"]}')
-    except InsufficientPrivilege:
-        raise HTTPException(403, 'Die Gerätefreigabe für diese Beobachtung wurde entzogen.') from None
-
-
 def check_control_receipt(db, receipt, user):
     if receipt['name'] not in ('lumen_observation_control', 'lumen_project_watch_control') or receipt['state'] != 'completed':
         return

@@ -673,12 +673,10 @@ def lumen_observation_propose(task, user, call_id, configuration: PersonalObserv
     """Prepare a proactive goal without requiring a project. Discover real source IDs with the available source tools first. For edits read the existing goal and preserve unrequested fields; new goals use revision=0. Set enabled=true in the proposal; this tool never activates observation or authorizes writes. Return review_url so the user can inspect and save. Mail, calendar, selected Inbox tasks, notes and Drive are supported. External MCP sources currently need a project-specific grant."""
 
 
-@tool(private=True, writes=True)
+@tool(private=True, writes=True,native=True)
 def lumen_observation_control(task, user, call_id, id: UUID, revision: Annotated[int, Field(ge=1)],
                               action: Literal['schedule', 'pause'], next_review_at: ReviewTime | None = None):
     """Set a requested timed review or pause an existing personal observation. Read its current ID/revision first. schedule requires an active, already authorized observation and a future ISO datetime with timezone; pause takes no datetime. This never creates/enables an observation or changes sources/grants. A timed review does not suppress earlier relevant source changes. Confirm only the saved receipt and effective_review_at (quiet hours apply). Receipts describe that write, not perpetual current state: read again after changes or an uncertain outcome. A completed finding is not a paused observation."""
-    from .project_watch import control
-    return control(task, user, revision, action, next_review_at, identity=id)
 
 
 @tool('projects', private=True, writes=True, native=True)

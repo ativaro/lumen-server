@@ -9,6 +9,7 @@ from server import assistant_tools, native_tools
 from server.db import connection
 from test_auth import account
 from test_native_tools import running, rpc
+from rust_tool_fixture import invoke_project_tool
 
 
 def observation(client):
@@ -67,38 +68,46 @@ def test_followup_rejects_stale_revoked_foreign_and_paused_without_widening_auth
     saved, note = observation(client)
     task = running(client, user)
     args = schedule(saved)
-    result = assistant_tools.invoke(task, 'lumen_observation_control', args, uuid4())
+    result = invoke_project_tool(task, 'lumen_observation_control', args, uuid4())
     with pytest.raises(HTTPException, match='409'):
-        assistant_tools.invoke(task, 'lumen_observation_control', args, uuid4())
+        invoke_project_tool(task, 'lumen_observation_control', args, uuid4())
     args['revision'] = result['revision']
     foreign, foreign_user = account()
     with pytest.raises(HTTPException, match='404'):
-        assistant_tools.invoke(running(foreign, foreign_user), 'lumen_observation_control', args, uuid4())
+        invoke_project_tool(running(foreign, foreign_user), 'lumen_observation_control', args, uuid4())
     client.patch('/api/documents/'+note['id'], json={**note, 'ai_allowed':False}).raise_for_status()
     with pytest.raises(HTTPException):
-        assistant_tools.invoke(task, 'lumen_observation_control', args, uuid4())
-    paused = assistant_tools.invoke(task, 'lumen_observation_control', dict(id=saved['id'], revision=result['revision'], action='pause'), uuid4())
+        invoke_project_tool(task, 'lumen_observation_control', args, uuid4())
+    paused = invoke_project_tool(task, 'lumen_observation_control', dict(id=saved['id'], revision=result['revision'], action='pause'), uuid4())
     assert paused['state'] == 'paused' and paused['next_review_at'] is None
     with pytest.raises(HTTPException):
-        assistant_tools.invoke(task, 'lumen_observation_control', {**args,'revision':paused['revision']}, uuid4())
+        invoke_project_tool(task, 'lumen_observation_control', {**args,'revision':paused['revision']}, uuid4())
     with connection(user['id']) as db:
         row = db.execute('SELECT * FROM routines WHERE id=%s', (saved['id'],)).fetchone()
         assert not row['enabled'] and row['revision'] == paused['revision']
         assert row['source_ids'] == saved['source_ids'] and row['preparation'] == saved['preparation']
 
 
-@pytest.mark.parametrize('failure_at', ['server.project_watch.control', 'server.content.event'])
+@pytest.mark.parametrize('failure_at', ['dispatch', 'event_write'])
 def test_failed_followup_write_never_returns_a_success_receipt(isolated_database, monkeypatch, failure_at):
     from server.worker import execute
+    from server import rust_tools
     monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')
     client, user = account()
     saved, _ = observation(client)
-    from server.content import event
-    def fail(*args, **kwargs):
-        if failure_at == 'server.content.event' and args[2] != 'observation.rescheduled':
-            return event(*args, **kwargs)
-        raise RuntimeError('Synthetic storage failure')
-    monkeypatch.setattr(failure_at, fail)
+    if failure_at == 'dispatch':
+        original = rust_tools._run
+        def fail(name, *args, **kwargs):
+            if name == 'lumen_observation_control':
+                raise RuntimeError('Synthetic dispatch failure')
+            return original(name, *args, **kwargs)
+        monkeypatch.setattr(rust_tools, '_run', fail)
+    else:
+        with connection() as db:
+            db.execute("""CREATE FUNCTION lumen_test_fail_review() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN IF NEW.kind='observation.rescheduled' THEN RAISE EXCEPTION 'Synthetic write failure'; END IF;
+                RETURN NEW; END $$""")
+            db.execute('CREATE TRIGGER lumen_test_fail_review BEFORE INSERT ON events FOR EACH ROW EXECUTE FUNCTION lumen_test_fail_review()')
     decisions = iter([dict(action='tool',tool='lumen_observation_control',arguments=schedule(saved)),
                       dict(action='answer',text='Das Speichern ist fehlgeschlagen.')])
     monkeypatch.setattr('server.worker.respond', lambda *args:json.dumps(next(decisions)))
@@ -108,21 +117,23 @@ def test_failed_followup_write_never_returns_a_success_receipt(isolated_database
     assert len(calls) == 1 and calls[0]['state'] == 'failed'
     with connection(user['id']) as db:
         receipt = db.execute('SELECT result FROM assistant_tool_calls WHERE task_id=%s', (task['id'],)).fetchone()['result']
-        assert receipt['uncertain'] is True and 'state' not in receipt
+        assert 'error' in receipt and 'state' not in receipt
+        if failure_at == 'dispatch':
+            assert receipt['uncertain'] is True
     assert client.get('/api/observations/'+saved['id']).json()['revision'] == saved['revision']
 
 
 def test_lost_ack_is_uncertain_but_readback_prevents_a_second_write(isolated_database, monkeypatch):
-    from server import project_watch
+    from server import rust_tools
     client, user = account()
     saved, _ = observation(client)
     task = running(client, user)
     args = schedule(saved)
-    original = project_watch.control
+    original = rust_tools._run
     def lost_ack(*a, **kw):
         original(*a, **kw)
         raise RuntimeError('Synthetic response lost after commit')
-    monkeypatch.setattr(project_watch, 'control', lost_ack)
+    monkeypatch.setattr(rust_tools, '_run', lost_ack)
     result = assistant_tools.execute(task, 'lumen_observation_control', args, uuid4(), lambda:None)
     assert result['uncertain'] is True
     with pytest.raises(RuntimeError, match='nicht automatisch wiederholt'):
@@ -133,9 +144,9 @@ def test_lost_ack_is_uncertain_but_readback_prevents_a_second_write(isolated_dat
     with connection(user['id']) as db:
         assert preparation_revision(db, dict(actor_id=user['id'], routine_id=saved['id'],
             routine_revision=current['revision'])) == saved['revision']
-    monkeypatch.setattr(project_watch, 'control', original)
+    monkeypatch.setattr(rust_tools, '_run', original)
     with pytest.raises(HTTPException, match='409'):
-        assistant_tools.invoke(running(client,user), 'lumen_observation_control', args, uuid4())
+        invoke_project_tool(running(client,user), 'lumen_observation_control', args, uuid4())
     assert client.get('/api/observations/'+saved['id']).json()['revision'] == current['revision']
 
 
@@ -225,17 +236,17 @@ def test_review_control_and_receipt_do_not_fetch_external_content(isolated_datab
 
 
 def test_pause_rechecks_device_revocation_at_the_write_boundary(isolated_database, monkeypatch):
-    from server import project_watch
+    from server import rust_tools
     from test_observation_control_scopes import mobile_case, routine_state
     client, user, access, saved, task = mobile_case()
     before = routine_state(user, saved['id'])
-    original = project_watch.control
+    original = rust_tools.execute
     def revoke_then_write(*a, **kw):
         current = client.get(access).json()
         client.put(access, json={'areas':['notes'],'revision':current['revision']}).raise_for_status()
         return original(*a, **kw)
-    monkeypatch.setattr(project_watch, 'control', revoke_then_write)
+    monkeypatch.setattr(rust_tools, 'execute', revoke_then_write)
     with pytest.raises(HTTPException) as error:
-        assistant_tools.invoke(task,'lumen_observation_control',dict(id=saved['id'],revision=saved['revision'],action='pause'),uuid4())
+        invoke_project_tool(task,'lumen_observation_control',dict(id=saved['id'],revision=saved['revision'],action='pause'),uuid4())
     assert error.value.status_code == 403
     assert routine_state(user, saved['id']) == before

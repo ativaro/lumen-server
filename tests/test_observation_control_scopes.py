@@ -13,6 +13,7 @@ from test_project_chat import setup as project_chat_setup, start as start_projec
 from test_project_collections import create as create_project
 from test_project_watch import due
 from test_projects import save as save_project
+from rust_tool_fixture import invoke_project_tool
 
 
 def personal_watch(client, note):
@@ -94,7 +95,7 @@ def test_mobile_control_rechecks_revoked_tasks_scope(isolated_database, action):
         tools.catalogue(task)
     assert catalogue_error.value.status_code == 403
     with pytest.raises(HTTPException) as error:
-        tools.invoke(task, 'lumen_observation_control',
+        invoke_project_tool(task, 'lumen_observation_control',
                      arguments(action, routine['revision'], id=routine['id']), uuid4())
     assert error.value.status_code == 403
     assert routine_state(user, routine['id']) == before
@@ -110,7 +111,7 @@ def test_mobile_schedule_rechecks_revoked_note_source_scope(isolated_database):
     # Managing observations remains discoverable; scheduling must check this one's sources.
     assert 'lumen_observation_control' in {item['name'] for item in tools.catalogue(task)}
     with pytest.raises(HTTPException) as error:
-        tools.invoke(task, 'lumen_observation_control',
+        invoke_project_tool(task, 'lumen_observation_control',
                      arguments('schedule', routine['revision'], id=routine['id']), uuid4())
     assert error.value.status_code == 403
     assert routine_state(user, routine['id']) == before
@@ -141,11 +142,7 @@ def test_project_chat_cannot_control_another_scope(isolated_database, action, ta
         name = 'lumen_observation_control'
         payload = arguments(action, personal['revision'], id=personal['id'])
     with pytest.raises(HTTPException) as error:
-        if name == 'lumen_project_watch_control':
-            from rust_tool_fixture import invoke_project_tool
-            invoke_project_tool(task, name, payload, uuid4())
-        else:
-            tools.invoke(task, name, payload, uuid4())
+        invoke_project_tool(task, name, payload, uuid4())
     assert error.value.status_code == 403
     assert routine_state(user, own['id'], outside['id'], personal['id']) == before
 
@@ -171,6 +168,6 @@ def test_background_observation_cannot_control_observations(
         name = 'lumen_observation_control'
         payload = arguments('pause', personal['revision'], id=personal['id'])
     with pytest.raises(HTTPException) as error:
-        tools.invoke(task, name, payload, uuid4())
+        invoke_project_tool(task, name, payload, uuid4())
     assert error.value.status_code == 403
     assert routine_state(user, routine['id'], personal['id']) == before

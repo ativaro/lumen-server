@@ -248,11 +248,12 @@ pub(crate) async fn execute(
             scope(call, None, false, origin).await?;
             crate::project_watch::observation_value(&mut call.request, args.id).await
         }
-        "lumen_project_watch_control" => {
+        "lumen_project_watch_control" | "lumen_observation_control" => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
             struct Control {
-                project_id: Uuid,
+                project_id: Option<Uuid>,
+                id: Option<Uuid>,
                 revision: Value,
                 action: String,
                 next_review_at: Option<String>,
@@ -260,10 +261,15 @@ pub(crate) async fn execute(
             let args: Control =
                 serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
             let revision = project_collections::revision(&args.revision)?;
-            scope(call, Some(args.project_id), true, origin).await?;
+            let is_project = call.name == "lumen_project_watch_control";
+            if args.project_id.is_some() != is_project || args.id.is_some() == is_project {
+                return Err(invalid());
+            }
+            scope(call, args.project_id, is_project, origin).await?;
             crate::project_watch::control(
                 call,
                 args.project_id,
+                args.id,
                 revision,
                 &args.action,
                 args.next_review_at.as_deref(),

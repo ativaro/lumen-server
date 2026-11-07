@@ -2,6 +2,7 @@ import json
 import pytest
 from server import assistant_tools, worker
 from server.db import connection
+from rust_tool_fixture import invoke_project_tool
 from test_project_watch import setup_watch, due, output
 
 
@@ -145,7 +146,7 @@ def test_timing_changes_reuse_the_saved_preparation(isolated_database, monkeypat
     chat = running(client, user)
     revision = routine['revision']
     for _ in range(timing_changes):
-        receipt = assistant_tools.invoke(chat, 'lumen_project_watch_control', dict(
+        receipt = invoke_project_tool(chat, 'lumen_project_watch_control', dict(
             project_id=project, revision=revision, action='schedule',
             next_review_at=(datetime.now(timezone.utc)+timedelta(days=1)).isoformat()), uuid4())
         revision = receipt['revision']
@@ -255,7 +256,7 @@ def test_changed_source_selection_omits_previous_private_details(isolated_databa
     from datetime import datetime, timedelta, timezone
     from uuid import uuid4
     from test_native_tools import running
-    assistant_tools.invoke(running(client, user), 'lumen_project_watch_control', dict(
+    invoke_project_tool(running(client, user), 'lumen_project_watch_control', dict(
         project_id=project, revision=changed['revision'], action='schedule',
         next_review_at=(datetime.now(timezone.utc)+timedelta(days=1)).isoformat()), uuid4())
     seen=[]

@@ -342,9 +342,10 @@ impl ToolCall {
 
 fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static str]), ApiError> {
     Ok(match tool {
-        "lumen_observations_list" | "lumen_observation_read" | "lumen_observation_propose" => {
-            ("tasks", true, &["tasks"])
-        }
+        "lumen_observations_list"
+        | "lumen_observation_read"
+        | "lumen_observation_propose"
+        | "lumen_observation_control" => ("tasks", true, &["tasks"]),
         "lumen_project_source_read" | "lumen_project_source_describe" => {
             ("projects", true, &["projects"])
         }
