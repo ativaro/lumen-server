@@ -72,7 +72,6 @@ pub(crate) async fn list(
     if matches!(&tx.session.device, Device::Desktop { app, .. } if app != "notes") {
         return Err(crate::access::Error::Scope.into());
     }
-    tx.commit().await?;
     let Query(params) = Query::<std::collections::HashMap<String, String>>::try_from_uri(&uri)
         .map_err(|_| invalid())?;
     let kind = match params.get("kind").map(String::as_str).unwrap_or("note") {
@@ -82,10 +81,12 @@ pub(crate) async fn list(
         _ => return Err(invalid()),
     };
     let area = area(kind)?;
-    db.begin(&headers, &Method::GET, Scope::Area(area))
-        .await?
-        .commit()
-        .await?;
+    if tx.session.device != Device::Browser
+        && !tx.session.capabilities.iter().any(|value| value == area)
+    {
+        return Err(crate::access::Error::Scope.into());
+    }
+    tx.commit().await?;
     let q = params.get("q").map(String::as_str).unwrap_or("");
     let collection = params.get("collection").cloned();
     let category = params.get("memory_category").cloned();
