@@ -58,6 +58,22 @@ pub fn router(database: Database) -> Router {
     Router::new()
         .route("/readyz", get(ready))
         .route(
+            "/api/note-collections",
+            get(crate::note_collections::browser_read).head(not_allowed),
+        )
+        .route(
+            "/api/note-templates",
+            get(crate::note_capture::templates).head(not_allowed),
+        )
+        .route(
+            "/api/notes/{identity}/versions",
+            get(crate::notes::history).head(not_allowed),
+        )
+        .route(
+            "/api/notes/{identity}/versions/{revision}",
+            get(crate::notes::history).head(not_allowed),
+        )
+        .route(
             "/bridge/notes/assets/{checksum}",
             get(crate::file_content::note_asset)
                 .post(crate::note_assets::upload)

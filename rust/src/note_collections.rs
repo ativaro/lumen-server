@@ -1,13 +1,13 @@
 //! Collection CAS uses the same per-owner locks as the existing paired Notes writer.
 use crate::{
-    access::{Database, RequestTransaction},
+    access::{Database, RequestTransaction, Scope},
     api::{ApiError, invalid, reject_retired_scope},
     file_upload::Owner,
 };
 use axum::{
     Json,
     extract::{Request, State},
-    http::{HeaderMap, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode, Uri},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -15,6 +15,31 @@ use sqlx::Row;
 use std::collections::{BTreeMap, BTreeSet};
 
 const DENIED: &str = "Dieser Bereich ist nicht freigegeben.";
+
+pub(crate) async fn browser_read(
+    State(db): State<Database>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    reject_retired_scope(&uri)?;
+    let mut tx = db
+        .begin(&headers, &Method::GET, Scope::Area("notes"))
+        .await?;
+    let rows: Vec<sqlx::types::Json<Value>> = sqlx::query_scalar(r#"
+        WITH c AS (
+          SELECT data_owner,name FROM note_collections
+          UNION SELECT data_owner,collection FROM documents WHERE kind='note' AND NOT deleted
+          UNION SELECT data_owner,collection FROM knowledge_permissions WHERE allowed IS NOT NULL)
+        SELECT jsonb_build_object('name',c.name,'count',count(d.id),'can_write',
+          count(DISTINCT c.data_owner)=1 AND bool_and(lumen_data_role(c.data_owner) IN ('manager','editor')))
+        FROM c LEFT JOIN documents d ON d.data_owner=c.data_owner AND d.collection=c.name
+          AND d.kind='note' AND NOT d.deleted
+        GROUP BY c.name ORDER BY c.name"#).fetch_all(tx.connection()).await?;
+    tx.commit().await?;
+    Ok(Json(json!(
+        rows.into_iter().map(|v| v.0).collect::<Vec<_>>()
+    )))
+}
 
 pub(crate) fn valid_name(value: &str) -> bool {
     let parts: Vec<_> = value.split('/').collect();

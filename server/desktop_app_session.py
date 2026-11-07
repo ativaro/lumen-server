@@ -167,7 +167,8 @@ def authorize(request, user):
     if app == "inbox":
         from .inbox_rules import CODE_ROUTES,code_actor
         if path in CODE_ROUTES.get(request.method,set()):
-            with connection(user['id']) as db:code_actor(db,user)
+            with connection(user['id']) as db:
+                code_actor(db,user)
             user['inbox_code']=True
             return
         from .inbox_incoming import reader_access
@@ -394,6 +395,16 @@ def authorize(request, user):
             return
         if path == "/api/documents" and request.query_params.get("kind", "note") == "note":
             return
+        if path in ("/api/notes/{identity}/versions", "/api/notes/{identity}/versions/{revision}"):
+            try:
+                identity = UUID(request.path_params["identity"])
+            except (ValueError, KeyError):
+                raise HTTPException(404, "Notiz nicht gefunden.") from None
+            with connection(user["id"]) as db:
+                note = db.execute("SELECT 1 FROM documents WHERE id=%s AND kind='note'", (identity,)).fetchone()
+            if note:
+                return
+            raise HTTPException(404, "Notiz nicht gefunden.")
     if (path == "/api/documents/{identity}" and request.method in ("GET", "PATCH", "DELETE")) or (
         path in ("/api/documents/{identity}/export", "/api/documents/{identity}/connections")
         and request.method == "GET"

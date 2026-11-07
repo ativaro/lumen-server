@@ -1,6 +1,6 @@
 //! Paired Notes share the existing versioned document rows and RLS grants.
 use crate::{
-    access::Database,
+    access::{Database, Scope},
     api::{ApiError, invalid, reject_retired_scope},
     file_read,
     file_upload::Owner,
@@ -8,19 +8,74 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, Query, Request, State},
-    http::{HeaderMap, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode, Uri},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     path::{Component, Path as FilePath, PathBuf},
     time::Duration,
 };
 use uuid::Uuid;
 
 static BODIES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
+pub(crate) async fn history(
+    State(db): State<Database>,
+    Path(path): Path<HashMap<String, String>>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    reject_retired_scope(&uri)?;
+    let mut tx = db
+        .begin(&headers, &Method::GET, Scope::Area("notes"))
+        .await?;
+    let identity = path
+        .get("identity")
+        .and_then(|v| Uuid::parse_str(v).ok())
+        .ok_or_else(invalid)?;
+    let revision = path
+        .get("revision")
+        .map(|v| v.parse::<i64>())
+        .transpose()
+        .map_err(|_| invalid())?;
+    let Query(params) =
+        Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid())?;
+    let offset = params
+        .get("offset")
+        .map(|v| v.parse::<i64>())
+        .transpose()
+        .map_err(|_| invalid())?
+        .unwrap_or(0);
+    if !(0..=5000).contains(&offset) {
+        return Err(invalid());
+    }
+    let visible: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM documents WHERE id=$1 AND kind='note')")
+            .bind(identity)
+            .fetch_one(tx.connection())
+            .await?;
+    if !visible {
+        return Err(ApiError(StatusCode::NOT_FOUND, "Notiz nicht gefunden."));
+    }
+    let result = if let Some(revision) = revision {
+        let row: SqlJson<Value> = sqlx::query_scalar("SELECT jsonb_build_object('document_id',document_id,'revision',revision,'title',title,'body',body,'updated',updated) FROM note_versions WHERE document_id=$1 AND revision=$2")
+            .bind(identity).bind(revision).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Version nicht gefunden."))?;
+        crate::drive::public_row(row)
+    } else {
+        let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('document_id',document_id,'revision',revision,'title',title,'updated',updated) FROM note_versions WHERE document_id=$1 ORDER BY revision DESC LIMIT 100 OFFSET $2")
+            .bind(identity).bind(offset).fetch_all(tx.connection()).await?;
+        json!(
+            rows.into_iter()
+                .map(crate::drive::public_row)
+                .collect::<Vec<_>>()
+        )
+    };
+    tx.commit().await?;
+    Ok(Json(result))
+}
 
 pub(crate) async fn paired_input(
     db: &Database,
