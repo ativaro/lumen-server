@@ -17,8 +17,10 @@ async page => {
   if(path==='/api/code-library'&&method==='GET')return send({items:[entry],next:null});
   if(path==='/api/code-library/'+id&&method==='GET')return send(entry);
   if(path==='/api/code-library/'+id&&method==='PUT'){assert(body.revision===entry.revision,'Catalogue CAS missing');writes.push(body);entry={...entry,...body,revision:entry.revision+1};return send(entry);}
-  if(path==='/api/code-library/'+id+'/sources'&&method==='GET')return send({entry_revision:entry.revision,repo_revision:1,sha256:'a'.repeat(64),files:{}});
-  if(path==='/api/code-library/'+id+'/coding-runs'&&method==='GET')return send({items:[]});
+  if(path==='/api/code-library/content/preview'&&method==='POST'){
+   assert(body.blocks.every(block=>block.kind==='text'&&!block.project_id),'Only the selected own text is previewed');
+   return send({groups:body.blocks.map(block=>({kind:block.kind,project_id:null,items:[]})),projects:{},since:null,until:'2026-11-07T09:00:00Z',writes:false});
+  }
   if(path==='/api/code-library/'+id+'/tool-usages'&&method==='GET')return send([]);
   if(path==='/api/code-library/'+id+'/tool-test'&&method==='POST'){assert(body.input==='Lumen Beispiel','Example input missing');const task={id:'task-example-'+(++job),state:'queued',result:'',error:null};tasks[task.id]={...task,state:'completed',result:'Lumen Beispiel geprüft'};return send(task);}
   if(path==='/api/code-library/'+id+'/runs'&&method==='POST'){assert(body.revision===entry.revision,'Saved tool revision missing');assert(body.target==='server'&&!body.parent_id&&!body.service_ids.length&&!body.attachments.length,'Tool escaped qualified server contract');assert(body.input==='Lumen neue Eingabe','Run input missing');const task={id:'task-run-'+(++job),state:'queued',result:'',error:null};tasks[task.id]={...task,state:'completed',result:'Lumen Werkzeug Ergebnis'};return send(task);}
@@ -71,22 +73,13 @@ async page => {
  assert(await page.getByRole('button',{name:'Auftrag und Änderungen öffnen',exact:true}).isEnabled(),'Qualified in-app task review is missing');
  assert(!blocked.length,'Details eagerly requested another app: '+JSON.stringify(blocked));
  await page.screenshot({path:'output/playwright/desktop-code/tool-capability.png',fullPage:true,animations:'disabled'});
- entry={...entry,kind:'code',definition:{prompt:'Ein Code-Projekt',draft_prompt:''},last_task:null};
- await page.evaluate(()=>window.wiringFixture.unmount());await page.locator('.lc-page .lc-detail,.lc-coding').waitFor({state:'detached'});
- await page.evaluate(e=>window.wiringFixture.library(e),entry);
- await page.getByRole('textbox',{name:'Dein Auftrag',exact:true}).fill('Behalte meinen Coding-Entwurf.');
- await page.getByRole('button',{name:'Entwurf speichern',exact:true}).click();
- assert(writes.at(-1).definition.draft_prompt==='Behalte meinen Coding-Entwurf.','Coding draft did not save');
- assert(writes.length===3&&writes.every(write=>write.project_id===projectId),'Saving a desktop draft changed its existing project ID');
- await page.waitForFunction(()=>[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='Auftrag starten'&&b.matches(':enabled')));
- assert(await page.getByRole('button',{name:'Auftrag starten',exact:true}).isEnabled(),'Qualified server Coding start is unavailable');
- assert(await page.getByText('Enter startet · Umschalt+Enter für eine neue Zeile. Veröffentlichen und Codeausführung sind getrennt.',{exact:true}).isVisible(),'Coding publication/execution boundary missing');
- await page.screenshot({path:'output/playwright/desktop-code/coding-capability.png',fullPage:true,animations:'disabled'});
+ assert(writes.length===2&&writes.every(write=>write.project_id===projectId),'Saving desktop tool drafts changed their existing project ID');
  entry={...entry,kind:'automation',title:'Lumen tägliche Notiz',definition:{flow:JSON.stringify(plan)},revision:entry.revision+1};trigger={...trigger,entry_revision:entry.revision};
- await page.evaluate(()=>window.wiringFixture.unmount());await page.locator('.lc-page .lc-detail,.lc-coding').waitFor({state:'detached'});
+ await page.evaluate(()=>window.wiringFixture.unmount());await page.locator('section.lc-page').waitFor({state:'detached'});
  await page.evaluate(e=>window.wiringFixture.library(e),entry);
- await page.getByRole('button',{name:'Zu einem Zeitpunkt',exact:true}).click();
- const dialog=page.getByRole('dialog');await dialog.getByRole('combobox',{name:'Eingabequelle',exact:true}).waitFor();
+ await page.getByRole('button',{name:'Bearbeiten',exact:true}).click();
+ await page.getByRole('button',{name:'Täglich · 09:00 · Europe/Zurich',exact:true}).click();
+ const dialog=page.getByRole('dialog');await dialog.getByRole('combobox',{name:'Auslöser',exact:true}).waitFor();
  assert(await dialog.getByRole('combobox',{name:'Auslöser',exact:true}).locator('option[value=clock]').evaluate(o=>!o.disabled),'Clock trigger disabled');
  assert(await dialog.getByRole('combobox',{name:'Auslöser',exact:true}).locator('option[value=file]').evaluate(o=>!o.disabled),'Qualified file trigger unavailable');
  for(const value of ['project','folder'])assert(await dialog.getByRole('combobox',{name:'Auslöser',exact:true}).locator('option[value='+value+']').evaluate(o=>o.disabled),'Unavailable trigger offered: '+value);

@@ -40,6 +40,13 @@ reads after selection changes or leaving Code. These are synthetic UI contracts;
 they do not replace the backend's authorization or real archive tests. Reloading
 restores the fixture's default blocked-write boundary before its isolation check.
 
+`desktop-code.browser.js` checks the shared collection, tool and automation
+surfaces with a mocked Desktop bridge. Current OpenCode navigation and loading
+have their own `code-project-navigation.browser.js` and
+`code-project-load.browser.js` callbacks; the removed Code editor's fields and
+API mocks are not part of the Desktop contract. These are browser contracts,
+not acceptance on a personal Desktop device.
+
 With a Playwright command-line wrapper (and a host browser configuration if
 needed), run from the repository root:
 
