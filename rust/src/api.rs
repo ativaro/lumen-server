@@ -341,7 +341,7 @@ async fn profile(database: &Database, headers: &HeaderMap) -> Result<Value, Erro
     let session = &request.session;
     let mut user = json!({"id":session.id.to_string(), "name":session.name, "email":session.email, "admin":session.admin, "csrf":session.csrf});
     match &session.device {
-        Device::Paired(_) => return Err(Error::Scope),
+        Device::Paired(_) | Device::Worker => return Err(Error::Scope),
         Device::Browser => {}
         Device::Mobile(id) => {
             user["device_id"] = json!(id.to_string());

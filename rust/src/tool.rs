@@ -10,10 +10,25 @@ use uuid::Uuid;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Invocation {
+struct Task {
     task: Uuid,
     call: Uuid,
     generation: i32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reader {
+    device: Uuid,
+    name: String,
+    arguments: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Invocation {
+    Task(Task),
+    Reader(Reader),
 }
 
 #[derive(Deserialize)]
@@ -33,6 +48,53 @@ struct Folder {
     parent_id: Option<Uuid>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    id: Uuid,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Action {
+    Rename,
+    Move,
+    Trash,
+    Restore,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Edit {
+    id: Uuid,
+    revision: i64,
+    action: Action,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    folder_id: Option<Uuid>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Copy {
+    id: Uuid,
+    revision: i64,
+    name: String,
+    #[serde(default)]
+    folder_id: Option<Uuid>,
+}
+
+fn user_file(row: &Value) -> Result<(), ApiError> {
+    if row["purpose"] != "user" {
+        return Err(ApiError(
+            axum::http::StatusCode::CONFLICT,
+            "Diese Datei gehört zu einer Lumen-App. Für Änderungen zuerst in Drive speichern.",
+        ));
+    }
+    Ok(())
+}
+
 fn empty(value: &Value) -> Result<(), ApiError> {
     if value.as_object().is_some_and(|o| o.is_empty()) {
         Ok(())
@@ -42,7 +104,7 @@ fn empty(value: &Value) -> Result<(), ApiError> {
 }
 
 async fn execute(input: &[u8]) -> Result<Value, ApiError> {
-    if input.len() > 1024 {
+    if input.len() > 8192 {
         return Err(invalid());
     }
     let invocation: Invocation = serde_json::from_slice(input).map_err(|_| invalid())?;
@@ -51,9 +113,20 @@ async fn execute(input: &[u8]) -> Result<Value, ApiError> {
         &std::env::var("LUMEN_ORIGIN").map_err(|_| invalid())?,
     )
     .await?;
-    let mut call = database
-        .tool_call(invocation.task, invocation.call, invocation.generation)
-        .await?;
+    let (mut call, operation) = match invocation {
+        Invocation::Task(proof) => (
+            database
+                .tool_call(proof.task, proof.call, proof.generation)
+                .await?,
+            Some(proof.call),
+        ),
+        Invocation::Reader(proof) => (
+            database
+                .reader_tool(proof.device, proof.name, proof.arguments)
+                .await?,
+            None,
+        ),
+    };
     let result = match call.name.as_str() {
         "lumen_files_search" | "lumen_drive_search" => {
             let args: Search =
@@ -79,10 +152,72 @@ async fn execute(input: &[u8]) -> Result<Value, ApiError> {
             crate::drive_edit::edit_folder(
                 &mut call.request,
                 None,
-                &json!({"id":invocation.call,"name":args.name,"parent_id":args.parent_id}),
+                &json!({"id":operation.ok_or_else(invalid)?,"name":args.name,"parent_id":args.parent_id}),
                 false,
             )
             .await?
+        }
+        "lumen_files_versions" | "lumen_drive_info" => {
+            let args: File =
+                serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+            let (row, bound) = call.file(args.id, database.origin()).await?;
+            if call.name == "lumen_files_versions" {
+                crate::file_read::versions(&mut call.request, row, bound).await?
+            } else {
+                user_file(&row)?;
+                let (owner, _) =
+                    crate::drive_edit::row(&mut call.request, args.id, false, false).await?;
+                crate::drive_edit::mobile(
+                    &mut call.request,
+                    &owner,
+                    crate::drive_edit::id(&row, "folder_id")?,
+                )
+                .await?;
+                let mut value = crate::file_read::public(row);
+                value["open_url"] = json!(format!("/?app=reader&file={}", args.id));
+                value
+            }
+        }
+        "lumen_drive_edit" => {
+            let args: Edit =
+                serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+            if args.revision < 1 {
+                return Err(invalid());
+            }
+            let (row, _) = call.file(args.id, database.origin()).await?;
+            let name = match args.action {
+                Action::Rename => json!(args.name.ok_or(ApiError(
+                    axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                    "Der neue Dateiname fehlt."
+                ))?),
+                _ => row["name"].clone(),
+            };
+            let folder = match args.action {
+                Action::Move => json!(args.folder_id),
+                _ => row["folder_id"].clone(),
+            };
+            let trash = match args.action {
+                Action::Trash => json!(true),
+                Action::Restore => json!(false),
+                _ => row["trashed"].clone(),
+            };
+            crate::drive_edit::edit_file(
+                &mut call.request,
+                args.id,
+                &json!({"revision":args.revision,"name":name,"folder_id":folder,"trashed":trash}),
+                false,
+                false,
+                database.origin(),
+            )
+            .await?
+        }
+        "lumen_drive_copy" => {
+            let args: Copy =
+                serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+            let (row, _) = call.file(args.id, database.origin()).await?;
+            user_file(&row)?;
+            let _slot = database.upload_slot()?;
+            crate::file_copy::copy_file(&database,&mut call.request,args.id,&json!({"operation_id":operation.ok_or_else(invalid)?,"revision":args.revision,"name":args.name,"folder_id":args.folder_id})).await?
         }
         _ => return Err(invalid()),
     };
@@ -93,12 +228,12 @@ async fn execute(input: &[u8]) -> Result<Value, ApiError> {
 
 pub async fn run() -> std::io::Result<()> {
     let mut input = Vec::new();
-    std::io::stdin().take(1025).read_to_end(&mut input)?;
+    std::io::stdin().take(8193).read_to_end(&mut input)?;
     let reply =
-        match tokio::time::timeout(std::time::Duration::from_secs(15), execute(&input)).await {
+        match tokio::time::timeout(std::time::Duration::from_secs(250), execute(&input)).await {
             Ok(Ok(result)) => json!({"result":result}),
             Ok(Err(error)) => json!({"status":error.0.as_u16(),"detail":error.1}),
-            Err(_) => json!({"status":503,"detail":"Die Dateisuche hat zu lange gedauert."}),
+            Err(_) => json!({"status":503,"detail":"Das Dateiwerkzeug hat zu lange gedauert."}),
         };
     let output = serde_json::to_vec(&reply)?;
     if output.len() > 1024 * 1024 {

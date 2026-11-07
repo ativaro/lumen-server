@@ -17,10 +17,60 @@ pub(crate) struct ToolCall {
     pub name: String,
     pub arguments: Value,
     pub destination: String,
-    task: Uuid,
+    task: Option<Uuid>,
 }
 
 impl Database {
+    pub(crate) async fn reader_tool(
+        &self,
+        device: Uuid,
+        name: String,
+        arguments: Value,
+    ) -> Result<ToolCall, ApiError> {
+        // MCP reads already authenticate the bearer in Python; this local-only boundary rechecks its saved device.
+        if !matches!(
+            name.as_str(),
+            "lumen_files_search"
+                | "lumen_drive_search"
+                | "lumen_files_versions"
+                | "lumen_drive_folders"
+                | "lumen_drive_info"
+                | "lumen_storage_usage"
+        ) {
+            return Err(Error::Scope.into());
+        }
+        let (capability, _, areas) = specification(&name)?;
+        let mut tx = self.transaction().await?;
+        let actor:Uuid=sqlx::query_scalar("SELECT u.id FROM users u WHERE u.active AND EXISTS(SELECT 1 FROM devices d WHERE d.id=$1 AND d.user_id=u.id AND NOT revoked) FOR SHARE OF u")
+            .bind(device).fetch_optional(&mut *tx).await?.ok_or(Error::Device)?;
+        let mut session = Session {
+            id: actor,
+            name: String::new(),
+            email: String::new(),
+            admin: false,
+            csrf: String::new(),
+            device: Device::Paired(device),
+            capabilities: vec![],
+        };
+        sqlx::query("SELECT set_config('lumen.user_id',$1,true)")
+            .bind(actor.to_string())
+            .execute(&mut *tx)
+            .await?;
+        tool_device(&mut tx, &mut session, device, capability, areas).await?;
+        let destination = crate::file_upload::Owner(actor, None).sql();
+        Ok(ToolCall {
+            request: RequestTransaction {
+                session,
+                transaction: tx,
+                automation_origin: vec![],
+            },
+            name,
+            arguments,
+            destination,
+            task: None,
+        })
+    }
+
     pub(crate) async fn tool_call(
         &self,
         task: Uuid,
@@ -50,17 +100,14 @@ impl Database {
             .bind(actor.to_string())
             .execute(&mut *tx)
             .await?;
-        let row = sqlx::query("SELECT c.name,c.arguments,t.data_owner::text AS destination,t.tool_device_id,t.routine_id,t.manual_run,t.routine_revision FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id WHERE c.id=$1 AND t.id=$2 AND c.actor_id=$3 AND t.actor_id=$3 AND c.data_owner=t.data_owner AND c.state='started' AND t.state='running' AND t.generation=$4 AND t.lease_until>clock_timestamp() FOR SHARE OF t,c")
+        let row = sqlx::query("SELECT c.name,c.arguments,t.data_owner::text AS destination,t.tool_device_id,t.routine_id,t.manual_run,t.routine_revision,t.tools_enabled,coalesce(t.engine_trace->'automation_origin','[]'::jsonb) AS automation_origin FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id WHERE c.id=$1 AND t.id=$2 AND c.actor_id=$3 AND t.actor_id=$3 AND c.data_owner=t.data_owner AND c.state='started' AND t.state='running' AND t.generation=$4 AND t.lease_until>clock_timestamp() FOR SHARE OF t,c")
             .bind(call).bind(task).bind(actor).bind(generation).fetch_optional(&mut *tx).await?.ok_or(INACTIVE)?;
         let tool: String = row.try_get("name")?;
-        let (capability, private, mobile_areas): (&str, bool, &[&str]) = match tool.as_str() {
-            "lumen_files_search" | "lumen_drive_folders" => ("artifacts", false, &["drive"]),
-            "lumen_drive_create_folder" => ("artifacts", false, &["drive", "photos"]),
-            "lumen_storage_usage" => ("artifacts", true, &[]),
-            "lumen_drive_search" => ("drive", true, &["drive"]),
-            _ => return Err(crate::api::invalid()),
-        };
+        let (capability, private, mobile_areas) = specification(&tool)?;
         if let Some(routine) = row.try_get::<Option<Uuid>, _>("routine_id")? {
+            if !row.try_get::<bool, _>("tools_enabled")? {
+                return Err(Error::Scope.into());
+            }
             let allowed = sqlx::query(
                 "SELECT id FROM routines WHERE id=$1 AND (enabled OR $2) AND revision=$3 FOR SHARE",
             )
@@ -80,38 +127,11 @@ impl Database {
             email: String::new(),
             admin: false,
             csrf: String::new(),
-            device: Device::Browser,
+            device: Device::Worker,
             capabilities: vec![],
         };
         if let Some(device) = row.try_get::<Option<Uuid>, _>("tool_device_id")? {
-            sqlx::query("RESET ROLE").execute(&mut *tx).await?;
-            let device_row = sqlx::query("SELECT kind,capabilities FROM devices WHERE id=$1 AND user_id=$2 AND NOT revoked FOR SHARE")
-                .bind(device).bind(actor).fetch_optional(&mut *tx).await?.ok_or(Error::Device)?;
-            sqlx::query("SET LOCAL ROLE lumen_app")
-                .execute(&mut *tx)
-                .await?;
-            let mobile = device_row.try_get::<&str, _>("kind")? == "mobile";
-            session.capabilities = device_row.try_get("capabilities")?;
-            let required = if mobile { mobile_areas } else { &[capability] };
-            if required.is_empty()
-                || !std::iter::once(&"tasks")
-                    .chain(required.iter())
-                    .all(|c| session.capabilities.iter().any(|v| v == *c))
-            {
-                return Err(Error::DeviceCapability.into());
-            }
-            if mobile {
-                for area in std::iter::once(&"tasks").chain(required.iter()) {
-                    sqlx::query("SELECT lumen_lock_mobile($1,$2)")
-                        .bind(device)
-                        .bind(area)
-                        .execute(&mut *tx)
-                        .await?;
-                }
-                session.device = Device::Mobile(device);
-            } else {
-                session.device = Device::Paired(device);
-            }
+            tool_device(&mut tx, &mut session, device, capability, mobile_areas).await?;
         }
         let destination: String = row.try_get("destination")?;
         let allowed: bool = sqlx::query_scalar("SELECT coalesce(lumen_data_role($1::text::lumen_data_owner) IN ('manager','editor'),false)")
@@ -135,28 +155,52 @@ impl Database {
             return Err(INACTIVE);
         }
         let Json(arguments) = row.try_get("arguments")?;
+        let Json(automation_origin): Json<Vec<String>> = row.try_get("automation_origin")?;
+        if automation_origin.len() > 32
+            || automation_origin
+                .iter()
+                .any(|v| v.len() != 24 || !v.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err(crate::api::invalid());
+        }
         Ok(ToolCall {
             request: RequestTransaction {
                 session,
                 transaction: tx,
+                automation_origin,
             },
             name: tool,
             arguments,
             destination,
-            task,
+            task: Some(task),
         })
     }
 }
 
 impl ToolCall {
+    pub(crate) async fn file(&mut self, id: Uuid, origin: &str) -> Result<(Value, bool), ApiError> {
+        let binding = crate::file_read::binding(&mut self.request, id).await?;
+        let result = crate::file_read::file(&mut self.request, id, binding, origin).await?;
+        let allowed:bool=sqlx::query_scalar("SELECT (f.purpose='user' AND (d.o).project_id IS NULL AND (d.o).user_id=lumen_uid()) OR (lumen_data_role(f.data_owner) IS NOT NULL AND NOT EXISTS(SELECT 1 FROM lumen_data_members(d.o) recipient WHERE NOT EXISTS(SELECT 1 FROM lumen_data_members(f.data_owner) allowed WHERE allowed.user_id=recipient.user_id))) FROM files f CROSS JOIN (SELECT $2::text::lumen_data_owner o) d WHERE f.id=$1")
+            .bind(id).bind(&self.destination).fetch_one(self.request.connection()).await?;
+        if !allowed {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Eine Quelle ist nicht für alle Leser dieses Gesprächs freigegeben. Bitte ein persönliches Gespräch verwenden.",
+            ));
+        }
+        Ok(result)
+    }
     pub(crate) async fn finish(mut self) -> Result<(), ApiError> {
-        let live: bool =
-            sqlx::query_scalar("SELECT lease_until>clock_timestamp() FROM tasks WHERE id=$1")
-                .bind(self.task)
-                .fetch_one(self.request.connection())
-                .await?;
-        if !live {
-            return Err(INACTIVE);
+        if let Some(task) = self.task {
+            let live: bool =
+                sqlx::query_scalar("SELECT lease_until>clock_timestamp() FROM tasks WHERE id=$1")
+                    .bind(task)
+                    .fetch_one(self.request.connection())
+                    .await?;
+            if !live {
+                return Err(INACTIVE);
+            }
         }
         self.request.commit().await?;
         Ok(())
@@ -171,4 +215,59 @@ impl ToolCall {
             .bind(&self.destination).fetch_all(self.request.connection()).await?;
         Ok(Some(owners))
     }
+}
+
+fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static str]), ApiError> {
+    Ok(match tool {
+        "lumen_files_search" | "lumen_drive_folders" => ("artifacts", false, &["drive"]),
+        "lumen_drive_create_folder" => ("artifacts", false, &["drive", "photos"]),
+        "lumen_storage_usage" => ("artifacts", true, &[]),
+        "lumen_files_versions" => ("artifacts", false, &["drive", "photos", "artifacts"]),
+        "lumen_drive_search" | "lumen_drive_info" | "lumen_drive_edit" | "lumen_drive_copy" => {
+            ("drive", true, &["drive"])
+        }
+        _ => return Err(crate::api::invalid()),
+    })
+}
+
+async fn tool_device(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    session: &mut Session,
+    device: Uuid,
+    capability: &str,
+    mobile_areas: &[&str],
+) -> Result<(), ApiError> {
+    let actor = session.id;
+    sqlx::query("RESET ROLE").execute(&mut **tx).await?;
+    let device_row = sqlx::query("SELECT kind,capabilities FROM devices WHERE id=$1 AND user_id=$2 AND NOT revoked FOR SHARE")
+        .bind(device).bind(actor).fetch_optional(&mut **tx).await?.ok_or(Error::Device)?;
+    sqlx::query("SET LOCAL ROLE lumen_app")
+        .execute(&mut **tx)
+        .await?;
+    let mobile = device_row.try_get::<&str, _>("kind")? == "mobile";
+    session.capabilities = device_row.try_get("capabilities")?;
+    let required = if mobile { mobile_areas } else { &[capability] };
+    if required.is_empty()
+        || !std::iter::once(&"tasks")
+            .chain(required.iter())
+            .all(|c| session.capabilities.iter().any(|v| v == *c))
+    {
+        return Err(Error::DeviceCapability.into());
+    }
+    if mobile {
+        for area in std::iter::once(&"tasks").chain(required.iter()) {
+            sqlx::query("SELECT lumen_lock_mobile($1,$2)")
+                .bind(device)
+                .bind(area)
+                .execute(&mut **tx)
+                .await
+                .map_err(|e| {
+                    crate::task_read::policy(e, "Diese Gerätefähigkeit ist nicht freigegeben.")
+                })?;
+        }
+        session.device = Device::Mobile(device);
+    } else {
+        session.device = Device::Paired(device);
+    }
+    Ok(())
 }

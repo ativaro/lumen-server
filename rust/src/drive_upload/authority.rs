@@ -216,7 +216,7 @@ async fn check_inner(
                     return Err(APPROVAL);
                 }
             }
-            Device::Browser => return Err(DENIED),
+            Device::Browser | Device::Worker => return Err(DENIED),
         }
     }
     let saved: Option<Json<Value>> =

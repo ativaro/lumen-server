@@ -22,7 +22,7 @@ fn denied(detail: &'static str) -> ApiError {
 }
 pub(crate) fn device(request: &RequestTransaction) -> Option<Uuid> {
     match request.session.device {
-        Device::Browser => None,
+        Device::Browser | Device::Worker => None,
         Device::Mobile(id) | Device::Paired(id) | Device::Desktop { id, .. } => Some(id),
     }
 }
@@ -31,6 +31,7 @@ fn reader(
 ) -> Result<(&'static str, Option<Uuid>, Option<String>), ApiError> {
     Ok(match &request.session.device {
         Device::Browser => ("browser", None, Some(request.session.csrf.clone())),
+        Device::Worker => ("legacy", None, None),
         Device::Mobile(id) => ("mobile", Some(*id), Some(request.session.csrf.clone())),
         Device::Paired(id) => ("native", Some(*id), None),
         _ => return Err(denied(DENIED)),

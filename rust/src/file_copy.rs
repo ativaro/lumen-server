@@ -235,86 +235,12 @@ pub(crate) async fn copy(
     }) {
         return Err(invalid());
     }
-    let name = crate::drive_edit::name(&body)?.to_owned();
-    let copy = id(&body, "operation_id")?.ok_or_else(invalid)?;
-    let revision = crate::drive_edit::revision(&body)?;
-    let folder = id(&body, "folder_id")?;
     let slot = database.upload_slot()?;
     crate::telemetry::owned_request(async move {
         let _slot = slot;
         tokio::time::timeout(Duration::from_secs(240), async {
             let mut tx = copy_actor(&database, &headers).await?;
-            sqlx::query("SET LOCAL idle_in_transaction_session_timeout='250s'")
-                .execute(tx.connection())
-                .await?;
-            let (owner, _) = row(&mut tx, identity, false, false).await?;
-            let destination = file_upload::Owner(tx.session.id, None);
-            let keys = std::collections::BTreeSet::from([owner.key(), destination.key()]);
-            for key in keys {
-                sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-                    .bind(key)
-                    .execute(tx.connection())
-                    .await?;
-            }
-            let role: Option<String> =
-                sqlx::query_scalar("SELECT lumen_data_role($1::text::lumen_data_owner)")
-                    .bind(owner.sql())
-                    .fetch_one(tx.connection())
-                    .await?;
-            if role.is_some() {
-                sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner)")
-                    .bind(owner.sql())
-                    .execute(tx.connection())
-                    .await
-                    .map_err(|_| ApiError::from(crate::access::Error::Scope))?;
-            }
-            let binding = file_read::binding(&mut tx, identity).await?;
-            let (original, _) =
-                file_read::file(&mut tx, identity, binding, database.origin()).await?;
-            if original["purpose"] != "user" {
-                return Err(ApiError(
-                    StatusCode::CONFLICT,
-                    "Diese Datei gehört zu einer App. Zuerst in Drive speichern.",
-                ));
-            }
-            if original["current"] != true
-                || original["trashed"] != false
-                || original["revision"] != revision
-            {
-                return Err(ApiError(
-                    StatusCode::CONFLICT,
-                    "Die Dateiauswahl wurde geändert. Bitte erneut auswählen.",
-                ));
-            }
-            crate::drive_edit::mobile(&mut tx, &owner, id(&original, "folder_id")?).await?;
-            if let Some(folder) = folder
-                && !tx.upload_folder_exists(&destination, folder, false).await?
-            {
-                return Err(ApiError(StatusCode::NOT_FOUND, "Ordner nicht gefunden."));
-            }
-            crate::drive_edit::mobile(&mut tx, &destination, folder).await?;
-            if original["size"].as_u64().ok_or(CHANGED)? > 512 * 1024 * 1024 {
-                return Err(ApiError(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "Bitte Dateien bis 512 MiB kopieren.",
-                ));
-            }
-            let _processing = database.pdf_read_slot().await?.ok_or(ApiError(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Die Dokumentverarbeitung ist beschäftigt. Bitte erneut versuchen.",
-            ))?;
-            let temporary = tokio::task::spawn_blocking(crate::file_content::scratch_file)
-                .await
-                .map_err(|_| STORAGE)?
-                .map_err(|_| STORAGE)?;
-            let stored = Object::open(tx.file_storage(identity).await?, false).await?;
-            let pinned = verified(stored, &original, Some(temporary), true)
-                .await?
-                .ok_or(STORAGE)?;
-            let saved =
-                publish_copy(&database, &mut tx, copy, &name, folder, &original, pinned).await?;
-            file_read::same_binding(&mut tx, identity, binding).await?;
-            crate::drive_edit::mobile(&mut tx, &owner, id(&original, "folder_id")?).await?;
+            let saved = copy_file(&database, &mut tx, identity, &body).await?;
             tx.commit().await?;
             Ok(Json(saved))
         })
@@ -322,6 +248,88 @@ pub(crate) async fn copy(
         .map_err(|_| STORAGE)?
     })
     .await
+}
+
+pub(crate) async fn copy_file(
+    database: &Database,
+    tx: &mut RequestTransaction,
+    identity: Uuid,
+    body: &Value,
+) -> Result<Value, ApiError> {
+    let name = crate::drive_edit::name(body)?.to_owned();
+    let copy = id(body, "operation_id")?.ok_or_else(invalid)?;
+    let revision = crate::drive_edit::revision(body)?;
+    let folder = id(body, "folder_id")?;
+    sqlx::query("SET LOCAL idle_in_transaction_session_timeout='250s'")
+        .execute(tx.connection())
+        .await?;
+    let (owner, _) = row(tx, identity, false, false).await?;
+    let destination = file_upload::Owner(tx.session.id, None);
+    let keys = std::collections::BTreeSet::from([owner.key(), destination.key()]);
+    for key in keys {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(key)
+            .execute(tx.connection())
+            .await?;
+    }
+    let role: Option<String> =
+        sqlx::query_scalar("SELECT lumen_data_role($1::text::lumen_data_owner)")
+            .bind(owner.sql())
+            .fetch_one(tx.connection())
+            .await?;
+    if role.is_some() {
+        sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner)")
+            .bind(owner.sql())
+            .execute(tx.connection())
+            .await
+            .map_err(|_| ApiError::from(crate::access::Error::Scope))?;
+    }
+    let binding = file_read::binding(tx, identity).await?;
+    let (original, _) = file_read::file(tx, identity, binding, database.origin()).await?;
+    if original["purpose"] != "user" {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Diese Datei gehört zu einer App. Zuerst in Drive speichern.",
+        ));
+    }
+    if original["current"] != true
+        || original["trashed"] != false
+        || original["revision"] != revision
+    {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Die Dateiauswahl wurde geändert. Bitte erneut auswählen.",
+        ));
+    }
+    crate::drive_edit::mobile(tx, &owner, id(&original, "folder_id")?).await?;
+    if let Some(folder) = folder
+        && !tx.upload_folder_exists(&destination, folder, false).await?
+    {
+        return Err(ApiError(StatusCode::NOT_FOUND, "Ordner nicht gefunden."));
+    }
+    crate::drive_edit::mobile(tx, &destination, folder).await?;
+    if original["size"].as_u64().ok_or(CHANGED)? > 512 * 1024 * 1024 {
+        return Err(ApiError(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Bitte Dateien bis 512 MiB kopieren.",
+        ));
+    }
+    let _processing = database.pdf_read_slot().await?.ok_or(ApiError(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Die Dokumentverarbeitung ist beschäftigt. Bitte erneut versuchen.",
+    ))?;
+    let temporary = tokio::task::spawn_blocking(crate::file_content::scratch_file)
+        .await
+        .map_err(|_| STORAGE)?
+        .map_err(|_| STORAGE)?;
+    let stored = Object::open(tx.file_storage(identity).await?, false).await?;
+    let pinned = verified(stored, &original, Some(temporary), true)
+        .await?
+        .ok_or(STORAGE)?;
+    let saved = publish_copy(database, tx, copy, &name, folder, &original, pinned).await?;
+    file_read::same_binding(tx, identity, binding).await?;
+    crate::drive_edit::mobile(tx, &owner, id(&original, "folder_id")?).await?;
+    Ok(saved)
 }
 
 async fn publish_copy(

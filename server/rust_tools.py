@@ -17,6 +17,10 @@ NAMES = frozenset(
         "lumen_drive_folders",
         "lumen_storage_usage",
         "lumen_drive_create_folder",
+        "lumen_files_versions",
+        "lumen_drive_info",
+        "lumen_drive_edit",
+        "lumen_drive_copy",
     )
 )
 
@@ -29,10 +33,15 @@ def execute(task, name, arguments, call_id):
     from .desktop_app_tasks import lock
     from .service_tasks import guard
 
-    binary = Path(os.environ["LUMEN_RUST_TOOL_BINARY"])
-    if not binary.is_absolute():
-        raise RuntimeError("The native tool executable must be an absolute operator path")
+    if not task.get("id"):
+        from .assistant_tools import TOOLS
+
+        if not task.get("tool_device_id") or TOOLS[name]["writes"]:
+            raise HTTPException(403, "Änderungen benötigen einen Serverauftrag.")
+        return _run(name, dict(device=str(task["tool_device_id"]), name=name, arguments=arguments))
     with connection(task["actor_id"]) as db:
+        if name == "lumen_drive_copy":
+            db.execute("SET LOCAL idle_in_transaction_session_timeout='270s'")
         lock(db, task["id"])
         guard(db, task["id"], {"id": task["actor_id"]}, task["generation"], ("running",))
         receipt = db.execute(
@@ -42,32 +51,53 @@ def execute(task, name, arguments, call_id):
         ).fetchone()
         if not receipt or receipt["name"] != name or receipt["arguments"] != arguments:
             raise HTTPException(409, "Die Werkzeugquittung passt nicht zum aktiven Auftrag.")
-        env = {key: os.environ[key] for key in ("LUMEN_DATABASE_URL", "LUMEN_ORIGIN")}
-        invocation = json.dumps(
-            dict(task=str(task["id"]), call=str(call_id), generation=task["generation"])
-        ).encode()
-        with tempfile.TemporaryFile() as output:
-            subprocess.run(
-                [str(binary), "tool"],
-                input=invocation,
-                stdout=output,
-                stderr=subprocess.DEVNULL,
-                env=env,
-                check=True,
-                timeout=20,
-            )
-            output.seek(0)
-            raw = output.read(1024 * 1024 + 1)
-        if len(raw) > 1024 * 1024:
-            raise RuntimeError("Native tool response exceeds its bound")
-        reply = json.loads(raw)
-        if set(reply) == {"result"}:
-            return reply["result"]
-        if (
-            set(reply) == {"status", "detail"}
-            and isinstance(reply["status"], int)
-            and 400 <= reply["status"] <= 599
-            and isinstance(reply["detail"], str)
-        ):
-            raise HTTPException(reply["status"], reply["detail"])
-        raise RuntimeError("Invalid native tool response")
+        return _run(name, dict(task=str(task["id"]), call=str(call_id), generation=task["generation"]))
+
+
+def _run(name, invocation):
+    binary = Path(os.environ["LUMEN_RUST_TOOL_BINARY"])
+    if not binary.is_absolute():
+        raise RuntimeError("The native tool executable must be an absolute operator path")
+    env = {
+        key: os.environ[key]
+        for key in (
+            "LUMEN_DATABASE_URL",
+            "LUMEN_ORIGIN",
+            "LUMEN_DATA",
+            "LUMEN_SECRET_KEY",
+            "LUMEN_STORAGE_ROOTS",
+            "LUMEN_STORAGE_S3_ORIGINS",
+            "LUMEN_COMPOSE_SCRATCH",
+            "LUMEN_USER_QUOTA_BYTES",
+            "TMPDIR",
+        )
+        if key in os.environ
+    }
+    encoded = json.dumps(invocation).encode()
+    if len(encoded) > 8192:
+        raise HTTPException(422, "Ungültige Werkzeugparameter.")
+    with tempfile.TemporaryFile() as output:
+        subprocess.run(
+            [str(binary), "tool"],
+            input=encoded,
+            stdout=output,
+            stderr=subprocess.DEVNULL,
+            env=env,
+            check=True,
+            timeout=260 if name == "lumen_drive_copy" else 20,
+        )
+        output.seek(0)
+        raw = output.read(1024 * 1024 + 1)
+    if len(raw) > 1024 * 1024:
+        raise RuntimeError("Native tool response exceeds its bound")
+    reply = json.loads(raw)
+    if set(reply) == {"result"}:
+        return reply["result"]
+    if (
+        set(reply) == {"status", "detail"}
+        and isinstance(reply["status"], int)
+        and 400 <= reply["status"] <= 599
+        and isinstance(reply["detail"], str)
+    ):
+        raise HTTPException(reply["status"], reply["detail"])
+    raise RuntimeError("Invalid native tool response")

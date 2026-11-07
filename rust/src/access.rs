@@ -80,8 +80,13 @@ impl From<sqlx::Error> for Error {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Device {
     Browser,
+    /// Local receipt-bound worker; never produced by an HTTP identity extractor.
+    Worker,
     Mobile(Uuid),
-    Desktop { id: Uuid, app: String },
+    Desktop {
+        id: Uuid,
+        app: String,
+    },
     Paired(Uuid),
 }
 
@@ -109,9 +114,22 @@ pub enum Scope<'a> {
 pub struct RequestTransaction {
     pub session: Session,
     transaction: Transaction<'static, Postgres>,
+    automation_origin: Vec<String>,
 }
 
 impl RequestTransaction {
+    pub(crate) fn event_payload(&self, mut payload: serde_json::Value) -> serde_json::Value {
+        if let Some(object) = payload.as_object_mut() {
+            object.remove("automation_origin");
+            if !self.automation_origin.is_empty() {
+                object.insert(
+                    "automation_origin".into(),
+                    serde_json::json!(self.automation_origin),
+                );
+            }
+        }
+        payload
+    }
     /// Resolve only a file already visible to this actor; never accept caller-chosen storage locators.
     pub(crate) async fn file_storage(
         &mut self,
@@ -346,6 +364,7 @@ impl Database {
         Ok(RequestTransaction {
             session,
             transaction: tx,
+            automation_origin: vec![],
         })
     }
 
@@ -494,6 +513,7 @@ impl Database {
         Ok(RequestTransaction {
             session,
             transaction: tx,
+            automation_origin: vec![],
         })
     }
 

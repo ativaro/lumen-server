@@ -176,6 +176,7 @@ pub(crate) async fn event(
     kind: &str,
     payload: Value,
 ) -> Result<(), ApiError> {
+    let payload = tx.event_payload(payload);
     sqlx::query(
         "INSERT INTO events(data_owner,kind,payload) VALUES($1::text::lumen_data_owner,$2,$3)",
     )
@@ -245,6 +246,9 @@ pub(crate) async fn handle(
     let result = if folder {
         edit_folder(&mut tx, identity, &body, bridge).await?
     } else {
+        if !bridge {
+            file_read::authorize(&mut tx, identity.ok_or_else(invalid)?, false).await?;
+        }
         edit_file(
             &mut tx,
             identity.ok_or_else(invalid)?,
@@ -259,7 +263,7 @@ pub(crate) async fn handle(
     Ok(Json(result))
 }
 
-async fn edit_file(
+pub(crate) async fn edit_file(
     tx: &mut RequestTransaction,
     identity: Uuid,
     body: &Value,
@@ -267,9 +271,6 @@ async fn edit_file(
     favorite: bool,
     origin: &str,
 ) -> Result<Value, ApiError> {
-    if !bridge {
-        file_read::authorize(tx, identity, false).await?;
-    }
     let (owner, initial) = row(tx, identity, false, false).await?;
     if initial["purpose"] != "user" {
         return Err(ApiError(

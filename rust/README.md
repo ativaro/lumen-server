@@ -217,6 +217,32 @@ elapsed-time stability or independent human review. No test hook ships in the bi
 
 ## R08 storage and uploads (source qualified, not deployed)
 
+Nine Drive agent tools share the native API domain functions. The fixed local
+`lumen-backend tool` entry reads bounded JSON from stdin and returns bounded JSON;
+it never listens on a network socket. A task call contains only its saved task ID,
+receipt ID and generation. Identity, destination, tool, parameters and automation
+origin come from that receipt/task, under RLS and live lease/device checks. The
+Python dispatcher still owns unported origin/policy checks and retains their
+fences. Its operator-only `LUMEN_RUST_TOOL_BINARY` selects this qualified source
+path; an installed-binary failure never retries the Python function. Packaging
+and the final removal of the old tool bodies are not yet complete.
+
+The existing read-only MCP catalogue has no queued task. Its separate local
+reader envelope uses the authenticated caller's saved device and a fixed read
+allowlist. It resolves the account from that device and never creates fake tasks,
+sessions or receipts. Neither envelope is a public authentication protocol: the
+trusted local caller's database credentials authorize the process boundary, not
+knowledge of a task, receipt or device UUID. Write tools cannot enter reader mode.
+Browser, Mobile and native reader behavior and result-artifact provenance remain
+distinct; the internal worker identity cannot be produced by the HTTP extractor.
+
+`tests/test_rust_tools.py` exercises all nine tools, a real worker, all six MCP
+reads, audience restrictions, Mobile expiry, original-byte copy/readback, exact
+retry, stale revisions, uncertain failures without fallback, and automation
+origin propagation. The combined tool/file/copy/edit/API run passed 85 cases.
+Local process overhead is bounded in the tests but is not a production speedup
+measurement. No provider or personal account was used.
+
 `POST /api/files` has a native Browser/Mobile implementation;
 `POST /bridge/drive/upload` uses the same publisher with a paired-device identity
 and its required request ID, digest and replacement revision. It streams the

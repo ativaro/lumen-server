@@ -44,12 +44,7 @@ pub(crate) async fn read(
     let expected = binding(&mut request, identity).await?;
     let (row, bound) = file(&mut request, identity, expected, database.origin()).await?;
     let value = match path {
-        "/api/files/{identity}/versions" if bound => json!([public(row)]),
-        "/api/files/{identity}/versions" => {
-            let rows = sqlx::query_scalar::<_,SqlJson<Value>>("SELECT to_jsonb(f)||jsonb_build_object('can_write',coalesce(lumen_data_role(f.data_owner) IN ('manager','editor'),false) OR f.family IN(SELECT family FROM lumen_drive_shared_families(true))) FROM files f WHERE family=$1 AND data_owner=(SELECT data_owner FROM files WHERE id=$2) ORDER BY version DESC")
-                .bind(uuid(&row,"family")?).bind(identity).fetch_all(request.connection()).await?;
-            json!(rows.into_iter().map(|r| public(r.0)).collect::<Vec<_>>())
-        }
+        "/api/files/{identity}/versions" => versions(&mut request, row, bound).await?,
         "/api/files/{identity}/activity" => {
             let rows = sqlx::query_scalar::<_,SqlJson<Value>>("SELECT jsonb_build_object('kind',kind,'created',created) FROM events WHERE data_owner=(SELECT data_owner FROM files WHERE id=$1) AND kind LIKE 'file.%' AND (payload->>'family'=$2 OR payload->>'id' IN(SELECT id::text FROM files WHERE family=$3 AND data_owner=(SELECT data_owner FROM files WHERE id=$1))) ORDER BY id DESC LIMIT 50")
                 .bind(identity).bind(row["family"].as_str()).bind(uuid(&row,"family")?).fetch_all(request.connection()).await?;
@@ -94,6 +89,21 @@ pub(crate) async fn read(
     same_binding(&mut request, identity, expected).await?;
     request.commit().await?;
     Ok(Json(value))
+}
+
+pub(crate) async fn versions(
+    request: &mut RequestTransaction,
+    row: Value,
+    bound: bool,
+) -> Result<Value, ApiError> {
+    if bound {
+        return Ok(json!([public(row)]));
+    }
+    let rows = sqlx::query_scalar::<_,SqlJson<Value>>("SELECT to_jsonb(f)||jsonb_build_object('can_write',coalesce(lumen_data_role(f.data_owner) IN ('manager','editor'),false) OR f.family IN(SELECT family FROM lumen_drive_shared_families(true))) FROM files f WHERE family=$1 AND data_owner=(SELECT data_owner FROM files WHERE id=$2) ORDER BY version DESC")
+        .bind(uuid(&row,"family")?).bind(uuid(&row,"id")?).fetch_all(request.connection()).await?;
+    Ok(json!(
+        rows.into_iter().map(|r| public(r.0)).collect::<Vec<_>>()
+    ))
 }
 
 pub(crate) async fn authorize(
