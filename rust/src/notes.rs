@@ -7,8 +7,10 @@ use crate::{
 };
 use axum::{
     Json,
+    body::{Body, Bytes},
     extract::{Path, Query, Request, State},
     http::{HeaderMap, Method, StatusCode, Uri},
+    response::Response,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -21,6 +23,7 @@ use std::{
 use uuid::Uuid;
 
 static BODIES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+static PAGES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
 pub(crate) async fn history(
     State(db): State<Database>,
@@ -85,8 +88,16 @@ pub(crate) async fn trash(
     State(db): State<Database>,
     uri: Uri,
     headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Response, ApiError> {
     reject_retired_scope(&uri)?;
+    db.begin(&headers, &Method::GET, Scope::Area("notes"))
+        .await?
+        .commit()
+        .await?;
+    let slot = tokio::time::timeout(Duration::from_secs(2), PAGES.acquire())
+        .await
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, crate::task_read::BUSY))?
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, crate::task_read::BUSY))?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("notes"))
         .await?;
@@ -101,22 +112,31 @@ pub(crate) async fn trash(
     if !(0..=5000).contains(&offset) {
         return Err(invalid());
     }
-    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar(r#"
-        SELECT to_jsonb(d)||jsonb_build_object('can_write',lumen_data_role(d.data_owner) IN ('manager','editor'),
+    let rows:Vec<(Uuid,SqlJson<Value>)>=sqlx::query_as(r#"
+        SELECT d.id,to_jsonb(d)||jsonb_build_object('can_write',lumen_data_role(d.data_owner) IN ('manager','editor'),
           'title',coalesce(nullif(d.title,''),v.title,'Gelöschte Notiz'),'body',coalesce(nullif(d.body,''),v.body,''),
           'restorable',v.title IS NOT NULL)
         FROM documents d LEFT JOIN LATERAL(SELECT title,body FROM note_versions WHERE document_id=d.id ORDER BY revision DESC LIMIT 1) v ON true
         WHERE d.kind='note' AND d.deleted ORDER BY d.updated DESC,d.id LIMIT 100 OFFSET $1
     "#).bind(offset).fetch_all(tx.connection()).await?;
     tx.commit().await?;
+    let ids: Vec<_> = rows.iter().map(|(id, _)| *id).collect();
     let result = tokio::task::spawn_blocking(move || {
-        rows.into_iter()
-            .map(|row| {
+        let result = rows
+            .into_iter()
+            .map(|(_, row)| {
                 let mut row = crate::file_read::public(row.0);
                 row["tags"] = json!(crate::note_tags::tags(row["body"].as_str().unwrap_or("")));
                 row
             })
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>();
+        let encoded = serde_json::to_vec(&result).map_err(|_| {
+            ApiError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Notizen konnten nicht verarbeitet werden.",
+            )
+        })?;
+        Ok::<_, ApiError>((encoded, slot))
     })
     .await
     .map_err(|_| {
@@ -124,12 +144,64 @@ pub(crate) async fn trash(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Notizen konnten nicht verarbeitet werden.",
         )
-    })?;
-    db.begin(&headers, &Method::GET, Scope::Area("notes"))
-        .await?
-        .commit()
+    })??;
+    page_visible(&db, &headers, &ids).await?;
+    let (encoded, slot) = result;
+    let length = encoded.len();
+    let (send, receive) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(2);
+    tokio::spawn(async move {
+        let _slot = slot;
+        let transfer = async {
+            for chunk in encoded.chunks(64 * 1024) {
+                if send.is_closed() {
+                    return;
+                }
+                if page_visible(&db, &headers, &ids).await.is_err() {
+                    let _ = send.try_send(Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "Notizfreigabe nicht mehr gültig.",
+                    )));
+                    return;
+                }
+                if send.send(Ok(Bytes::copy_from_slice(chunk))).await.is_err() {
+                    return;
+                }
+            }
+        };
+        if tokio::time::timeout(Duration::from_secs(30), transfer)
+            .await
+            .is_err()
+        {
+            let _ = send.try_send(Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "Notizübertragung abgelaufen.",
+            )));
+        }
+    });
+    Ok(Response::builder()
+        .header("content-type", "application/json")
+        .header("cache-control", "no-store")
+        .header("content-length", length)
+        .body(Body::from_stream(
+            tokio_stream::wrappers::ReceiverStream::new(receive),
+        ))
+        .expect("constant response headers"))
+}
+
+async fn page_visible(db: &Database, headers: &HeaderMap, ids: &[Uuid]) -> Result<(), ApiError> {
+    let mut tx = db
+        .begin(headers, &Method::GET, Scope::Area("notes"))
         .await?;
-    Ok(Json(json!(result)))
+    let count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM documents WHERE kind='note' AND id=ANY($1)")
+            .bind(ids)
+            .fetch_one(tx.connection())
+            .await?;
+    if count != ids.len() as i64 {
+        return Err(crate::access::Error::Scope.into());
+    }
+    tx.commit().await?;
+    Ok(())
 }
 
 #[derive(Deserialize)]
