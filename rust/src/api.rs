@@ -58,6 +58,18 @@ pub fn router(database: Database) -> Router {
     Router::new()
         .route("/readyz", get(ready))
         .route(
+            "/api/project-collections",
+            get(crate::project_collections::list).head(not_allowed),
+        )
+        .route(
+            "/bridge/project-collections",
+            get(crate::project_collections::list).head(not_allowed),
+        )
+        .route(
+            "/bridge/projects",
+            get(crate::project_collections::list).head(not_allowed),
+        )
+        .route(
             "/api/documents",
             get(crate::documents::list)
                 .post(crate::document_write::create)
