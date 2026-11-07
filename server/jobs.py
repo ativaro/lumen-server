@@ -308,6 +308,7 @@ def lock_photo_source(db, kind, identity, owner):
         return
     from .photos import ELIGIBLE
 
+    db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(owner),))
     source = db.execute(
         "SELECT lumen_data_role(f.data_owner) IN ('manager','editor') AS can_write "
         "FROM files f WHERE f.id=%s AND f.data_owner=%s AND " + ELIGIBLE + " FOR SHARE OF f",
@@ -335,6 +336,8 @@ def submit(body, user, *, transaction=None, snapshots=None, native_code=False):
             project_chat.lock(db,parent_scope)
             project_chat.inputs(db,parent_scope,body,user)
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("task-user:" + str(user["id"]),))
+        if body.kind in ("photo_process", "photo_analyze", "photo_edit", "photo_ocr"):
+            db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("task-space:" + str(body.data_owner),))
         db.execute(
             "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("task-owner:" + str(body.data_owner),)
         )

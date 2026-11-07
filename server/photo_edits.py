@@ -1,20 +1,14 @@
 """Immutable photo variants; originals and saved recipes are never overwritten."""
 
-import hashlib
-import io
 from uuid import UUID, uuid5
 
 from fastapi import APIRouter, Depends
-from psycopg.types.json import Jsonb
 from pydantic import BaseModel
 
 from .auth import current_user
-from .content import event
 from .db import connection
-from .files import check_folder, check_quota
 from .photo_recipe import Recipe
 from .photos import ELIGIBLE, original
-from .storage import Objects, target
 
 router = APIRouter(prefix="/api/photos")
 
@@ -80,67 +74,6 @@ def listing(identity: UUID, user=Depends(current_user)):
 
 def output_id(task):
     return uuid5(UUID(str(task["id"])), f"photo-variant:{task['generation']}")
-
-
-def publish(db, task, processed):
-    from .photo_jobs import publish as publish_preview
-
-    content = processed["variant"]
-    check_quota(db, task["data_owner"], len(content))
-    source = db.execute(
-        "SELECT * FROM files f WHERE f.id=%s AND f.data_owner=%s AND " + ELIGIBLE + " FOR UPDATE",
-        (task["media_file"], task["data_owner"]),
-    ).fetchone()
-    if not source:
-        raise RuntimeError("Das Ausgangsfoto wurde inzwischen entfernt oder ersetzt.")
-    check_folder(db, task["data_owner"], source["folder_id"])
-    identity = output_id(task)
-    destination = target(category="photos")
-    Objects(destination).put(str(identity), io.BytesIO(content))
-    stem = source["name"].rsplit(".", 1)[0][:120] + " – bearbeitet"
-    name = stem + ".png"
-    for number in range(2, 1002):
-        if not db.execute(
-            "SELECT 1 FROM files WHERE data_owner=%s AND folder_id IS NOT DISTINCT FROM %s AND name=%s AND current AND NOT trashed",
-            (task["data_owner"], source["folder_id"], name),
-        ).fetchone():
-            break
-        name = f"{stem} {number}.png"
-    else:
-        raise RuntimeError("Zu viele gleichnamige Varianten. Bitte vorhandene Varianten umbenennen.")
-    db.execute(
-        """INSERT INTO files(id,data_owner,author_id,name,mime,size,sha256,family,
-        storage_target,purpose,saved_from,folder_id) VALUES(%s,%s,%s,%s,'image/png',%s,%s,%s,%s,'user',%s,%s)""",
-        (
-            identity,
-            task["data_owner"],
-            task["actor_id"],
-            name,
-            len(content),
-            hashlib.sha256(content).hexdigest(),
-            identity,
-            destination["id"],
-            source["id"],
-            source["folder_id"],
-        ),
-    )
-    db.execute(
-        "INSERT INTO photo_variants(file_id,data_owner,source_id,task_id,recipe) VALUES(%s,%s,%s,%s,%s)",
-        (
-            identity,
-            task["data_owner"],
-            source["id"],
-            task["id"],
-            Jsonb(
-                {
-                    **task["photo_recipe"],
-                    **({"models": processed["models"]} if processed.get("models") else {}),
-                }
-            ),
-        ),
-    )
-    publish_preview(db, {**task, "media_file": identity}, processed)
-    event(db, task["data_owner"], "file.created", {"id": str(identity)})
 
 
 def cleanup(identity):

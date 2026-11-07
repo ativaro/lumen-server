@@ -111,12 +111,13 @@ def test_publication_and_unavailable_folder_fail_closed(monkeypatch, tmp_path):
     space = private_owner(user)
     root_id = configure(owner, space)
     photo = put(owner, space, 'Pending.png', photos='true').json()
-    task = {'data_owner': private_owner(user), 'media_file': photo['id']}
+    from photo_fixtures import running_photo
+    monkeypatch.setattr(photo_analysis,'ready',lambda:True)
+    preview=running_photo(owner,photo);analysis=running_photo(owner,photo,'photo_analyze')
+    processed=photo_jobs.process(preview,lambda:None,lambda _:None)
     settings(owner, space, enabled=False, folder_id=root_id).raise_for_status()
-    for publish in (photo_jobs.publish, photo_analysis.publish):
-        with pytest.raises(RuntimeError):
-            with connection(user['id']) as db:
-                publish(db, task, {})
+    for task,data,model in ((preview,processed,None),(analysis,None,{'faces':[],'categories':[]})):
+        with pytest.raises(RuntimeError):photo_jobs.finish(task,data,analysis=model)
     # A lost/trashed configured folder must not expand the library to all Drive images.
     empty = folder(owner, space, 'Empty')
     settings(owner, space, enabled=True, folder_id=empty['id']).raise_for_status()

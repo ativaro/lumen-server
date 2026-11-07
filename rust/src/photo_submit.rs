@@ -265,6 +265,8 @@ async fn source(
     for lock in [
         format!("task-user:{}", tx.session.id),
         format!("task-space:{}", owner.key()),
+        format!("task-owner:{}", owner.key()),
+        owner.key(),
     ] {
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
             .bind(lock)

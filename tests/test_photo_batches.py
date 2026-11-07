@@ -1,3 +1,4 @@
+from photo_fixtures import seed_previews
 """Batched thumbnails retain original, variant, task and live-session authority."""
 import asyncio
 import json
@@ -120,12 +121,11 @@ def test_mobile_area_and_hidden_task_binding_are_not_bypassed(monkeypatch,tmp_pa
 
 def test_revoke_during_large_frame_stops_before_its_remaining_bytes(monkeypatch,tmp_path):
     from uuid import uuid4
-    from server import photo_jobs
     from photo_fixtures import private_owner
     monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
     owner,user=account();first,_,_=prepared(owner,user)
     with connection() as db:
-        photo_jobs.publish(db,dict(id=uuid4(),generation=1,media_file=first['id'],data_owner=private_owner(user),actor_id=user['id']),
+        seed_previews(db,dict(id=uuid4(),generation=1,media_file=first['id'],data_owner=private_owner(user),actor_id=user['id']),
                            {'metadata':{'width':16,'height':12},'images':{'thumbnail':b'x'*(300*1024),'preview':b'x'*(300*1024)}})
     async def read():
         req=request(owner);response=photo_batches.response([UUID(first['id'])],req,current_user(req));iterator=response.body_iterator
@@ -162,7 +162,7 @@ def test_snapshot_coalesces_authority_and_metadata_into_one_read(monkeypatch,tmp
 def test_large_catalogue_only_checks_requested_file_rows(monkeypatch,tmp_path):
     from contextlib import contextmanager
     from photo_fixtures import private_owner
-    from server.photo_jobs import publish
+    from photo_fixtures import seed_previews
     from test_photo_cache import JPEG
     from test_photos import upload
     from test_file_binding_roundtrips import CountQueries
@@ -173,7 +173,7 @@ def test_large_catalogue_only_checks_requested_file_rows(monkeypatch,tmp_path):
     for i in range(32):
         source=upload(owner,private_owner(user),f'Batch {i}.png');ids.append(UUID(source['id']))
         with connection() as db:
-            publish(db,dict(id=uuid4(),generation=1,media_file=source['id'],data_owner=private_owner(user),actor_id=user['id']),
+            seed_previews(db,dict(id=uuid4(),generation=1,media_file=source['id'],data_owner=private_owner(user),actor_id=user['id']),
                     dict(metadata={'width':16,'height':12},images={'thumbnail':JPEG,'preview':JPEG}))
     with connection() as db:
         db.execute("""INSERT INTO files(id,family,data_owner,author_id,name,mime,size,sha256)

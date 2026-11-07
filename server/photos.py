@@ -356,6 +356,8 @@ def processing_original(db, identity, user, revision=None):
         raise HTTPException(403, "Dieser Bereich ist nicht freigegeben.")
     db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("task-user:" + str(user["id"]),))
     db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("task-space:" + str(photo["data_owner"]),))
+    db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("task-owner:" + str(photo["data_owner"]),))
+    db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(photo["data_owner"]),))
     photo = db.execute(
         "SELECT f.*,lumen_data_role(f.data_owner) IN ('manager','editor') AS can_write FROM files f WHERE f.id=%s AND f.data_owner=%s AND " + ELIGIBLE + " FOR SHARE OF f",
         (identity, photo["data_owner"]),

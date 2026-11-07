@@ -1,3 +1,4 @@
+from photo_fixtures import seed_previews
 """Same accounts, originals and filters at both gallery boundaries."""
 
 from uuid import uuid4
@@ -8,10 +9,12 @@ from test_auth import account
 from test_mobile_scopes import paired_mobile
 from test_photos import upload, start
 from test_rust_api import auth
-from test_photo_import import source as import_source
-from test_ownership_migrations import legacy_database
+import test_photo_import
+import test_ownership_migrations
 
 pytest_plugins = ("test_rust_api",)
+import_source = test_photo_import.source
+legacy_database = test_ownership_migrations.legacy_database
 
 
 def test_gallery_pages_filters_and_revocation(rust_server):
@@ -163,7 +166,6 @@ def test_batch_bytes_and_authority(rust_server):
 
 
 def test_logout_in_the_middle_of_large_thumbnail_batch(rust_server):
-    from server import photo_jobs
     from server.db import connection
 
     owner, user = account()
@@ -173,7 +175,7 @@ def test_logout_in_the_middle_of_large_thumbnail_batch(rust_server):
         f = upload(owner, private_owner(user), f"batch-large-{idx}.png")
         ids.append(f["id"])
         with connection() as db:
-            photo_jobs.publish(
+            seed_previews(
                 db,
                 {
                     "id": uuid4(),
@@ -537,7 +539,7 @@ def test_native_bulk_reader_can_reference_but_cannot_change_shared_originals(rus
 
 def test_native_similar_photos_matches_rank_bounds_and_visibility(rust_server):
     from server.db import connection
-    from server.photo_jobs import publish
+    from photo_fixtures import seed_previews
     from test_photo_cache import JPEG
     from test_photo_similarity import annotated_image
 
@@ -558,7 +560,7 @@ def test_native_similar_photos_matches_rank_bounds_and_visibility(rust_server):
     with connection() as db:
         for n, photo in enumerate(photos):
             metadata = {"width": 320, "height": 240, "comparison_version": 1, "comparison_hash": "0" * 128 if photo == source else "1" * (n % 4) + "0" * (128 - n % 4)}
-            publish(db, dict(id=uuid4(), generation=1, media_file=photo["id"], data_owner=private_owner(user), actor_id=user["id"]), {"metadata": metadata, "images": dict(thumbnail=JPEG, preview=JPEG)})
+            seed_previews(db, dict(id=uuid4(), generation=1, media_file=photo["id"], data_owner=private_owner(user), actor_id=user["id"]), {"metadata": metadata, "images": dict(thumbnail=JPEG, preview=JPEG)})
     result = compare()
     assert result["prepared"] and result["comparable"] and result["more"] and len(result["items"]) == 30
     assert [p["difference"] for p in result["items"]] == sorted(p["difference"] for p in result["items"])
@@ -869,7 +871,7 @@ def test_native_ocr_request_keeps_receipt_worker_result_and_source_checks(rust_s
     execute(created.json()["id"])
     replay = rust_server.post(path, json=body, headers=auth(owner))
     assert replay.status_code == 200 and replay.json() == owner.post(path, json=body).json()
-    assert replay.json()["state"] == "completed" and "Lumen Workshop" in replay.json()["result"]
+    assert replay.json()["state"] == "completed" and "Lumen Workshop" in replay.json()["result"], replay.json().get("error")
     assert rust_server.post(path, json=body, headers=auth(other)).status_code == 404
     second = upload(owner, private_owner(user), "Other.png")
     assert rust_server.post("/api/photos/" + second["id"] + "/text", json=body, headers=auth(owner)).status_code == 409
@@ -913,7 +915,9 @@ def test_native_preview_requests_keep_receipts_legacy_retry_and_worker_handoff(r
     execute(identity)
     replay = rust_server.post(path + "/process", json=body, headers=auth(owner))
     assert replay.status_code == 200 and replay.json() == owner.post(path + "/process", json=body).json()
-    assert replay.json()["state"] == "completed"
+    assert replay.json()["state"] == "completed", replay.json().get("error")
+    artifact = owner.get("/api/files/" + replay.json()["artifact_id"] + "/content")
+    assert artifact.status_code == 200 and artifact.content == replay.json()["result"].encode()
     assert rust_server.post(path + "/prepare", json={"revision": 1}, headers=auth(owner)).json() == {"ready": True, "task": None}
     changed = owner.patch("/api/files/" + photo["id"], json={"name": "Renamed.png", "folder_id": photo["folder_id"], "revision": 1, "trashed": False})
     assert changed.status_code == 200, changed.text
@@ -1064,7 +1068,6 @@ def test_native_foreground_analysis_shares_receipts_and_publishes(monkeypatch, t
 
 def test_native_analysis_rechecks_shared_rights_and_missing_models(monkeypatch, tmp_path, request):
     from photo_fixtures import set_role
-    from server import photo_analysis
     owner,user=account();guest,other=account();project=shared_library(owner,other)
     photo=upload(owner,project);path='/api/photos/discover/analyze/'+photo['id'];body={'request_id':str(uuid4())}
     monkeypatch.setenv('LUMEN_PHOTO_MODELS',str(tmp_path/'unconfigured'))
@@ -1349,3 +1352,21 @@ def test_native_ocr_note_preserves_source_receipt_path_and_revocation(rust_serve
         assert rust_server.post(route,json={**body,'request_id':str(uuid4()),'collection':collection},headers=auth(owner)).status_code==422
     with connection() as db:db.execute('UPDATE files SET trashed=true WHERE id=%s',(photo['id'],))
     assert rust_server.post(route,json={**body,'request_id':str(uuid4())},headers=auth(owner)).status_code==409
+
+
+def test_native_lock_withdraws_generated_ocr_reports_alongside_plaintext(rust_server):
+    from test_photo_locked import config,envelope
+    from pathlib import Path
+    from server.worker import execute
+    from server.db import connection
+    owner,user=account();photo=upload(owner,private_owner(user),data=Path('tests/fixtures/photo-ocr.png').read_bytes())
+    task=owner.post('/api/photos/'+photo['id']+'/text',json={'request_id':str(uuid4())});task.raise_for_status();execute(task.json()['id'])
+    done=owner.get('/api/tasks/'+task.json()['id']).json();assert done['state']=='completed',done.get('error')
+    report=done['artifact_id'];assert 'Lumen Workshop' in owner.get('/api/files/'+report+'/content').text
+    owner.post('/api/photos/locked',json=config()).raise_for_status();path='/api/photos/locked/assets/'+str(uuid4())
+    owner.put(path,content=envelope(),headers={'Content-Type':'application/octet-stream'}).raise_for_status()
+    moved=rust_server.post(path+'/move-in',json={'source_id':photo['id'],'sha256':photo['sha256'],'revision':photo['revision']},headers=auth(owner));assert moved.status_code==200,moved.text
+    assert owner.get('/api/files/'+report+'/content').status_code==404
+    current=owner.get('/api/tasks/'+done['id']).json();assert current['result']=='' and current['artifact_id'] is None
+    with connection() as db:
+        row=db.execute('SELECT size,purpose FROM files WHERE id=%s',(report,)).fetchone();assert row['size']==0 and row['purpose']=='photo_locked'

@@ -56,3 +56,29 @@ def project_album(client,target,title):
         db.execute('INSERT INTO photo_albums(id,data_owner,title) VALUES(%s,%s,%s)',(identity,target,title))
     response=client.get('/api/photos/albums/'+str(identity));assert response.status_code==200,response.text
     return response.json()
+
+
+def seed_previews(db, task, processed):
+    """Seed opaque transfer fixtures; actual publication is tested with durable native jobs."""
+    import hashlib
+    import io
+    from psycopg.types.json import Jsonb
+    from server.storage import Objects,target
+    destination=target(category='photos');ids=[]
+    for kind in ('thumbnail','preview'):
+        identity=uuid4();payload=processed['images'][kind]
+        Objects(destination).put(str(identity),io.BytesIO(payload))
+        db.execute("INSERT INTO files(id,data_owner,author_id,name,mime,size,sha256,family,storage_target,purpose,saved_from) VALUES(%s,%s,%s,%s,'image/webp',%s,%s,%s,%s,'photo_preview',%s)",
+                   (identity,task['data_owner'],task['actor_id'],kind+'.webp',len(payload),hashlib.sha256(payload).hexdigest(),identity,destination['id'],task['media_file']))
+        ids.append(identity)
+    metadata=processed['metadata']
+    db.execute("INSERT INTO photos(file_id,data_owner,thumbnail_id,preview_id,width,height,metadata,processor_version) VALUES(%s,%s,%s,%s,%s,%s,%s,1) ON CONFLICT(file_id) DO UPDATE SET thumbnail_id=excluded.thumbnail_id,preview_id=excluded.preview_id,width=excluded.width,height=excluded.height,metadata=excluded.metadata,processed_at=now()",
+               (task['media_file'],task['data_owner'],*ids,metadata['width'],metadata['height'],Jsonb(metadata)))
+
+
+def running_photo(client, source, kind='photo_process'):
+    route=('/api/photos/discover/analyze/' + source['id'] if kind=='photo_analyze'
+           else '/api/photos/'+source['id']+'/process')
+    task=client.post(route,json={'request_id':str(uuid4())});assert task.status_code==200,task.text
+    with connection() as db:
+        return db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '60 seconds' WHERE id=%s RETURNING *",(task.json()['id'],)).fetchone()

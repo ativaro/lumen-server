@@ -163,8 +163,7 @@ def test_move_in_removes_plaintext_routes_and_move_out_checks_destination(monkey
 def test_move_in_revokes_previews_and_rejects_versions_readers_and_active_jobs(monkeypatch, tmp_path):
     from test_photos import start
     from server.db import connection
-    from server.photo_jobs import publish
-    from server.files import open_content
+    from photo_fixtures import seed_previews
     from server.storage import collect_deleted
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     # This case publishes synthetic worker output below; it invokes no image converter.
@@ -191,7 +190,7 @@ def test_move_in_revokes_previews_and_rejects_versions_readers_and_active_jobs(m
     assert owner.post(route+'/move-in',json=body(source)).status_code==409
     with connection() as db:
         task=db.execute('SELECT * FROM tasks WHERE id=%s',(task['id'],)).fetchone()
-        publish(db, task, {'metadata':{'width':2,'height':2},'images':{'thumbnail':b'thumb','preview':b'preview'}})
+        seed_previews(db, task, {'metadata':{'width':2,'height':2},'images':{'thumbnail':b'thumb','preview':b'preview'}})
         db.execute("UPDATE tasks SET state='completed' WHERE id=%s",(task['id'],))
         preview=db.execute('SELECT * FROM photos WHERE file_id=%s',(source['id'],)).fetchone()
     assert owner.get('/api/files/'+str(preview['preview_id'])+'/content').status_code==200
@@ -200,14 +199,18 @@ def test_move_in_revokes_previews_and_rejects_versions_readers_and_active_jobs(m
     for identity in (source['id'],preview['thumbnail_id'],preview['preview_id']):
         assert owner.get('/api/files/'+str(identity)+'/content').status_code==404
         assert reader.get('/api/files/'+str(identity)+'/content').status_code==404
+    from server import photo_jobs
+    import io
+    from PIL import Image
+    out=io.BytesIO();Image.new('RGB',(2,2),'blue').save(out,format='WEBP');payload=out.getvalue()
     with connection() as db:
         assert not db.execute('SELECT 1 FROM photos WHERE file_id=%s',(source['id'],)).fetchone()
         task=db.execute('SELECT * FROM tasks WHERE id=%s',(task['id'],)).fetchone()
-        try:
-            publish(db, task, {'metadata':{'width':2,'height':2},'images':{'thumbnail':b'thumb','preview':b'preview'}})
-            assert False, 'late worker must not republish plaintext'
-        except RuntimeError:
-            pass
+    import pytest
+    with pytest.raises(RuntimeError):
+        photo_jobs.finish(task,{'metadata':{'width':2,'height':2},'images':{'thumbnail':payload,'preview':payload}})
+    with connection() as db:
+        assert not db.execute('SELECT 1 FROM photos WHERE file_id=%s',(source['id'],)).fetchone()
     collect_deleted()
     assert owner.get(route+'/content').content==envelope()
 

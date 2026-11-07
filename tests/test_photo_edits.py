@@ -126,7 +126,6 @@ def test_edit_keeps_source_recipe_preview_and_task_controls(monkeypatch, tmp_pat
 
 
 def test_edit_failure_rolls_back_variant_and_collects_bytes(monkeypatch, tmp_path, isolated_database):
-    from server import photo_jobs
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
@@ -134,17 +133,20 @@ def test_edit_failure_rolls_back_variant_and_collects_bytes(monkeypatch, tmp_pat
     route = f"/api/photos/{source['id']}/variants"
     task = owner.post(route, json={"request_id": str(uuid4()), "recipe": {"rotation": 2}}).json()
 
-    def fail(*args):
-        raise RuntimeError("Synthetic preview storage failure")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(photo_jobs, "publish", fail)
+    with connection() as db:
+        db.execute("CREATE FUNCTION photo_edit_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'Synthetic preview publication failure'; END $$")
+        db.execute("CREATE TRIGGER photo_edit_failure BEFORE INSERT ON photos FOR EACH ROW EXECUTE FUNCTION photo_edit_failure()")
+    try:
         execute(task["id"])
+    finally:
+        with connection() as db:
+            db.execute("DROP TRIGGER photo_edit_failure ON photos")
+            db.execute("DROP FUNCTION photo_edit_failure()")
     assert owner.get("/api/tasks/" + task["id"]).json()["state"] == "failed"
     assert owner.get(route).json() == []
     assert owner.get("/api/files/" + source["id"] + "/content").content == png()
     with connection() as db:
-        assert db.execute("SELECT count(*) AS n FROM storage_gc").fetchone()["n"] == 1
+        assert db.execute("SELECT count(*) AS n FROM storage_gc").fetchone()["n"] == 3
         assert db.execute("SELECT count(*) AS n FROM files WHERE purpose='user'").fetchone()["n"] == 1
 
 

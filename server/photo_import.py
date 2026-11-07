@@ -290,20 +290,7 @@ def process(task, check, progress):
         try:
             data = photo_jobs.process(preview_task, check, progress)
             check()
-            with connection(user["id"]) as db:
-                valid = db.execute(
-                    "SELECT id FROM tasks WHERE id=%s AND generation=%s AND state='running' AND lease_until>now() FOR UPDATE",
-                    (task["id"], task["generation"]),
-                ).fetchone()
-                if not valid:
-                    raise RuntimeError("Auftrag abgebrochen.")
-                photo_jobs.publish(
-                    db, {**preview_task, "id": uuid5(UUID(str(task["id"])), str(file_id))}, data
-                )
-                db.execute(
-                    "UPDATE photo_import_items SET error='' WHERE import_id=%s AND file_id=%s",
-                    (row["id"], file_id),
-                )
+            photo_jobs.finish(task, data, import_file=file_id)
         except (HTTPException, RuntimeError):
             check()
             with connection(user["id"]) as db:

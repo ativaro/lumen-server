@@ -4,11 +4,7 @@ import math
 import os
 from pathlib import Path
 import tempfile
-from uuid import uuid4
-from psycopg.types.json import Jsonb
-from .content import event
 from .photos import original
-from .photo_formats import SQL_MIMES
 from .files import open_content
 from .photo_jobs import root, run_codec
 from .photo_categories import CATEGORIES
@@ -89,57 +85,3 @@ def process(task, check, progress):
             verified_copy(source, out, row, directory, check)
         _, result = run_codec(task, row, directory, "analysis", check, progress)
         return validate(result)
-
-
-def publish(db, task, data):
-    from .photo_discover import lock
-
-    lock(db, task["data_owner"])
-    check_background(db, task)
-    row = db.execute(
-        f"SELECT id FROM files WHERE id=%s AND data_owner=%s AND current AND NOT trashed AND purpose='user' AND mime IN ({SQL_MIMES}) AND lumen_photo_contains(data_owner,folder_id) FOR UPDATE",
-        (task["media_file"], task["data_owner"]),
-    ).fetchone()
-    if not row:
-        raise RuntimeError("Dieses Foto wurde während der Analyse ersetzt oder entfernt.")
-    if db.execute("SELECT 1 FROM photo_analysis WHERE file_id=%s", (row["id"],)).fetchone():
-        return
-    validate(data)
-    # bounded household matching; replace with an index above 10,000 visible faces.
-    candidates = db.execute(
-        """SELECT x.person_id,x.embedding FROM photo_faces x JOIN files f ON f.id=x.file_id
-        WHERE x.data_owner=%s AND NOT x.hidden AND f.current AND NOT f.trashed AND f.purpose='user' AND lumen_photo_contains(f.data_owner,f.folder_id) ORDER BY x.id LIMIT 10001""",
-        (task["data_owner"],),
-    ).fetchall()
-    if len(candidates) + len(data["faces"]) > 10000:
-        raise RuntimeError(
-            "Die Personenerkennung unterstützt derzeit bis zu 10 000 sichtbare Gesichter je Projekt."
-        )
-    used = set()
-    for face in data["faces"]:
-        # More conservative than dlib's 0.6 example; never merge two faces in the same photo.
-        best = min(
-            (
-                (sum((a - b) ** 2 for a, b in zip(face["embedding"], c["embedding"])), c["person_id"])
-                for c in candidates
-                if c["person_id"] not in used
-            ),
-            default=(1, None),
-            key=lambda v: v[0],
-        )
-        person = best[1] if best[0] < 0.50**2 else uuid4()
-        if best[0] >= 0.50**2:
-            db.execute(
-                "INSERT INTO photo_people(id,data_owner) VALUES(%s,%s)", (person, task["data_owner"])
-            )
-        db.execute(
-            "INSERT INTO photo_faces(id,data_owner,file_id,person_id,box,embedding) VALUES(%s,%s,%s,%s,%s,%s)",
-            (uuid4(), task["data_owner"], row["id"], person, face["box"], face["embedding"]),
-        )
-        db.execute("UPDATE photo_people SET revision=revision+1 WHERE id=%s", (person,))
-        used.add(person)
-    db.execute(
-        "INSERT INTO photo_analysis(file_id,data_owner,model,categories) VALUES(%s,%s,%s,%s)",
-        (row["id"], task["data_owner"], VERSION, Jsonb(data["categories"])),
-    )
-    event(db, task["data_owner"], "photos.changed", {"id": str(row["id"])})

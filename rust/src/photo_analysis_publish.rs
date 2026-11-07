@@ -1,0 +1,146 @@
+//! Deterministic, bounded household face matching and category publication under the owner's fence.
+use crate::{
+    access::RequestTransaction,
+    api::ApiError,
+    file_upload::Owner,
+    photo_catalog::{CATEGORIES, ELIGIBLE, mimes},
+};
+use axum::http::StatusCode;
+use serde_json::{Value, json};
+use sqlx::{Row, types::Json as SqlJson};
+use std::collections::HashSet;
+use uuid::Uuid;
+const INVALID: ApiError = ApiError(
+    StatusCode::UNPROCESSABLE_ENTITY,
+    "Ungültiges Analyseergebnis.",
+);
+fn numbers(value: &Value, length: usize) -> Result<Vec<f64>, ApiError> {
+    value
+        .as_array()
+        .filter(|a| a.len() == length)
+        .ok_or(INVALID)?
+        .iter()
+        .map(|v| v.as_f64().filter(|n| n.is_finite()).ok_or(INVALID))
+        .collect()
+}
+pub(crate) async fn publish(
+    tx: &mut RequestTransaction,
+    source: Uuid,
+    owner: &Owner,
+    background: bool,
+    data: &Value,
+) -> Result<(), ApiError> {
+    if background {
+        let enabled=sqlx::query("SELECT 1 FROM photo_libraries WHERE data_owner=$1::text::lumen_data_owner AND enabled AND auto_analysis FOR SHARE").bind(owner.sql()).fetch_optional(tx.connection()).await?.is_some();
+        if !enabled {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Die automatische Fotoanalyse wurde für diese Bibliothek deaktiviert.",
+            ));
+        }
+    }
+    let sql = format!(
+        "SELECT f.id FROM files f WHERE f.id=$2 AND f.data_owner=$3::text::lumen_data_owner AND {ELIGIBLE} FOR UPDATE"
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(mimes())
+        .bind(source)
+        .bind(owner.sql())
+        .fetch_optional(tx.connection())
+        .await?
+        .ok_or(ApiError(
+            StatusCode::CONFLICT,
+            "Dieses Foto wurde während der Analyse ersetzt oder entfernt.",
+        ))?;
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM photo_analysis WHERE file_id=$1)")
+            .bind(source)
+            .fetch_one(tx.connection())
+            .await?;
+    if exists {
+        return Ok(());
+    }
+    let faces = data["faces"]
+        .as_array()
+        .filter(|v| v.len() <= 100)
+        .ok_or(INVALID)?;
+    let categories = data["categories"]
+        .as_array()
+        .filter(|v| v.len() <= 10)
+        .ok_or(INVALID)?;
+    let mut keys = HashSet::new();
+    for category in categories {
+        let name = category["category"]
+            .as_str()
+            .filter(|v| CATEGORIES.contains(v))
+            .ok_or(INVALID)?;
+        category["confidence"]
+            .as_f64()
+            .filter(|v| (0.0..=1.0).contains(v))
+            .ok_or(INVALID)?;
+        if !keys.insert(name) {
+            return Err(INVALID);
+        }
+    }
+    let faces = faces
+        .iter()
+        .map(|face| {
+            let box_ = numbers(&face["box"], 4)?;
+            let embedding = numbers(&face["embedding"], 128)?;
+            if box_[0] < 0.0
+                || box_[1] < 0.0
+                || box_[2] <= 0.0
+                || box_[3] <= 0.0
+                || box_[0] + box_[2] > 1.001
+                || box_[1] + box_[3] > 1.001
+            {
+                return Err(INVALID);
+            }
+            Ok((box_, embedding))
+        })
+        .collect::<Result<Vec<_>, ApiError>>()?;
+    let candidates=sqlx::query("SELECT x.person_id,x.embedding FROM photo_faces x JOIN files f ON f.id=x.file_id WHERE x.data_owner=$1::text::lumen_data_owner AND NOT x.hidden AND f.current AND NOT f.trashed AND f.purpose='user' AND lumen_photo_contains(f.data_owner,f.folder_id) ORDER BY x.id LIMIT 10001").bind(owner.sql()).fetch_all(tx.connection()).await?.into_iter().map(|v|Ok((v.try_get::<Uuid,_>("person_id")?,v.try_get::<Vec<f32>,_>("embedding")?))).collect::<Result<Vec<_>,sqlx::Error>>()?;
+    if candidates.len() + faces.len() > 10000 {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Die Personenerkennung unterstützt derzeit bis zu 10 000 sichtbare Gesichter je Projekt.",
+        ));
+    }
+    let mut used = HashSet::new();
+    let mut people = Vec::new();
+    let mut new_faces = Vec::new();
+    for (box_, embedding) in faces {
+        let mut best = (1.0, None);
+        for (person, candidate) in &candidates {
+            if used.contains(person) {
+                continue;
+            }
+            let distance = embedding
+                .iter()
+                .zip(candidate)
+                .map(|(a, b)| (a - f64::from(*b)).powi(2))
+                .sum::<f64>();
+            if distance < best.0 {
+                best = (distance, Some(*person));
+            }
+        }
+        let person = if best.0 < 0.25 {
+            best.1.ok_or(INVALID)?
+        } else {
+            let id = Uuid::new_v4();
+            people.push(id);
+            id
+        };
+        used.insert(person);
+        new_faces
+            .push(json!({"id":Uuid::new_v4(),"person":person,"box":box_,"embedding":embedding}));
+    }
+    sqlx::query("INSERT INTO photo_people(id,data_owner) SELECT unnest($1::uuid[]),$2::text::lumen_data_owner").bind(&people).bind(owner.sql()).execute(tx.connection()).await?;
+    sqlx::query("INSERT INTO photo_faces(id,data_owner,file_id,person_id,box,embedding) SELECT x.id,$1::text::lumen_data_owner,$2,x.person,x.box,x.embedding FROM jsonb_to_recordset($3::jsonb) AS x(id uuid,person uuid,box real[],embedding real[])").bind(owner.sql()).bind(source).bind(SqlJson(new_faces)).execute(tx.connection()).await?;
+    sqlx::query("UPDATE photo_people SET revision=revision+1 WHERE id=ANY($1)")
+        .bind(used.into_iter().collect::<Vec<_>>())
+        .execute(tx.connection())
+        .await?;
+    sqlx::query("INSERT INTO photo_analysis(file_id,data_owner,model,categories) VALUES($1,$2::text::lumen_data_owner,'dlib-resnet-v1-clip-laion2b-v1',$3)").bind(source).bind(owner.sql()).bind(SqlJson(categories)).execute(tx.connection()).await?;
+    crate::drive_edit::event(tx, owner, "photos.changed", json!({"id":source})).await
+}

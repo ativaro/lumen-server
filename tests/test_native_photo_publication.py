@@ -1,0 +1,164 @@
+"""The actual native publisher rejects stale ownership and invalid inference before commit."""
+
+from pathlib import Path
+from uuid import uuid4
+import pytest
+from photo_fixtures import private_owner, running_photo
+from test_auth import account
+from test_photos import upload
+from server import photo_jobs, photo_analysis
+from server.db import connection
+
+
+@pytest.mark.parametrize("state", ["generation", "lease"])
+def test_native_publisher_rejects_stale_generation_and_expired_lease(monkeypatch, tmp_path, state):
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    client, user = account()
+    source = upload(client, private_owner(user))
+    task = running_photo(client, source)
+    data = photo_jobs.process(task, lambda: None, lambda _: None)
+    if state == "generation":
+        task["generation"] += 1
+    else:
+        with connection() as db:
+            db.execute("UPDATE tasks SET lease_until=now()-interval '1 second' WHERE id=%s", (task["id"],))
+    with pytest.raises(RuntimeError):
+        photo_jobs.finish(task, data)
+    with connection() as db:
+        assert not db.execute("SELECT 1 FROM photos WHERE file_id=%s", (source["id"],)).fetchone()
+        assert not db.execute(
+            "SELECT 1 FROM files WHERE saved_from=%s AND purpose='photo_preview'", (source["id"],)
+        ).fetchone()
+    assert not list((tmp_path / "photo-jobs").glob("*"))
+
+
+@pytest.mark.parametrize(
+    "analysis",
+    [
+        {"faces": [{"box": [0, 0, 1, 1], "embedding": [0] * 127}], "categories": []},
+        {"faces": [{"box": [0.9, 0, 0.2, 1], "embedding": [0] * 128}], "categories": []},
+        {"faces": [], "categories": [{"category": "unknown", "confidence": 0.5}]},
+        {"faces": [], "categories": [{"category": "pet", "confidence": True}]},
+    ],
+)
+def test_native_publisher_rejects_invalid_model_results(monkeypatch, tmp_path, analysis):
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    monkeypatch.setattr(photo_analysis, "ready", lambda: True)
+    client, user = account()
+    source = upload(client, private_owner(user))
+    task = running_photo(client, source, "photo_analyze")
+    with pytest.raises(RuntimeError):
+        photo_jobs.finish(task, analysis=analysis)
+    with connection() as db:
+        assert not db.execute("SELECT 1 FROM photo_analysis WHERE file_id=%s", (source["id"],)).fetchone()
+    assert not list((tmp_path / "photo-jobs").glob("*"))
+
+
+def test_native_publisher_rechecks_mobile_permission_epoch(monkeypatch, tmp_path):
+    from test_mobile_scopes import paired_mobile
+    from test_photo_mobile import grants
+
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    owner, user, mobile, device = paired_mobile()
+    grants(owner, device, ["photos", "tasks"])
+    source = upload(owner, private_owner(user))
+    response = mobile.post("/api/photos/" + source["id"] + "/process", json={"request_id": str(uuid4())})
+    response.raise_for_status()
+    with connection() as db:
+        epoch = db.execute("SELECT permissions_revision FROM devices WHERE id=%s", (device,)).fetchone()[
+            "permissions_revision"
+        ]
+        task = db.execute(
+            "UPDATE tasks SET state='running',lease_until=now()+interval '60 seconds' WHERE id=%s RETURNING *",
+            (response.json()["id"],),
+        ).fetchone()
+    task["_mobile_permissions_revision"] = epoch
+    data = photo_jobs.process(task, lambda: None, lambda _: None)
+    grants(owner, device, ["tasks"])
+    with pytest.raises(RuntimeError):
+        photo_jobs.finish(task, data)
+    with connection() as db:
+        assert not db.execute("SELECT 1 FROM photos WHERE file_id=%s", (source["id"],)).fetchone()
+
+
+def test_native_publication_dies_with_its_worker_before_commit(monkeypatch, tmp_path, isolated_database):
+    import json
+    import os
+    import signal
+    import subprocess
+    import sys
+    import time
+    from io import BytesIO
+    from PIL import Image
+    from server.rust_tools import database_url
+    from server.desktop_app_session import origin
+
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    client, user = account()
+    source = upload(client, private_owner(user))
+    task = running_photo(client, source)
+    directory = tmp_path / "photo-jobs" / (str(task["id"]) + "-parent-probe")
+    directory.mkdir(parents=True)
+    pixels = BytesIO()
+    Image.new("RGB", (16, 12), "navy").save(pixels, format="WEBP")
+    for name in ("thumbnail.webp", "preview.webp"):
+        (directory / name).write_bytes(pixels.getvalue())
+    script = """import json,os,subprocess,sys
+body=json.load(sys.stdin);body['parent']=os.getpid()
+child=subprocess.Popen([os.environ['LUMEN_RUST_TOOL_BINARY'],'photo-publish'],stdin=subprocess.PIPE,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+print(child.pid,flush=True)
+child.stdin.write(json.dumps(body).encode());child.stdin.close();child.wait()
+"""
+    environment = {
+        **os.environ,
+        "LUMEN_DATABASE_URL": database_url(os.environ["LUMEN_DATABASE_URL"]),
+        "LUMEN_ORIGIN": origin(),
+    }
+    with connection() as blocker:
+        blocker.execute("SELECT 1 FROM tasks WHERE id=%s FOR UPDATE", (task["id"],))
+        parent = subprocess.Popen(
+            [sys.executable, "-c", script],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=environment,
+            text=True,
+        )
+        try:
+            parent.stdin.write(
+                json.dumps(
+                    dict(
+                        task=str(task["id"]),
+                        generation=task["generation"],
+                        directory=str(directory),
+                        metadata={"width": 16, "height": 12},
+                    )
+                )
+            )
+            parent.stdin.close()
+            child = int(parent.stdout.readline())
+            deadline = time.monotonic() + 2
+            while True:
+                with connection() as observer:
+                    waiting = observer.execute(
+                        "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%%FROM tasks t%%FOR UPDATE%%') AS value"
+                    ).fetchone()["value"]
+                if waiting:
+                    break
+                assert parent.poll() is None and time.monotonic() < deadline
+                time.sleep(0.01)
+            parent.kill()
+            assert parent.wait(timeout=3) == -signal.SIGKILL
+            deadline = time.monotonic() + 3
+            while Path("/proc/" + str(child)).exists():
+                assert time.monotonic() < deadline, "Native publisher outlived its killed worker"
+                time.sleep(0.01)
+        finally:
+            if parent.poll() is None:
+                parent.kill()
+                parent.wait(timeout=3)
+    with connection() as db:
+        assert not db.execute("SELECT 1 FROM photos WHERE file_id=%s", (source["id"],)).fetchone()
+        assert (
+            db.execute("SELECT state FROM tasks WHERE id=%s", (task["id"],)).fetchone()["state"] == "running"
+        )

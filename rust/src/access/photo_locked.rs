@@ -25,8 +25,6 @@ impl RequestTransaction {
         let checksum: String = sealed.try_get("sha256")?;
         let target: String = sealed.try_get("storage_target")?;
         let key: String = sealed.try_get("storage_key")?;
-        let old=sqlx::query("SELECT id,storage_target,coalesce(storage_key,id::text) AS key FROM files WHERE data_owner=$1::text::lumen_data_owner AND (id=$2 OR (saved_from=$2 AND purpose='photo_preview')) FOR UPDATE")
-            .bind(owner.sql()).bind(source).fetch_all(self.connection()).await?;
         sqlx::query("RESET ROLE").execute(self.connection()).await?;
         let busy: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks WHERE media_file=$1 AND state NOT IN ('completed','failed','cancelled','interrupted'))")
             .bind(source).fetch_one(self.connection()).await?;
@@ -40,6 +38,8 @@ impl RequestTransaction {
             ));
         }
 
+        let old=sqlx::query("SELECT id,storage_target,coalesce(storage_key,id::text) AS key FROM files WHERE data_owner=$1::text::lumen_data_owner AND (id=$2 OR (saved_from=$2 AND purpose='photo_preview') OR (purpose='task_result' AND EXISTS(SELECT 1 FROM tasks t WHERE t.artifact_id=files.id AND t.actor_id=files.author_id AND t.media_file=$2 AND t.kind IN ('photo_process','photo_analyze','photo_edit','photo_ocr')))) FOR UPDATE")
+            .bind(owner.sql()).bind(source).fetch_all(self.connection()).await?;
         for (table, column) in [
             ("photos", "file_id"),
             ("photo_analysis", "file_id"),
@@ -57,7 +57,7 @@ impl RequestTransaction {
             .execute(self.connection())
             .await?;
         }
-        sqlx::query("UPDATE tasks SET title='Geschütztes Foto',prompt='',result='',error='',photo_recipe=NULL,revision=revision+1 WHERE media_file=$1 AND kind IN ('photo_process','photo_analyze','photo_edit','photo_ocr')").bind(source).execute(self.connection()).await?;
+        sqlx::query("UPDATE tasks SET title='Geschütztes Foto',prompt='',result='',error='',photo_recipe=NULL,artifact_id=NULL,revision=revision+1 WHERE media_file=$1 AND kind IN ('photo_process','photo_analyze','photo_edit','photo_ocr')").bind(source).execute(self.connection()).await?;
         for file in old {
             let id: Uuid = file.try_get("id")?;
             let previous: String = file.try_get("storage_target")?;

@@ -1,7 +1,5 @@
 """Bounded photo processing; publication belongs to the fenced task transaction."""
 
-import hashlib
-import io
 import json
 import os
 from pathlib import Path
@@ -12,15 +10,9 @@ import sys
 import tempfile
 import time
 from uuid import UUID, uuid5
-from psycopg.types.json import Jsonb
-from .content import event
 from .db import connection
-from .files import check_quota, open_content
+from .files import open_content
 from .photos import binary, original
-from .photo_formats import SQL_MIMES
-from .storage import Objects, target
-
-VERSION = 1
 
 
 def root():
@@ -188,117 +180,37 @@ def process(task, check, progress):
         return result
 
 
+def finish(task, processed=None, *, analysis=None, import_file=None):
+    from .rust_tools import _run
+    from fastapi import HTTPException
+
+    root().mkdir(parents=True, mode=0o700, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=str(task["id"]) + "-", dir=root()) as temporary:
+        directory = Path(temporary)
+        if processed is not None:
+            for kind in ("thumbnail", "preview"):
+                (directory / (kind + ".webp")).write_bytes(processed["images"][kind])
+            for kind, filename in (("playback", "playback.mp4"), ("variant", "variant.png")):
+                if kind in processed:
+                    (directory / filename).write_bytes(processed[kind])
+        try:
+            result = _run("photo-publish", dict(task=str(task["id"]), generation=task["generation"],
+                directory=str(directory), metadata=processed["metadata"] if processed else None,
+                playback=bool(processed and "playback" in processed), text=(processed or {}).get("text"),
+                analysis=analysis, models=(processed or {}).get("models"), import_file=str(import_file) if import_file else None,
+                permissions_revision=task.get("_mobile_permissions_revision")), mode="photo-publish")
+        except HTTPException as error:
+            raise RuntimeError(error.detail) from None
+    if result != {"completed": import_file is None}:
+        raise RuntimeError("Ungültiges Ergebnis der Fotoveröffentlichung.")
+    return True
+
+
 def output_ids(task):
     return {
         kind: uuid5(UUID(str(task["id"])), f"photos:{task['generation']}:{kind}")
         for kind in ("thumbnail", "preview", "playback")
     }
-
-
-def publish(db, task, processed):
-    check_quota(db, task["data_owner"], 0)
-    # The caller holds the successful generation/state transition on the task.
-    # Lock the current original until metadata and both previews commit together.
-    row = db.execute(
-        f"""SELECT * FROM files WHERE id=%s AND data_owner=%s AND current AND NOT trashed
-                        AND purpose='user' AND mime IN ({SQL_MIMES}) AND lumen_photo_contains(data_owner,folder_id) FOR UPDATE""",
-        (task["media_file"], task["data_owner"]),
-    ).fetchone()
-    if not row:
-        raise RuntimeError("Dieses Foto wurde während der Verarbeitung ersetzt oder entfernt.")
-    data, images = processed["metadata"], processed["images"]
-    previous = db.execute("SELECT * FROM photos WHERE file_id=%s", (row["id"],)).fetchone()
-    if 'playback' in processed:
-        content = processed['playback']
-        identity = (previous['metadata'].get('playback_id') if previous else None) or output_ids(task)['playback']
-        old = db.execute('SELECT * FROM files WHERE id=%s FOR UPDATE', (identity,)).fetchone()
-        digest = hashlib.sha256(content).hexdigest()
-        check_quota(db, task['data_owner'], max(0, len(content) - (old['size'] if old else 0)))
-        destination = target(old['storage_target']) if old else target(category='photos')
-        old_key = (old['storage_key'] or str(old['id'])) if old else None
-        key = old_key if old and old['sha256'] == digest else str(output_ids(task)['playback'])
-        Objects(destination).put(key, io.BytesIO(content))
-        if old:
-            db.execute('UPDATE files SET storage_key=%s,sha256=%s,size=%s,version=version+1,revision=revision+1,updated=now() WHERE id=%s',
-                       (key, digest, len(content), identity))
-            if key != old_key:
-                db.execute('INSERT INTO storage_gc(target_id,key) VALUES(%s,%s) ON CONFLICT DO NOTHING', (destination['id'], old_key))
-        else:
-            db.execute("""INSERT INTO files(id,data_owner,author_id,name,mime,size,sha256,family,storage_target,purpose,saved_from)
-                          VALUES(%s,%s,%s,'playback.mp4','video/mp4',%s,%s,%s,%s,'photo_preview',%s)""",
-                       (identity, task['data_owner'], task['actor_id'], len(content), digest, identity, destination['id'], row['id']))
-        data['playback_id'] = str(identity)
-    if previous:
-        old_images = {
-            kind: db.execute(
-                "SELECT * FROM files WHERE id=%s FOR UPDATE", (previous[kind + "_id"],)
-            ).fetchone()
-            for kind in images
-        }
-        check_quota(
-            db, task["data_owner"], max(0, sum(len(images[k]) - old_images[k]["size"] for k in images))
-        )
-        for kind, content in images.items():
-            old = old_images[kind]
-            digest = hashlib.sha256(content).hexdigest()
-            old_key = old["storage_key"] or str(old["id"])
-            new_key = old_key if digest == old["sha256"] else str(output_ids(task)[kind])
-            Objects(target(old["storage_target"])).put(new_key, io.BytesIO(content))
-            if new_key != old_key:
-                db.execute(
-                    "UPDATE files SET storage_key=%s,sha256=%s,size=%s,name=%s,mime='image/webp',version=version+1,revision=revision+1,updated=now() WHERE id=%s",
-                    (new_key, digest, len(content), kind + ".webp", old["id"]),
-                )
-                db.execute(
-                    "INSERT INTO storage_gc(target_id,key) SELECT %s,%s WHERE NOT EXISTS(SELECT 1 FROM files WHERE storage_target=%s AND coalesce(storage_key,id::text)=%s) ON CONFLICT DO NOTHING",
-                    (old["storage_target"], old_key, old["storage_target"], old_key),
-                )
-        db.execute(
-            "UPDATE photos SET width=%s,height=%s,metadata=%s,processor_version=%s,processed_at=now() WHERE file_id=%s",
-            (data["width"], data["height"], Jsonb(data), VERSION, row["id"]),
-        )
-        event(db, task["data_owner"], "photos.changed", {"id": str(row["id"])})
-        return
-    check_quota(db, task["data_owner"], sum(map(len, images.values())))
-    destination = target(category="photos")
-    identities = output_ids(task)
-    for kind, content in images.items():
-        identity = identities[kind]
-        Objects(destination).put(str(identity), io.BytesIO(content))
-        db.execute(
-            """INSERT INTO files(id,data_owner,author_id,name,mime,size,sha256,family,
-                      storage_target,purpose,saved_from)
-                      VALUES(%s,%s,%s,%s,'image/webp',%s,%s,%s,%s,'photo_preview',%s)""",
-            (
-                identity,
-                task["data_owner"],
-                task["actor_id"],
-                kind + ".webp",
-                len(content),
-                hashlib.sha256(content).hexdigest(),
-                identity,
-                destination["id"],
-                row["id"],
-            ),
-        )
-    db.execute(
-        """INSERT INTO photos(file_id,data_owner,thumbnail_id,preview_id,width,height,metadata,processor_version)
-                  VALUES(%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(file_id) DO UPDATE SET
-                  thumbnail_id=excluded.thumbnail_id,preview_id=excluded.preview_id,width=excluded.width,
-                  height=excluded.height,metadata=excluded.metadata,processor_version=excluded.processor_version,
-                  processed_at=now()""",
-        (
-            row["id"],
-            row["data_owner"],
-            identities["thumbnail"],
-            identities["preview"],
-            data["width"],
-            data["height"],
-            Jsonb(data),
-            VERSION,
-        ),
-    )
-    event(db, task["data_owner"], "photos.changed", {"id": str(row["id"])})
 
 
 def cleanup(identity):

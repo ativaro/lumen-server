@@ -1,3 +1,4 @@
+from photo_fixtures import seed_previews
 """Photo reads share a check transaction, then reauthorize each streamed chunk."""
 from photo_fixtures import private_owner
 import asyncio
@@ -9,7 +10,7 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi import HTTPException, Request
 
-from server import files, photos, photo_jobs
+from server import files, photos
 from server.db import connection
 from test_auth import account
 from test_photo_cache import JPEG
@@ -27,7 +28,7 @@ def prepared(owner,user,target=None):
     task = dict(id=uuid4(), generation=1, media_file=source["id"],
                 data_owner=target,actor_id=user["id"])
     with connection() as db:
-        photo_jobs.publish(db, task, {"metadata": {"width": 16, "height": 12},
+        seed_previews(db, task, {"metadata": {"width": 16, "height": 12},
                                      "images": dict(thumbnail=JPEG, preview=payload)})
         variant = db.execute("SELECT preview_id FROM photos WHERE file_id=%s", (source["id"],)).fetchone()["preview_id"]
     return source, variant, payload

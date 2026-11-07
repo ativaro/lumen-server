@@ -397,93 +397,87 @@ def execute(task_id, generation=1):
                 evaluation = parse(result)
                 result = evaluation.summary
         check()
-        with connection(task["actor_id"]) as db:
-            desktop_app_tasks.lock(db, task_id)
-            routine = None
-            if task.get("routine_id"):
-                routine = db.execute(
-                    "SELECT * FROM routines WHERE id=%s AND (enabled OR %s) AND revision=%s FOR UPDATE",
-                    (task["routine_id"], task["manual_run"], task["routine_revision"]),
-                ).fetchone()
-                if not routine:
-                    raise RuntimeError("Die Routine wurde während der Prüfung geändert oder pausiert.")
-            changed = db.execute(
-                "UPDATE tasks SET state='completed',result=%s,updated=now(),revision=revision+1 WHERE id=%s AND state='running' AND lease_until>now() AND generation=%s RETURNING id",
-                (result, task_id, generation),
-            ).fetchone()
-            if changed:
-                if edit_result is not None:
-                    from .photo_edits import publish
-                    publish(db, task, edit_result)
-                if photo_result is not None:
-                    from .photo_jobs import publish
-
-                    publish(db, task, photo_result)
-                if analysis_result is not None:
-                    from .photo_analysis import publish
-                    publish(db, task, analysis_result)
-                from .files import result_artifact
-
-                artifact = None
-                try:
-                    with db.transaction():
-                        if not task.get("photo_background") and not task.get("inbox_notice"):
-                            artifact = result_artifact(db, task, result, audio=audio)
-                except HTTPException as error:
-                    # A chat answer is already in PostgreSQL; its extra file is optional.
-                    if task["kind"] != "assistant" or task.get("routine_id") or audio is not None or error.status_code not in (503, 507):
-                        raise
-                    event(db, task["data_owner"], "task.artifact_unavailable", {
-                        "id": str(task_id), "status": error.status_code,
-                    })
-                    logging.getLogger("lumen.worker").warning("task.artifact_unavailable task_id=%s", task_id)
-                db.execute("UPDATE tasks SET artifact_id=%s WHERE id=%s", (artifact, task_id))
-            if changed and task.get('inbox_notice'):
-                db.execute('UPDATE tasks SET dismissed=true,lease_until=NULL WHERE id=%s',(task_id,))
-            if task.get("routine_id") and changed:
-                fingerprint = hashlib.sha256(result.encode()).hexdigest()
-                previous = db.execute(
-                    "SELECT last_fingerprint FROM routines WHERE id=%s FOR UPDATE", (task["routine_id"],)
-                ).fetchone()
-                notify = previous and previous["last_fingerprint"] != fingerprint
-                if evaluation is not None:
-                    if task.get("watch_snapshot"):
-                        from .project_watch import record
-                    else:
-                        from .findings import record
-
-                    notify = bool(record(db, task, evaluation))
-                    if task.get('watch_snapshot'):
-                        db.execute('''UPDATE notifications SET resolved=true,attention=false,push_pending=false,updated=clock_timestamp()
-                            WHERE user_id=%s AND source_key LIKE %s AND NOT resolved''',
-                            (task['actor_id'], 'watch-problem:' + str(task['routine_id']) + ':%'))
-                if routine.get('code_plan'):
-                    from .code_flow_execution import finish
-                    from .automation_policy import originating
-                    with originating((task.get('engine_trace') or {}).get('automation_origin', [])):
-                        plan_notify=finish(db,task,routine,result,previous and previous['last_fingerprint']!=fingerprint)
-                    notify=bool(plan_notify)
-                if notify or routine.get('code_plan'):
-                    db.execute(
-                        "UPDATE routines SET last_fingerprint=%s WHERE id=%s",
-                        (fingerprint, task["routine_id"]),
-                    )
-                if notify:
-                    from .routines import quiet_until
-
-                    now = datetime.now(timezone.utc)
-                    visible = quiet_until(routine, now) or now
-                    from .notifications import proactive
-                    proactive(db, task, evaluation, visible, result)
-                else:
-                    if task.get('watch_snapshot'):
-                        from .notifications import proactive
-                        proactive(db, task, evaluation, datetime.now(timezone.utc), result, notify=False)
-                    if previous and not routine.get('code_plan'):
-                        db.execute("UPDATE tasks SET dismissed=true WHERE id=%s", (task_id,))
-            if changed:
-                event(db, task["data_owner"], "task.completed", {"id": str(task_id)})
+        if task["kind"] in ("photo_process", "photo_ocr", "photo_analyze", "photo_edit"):
+            from .photo_jobs import finish
+            changed = finish(task, edit_result if edit_result is not None else photo_result, analysis=analysis_result)
+        else:
+            with connection(task["actor_id"]) as db:
                 desktop_app_tasks.lock(db, task_id)
+                routine = None
+                if task.get("routine_id"):
+                    routine = db.execute(
+                        "SELECT * FROM routines WHERE id=%s AND (enabled OR %s) AND revision=%s FOR UPDATE",
+                        (task["routine_id"], task["manual_run"], task["routine_revision"]),
+                    ).fetchone()
+                    if not routine:
+                        raise RuntimeError("Die Routine wurde während der Prüfung geändert oder pausiert.")
+                changed = db.execute(
+                    "UPDATE tasks SET state='completed',result=%s,updated=now(),revision=revision+1 WHERE id=%s AND state='running' AND lease_until>now() AND generation=%s RETURNING id",
+                    (result, task_id, generation),
+                ).fetchone()
+                if changed:
+                    from .files import result_artifact
+
+                    artifact = None
+                    try:
+                        with db.transaction():
+                            if not task.get("photo_background") and not task.get("inbox_notice"):
+                                artifact = result_artifact(db, task, result, audio=audio)
+                    except HTTPException as error:
+                        # A chat answer is already in PostgreSQL; its extra file is optional.
+                        if task["kind"] != "assistant" or task.get("routine_id") or audio is not None or error.status_code not in (503, 507):
+                            raise
+                        event(db, task["data_owner"], "task.artifact_unavailable", {
+                            "id": str(task_id), "status": error.status_code,
+                        })
+                        logging.getLogger("lumen.worker").warning("task.artifact_unavailable task_id=%s", task_id)
+                    db.execute("UPDATE tasks SET artifact_id=%s WHERE id=%s", (artifact, task_id))
+                if changed and task.get('inbox_notice'):
+                    db.execute('UPDATE tasks SET dismissed=true,lease_until=NULL WHERE id=%s',(task_id,))
+                if task.get("routine_id") and changed:
+                    fingerprint = hashlib.sha256(result.encode()).hexdigest()
+                    previous = db.execute(
+                        "SELECT last_fingerprint FROM routines WHERE id=%s FOR UPDATE", (task["routine_id"],)
+                    ).fetchone()
+                    notify = previous and previous["last_fingerprint"] != fingerprint
+                    if evaluation is not None:
+                        if task.get("watch_snapshot"):
+                            from .project_watch import record
+                        else:
+                            from .findings import record
+
+                        notify = bool(record(db, task, evaluation))
+                        if task.get('watch_snapshot'):
+                            db.execute('''UPDATE notifications SET resolved=true,attention=false,push_pending=false,updated=clock_timestamp()
+                                WHERE user_id=%s AND source_key LIKE %s AND NOT resolved''',
+                                (task['actor_id'], 'watch-problem:' + str(task['routine_id']) + ':%'))
+                    if routine.get('code_plan'):
+                        from .code_flow_execution import finish
+                        from .automation_policy import originating
+                        with originating((task.get('engine_trace') or {}).get('automation_origin', [])):
+                            plan_notify=finish(db,task,routine,result,previous and previous['last_fingerprint']!=fingerprint)
+                        notify=bool(plan_notify)
+                    if notify or routine.get('code_plan'):
+                        db.execute(
+                            "UPDATE routines SET last_fingerprint=%s WHERE id=%s",
+                            (fingerprint, task["routine_id"]),
+                        )
+                    if notify:
+                        from .routines import quiet_until
+
+                        now = datetime.now(timezone.utc)
+                        visible = quiet_until(routine, now) or now
+                        from .notifications import proactive
+                        proactive(db, task, evaluation, visible, result)
+                    else:
+                        if task.get('watch_snapshot'):
+                            from .notifications import proactive
+                            proactive(db, task, evaluation, datetime.now(timezone.utc), result, notify=False)
+                        if previous and not routine.get('code_plan'):
+                            db.execute("UPDATE tasks SET dismissed=true WHERE id=%s", (task_id,))
+                if changed:
+                    event(db, task["data_owner"], "task.completed", {"id": str(task_id)})
+                    desktop_app_tasks.lock(db, task_id)
         if changed and not task.get("photo_background") and not task.get("inbox_notice"):
             from .proposals import finish as finish_proposals
             try:

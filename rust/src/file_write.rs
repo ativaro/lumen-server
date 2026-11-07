@@ -31,7 +31,7 @@ pub fn header(size: u64) -> Result<[u8; 48], ApiError> {
     Ok(bytes)
 }
 
-fn io_error(error: std::io::Error) -> ApiError {
+pub(crate) fn io_error(error: std::io::Error) -> ApiError {
     if matches!(error.raw_os_error(), Some(28 | 122)) {
         ApiError(
             StatusCode::INSUFFICIENT_STORAGE,

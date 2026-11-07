@@ -1,3 +1,4 @@
+from photo_fixtures import seed_previews
 """Private photo validators must save bytes without bypassing current authorization."""
 from photo_fixtures import private_owner
 import hashlib
@@ -6,7 +7,7 @@ from uuid import uuid4
 
 import pytest
 
-from server import photos, photo_jobs
+from server import photos
 from server.db import connection
 from test_auth import account
 from test_mobile_scopes import paired_mobile
@@ -23,7 +24,7 @@ def prepared(client, user):
     payload = JPEG
     task = dict(id=uuid4(), generation=1, media_file=source["id"], data_owner=private_owner(user), actor_id=user["id"])
     with connection() as db:
-        photo_jobs.publish(db, task, {"metadata": {"width": 16, "height": 12}, "images": dict(thumbnail=payload, preview=payload)})
+        seed_previews(db, task, {"metadata": {"width": 16, "height": 12}, "images": dict(thumbnail=payload, preview=payload)})
     return source, payload, '"' + hashlib.sha256(payload).hexdigest() + '"'
 
 
@@ -86,7 +87,7 @@ def test_reprocessed_photo_invalidates_old_validator(monkeypatch, tmp_path):
     source, _, etag = prepared(owner, user)
     replacement = JPEG[:-2] + b"\xff\xfe\x00\x05new" + JPEG[-2:]
     with connection() as db:
-        photo_jobs.publish(db, dict(id=uuid4(), generation=1, media_file=source["id"], data_owner=private_owner(user), actor_id=user["id"]),
+        seed_previews(db, dict(id=uuid4(), generation=1, media_file=source["id"], data_owner=private_owner(user), actor_id=user["id"]),
                            {"metadata": {"width": 16, "height": 12}, "images": dict(thumbnail=replacement, preview=replacement)})
     response = owner.get(f"/api/photos/{source['id']}/thumbnail", headers={"If-None-Match": etag})
     assert response.status_code == 200 and response.content == replacement

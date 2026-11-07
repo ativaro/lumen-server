@@ -1,6 +1,6 @@
 from photo_fixtures import private_owner
-from photo_fixtures import system_data
-from photo_fixtures import shared_library, revoke
+from photo_fixtures import system_data as system_data
+from photo_fixtures import shared_library
 import struct
 import zlib
 from uuid import uuid4
@@ -135,7 +135,6 @@ def test_photo_jobs_process_real_bytes_preserve_original_and_reuse_task_controls
 
 def test_photo_publication_is_fenced_and_rolls_back_objects(monkeypatch, tmp_path, isolated_database):
     from server.worker import execute
-    from server import photo_jobs
     from server.db import connection
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
@@ -144,24 +143,20 @@ def test_photo_publication_is_fenced_and_rolls_back_objects(monkeypatch, tmp_pat
     request = {"request_id": str(uuid4())}
     task = owner.post("/api/photos/" + photo["id"] + "/process", json=request).json()
     assert owner.post("/api/photos/" + photo["id"] + "/process", json=request).json()["id"] == task["id"]
-    real = photo_jobs.Objects.put
-    count = 0
-
-    def fail_second(self, key, source, **kwargs):
-        nonlocal count
-        count += 1
-        if count == 2:
-            raise RuntimeError("Synthetic destination failure")
-        return real(self, key, source, **kwargs)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(photo_jobs.Objects, "put", fail_second)
+    with connection() as db:
+        db.execute("CREATE FUNCTION photo_preview_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.purpose='photo_preview' AND NEW.name='preview.webp' THEN RAISE EXCEPTION 'Synthetic publication failure'; END IF; RETURN NEW; END $$")
+        db.execute("CREATE TRIGGER photo_preview_failure BEFORE INSERT ON files FOR EACH ROW EXECUTE FUNCTION photo_preview_failure()")
+    try:
         execute(task["id"])
+    finally:
+        with connection() as db:
+            db.execute("DROP TRIGGER photo_preview_failure ON files")
+            db.execute("DROP FUNCTION photo_preview_failure()")
     assert owner.get("/api/tasks/" + task["id"]).json()["state"] == "failed"
     with connection() as db:
         assert not db.execute("SELECT 1 FROM photos").fetchone()
         assert not db.execute("SELECT 1 FROM files WHERE purpose='photo_preview'").fetchone()
-        assert db.execute("SELECT count(*) AS n FROM storage_gc").fetchone()["n"] == 1
+        assert db.execute("SELECT count(*) AS n FROM storage_gc").fetchone()["n"] == 2
     # Duplicate queue delivery and an obsolete generation cannot publish later.
     execute(task["id"])
     another = start(owner, photo).json()
@@ -352,8 +347,6 @@ def test_photo_queue_recovers_after_worker_death(monkeypatch, tmp_path, isolated
     slow.write_text("#!/bin/sh\nexec /usr/bin/sleep 60\n")
     slow.chmod(0o700)
     environment = os.environ.copy()
-    from test_rust_access import rust_test_database_url
-    environment["LUMEN_DATABASE_URL"] = rust_test_database_url()
     real_binary = environment["LUMEN_PHOTO_BIN"]
     environment["LUMEN_PHOTO_BIN"] = str(slow)
 

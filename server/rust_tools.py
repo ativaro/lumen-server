@@ -35,7 +35,16 @@ def execute(task, name, arguments, call_id):
         return _run(name, dict(task=str(task["id"]), call=str(call_id), generation=task["generation"]))
 
 
-def _run(name, invocation):
+def database_url(value):
+    if value.startswith(("postgresql://", "postgres://")):
+        return value
+    from psycopg.conninfo import conninfo_to_dict
+    from urllib.parse import urlencode
+
+    return "postgresql://localhost/?" + urlencode(conninfo_to_dict(value))
+
+
+def _run(name, invocation, *, mode="tool"):
     binary = Path(os.environ.get("LUMEN_RUST_TOOL_BINARY", "/usr/local/bin/lumen-backend"))
     if not binary.is_absolute():
         raise RuntimeError("The native tool executable must be an absolute operator path")
@@ -50,22 +59,28 @@ def _run(name, invocation):
             "LUMEN_STORAGE_S3_ORIGINS",
             "LUMEN_COMPOSE_SCRATCH",
             "LUMEN_USER_QUOTA_BYTES",
+            "LUMEN_EXTERNAL_CONTENT_ONLY",
             "TMPDIR",
         )
         if key in os.environ
     }
+    env["LUMEN_DATABASE_URL"] = database_url(env["LUMEN_DATABASE_URL"])
+    from .desktop_app_session import origin
+    env["LUMEN_ORIGIN"] = origin()
+    if mode == "photo-publish":
+        invocation = {**invocation, "parent": os.getpid()}
     encoded = json.dumps(invocation).encode()
-    if len(encoded) > 8192:
+    if len(encoded) > (1024 * 1024 if mode == "photo-publish" else 8192):
         raise HTTPException(422, "Ungültige Werkzeugparameter.")
     with tempfile.TemporaryFile() as output:
         subprocess.run(
-            [str(binary), "tool"],
+            [str(binary), mode],
             input=encoded,
             stdout=output,
             stderr=subprocess.DEVNULL,
             env=env,
             check=True,
-            timeout=260 if name == "lumen_drive_copy" else 20,
+            timeout=260 if name == "lumen_drive_copy" or mode == "photo-publish" else 20,
         )
         output.seek(0)
         raw = output.read(1024 * 1024 + 1)

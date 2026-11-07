@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 mod photo_locked;
 mod photo_producer;
+mod photo_publish;
 mod share;
 mod tool;
 mod transfer;

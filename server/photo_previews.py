@@ -60,6 +60,8 @@ def tick():
         raise RuntimeError("The native photo executable must be an absolute operator path")
     env = {key: os.environ[key] for key in ("LUMEN_DATABASE_URL", "LUMEN_PHOTO_BIN", "LUMEN_PHOTO_PREVIEWS") if key in os.environ}
     env["LUMEN_ORIGIN"] = origin()
+    from .rust_tools import database_url
+    env["LUMEN_DATABASE_URL"] = database_url(env["LUMEN_DATABASE_URL"])
     with tempfile.TemporaryFile() as output:
         subprocess.run([str(binary), "photo-produce"],
             input=json.dumps({"previews_ready": True, "analysis_ready": analysis_ready()}).encode(),
