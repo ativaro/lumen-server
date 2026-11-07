@@ -1,0 +1,138 @@
+"""Exact project source reads must survive cache hits without retaining revoked authority."""
+from uuid import uuid4
+
+import pytest
+
+from server.db import connection
+from server.files import immutable_file
+from test_auth import account
+from test_projects import collection
+from test_rust_api import auth, rust_server as rust_server
+from test_rust_document_read import reader as reader, ready as ready, environment as environment
+
+
+def link(owner, project, kind, identity):
+    root='/api/project-collections/'+project
+    revision=owner.get(root).json()['project']['revision']
+    owner.post(root+'/links',json={'revision':revision,'kind':kind,'resource_id':str(identity)}).raise_for_status()
+
+
+def test_native_project_note_and_file_preview_rechecks_scope(reader):
+    rust_server,_,_,context=reader
+    owner,user=context['owner'],context['user']
+    other,_=account()
+    project=collection(owner)['id']
+    note=owner.post('/api/documents',json={'title':'Exact note','body':'A scoped source.','ai_allowed':True}).json()
+    file=immutable_file(uuid4(),user['data_owner'],user,'source.txt',b'An exact file source.','text/plain')
+    outside=owner.post('/api/documents',json={'title':'Outside','body':'Must remain outside.','ai_allowed':True}).json()
+    for kind,identity in [('note',note['id']),('file',file['id'])]:
+        link(owner,project,kind,identity)
+    path='/api/project-collections/'+project+'/source-preview'
+    for kind,source in [('note',note),('file',file)]:
+        payload={'kind':kind,'id':str(source['id']),'revision':source.get('revision',source.get('version'))}
+        expected=owner.post(path,json=payload)
+        actual=rust_server.post(path,headers=auth(owner),json=payload)
+        assert actual.status_code==expected.status_code==200,actual.text
+        assert actual.json()==expected.json()
+        cached=rust_server.post(path,headers=auth(owner),json=payload)
+        assert cached.json()==actual.json()
+        denied=rust_server.post(path,headers=auth(other),json=payload)
+        assert denied.status_code==404
+    outside_read=rust_server.post(path,headers=auth(owner),json={'kind':'note','id':outside['id'],'revision':outside['revision']})
+    assert outside_read.status_code==403
+    stale=rust_server.post(path,headers=auth(owner),json={'kind':'note','id':note['id'],'revision':note['revision']+1})
+    assert stale.status_code==409
+    with connection() as db:
+        db.execute('UPDATE documents SET ai_allowed=false,ai_override=false WHERE id=%s',(note['id'],))
+        db.execute('UPDATE files SET trashed=true WHERE id=%s',(file['id'],))
+    for kind,source in [('note',note),('file',file)]:
+        result=rust_server.post(path,headers=auth(owner),json={'kind':kind,'id':str(source['id']),'revision':source.get('revision',source.get('version'))})
+        assert result.status_code in (403,404)
+        assert 'A scoped source.' not in result.text and 'An exact file source.' not in result.text
+
+
+def test_native_project_conversation_preview_keeps_provenance(reader):
+    rust,_,_,context=reader
+    owner,user=context['owner'],context['user']
+    project=collection(owner)['id']
+    task=uuid4()
+    with connection() as db:
+        row=db.execute("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,result,kind,state,idempotency_key,request_hash,conversation_id) VALUES(%s,%s,%s,'Previous analysis','Question','Answer','assistant','completed',%s,'fixture',%s) RETURNING context_revision",(task,user['data_owner'],user['id'],str(task),task)).fetchone()
+    link(owner,project,'conversation',task)
+    path='/api/project-collections/'+project+'/source-preview'
+    payload={'id':str(task),'kind':'conversation','revision':row['context_revision']}
+    actual=rust.post(path,headers=auth(owner),json=payload)
+    expected=owner.post(path,json=payload)
+    assert actual.status_code==expected.status_code==200,actual.text
+    assert actual.json()==expected.json()
+    assert actual.json()['provenance']['previous_ai_analysis']
+
+
+def test_source_revoked_during_decode_is_not_published(ready,monkeypatch,request,tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from pathlib import Path
+    from time import monotonic,sleep
+    import sys
+    owner,user=ready['owner'],ready['user']
+    project=collection(owner)['id']
+    file=immutable_file(uuid4(),user['data_owner'],user,'delayed.txt',b'Never publish after revoke.','text/plain')
+    link(owner,project,'file',file['id'])
+    entered,release=tmp_path/'entered',tmp_path/'release'
+    original=Path(__file__).resolve().parents[1]/'server/resource_portion_worker.py'
+    barrier=tmp_path/'barrier.py'
+    barrier.write_text('import os,runpy,time\nfrom pathlib import Path\n'
+        'assert not any(k.startswith("LUMEN_") for k in os.environ)\n'
+        +f'Path({str(entered)!r}).write_text("ready")\n'
+        +f'while not Path({str(release)!r}).exists():time.sleep(.01)\n'
+        +f'runpy.run_path({str(original)!r},run_name="__main__")\n')
+    monkeypatch.setenv('LUMEN_READER_PYTHON',str(Path(sys.prefix)/'bin/python'))
+    monkeypatch.setenv('LUMEN_READER_WORKER',str(barrier))
+    rust=request.getfixturevalue('rust_server')
+    path='/api/project-collections/'+project+'/source-preview'
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending=pool.submit(rust.post,path,headers=auth(owner),json={'kind':'file','id':str(file['id']),'revision':file['version']},timeout=20)
+        try:
+            deadline=monotonic()+5
+            while not entered.exists() and monotonic()<deadline:
+                sleep(.01)
+            assert entered.exists(),'Decoder not started'
+            with connection() as db:
+                db.execute("DELETE FROM project_collection_links WHERE project_id=%s AND kind='file'",(project,))
+        finally:
+            release.touch()
+        result=pending.result(timeout=10)
+    assert result.status_code==403,result.text
+    assert 'Never publish after revoke.' not in result.text
+
+
+@pytest.mark.parametrize('kind',['pdf','docx','xlsx'])
+def test_project_actual_document_formats_use_the_common_reader(reader,kind):
+    from test_reader_office import documents
+    from test_resource_text import pdf
+    rust,_,_,context=reader
+    owner,user=context['owner'],context['user']
+    project=collection(owner)['id']
+    raw=pdf() if kind=='pdf' else documents()[kind]
+    file=immutable_file(uuid4(),user['data_owner'],user,'Source.'+kind,raw)
+    link(owner,project,'file',file['id'])
+    path='/api/project-collections/'+project+'/source-preview'
+    body={'kind':'file','id':str(file['id']),'revision':1}
+    expected=owner.post(path,json=body)
+    actual=rust.post(path,headers=auth(owner),json=body,timeout=30)
+    assert actual.status_code==expected.status_code==200,actual.text
+    assert actual.json()==expected.json()
+    assert actual.json()['provenance']['sha256']==file['sha256']
+    assert owner.get('/api/files/'+str(file['id'])+'/content').content==raw
+
+
+def test_project_encrypted_pdf_reports_reader_error_without_source_data(reader):
+    from test_resource_text import pdf
+    rust,_,_,context=reader
+    owner,user=context['owner'],context['user']
+    project=collection(owner)['id']
+    file=immutable_file(uuid4(),user['data_owner'],user,'Locked.pdf',pdf(password='test-only-password'))
+    link(owner,project,'file',file['id'])
+    actual=rust.post('/api/project-collections/'+project+'/source-preview',headers=auth(owner),json={'kind':'file','id':str(file['id']),'revision':1},timeout=30)
+    assert actual.status_code==422,actual.text
+    assert actual.headers['x-lumen-document-error']=='password_required'
+    assert 'test-only-password' not in actual.text

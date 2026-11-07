@@ -111,6 +111,10 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::project_links::web_link),
         )
         .route(
+            "/api/project-collections/{identity}/source-preview",
+            axum::routing::post(crate::project_source::preview),
+        )
+        .route(
             "/api/project-collections/{identity}/question-sources",
             get(crate::project_questions::sources).head(not_allowed),
         )
