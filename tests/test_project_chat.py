@@ -1,5 +1,5 @@
 """Project conversations are bound by stored scope, never by source/model instructions."""
-from rust_tool_fixture import invoke_project_read, invoke_project_source, drive_tools as drive_tools
+from rust_tool_fixture import invoke_project_read, invoke_project_source, invoke_project_tool, drive_tools as drive_tools
 from server.data_ownership import DataOwner
 from uuid import uuid4
 import pytest
@@ -30,7 +30,7 @@ def test_watch_proposal_cannot_expand_project_conversation_sources(isolated_data
     foreign = client.post('/api/documents', json=dict(title='Outside', body='Not part of this project.', ai_allowed=True)).json()
     task = raw(start(client, project).json()['task']['id'])
     with pytest.raises(HTTPException) as error:
-        tools.invoke(task, 'lumen_project_watch_propose', dict(project_id=project['id'], configuration=dict(
+        invoke_project_tool(task, 'lumen_project_watch_propose', dict(project_id=project['id'], configuration=dict(
             revision=0, project_revision=project['revision'], enabled=True, source_ids=[foreign['id']], prompt='Watch this.')), uuid4())
     assert error.value.status_code == 403
 
@@ -42,7 +42,7 @@ def test_watch_proposal_can_use_an_actual_project_source(isolated_database):
     item = save(client, project['id'], item, goal='Prüfe Änderungen des Messwerts.').json()
     project = client.get('/api/project-collections/'+project['id']).json()['project']
     task = raw(start(client, project).json()['task']['id'])
-    result = tools.invoke(task, 'lumen_project_watch_propose', dict(project_id=project['id'], configuration=dict(
+    result = invoke_project_tool(task, 'lumen_project_watch_propose', dict(project_id=project['id'], configuration=dict(
         revision=0, project_revision=item['revision'], enabled=True, source_ids=[note['id']], prompt='Melde wesentliche Messwertänderungen.')), uuid4())
     assert result['active'] is False
     assert result['sources'][0]['id'] == note['id']

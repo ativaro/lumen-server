@@ -203,6 +203,25 @@ pub(crate) async fn execute(
     origin: &str,
 ) -> Result<Value, ApiError> {
     match call.name.as_str() {
+        "lumen_project_watch_propose" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Proposal {
+                project_id: Uuid,
+                configuration: Value,
+            }
+            let args: Proposal =
+                serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+            scope(call, Some(args.project_id), true, origin).await?;
+            let mut value =
+                crate::project_watch::proposal(call, args.project_id, args.configuration).await?;
+            value["review_url"] = json!(format!(
+                "/?app=projects&project={}&watch_proposal={}",
+                args.project_id,
+                operation.ok_or_else(invalid)?
+            ));
+            Ok(value)
+        }
         "lumen_projects_list" => {
             let args: List =
                 serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;

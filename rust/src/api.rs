@@ -104,7 +104,9 @@ pub fn router(database: Database) -> Router {
         )
         .route(
             "/api/projects/{project}/watch",
-            get(crate::project_watch::configuration).head(not_allowed),
+            get(crate::project_watch::configuration)
+                .put(crate::project_watch::configure)
+                .head(not_allowed),
         )
         .route(
             "/api/observations",

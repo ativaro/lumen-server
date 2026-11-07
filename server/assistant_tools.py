@@ -698,21 +698,9 @@ def lumen_project_watch_control(task, user, call_id, project_id: UUID, revision:
     return control(task, user, revision, action, next_review_at, project_id=project_id)
 
 
-@tool('projects', private=True)
+@tool('projects', private=True, native=True)
 def lumen_project_watch_propose(task, user, call_id, project_id: UUID, configuration: ProjectWatch):
     """Prepare a reviewed observation from the user's goal and discovered source IDs. Read the current project revision and observation first. Set enabled=true in the proposal; this tool NEVER activates it. Returns a review URL where the user sees sources, timing and intent before saving. Do not invent source IDs or include unrequested sources. Routine revision 0 means no existing observation. Use the user's timezone, current project revision and existing timing unless asked to change them."""
-    project_task_scope(task, project_id)
-    from .project_chat import bound
-    scope = bound(task)
-    if scope:
-        allowed = {row['id'] for row in scope['sources'] if row.get('eligible') and not row.get('request_only') and row['kind'] in ('note', 'file')}
-        with connection(user['id']) as db:
-            allowed.update(str(row['id']) for row in db.execute("SELECT id FROM project_items WHERE project_id=%s AND kind='manual' AND NOT archived", (project_id,)).fetchall())
-        if any(not isinstance(source, UUID) or str(source) not in allowed for source in configuration.source_ids):
-            raise HTTPException(403, 'Die vorgeschlagene Quelle liegt außerhalb dieses Projektgesprächs.')
-    from .project_watch import preview
-    result = preview(project_id, configuration, user)
-    return {**result, 'review_url': f'/?app=projects&project={project_id}&watch_proposal={call_id}'}
 
 
 @tool('projects',private=True, native=True)
