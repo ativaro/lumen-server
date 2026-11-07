@@ -16,7 +16,7 @@ use std::{
     io::{Read, Seek, Write},
     os::fd::OwnedFd,
     path::PathBuf,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use uuid::Uuid;
 const DAMAGED: ApiError = ApiError(
@@ -143,12 +143,17 @@ pub(crate) async fn store(
     file: &File,
     new: bool,
 ) -> Result<(), ApiError> {
+    let mut phase = Instant::now();
     if new {
         db.register_upload(target, key).await?;
         tx.upload_publication_lock(target, key).await?;
     }
-    db.write_upload(target, key, file.try_clone().map_err(|_| DAMAGED)?, false)
-        .await
+    crate::telemetry::photo_phase("object.reserve", &mut phase);
+    let result = db
+        .write_upload(target, key, file.try_clone().map_err(|_| DAMAGED)?, false)
+        .await;
+    crate::telemetry::photo_phase("object.write", &mut phase);
+    result
 }
 async fn preview(
     db: &Database,
@@ -466,6 +471,7 @@ fn cleanup_input(input: &Input, root: &OwnedFd) -> Result<(), ApiError> {
     Ok(())
 }
 async fn publish_with(db: &Database, input: Input) -> Result<Value, ApiError> {
+    let mut phase = Instant::now();
     if input.generation < 1
         || rustix::process::getppid().map(|p| p.as_raw_nonzero().get()) != Some(input.parent)
     {
@@ -475,6 +481,7 @@ async fn publish_with(db: &Database, input: Input) -> Result<Value, ApiError> {
     let (mut tx, task) = db
         .begin_photo_publication(input.task, input.generation, input.permissions_revision)
         .await?;
+    crate::telemetry::photo_phase("publish.authorize", &mut phase);
     if task["kind"] == "photo_import" && input.import_file.is_some() {
         let source = input.import_file.ok_or(DAMAGED)?;
         let import = Uuid::parse_str(task["photo_import_id"].as_str().ok_or(DAMAGED)?)
@@ -567,6 +574,7 @@ async fn publish_with(db: &Database, input: Input) -> Result<Value, ApiError> {
     } else {
         Some(artifact(db, &mut tx, &task, &result, &root).await?)
     };
+    crate::telemetry::photo_phase("publish.outputs", &mut phase);
     let device = task["tool_device_id"]
         .as_str()
         .map(Uuid::parse_str)
@@ -590,16 +598,39 @@ async fn publish_with(db: &Database, input: Input) -> Result<Value, ApiError> {
     )
     .await?;
     tx.commit().await?;
+    crate::telemetry::photo_phase("publish.commit", &mut phase);
     Ok(json!({"completed":true}))
 }
 async fn publish(input: Input) -> Result<Value, ApiError> {
-    let db = Database::connect(
-        &std::env::var("LUMEN_DATABASE_URL").map_err(|_| invalid())?,
-        &std::env::var("LUMEN_ORIGIN").map_err(|_| invalid())?,
-    )
-    .await?;
-    let result = publish_with(&db, input).await;
-    db.close().await;
+    let task = input.task;
+    let began = Instant::now();
+    let (result, phases) = crate::telemetry::PHOTO_PHASES
+        .scope(std::cell::RefCell::new(Vec::new()), async {
+            let result = async {
+                let mut phase = Instant::now();
+                let db = Database::connect(
+                    &std::env::var("LUMEN_DATABASE_URL").map_err(|_| invalid())?,
+                    &std::env::var("LUMEN_ORIGIN").map_err(|_| invalid())?,
+                )
+                .await?;
+                crate::telemetry::photo_phase("database.connect", &mut phase);
+                let result = publish_with(&db, input).await;
+                let mut phase = Instant::now();
+                db.close().await;
+                crate::telemetry::photo_phase("database.close", &mut phase);
+                result
+            }
+            .await;
+            (
+                result,
+                crate::telemetry::PHOTO_PHASES.with(|v| std::mem::take(&mut *v.borrow_mut())),
+            )
+        })
+        .await;
+    eprintln!(
+        "{}",
+        json!({"event":"photo.publication","task_id":task,"elapsed_ms":began.elapsed().as_secs_f64()*1000.0,"success":result.is_ok(),"phases_ms":phases})
+    );
     result
 }
 pub(crate) async fn import_preview(

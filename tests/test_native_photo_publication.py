@@ -184,3 +184,56 @@ def test_native_publication_preserves_large_valid_source_dimensions(monkeypatch,
     with connection() as db:
         row = db.execute("SELECT width,height FROM photos WHERE file_id=%s", (source["id"],)).fetchone()
         assert row == {"width": 100000, "height": 100}
+
+
+def test_native_publication_reports_fixed_phase_timings_without_contents(monkeypatch, tmp_path, caplog):
+    import json
+    import logging
+
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    caplog.set_level(logging.INFO, logger="lumen.native.photo")
+    client, user = account()
+    source = upload(client, private_owner(user), "Private title must stay private.png")
+    task = running_photo(client, source)
+    processed = photo_jobs.process(task, lambda: None, lambda _: None)
+    photo_jobs.finish(task, processed)
+    events = [json.loads(r.message) for r in caplog.records if r.name == "lumen.native.photo"]
+    assert len(events) == 1
+    event = events[0]
+    assert event["task_id"] == str(task["id"]) and event["success"] and event["elapsed_ms"] > 0
+    assert {row[0] for row in event["phases_ms"]} >= {
+        "publish.authorize",
+        "storage.write",
+        "storage.verify",
+        "database.close",
+    }
+    assert source["name"] not in json.dumps(event)
+    assert set(event) == {"event", "entry_point", "task_id", "elapsed_ms", "success", "phases_ms"}
+
+
+def test_native_photo_diagnostics_never_forward_unexpected_fields(caplog):
+    import json
+    import logging
+    from server.rust_tools import _photo_diagnostics
+
+    caplog.set_level(logging.INFO, logger="lumen.native.photo")
+    task = str(uuid4())
+    data = dict(
+        event="photo.publication",
+        task_id=task,
+        elapsed_ms=10,
+        success=True,
+        phases_ms=[["storage.write", 5], ["PRIVATE_TOKEN", 5]],
+        api_key="PRIVATE_KEY",
+    )
+    _photo_diagnostics(json.dumps(data), task)
+    assert len(caplog.records) == 1
+    assert "PRIVATE" not in caplog.records[0].message
+    caplog.clear()
+    for changed in (
+        {"task_id": str(uuid4())},
+        {"elapsed_ms": float("nan")},
+        {"phases_ms": [["storage.write", 1]] * 65},
+    ):
+        _photo_diagnostics(json.dumps({**data, **changed}), task)
+    assert not caplog.records

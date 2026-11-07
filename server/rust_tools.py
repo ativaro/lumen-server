@@ -1,6 +1,9 @@
 """Bounded local dispatch; no HTTP endpoint, model-selected executable or identity."""
 
 import json
+from contextlib import nullcontext
+import logging
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -44,6 +47,25 @@ def database_url(value):
     return "postgresql://localhost/?" + urlencode(conninfo_to_dict(value))
 
 
+def _photo_diagnostics(raw, task):
+    phases = {"database.connect", "database.close", "publish.authorize", "publish.outputs", "publish.commit",
+              "object.reserve", "object.write", "storage.connect", "storage.authorize", "storage.digest",
+              "storage.reserve", "storage.write", "storage.verify"}
+    try:
+        data = json.loads(raw)
+        number = lambda value: type(value) in (int, float) and math.isfinite(value) and 0 <= value <= 260000
+        if (data.get("event") != "photo.publication" or data.get("task_id") != task
+            or not number(data.get("elapsed_ms")) or type(data.get("success")) is not bool
+            or not isinstance(data.get("phases_ms"), list) or len(data["phases_ms"]) > 64):
+            return
+        values = [row for row in data["phases_ms"] if isinstance(row, list) and len(row) == 2
+                  and row[0] in phases and number(row[1])]
+        logging.getLogger("lumen.native.photo").info(json.dumps(dict(event="photo.publication", entry_point="photo-publish",
+            task_id=task, elapsed_ms=data["elapsed_ms"], success=data["success"], phases_ms=values)))
+    except (ValueError, TypeError, AttributeError):
+        return
+
+
 def _run(name, invocation, *, mode="tool"):
     binary = Path(os.environ.get("LUMEN_RUST_TOOL_BINARY", "/usr/local/bin/lumen-backend"))
     if not binary.is_absolute():
@@ -80,16 +102,19 @@ def _run(name, invocation, *, mode="tool"):
     encoded = json.dumps(invocation).encode()
     if len(encoded) > (1024 * 1024 if mode == "photo-publish" else 8192):
         raise HTTPException(422, "Ungültige Werkzeugparameter.")
-    with tempfile.TemporaryFile() as output:
+    with tempfile.TemporaryFile() as output, (tempfile.TemporaryFile() if mode == "photo-publish" else nullcontext()) as diagnostics:
         subprocess.run(
             [str(binary), mode],
             input=encoded,
             stdout=output,
-            stderr=subprocess.DEVNULL,
+            stderr=diagnostics if diagnostics is not None else subprocess.DEVNULL,
             env=env,
             check=True,
             timeout=None if mode == "photo-import" else 260 if name == "lumen_drive_copy" or mode == "photo-publish" else 20,
         )
+        if diagnostics is not None:
+            diagnostics.seek(0)
+            _photo_diagnostics(diagnostics.read(16385), invocation.get("task"))
         output.seek(0)
         raw = output.read(1024 * 1024 + 1)
     if len(raw) > 1024 * 1024:

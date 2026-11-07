@@ -77,6 +77,7 @@ pub async fn put(
     encrypt: bool,
     dedicated: bool,
 ) -> Result<(), ApiError> {
+    let mut phase = std::time::Instant::now();
     // Upload keys are immutable IDs; other internal key families qualify with their owning domain.
     if uuid::Uuid::parse_str(key).is_err() {
         return Err(CHANGED);
@@ -91,6 +92,7 @@ pub async fn put(
         .map_err(|_| UNAVAILABLE)?
         .map_err(|_| UNAVAILABLE)?;
     sqlx::raw_sql("SET statement_timeout='5s'; SET lock_timeout='2s'; SET idle_in_transaction_session_timeout='15s'").execute(&mut db).await?;
+    crate::telemetry::photo_phase("storage.connect", &mut phase);
     let row = sqlx::query("SELECT kind,checked_at IS NOT NULL AS checked,config_cipher,encryption_enabled,budget_bytes,reserve_bytes,reserve_percent FROM storage_targets WHERE id=$1")
         .bind(target).fetch_optional(&mut db).await?.ok_or(UNAVAILABLE)?;
     let mut location = Location {
@@ -135,6 +137,7 @@ pub async fn put(
             "Speicher ist beschäftigt. Bitte später erneut versuchen.",
         ));
     }
+    crate::telemetry::photo_phase("storage.authorize", &mut phase);
     let mut source = tokio::fs::File::from_std(source);
     if !source.metadata().await.map_err(io_error)?.is_file() {
         return Err(CHANGED);
@@ -164,6 +167,7 @@ pub async fn put(
     } else if encrypt || row.try_get::<bool, _>("encryption_enabled")? {
         location.header = Some(header(size)?.to_vec());
     }
+    crate::telemetry::photo_phase("storage.digest", &mut phase);
     let used:i64 = sqlx::query_scalar("SELECT coalesce(sum(size+CASE WHEN header IS NULL THEN 0 ELSE 48+16*greatest(1,(size+65535)/65536) END),0)::bigint FROM storage_objects WHERE target_id=$1")
         .bind(target).fetch_one(&mut db).await?;
     let needed = size
@@ -199,6 +203,7 @@ pub async fn put(
         .execute(&mut db)
         .await?;
     }
+    crate::telemetry::photo_phase("storage.reserve", &mut phase);
     let context = format!("{target}/{key}");
     if let Some((dir, name)) = local {
         let path = format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&dir));
@@ -234,7 +239,10 @@ pub async fn put(
             result?;
         }
     }
-    verify(&location, size, &sha).await
+    crate::telemetry::photo_phase("storage.write", &mut phase);
+    let result = verify(&location, size, &sha).await;
+    crate::telemetry::photo_phase("storage.verify", &mut phase);
+    result
 }
 
 async fn s3_create(

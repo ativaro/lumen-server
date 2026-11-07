@@ -1,7 +1,24 @@
-use std::{cell::Cell, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    time::{Duration, Instant},
+};
 
 tokio::task_local! {
     pub(crate) static POOL_MS: Cell<f64>;
+    pub(crate) static PHOTO_PHASES: RefCell<Vec<(&'static str, f64)>>;
+}
+
+// Fixed internal phase names and durations only; source contents and provider data never enter this trace.
+pub(crate) fn photo_phase(name: &'static str, previous: &mut Instant) {
+    let now = Instant::now();
+    let elapsed = now.duration_since(*previous).as_secs_f64() * 1000.0;
+    *previous = now;
+    let _ = PHOTO_PHASES.try_with(|values| {
+        let mut values = values.borrow_mut();
+        if values.len() < 64 {
+            values.push((name, elapsed));
+        }
+    });
 }
 
 pub(crate) fn pool_acquired(elapsed: Duration) {
@@ -29,6 +46,27 @@ where
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn photo_phases_are_bounded_and_isolated() {
+        async fn sample(name: &'static str) -> Vec<(&'static str, f64)> {
+            PHOTO_PHASES
+                .scope(RefCell::new(Vec::new()), async move {
+                    let mut previous = Instant::now();
+                    for _ in 0..100 {
+                        photo_phase(name, &mut previous);
+                        tokio::task::yield_now().await;
+                    }
+                    PHOTO_PHASES.with(|v| v.borrow().clone())
+                })
+                .await
+        }
+        let (first, second) = tokio::join!(sample("first"), sample("second"));
+        assert_eq!(first.len(), 64);
+        assert_eq!(second.len(), 64);
+        assert!(first.iter().all(|v| v.0 == "first" && v.1 >= 0.0));
+        assert!(second.iter().all(|v| v.0 == "second" && v.1 >= 0.0));
+        photo_phase("outside", &mut Instant::now());
+    }
     #[tokio::test]
     async fn concurrent_requests_do_not_share_timings() {
         async fn request(ms: u64) -> f64 {
