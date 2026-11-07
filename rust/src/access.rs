@@ -118,6 +118,26 @@ pub struct RequestTransaction {
 }
 
 impl RequestTransaction {
+    /// Read only the name of the storage already bound to an RLS-visible photo import.
+    pub(crate) async fn photo_import_storage_name(
+        &mut self,
+        identity: Uuid,
+    ) -> Result<String, Error> {
+        let target: String =
+            sqlx::query_scalar("SELECT storage_target FROM photo_imports WHERE id=$1")
+                .bind(identity)
+                .fetch_one(self.connection())
+                .await?;
+        sqlx::query("RESET ROLE").execute(self.connection()).await?;
+        let name = sqlx::query_scalar("SELECT name FROM storage_targets WHERE id=$1")
+            .bind(target)
+            .fetch_one(self.connection())
+            .await?;
+        sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(self.connection())
+            .await?;
+        Ok(name)
+    }
     pub(crate) fn event_payload(&self, mut payload: serde_json::Value) -> serde_json::Value {
         if let Some(object) = payload.as_object_mut() {
             object.remove("automation_origin");

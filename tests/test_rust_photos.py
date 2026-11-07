@@ -7,6 +7,7 @@ from test_auth import account
 from test_mobile_scopes import paired_mobile
 from test_photos import upload, start
 from test_rust_api import auth
+from test_photo_import import source as import_source
 
 pytest_plugins = ("test_rust_api",)
 
@@ -654,6 +655,9 @@ def test_native_discovery_mobile_denies_and_concurrent_rename(monkeypatch, tmp_p
     for method, path, body in (
         ("get", base + "/people", None),
         ("get", base + "/photo/" + photo["id"], None),
+        ("get", "/api/photos/imports", None),
+        ("get", "/api/photos/imports/" + str(uuid4()), None),
+        ("get", "/api/photos/" + photo["id"] + "/variants", None),
         ("patch", base + "/people/" + person["id"], {"title": "Mobile", "revision": 3}),
         ("post", base + "/people/" + person["id"] + "/merge", {"target": str(uuid4()), "revision": 3, "target_revision": 1}),
         ("patch", base + "/faces/" + face["id"], {"previous_person": person["id"], "revision": 3}),
@@ -665,3 +669,60 @@ def test_native_discovery_mobile_denies_and_concurrent_rename(monkeypatch, tmp_p
     no_csrf = auth(owner)
     del no_csrf["X-Lumen-CSRF"]
     assert rust_server.patch(base + "/people/" + person["id"], json={"title": "No CSRF", "revision": 3}, headers=no_csrf).status_code == 403
+
+
+def test_native_import_reports_keep_preview_paging_and_account_scope(import_source, rust_server):
+    from test_photo_import import scan, image, start
+    from server.worker import execute
+    owner, _, directory, _ = import_source
+    other, _ = account()
+    for n in range(102):
+        (directory / f"Page-{n}.png").write_bytes(image("red"))
+    manifest = scan(import_source)
+    base = "/api/photos/imports"
+    assert rust_server.get(base, headers=auth(owner)).json() == owner.get(base).json()
+    assert rust_server.get(base, headers=auth(other)).json() == []
+    path = base + "/" + manifest["id"]
+    for params in ({}, {"after": 99}, {"after": 106}):
+        expected = owner.get(path, params=params).json()
+        actual = rust_server.get(path, params=params, headers=auth(owner))
+        assert actual.status_code == 200, actual.text
+        actual = actual.json()
+        for response in (expected, actual):
+            response["summary"].sort(key=lambda row: row["state"])
+        assert actual == expected
+    assert rust_server.get(path, headers=auth(other)).status_code == 404
+    assert rust_server.get(path, params={"after": -2}, headers=auth(owner)).status_code == 422
+    completed = directory / "completed"
+    completed.mkdir()
+    (completed / "One.png").write_bytes(image("red"))
+    small = scan(import_source, path="completed")
+    execute(start(owner, small)["id"])
+    path = base + "/" + small["id"]
+    actual = rust_server.get(path, headers=auth(owner))
+    assert actual.status_code == 200, actual.text
+    assert actual.json() == owner.get(path).json()
+    assert actual.json()["task"]["state"] == "completed" and actual.json()["previews_pending"] == 0
+
+
+def test_native_variant_history_keeps_descendants_and_original_visibility(monkeypatch, tmp_path, rust_server):
+    from server.worker import execute
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    owner, user = account()
+    other, _ = account()
+    original = upload(owner, private_owner(user))
+    source = original
+    for _ in range(2):
+        path = "/api/photos/" + source["id"] + "/variants"
+        task = owner.post(path, json={"request_id": str(uuid4()), "recipe": {"rotation": 1}})
+        assert task.status_code == 200, task.text
+        execute(task.json()["id"])
+        source = {"id": owner.get(path).json()[0]["file_id"]}
+    path = "/api/photos/" + original["id"] + "/variants"
+    actual = rust_server.get(path, headers=auth(owner))
+    assert actual.status_code == 200, actual.text
+    assert actual.json() == owner.get(path).json() and len(actual.json()) == 2
+    assert rust_server.get(path, headers=auth(other)).status_code == 404
+    descendant = owner.get("/api/files/" + source["id"]).json()
+    owner.patch("/api/files/" + source["id"], json={"name": descendant["name"], "folder_id": descendant["folder_id"], "revision": descendant["revision"], "trashed": True}).raise_for_status()
+    assert rust_server.get(path, headers=auth(owner)).json() == owner.get(path).json()

@@ -20,6 +20,7 @@ mod photo_catalog;
 pub mod photo_codec;
 mod photo_discover;
 mod photo_groups;
+mod photo_history;
 mod photo_labels;
 mod photo_library;
 mod photo_media;
