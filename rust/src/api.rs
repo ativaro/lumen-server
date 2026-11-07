@@ -137,11 +137,11 @@ pub fn router(database: Database) -> Router {
         .route("/api/me", get(me).head(not_allowed))
         .route(
             "/api/photos/{identity}/prepare",
-            axum::routing::post(crate::photo_submit::preview),
+            axum::routing::post(crate::photo_submit::create),
         )
         .route(
             "/api/photos/{identity}/process",
-            axum::routing::post(crate::photo_submit::preview),
+            axum::routing::post(crate::photo_submit::create),
         )
         .route(
             "/api/photos/text-recognition",
@@ -149,7 +149,9 @@ pub fn router(database: Database) -> Router {
         )
         .route(
             "/api/photos/{identity}/text",
-            get(crate::photo_history::latest_text).head(not_allowed),
+            get(crate::photo_history::latest_text)
+                .post(crate::photo_submit::create)
+                .head(not_allowed),
         )
         .route(
             "/api/photos/locked/assets/{identity}/header",

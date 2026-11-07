@@ -156,8 +156,6 @@ pub(crate) async fn text_capabilities(
     if matches!(tx.session.device, Device::Mobile(_)) {
         return Err(Error::Scope.into());
     }
-    let binary =
-        std::env::var_os("LUMEN_PHOTO_OCR_BIN").unwrap_or_else(|| "/usr/bin/tesseract".into());
-    let ready = std::path::Path::new(&binary).is_file();
+    let ready = crate::photo_catalog::ocr_ready();
     Ok(Json(json!({"ready":ready,"languages":["deu","eng"]})))
 }

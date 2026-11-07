@@ -86,6 +86,12 @@ pub(crate) fn processor_ready() -> bool {
     path.is_file() && rustix::fs::access(&path, rustix::fs::Access::EXEC_OK).is_ok()
 }
 
+pub(crate) fn ocr_ready() -> bool {
+    let binary =
+        std::env::var_os("LUMEN_PHOTO_OCR_BIN").unwrap_or_else(|| "/usr/bin/tesseract".into());
+    std::path::Path::new(&binary).is_file()
+}
+
 pub(crate) async fn library(
     State(db): State<Database>,
     uri: Uri,

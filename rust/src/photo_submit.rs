@@ -1,4 +1,4 @@
-//! Native preview producers retain the existing request hashes, outbox and worker publication.
+//! Native photo producers retain the existing request hashes, outbox and worker publication.
 use crate::{
     access::{Database, Device, Error, RequestTransaction, Scope},
     api::{ApiError, invalid, reject_retired_scope},
@@ -24,14 +24,36 @@ const CONFLICT: ApiError = ApiError(
     "Auftrags-ID wurde bereits anders verwendet.",
 );
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PhotoJob {
+    Preview,
+    Ocr,
+}
+impl PhotoJob {
+    fn kind(self) -> &'static str {
+        match self {
+            Self::Preview => "photo_process",
+            Self::Ocr => "photo_ocr",
+        }
+    }
+    fn prompt(self, name: &str) -> String {
+        let prefix = match self {
+            Self::Preview => "Fotovorschau erstellen",
+            Self::Ocr => "Text aus Foto erkennen",
+        };
+        format!("{prefix}: {name}")
+    }
+}
+
 fn fingerprint(
+    job: PhotoJob,
     owner: &Owner,
     photo: Uuid,
     prompt: &str,
     key: &str,
     legacy: Option<Uuid>,
 ) -> String {
-    let mut body = json!({"prompt":prompt,"kind":"photo_process","media_file":photo,"target":"server","context_ids":[],"idempotency_key":key,"data_owner":[owner.0,owner.1]});
+    let mut body = json!({"prompt":prompt,"kind":job.kind(),"media_file":photo,"target":"server","context_ids":[],"idempotency_key":key,"data_owner":[owner.0,owner.1]});
     if let Some(id) = legacy {
         // Approved immutable historical receipt preimages retain their original field name.
         let object = body.as_object_mut().expect("constructed object");
@@ -64,6 +86,7 @@ fn fingerprint(
 
 async fn replay(
     tx: &mut RequestTransaction,
+    job: PhotoJob,
     owner: &Owner,
     photo: Uuid,
     prompt: &str,
@@ -76,11 +99,11 @@ async fn replay(
         return Ok(None);
     };
     let hash: String = row.try_get("request_hash")?;
-    if hash != fingerprint(owner, photo, prompt, key, None) {
+    if hash != fingerprint(job, owner, photo, prompt, key, None) {
         let legacy: Option<Uuid> = row.try_get("legacy_receipt_owner")?;
         if Owner::row(&row)? != *owner
             || legacy.is_none()
-            || hash != fingerprint(owner, photo, prompt, key, legacy)
+            || hash != fingerprint(job, owner, photo, prompt, key, legacy)
         {
             return Err(CONFLICT);
         }
@@ -101,13 +124,14 @@ fn limit(name: &str, default: i64) -> Result<i64, ApiError> {
 
 async fn submit(
     tx: &mut RequestTransaction,
+    job: PhotoJob,
     owner: &Owner,
     photo: Uuid,
     name: &str,
     key: &str,
     origin: &str,
 ) -> Result<Uuid, ApiError> {
-    let prompt = format!("Fotovorschau erstellen: {name}");
+    let prompt = job.prompt(name);
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("task-owner:{}", owner.key()))
         .execute(tx.connection())
@@ -117,13 +141,19 @@ async fn submit(
         .execute(tx.connection())
         .await
         .map_err(|e| task_read::policy(e, "Dieser Bereich ist nicht freigegeben."))?;
+    if job == PhotoJob::Ocr && !photo_catalog::ocr_ready() {
+        return Err(ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Die lokale Texterkennung ist noch nicht eingerichtet.",
+        ));
+    }
     if !photo_catalog::processor_ready() {
         return Err(ApiError(
             StatusCode::SERVICE_UNAVAILABLE,
             "Die lokale Bildverarbeitung fehlt im Server-Image.",
         ));
     }
-    if let Some(id) = replay(tx, owner, photo, &prompt, key).await? {
+    if let Some(id) = replay(tx, job, owner, photo, &prompt, key).await? {
         return Ok(id);
     }
     let actor = tx.session.id;
@@ -141,11 +171,11 @@ async fn submit(
     let id = Uuid::new_v4();
     let title = prompt.chars().take(100).collect::<String>();
     let device = task_read::device(tx);
-    let hash = fingerprint(owner, photo, &prompt, key, None);
-    let created:Option<Uuid>=sqlx::query_scalar("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,target,context_ids,idempotency_key,request_hash,parent_id,conversation_id,attachments,service_refs,media_file,speech_language,model,persona_choice,tools_enabled,tool_device_id,photo_import_id,photo_recipe,photo_background,dismissed) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,'photo_process','server','[]',$6,$7,NULL,$1,'[]','[]',$8,'auto',NULL,'',false,$9,NULL,NULL,false,false) ON CONFLICT(actor_id,idempotency_key) DO NOTHING RETURNING id")
-        .bind(id).bind(owner.sql()).bind(actor).bind(title).bind(&prompt).bind(key).bind(hash).bind(photo).bind(device).fetch_optional(tx.connection()).await?;
+    let hash = fingerprint(job, owner, photo, &prompt, key, None);
+    let created:Option<Uuid>=sqlx::query_scalar("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,target,context_ids,idempotency_key,request_hash,parent_id,conversation_id,attachments,service_refs,media_file,speech_language,model,persona_choice,tools_enabled,tool_device_id,photo_import_id,photo_recipe,photo_background,dismissed) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,$10,'server','[]',$6,$7,NULL,$1,'[]','[]',$8,'auto',NULL,'',false,$9,NULL,NULL,false,false) ON CONFLICT(actor_id,idempotency_key) DO NOTHING RETURNING id")
+        .bind(id).bind(owner.sql()).bind(actor).bind(title).bind(&prompt).bind(key).bind(hash).bind(photo).bind(device).bind(job.kind()).fetch_optional(tx.connection()).await?;
     if created.is_none() {
-        return replay(tx, owner, photo, &prompt, key)
+        return replay(tx, job, owner, photo, &prompt, key)
             .await?
             .ok_or(CONFLICT);
     }
@@ -159,7 +189,7 @@ async fn submit(
     Ok(id)
 }
 
-pub(crate) async fn preview(
+pub(crate) async fn create(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
@@ -174,6 +204,11 @@ pub(crate) async fn preview(
     }
     access.commit().await?;
     let prepare = uri.path().ends_with("/prepare");
+    let job = if uri.path().ends_with("/text") {
+        PhotoJob::Ocr
+    } else {
+        PhotoJob::Preview
+    };
     let id = uri
         .path()
         .strip_prefix("/api/photos/")
@@ -197,7 +232,12 @@ pub(crate) async fn preview(
         format!("photo-prepare-v1:{id}")
     } else {
         format!(
-            "photo:{}",
+            "{}:{}",
+            if job == PhotoJob::Ocr {
+                "photo-ocr"
+            } else {
+                "photo"
+            },
             drive_edit::id(&body, "request_id")?.ok_or_else(invalid)?
         )
     };
@@ -223,7 +263,7 @@ pub(crate) async fn preview(
             .await?;
     }
     let sql = format!(
-        "SELECT f.name,f.revision,lumen_data_role(f.data_owner) IN ('manager','editor') AS can_write FROM files f WHERE f.id=$2 AND {ELIGIBLE}"
+        "SELECT f.name,f.mime,f.revision,lumen_data_role(f.data_owner) IN ('manager','editor') AS can_write FROM files f WHERE f.id=$2 AND {ELIGIBLE}"
     );
     let row = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(mimes())
@@ -236,6 +276,12 @@ pub(crate) async fn preview(
         ))?;
     if !row.try_get::<bool, _>("can_write")? {
         return Err(WRITE);
+    }
+    if job == PhotoJob::Ocr && row.try_get::<&str, _>("mime")?.starts_with("video/") {
+        return Err(ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Diese Aktion benötigt ein Standbild. Videos können in Photos abgespielt werden.",
+        ));
     }
     let current_revision = i64::from(row.try_get::<i32, _>("revision")?);
     if revision.is_some_and(|v| v != current_revision) {
@@ -255,24 +301,37 @@ pub(crate) async fn preview(
             return Ok(Json(json!({"ready":true,"task":null})));
         }
     }
-    let actor = tx.session.id;
-    let replayed: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM tasks WHERE actor_id=$1 AND idempotency_key=$2)",
-    )
-    .bind(actor)
-    .bind(&key)
-    .fetch_one(tx.connection())
-    .await?;
-    let existing: Option<Uuid> = if prepare || !replayed {
-        sqlx::query_scalar("SELECT t.id FROM tasks t WHERE ((t.media_file=$1 AND t.kind IN ('photo_process','photo_analyze','photo_ocr')) OR (t.kind='photo_import' AND EXISTS(SELECT 1 FROM photo_import_items i WHERE i.file_id=$1 AND i.import_id=t.photo_import_id))) AND ($2 OR t.state IN ('queued','running','paused','pause_requested')) ORDER BY (t.state IN ('queued','running','paused','pause_requested')) DESC,t.created DESC,t.id DESC LIMIT 1")
+    let existing: Option<Uuid> = if job == PhotoJob::Preview {
+        let actor = tx.session.id;
+        let replayed: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM tasks WHERE actor_id=$1 AND idempotency_key=$2)",
+        )
+        .bind(actor)
+        .bind(&key)
+        .fetch_one(tx.connection())
+        .await?;
+        if prepare || !replayed {
+            sqlx::query_scalar("SELECT t.id FROM tasks t WHERE ((t.media_file=$1 AND t.kind IN ('photo_process','photo_analyze','photo_ocr')) OR (t.kind='photo_import' AND EXISTS(SELECT 1 FROM photo_import_items i WHERE i.file_id=$1 AND i.import_id=t.photo_import_id))) AND ($2 OR t.state IN ('queued','running','paused','pause_requested')) ORDER BY (t.state IN ('queued','running','paused','pause_requested')) DESC,t.created DESC,t.id DESC LIMIT 1")
             .bind(id).bind(prepare).fetch_optional(tx.connection()).await?
+        } else {
+            None
+        }
     } else {
         None
     };
     let task = if let Some(task) = existing {
         task
     } else {
-        submit(&mut tx, &owner, id, row.try_get("name")?, &key, db.origin()).await?
+        submit(
+            &mut tx,
+            job,
+            &owner,
+            id,
+            row.try_get("name")?,
+            &key,
+            db.origin(),
+        )
+        .await?
     };
     let result = if prepare {
         let task = sqlx::query_scalar::<_, SqlJson<Value>>(
@@ -312,16 +371,23 @@ mod tests {
         let key = format!("photo:{}", Uuid::from_u128(3));
         let prompt = "Fotovorschau erstellen: Été 😀.png";
         assert_eq!(
-            fingerprint(&owner, photo, prompt, &key, None),
+            fingerprint(PhotoJob::Preview, &owner, photo, prompt, &key, None),
             "20a0d117fa0823304db8a50552ee61681eceee2082a498c8347ac9613ff06376"
         );
         let project = Owner(owner.0, Some(Uuid::from_u128(4)));
         assert_eq!(
-            fingerprint(&project, photo, prompt, &key, None),
+            fingerprint(PhotoJob::Preview, &project, photo, prompt, &key, None),
             "aa5dbdba9e0d79121efd39088d1bdd4edac9dbb9b9692f97a1338add52ed0d60"
         );
         assert_eq!(
-            fingerprint(&project, photo, prompt, &key, Some(Uuid::from_u128(5))),
+            fingerprint(
+                PhotoJob::Preview,
+                &project,
+                photo,
+                prompt,
+                &key,
+                Some(Uuid::from_u128(5))
+            ),
             "804317d2ed9405a4a6865a0f253ace1c00f479154bc3a1ca7fbbaa4dd3c12798"
         );
     }

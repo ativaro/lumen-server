@@ -1,6 +1,7 @@
 """Same accounts, originals and filters at both gallery boundaries."""
 
 from uuid import uuid4
+import pytest
 
 from photo_fixtures import private_owner, shared_library, revoke
 from test_auth import account
@@ -660,6 +661,7 @@ def test_native_discovery_mobile_denies_and_concurrent_rename(monkeypatch, tmp_p
         ("get", "/api/photos/imports/" + str(uuid4()), None),
         ("get", "/api/photos/" + photo["id"] + "/variants", None),
         ("get", "/api/photos/" + photo["id"] + "/text", None),
+        ("post", "/api/photos/" + photo["id"] + "/text", {"request_id": str(uuid4())}),
         ("get", "/api/photos/text-recognition", None),
         ("post", "/api/photos/" + photo["id"] + "/prepare", {"revision": 1}),
         ("post", "/api/photos/" + photo["id"] + "/process", {"request_id": str(uuid4())}),
@@ -848,6 +850,49 @@ def test_native_ocr_capabilities_match_the_installed_engine(rust_server):
     assert rust_server.get(path).status_code == 401
 
 
+def test_native_ocr_request_keeps_receipt_worker_result_and_source_checks(rust_server):
+    from pathlib import Path
+    from server.worker import execute
+    from server.db import connection
+    owner, user = account()
+    other, _ = account()
+    photo = upload(owner, private_owner(user), "Été 😀.png", data=Path("tests/fixtures/photo-ocr.png").read_bytes())
+    path = "/api/photos/" + photo["id"] + "/text"
+    body = {"request_id": str(uuid4())}
+    preview = rust_server.post("/api/photos/" + photo["id"] + "/process", json={"request_id": str(uuid4())}, headers=auth(owner))
+    assert preview.status_code == 200, preview.text
+    created = rust_server.post(path, json=body, headers=auth(owner))
+    assert created.status_code == 200, created.text
+    assert created.json() == owner.post(path, json=body).json()
+    assert created.json()["kind"] == "photo_ocr"
+    assert created.json()["id"] != preview.json()["id"]
+    execute(created.json()["id"])
+    replay = rust_server.post(path, json=body, headers=auth(owner))
+    assert replay.status_code == 200 and replay.json() == owner.post(path, json=body).json()
+    assert replay.json()["state"] == "completed" and "Lumen Workshop" in replay.json()["result"]
+    assert rust_server.post(path, json=body, headers=auth(other)).status_code == 404
+    second = upload(owner, private_owner(user), "Other.png")
+    assert rust_server.post("/api/photos/" + second["id"] + "/text", json=body, headers=auth(owner)).status_code == 409
+    with connection() as db:
+        db.execute("UPDATE files SET mime='video/mp4' WHERE id=%s", (second["id"],))
+    denied = rust_server.post("/api/photos/" + second["id"] + "/text", json={"request_id": str(uuid4())}, headers=auth(owner))
+    assert denied.status_code == 422
+
+
+def test_native_ocr_missing_engine_fails_without_queuing(monkeypatch, request, tmp_path):
+    from server.db import connection
+    monkeypatch.setenv("LUMEN_PHOTO_OCR_BIN", str(tmp_path / "missing-tesseract"))
+    native = request.getfixturevalue("rust_server")
+    owner, user = account()
+    photo = upload(owner, private_owner(user))
+    path = "/api/photos/" + photo["id"] + "/text"
+    body = {"request_id": str(uuid4())}
+    assert native.get("/api/photos/text-recognition", headers=auth(owner)).json() == {"ready": False, "languages": ["deu", "eng"]}
+    assert native.post(path, json=body, headers=auth(owner)).status_code == owner.post(path, json=body).status_code == 503
+    with connection() as db:
+        assert db.execute("SELECT count(*) AS n FROM tasks WHERE media_file=%s", (photo["id"],)).fetchone()["n"] == 0
+
+
 def test_native_preview_requests_keep_receipts_legacy_retry_and_worker_handoff(rust_server):
     from concurrent.futures import ThreadPoolExecutor
     from server.db import connection
@@ -875,7 +920,11 @@ def test_native_preview_requests_keep_receipts_legacy_retry_and_worker_handoff(r
     assert rust_server.post(path + "/process", json=body, headers=auth(owner)).status_code == 409
 
 
-def test_native_preview_reads_receipt_created_before_the_actual_cutover(legacy_database, request):
+@pytest.mark.parametrize("kind,prefix,suffix,key_prefix", [
+    ("photo_process", "Fotovorschau erstellen", "/process", "photo"),
+    ("photo_ocr", "Text aus Foto erkennen", "/text", "photo-ocr"),
+])
+def test_native_photo_request_reads_receipt_created_before_cutover(legacy_database, request, kind, prefix, suffix, key_prefix):
     from fastapi.testclient import TestClient
     from server.app import app
     from server.identity import digest
@@ -887,11 +936,11 @@ def test_native_preview_reads_receipt_created_before_the_actual_cutover(legacy_d
     photo, task, request_id = seeded.files[0], uuid4(), uuid4()
     token, csrf = str(uuid4()), str(uuid4())
     name = "Été 😀.png"
-    body = NewTask(data_owner=DataOwner(seeded.owner), kind="photo_process", media_file=photo, prompt="Fotovorschau erstellen: " + name, idempotency_key="photo:" + str(request_id))
+    body = NewTask(data_owner=DataOwner(seeded.owner), kind=kind, media_file=photo, prompt=prefix + ": " + name, idempotency_key=key_prefix + ":" + str(request_id))
     fingerprint = request_fingerprint(body, legacy_owner=seeded.scopes[0])
     db.execute("UPDATE files SET name=%s,mime='image/png',folder_id=%s WHERE id=%s", (name, seeded.folders[0], photo))
     db.execute("INSERT INTO sessions(token_hash,user_id,csrf,expires) VALUES(%s,%s,%s,now()+interval '1 hour')", (digest(token), seeded.owner, csrf))
-    db.execute("INSERT INTO tasks(id,workspace_id,actor_id,title,prompt,kind,idempotency_key,request_hash,conversation_id,media_file,tools_enabled,state) VALUES(%s,%s,%s,%s,%s,'photo_process',%s,%s,%s,%s,false,'completed')", (task, seeded.scopes[0], seeded.owner, body.prompt[:100], body.prompt, body.idempotency_key, fingerprint, task, photo))
+    db.execute("INSERT INTO tasks(id,workspace_id,actor_id,title,prompt,kind,idempotency_key,request_hash,conversation_id,media_file,tools_enabled,state) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,false,'completed')", (task, seeded.scopes[0], seeded.owner, body.prompt[:100], body.prompt, kind, body.idempotency_key, fingerprint, task, photo))
     from test_rust_api import migrate as migrate_all
     db.close()  # The real operator guard also requires the synthetic seed client to disconnect.
     migrate_all(ownership_cutover=True)
@@ -900,7 +949,7 @@ def test_native_preview_reads_receipt_created_before_the_actual_cutover(legacy_d
     owner = TestClient(app)
     owner.cookies.set("lumen_session", token)
     owner.headers.update({"Origin": "http://testserver", "X-Lumen-CSRF": csrf})
-    path = "/api/photos/" + str(photo) + "/process"
+    path = "/api/photos/" + str(photo) + suffix
     response = native.post(path, json={"request_id": str(request_id)}, headers=auth(owner))
     assert response.status_code == 200, response.text
     assert response.json() == owner.post(path, json={"request_id": str(request_id)}).json()
