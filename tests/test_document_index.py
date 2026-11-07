@@ -1,5 +1,7 @@
 """A derivative never grants access and never replaces a changed original."""
 
+from rust_tool_fixture import document_invoke
+
 from uuid import uuid4
 
 import pytest
@@ -163,11 +165,11 @@ def test_mobile_drive_alone_can_search_read_and_preview_but_not_photos(isolated_
     assert {"lumen_files_read", "lumen_files_search", "lumen_drive_search"} <= names
     found = drive_invoke(task, "lumen_drive_search", {"query": "Readable"})
     assert [r["id"] for r in found] == [str(public["id"])]
-    value = assistant_tools.invoke(task, "lumen_files_read", {"id": str(public["id"])}, uuid4())
+    value = document_invoke(task, "lumen_files_read", {"id": str(public["id"])}, uuid4())
     assert value["text"] == "ALPINE CONTRACT"
     assert drive_invoke(task, "lumen_drive_search", {"query": "Photo"}) == []
     with pytest.raises(HTTPException) as denied:
-        assistant_tools.invoke(task, "lumen_files_read", {"id": str(secret["id"])}, uuid4())
+        document_invoke(task, "lumen_files_read", {"id": str(secret["id"])}, uuid4())
     assert denied.value.status_code == 403
     assert owner.get(f"/api/drive/documents/{public['id']}/content?revision=1").status_code == 200
     assert owner.get(f"/api/drive/documents/{secret['id']}/content?revision=1").status_code == 403

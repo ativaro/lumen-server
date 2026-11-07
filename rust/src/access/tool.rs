@@ -37,6 +37,8 @@ impl Database {
                 | "lumen_drive_info"
                 | "lumen_storage_usage"
                 | "lumen_reader_marks"
+                | "lumen_files_read"
+                | "lumen_files_describe"
         ) {
             return Err(Error::Scope.into());
         }
@@ -195,6 +197,42 @@ impl Database {
 }
 
 impl ToolCall {
+    pub(crate) async fn document_attachment(
+        &mut self,
+        reference: Option<Value>,
+    ) -> Result<Option<Value>, ApiError> {
+        let Some(reference) = reference else {
+            return Ok(None);
+        };
+        let task = self.task.ok_or_else(crate::api::invalid)?;
+        // R12's existing conversation selection supplies this witness; it must be a real confirmed source in this conversation.
+        let saved:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks t JOIN tasks current ON current.id=$1 CROSS JOIN LATERAL jsonb_array_elements(t.attachments) ref WHERE t.data_owner=current.data_owner AND NOT t.dismissed AND (t.id=current.id OR (t.conversation_id=current.conversation_id AND t.kind='assistant' AND (t.created,t.id)<=(current.created,current.id))) AND ref=$2::jsonb)")
+            .bind(task).bind(Json(&reference)).fetch_one(self.request.connection()).await?;
+        if !saved {
+            return Err(Error::Scope.into());
+        }
+        Ok(Some(reference))
+    }
+
+    pub(crate) async fn document_area(&mut self, area: &str) -> Result<(), ApiError> {
+        if matches!(self.request.session.device, Device::Worker) {
+            return Ok(());
+        }
+        if !self.request.session.capabilities.iter().any(|v| v == area) {
+            return Err(Error::DeviceCapability.into());
+        }
+        if let Device::Mobile(device) = self.request.session.device {
+            sqlx::query("SELECT lumen_lock_mobile($1,$2)")
+                .bind(device)
+                .bind(area)
+                .execute(self.request.connection())
+                .await
+                .map_err(|e| {
+                    crate::task_read::policy(e, "Diese Gerätefähigkeit ist nicht freigegeben.")
+                })?;
+        }
+        Ok(())
+    }
     pub(crate) async fn file(&mut self, id: Uuid, origin: &str) -> Result<(Value, bool), ApiError> {
         let binding = crate::file_read::binding(&mut self.request, id).await?;
         let result = crate::file_read::file(&mut self.request, id, binding, origin).await?;
@@ -236,6 +274,7 @@ impl ToolCall {
 
 fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static str]), ApiError> {
     Ok(match tool {
+        "lumen_files_read" | "lumen_files_describe" => ("artifacts", false, &["tasks"]),
         "lumen_reader_marks" => ("artifacts", false, &["artifacts"]),
         "lumen_files_search" | "lumen_drive_folders" => ("artifacts", false, &["drive"]),
         "lumen_drive_create_folder" => ("artifacts", false, &["drive", "photos"]),

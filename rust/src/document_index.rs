@@ -162,6 +162,23 @@ async fn source(
     Ok(row)
 }
 
+pub(crate) async fn prepared(
+    tx: &mut RequestTransaction,
+    row: &Value,
+    format: &str,
+    offset: u64,
+) -> Result<Option<Value>, ApiError> {
+    if offset > i32::MAX as u64 {
+        return Ok(None);
+    }
+    let id = crate::drive_edit::id(row, "id")?.ok_or_else(invalid)?;
+    let version = row["version"].as_i64().ok_or_else(invalid)?;
+    let value:Option<SqlJson<Value>> =
+        sqlx::query_scalar("SELECT s.payload FROM document_sections s JOIN document_preparations p ON p.file_id=s.file_id WHERE p.resume->>'format'=$6 AND s.file_id=$1 AND s.offset_start=$2 AND p.reader=$3 AND p.version=$4 AND p.sha256 IS NOT DISTINCT FROM $5")
+            .bind(id).bind(offset as i32).bind(VERSION).bind(version as i32).bind(row["sha256"].as_str()).bind(format).fetch_optional(tx.connection()).await?;
+    Ok(value.map(|v| v.0))
+}
+
 pub(crate) async fn content(
     State(db): State<Database>,
     Path(identity): Path<String>,
@@ -211,14 +228,13 @@ pub(crate) async fn content(
             "Seitenansichten benötigen PDF/Bild, page ab 1 und offset 0.",
         ));
     }
-    let prepared: Option<SqlJson<Value>> = if page.is_none() && offset <= i32::MAX as u64 {
-        sqlx::query_scalar("SELECT s.payload FROM document_sections s JOIN document_preparations p ON p.file_id=s.file_id WHERE p.resume->>'format'=$6 AND s.file_id=$1 AND s.offset_start=$2 AND p.reader=$3 AND p.version=$4 AND p.sha256 IS NOT DISTINCT FROM $5")
-            .bind(id).bind(offset as i32).bind(VERSION).bind(version as i32).bind(row["sha256"].as_str()).bind(reading.format).fetch_optional(tx.connection()).await?
+    let prepared = if page.is_none() {
+        prepared(&mut tx, &row, reading.format, offset).await?
     } else {
         None
     };
     let (cached, resume) = crate::document_source::cached(&row, reading.format, offset, page);
-    let parsed = if let Some(value) = prepared.map(|v| v.0).or(cached) {
+    let parsed = if let Some(value) = prepared.or(cached) {
         Ok(value)
     } else {
         let location = tx.file_storage(id).await?;

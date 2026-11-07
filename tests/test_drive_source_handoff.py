@@ -1,4 +1,6 @@
 """Explicit originals are references; model input and source size are separate budgets."""
+
+from rust_tool_fixture import document_invoke
 from uuid import uuid4
 
 import pytest
@@ -49,7 +51,7 @@ def test_native_drive_selection_admits_large_originals_reads_and_rechecks_access
     from server.app import app
     from server.db import connection
     from server.files import immutable_file
-    from server import assistant_tools, resource_text
+    from server import resource_text
     from test_auth import account
     from test_resource_text import pdf, archive
 
@@ -75,12 +77,12 @@ def test_native_drive_selection_admits_large_originals_reads_and_rechecks_access
     with connection() as db:
         task = db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '60 seconds' WHERE id=%s RETURNING *", (task_id,)).fetchone()
     for ref in refs:
-        content = assistant_tools.invoke(task, 'lumen_files_read', {'id': ref['id']}, uuid4())
+        content = document_invoke(task, 'lumen_files_read', {'id': ref['id']}, uuid4())
         assert content['text'] and content['open_url'].endswith(ref['id'])
-    last = assistant_tools.invoke(task, 'lumen_files_read', {'id': refs[0]['id'], 'offset': 60000, 'revision': 1}, uuid4())
+    last = document_invoke(task, 'lumen_files_read', {'id': refs[0]['id'], 'offset': 60000, 'revision': 1}, uuid4())
     assert last['text'].endswith('LAST_LINE') and last['next_offset'] is None
     assert other.get('/api/files/' + refs[0]['id'] + '/content').status_code == 404
     changed = owner.patch('/api/files/' + refs[1]['id'], json=dict(name='invoice.pdf', revision=files[1]['revision'], trashed=True))
     assert changed.status_code == 200
     with pytest.raises(HTTPException):
-        assistant_tools.invoke(task, 'lumen_files_read', {'id': refs[1]['id']}, uuid4())
+        document_invoke(task, 'lumen_files_read', {'id': refs[1]['id']}, uuid4())

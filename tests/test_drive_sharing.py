@@ -1,7 +1,7 @@
+from rust_tool_fixture import document_invoke
 from server.data_ownership import DataOwner
 from uuid import UUID, uuid4
 from fastapi import HTTPException
-from server import assistant_tools as tools
 
 import pytest
 from test_auth import account
@@ -162,7 +162,7 @@ def test_shared_files_feed_only_private_answers_and_recheck_device_rights(monkey
     personal_task = task = drive_task(reader, recipient, device["id"])
     for name in ("lumen_drive_search","lumen_files_search"):
         assert [row["id"] for row in drive_invoke(task,name,{})] == [str(file["id"])]
-    result = tools.invoke(task,"lumen_files_read",{"id":str(file["id"])},uuid4())
+    result = document_invoke(task,"lumen_files_read",{"id":str(file["id"])},uuid4())
     assert "Shared content" in result["text"] and result["evidence"]["file_id"] == str(file["id"])
     assert len(drive_invoke(task,"lumen_files_versions",{"id":str(file["id"])})) == 1
     # Sharing a result with a second person must not inherit the first person's grant.
@@ -171,21 +171,21 @@ def test_shared_files_feed_only_private_answers_and_recheck_device_rights(monkey
     task=drive_task(reader, recipient, device['id'], shared)
     assert drive_invoke(task,"lumen_files_search",{}) == []
     with pytest.raises(HTTPException) as denied:
-        tools.invoke(task,"lumen_files_read",{"id":str(file["id"])},uuid4())
+        document_invoke(task,"lumen_files_read",{"id":str(file["id"])},uuid4())
     assert denied.value.status_code == 403
     with connection() as db:
         db.execute('DELETE FROM project_collection_members WHERE project_id=%s AND user_id=%s',(shared.project_id,other['id']))
         task=personal_task
         db.execute("UPDATE devices SET capabilities=ARRAY['tasks','artifacts']::text[] WHERE id=%s", (UUID(device["id"]),))
     with pytest.raises(HTTPException) as denied:
-        tools.invoke(task,"lumen_files_read",{"id":str(file["id"])},uuid4())
+        document_invoke(task,"lumen_files_read",{"id":str(file["id"])},uuid4())
     assert denied.value.status_code == 403
     with connection() as db:
         db.execute("UPDATE devices SET capabilities=ARRAY['tasks','artifacts','drive']::text[] WHERE id=%s", (UUID(device["id"]),))
     assert owner.delete(endpoint("file",file["id"])+"/"+share["id"],params={"revision":1}).status_code == 200
     assert drive_invoke(task,"lumen_drive_search",{}) == []
     with pytest.raises(HTTPException):
-        tools.invoke(task,"lumen_files_read",{"id":str(file["id"])},uuid4())
+        document_invoke(task,"lumen_files_read",{"id":str(file["id"])},uuid4())
 
 
 def test_inactive_recipient_cannot_be_added_or_keep_session(monkeypatch, tmp_path, isolated_database):

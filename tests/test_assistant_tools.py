@@ -1,4 +1,5 @@
-from uuid import UUID, uuid4
+from rust_tool_fixture import document_invoke
+from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 from test_auth import account
@@ -48,7 +49,7 @@ def test_unavailable_files_are_rejected_and_tool_schemas_are_bounded():
     _, user = account()
     task = task_for(user)
     with pytest.raises(HTTPException):
-        tools.invoke(task, "lumen_files_read", {"id": str(uuid4())}, uuid4())
+        document_invoke(task, "lumen_files_read", {"id": str(uuid4())}, uuid4())
     catalogue = tools.catalogue(task)
     assert len(catalogue) >= 13
     assert all(x["inputSchema"]["additionalProperties"] is False for x in catalogue)
@@ -333,5 +334,5 @@ def test_empty_server_read_catalogue_uses_real_adapters(monkeypatch):
         spec = tools.TOOLS[name]
         schema = spec["model"].model_json_schema()
         if not spec["writes"] and not schema.get("required"):
-            result = tools.invoke(task, name, {}, uuid4())
+            result = tools.execute(task, name, {}, uuid4(), lambda: None)
             assert isinstance(result, (dict, list)), name

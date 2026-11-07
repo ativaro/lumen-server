@@ -8,11 +8,14 @@ use tokio::{
     sync::oneshot,
 };
 
-const USAGE: &str = "Usage: lumen-backend api|worker|tool | photo-codec DIR PARENT MODE MIME | photo-produce | photo-publish | photo-import\nLUMEN_RUST_LISTEN defaults to 127.0.0.1:8090.\nAPI and internal worker modes require LUMEN_DATABASE_URL and LUMEN_ORIGIN. Worker has no queue handlers yet.";
+const USAGE: &str = "Usage: lumen-backend api|worker|tool | photo-codec DIR PARENT MODE MIME | photo-produce | photo-publish | photo-import | document-index | document-read\nLUMEN_RUST_LISTEN defaults to 127.0.0.1:8090.\nAPI and internal worker modes require LUMEN_DATABASE_URL and LUMEN_ORIGIN. Worker has no queue handlers yet.";
 
 #[tokio::main(worker_threads = 2)]
 async fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = env::args().skip(1).collect();
+    if arguments == ["document-read"] {
+        return lumen_backend::document_tool::run().await;
+    }
     if arguments == ["document-index"] {
         return lumen_backend::document_jobs::run().await;
     }

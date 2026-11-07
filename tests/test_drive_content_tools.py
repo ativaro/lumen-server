@@ -1,5 +1,7 @@
-from server.data_ownership import DataOwner
 """Drive discovery can lead to bounded document reads without attachment UI workarounds."""
+
+from rust_tool_fixture import document_invoke, persist_document_task, document_barrier as document_barrier
+from server.data_ownership import DataOwner
 
 import json
 from io import BytesIO
@@ -79,7 +81,7 @@ def test_found_pdf_is_readable_without_attaching_it(drive_tools):
     task = drive_task(client, user)
     found = drive_invoke(task, "lumen_drive_search", {"query": "evidence"})
     assert [row["id"] for row in found] == [str(file["id"])]
-    result = tools.invoke(task, "lumen_files_read", {"id": str(file["id"])}, uuid4())
+    result = document_invoke(task, "lumen_files_read", {"id": str(file["id"])}, uuid4())
     assert "Page 1" in result["text"] and "Synthetic Drive evidence 37" in result["text"]
     assert result["evidence"]["file_id"] == str(file["id"])
     assert result["evidence"]["version"] == file["version"] and result["evidence"]["sha256"] == file["sha256"]
@@ -102,7 +104,7 @@ def test_desktop_mcp_and_server_tools_read_same_pdf_and_recheck_access(revocatio
     token = mcp.caller.set(token_user(device["token"]))
     try:
         assert "lumen_files_read" in {row["name"] for row in mcp.lumen_server_tools()}
-        expected = tools.invoke(task, "lumen_files_read", args, uuid4())
+        expected = document_invoke(task, "lumen_files_read", args, uuid4())
         assert mcp.lumen_server_read("lumen_files_read", args)["result"] == expected
         assert "Synthetic Drive evidence 37" in expected["text"]
         with pytest.raises(HTTPException):
@@ -111,7 +113,7 @@ def test_desktop_mcp_and_server_tools_read_same_pdf_and_recheck_access(revocatio
             client.patch("/api/files/" + str(file["id"]), json=dict(name=file["name"], revision=file["revision"], trashed=True)).raise_for_status()
         else:
             client.put("/api/devices/" + device["id"] + "/permissions", json={"capabilities": [c for c in capabilities if c != revocation]}).raise_for_status()
-        for read in (lambda: tools.invoke(task, "lumen_files_read", args, uuid4()),
+        for read in (lambda: document_invoke(task, "lumen_files_read", args, uuid4()),
                      lambda: mcp.lumen_server_read("lumen_files_read", args)):
             with pytest.raises(HTTPException):
                 read()
@@ -124,25 +126,25 @@ def test_large_text_continuation_keeps_version_and_checks_current_access():
     text = 'First source section\n' + 'é🦊 details\n' * 9000 + 'LAST_SOURCE_LINE'
     file = stored(user, name='Long source.txt', data=text.encode())
     task = task_for(user)
-    first = tools.invoke(task, 'lumen_files_read', {'id':str(file['id'])}, uuid4())
+    first = document_invoke(task, 'lumen_files_read', {'id':str(file['id'])}, uuid4())
     assert first['truncated'] and first['next_offset'] == len(first['text'])
     assert first['revision'] == file['version'] and 'LAST_SOURCE_LINE' not in first['text']
     args = dict(id=str(file['id']), offset=first['next_offset'], revision=first['revision'])
-    second = tools.invoke(task, 'lumen_files_read', args, uuid4())
+    second = document_invoke(task, 'lumen_files_read', args, uuid4())
     assert first['text'] + second['text'] == text and second['next_offset'] is None
     assert second['evidence']['offset'] == args['offset']
     with pytest.raises(HTTPException) as error:
-        tools.invoke(task, 'lumen_files_read', {k:v for k,v in args.items() if k!='revision'}, uuid4())
+        document_invoke(task, 'lumen_files_read', {k:v for k,v in args.items() if k!='revision'}, uuid4())
     assert error.value.status_code == 422
     with connection() as db:
         db.execute('UPDATE files SET version=version+1 WHERE id=%s', (file['id'],))
     with pytest.raises(HTTPException) as error:
-        tools.invoke(task, 'lumen_files_read', args, uuid4())
+        document_invoke(task, 'lumen_files_read', args, uuid4())
     assert error.value.status_code == 409
     with connection() as db:
         db.execute("UPDATE files SET purpose='context' WHERE id=%s", (file['id'],))
     with pytest.raises(HTTPException):
-        tools.invoke(task, 'lumen_files_read', args, uuid4())
+        document_invoke(task, 'lumen_files_read', args, uuid4())
 
 
 @pytest.mark.parametrize("blocked", ["foreign", "internal", "trashed", "old"])
@@ -161,7 +163,7 @@ def test_discovered_or_guessed_ids_do_not_bypass_current_drive_access(blocked):
                 (file["id"],),
             )
     with pytest.raises(HTTPException):
-        tools.invoke(task_for(user), "lumen_files_read", {"id": str(file["id"])}, uuid4())
+        document_invoke(task_for(user), "lumen_files_read", {"id": str(file["id"])}, uuid4())
 
 
 def test_private_drive_read_cannot_expand_the_conversation_audience():
@@ -174,7 +176,7 @@ def test_private_drive_read_cannot_expand_the_conversation_audience():
     task = task_for(user)
     task["data_owner"] = shared
     with pytest.raises(HTTPException) as error:
-        tools.invoke(task, "lumen_files_read", {"id": str(file["id"])}, uuid4())
+        document_invoke(task, "lumen_files_read", {"id": str(file["id"])}, uuid4())
     assert error.value.status_code == 403
 
 
@@ -186,7 +188,7 @@ def test_explicit_attachment_keeps_selected_history_and_copy_semantics():
         db.execute("UPDATE files SET current=false WHERE id=%s", (file["id"],))
     task["attachments"] = [dict(id=str(file["id"]), kind="file", revision=file["version"], mode="reference")]
     assert (
-        tools.invoke(task, "lumen_files_read", {"id": str(file["id"])}, uuid4())["text"]
+        document_invoke(task, "lumen_files_read", {"id": str(file["id"])}, uuid4())["text"]
         == "Original explicitly selected text"
     )
     task["attachments"] = [
@@ -199,7 +201,7 @@ def test_explicit_attachment_keeps_selected_history_and_copy_semantics():
             text="User-confirmed snapshot",
         )
     ]
-    assert tools.invoke(task, "lumen_files_read", {"id": str(file["id"])}, uuid4()) == dict(
+    assert document_invoke(task, "lumen_files_read", {"id": str(file["id"])}, uuid4()) == dict(
         title="Explicit copy", text="User-confirmed snapshot"
     )
 
@@ -211,7 +213,7 @@ def test_desktop_artifacts_grant_alone_cannot_read_unattached_drive_file():
     task = task_for(user)
     task["tool_device_id"] = device["id"]
     with pytest.raises(HTTPException) as error:
-        tools.invoke(task, "lumen_files_read", {"id": str(file["id"])}, uuid4())
+        document_invoke(task, "lumen_files_read", {"id": str(file["id"])}, uuid4())
     assert error.value.status_code == 403
 
 
@@ -222,6 +224,7 @@ def test_desktop_explicit_attachment_keeps_artifacts_grant_without_drive():
     task = running(client, user)
     task["tool_device_id"] = device["id"]
     task["attachments"] = [dict(id=str(file["id"]), kind="file", revision=file["version"], mode="reference")]
+    persist_document_task(task)
     result = tools.execute(task, "lumen_files_read", {"id": str(file["id"])}, uuid4(), lambda: None)
     assert "Synthetic Drive evidence 37" in result.get("text", "")
     assert tools.history(task)[0]["state"] == "completed"
@@ -236,6 +239,7 @@ def test_desktop_drive_grant_revocation_blocks_cached_current_file_results(reuse
     file = stored(user)
     task = running(client, user)
     task["tool_device_id"] = device["id"]
+    persist_document_task(task)
     result = tools.execute(task, "lumen_files_read", {"id": str(file["id"])}, uuid4(), lambda: None)
     assert "Synthetic Drive evidence 37" in result.get("text", "")
     assert tools.history(task)[0]["state"] == "completed"
@@ -266,6 +270,7 @@ def test_tool_history_rechecks_current_drive_permission_before_reuse(change):
     else:
         file = stored(user)
     task = running(client, user)
+    persist_document_task(task)
     result = tools.execute(task, "lumen_files_read", {"id": str(file["id"])}, uuid4(), lambda: None)
     assert "Synthetic Drive evidence 37" in result.get("text", "")
     assert tools.history(task)[0]["state"] == "completed"
@@ -306,49 +311,49 @@ def test_full_bounded_text_result_is_not_silently_cut_to_the_metadata_budget():
     text = "Synthetic text line.\n" * 1000 + "Last line evidence"
     file = stored(user, name="Long.txt", data=text.encode())
     task = running(client, user)
+    persist_document_task(task)
     result = tools.execute(task, "lumen_files_read", {"id": str(file["id"])}, uuid4(), lambda: None)
     assert result["text"] == text and not result.get("truncated")
 
 
-def test_access_change_during_extraction_withholds_the_result(monkeypatch):
-    from server import resource_text
+def changed_during_read(task, file, barrier, change):
+    from concurrent.futures import ThreadPoolExecutor
+    from time import monotonic, sleep
+    started, release = barrier
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(document_invoke, task, "lumen_files_read", {"id": str(file["id"])})
+        try:
+            deadline = monotonic()+8
+            while not started.exists():
+                assert monotonic()<deadline and not future.done()
+                sleep(.01)
+            change()
+        finally:
+            release.write_text("release")
+        return future.result(timeout=10)
 
+
+def test_access_change_during_extraction_withholds_the_result(document_barrier):
     _, user = account()
     file = stored(user)
-    extract = resource_text.read_portion
-
-    def changed(data, format, offset=0):
-        result = extract(data, format, offset)
+    def changed():
         with connection() as db:
             db.execute("UPDATE files SET purpose='context' WHERE id=%s", (file["id"],))
-        return result
-
-    monkeypatch.setattr(resource_text, "read_portion", changed)
     with pytest.raises(HTTPException):
-        tools.invoke(task_for(user), "lumen_files_read", {"id": str(file["id"])}, uuid4())
+        changed_during_read(task_for(user), file, document_barrier, changed)
 
 
-def test_desktop_drive_revocation_during_extraction_withholds_the_result(monkeypatch):
-    from server import resource_text
-
+def test_desktop_drive_revocation_during_extraction_withholds_the_result(document_barrier):
     client, user = account()
     _, device = paired(client, ["artifacts", "drive", "tasks"])
     file = stored(user)
     task = task_for(user)
     task["tool_device_id"] = device["id"]
-    extract = resource_text.read_portion
-
-    def changed(data, format, offset=0):
-        result = extract(data, format, offset)
-        response = client.put(
-            f"/api/devices/{device['id']}/permissions", json={"capabilities": ["artifacts", "tasks"]}
-        )
+    def changed():
+        response = client.put(f"/api/devices/{device['id']}/permissions", json={"capabilities": ["artifacts", "tasks"]})
         assert response.status_code == 200, response.text
-        return result
-
-    monkeypatch.setattr(resource_text, "read_portion", changed)
     with pytest.raises(HTTPException) as error:
-        tools.invoke(task, "lumen_files_read", {"id": str(file["id"])}, uuid4())
+        changed_during_read(task, file, document_barrier, changed)
     assert error.value.status_code == 403
 
 
@@ -357,7 +362,7 @@ def test_missing_optional_store_fails_without_local_fallback(drive_storage):
     file = stored(user)
     (drive_storage / ".lumen-storage").unlink()
     with pytest.raises(HTTPException) as error:
-        tools.invoke(task_for(user), "lumen_files_read", {"id": str(file["id"])}, uuid4())
+        document_invoke(task_for(user), "lumen_files_read", {"id": str(file["id"])}, uuid4())
     assert error.value.status_code == 503
 
 
@@ -367,5 +372,5 @@ def test_project_chat_cannot_expand_to_global_drive_reader():
     task = task_for(user)
     task["_project_chat"] = {"project_id": str(uuid4())}
     with pytest.raises(HTTPException) as error:
-        tools.invoke(task, "lumen_files_read", {"id": str(file["id"])}, uuid4())
+        document_invoke(task, "lumen_files_read", {"id": str(file["id"])}, uuid4())
     assert error.value.status_code == 403 and "Projektkontext" in error.value.detail

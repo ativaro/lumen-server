@@ -50,3 +50,37 @@ def receipt(task, name, arguments):
 
 def invoke(task, name, arguments):
     return assistant_tools.invoke(task, name, arguments, receipt(task, name, arguments))
+
+
+def persist_document_task(task):
+    """Old source fixtures now use a persisted running task and confirmed attachment snapshots."""
+    with connection(task['actor_id']) as db:
+        db.execute("INSERT INTO tasks(id,data_owner,actor_id,conversation_id,title,prompt,idempotency_key,request_hash,state,generation,lease_until) VALUES(%s,%s,%s,%s,'Document fixture','Read fixture',%s,'synthetic','running',%s,now()+interval '3 minutes') ON CONFLICT(id) DO NOTHING",
+            (task['id'],task['data_owner'],task['actor_id'],task.get('conversation_id',task['id']),str(task['id']),task['generation']))
+        db.execute('UPDATE tasks SET attachments=%s,tool_device_id=%s WHERE id=%s',
+            (Jsonb(task.get('attachments',[])),task.get('tool_device_id'),task['id']))
+    return task
+
+
+def document_invoke(task, name, arguments, call_id=None):
+    persist_document_task(task)
+    call_id=call_id or uuid4()
+    with connection(task['actor_id']) as db:
+        db.execute('INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments) VALUES(%s,%s,%s,%s,%s,%s)',
+            (call_id,task['id'],task['data_owner'],task['actor_id'],name,Jsonb(arguments)))
+    return assistant_tools.invoke(task,name,arguments,call_id)
+
+
+@pytest.fixture
+def document_barrier(monkeypatch,tmp_path):
+    import sys
+    original=Path(__file__).resolve().parents[1]/'server/resource_portion_worker.py'
+    started,release=tmp_path/'started',tmp_path/'release'
+    worker=tmp_path/'owned-tool-reader-barrier.py'
+    worker.write_text('from pathlib import Path\nimport time,runpy\n'
+        'Path('+repr(str(started))+').write_text("ready")\n'
+        'while not Path('+repr(str(release))+').exists(): time.sleep(.01)\n'
+        'runpy.run_path('+repr(str(original))+',run_name="__main__")\n')
+    monkeypatch.setenv('LUMEN_READER_PYTHON',str(Path(sys.prefix)/'bin/python'))
+    monkeypatch.setenv('LUMEN_READER_WORKER',str(worker))
+    return started,release

@@ -4,6 +4,7 @@ mod document_index;
 pub mod document_jobs;
 mod document_read;
 mod document_source;
+pub mod document_tool;
 mod drive;
 mod drive_binding;
 mod drive_edit;

@@ -109,17 +109,15 @@ fn empty(value: &Value) -> Result<(), ApiError> {
     }
 }
 
-async fn execute(input: &[u8]) -> Result<Value, ApiError> {
-    if input.len() > 8192 {
+pub(crate) async fn authorize(
+    database: &Database,
+    input: &[u8],
+) -> Result<(crate::access::ToolCall, Option<Uuid>), ApiError> {
+    if input.len() > 32768 {
         return Err(invalid());
     }
     let invocation: Invocation = serde_json::from_slice(input).map_err(|_| invalid())?;
-    let database = Database::connect(
-        &std::env::var("LUMEN_DATABASE_URL").map_err(|_| invalid())?,
-        &std::env::var("LUMEN_ORIGIN").map_err(|_| invalid())?,
-    )
-    .await?;
-    let (mut call, operation) = match invocation {
+    Ok(match invocation {
         Invocation::Task(proof) => (
             database
                 .tool_call(proof.task, proof.call, proof.generation)
@@ -132,7 +130,19 @@ async fn execute(input: &[u8]) -> Result<Value, ApiError> {
                 .await?,
             None,
         ),
-    };
+    })
+}
+
+async fn execute(input: &[u8]) -> Result<Value, ApiError> {
+    if input.len() > 8192 {
+        return Err(invalid());
+    }
+    let database = Database::connect(
+        &std::env::var("LUMEN_DATABASE_URL").map_err(|_| invalid())?,
+        &std::env::var("LUMEN_ORIGIN").map_err(|_| invalid())?,
+    )
+    .await?;
+    let (mut call, operation) = authorize(&database, input).await?;
     let result = match call.name.as_str() {
         "lumen_reader_marks" => {
             let args: ReaderFile =

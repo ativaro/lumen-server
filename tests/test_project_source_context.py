@@ -1,5 +1,7 @@
-from server.data_ownership import DataOwner
 """Explicit source selection never grants access through project membership."""
+
+from rust_tool_fixture import document_invoke
+from server.data_ownership import DataOwner
 from io import BytesIO
 import hashlib
 from uuid import UUID, uuid4
@@ -85,7 +87,7 @@ def test_nontext_source_is_usable_but_metadata_never_claims_content(isolated_dat
         with connection() as db:
             running = db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '60 seconds' WHERE id=%s RETURNING *",
                                  (task.json()['id'],)).fetchone()
-        inspected = assistant_tools.invoke(running, 'lumen_files_read', {'id':ref['id']}, uuid4())
+        inspected = document_invoke(running, 'lumen_files_read', {'id':ref['id']}, uuid4())
         assert inspected['content_status'] == 'metadata_only'
         project = create(client)
         root = '/api/project-collections/'+project['id']

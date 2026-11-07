@@ -17,12 +17,13 @@ def execute(task, name, arguments, call_id):
     from .desktop_app_tasks import lock
     from .service_tasks import guard
 
+    mode = "document-read" if name in ("lumen_files_read", "lumen_files_describe") else "tool"
     if not task.get("id"):
         from .assistant_tools import TOOLS
 
         if not task.get("tool_device_id") or TOOLS[name]["writes"]:
             raise HTTPException(403, "Änderungen benötigen einen Serverauftrag.")
-        return _run(name, dict(device=str(task["tool_device_id"]), name=name, arguments=arguments))
+        return _run(name, dict(device=str(task["tool_device_id"]), name=name, arguments=arguments), mode=mode)
     with connection(task["actor_id"]) as db:
         if name == "lumen_drive_copy":
             db.execute("SET LOCAL idle_in_transaction_session_timeout='270s'")
@@ -33,9 +34,25 @@ def execute(task, name, arguments, call_id):
             "AND actor_id=%s AND state='started' AND data_owner=%s FOR SHARE",
             (call_id, task["id"], task["actor_id"], task["data_owner"]),
         ).fetchone()
-        if not receipt or receipt["name"] != name or receipt["arguments"] != arguments:
+        expected = receipt["arguments"] if receipt else None
+        if receipt and mode == "document-read":
+            from .assistant_tools import TOOLS
+            model = TOOLS[name]["model"]
+            expected = model.model_validate(expected).model_dump(mode="json")
+            arguments = model.model_validate(arguments).model_dump(mode="json")
+        if not receipt or receipt["name"] != name or expected != arguments:
             raise HTTPException(409, "Die Werkzeugquittung passt nicht zum aktiven Auftrag.")
-        return _run(name, dict(task=str(task["id"]), call=str(call_id), generation=task["generation"]))
+        invocation = dict(task=str(task["id"]), call=str(call_id), generation=task["generation"])
+        if mode == "document-read":
+            invocation["attachment"] = next((ref for ref in task.get("attachments", []) if ref["kind"] == "file" and str(ref["id"]) == arguments["id"]), None)
+        if mode != "document-read":
+            return _run(name, invocation, mode=mode)
+    # Source reads release task locks during I/O so cancellation can commit.
+    result = _run(name, invocation, mode=mode)
+    with connection(task["actor_id"]) as db:
+        lock(db, task["id"])
+        guard(db, task["id"], {"id": task["actor_id"]}, task["generation"], ("running",))
+    return result
 
 
 def database_url(value):
@@ -90,9 +107,9 @@ def _run(name, invocation, *, mode="tool"):
     env["LUMEN_DATABASE_URL"] = database_url(env["LUMEN_DATABASE_URL"])
     from .desktop_app_session import origin
     env["LUMEN_ORIGIN"] = origin()
-    if mode in ("photo-publish", "photo-import", "document-index"):
+    if mode in ("photo-publish", "photo-import", "document-index", "document-read"):
         invocation = {**invocation, "parent": os.getpid()}
-    if mode == "document-index":
+    if mode in ("document-index", "document-read"):
         env.update(LUMEN_READER_PYTHON=os.getenv("LUMEN_READER_PYTHON", str(Path(sys.prefix)/"bin/python")),
                    LUMEN_READER_WORKER=os.getenv("LUMEN_READER_WORKER", str(Path(__file__).with_name("resource_portion_worker.py").resolve())))
     if mode == "photo-import":
@@ -103,7 +120,7 @@ def _run(name, invocation, *, mode="tool"):
         if "LUMEN_SOURCE_ROOTS" in os.environ:
             env["LUMEN_SOURCE_ROOTS"] = os.environ["LUMEN_SOURCE_ROOTS"]
     encoded = json.dumps(invocation).encode()
-    if len(encoded) > (1024 * 1024 if mode == "photo-publish" else 8192):
+    if len(encoded) > (1024 * 1024 if mode in ("photo-publish", "document-read") else 8192):
         raise HTTPException(422, "Ungültige Werkzeugparameter.")
     with tempfile.TemporaryFile() as output, (tempfile.TemporaryFile() if mode == "photo-publish" else nullcontext()) as diagnostics:
         subprocess.run(
@@ -113,7 +130,7 @@ def _run(name, invocation, *, mode="tool"):
             stderr=diagnostics if diagnostics is not None else subprocess.DEVNULL,
             env=env,
             check=True,
-            timeout=None if mode == "photo-import" else 275 if mode == "document-index" else 260 if name == "lumen_drive_copy" or mode == "photo-publish" else 20,
+            timeout=None if mode == "photo-import" else 275 if mode in ("document-index", "document-read") else 260 if name == "lumen_drive_copy" or mode == "photo-publish" else 20,
         )
         if diagnostics is not None:
             diagnostics.seek(0)
@@ -125,6 +142,10 @@ def _run(name, invocation, *, mode="tool"):
     if len(raw) > limit:
         raise RuntimeError("Native tool response exceeds its bound")
     reply = json.loads(raw)
+    if (mode == "document-read" and set(reply) == {"status", "detail", "document_error"}
+        and reply["status"] == 422 and isinstance(reply["detail"], str)
+        and isinstance(reply["document_error"], str) and reply["document_error"] in {"password_required", "no_content", "parse_failed", "resource_limit", "parser_unavailable", "isolation_unavailable"}):
+        raise HTTPException(422, reply["detail"], headers={"X-Lumen-Document-Error": reply["document_error"]})
     if set(reply) == {"result"}:
         return reply["result"]
     if (

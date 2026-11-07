@@ -16,6 +16,7 @@ mod photo_producer;
 mod photo_publish;
 mod share;
 mod tool;
+pub(crate) use tool::ToolCall;
 mod transfer;
 mod upload;
 
