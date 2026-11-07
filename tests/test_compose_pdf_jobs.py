@@ -120,9 +120,8 @@ def test_actual_queue_worker_publishes_layout_pdf_and_keeps_original(ready, monk
         assert db.execute('SELECT count(*) n FROM storage_gc').fetchone()['n'] == 0
     with storage.Objects(storage.target(ready['target'])).open(str(row['id'])) as stored:
         output = stored.read()
-    import subprocess
-    result = subprocess.run(['/usr/bin/pdftotext', '-', '-'], input=output, capture_output=True, check=True)
-    assert result.stdout.decode().count('Hallo') == 2
+    from test_rust_document_export import text
+    assert text(output).count('Hallo') == 2
     worker.execute(task['id'])
     assert len(calls) == 1
     assert ready['owner'].get('/api/files/' + str(row['id']) + '/content').content == output

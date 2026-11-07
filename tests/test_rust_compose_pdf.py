@@ -85,7 +85,7 @@ def test_native_pdf_stream_limit_and_mobile_deny_publish_nothing(ready,request):
 
 def test_native_pdf_upload_runs_actual_queue_layout_and_publication(ready,request,monkeypatch):
     import json
-    import subprocess
+    from test_rust_document_export import text
     from server import worker
     rust=request.getfixturevalue('rust_server')
     created=submit(rust,ready)
@@ -105,8 +105,7 @@ def test_native_pdf_upload_runs_actual_queue_layout_and_publication(ready,reques
     assert calls and all(0<row['scale']<1 for row in details.json()['layout']['reduced'])
     output=rust.get(path+'/result',headers=auth(ready['client']))
     assert output.status_code==200,output.text
-    text=subprocess.run(['/usr/bin/pdftotext','-','-'],input=output.content,capture_output=True,check=True).stdout.decode()
-    assert 'Grüezi' in text
+    assert 'Grüezi' in text(output.content)
     assert rust.get(path+'/original',headers=auth(ready['client'])).content==ready['raw']
 
 
