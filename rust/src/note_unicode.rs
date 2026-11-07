@@ -23,6 +23,13 @@ pub(crate) fn tag_fold(value: &str) -> String {
     value.nfc().default_case_fold().collect()
 }
 
+pub(crate) fn wide(ch: char) -> bool {
+    contains(data::WIDE, ch)
+}
+pub(crate) fn search_fold(value: &str) -> String {
+    value.nfkc().default_case_fold().collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

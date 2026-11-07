@@ -127,7 +127,7 @@ pub(crate) async fn list(
         let rows: Vec<(Uuid,String,SqlJson<Value>)> = sqlx::query_as(r#"
           SELECT d.id,d.updated::text,to_jsonb(d)||jsonb_build_object('can_write',lumen_data_role(data_owner) IN ('manager','editor'))
           FROM documents d WHERE kind=$1 AND NOT deleted
-          AND data_owner=ANY(ARRAY(SELECT data_owner FROM lumen_data_destinations()))
+          AND data_owner=ANY(ARRAY(SELECT lumen_data_destinations()))
           AND (title ILIKE $2 OR body ILIKE $2) AND ($3::text IS NULL OR collection=$3)
           AND (NOT $4 OR ai_allowed)
           AND ($5::text IS NULL OR (kind='memory' AND (coalesce(memory_meta->>'kind','fact')=$5

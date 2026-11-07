@@ -392,14 +392,9 @@ def lumen_weather_forecast(
     return forecast(location_id, days)
 
 
-@tool("memory")
+@tool("memory", native=True)
 def lumen_notes_search(task, user, call_id, query: Query = "", offset: Offset = 0):
     """Search or browse AI-approved notes across accessible content. Returns IDs and revisions; private/blocked notes are excluded. Read selected IDs with lumen_notes_read."""
-    from .memory_retrieval import notes
-    with connection(user["id"]) as db:
-        rows = notes(db, query, offset=offset, browse=True, destination=task['data_owner'])
-        return [{key: row[key] for key in ('id','title','revision','collection','updated','excerpt') if key in row}
-                for row in rows]
 
 
 @tool("memory", native=True)

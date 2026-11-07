@@ -38,5 +38,7 @@ target.write_text(
     ranges(lambda c: c.isalnum() or c == '_') + '\n];\n'
     '#[rustfmt::skip]\npub(super) const DIGIT: &[(u32,u32)] = &[\n' +
     ranges(str.isdigit) + '\n];\n'
+    '#[rustfmt::skip]\npub(super) const WIDE: &[(u32,u32)] = &[\n' +
+    ranges(lambda c: unicodedata.east_asian_width(c) in 'WF') + '\n];\n'
     f'#[cfg(test)]\npub(super) const SCALAR_DIGEST: &str =\n    "{digest.hexdigest()}";\n'
 )

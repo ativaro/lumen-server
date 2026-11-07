@@ -63,7 +63,7 @@ def test_agent_policy_limits_catalog_and_direct_calls(monkeypatch):
         assert 'lumen_inbox_contacts' in names
         assert {'lumen_notes_search','lumen_notes_read'} <= names
         assert assistant_tools.execute(task,'lumen_notes_read',{'id':note['id']},uuid4(),lambda:None)['body']=='Use variant B.'
-        assert note['id'] in [str(v['id']) for v in assistant_tools.invoke(task,'lumen_notes_search',{'query':'Meeting preparation'},UUID(int=9))]
+        assert note['id'] in [str(v['id']) for v in assistant_tools.execute(task,'lumen_notes_search',{'query':'Meeting preparation'},uuid4(),lambda:None)]
         assert 'lumen_web_read' not in names and 'lumen_notes_propose_edit' not in names
         assert ('lumen_inbox_task_create' in names)==(policy=='inbox_tasks')
         with pytest.raises(HTTPException):assistant_tools.invoke(task,'lumen_web_read',{'url':'https://example.com'},UUID(int=6))

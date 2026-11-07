@@ -145,6 +145,7 @@ async fn execute(input: &[u8]) -> Result<Value, ApiError> {
     let (mut call, operation) = authorize(&database, input).await?;
     let result = match call.name.as_str() {
         "lumen_notes_read" => crate::note_tool::read(&mut call).await?,
+        "lumen_notes_search" => crate::note_tool::search(&mut call).await?,
         "lumen_notes_propose_edit" | "lumen_notes_propose_connections" => {
             crate::note_tool::propose(&mut call).await?
         }

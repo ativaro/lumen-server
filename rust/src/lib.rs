@@ -24,6 +24,8 @@ mod file_storage;
 mod file_upload;
 pub mod file_write;
 mod memory_cache;
+mod memory_model;
+mod memory_rank;
 mod note_assets;
 mod note_capture;
 mod note_collections;

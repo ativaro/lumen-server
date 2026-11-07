@@ -8,6 +8,8 @@ from uuid import uuid4
 
 import pytest
 
+from rust_tool_fixture import document_invoke
+
 from server import assistant_tools, memory_service, native_tools
 from server.db import connection
 from server.memory_retrieval import notes
@@ -49,7 +51,7 @@ def test_all_server_ai_search_routes_reuse_model_and_recheck_rights(isolated_dat
         with connection(user["id"]) as db:
             check(notes(db, query))
         task = task_for(user)
-        check(assistant_tools.invoke(task, "lumen_notes_search", dict(query=query), uuid4()))
+        check(document_invoke(task, "lumen_notes_search", dict(query=query), uuid4()))
         with native_tools.binding(running(owner, user), lambda: None) as native:
             check(
                 rpc(native, "tools/call", dict(name="lumen_notes_search", arguments=dict(query=query))).json()
@@ -93,6 +95,6 @@ def test_all_server_ai_search_routes_reuse_model_and_recheck_rights(isolated_dat
             json=dict(title=note["title"], body=note["body"], revision=note["revision"], ai_allowed=False),
         )
         denied.raise_for_status()
-        assert assistant_tools.invoke(task, "lumen_notes_search", dict(query=query), uuid4()) == []
+        assert document_invoke(task, "lumen_notes_search", dict(query=query), uuid4()) == []
         assert desktop.get("/bridge/knowledge-context", params=dict(q=query)).json() == []
         assert memory_service.status()["pid"] == initial["pid"]
