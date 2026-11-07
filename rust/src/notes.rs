@@ -237,28 +237,36 @@ pub(crate) async fn paired_input(
     request: Request,
     limit: usize,
 ) -> Result<(HeaderMap, Value, tokio::sync::SemaphorePermit<'static>), ApiError> {
-    input(db, request, limit, None).await
+    input(db, request, limit, None, "notes").await
 }
 
 pub(crate) async fn browser_input(
     db: &Database,
     request: Request,
 ) -> Result<(HeaderMap, Value, tokio::sync::SemaphorePermit<'static>), ApiError> {
-    input(db, request, 4 * 1024 * 1024, Some(Scope::Area("notes"))).await
+    input(
+        db,
+        request,
+        4 * 1024 * 1024,
+        Some(Scope::Area("notes")),
+        "notes",
+    )
+    .await
 }
 
 pub(crate) async fn document_input(
     db: &Database,
     request: Request,
 ) -> Result<(HeaderMap, Value, tokio::sync::SemaphorePermit<'static>), ApiError> {
-    input(db, request, 4 * 1024 * 1024, Some(Scope::Profile)).await
+    input(db, request, 4 * 1024 * 1024, Some(Scope::Profile), "notes").await
 }
 
-async fn input(
+pub(crate) async fn input(
     db: &Database,
     request: Request,
     limit: usize,
     scope: Option<Scope<'static>>,
+    capability: &str,
 ) -> Result<(HeaderMap, Value, tokio::sync::SemaphorePermit<'static>), ApiError> {
     reject_retired_scope(request.uri())?;
     let headers = request.headers().clone();
@@ -268,7 +276,10 @@ async fn input(
             .commit()
             .await?;
     } else {
-        db.begin_device(&headers, "notes").await?.commit().await?;
+        db.begin_device(&headers, capability)
+            .await?
+            .commit()
+            .await?;
     }
     let slot = work_slot().await?;
     let bytes = tokio::time::timeout(

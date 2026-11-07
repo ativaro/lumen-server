@@ -61,6 +61,8 @@ mod photo_recipe;
 mod photo_submit;
 mod photo_timeline;
 mod project_collections;
+mod project_links;
+mod project_sources;
 pub mod queue;
 mod reader_marks;
 mod task_read;

@@ -26,6 +26,21 @@ pub(crate) fn pool_acquired(elapsed: Duration) {
     let _ = POOL_MS.try_with(|value| value.set(value.get() + elapsed.as_secs_f64() * 1000.0));
 }
 
+pub(crate) fn database_failure(error: &sqlx::Error) {
+    // Driver messages can contain SQL, credentials or personal data; record only the category/code.
+    let code = error.as_database_error().and_then(|e| e.code());
+    let kind = match error {
+        sqlx::Error::PoolTimedOut => "pool_timeout",
+        sqlx::Error::PoolClosed => "pool_closed",
+        sqlx::Error::Database(_) => "database",
+        _ => "driver",
+    };
+    eprintln!(
+        "{}",
+        serde_json::json!({"event":"database.failed","kind":kind,"sqlstate":code})
+    );
+}
+
 /// Writes continue after HTTP disconnect; their pool timing belongs to the originating request.
 pub(crate) async fn owned_request<T, F>(future: F) -> Result<T, crate::api::ApiError>
 where

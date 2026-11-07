@@ -303,15 +303,13 @@ def create(body: Create, user=Depends(current_user)):
     with connection(user["id"]) as db:
         from .mobile_devices import lock
         lock(db,user,'projects')
+        db.execute("INSERT INTO project_collections(id,owner_id,title,notes) VALUES(%s,%s,%s,%s) ON CONFLICT DO NOTHING", (body.id, user["id"], body.title, body.notes))
         saved = db.execute("SELECT *,lumen_collection_role(id) AS role FROM project_collections WHERE id=%s", (body.id,)).fetchone()
         if saved:
             if saved["owner_id"] == user["id"] and saved["title"] == body.title and saved["notes"] == body.notes:
                 return public(saved)
             raise HTTPException(409, "Projektkennung bereits verwendet.")
-        row = db.execute("INSERT INTO project_collections(id,owner_id,title,notes) VALUES(%s,%s,%s,%s) ON CONFLICT(id) DO NOTHING RETURNING *", (body.id, user["id"], body.title, body.notes)).fetchone()
-        if not row:
-            raise HTTPException(409, "Projektkennung bereits verwendet.")
-        return public(dict(row, role="manager"))
+        raise HTTPException(409, "Projektkennung bereits verwendet.")
 
 
 @bridge.get("/{identity}")

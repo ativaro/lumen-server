@@ -15,6 +15,7 @@ mod photo_import;
 mod photo_locked;
 mod photo_producer;
 mod photo_publish;
+mod project;
 mod share;
 mod tool;
 pub(crate) use tool::ToolCall;
@@ -78,7 +79,8 @@ impl Error {
 }
 
 impl From<sqlx::Error> for Error {
-    fn from(_: sqlx::Error) -> Self {
+    fn from(error: sqlx::Error) -> Self {
+        crate::telemetry::database_failure(&error);
         // SQL errors can contain credentials, statements and personal values.
         Self::Database
     }
@@ -227,36 +229,6 @@ impl RequestTransaction {
             })
             .collect()
     }
-    /// Only the visible Code result's associated project may cross this private lookup.
-    pub(crate) async fn lock_file_result_project(&mut self, project: Uuid) -> Result<bool, Error> {
-        let visible: bool =
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project_collections WHERE id=$1)")
-                .bind(project)
-                .fetch_one(&mut *self.transaction)
-                .await?;
-        if !visible {
-            return Ok(false);
-        }
-        sqlx::query("RESET ROLE")
-            .execute(&mut *self.transaction)
-            .await?;
-        let owner: Option<Uuid> =
-            sqlx::query_scalar("SELECT owner_id FROM project_collections WHERE id=$1 FOR SHARE")
-                .bind(project)
-                .fetch_optional(&mut *self.transaction)
-                .await?;
-        let member = if owner == Some(self.session.id) {
-            true
-        } else {
-            sqlx::query("SELECT user_id FROM project_collection_members WHERE project_id=$1 AND user_id=lumen_uid() FOR SHARE")
-                .bind(project).fetch_optional(&mut *self.transaction).await?.is_some()
-        };
-        sqlx::query("SET LOCAL ROLE lumen_app")
-            .execute(&mut *self.transaction)
-            .await?;
-        Ok(member)
-    }
-
     /// Resolve names only for membership and share IDs obtained under this actor's RLS.
     pub(crate) async fn file_people(
         &mut self,

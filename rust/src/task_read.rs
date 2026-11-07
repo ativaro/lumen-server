@@ -235,7 +235,7 @@ pub(crate) async fn result(
                     "Projekt nicht gefunden oder nicht mehr freigegeben.",
                 ));
             }
-            if !request.lock_file_result_project(project).await? {
+            if !request.lock_project(project).await? {
                 return Err(ApiError(
                     StatusCode::NOT_FOUND,
                     "Projekt nicht mehr freigegeben.",

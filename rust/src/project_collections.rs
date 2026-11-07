@@ -1,16 +1,196 @@
 //! Project membership never grants access to the resources linked by a project.
 use crate::{
-    access::{Database, Scope},
+    access::{Database, RequestTransaction, Scope},
     api::{ApiError, invalid, reject_retired_scope},
 };
 use axum::{
     Json,
-    extract::{Query, State},
-    http::{HeaderMap, Method, Uri},
+    extract::{Path, Query, Request, State},
+    http::{HeaderMap, Method, StatusCode, Uri},
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
 use std::collections::HashMap;
+use uuid::Uuid;
+
+const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "Projektkennung bereits verwendet.");
+
+pub(crate) async fn begin(
+    db: &Database,
+    headers: &HeaderMap,
+    method: &Method,
+    uri: &Uri,
+) -> Result<RequestTransaction, ApiError> {
+    if uri.path().starts_with("/bridge/") {
+        Ok(db.begin_device(headers, "projects").await?)
+    } else {
+        Ok(db.begin(headers, method, Scope::Area("projects")).await?)
+    }
+}
+
+pub(crate) async fn current(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
+    if !tx.lock_project(id).await? {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "Projekt nicht gefunden oder nicht mehr freigegeben.",
+        ));
+    }
+    let result: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',title,'notes',notes,'archived',archived,'revision',revision,'created',created,'updated',updated,'role',lumen_collection_role(id)) FROM project_collections WHERE id=$1")
+        .bind(id).fetch_optional(tx.connection()).await?;
+    let result = result.ok_or(ApiError(
+        StatusCode::NOT_FOUND,
+        "Projekt nicht gefunden oder nicht mehr freigegeben.",
+    ))?;
+    Ok(crate::drive::public_row(result))
+}
+
+pub(crate) async fn editing(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    revision: i64,
+) -> Result<Value, ApiError> {
+    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',title,'notes',notes,'archived',archived,'revision',revision,'created',created,'updated',updated,'role',lumen_collection_role(id)) FROM project_collections WHERE id=$1 FOR UPDATE")
+        .bind(id).fetch_optional(tx.connection()).await?;
+    let row = row
+        .ok_or(ApiError(
+            StatusCode::NOT_FOUND,
+            "Projekt nicht gefunden oder nicht mehr freigegeben.",
+        ))?
+        .0;
+    if !matches!(row["role"].as_str(), Some("manager" | "editor")) {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Dieses Projekt ist nur zum Lesen freigegeben.",
+        ));
+    }
+    if row["revision"].as_i64() != Some(revision) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Projekt inzwischen geändert. Bitte neu laden.",
+        ));
+    }
+    Ok(crate::file_read::public(row))
+}
+
+pub(crate) fn revision(value: &Value) -> Result<i64, ApiError> {
+    match value {
+        Value::Bool(v) => Some(i64::from(*v)),
+        Value::Number(v) => v.as_i64().or_else(|| {
+            v.as_f64()
+                .filter(|v| v.fract() == 0.0 && *v >= 1.0 && *v < (i64::MAX as f64))
+                .map(|v| v as i64)
+        }),
+        Value::String(v) => v.trim_matches(crate::note_unicode::whitespace).parse().ok(),
+        _ => None,
+    }
+    .filter(|v| *v >= 1)
+    .ok_or_else(invalid)
+}
+
+pub(crate) async fn read(
+    State(db): State<Database>,
+    Path(identity): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    reject_retired_scope(&uri)?;
+    let mut tx = begin(&db, &headers, &Method::GET, &uri).await?;
+    let id = Uuid::parse_str(&identity).map_err(|_| invalid())?;
+    let Query(params) =
+        Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid())?;
+    let after = offset(params.get("offset"))?;
+    let project = current(&mut tx, id).await?;
+    let mut rows: Vec<(String,Uuid,SqlJson<Value>)> = sqlx::query_as("SELECT kind,resource_id,jsonb_build_object('kind',kind,'resource_id',resource_id,'created',created) FROM project_collection_links WHERE project_id=$1 ORDER BY created,kind,resource_id LIMIT 51 OFFSET $2")
+        .bind(id).bind(after).fetch_all(tx.connection()).await?;
+    let next = (rows.len() > 50).then_some(after + 50);
+    rows.truncate(50);
+    let references = rows
+        .iter()
+        .map(|(kind, id, _)| (kind.clone(), *id))
+        .collect::<Vec<_>>();
+    let mut resources = crate::project_sources::resolve(&mut tx, &references).await?;
+    let links = rows
+        .into_iter()
+        .map(|(kind, id, mut row)| {
+            let resource = resources.remove(&(kind, id));
+            row.0["available"] = json!(resource.is_some());
+            row.0["resource"] = resource.unwrap_or(Value::Null);
+            crate::drive::public_row(row)
+        })
+        .collect::<Vec<_>>();
+    tx.commit().await?;
+    Ok(Json(
+        json!({"project":project,"links":links,"next_offset":next}),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Create {
+    id: Uuid,
+    title: String,
+    #[serde(default)]
+    notes: String,
+}
+
+pub(crate) async fn create(
+    State(db): State<Database>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    create_request(db, request, None).await
+}
+
+pub(crate) async fn create_paired(
+    State(db): State<Database>,
+    Path(identity): Path<String>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    create_request(db, request, Some(identity)).await
+}
+
+async fn create_request(
+    db: Database,
+    request: Request,
+    identity: Option<String>,
+) -> Result<Json<Value>, ApiError> {
+    let uri = request.uri().clone();
+    let scope = (!uri.path().starts_with("/bridge/")).then_some(Scope::Area("projects"));
+    let (headers, mut value, _slot) =
+        crate::notes::input(&db, request, 256 * 1024, scope, "projects").await?;
+    if let Some(identity) = identity {
+        value =
+            json!({"id":Uuid::parse_str(&identity).map_err(|_|invalid())?,"title":value["title"]});
+    }
+    let mut body: Create = serde_json::from_value(value).map_err(|_| invalid())?;
+    if body.title.is_empty()
+        || body.title.chars().count() > 160
+        || body.notes.chars().count() > 12000
+        || body.title.contains('\0')
+        || body.notes.contains('\0')
+    {
+        return Err(invalid());
+    }
+    body.title = body
+        .title
+        .trim_matches(crate::note_unicode::whitespace)
+        .to_owned();
+    if body.title.is_empty() {
+        return Err(invalid());
+    }
+    crate::telemetry::owned_request(async move {
+        let _slot = _slot;
+        let mut tx = begin(&db, &headers, &Method::POST, &uri).await?;
+    // A stable ID makes retries safe, including two first requests racing each other.
+    sqlx::query("INSERT INTO project_collections(id,owner_id,title,notes) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING")
+        .bind(body.id).bind(tx.session.id).bind(&body.title).bind(&body.notes).execute(tx.connection()).await?;
+    let result: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',title,'notes',notes,'archived',archived,'revision',revision,'created',created,'updated',updated,'role',lumen_collection_role(id)) FROM project_collections WHERE id=$1 AND owner_id=lumen_uid() AND title=$2 AND notes=$3")
+        .bind(body.id).bind(body.title).bind(body.notes).fetch_optional(tx.connection()).await?;
+    let result = crate::drive::public_row(result.ok_or(CONFLICT)?);
+    tx.commit().await?;
+    Ok(result)
+    }).await.map(Json)
+}
 
 fn offset(value: Option<&String>) -> Result<i64, ApiError> {
     let value = value
@@ -57,12 +237,7 @@ pub(crate) async fn list(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     reject_retired_scope(&uri)?;
-    let mut tx = if uri.path().starts_with("/bridge/") {
-        db.begin_device(&headers, "projects").await?
-    } else {
-        db.begin(&headers, &Method::GET, Scope::Area("projects"))
-            .await?
-    };
+    let mut tx = begin(&db, &headers, &Method::GET, &uri).await?;
     let Query(params) =
         Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid())?;
     let after = offset(params.get("offset"))?;
@@ -78,7 +253,7 @@ pub(crate) async fn list(
         sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',title,'archived',archived,'revision',revision,'created',created,'updated',updated,'role',lumen_collection_role(id)) FROM project_collections WHERE strpos(lower(title||' '||notes),lower($1))>0 ORDER BY updated DESC,id LIMIT 51 OFFSET $2").bind(query).bind(after).fetch_all(tx.connection()).await?
     };
     let next = (rows.len() > limit).then_some(after + limit as i64);
-    let result = json!({"items":rows.into_iter().take(limit).map(|r|r.0).collect::<Vec<_>>(),"next_offset":next});
+    let result = json!({"items":rows.into_iter().take(limit).map(crate::drive::public_row).collect::<Vec<_>>(),"next_offset":next});
     tx.commit().await?;
     Ok(Json(result))
 }

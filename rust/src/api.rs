@@ -20,7 +20,8 @@ impl From<Error> for ApiError {
     }
 }
 impl From<sqlx::Error> for ApiError {
-    fn from(_: sqlx::Error) -> Self {
+    fn from(error: sqlx::Error) -> Self {
+        crate::telemetry::database_failure(&error);
         Error::Database.into()
     }
 }
@@ -59,11 +60,35 @@ pub fn router(database: Database) -> Router {
         .route("/readyz", get(ready))
         .route(
             "/api/project-collections",
-            get(crate::project_collections::list).head(not_allowed),
+            get(crate::project_collections::list)
+                .post(crate::project_collections::create)
+                .head(not_allowed),
         )
         .route(
             "/bridge/project-collections",
-            get(crate::project_collections::list).head(not_allowed),
+            get(crate::project_collections::list)
+                .post(crate::project_collections::create)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/project-collections/{identity}",
+            get(crate::project_collections::read).head(not_allowed),
+        )
+        .route(
+            "/bridge/project-collections/{identity}",
+            get(crate::project_collections::read).head(not_allowed),
+        )
+        .route(
+            "/api/project-collections/{identity}/links",
+            axum::routing::post(crate::project_links::change).delete(crate::project_links::change),
+        )
+        .route(
+            "/bridge/project-collections/{identity}/links",
+            axum::routing::post(crate::project_links::change).delete(crate::project_links::change),
+        )
+        .route(
+            "/bridge/projects/{identity}",
+            axum::routing::post(crate::project_collections::create_paired),
         )
         .route(
             "/bridge/projects",
