@@ -368,3 +368,34 @@ def test_native_album_edits_preserve_photos_and_enforce_revisions(rust_server):
     revoke(shared, other)
     assert rust_server.get(shared_path, headers=auth(guest)).status_code == 404
     assert rust_server.patch(shared_path, json={"title": "Revoked", "revision": 1}, headers=auth(guest)).status_code == 404
+
+
+def test_native_labels_follow_family_and_reject_stale_or_revoked_writes(rust_server):
+    owner, user = account()
+    guest, other = account()
+    photo = upload(owner, private_owner(user))
+    path = "/api/photos/" + photo["id"] + "/labels"
+    assert rust_server.get(path, headers=auth(owner)).json() == owner.get(path).json()
+    body = {"caption": "Unser Ausflug", "rating": 4, "revision": 0}
+    saved = rust_server.put(path, json=body, headers=auth(owner))
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["revision"] == 1
+    assert owner.get(path).json() == saved.json()
+    assert rust_server.put(path, json=body, headers=auth(owner)).status_code == owner.put(path, json=body).status_code == 409
+    for bad in (dict(body, rating=True), dict(body, rating=6), dict(body, caption="x" * 5001)):
+        assert rust_server.put(path, json=bad, headers=auth(owner)).status_code == owner.put(path, json=bad).status_code == 422
+    long = dict(body, caption="🌄" * 5000, revision=1)
+    changed = rust_server.put(path, json=long, headers=auth(owner))
+    assert changed.status_code == 200 and changed.json()["caption"] == long["caption"]
+    assert guest.get(path).status_code == rust_server.get(path, headers=auth(guest)).status_code == 404
+    newer = upload(owner, private_owner(user), photo["name"], data=__import__("test_photos").png(32), replaces=photo["id"])
+    new_path = "/api/photos/" + newer["id"] + "/labels"
+    assert rust_server.get(new_path, headers=auth(owner)).json() == owner.get(new_path).json()
+    assert rust_server.get(path, headers=auth(owner)).status_code == 404
+    shared = shared_library(owner, other)
+    common = upload(owner, shared)
+    shared_path = "/api/photos/" + common["id"] + "/labels"
+    assert rust_server.get(shared_path, headers=auth(guest)).status_code == 200
+    assert rust_server.put(shared_path, json=body, headers=auth(guest)).status_code == 403
+    revoke(shared, other)
+    assert rust_server.get(shared_path, headers=auth(guest)).status_code == 404

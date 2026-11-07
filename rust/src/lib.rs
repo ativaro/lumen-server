@@ -18,6 +18,7 @@ mod photo_albums;
 mod photo_batches;
 mod photo_catalog;
 pub mod photo_codec;
+mod photo_labels;
 mod photo_library;
 mod photo_media;
 pub mod queue;

@@ -254,3 +254,34 @@ pub(crate) async fn library(
         json!({"items":items,"next_cursor":cursor,"processor_ready":processor_ready()}),
     ))
 }
+
+pub(crate) async fn original(
+    tx: &mut crate::access::RequestTransaction,
+    identity: Uuid,
+    origin: &str,
+) -> Result<Value, ApiError> {
+    let (row, _) = crate::file_read::file(tx, identity, None, origin).await?;
+    if row["purpose"] != "user"
+        || row["current"] != true
+        || row["trashed"] != false
+        || row["mime"].as_str().is_none_or(|v| !mimes().contains(&v))
+    {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "Dieses Foto ist nicht mehr in Lumen Drive verfügbar.",
+        ));
+    }
+    let allowed: bool = sqlx::query_scalar(
+        "SELECT lumen_photo_contains(data_owner,folder_id) FROM files WHERE id=$1",
+    )
+    .bind(identity)
+    .fetch_one(tx.connection())
+    .await?;
+    if !allowed {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "Dieses Bild liegt außerhalb der Fotobibliothek. Bitte in Lumen Reader öffnen.",
+        ));
+    }
+    Ok(row)
+}

@@ -100,6 +100,12 @@ pub fn router(database: Database) -> Router {
             "/api/photos/albums/{identity}/items",
             axum::routing::put(crate::photo_albums::edit),
         )
+        .route(
+            "/api/photos/{identity}/labels",
+            get(crate::photo_labels::labels)
+                .put(crate::photo_labels::labels)
+                .head(not_allowed),
+        )
         .route("/api/me", get(me).head(not_allowed))
         .route(
             "/bridge/drive/documents/read",
