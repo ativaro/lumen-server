@@ -34,6 +34,7 @@ async (page, output = 'output/playwright/ui-craft') => {
         };
       });
       results.push({view, mode, theme, ...metrics, elapsed: Date.now() - start});
+      if(metrics.heading && metrics.heading.size!=='26px')throw Error(`${view}/${mode}/${theme}/${width}: inconsistent main heading ${metrics.heading.size}`);
       if (capture) {
         await target.locator('#ui-craft-controls').evaluate(e => {e.style.visibility = 'hidden';});
         await target.screenshot({path: `${output}/${theme}-${view}-${mode}-${width}.png`});

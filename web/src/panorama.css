@@ -109,7 +109,6 @@
   .panorama .panorama-rail { display: none; border-right: 0; border-bottom: 1px solid var(--line); max-height: 50dvh; overflow: auto; }
   .panorama .content { padding: 18px 14px; }
   .panorama.conversations-active .content { flex: 1; min-height: 0; }
-  .panorama .page-title h1 { font-size: 25px; }
   .panorama .page-title { flex-wrap: wrap; }
   .panorama .knowledge-workspace, .panorama[data-page=media] .inbox-layout { grid-template-columns: minmax(0, 1fr); }
   .panorama .knowledge-navigation { grid-column: 1; }
