@@ -531,6 +531,10 @@ ranges are derived from that version, not the compiler's newer Unicode tables.
 Original package notices and the Unicode License V3 are included in the Rust
 manifest. The Unicode license also applies to those generated property ranges.
 
+Notes capture uses Speedate 0.17.0 (MIT), the same parser version used by the
+installed Pydantic Core 2.46.5 input boundary. Its original license and the notices
+for lexical number parsing and Strum are included in the Rust manifest.
+
 Opaque photo-key envelopes use RustCrypto PKCS#1 0.8.0, SPKI 0.8.1 and DER 0.8.3
 (MIT OR Apache-2.0) to parse public-key formats. Original notices and exact
 lockfile versions are included in `licenses/rust/manifest.json`.

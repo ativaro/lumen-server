@@ -1,5 +1,5 @@
 {
-  "cargo_lock_sha256": "393811bad74cb445f07883d771a794ea200b62b4a811f04a8ab8b79e94fb8ff0",
+  "cargo_lock_sha256": "8193afe083b1c671170e20d26e0412807bad07ee0a1924abff6aa1c206af32fd",
   "target": "x86_64-unknown-linux-gnu",
   "scope": "Resolved Rust dependencies including test-only and optional packages; original notice texts. Standard-library notices are copied from the pinned compiler image during build.",
   "packages": [
@@ -1988,6 +1988,70 @@
       ]
     },
     {
+      "name": "lexical-parse-float",
+      "version": "1.0.6",
+      "license": "MIT/Apache-2.0",
+      "repository": "https://github.com/Alexhuszagh/rust-lexical",
+      "notices": [
+        {
+          "upstream_path": "LICENSE-APACHE",
+          "file": "8173d5c29b4f956d532781d2b86e4e30f83e6b7878dce18c919451d6ba707c90.txt",
+          "sha256": "8173d5c29b4f956d532781d2b86e4e30f83e6b7878dce18c919451d6ba707c90"
+        },
+        {
+          "upstream_path": "LICENSE-MIT",
+          "file": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3.txt",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        },
+        {
+          "upstream_path": "LICENSE.md",
+          "file": "99aab70a96f3ecab683d8a319d9070af2213ae4c1601fb053fbe85e1361e32fe.txt",
+          "sha256": "99aab70a96f3ecab683d8a319d9070af2213ae4c1601fb053fbe85e1361e32fe"
+        }
+      ]
+    },
+    {
+      "name": "lexical-parse-integer",
+      "version": "1.0.6",
+      "license": "MIT/Apache-2.0",
+      "repository": "https://github.com/Alexhuszagh/rust-lexical",
+      "notices": [
+        {
+          "upstream_path": "LICENSE-APACHE",
+          "file": "8173d5c29b4f956d532781d2b86e4e30f83e6b7878dce18c919451d6ba707c90.txt",
+          "sha256": "8173d5c29b4f956d532781d2b86e4e30f83e6b7878dce18c919451d6ba707c90"
+        },
+        {
+          "upstream_path": "LICENSE-MIT",
+          "file": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3.txt",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        },
+        {
+          "upstream_path": "LICENSE.md",
+          "file": "99aab70a96f3ecab683d8a319d9070af2213ae4c1601fb053fbe85e1361e32fe.txt",
+          "sha256": "99aab70a96f3ecab683d8a319d9070af2213ae4c1601fb053fbe85e1361e32fe"
+        }
+      ]
+    },
+    {
+      "name": "lexical-util",
+      "version": "1.0.7",
+      "license": "MIT/Apache-2.0",
+      "repository": "https://github.com/Alexhuszagh/rust-lexical",
+      "notices": [
+        {
+          "upstream_path": "LICENSE-APACHE",
+          "file": "8173d5c29b4f956d532781d2b86e4e30f83e6b7878dce18c919451d6ba707c90.txt",
+          "sha256": "8173d5c29b4f956d532781d2b86e4e30f83e6b7878dce18c919451d6ba707c90"
+        },
+        {
+          "upstream_path": "LICENSE-MIT",
+          "file": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3.txt",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ]
+    },
+    {
       "name": "libc",
       "version": "0.2.191",
       "license": "MIT OR Apache-2.0",
@@ -3253,6 +3317,19 @@
       ]
     },
     {
+      "name": "speedate",
+      "version": "0.17.0",
+      "license": "MIT",
+      "repository": "https://github.com/pydantic/speedate/",
+      "notices": [
+        {
+          "upstream_path": "LICENSE",
+          "file": "2afdd30d54b4d62b6f488a6bcc1546e84ec5061f13f4209c03d012348783795a.txt",
+          "sha256": "2afdd30d54b4d62b6f488a6bcc1546e84ec5061f13f4209c03d012348783795a"
+        }
+      ]
+    },
+    {
       "name": "spin",
       "version": "0.10.1",
       "license": "MIT",
@@ -3455,6 +3532,32 @@
           "upstream_path": "LICENSE-MIT",
           "file": "a07450fd4496cb8b58466e6d529f1f502444eee4a235659337e9194d694739d6.txt",
           "sha256": "a07450fd4496cb8b58466e6d529f1f502444eee4a235659337e9194d694739d6"
+        }
+      ]
+    },
+    {
+      "name": "strum",
+      "version": "0.27.2",
+      "license": "MIT",
+      "repository": "https://github.com/Peternator7/strum",
+      "notices": [
+        {
+          "upstream_path": "LICENSE",
+          "file": "8bce3b45e49ecd1461f223b46de133d8f62cd39f745cfdaf81bee554b908bd42.txt",
+          "sha256": "8bce3b45e49ecd1461f223b46de133d8f62cd39f745cfdaf81bee554b908bd42"
+        }
+      ]
+    },
+    {
+      "name": "strum_macros",
+      "version": "0.27.2",
+      "license": "MIT",
+      "repository": "https://github.com/Peternator7/strum",
+      "notices": [
+        {
+          "upstream_path": "LICENSE",
+          "file": "8bce3b45e49ecd1461f223b46de133d8f62cd39f745cfdaf81bee554b908bd42.txt",
+          "sha256": "8bce3b45e49ecd1461f223b46de133d8f62cd39f745cfdaf81bee554b908bd42"
         }
       ]
     },
