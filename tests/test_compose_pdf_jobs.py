@@ -43,7 +43,7 @@ def ready(environment, monkeypatch, tmp_path):
     source = tmp_path / 'original.pdf'
     document(source)
     raw = source.read_bytes()
-    monkeypatch.setattr(sys, 'executable', '/usr/bin/python3')
+    monkeypatch.setattr(sys, 'executable', sys.executable if os.getenv('LUMEN_TEST_INSTALLED_PHOTOS') == '1' else '/usr/bin/python3')
     yield dict(user=user, device=device, client=client, actor=actor, raw=raw, original=source, target=target_id,
                scratch=scratch, native=native, owner=owner)
     assert source.read_bytes() == raw
