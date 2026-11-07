@@ -119,36 +119,126 @@ fn passkey(body: &Value) -> Result<&Value, ApiError> {
     Ok(value)
 }
 
+fn decoded(
+    value: &Value,
+    key: &str,
+    min: usize,
+    max: usize,
+    limit: usize,
+) -> Result<Vec<u8>, ApiError> {
+    let text = value[key]
+        .as_str()
+        .filter(|s| s.len() <= limit)
+        .ok_or_else(invalid)?;
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(text)
+        .map_err(|_| invalid())?;
+    if !(min..=max).contains(&raw.len()) {
+        return Err(invalid());
+    }
+    Ok(raw)
+}
+
+fn fields(value: &Value, allowed: &[&str]) -> Result<(), ApiError> {
+    if value
+        .as_object()
+        .is_none_or(|v| v.keys().any(|k| !allowed.contains(&k.as_str())))
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+fn deposit(value: &Value) -> Result<(), ApiError> {
+    use pkcs1::der::Decode;
+    fields(value, &["public_key", "private_key"])?;
+    let encoded = decoded(value, "public_key", 422, 422, 600)?;
+    let info = spki::SubjectPublicKeyInfoRef::from_der(&encoded).map_err(|_| invalid())?;
+    if info.algorithm != pkcs1::ALGORITHM_ID {
+        return Err(invalid());
+    }
+    let public =
+        pkcs1::RsaPublicKeyRef::from_der(info.subject_public_key.as_bytes().ok_or_else(invalid)?)
+            .map_err(|_| invalid())?;
+    let modulus = public.modulus.as_bytes();
+    if modulus.len() != 384
+        || modulus[0] & 0x80 == 0
+        || public.public_exponent.as_bytes() != [1, 0, 1]
+    {
+        return Err(invalid());
+    }
+    fields(&value["private_key"], &["iv", "ciphertext"])?;
+    decoded(&value["private_key"], "iv", 12, 12, 24)?;
+    decoded(&value["private_key"], "ciphertext", 1024, 4096, 5500)?;
+    Ok(())
+}
+
 pub(crate) async fn edit(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
+    let method = request.method().clone();
     let uri = request.uri().clone();
     let headers = request.headers().clone();
     reject_retired_scope(&uri)?;
-    let access = db
-        .begin(&headers, &Method::PATCH, Scope::Area("photos"))
-        .await?;
+    let access = db.begin(&headers, &method, Scope::Area("photos")).await?;
     if matches!(access.session.device, Device::Mobile(_)) {
         return Err(Error::Scope.into());
     }
     access.commit().await?;
     let bytes = tokio::time::timeout(
         std::time::Duration::from_secs(60),
-        axum::body::to_bytes(request.into_body(), 8192),
+        axum::body::to_bytes(request.into_body(), 16384),
     )
     .await
     .map_err(|_| invalid())?
     .map_err(|_| invalid())?;
     let body: Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-    let revision = drive_edit::revision(&body)?;
-    let mut tx = db
-        .begin(&headers, &Method::PATCH, Scope::Area("photos"))
-        .await?;
+    let revision = if method == Method::POST {
+        0
+    } else {
+        drive_edit::revision(&body)?
+    };
+    let mut tx = db.begin(&headers, &method, Scope::Area("photos")).await?;
     if matches!(tx.session.device, Device::Mobile(_)) {
         return Err(Error::Scope.into());
     }
-    let result = if uri.path() == "/api/photos/locked" {
+    let result = if method == Method::POST {
+        fields(&body, &["id", "recovery", "passkey", "deposit"])?;
+        let identity = drive_edit::id(&body, "id")?.ok_or_else(invalid)?;
+        fields(&body["recovery"], &["iv", "ciphertext"])?;
+        decoded(&body["recovery"], "iv", 12, 12, 24)?;
+        decoded(&body["recovery"], "ciphertext", 48, 48, 80)?;
+        passkey(&body)?;
+        let sealed = body.get("deposit").filter(|v| !v.is_null());
+        if let Some(value) = sealed {
+            deposit(value)?;
+        }
+        let actor = tx.session.id;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(format!("photo-lock:{actor}"))
+            .execute(tx.connection())
+            .await?;
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM photo_locks)")
+            .fetch_one(tx.connection())
+            .await?;
+        if exists {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Der gesperrte Ordner ist bereits eingerichtet. Bitte neu laden.",
+            ));
+        }
+        let owner = crate::file_upload::Owner(actor, None);
+        let row=sqlx::query_scalar::<_,SqlJson<Value>>("INSERT INTO photo_locks(id,user_id,data_owner,recovery,passkey,deposit) VALUES($1,$2,$3::text::lumen_data_owner,$4,$5,$6) ON CONFLICT(id) DO NOTHING RETURNING to_jsonb(photo_locks)")
+            .bind(identity).bind(actor).bind(owner.sql()).bind(SqlJson(&body["recovery"])).bind(SqlJson(&body["passkey"])).bind(sealed.map(SqlJson)).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::CONFLICT,"Diese Kennung ist bereits belegt."))?;
+        file_read::public(row.0)
+    } else if method == Method::PUT {
+        fields(&body, &["revision", "deposit"])?;
+        deposit(&body["deposit"])?;
+        let row=sqlx::query_scalar::<_,SqlJson<Value>>("UPDATE photo_locks SET deposit=$1,revision=revision+1 WHERE revision=$2 AND deposit IS NULL RETURNING to_jsonb(photo_locks)")
+            .bind(SqlJson(&body["deposit"])).bind(revision).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::CONFLICT,"Der gesperrte Ordner wurde inzwischen geändert. Bitte neu laden."))?;
+        file_read::public(row.0)
+    } else if uri.path() == "/api/photos/locked" {
         let key = passkey(&body)?;
         let row=sqlx::query_scalar::<_,SqlJson<Value>>("UPDATE photo_locks SET passkey=$1,revision=revision+1 WHERE revision=$2 RETURNING to_jsonb(photo_locks)")
             .bind(SqlJson(key)).bind(revision).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::CONFLICT,"Der gesperrte Ordner wurde inzwischen geändert. Bitte neu laden."))?;

@@ -517,3 +517,7 @@ Exact resolved versions, declared expressions and original notice texts
 are supplied in `licenses/rust/manifest.json` and the referenced files. Rust
 standard-library notices are copied from the pinned Rust 1.99.1 build image.
 The Lumen EULA does not replace any of these third-party licenses.
+
+Opaque photo-key envelopes use RustCrypto PKCS#1 0.8.0, SPKI 0.8.1 and DER 0.8.3
+(MIT OR Apache-2.0) to parse public-key formats. Original notices and exact
+lockfile versions are included in `licenses/rust/manifest.json`.

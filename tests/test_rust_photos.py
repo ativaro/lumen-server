@@ -1106,3 +1106,89 @@ def test_native_edit_rejects_invalid_recipes_before_task_creation(rust_server,re
     assert owner.post(path,json=body).status_code==422
     rejected=rust_server.post(path,json=body,headers=auth(owner));assert rejected.status_code==422
     with connection() as db:assert db.execute("SELECT count(*) n FROM tasks WHERE media_file=%s",(photo['id'],)).fetchone()['n']==0
+
+
+def test_native_locked_setup_and_deposit_keep_ciphertext_and_private_scope(rust_server):
+    from test_photo_locked import config,deposit_config
+    from copy import deepcopy
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    owner,user=account();other,_=account();setup=config();setup['deposit']=deposit_config();base='/api/photos/locked'
+    created=rust_server.post(base,json=setup,headers=auth(owner));assert created.status_code==200,created.text
+    assert created.json()==owner.get(base).json()
+    assert rust_server.post(base,json=setup,headers=auth(owner)).status_code==409
+    assert rust_server.get(base,headers=auth(other)).json() is None
+    assert owner.get(base).json()['deposit']==setup['deposit']
+    collision=rust_server.post(base,json=setup,headers=auth(other));assert collision.status_code==409
+    another,unused=account();initial=rust_server.post(base,json=config(),headers=auth(another));assert initial.status_code==200
+    body={'revision':initial.json()['revision'],'deposit':deposit_config()};path=base+'/deposit'
+    changed=rust_server.put(path,json=body,headers=auth(another));assert changed.status_code==200,changed.text
+    assert changed.json()==another.get(base).json()
+    assert rust_server.put(path,json={**body,'revision':changed.json()['revision']},headers=auth(another)).status_code==409
+    no_csrf=auth(owner);del no_csrf['X-Lumen-CSRF']
+    assert rust_server.post(base,json=setup,headers=no_csrf).status_code==403
+    for part,field in [('recovery','iv'),('passkey','credential'),('deposit','public_key')]:
+        invalid=deepcopy(setup);invalid[part][field]=''
+        rejected=rust_server.post(base,json=invalid,headers=auth(other));assert rejected.status_code==422
+    for part in ('recovery','passkey','deposit'):
+        invalid=deepcopy(setup);invalid[part]['unknown']=True
+        assert rust_server.post(base,json=invalid,headers=auth(other)).status_code==422
+    racer,unused=account();gate=Barrier(2);body=config()
+    def create(native):
+        gate.wait()
+        return rust_server.post(base,json=body,headers=auth(racer)) if native else racer.post(base,json=body)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        rows=list(pool.map(create,(True,False)))
+    assert sorted(x.status_code for x in rows)==[200,409]
+    assert rust_server.get(base,headers=auth(racer)).json()==racer.get(base).json()
+
+
+def test_native_locked_upload_is_opaque_immutable_and_python_readable(rust_server):
+    from test_photo_locked import config,envelope
+    from server.db import connection
+    owner,user=account();other,_=account();owner.post('/api/photos/locked',json=config()).raise_for_status()
+    with connection() as db:db.execute("INSERT INTO storage_classes VALUES('photos','local-data') ON CONFLICT(name) DO NOTHING")
+    path='/api/photos/locked/assets/'+str(uuid4());headers={**auth(owner),'Content-Type':'application/octet-stream'};raw=envelope()
+    response=rust_server.put(path,content=raw,headers=headers);assert response.status_code==200,response.text
+    assert owner.get(path+'/content').content==raw
+    assert rust_server.get(path+'/header',headers=auth(owner)).content==raw[:88]
+    assert owner.put(path,content=raw,headers={'Content-Type':'application/octet-stream'}).json()==response.json()
+    assert rust_server.put(path,content=raw,headers=headers).json()==response.json()
+    changed=rust_server.put(path,content=raw[:-1]+b'x',headers=headers);assert changed.status_code==409
+    assert owner.get(path+'/content').content==raw
+    assert rust_server.get(path+'/content',headers=auth(other)).status_code==404
+    with connection() as db:
+        row=db.execute('SELECT * FROM files WHERE id=%s',(response.json()['id'],)).fetchone();assert row['purpose']=='photo_locked'
+        assert not db.execute('SELECT 1 FROM storage_gc WHERE target_id=%s AND key=%s',(row['storage_target'],row['storage_key'])).fetchone()
+    for payload in (b'plain text',raw[:-1],raw+b'x'):
+        rejected=rust_server.put('/api/photos/locked/assets/'+str(uuid4()),content=payload,headers=headers);assert rejected.status_code==422
+    assert owner.get('/api/files').json()==[]
+
+
+def test_native_locked_upload_checks_quota_and_session_before_publication(monkeypatch,request):
+    from test_photo_locked import config,envelope
+    from server.db import connection
+    monkeypatch.setenv('LUMEN_USER_QUOTA_BYTES','1')
+    rust=request.getfixturevalue('rust_server');owner,user=account();owner.post('/api/photos/locked',json=config()).raise_for_status()
+    with connection() as db:db.execute("INSERT INTO storage_classes VALUES('photos','local-data') ON CONFLICT(name) DO NOTHING")
+    path='/api/photos/locked/assets/'+str(uuid4());headers={**auth(owner),'Content-Type':'application/octet-stream'}
+    denied=rust.put(path,content=envelope(),headers=headers);assert denied.status_code==413,denied.text
+    with connection() as db:assert db.execute('SELECT count(*) n FROM files WHERE data_owner=%s',(private_owner(user),)).fetchone()['n']==0
+    owner.post('/api/auth/logout').raise_for_status()
+    assert rust.put(path,content=envelope(),headers=headers).status_code==401
+
+
+def test_native_deposit_upload_over_64mib_keeps_complete_opaque_envelope(rust_server):
+    import struct,hashlib
+    from test_photo_locked import config,deposit_config
+    from server.db import connection
+    owner,user=account();setup=config();setup['deposit']=deposit_config();owner.post('/api/photos/locked',json=setup).raise_for_status()
+    with connection() as db:db.execute("INSERT INTO storage_classes VALUES('photos','local-data') ON CONFLICT(name) DO NOTHING")
+    size=65*1024**2+7
+    body=b'LMPHOT02'+struct.pack('>IIQ',416,32,size)+bytes(416+32+size+((size+1024**2-1)//1024**2)*16)
+    route='/api/photos/locked/assets/'+str(uuid4());headers={**auth(owner),'Content-Type':'application/octet-stream'}
+    result=rust_server.put(route,content=body,headers=headers);assert result.status_code==200,result.text
+    assert owner.get(route+'/header').content==body[:472]
+    assert hashlib.sha256(owner.get(route+'/content').content).digest()==hashlib.sha256(body).digest()
+    missing=rust_server.put('/api/photos/locked/assets/'+str(uuid4()),content=body[:-1],headers=headers);assert missing.status_code==422
+    assert len(owner.get('/api/photos/locked/assets').json()['items'])==1

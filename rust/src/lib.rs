@@ -24,6 +24,7 @@ mod photo_history;
 mod photo_labels;
 mod photo_library;
 mod photo_locked;
+mod photo_locked_upload;
 mod photo_media;
 mod photo_organize;
 pub mod photo_producer;

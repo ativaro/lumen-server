@@ -176,8 +176,13 @@ pub fn router(database: Database) -> Router {
         .route(
             "/api/photos/locked",
             get(crate::photo_locked::read)
+                .post(crate::photo_locked::edit)
                 .patch(crate::photo_locked::edit)
                 .head(not_allowed),
+        )
+        .route(
+            "/api/photos/locked/deposit",
+            axum::routing::put(crate::photo_locked::edit),
         )
         .route(
             "/api/photos/locked/assets",
@@ -185,7 +190,7 @@ pub fn router(database: Database) -> Router {
         )
         .route(
             "/api/photos/locked/assets/{identity}",
-            axum::routing::patch(crate::photo_locked::edit),
+            axum::routing::patch(crate::photo_locked::edit).put(crate::photo_locked_upload::upload),
         )
         .route(
             "/api/photos/imports",

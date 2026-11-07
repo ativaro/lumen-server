@@ -85,9 +85,7 @@ pub(crate) fn stored(value: &Value) -> Result<Value, ApiError> {
             .filter(|s| matches!(*s, "basic" | "cutout" | "upscale" | "restore" | "mask"))
             .ok_or_else(invalid)
     })?;
-    let flip = object
-        .get("flip_horizontal")
-        .map_or(Ok(false), boolean)?;
+    let flip = object.get("flip_horizontal").map_or(Ok(false), boolean)?;
     result["flip_horizontal"] = json!(flip);
     if let Some(v) = object.get("scale") {
         if !matches!(v.as_f64(), Some(2.0 | 4.0)) {
