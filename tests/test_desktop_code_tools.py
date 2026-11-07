@@ -98,3 +98,24 @@ def test_code_readback_never_adopts_a_pdf_task_even_with_a_matching_catalogue_ke
         db.execute("UPDATE tasks SET kind='compose_pdf',idempotency_key=%s WHERE id=%s",
                    ('code:'+item['id']+':'+str(uuid4()),unrelated['id']))
     assert code.get('/api/tasks/'+unrelated['id']).status_code==403
+
+
+def test_general_tool_descriptions_and_twelve_rules_roundtrip_without_rewriting_spec():
+    import json
+    from server.code_tool import instructions
+    owner,user,device,native,code,actor=environment()
+    value=dict(input='Notizen, Termine und Projektdaten',output='Ein Wochenplan und Aufgabenvorschläge',rules=[f'Prüfe Punkt {i}.' for i in range(12)])
+    raw=json.dumps(value,ensure_ascii=False,indent=2)
+    response=code.post('/api/code-library',json={'kind':'tool','title':'Projekt planen','definition':{'tool_spec':raw,'prompt':instructions(value)}})
+    assert response.status_code==200,response.text
+    item=response.json()
+    body={k:item[k] for k in ('kind','title','description','definition','project_id','favorite','archived','revision')}
+    body['title']='Projekt planen – umbenannt'
+    saved=code.put('/api/code-library/'+item['id'],json={**body,'adopt':[]})
+    assert saved.status_code==200,saved.text
+    assert saved.json()['definition']==item['definition']
+    trial=code.post('/api/code-library/'+item['id']+'/tool-test',json={'spec':raw,'input':'Projektstart am Montag','idempotency_key':str(uuid4())})
+    assert trial.status_code==200,trial.text
+    with connection(user['id']) as db:
+        row=db.execute('SELECT tools_enabled,attachments,service_refs FROM tasks WHERE id=%s',(trial.json()['id'],)).fetchone()
+    assert not row['tools_enabled'] and not row['attachments'] and not row['service_refs']
