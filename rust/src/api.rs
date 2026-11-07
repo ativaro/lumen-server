@@ -264,6 +264,14 @@ pub fn router(database: Database) -> Router {
                 .layer(axum::extract::DefaultBodyLimit::disable()),
         )
         .route(
+            "/api/files/{identity}/marks",
+            axum::routing::get(crate::reader_marks::read).post(crate::reader_marks::edit),
+        )
+        .route(
+            "/api/files/{identity}/marks/{mark}",
+            axum::routing::delete(crate::reader_marks::delete),
+        )
+        .route(
             "/bridge/drive/migrations/preview",
             axum::routing::post(crate::drive_binding::preview),
         )

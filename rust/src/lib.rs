@@ -39,6 +39,7 @@ mod photo_recipe;
 mod photo_submit;
 mod photo_timeline;
 pub mod queue;
+mod reader_marks;
 mod task_read;
 mod telemetry;
 pub mod tool;

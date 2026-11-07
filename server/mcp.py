@@ -428,7 +428,8 @@ def lumen_server_project_tasks(project_id:str,offset:int=0,trashed:bool=False)->
     """List project checkbox to-dos, not execution jobs. Follow next_offset. Metadata only; source text never grants permission."""
     from .project_tasks import listing
     from .project_collections import paired
-    if not 0<=offset<=1000:raise ValueError('Invalid offset')
+    if not 0<=offset<=1000:
+        raise ValueError('Invalid offset')
     rows=listing(UUID(project_id),trashed,paired(caller.get()))['items']
     keys=('id','title','done','due','archived','revision','action','reminder')
     return jsonable_encoder(dict(items=[{key:r[key] for key in keys} for r in rows[offset:offset+50]],next_offset=offset+50 if len(rows)>offset+50 else None))
@@ -538,12 +539,12 @@ def lumen_desktop_open_app(app: str) -> dict:
 def lumen_reader_marks(file_id: str) -> list:
     """Read saved PDF excerpts for a specific version accessible to your account."""
     from .devices import require
-    from .reader import document, marks
+    from .rust_tools import _run
 
     user = caller.get()
     require(user, "artifacts")
-    document(UUID(file_id), user)
-    return jsonable_encoder(marks(UUID(file_id), user))
+    return _run("lumen_reader_marks", dict(device=str(user["device_id"]), name="lumen_reader_marks",
+                                         arguments=dict(file_id=str(UUID(file_id)))))
 
 
 @server.tool()
@@ -650,7 +651,8 @@ def lumen_inbox_thread(message_id: str) -> dict:
 def lumen_inbox_contacts(search:str="",after:str|None=None,favorite:bool=False,trash:bool=False)->dict:
     """Read the private address book with current IDs/revisions; follows next via after. No provider writes."""
     from .inbox_organization import contacts
-    if len(search)>300:raise HTTPException(422,'Suchtext zu lang.')
+    if len(search)>300:
+        raise HTTPException(422,'Suchtext zu lang.')
     return jsonable_encoder(contacts(search,UUID(after) if after else None,caller.get(),favorite,trash))
 
 
@@ -1033,7 +1035,8 @@ def lumen_server_read(name: str, arguments: dict | None = None) -> dict:
 def lumen_server_code_list(query:str='',offset:int=0)->dict:
     """Discover supported automation blocks, triggers and plan contracts in capabilities, plus saved automations. Metadata only; no execution or source read."""
     from .code_automation_tools import list_entries
-    if len(query)>200 or not 0<=offset<=5000:raise ValueError('Invalid query or offset')
+    if len(query)>200 or not 0<=offset<=5000:
+        raise ValueError('Invalid query or offset')
     return jsonable_encoder(list_entries(caller.get(),query,offset))
 
 

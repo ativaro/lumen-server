@@ -55,6 +55,12 @@ struct File {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReaderFile {
+    file_id: Uuid,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Action {
     Rename,
@@ -128,6 +134,19 @@ async fn execute(input: &[u8]) -> Result<Value, ApiError> {
         ),
     };
     let result = match call.name.as_str() {
+        "lumen_reader_marks" => {
+            let args: ReaderFile =
+                serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+            call.file(args.file_id, database.origin()).await?;
+            crate::reader_marks::document(
+                &mut call.request,
+                args.file_id,
+                database.origin(),
+                false,
+            )
+            .await?;
+            crate::reader_marks::rows(&mut call.request, args.file_id).await?
+        }
         "lumen_files_search" | "lumen_drive_search" => {
             let args: Search =
                 serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
@@ -229,6 +248,7 @@ async fn execute(input: &[u8]) -> Result<Value, ApiError> {
 pub async fn run() -> std::io::Result<()> {
     let mut input = Vec::new();
     std::io::stdin().take(8193).read_to_end(&mut input)?;
+    let marks = matches!(serde_json::from_slice::<Invocation>(&input),Ok(Invocation::Reader(r)) if r.name=="lumen_reader_marks");
     let reply =
         match tokio::time::timeout(std::time::Duration::from_secs(250), execute(&input)).await {
             Ok(Ok(result)) => json!({"result":result}),
@@ -236,7 +256,7 @@ pub async fn run() -> std::io::Result<()> {
             Err(_) => json!({"status":503,"detail":"Das Dateiwerkzeug hat zu lange gedauert."}),
         };
     let output = serde_json::to_vec(&reply)?;
-    if output.len() > 1024 * 1024 {
+    if output.len() > if marks { 52 * 1024 * 1024 } else { 1024 * 1024 } {
         return Err(std::io::Error::other("Tool response limit exceeded"));
     }
     std::io::stdout().write_all(&output)

@@ -117,8 +117,10 @@ def _run(name, invocation, *, mode="tool"):
             diagnostics.seek(0)
             _photo_diagnostics(diagnostics.read(16385), invocation.get("task"))
         output.seek(0)
-        raw = output.read(1024 * 1024 + 1)
-    if len(raw) > 1024 * 1024:
+        # 1,000 marks, two 4,000-character fields, including JSON control-character escaping.
+        limit = 52 * 1024 * 1024 if name == "lumen_reader_marks" else 1024 * 1024
+        raw = output.read(limit + 1)
+    if len(raw) > limit:
         raise RuntimeError("Native tool response exceeds its bound")
     reply = json.loads(raw)
     if set(reply) == {"result"}:

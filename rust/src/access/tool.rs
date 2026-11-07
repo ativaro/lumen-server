@@ -36,6 +36,7 @@ impl Database {
                 | "lumen_drive_folders"
                 | "lumen_drive_info"
                 | "lumen_storage_usage"
+                | "lumen_reader_marks"
         ) {
             return Err(Error::Scope.into());
         }
@@ -56,7 +57,15 @@ impl Database {
             .bind(actor.to_string())
             .execute(&mut *tx)
             .await?;
-        tool_device(&mut tx, &mut session, device, capability, areas).await?;
+        tool_device(
+            &mut tx,
+            &mut session,
+            device,
+            capability,
+            areas,
+            name != "lumen_reader_marks",
+        )
+        .await?;
         let destination = crate::file_upload::Owner(actor, None).sql();
         Ok(ToolCall {
             request: RequestTransaction {
@@ -131,7 +140,15 @@ impl Database {
             capabilities: vec![],
         };
         if let Some(device) = row.try_get::<Option<Uuid>, _>("tool_device_id")? {
-            tool_device(&mut tx, &mut session, device, capability, mobile_areas).await?;
+            tool_device(
+                &mut tx,
+                &mut session,
+                device,
+                capability,
+                mobile_areas,
+                true,
+            )
+            .await?;
         }
         let destination: String = row.try_get("destination")?;
         let allowed: bool = sqlx::query_scalar("SELECT coalesce(lumen_data_role($1::text::lumen_data_owner) IN ('manager','editor'),false)")
@@ -219,6 +236,7 @@ impl ToolCall {
 
 fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static str]), ApiError> {
     Ok(match tool {
+        "lumen_reader_marks" => ("artifacts", false, &["artifacts"]),
         "lumen_files_search" | "lumen_drive_folders" => ("artifacts", false, &["drive"]),
         "lumen_drive_create_folder" => ("artifacts", false, &["drive", "photos"]),
         "lumen_storage_usage" => ("artifacts", true, &[]),
@@ -236,6 +254,7 @@ async fn tool_device(
     device: Uuid,
     capability: &str,
     mobile_areas: &[&str],
+    requires_tasks: bool,
 ) -> Result<(), ApiError> {
     let actor = session.id;
     sqlx::query("RESET ROLE").execute(&mut **tx).await?;
@@ -249,13 +268,17 @@ async fn tool_device(
     let required = if mobile { mobile_areas } else { &[capability] };
     if required.is_empty()
         || !std::iter::once(&"tasks")
+            .filter(|_| requires_tasks)
             .chain(required.iter())
             .all(|c| session.capabilities.iter().any(|v| v == *c))
     {
         return Err(Error::DeviceCapability.into());
     }
     if mobile {
-        for area in std::iter::once(&"tasks").chain(required.iter()) {
+        for area in std::iter::once(&"tasks")
+            .filter(|_| requires_tasks)
+            .chain(required.iter())
+        {
             sqlx::query("SELECT lumen_lock_mobile($1,$2)")
                 .bind(device)
                 .bind(area)

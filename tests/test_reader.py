@@ -3,7 +3,7 @@ from test_auth import account
 from photo_fixtures import shared_library,project_folder
 
 
-def test_pdf_marks_are_versioned_and_workspace_authorized(monkeypatch, tmp_path):
+def test_pdf_marks_are_versioned_and_owner_authorized(monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, _ = account()
     other, _ = account()
@@ -58,7 +58,7 @@ def test_shared_reader_can_read_but_cannot_change_marks(monkeypatch, tmp_path):
     assert reader.delete(url + "/" + body["id"]).status_code == 403
 
 
-def test_reader_metadata_and_media_preview_keep_workspace_boundaries(monkeypatch, tmp_path):
+def test_reader_metadata_and_media_preview_keep_owner_boundaries(monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, _ = account()
     other, _ = account()
