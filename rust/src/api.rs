@@ -59,7 +59,9 @@ pub fn router(database: Database) -> Router {
         .route("/readyz", get(ready))
         .route(
             "/api/documents",
-            get(crate::documents::list).head(not_allowed),
+            get(crate::documents::list)
+                .post(crate::document_write::create)
+                .head(not_allowed),
         )
         .route(
             "/api/documents/{identity}/connections",
@@ -67,7 +69,10 @@ pub fn router(database: Database) -> Router {
         )
         .route(
             "/api/documents/{identity}",
-            get(crate::documents::read).head(not_allowed),
+            get(crate::documents::read)
+                .patch(crate::document_write::edit)
+                .delete(crate::document_write::delete)
+                .head(not_allowed),
         )
         .route(
             "/api/documents/{identity}/export",

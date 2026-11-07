@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use sqlx::{Row, types::Json as SqlJson};
 use uuid::Uuid;
 
-fn area(kind: &str) -> Result<&'static str, ApiError> {
+pub(crate) fn area(kind: &str) -> Result<&'static str, ApiError> {
     match kind {
         "note" => Ok("notes"),
         "memory" => Ok("memory_sync"),
@@ -23,7 +23,7 @@ fn area(kind: &str) -> Result<&'static str, ApiError> {
     }
 }
 
-async fn context(
+pub(crate) async fn context(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,

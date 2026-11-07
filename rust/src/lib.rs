@@ -8,6 +8,7 @@ mod document_page;
 mod document_read;
 mod document_source;
 pub mod document_tool;
+mod document_write;
 mod documents;
 mod drive;
 mod drive_binding;
