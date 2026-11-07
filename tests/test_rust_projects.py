@@ -191,6 +191,9 @@ def test_project_mobile_sources_follow_photos_and_drive_grants(rust_server, monk
         assert actual.status_code==expected.status_code==200, actual.text
         assert actual.json()==expected.json()
         assert sum(x['available'] for x in actual.json()['links'])==visible
+        question_path='/api/project-collections/'+project['id']+'/question-sources'
+        questions=rust_server.get(question_path,headers=auth(mobile))
+        assert questions.json()==mobile.get(question_path).json()
         for kind in ('file','folder'):
             search_path='/api/project-collections/resources/search'
             search=rust_server.get(search_path,headers=auth(mobile),params={'kind':kind})
@@ -378,3 +381,90 @@ def test_project_resource_picker_keeps_literal_search_and_grants(rust_server):
     for params in ({'kind':'bad'},{'kind':'note','category':'results'},{'kind':'note','offset':5001},{'kind':'note','query':'x'*201}):
         actual=rust_server.get('/api/project-collections/resources/search',params=params,headers=auth(owner))
         assert actual.status_code==422
+
+
+def test_project_question_source_picker_folders_and_ai_permission(rust_server,monkeypatch,tmp_path):
+    from server.files import immutable_file
+    monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
+    owner,user=account()
+    reader,person=account()
+    project=owner.post('/api/project-collections',json={'id':str(uuid4()),'title':'Question sources'}).json()
+    root='/api/project-collections/'+project['id']
+    folder=owner.post('/api/file-folders',json={'name':'Sources'}).json()
+    file=immutable_file(uuid4(),user['data_owner'],user,'voice.wav',b'Content is not read by this picker','audio/wav')
+    with connection() as db:
+        db.execute('UPDATE files SET folder_id=%s WHERE id=%s',(folder['id'],file['id']))
+        db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'reader')",(project['id'],person['id']))
+    owner.post(root+'/links',json={'revision':1,'kind':'folder','resource_id':folder['id']}).raise_for_status()
+    note=owner.post('/api/documents',json={'title':'Allowed note','body':'Do not include body','ai_allowed':True}).json()
+    blocked=owner.post('/api/documents',json={'title':'Blocked note','body':'Do not include body','ai_allowed':False}).json()
+    for source in (note,blocked):
+        revision=owner.get(root).json()['project']['revision']
+        owner.post(root+'/links',json={'revision':revision,'kind':'note','resource_id':source['id']}).raise_for_status()
+    for client in (owner,reader):
+        actual=rust_server.get(root+'/question-sources',headers=auth(client))
+        assert actual.status_code==200,actual.text
+        assert actual.json()==client.get(root+'/question-sources').json()
+        assert 'Do not include body' not in actual.text
+    selected=rust_server.get(root+'/question-sources',headers=auth(owner)).json()['items']
+    assert next(x for x in selected if x['id']==str(file['id']))['eligible']
+    assert not next(x for x in selected if x['id']==blocked['id'])['eligible']
+
+    revision=owner.get(root).json()['project']['revision']
+    owner.post(root+'/links',json={'revision':revision,'kind':'file','resource_id':str(file['id'])}).raise_for_status()
+    replaced=owner.post('/api/files',data={'replaces':str(file['id']),'folder':folder['id']},files={'file':('voice.wav',b'New current bytes','audio/wav')})
+    assert replaced.status_code==200,replaced.text
+    current=replaced.json()
+    questions=rust_server.get(root+'/question-sources',headers=auth(owner))
+    assert questions.json()==owner.get(root+'/question-sources').json()
+    current_files=[r for r in questions.json()['items'] if r['kind']=='file']
+    assert len(current_files)==1 and current_files[0]['id']==current['id'] and current_files[0]['revision']==current['version']
+
+
+def test_project_web_links_are_persisted_without_fetching_or_sharing(rust_server):
+    owner,user=account()
+    reader,person=account()
+    project=owner.post('/api/project-collections',json={'id':str(uuid4()),'title':'Links'}).json()
+    path='/api/project-collections/'+project['id']+'/web-links'
+    with connection() as db:
+        db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'reader')",(project['id'],person['id']))
+    body={'id':str(uuid4()),'revision':1,'title':'  Reference  ','url':'HTTP://unreachable.test.invalid/Source?q=1#part'}
+    added=rust_server.post(path,headers=auth(owner),json=body)
+    assert added.status_code==200,added.text
+    assert added.json()['revision']==2
+    again=rust_server.post(path,headers=auth(owner),json=body)
+    assert again.json()==added.json()
+    with connection() as db:
+        row=db.execute('SELECT title,url FROM project_web_links WHERE id=%s',(body['id'],)).fetchone()
+        assert row=={'title':'Reference','url':'http://unreachable.test.invalid/Source?q=1#part'}
+    visible=reader.get('/api/project-collections/'+project['id']).json()['links']
+    assert visible[0]['resource'] is None
+    for url in ('file:///etc/passwd','javascript:alert(1)','https://name:password@example.test/','https://@example.test/','https://example.test/\nX','https://example.test:70000/'):
+        result=rust_server.post(path,headers=auth(owner),json={**body,'id':str(uuid4()),'revision':2,'url':url})
+        assert result.status_code==422,result.text
+
+
+def test_paired_project_link_replacement_preserves_modern_material(rust_server):
+    owner,_=account()
+    native,_=paired(owner,['projects','notes'])
+    denied,_=paired(owner,['projects'])
+    project=owner.post('/api/project-collections',json={'id':str(uuid4()),'title':'Paired materials'}).json()
+    root='/api/project-collections/'+project['id']
+    url={'id':str(uuid4()),'revision':1,'title':'Reference','url':'https://example.invalid/source'}
+    owner.post(root+'/web-links',json=url).raise_for_status()
+    folder=owner.post('/api/file-folders',json={'name':'Sources'}).json()
+    owner.post(root+'/links',json={'revision':2,'kind':'folder','resource_id':folder['id']}).raise_for_status()
+    path='/bridge/projects/'+project['id']+'/links'
+    no_change=rust_server.post(path,headers=dict(native.headers),json={'revision':1,'links':[]})
+    assert no_change.status_code==200 and no_change.json()['revision']==3,no_change.text
+    note=owner.post('/api/documents',json={'title':'Paired','body':'Preserve'}).json()
+    body={'revision':3,'links':[{'kind':'note','resource_id':note['id']}]}
+    blocked=rust_server.post(path,headers=dict(denied.headers),json=body)
+    assert blocked.status_code==403,blocked.text
+    added=rust_server.post(path,headers=dict(native.headers),json=body)
+    assert added.status_code==200 and added.json()['revision']==4,added.text
+    repeated=rust_server.post(path,headers=dict(native.headers),json=body)
+    assert repeated.json()==added.json()
+    removed=rust_server.post(path,headers=dict(native.headers),json={'revision':4,'links':[]})
+    assert removed.status_code==200,removed.text
+    assert {v['kind'] for v in owner.get(root).json()['links']}=={'url','folder'}

@@ -65,6 +65,7 @@ mod project_edit;
 mod project_items;
 mod project_links;
 mod project_members;
+mod project_questions;
 mod project_sources;
 mod project_tasks;
 mod project_view;

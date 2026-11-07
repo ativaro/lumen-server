@@ -6,13 +6,37 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, Request, State},
-    http::StatusCode,
+    http::{HeaderMap, Method, StatusCode, Uri},
 };
 use serde::Deserialize;
 use serde_json::Value;
 use sqlx::types::Json as SqlJson;
 use std::collections::HashMap;
 use uuid::Uuid;
+
+pub(crate) async fn planned(
+    State(db): State<Database>,
+    Path(identity): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    crate::api::reject_retired_scope(&uri)?;
+    let mut tx = project_collections::begin(&db, &headers, &Method::GET, &uri).await?;
+    let id = Uuid::parse_str(&identity).map_err(|_| invalid())?;
+    let row: Option<SqlJson<Value>> = sqlx::query_scalar(
+        "SELECT to_jsonb(p) FROM project_items p WHERE id=$1 AND kind!='project'",
+    )
+    .bind(id)
+    .fetch_optional(tx.connection())
+    .await?;
+    let row = row.ok_or(ApiError(StatusCode::NOT_FOUND, "Aufgabe nicht verfügbar."))?;
+    let project = Uuid::parse_str(row.0["project_id"].as_str().ok_or_else(invalid)?)
+        .map_err(|_| invalid())?;
+    let project = project_collections::current(&mut tx, project).await?;
+    let item = public(&mut tx, row).await?;
+    tx.commit().await?;
+    Ok(Json(serde_json::json!({"item":item,"project":project})))
+}
 
 #[derive(Deserialize)]
 struct Archive {

@@ -103,6 +103,22 @@ pub fn router(database: Database) -> Router {
             axum::routing::patch(crate::project_items::archive),
         )
         .route(
+            "/bridge/projects/{identity}/links",
+            axum::routing::post(crate::project_links::replace),
+        )
+        .route(
+            "/api/project-collections/{identity}/web-links",
+            axum::routing::post(crate::project_links::web_link),
+        )
+        .route(
+            "/api/project-collections/{identity}/question-sources",
+            get(crate::project_questions::sources).head(not_allowed),
+        )
+        .route(
+            "/api/project-collections/resources/project-task/{identity}",
+            get(crate::project_items::planned).head(not_allowed),
+        )
+        .route(
             "/api/project-collections/{identity}",
             get(crate::project_collections::read)
                 .put(crate::project_edit::edit)

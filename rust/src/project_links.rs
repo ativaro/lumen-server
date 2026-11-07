@@ -10,7 +10,86 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::Value;
+use std::collections::{BTreeSet, HashSet};
 use uuid::Uuid;
+
+#[derive(Deserialize)]
+struct Reference {
+    kind: String,
+    resource_id: Uuid,
+}
+#[derive(Deserialize)]
+struct Replacement {
+    revision: Value,
+    links: Vec<Reference>,
+}
+
+pub(crate) async fn replace(
+    State(db): State<Database>,
+    Path(identity): Path<String>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let uri = request.uri().clone();
+    let method = request.method().clone();
+    let (headers, value, slot) =
+        crate::notes::input(&db, request, 1024 * 1024, None, "projects").await?;
+    let id = Uuid::parse_str(&identity).map_err(|_| invalid())?;
+    let body: Replacement = serde_json::from_value(value).map_err(|_| invalid())?;
+    let revision = project_collections::revision(&body.revision)?;
+    if body.links.len() > 5000
+        || body.links.iter().any(|r| {
+            !matches!(
+                r.kind.as_str(),
+                "file" | "note" | "conversation" | "task" | "project_task"
+            )
+        })
+    {
+        return Err(invalid());
+    }
+    let desired: BTreeSet<(String, Uuid)> = body
+        .links
+        .into_iter()
+        .map(|r| (r.kind, r.resource_id))
+        .collect();
+    crate::telemetry::owned_request(async move {
+        let _slot=slot;let mut tx=project_collections::begin(&db,&headers,&method,&uri).await?;
+        let current=project_collections::writable(&mut tx,id).await?;
+        let rows:Vec<(String,Uuid)>=sqlx::query_as("SELECT kind,resource_id FROM project_collection_links WHERE project_id=$1 AND kind IN ('file','note','conversation','task','project_task')").bind(id).fetch_all(tx.connection()).await?;
+        let before:BTreeSet<_>=rows.iter().cloned().collect();
+        if before==desired {
+            tx.commit().await?;
+            return Ok(serde_json::json!({"revision":current["revision"],"links":rows.into_iter().map(|(kind,id)|serde_json::json!({"kind":kind,"resource_id":id})).collect::<Vec<_>>()}));
+        }
+        if current["revision"].as_i64()!=Some(revision) || current["archived"]==true { return Err(ApiError(StatusCode::CONFLICT,"Projekt inzwischen geändert. Bitte erneut abgleichen.")); }
+        let added=desired.difference(&before).cloned().collect::<Vec<_>>();
+        let removed=before.difference(&desired).cloned().collect::<Vec<_>>();
+        for (kind,query) in [
+            ("file","SELECT id FROM files WHERE id=ANY($1) AND purpose='user' AND current AND NOT trashed"),
+            ("note","SELECT id FROM documents WHERE id=ANY($1) AND kind='note' AND NOT deleted"),
+            ("conversation","SELECT DISTINCT conversation_id FROM tasks WHERE conversation_id=ANY($1) AND kind='assistant' AND NOT dismissed"),
+            ("task","SELECT id FROM tasks WHERE id=ANY($1) AND kind!='assistant' AND NOT dismissed"),
+            ("project_task","SELECT id FROM project_items WHERE id=ANY($1) AND kind!='project'"),
+        ] {
+            let ids=added.iter().filter(|(k,_)|k==kind).map(|(_,id)|*id).collect::<Vec<_>>();
+            if ids.is_empty() { continue; }
+            let area=project_sources::area(kind)?;
+            if !tx.session.capabilities.iter().any(|v|v==area) { return Err(ApiError(StatusCode::FORBIDDEN,"Diese Gerätefähigkeit ist nicht freigegeben.")); }
+            let found:HashSet<Uuid>=sqlx::query_scalar(query).bind(&ids).fetch_all(tx.connection()).await?.into_iter().collect();
+            if ids.iter().any(|id|!found.contains(id)) { return Err(ApiError(StatusCode::NOT_FOUND,"Projektquelle nicht verfügbar oder nicht mehr freigegeben.")); }
+        }
+        if !removed.is_empty() {
+            sqlx::query("DELETE FROM project_collection_links l USING unnest($2::text[],$3::uuid[]) p(kind,id) WHERE l.project_id=$1 AND l.kind=p.kind AND l.resource_id=p.id")
+                .bind(id).bind(removed.iter().map(|(k,_)|k.clone()).collect::<Vec<_>>()).bind(removed.iter().map(|(_,id)|*id).collect::<Vec<_>>()).execute(tx.connection()).await?;
+        }
+        if !added.is_empty() {
+            sqlx::query("INSERT INTO project_collection_links(project_id,kind,resource_id) SELECT $1,p.kind,p.id FROM unnest($2::text[],$3::uuid[]) p(kind,id) ON CONFLICT DO NOTHING")
+                .bind(id).bind(added.iter().map(|(k,_)|k.clone()).collect::<Vec<_>>()).bind(added.iter().map(|(_,id)|*id).collect::<Vec<_>>()).execute(tx.connection()).await?;
+        }
+        let revision:i32=sqlx::query_scalar("UPDATE project_collections SET revision=revision+1,updated=now() WHERE id=$1 RETURNING revision").bind(id).fetch_one(tx.connection()).await?;
+        tx.commit().await?;
+        Ok(serde_json::json!({"revision":revision,"links":desired.into_iter().map(|(kind,id)|serde_json::json!({"kind":kind,"resource_id":id})).collect::<Vec<_>>()}))
+    }).await.map(Json)
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -18,6 +97,83 @@ struct Link {
     revision: Value,
     kind: String,
     resource_id: Uuid,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WebLink {
+    id: Uuid,
+    revision: Value,
+    title: String,
+    url: String,
+}
+
+pub(crate) async fn web_link(
+    State(db): State<Database>,
+    Path(identity): Path<String>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let uri = request.uri().clone();
+    let method = request.method().clone();
+    let (headers, value, slot) = crate::notes::input(
+        &db,
+        request,
+        64 * 1024,
+        Some(Scope::Area("projects")),
+        "projects",
+    )
+    .await?;
+    let id = Uuid::parse_str(&identity).map_err(|_| invalid())?;
+    let mut body: WebLink = serde_json::from_value(value).map_err(|_| invalid())?;
+    let revision = project_collections::revision(&body.revision)?;
+    if body.title.chars().count() > 200
+        || body.title.contains('\0')
+        || body.url.chars().count() > 4096
+        || body.url.chars().any(|c| c <= ' ' || c == '\u{7f}')
+    {
+        return Err(invalid());
+    }
+    body.title = body
+        .title
+        .trim_matches(crate::note_unicode::whitespace)
+        .to_owned();
+    if body.title.is_empty() {
+        return Err(invalid());
+    }
+    let url = reqwest::Url::parse(&body.url).map_err(|_| invalid())?;
+    let (_, rest) = body.url.split_once("://").ok_or_else(invalid)?;
+    let authority = rest.split(['/', '?', '#']).next().ok_or_else(invalid)?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || authority.is_empty()
+        || authority.contains('@')
+    {
+        return Err(invalid());
+    }
+    body.url = format!(
+        "{}:{}",
+        url.scheme(),
+        body.url.split_once(':').ok_or_else(invalid)?.1
+    );
+    crate::telemetry::owned_request(async move {
+        let _slot=slot;let mut tx=project_collections::begin(&db,&headers,&method,&uri).await?;
+        let current=project_collections::writable(&mut tx,id).await?;
+        let saved:Option<(Uuid,String,String)>=sqlx::query_as("SELECT owner_id,title,url FROM project_web_links WHERE id=$1").bind(body.id).fetch_optional(tx.connection()).await?;
+        if let Some((owner,title,url))=saved {
+            let linked:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project_collection_links WHERE project_id=$1 AND kind='url' AND resource_id=$2)").bind(id).bind(body.id).fetch_one(tx.connection()).await?;
+            if owner!=tx.session.id || title!=body.title || url!=body.url || !linked { return Err(ApiError(StatusCode::CONFLICT,"Linkkennung bereits verwendet.")); }
+            tx.commit().await?;return Ok(current);
+        }
+        if current["revision"].as_i64()!=Some(revision) || current["archived"]==true { return Err(ApiError(StatusCode::CONFLICT,"Projekt inzwischen geändert. Bitte neu laden.")); }
+        let inserted:Option<Uuid>=sqlx::query_scalar("INSERT INTO project_web_links(id,data_owner,owner_id,title,url) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING id")
+            .bind(body.id).bind(crate::file_upload::Owner(tx.session.id,None).sql()).bind(tx.session.id).bind(body.title).bind(body.url).fetch_optional(tx.connection()).await?;
+        if inserted.is_none() { return Err(ApiError(StatusCode::CONFLICT,"Linkkennung nicht verfügbar.")); }
+        sqlx::query("INSERT INTO project_collection_links(project_id,kind,resource_id) VALUES($1,'url',$2)").bind(id).bind(body.id).execute(tx.connection()).await?;
+        sqlx::query("UPDATE project_collections SET revision=revision+1,updated=now() WHERE id=$1").bind(id).execute(tx.connection()).await?;
+        project_collections::changed(&mut tx,id,id).await?;
+        let result=project_collections::current(&mut tx,id).await?;
+        tx.commit().await?;Ok(result)
+    }).await.map(Json)
 }
 
 pub(crate) async fn change(
