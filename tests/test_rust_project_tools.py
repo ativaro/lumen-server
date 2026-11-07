@@ -62,3 +62,37 @@ def test_native_project_read_tools_recheck_current_pairing_and_scope(drive_tools
     import pytest
     with pytest.raises(HTTPException):
         _run('lumen_project_tasks',{'device':device['id'],'name':'lumen_project_tasks','arguments':{'project_id':project['id']}})
+
+
+def test_paired_mcp_writes_keep_operation_identity_and_current_grants(drive_tools):
+    from uuid import uuid4
+    import pytest
+    from fastapi import HTTPException
+    from server import mcp
+    from server.devices import token_user
+    from server.rust_tools import _run
+    owner,user=account()
+    native,device=paired(owner,['projects'])
+    marker=mcp.caller.set(token_user(native.headers['Authorization'].split(' ',1)[1]))
+    identity=str(uuid4())
+    try:
+        project=mcp.lumen_server_project_create('Native MCP',identity,'🙂'*12000)
+        assert project['id']==identity and len(project['notes'])==12000
+        assert mcp.lumen_server_project_create('Native MCP',identity,'🙂'*12000)==project
+        project=mcp.lumen_server_project_update(identity,project['revision'],'Edited MCP','Kept',False)
+        item_id=str(uuid4())
+        item=mcp.lumen_server_project_task_create(identity,'Todo',item_id)
+        assert item['id']==item_id
+        assert mcp.lumen_server_project_task_create(identity,'Todo',item_id)==item
+        with pytest.raises(HTTPException) as missing:
+            _run('lumen_project_create',{'device':device['id'],'name':'lumen_project_create','arguments':{'title':'Missing operation'}})
+        assert missing.value.status_code==403
+        with connection() as db:
+            assert db.execute('SELECT count(*) AS n FROM tasks WHERE actor_id=%s',(user['id'],)).fetchone()['n']==0
+            db.execute("UPDATE devices SET capabilities='{}' WHERE id=%s",(device['id'],))
+        with pytest.raises(HTTPException) as revoked:
+            mcp.lumen_server_project_update(identity,project['revision'],'Denied','No change',False)
+        assert revoked.value.status_code==403
+        assert owner.get('/api/project-collections/'+identity).json()['project']['title']=='Edited MCP'
+    finally:
+        mcp.caller.reset(marker)

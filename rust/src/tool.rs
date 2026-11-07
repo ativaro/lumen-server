@@ -22,6 +22,7 @@ struct Reader {
     device: Uuid,
     name: String,
     arguments: Value,
+    operation_id: Option<Uuid>,
 }
 
 #[derive(Deserialize)]
@@ -113,7 +114,7 @@ pub(crate) async fn authorize(
     database: &Database,
     input: &[u8],
 ) -> Result<(crate::access::ToolCall, Option<Uuid>), ApiError> {
-    if input.len() > 32768 {
+    if input.len() > 256 * 1024 {
         return Err(invalid());
     }
     let invocation: Invocation = serde_json::from_slice(input).map_err(|_| invalid())?;
@@ -126,15 +127,20 @@ pub(crate) async fn authorize(
         ),
         Invocation::Reader(proof) => (
             database
-                .reader_tool(proof.device, proof.name, proof.arguments)
+                .reader_tool(
+                    proof.device,
+                    proof.name,
+                    proof.arguments,
+                    proof.operation_id.is_some(),
+                )
                 .await?,
-            None,
+            proof.operation_id,
         ),
     })
 }
 
 async fn execute(input: &[u8]) -> Result<Value, ApiError> {
-    if input.len() > 8192 {
+    if input.len() > 256 * 1024 {
         return Err(invalid());
     }
     let database = Database::connect(
@@ -271,7 +277,9 @@ async fn execute(input: &[u8]) -> Result<Value, ApiError> {
 
 pub async fn run() -> std::io::Result<()> {
     let mut input = Vec::new();
-    std::io::stdin().take(8193).read_to_end(&mut input)?;
+    std::io::stdin()
+        .take(256 * 1024 + 1)
+        .read_to_end(&mut input)?;
     let marks = matches!(serde_json::from_slice::<Invocation>(&input),Ok(Invocation::Reader(r)) if r.name=="lumen_reader_marks");
     let reply =
         match tokio::time::timeout(std::time::Duration::from_secs(250), execute(&input)).await {

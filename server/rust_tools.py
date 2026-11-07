@@ -140,7 +140,7 @@ def _run(name, invocation, *, mode="tool"):
         if "LUMEN_SOURCE_ROOTS" in os.environ:
             env["LUMEN_SOURCE_ROOTS"] = os.environ["LUMEN_SOURCE_ROOTS"]
     encoded = json.dumps(invocation).encode()
-    if len(encoded) > (8 * 1024 * 1024 if mode == "compose-pdf" else 1024 * 1024 if mode in ("photo-publish", "document-read") else 256 * 1024 if mode == "text-transform" else 8192):
+    if len(encoded) > (8 * 1024 * 1024 if mode == "compose-pdf" else 1024 * 1024 if mode in ("photo-publish", "document-read") else 256 * 1024 if mode == "text-transform" else 256 * 1024 if mode == "tool" and name in ("lumen_project_create", "lumen_project_update") else 8192):
         raise HTTPException(422, "Ungültige Werkzeugparameter.")
     with tempfile.TemporaryFile() as output, (tempfile.TemporaryFile() if mode == "photo-publish" else nullcontext()) as diagnostics:
         subprocess.run(

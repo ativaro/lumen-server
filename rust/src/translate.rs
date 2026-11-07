@@ -272,7 +272,12 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
         let mut call = db
-            .reader_tool(input.device, "lumen_server_translate".into(), input.body)
+            .reader_tool(
+                input.device,
+                "lumen_server_translate".into(),
+                input.body,
+                false,
+            )
             .await?;
         let result = match submit(&mut call.request, body, db.origin()).await {
             Ok(value) => {

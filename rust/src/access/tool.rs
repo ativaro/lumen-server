@@ -26,26 +26,35 @@ impl Database {
         device: Uuid,
         name: String,
         arguments: Value,
+        writing: bool,
     ) -> Result<ToolCall, ApiError> {
-        // MCP reads already authenticate the bearer in Python; this local-only boundary rechecks its saved device.
-        if !matches!(
-            name.as_str(),
-            "lumen_files_search"
-                | "lumen_drive_search"
-                | "lumen_files_versions"
-                | "lumen_drive_folders"
-                | "lumen_drive_info"
-                | "lumen_storage_usage"
-                | "lumen_reader_marks"
-                | "lumen_files_read"
-                | "lumen_files_describe"
-                | "lumen_server_translate"
-                | "lumen_notes_read"
-                | "lumen_notes_search"
-                | "lumen_projects_list"
-                | "lumen_project_tasks"
-                | "lumen_project_task_read"
-        ) {
+        // MCP calls already authenticate the bearer in Python; this local-only boundary rechecks its saved device.
+        let permitted = if writing {
+            matches!(
+                name.as_str(),
+                "lumen_project_create" | "lumen_project_update" | "lumen_project_task_create"
+            )
+        } else {
+            matches!(
+                name.as_str(),
+                "lumen_files_search"
+                    | "lumen_drive_search"
+                    | "lumen_files_versions"
+                    | "lumen_drive_folders"
+                    | "lumen_drive_info"
+                    | "lumen_storage_usage"
+                    | "lumen_reader_marks"
+                    | "lumen_files_read"
+                    | "lumen_files_describe"
+                    | "lumen_server_translate"
+                    | "lumen_notes_read"
+                    | "lumen_notes_search"
+                    | "lumen_projects_list"
+                    | "lumen_project_tasks"
+                    | "lumen_project_task_read"
+            )
+        };
+        if !permitted {
             return Err(Error::Scope.into());
         }
         let (capability, _, areas) = specification(&name)?;
@@ -74,6 +83,9 @@ impl Database {
             !matches!(
                 name.as_str(),
                 "lumen_reader_marks"
+                    | "lumen_project_create"
+                    | "lumen_project_update"
+                    | "lumen_project_task_create"
                     | "lumen_projects_list"
                     | "lumen_project_tasks"
                     | "lumen_project_task_read"
