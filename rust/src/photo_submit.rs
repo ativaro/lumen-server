@@ -154,8 +154,11 @@ async fn submit(tx: &mut RequestTransaction, request: Submission<'_>) -> Result<
     if background && !matches!(tx.session.device, Device::Worker) {
         return Err(Error::Scope.into());
     }
-    if job == PhotoJob::Analyze && !background {
-        return Err(invalid());
+    if job == PhotoJob::Analyze && !background && !photo_catalog::models_ready(false) {
+        return Err(ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Die lokalen Fotomodelle sind auf diesem Server noch nicht eingerichtet.",
+        ));
     }
     let prompt = job.prompt(name);
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
@@ -287,14 +290,17 @@ pub(crate) async fn create(
     }
     access.commit().await?;
     let prepare = uri.path().ends_with("/prepare");
-    let job = if uri.path().ends_with("/text") {
+    let job = if uri.path().starts_with("/api/photos/discover/analyze/") {
+        PhotoJob::Analyze
+    } else if uri.path().ends_with("/text") {
         PhotoJob::Ocr
     } else {
         PhotoJob::Preview
     };
     let id = uri
         .path()
-        .strip_prefix("/api/photos/")
+        .strip_prefix("/api/photos/discover/analyze/")
+        .or_else(|| uri.path().strip_prefix("/api/photos/"))
         .and_then(|s| s.split('/').next())
         .and_then(|s| Uuid::parse_str(s).ok())
         .ok_or_else(invalid)?;
@@ -316,7 +322,9 @@ pub(crate) async fn create(
     } else {
         format!(
             "{}:{}",
-            if job == PhotoJob::Ocr {
+            if job == PhotoJob::Analyze {
+                "photo-analyze"
+            } else if job == PhotoJob::Ocr {
                 "photo-ocr"
             } else {
                 "photo"
@@ -335,7 +343,7 @@ pub(crate) async fn create(
     }
     let row = source(&mut tx, id, db.origin()).await?;
     let owner = Owner::row(&row)?;
-    if job == PhotoJob::Ocr && row.try_get::<&str, _>("mime")?.starts_with("video/") {
+    if job != PhotoJob::Preview && row.try_get::<&str, _>("mime")?.starts_with("video/") {
         return Err(ApiError(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Diese Aktion benötigt ein Standbild. Videos können in Photos abgespielt werden.",
@@ -372,6 +380,19 @@ pub(crate) async fn create(
             latest_preview(&mut tx, id, !prepare).await?
         } else {
             None
+        }
+    } else if job == PhotoJob::Analyze {
+        let replayed: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM tasks WHERE actor_id=$1 AND idempotency_key=$2)",
+        )
+        .bind(tx.session.id)
+        .bind(&key)
+        .fetch_one(tx.connection())
+        .await?;
+        if replayed {
+            None
+        } else {
+            sqlx::query_scalar("SELECT id FROM tasks WHERE media_file=$1 AND kind='photo_analyze' AND state IN ('queued','running','paused','pause_requested') ORDER BY created DESC,id DESC LIMIT 1").bind(id).fetch_optional(tx.connection()).await?
         }
     } else {
         None

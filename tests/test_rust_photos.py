@@ -1003,3 +1003,78 @@ def test_native_preview_limits_preserve_replay_and_cancel_frees_capacity(monkeyp
     assert native.post(paths[0], json={"request_id": str(uuid4())}, headers=no_csrf).status_code == 403
     with connection() as db:
         assert db.execute("SELECT count(*) AS n FROM tasks WHERE actor_id=%s", (user["id"],)).fetchone()["n"] == 3
+
+
+def test_native_discovery_and_editing_capabilities_match_current_libraries(monkeypatch, tmp_path, request):
+    from server import photo_analysis, photo_edit_models
+    from server.db import connection
+    from pathlib import Path
+    model_root = tmp_path / 'models'; model_root.mkdir()
+    import sys
+    interpreter = Path(sys.executable)
+    monkeypatch.setenv('LUMEN_PHOTO_AI_PYTHON', str(interpreter))
+    monkeypatch.setenv('LUMEN_PHOTO_MODELS', str(model_root))
+    monkeypatch.setenv('LUMEN_PHOTO_EDIT_MODELS', str(model_root))
+    rust = request.getfixturevalue('rust_server')
+    owner, user = account(); other, _ = account()
+    first=upload(owner, private_owner(user))
+    upload(other, private_owner(other.get('/api/me').json()['user']))
+    def compare():
+        for path in ('/api/photos/discover','/api/photos/editing'):
+            expected=owner.get(path);got=rust.get(path,headers=auth(owner))
+            assert got.status_code==expected.status_code==200, got.text
+            assert got.json()==expected.json(), (got.json(),expected.json())
+    compare()
+    for name in {*photo_analysis.MODEL_FILES,*photo_edit_models.MODEL_FILES}: (model_root/name).touch()
+    compare()
+    with connection() as db: db.execute("INSERT INTO service_health(name) VALUES('photos-producer-paused') ON CONFLICT(name) DO UPDATE SET seen=now()")
+    compare()
+    task=owner.post('/api/photos/discover/analyze/'+first['id'],json={'request_id':str(uuid4())})
+    task.raise_for_status()
+    compare()
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='failed',error='Synthetic stopped inference' WHERE id=%s",(task.json()['id'],))
+        db.execute('UPDATE photo_libraries SET auto_analysis=false WHERE data_owner=%s',(private_owner(user),))
+    compare()
+    assert rust.get('/api/photos/discover').status_code==401
+
+
+def test_native_foreground_analysis_shares_receipts_and_publishes(monkeypatch, tmp_path, request):
+    from server import photo_analysis, worker
+    from server.db import connection
+    model_root=tmp_path/'models';model_root.mkdir()
+    import sys
+    interpreter=sys.executable
+    monkeypatch.setenv('LUMEN_PHOTO_AI_PYTHON',str(interpreter))
+    monkeypatch.setenv('LUMEN_PHOTO_MODELS',str(model_root))
+    for name in photo_analysis.MODEL_FILES:(model_root/name).touch()
+    monkeypatch.setattr(photo_analysis,'process',lambda *_:{'faces':[],'categories':[]})
+    rust=request.getfixturevalue('rust_server');owner,user=account();other,_=account()
+    photo=upload(owner,private_owner(user));path='/api/photos/discover/analyze/'+photo['id'];body={'request_id':str(uuid4())}
+    task=rust.post(path,json=body,headers=auth(owner));assert task.status_code==200,task.text
+    assert owner.post(path,json=body).json()['id']==task.json()['id']
+    assert rust.post(path,json={'request_id':str(uuid4())},headers=auth(owner)).json()['id']==task.json()['id']
+    assert rust.post(path,json=body,headers=auth(other)).status_code==404
+    with connection() as db: assert db.execute('SELECT count(*) n FROM outbox WHERE task_id=%s',(task.json()['id'],)).fetchone()['n']==1
+    worker.execute(task.json()['id'])
+    assert owner.get('/api/tasks/'+task.json()['id']).json()['state']=='completed', owner.get('/api/tasks/'+task.json()['id']).json().get('error')
+    assert rust.get('/api/photos/discover',headers=auth(owner)).json()==owner.get('/api/photos/discover').json()
+    assert rust.post(path,json=body,headers=auth(owner)).json()['id']==task.json()['id']
+
+
+def test_native_analysis_rechecks_shared_rights_and_missing_models(monkeypatch, tmp_path, request):
+    from photo_fixtures import set_role
+    from server import photo_analysis
+    owner,user=account();guest,other=account();project=shared_library(owner,other)
+    photo=upload(owner,project);path='/api/photos/discover/analyze/'+photo['id'];body={'request_id':str(uuid4())}
+    monkeypatch.setenv('LUMEN_PHOTO_MODELS',str(tmp_path/'unconfigured'))
+    rust=request.getfixturevalue('rust_server')
+    assert rust.post(path,json=body,headers=auth(owner)).status_code==503
+    assert rust.post(path,json=body,headers=auth(guest)).status_code==403
+    overview=rust.get('/api/photos/discover',headers=auth(guest));assert overview.json()==guest.get('/api/photos/discover').json()
+    assert overview.json()['analysis']['read_only']==1
+    set_role(owner,project,other,'editor')
+    assert rust.post(path,json=body,headers=auth(guest)).status_code==503
+    revoke(project,other)
+    assert rust.get('/api/photos/discover',headers=auth(guest)).json()['total']==0
+    assert rust.post(path,json=body,headers=auth(guest)).status_code==404

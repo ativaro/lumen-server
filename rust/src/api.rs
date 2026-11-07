@@ -134,6 +134,18 @@ pub fn router(database: Database) -> Router {
             "/api/photos/organize",
             axum::routing::post(crate::photo_organize::organize),
         )
+        .route(
+            "/api/photos/discover",
+            get(crate::photo_discover::overview).head(not_allowed),
+        )
+        .route(
+            "/api/photos/editing",
+            get(crate::photo_catalog::editing).head(not_allowed),
+        )
+        .route(
+            "/api/photos/discover/analyze/{identity}",
+            axum::routing::post(crate::photo_submit::create),
+        )
         .route("/api/me", get(me).head(not_allowed))
         .route(
             "/api/photos/{identity}/prepare",

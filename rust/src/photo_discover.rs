@@ -60,6 +60,57 @@ async fn person(tx: &mut RequestTransaction, identity: Uuid) -> Result<(Owner, i
     Ok((owner, i64::from(revision)))
 }
 
+pub(crate) async fn overview(
+    State(db): State<Database>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    reject_retired_scope(&uri)?;
+    let mut tx = db
+        .begin(&headers, &Method::GET, Scope::Area("photos"))
+        .await?;
+    if matches!(tx.session.device, Device::Mobile(_)) {
+        return Err(Error::Scope.into());
+    }
+    let sql = include_str!("photo_overview.sql")
+        .replace("{state}", crate::photo_producer::ANALYSIS_STATE)
+        .replace("{history}", crate::photo_producer::HISTORY);
+    let mut value = sqlx::query_scalar::<_, SqlJson<Value>>(sqlx::AssertSqlSafe(sql))
+        .bind(mimes())
+        .fetch_one(tx.connection())
+        .await?
+        .0;
+    value["ready"] = json!(crate::photo_catalog::models_ready(false));
+    value["model"] = json!("dlib-resnet-v1-clip-laion2b-v1");
+    let mut states = json!({"pending":0,"queued":0,"running":0,"paused":0,"cancelled":0,"retry_waiting":0,"failed":0,"disabled":0,"read_only":0});
+    states.as_object_mut().expect("constructed object").extend(
+        value["analysis"]
+            .as_object()
+            .expect("database object")
+            .clone(),
+    );
+    value["analysis"] = states;
+    value["automatic"]["paused"] = json!(db.photo_producer_paused().await?);
+    let labels = [
+        "Haustiere",
+        "Fahrzeuge",
+        "Essen",
+        "Landschaften",
+        "Nacht",
+        "Hochzeiten",
+        "Dokumente",
+        "Belege",
+        "Porträts",
+        "Screenshots",
+    ];
+    let counts = value["categories"].as_array().expect("database array");
+    value["categories"]=json!(CATEGORIES.iter().zip(labels).map(|(key,label)| {
+        let found=counts.iter().find(|v|v["key"]==*key);
+        json!({"key":key,"label":label,"count":found.map_or(json!(0),|v|v["count"].clone()),"cover_id":found.map_or(Value::Null,|v|v["cover_id"].clone())})
+    }).collect::<Vec<_>>());
+    Ok(Json(value))
+}
+
 pub(crate) async fn read(
     State(db): State<Database>,
     uri: Uri,

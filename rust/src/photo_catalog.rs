@@ -92,6 +92,58 @@ pub(crate) fn ocr_ready() -> bool {
     std::path::Path::new(&binary).is_file()
 }
 
+pub(crate) fn models_ready(editing: bool) -> bool {
+    use std::path::PathBuf;
+    let python = std::env::var_os("LUMEN_PHOTO_AI_PYTHON")
+        .unwrap_or_else(|| "/opt/photo-ai/bin/python".into());
+    let (variable, fallback, names): (&str, &str, &[&str]) = if editing {
+        (
+            "LUMEN_PHOTO_EDIT_MODELS",
+            "/opt/photo-edit-models",
+            &[
+                "u2net.pth",
+                "realesr-general-x4v3.pth",
+                "realesr-general-wdn-x4v3.pth",
+            ],
+        )
+    } else {
+        (
+            "LUMEN_PHOTO_MODELS",
+            "/opt/photo-models",
+            &[
+                "shape_predictor_5_face_landmarks.dat",
+                "dlib_face_recognition_resnet_model_v1.dat",
+                "open_clip_model.safetensors",
+            ],
+        )
+    };
+    let root = PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| fallback.into()));
+    PathBuf::from(python).is_file() && names.iter().all(|name| root.join(name).is_file())
+}
+
+pub(crate) async fn editing(
+    State(db): State<Database>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    reject_retired_scope(&uri)?;
+    let tx = db
+        .begin(&headers, &Method::GET, Scope::Area("photos"))
+        .await?;
+    if matches!(tx.session.device, crate::access::Device::Mobile(_)) {
+        return Err(crate::access::Error::Scope.into());
+    }
+    let mut inputs = mimes()
+        .into_iter()
+        .filter(|v| v.starts_with("image/"))
+        .collect::<Vec<_>>();
+    inputs.sort_unstable();
+    inputs.dedup();
+    Ok(Json(
+        json!({"models_ready":models_ready(true),"input_megapixels":8,"output_megapixels":40,"working_megapixels":8,"output_mime":"image/png","advanced_adjustments":["flip_horizontal","warmth","straighten"],"supported_mimes":inputs}),
+    ))
+}
+
 pub(crate) async fn library(
     State(db): State<Database>,
     uri: Uri,
