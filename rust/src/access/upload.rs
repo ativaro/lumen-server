@@ -57,6 +57,20 @@ impl Database {
 }
 
 impl RequestTransaction {
+    pub(crate) async fn app_data_target(&mut self) -> Result<String, ApiError> {
+        sqlx::query("RESET ROLE").execute(self.connection()).await?;
+        let target: Option<String> =
+            sqlx::query_scalar("SELECT target_id FROM storage_classes WHERE name='app_data'")
+                .fetch_optional(self.connection())
+                .await?;
+        sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(self.connection())
+            .await?;
+        target.ok_or(ApiError(
+            StatusCode::CONFLICT,
+            "Bitte zuerst Speicher einrichten: Anwendungsdaten.",
+        ))
+    }
     /// Verify the reservation of an already visible immutable receipt, never a caller locator.
     pub(crate) async fn copy_reservation(
         &mut self,

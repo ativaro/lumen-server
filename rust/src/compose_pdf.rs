@@ -166,7 +166,7 @@ async fn publish(
     let Pdf { file, size, sha } = pdf;
     let owner = Owner(tx.session.id, None);
     tx.upload_quota(&owner, size, file_upload::quota()?).await?;
-    let target = tx.photo_result_target().await?;
+    let target = tx.app_data_target().await?;
     db.register_upload(&target, id).await?;
     tx.upload_publication_lock(&target, id).await?;
     db.write_upload(&target, id, file.into_std().await, true)

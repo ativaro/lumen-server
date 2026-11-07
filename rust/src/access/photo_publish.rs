@@ -113,20 +113,6 @@ impl RequestTransaction {
             .await?;
         Ok(())
     }
-    pub(crate) async fn photo_result_target(&mut self) -> Result<String, ApiError> {
-        sqlx::query("RESET ROLE").execute(self.connection()).await?;
-        let target: Option<String> =
-            sqlx::query_scalar("SELECT target_id FROM storage_classes WHERE name='app_data'")
-                .fetch_optional(self.connection())
-                .await?;
-        sqlx::query("SET LOCAL ROLE lumen_app")
-            .execute(self.connection())
-            .await?;
-        target.ok_or(ApiError(
-            StatusCode::CONFLICT,
-            "Bitte zuerst Speicher einrichten: Anwendungsdaten.",
-        ))
-    }
     pub(crate) async fn retire_photo_marker(
         &mut self,
         target: &str,

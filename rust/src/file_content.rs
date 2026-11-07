@@ -64,6 +64,7 @@ struct Reader {
     photo: Option<String>,
     locked_header: Option<bool>,
     pdf: Option<String>,
+    note_asset: Option<crate::note_assets::Source>,
 }
 impl Reader {
     async fn inspect(
@@ -74,6 +75,8 @@ impl Reader {
             self.database
                 .begin(&self.headers, &Method::GET, Scope::Area("translate"))
                 .await?
+        } else if self.note_asset.is_some() {
+            self.database.begin_device(&self.headers, "notes").await?
         } else if self.bridge {
             self.database.begin_device(&self.headers, "drive").await?
         } else if self.photo.is_some() || self.locked_header.is_some() {
@@ -162,6 +165,19 @@ impl Reader {
             ));
             request.commit().await?;
             return Ok((v.row, v.bound, v.binding, location));
+        }
+        if let Some(source) = &self.note_asset {
+            let row = crate::note_assets::snapshot(&mut request, source).await?;
+            if row["id"] != self.identity.to_string() {
+                return Err(CHANGED);
+            }
+            let location = if storage {
+                Some(request.file_storage(self.identity).await?)
+            } else {
+                None
+            };
+            request.commit().await?;
+            return Ok((row, false, None, location));
         }
         if self.bridge {
             let purpose: String = sqlx::query_scalar("SELECT purpose FROM files WHERE id=$1")
@@ -394,6 +410,7 @@ pub(crate) async fn download(
         photo: None,
         locked_header: None,
         pdf: None,
+        note_asset: None,
     };
     serve(reader, preview).await
 }
@@ -417,8 +434,36 @@ pub(crate) async fn photo(
             photo: Some(kind),
             locked_header: None,
             pdf: None,
+            note_asset: None,
         },
         true,
+    )
+    .await
+}
+
+pub(crate) async fn note_asset(
+    State(database): State<Database>,
+    Path(checksum): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let source = crate::note_assets::source(checksum, &uri)?;
+    let mut tx = database.begin_device(&headers, "notes").await?;
+    let row = crate::note_assets::snapshot(&mut tx, &source).await?;
+    let identity = Uuid::parse_str(row["id"].as_str().ok_or(DAMAGED)?).map_err(|_| DAMAGED)?;
+    tx.commit().await?;
+    serve(
+        Reader {
+            database,
+            headers,
+            identity,
+            bridge: false,
+            photo: None,
+            locked_header: None,
+            pdf: None,
+            note_asset: Some(source),
+        },
+        false,
     )
     .await
 }
@@ -443,6 +488,7 @@ pub(crate) async fn locked_photo(
             photo: None,
             locked_header: Some(header),
             pdf: None,
+            note_asset: None,
         },
         false,
     )
@@ -643,6 +689,7 @@ pub(crate) async fn compose_pdf(
             photo: None,
             locked_header: None,
             pdf: Some(part),
+            note_asset: None,
         },
         true,
     )

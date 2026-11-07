@@ -58,6 +58,12 @@ pub fn router(database: Database) -> Router {
     Router::new()
         .route("/readyz", get(ready))
         .route(
+            "/bridge/notes/assets/{checksum}",
+            get(crate::file_content::note_asset)
+                .post(crate::note_assets::upload)
+                .head(not_allowed),
+        )
+        .route(
             "/bridge/notes",
             get(crate::notes::listing).head(not_allowed),
         )

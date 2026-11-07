@@ -425,7 +425,7 @@ async fn artifact(
     };
     tx.upload_quota(&owner, out.size as u64, crate::file_upload::quota()?)
         .await?;
-    let target = tx.photo_result_target().await?;
+    let target = tx.app_data_target().await?;
     store(db, tx, &target, id, &out.file, true).await?;
     let name = format!(
         "Lumen-Bericht-{task_id}{}.md",
