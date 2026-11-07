@@ -203,6 +203,28 @@ pub(crate) async fn execute(
     origin: &str,
 ) -> Result<Value, ApiError> {
     match call.name.as_str() {
+        "lumen_observation_propose" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Proposal {
+                configuration: Value,
+                id: Option<Uuid>,
+            }
+            let args: Proposal =
+                serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+            scope(call, None, false, origin).await?;
+            let operation = operation.ok_or_else(invalid)?;
+            let id = args.id.unwrap_or_else(|| {
+                Uuid::new_v5(
+                    &call.request.session.id,
+                    format!("observation:{operation}").as_bytes(),
+                )
+            });
+            let mut value =
+                crate::project_watch::propose_personal(call, id, args.configuration).await?;
+            value["review_url"] = json!(format!("/?app=home&observe_proposal={operation}"));
+            Ok(value)
+        }
         "lumen_observations_list" => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]

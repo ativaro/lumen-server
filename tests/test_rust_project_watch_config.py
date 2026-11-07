@@ -182,3 +182,14 @@ def test_native_watch_rejects_invalid_selection_even_when_paused(rust_server,cha
     assert result.status_code==422,result.text
     with connection() as db:
         assert db.execute('SELECT count(*) AS n FROM routines WHERE project_id=%s',(project,)).fetchone()['n']==0
+
+
+def test_paused_watch_accepts_the_declared_multi_source_payload_budget(rust_server):
+    owner,user,project,root,note,task=setup()
+    sources=[{'kind':'mcp','connection_id':str(uuid4()),'tool':'inspect','arguments':{'query':'x'*7000}} for _ in range(10)]
+    body={'revision':0,'project_revision':root['revision'],'enabled':False,'source_ids':sources}
+    response=rust_server.put('/api/projects/'+project+'/watch',headers=auth(owner),json=body)
+    assert response.status_code==200,response.text
+    assert response.json()['source_ids']==sources
+    with connection() as db:
+        assert db.execute('SELECT count(*) AS n FROM tasks WHERE actor_id=%s',(user['id'],)).fetchone()['n']==0

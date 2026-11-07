@@ -144,7 +144,7 @@ struct Selection {
 
 async fn selected_sources(
     tx: &mut RequestTransaction,
-    project: Uuid,
+    project: Option<Uuid>,
     config: &WatchConfig,
     control_only: bool,
 ) -> Result<Selection, ApiError> {
@@ -183,35 +183,44 @@ async fn selected_sources(
             "Bitte 1–20 unterschiedliche Quellen wählen.",
         ));
     }
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'parent_id',parent_id,'kind',kind,'title',title,'notes',notes,'goal',goal,'done',done,'due',due,'archived',archived,'depends',depends,'revision',revision) FROM project_items WHERE project_id=$1 ORDER BY id LIMIT 201").bind(project).fetch_all(tx.connection()).await?;
-    let root = rows
-        .iter()
-        .find(|r| r.0["id"] == json!(project))
-        .ok_or(ApiError(
-            StatusCode::CONFLICT,
-            "Bitte ein aktives Projekt mit gespeichertem Ziel wählen.",
-        ))?;
-    if root.0["archived"] == true || root.0["goal"].as_str().is_none_or(|s| s.trim().is_empty()) {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            "Bitte ein aktives Projekt mit gespeichertem Ziel wählen.",
-        ));
-    }
-    if rows.len() > 200 {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            "Mitdenken unterstützt derzeit höchstens 200 Projekteinträge.",
-        ));
-    }
-    if root.0["revision"].as_i64()
-        != Some(project_collections::item_revision(
-            &config.project_revision,
-        )?)
-    {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            "Das Projektziel wurde geändert. Bitte neu laden.",
-        ));
+    let rows: Vec<SqlJson<Value>> = if let Some(project) = project {
+        sqlx::query_scalar("SELECT jsonb_build_object('id',id,'parent_id',parent_id,'kind',kind,'title',title,'notes',notes,'goal',goal,'done',done,'due',due,'archived',archived,'depends',depends,'revision',revision) FROM project_items WHERE project_id=$1 ORDER BY id LIMIT 201").bind(project).fetch_all(tx.connection()).await?
+    } else {
+        vec![]
+    };
+    if let Some(project) = project {
+        let root = rows
+            .iter()
+            .find(|r| r.0["id"] == json!(project))
+            .ok_or(ApiError(
+                StatusCode::CONFLICT,
+                "Bitte ein aktives Projekt mit gespeichertem Ziel wählen.",
+            ))?;
+        if root.0["archived"] == true || root.0["goal"].as_str().is_none_or(|s| s.trim().is_empty())
+        {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Bitte ein aktives Projekt mit gespeichertem Ziel wählen.",
+            ));
+        }
+        if rows.len() > 200 {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Mitdenken unterstützt derzeit höchstens 200 Projekteinträge.",
+            ));
+        }
+        if root.0["revision"].as_i64()
+            != Some(project_collections::item_revision(
+                &config.project_revision,
+            )?)
+        {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Das Projektziel wurde geändert. Bitte neu laden.",
+            ));
+        }
+    } else if config.prompt.as_ref().is_none_or(|s| s.trim().is_empty()) {
+        return Err(invalid());
     }
     let notes: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',title,'body',body,'revision',revision,'kind','note') FROM documents WHERE id=ANY($1) AND kind='note' AND NOT deleted AND ai_allowed ORDER BY id").bind(&selected).fetch_all(tx.connection()).await?;
     let files: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',f.id,'anchor_id',a.id,'family',f.family,'title',f.name,'revision',f.version,'sha256',f.sha256,'kind','file') FROM files a JOIN files f ON f.family=a.family AND f.data_owner=a.data_owner WHERE a.id=ANY($1) AND a.purpose='user' AND NOT a.trashed AND f.current AND f.purpose='user' AND NOT f.trashed ORDER BY a.id").bind(&selected).fetch_all(tx.connection()).await?;
@@ -259,7 +268,15 @@ async fn selected_sources(
         return Err(missing());
     }
     let grants = tx.project_resource_grants().await?;
-    let allowed = |area: &str| grants.as_ref().is_none_or(|g| g.iter().any(|v| v == area));
+    let personal_desktop = project.is_none() && matches!(tx.session.device, Device::Paired(_));
+    let allowed = |area: &str| {
+        let area = if personal_desktop && area == "notes" {
+            "memory"
+        } else {
+            area
+        };
+        grants.as_ref().is_none_or(|g| g.iter().any(|v| v == area))
+    };
     for source in &sources {
         let area = match source["kind"].as_str() {
             Some("note") => "notes",
@@ -278,17 +295,25 @@ async fn selected_sources(
                 .and_then(|s| s.parse::<Uuid>().ok())
                 .ok_or_else(invalid)?;
             let revision = source["revision"].as_i64().ok_or_else(invalid)?;
-            crate::project_source::check(
-                tx,
-                None,
-                &crate::project_source::Source {
-                    id,
-                    kind: source["kind"].as_str().ok_or_else(invalid)?.into(),
-                    revision: json!(revision),
-                },
-                revision,
-            )
-            .await?;
+            if personal_desktop && source["kind"] == "note" {
+                tx.lock_project_material("note", id).await?;
+                let current:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM documents WHERE id=$1 AND revision=$2 AND kind='note' AND NOT deleted AND ai_allowed)").bind(id).bind(revision as i32).fetch_one(tx.connection()).await?;
+                if !current {
+                    return Err(missing());
+                }
+            } else {
+                crate::project_source::check(
+                    tx,
+                    None,
+                    &crate::project_source::Source {
+                        id,
+                        kind: source["kind"].as_str().ok_or_else(invalid)?.into(),
+                        revision: json!(revision),
+                    },
+                    revision,
+                )
+                .await?;
+            }
         }
     }
     if (config.preparation.note_collection.is_some() && !allowed("notes"))
@@ -341,12 +366,15 @@ async fn selected_sources(
                 external.push(json!({"id":key,"task_id":id,"revision":revision,"sha256":sha256}));
             }
             Some("calendar" | "inbox" | "mcp") if control_only => {
-                control_external(tx, project, selection).await?;
+                control_external(tx, project.ok_or_else(invalid)?, selection).await?;
             }
             _ => return Err(missing()),
         }
     }
-    let context = json!({"project":rows.iter().filter(|r|!r.0["id"].as_str().is_some_and(|id|archived.contains(id)) && !r.0["parent_id"].as_str().is_some_and(|id|archived.contains(id))).map(|r|r.0.clone()).collect::<Vec<_>>(),"sources":sources});
+    let mut context = json!({"project":rows.iter().filter(|r|!r.0["id"].as_str().is_some_and(|id|archived.contains(id)) && !r.0["parent_id"].as_str().is_some_and(|id|archived.contains(id))).map(|r|r.0.clone()).collect::<Vec<_>>(),"sources":sources});
+    if project.is_none() {
+        context["goal"] = json!(config.prompt);
+    }
     if crate::file_upload::python_json(&context).chars().count() > 60000 {
         return Err(ApiError(
             StatusCode::CONFLICT,
@@ -400,6 +428,9 @@ async fn selected_sources(
         })
         .collect();
     let mut snapshot = json!({"project":rows.iter().map(|r|json!({"id":r.0["id"],"revision":r.0["revision"]})).collect::<Vec<_>>(),"notes":sources.iter().filter(|v|v["kind"]=="note").map(|v|json!({"id":v["id"],"revision":v["revision"]})).collect::<Vec<_>>()});
+    if project.is_none() {
+        snapshot["goal"] = json!(config.prompt);
+    }
     if !files.is_empty() {
         snapshot["files"]=json!(files.iter().map(|v|json!({"anchor_id":v.0["family"],"id":v.0["id"],"version":v.0["revision"],"sha256":v.0["sha256"]})).collect::<Vec<_>>());
     }
@@ -526,7 +557,7 @@ async fn preview(
             "Mitdenken wurde inzwischen geändert. Bitte neu lesen.",
         ));
     }
-    let selected = selected_sources(tx, project, &config, false).await?;
+    let selected = selected_sources(tx, Some(project), &config, false).await?;
     config.source_ids = selected.ids;
     let sources = selected
         .sources
@@ -560,7 +591,7 @@ pub(crate) async fn validate_snapshot(
         "source_ids":routine["source_ids"],"prompt":routine["prompt"],
         "timezone":"UTC","quiet_start":0,"quiet_end":0
     }))?;
-    if selected_sources(tx, project, &config, false)
+    if selected_sources(tx, Some(project), &config, false)
         .await?
         .snapshot
         != *expected
@@ -835,7 +866,7 @@ pub(crate) async fn control(
                 .contains(&key.as_str())
             });
         config["project_revision"] = json!(root);
-        selected_sources(tx, project, &parse_config(config)?, true).await?;
+        selected_sources(tx, Some(project), &parse_config(config)?, true).await?;
     }
     let saved:SqlJson<Value>=sqlx::query_scalar("UPDATE routines SET enabled=$2,next_review_at=$3::text::timestamptz,next_run=CASE WHEN $3::text IS NULL THEN next_run ELSE least(next_run,$3::text::timestamptz) END,revision=revision+1 WHERE id=$1 RETURNING to_jsonb(routines)").bind(id).bind(review.is_some()).bind(review.map(utc)).fetch_one(tx.connection()).await?;
     if review.is_some() {
@@ -886,7 +917,7 @@ pub(crate) async fn configure(
     let (headers, value, slot) = crate::notes::input(
         &db,
         request,
-        64 * 1024,
+        256 * 1024,
         Some(Scope::Area("projects")),
         "projects",
     )
@@ -900,7 +931,7 @@ pub(crate) async fn configure(
         let row:Option<(Uuid,i32)>=sqlx::query_as("SELECT id,revision FROM routines WHERE project_id=$1 AND user_id=lumen_uid() AND watch_project FOR UPDATE").bind(project).fetch_optional(tx.connection()).await?;
         project_collections::writable(&mut tx,project).await?;
         if i64::from(row.map(|(_,r)|r).unwrap_or(0))!=revision {return Err(ApiError(StatusCode::CONFLICT,"Mitdenken wurde inzwischen geändert. Bitte neu lesen."));}
-        let selected=if body.enabled {json!(selected_sources(&mut tx,project,&body,false).await?.ids)} else {json!(body.source_ids)};
+        let selected=if body.enabled {json!(selected_sources(&mut tx,Some(project),&body,false).await?.ids)} else {json!(body.source_ids)};
         let id=if let Some((id,_))=row {id}else{
             let id=Uuid::new_v4();
             sqlx::query("INSERT INTO routines(id,user_id,data_owner,project_id,name,kind,prompt,trigger,interval_minutes,cron,timezone,watch_project) VALUES($1,$2,$3::text::lumen_data_owner,$4,'Lumen Mitdenken','assistant','Prüfe die Auswirkungen auf das Projektziel.','document.changed',15,'0 9 * * *',$5,true)").bind(id).bind(tx.session.id).bind(crate::file_upload::Owner(tx.session.id,None).sql()).bind(project).bind(&body.timezone).execute(tx.connection()).await?;
@@ -1056,13 +1087,128 @@ pub(crate) async fn configuration_value(
     Ok(json!({"routine":routine,"latest":latest,"goal":goal,"project_revision":revision}))
 }
 
+fn personal_config(mut value: Value) -> Result<(String, WatchConfig), ApiError> {
+    let object = value.as_object_mut().ok_or_else(invalid)?;
+    if object.contains_key("project_revision") {
+        return Err(invalid());
+    }
+    let title = object
+        .remove("title")
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .ok_or_else(invalid)?;
+    if title.trim().is_empty() || title.chars().count() > 100 || title.contains('\0') {
+        return Err(invalid());
+    }
+    object.insert("project_revision".into(), json!(0));
+    let config = parse_config(value)?;
+    if config.prompt.is_none() || config.source_ids.iter().any(|s| s["kind"] == "mcp") {
+        return Err(invalid());
+    }
+    Ok((title, config))
+}
+
+async fn personal_preview(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    title: String,
+    mut config: WatchConfig,
+) -> Result<Value, ApiError> {
+    if !config.enabled {
+        return Err(invalid());
+    }
+    let revision:Option<i32>=sqlx::query_scalar("SELECT revision FROM routines WHERE id=$1 AND user_id=lumen_uid() AND watch_project AND project_id IS NULL").bind(id).fetch_optional(tx.connection()).await?;
+    if config.revision.as_i64() != Some(i64::from(revision.unwrap_or(0))) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Das Thema wurde inzwischen geändert.",
+        ));
+    }
+    let selected = selected_sources(tx, None, &config, false).await?;
+    config.source_ids = selected.ids;
+    let mut value = serde_json::to_value(config).map_err(|_| invalid())?;
+    let fields = value.as_object_mut().ok_or_else(invalid)?;
+    fields.remove("project_revision");
+    fields.insert("title".into(), json!(title));
+    let sources = selected
+        .sources
+        .into_iter()
+        .filter(|s| matches!(s["kind"].as_str(), Some("note" | "file")))
+        .map(|s| json!({"id":s["id"],"title":s["title"],"kind":s["kind"],"revision":s["revision"]}))
+        .collect::<Vec<_>>();
+    Ok(
+        json!({"id":id,"configuration":value,"snapshot":selected.snapshot,"active":false,"sources":sources}),
+    )
+}
+
+pub(crate) async fn propose_personal(
+    call: &mut crate::access::ToolCall,
+    id: Uuid,
+    value: Value,
+) -> Result<Value, ApiError> {
+    let (title, config) = personal_config(value)?;
+    personal_preview(&mut call.request, id, title, config).await
+}
+
+pub(crate) async fn personal_proposal(
+    State(db): State<Database>,
+    Path(id): Path<Uuid>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    crate::api::reject_retired_scope(&uri)?;
+    let mut tx = personal_session(&db, &headers, &Method::GET).await?;
+    let row:Option<(Uuid,SqlJson<Value>)>=sqlx::query_as("SELECT task_id,result FROM assistant_tool_calls WHERE id=$1 AND actor_id=lumen_uid() AND name='lumen_observation_propose' AND state='completed'").bind(id).fetch_optional(tx.connection()).await?;
+    let (task, saved) = row.ok_or(ApiError(StatusCode::NOT_FOUND, "Vorschlag nicht gefunden."))?;
+    crate::task_read::text(&mut tx, task, db.origin()).await?;
+    let id = saved.0["id"]
+        .as_str()
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(invalid)?;
+    let (title, config) = personal_config(saved.0["configuration"].clone())?;
+    let value = personal_preview(&mut tx, id, title, config).await?;
+    if value["snapshot"] != saved.0["snapshot"] {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Die Quellen wurden inzwischen geändert. Bitte neu planen.",
+        ));
+    }
+    tx.commit().await?;
+    Ok(Json(value))
+}
+
+pub(crate) async fn configure_personal(
+    State(db): State<Database>,
+    Path(id): Path<Uuid>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let method = request.method().clone();
+    let (headers, value, slot) =
+        crate::notes::input(&db, request, 64 * 1024, Some(Scope::Area("tasks")), "tasks").await?;
+    let (title, config) = personal_config(value)?;
+    crate::telemetry::owned_request(async move {
+        let _slot=slot;
+        let mut tx=personal_session(&db,&headers,&method).await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))").bind(format!("observation:{id}")).execute(tx.connection()).await?;
+        let revision:Option<i32>=sqlx::query_scalar("SELECT revision FROM routines WHERE id=$1 AND user_id=lumen_uid() AND watch_project AND project_id IS NULL FOR UPDATE").bind(id).fetch_optional(tx.connection()).await?;
+        if config.revision.as_i64()!=Some(i64::from(revision.unwrap_or(0))) {return Err(ApiError(StatusCode::CONFLICT,"Das Thema wurde inzwischen geändert. Bitte neu laden."))}
+        let sources=if config.enabled {selected_sources(&mut tx,None,&config,false).await?.ids} else {config.source_ids};
+        if revision.is_none() {
+            let saved:Option<Uuid>=sqlx::query_scalar("INSERT INTO routines(id,user_id,data_owner,name,kind,prompt,trigger,interval_minutes,cron,timezone,watch_project) VALUES($1,$2,$3::text::lumen_data_owner,$4,'assistant',$5,'document.changed',15,'0 9 * * *',$6,true) ON CONFLICT(id) DO NOTHING RETURNING id")
+                .bind(id).bind(tx.session.id).bind(crate::file_upload::Owner(tx.session.id,None).sql()).bind(title.trim()).bind(config.prompt.as_deref().ok_or_else(invalid)?.trim()).bind(&config.timezone).fetch_optional(tx.connection()).await?;
+            saved.ok_or(ApiError(StatusCode::NOT_FOUND,"Thema nicht verfügbar."))?;
+        }
+        let row:SqlJson<Value>=sqlx::query_scalar("UPDATE routines SET name=$2,prompt=$3,enabled=$4,source_ids=$5,timezone=$6,interval_minutes=coalesce($7,interval_minutes),quiet_start=$8,quiet_end=$9,revision=revision+1,preparation=$10,next_run=now(),next_review_at=NULL,last_event=0,project_error='' WHERE id=$1 RETURNING to_jsonb(routines)-'data_owner'-'owner_user_id'-'owner_project_id'")
+            .bind(id).bind(title.trim()).bind(config.prompt.as_deref().ok_or_else(invalid)?.trim()).bind(config.enabled).bind(SqlJson(sources)).bind(config.timezone).bind(config.interval_minutes).bind(config.quiet_start).bind(config.quiet_end).bind(SqlJson(json!({"note_collection":config.preparation.note_collection,"mail_drafts":config.preparation.mail_drafts}))).fetch_one(tx.connection()).await?;
+        let value=public(row.0,budget(&mut tx).await?)?;tx.commit().await?;Ok(Json(value))
+    }).await
+}
+
 async fn personal_session(
     db: &Database,
     headers: &HeaderMap,
+    method: &Method,
 ) -> Result<RequestTransaction, ApiError> {
-    let tx = db
-        .begin(headers, &Method::GET, Scope::Area("tasks"))
-        .await?;
+    let tx = db.begin(headers, method, Scope::Area("tasks")).await?;
     if matches!(tx.session.device, Device::Desktop { .. }) {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
@@ -1080,7 +1226,7 @@ pub(crate) async fn observations(
 ) -> Result<Json<Value>, ApiError> {
     crate::api::reject_retired_scope(&uri)?;
     let offset = project_collections::offset(parameters.get("offset"))?;
-    let mut tx = personal_session(&db, &headers).await?;
+    let mut tx = personal_session(&db, &headers, &Method::GET).await?;
     let result = observations_values(&mut tx, offset).await?;
     tx.commit().await?;
     Ok(Json(result))
@@ -1111,7 +1257,7 @@ pub(crate) async fn observation(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     crate::api::reject_retired_scope(&uri)?;
-    let mut tx = personal_session(&db, &headers).await?;
+    let mut tx = personal_session(&db, &headers, &Method::GET).await?;
     let result = observation_value(&mut tx, id).await?;
     tx.commit().await?;
     Ok(Json(result))

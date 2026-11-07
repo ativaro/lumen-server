@@ -668,13 +668,9 @@ def lumen_observation_read(task, user, call_id, id: UUID):
     """Read an existing personal proactive goal and its selected source metadata before proposing an edit. Does not change anything; project observations use lumen_project_watch_read."""
 
 
-@tool(private=True)
+@tool(private=True,native=True)
 def lumen_observation_propose(task, user, call_id, configuration: PersonalObservation, id: UUID | None = None):
     """Prepare a proactive goal without requiring a project. Discover real source IDs with the available source tools first. For edits read the existing goal and preserve unrequested fields; new goals use revision=0. Set enabled=true in the proposal; this tool never activates observation or authorizes writes. Return review_url so the user can inspect and save. Mail, calendar, selected Inbox tasks, notes and Drive are supported. External MCP sources currently need a project-specific grant."""
-    from uuid import uuid5
-    from .project_watch import personal_preview
-    identity = id or uuid5(UUID(str(user['id'])), 'observation:'+str(call_id))
-    return {**personal_preview(identity, configuration, user), 'review_url':f'/?app=home&observe_proposal={call_id}'}
 
 
 @tool(private=True, writes=True)

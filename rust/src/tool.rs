@@ -159,6 +159,7 @@ async fn execute(input: &[u8]) -> Result<Value, ApiError> {
         | "lumen_project_watch_control"
         | "lumen_observations_list"
         | "lumen_observation_read"
+        | "lumen_observation_propose"
         | "lumen_project_read"
         | "lumen_project_link"
         | "lumen_project_unlink"
