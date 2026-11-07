@@ -1,17 +1,13 @@
-# Rust backend — R06 read pilot deployed
+# Rust backend — Drive reads, writes and sync
 
-This Linux package owns all fifteen R05 read routes on Staging and Production.
-The pinned R06 image passed web, native Desktop/iOS reads, load, database failure,
-100 process restarts and an actual Staging rollback with unchanged new file bytes.
-There is no Python forwarding or fallback
-inside Rust. Unimplemented paths return 404; no queue job has moved.
+Staging and Production route 49 explicit method/path contracts to Rust. The full list and installed hashes are in `../../release/rust-drive/qualification.json` and each environment’s `prepared.json` / `installed.json`. Nine authenticated Drive tools use the native executable packaged in the API and worker. Staging exercised upload, retry, independent copy and document decoding through HTTPS, then read the same stored bytes on rollback and reinstall. No application jobs have moved to the Rust queue worker. No database rewind or schema change.
 
 R06 evidence: `../../test/functional-acceptance/rust-r06-qualified.json` and
 `../../release/rust-pilot-indexed/`. Local API latency gains include indexed SQL
 changes; they are not a Rust-only or whole-server speedup. The ten-account HTTPS
 Staging target, external review and human acceptance remain explicit R25 items.
 
-Implemented GET routes: `/api/me`, `/api/drive/browse`, `/api/drive/inventory`,
+Original R06 GET routes: `/api/me`, `/api/drive/browse`, `/api/drive/inventory`,
 `/api/files`, `/api/file-folders`, `/api/file-destinations`, `/api/files-storage`,
 `/bridge/drive/inventory`, `/bridge/drive/search`, and `/api/files/{identity}`
 with `/access`, `/activity`, `/versions` and `/content`, plus
@@ -33,7 +29,7 @@ the real database with a one-second bound. Worker mode still reports only proces
 readiness and needs no credentials. No model/provider is contacted. SIGINT and
 SIGTERM stop accepting work and allow at most ten seconds to drain; a forced
 expiry exits nonzero. Download tasks live only for their response; no queue jobs
-or child processes have moved.
+have moved. The R08 document decoder uses a bounded child process.
 
 Axum 0.8.9 and Tokio 1.54.1 are exact dependencies; Cargo.lock binds transitives.
 The Docker build pins Rust 1.99.1 and Debian by image digest. It starts from a
