@@ -352,6 +352,8 @@ def test_photo_queue_recovers_after_worker_death(monkeypatch, tmp_path, isolated
     slow.write_text("#!/bin/sh\nexec /usr/bin/sleep 60\n")
     slow.chmod(0o700)
     environment = os.environ.copy()
+    from test_rust_access import rust_test_database_url
+    environment["LUMEN_DATABASE_URL"] = rust_test_database_url()
     real_binary = environment["LUMEN_PHOTO_BIN"]
     environment["LUMEN_PHOTO_BIN"] = str(slow)
 

@@ -1192,3 +1192,160 @@ def test_native_deposit_upload_over_64mib_keeps_complete_opaque_envelope(rust_se
     assert hashlib.sha256(owner.get(route+'/content').content).digest()==hashlib.sha256(body).digest()
     missing=rust_server.put('/api/photos/locked/assets/'+str(uuid4()),content=body[:-1],headers=headers);assert missing.status_code==422
     assert len(owner.get('/api/photos/locked/assets').json()['items'])==1
+
+
+def test_native_lock_transfers_remove_plaintext_and_preserve_verified_return(rust_server):
+    from test_photo_locked import config,envelope
+    from server.db import connection
+    from test_photos import png
+    owner,user=account();other,_=account();source=upload(owner,private_owner(user));owner.post('/api/photos/locked',json=config()).raise_for_status()
+    path='/api/photos/locked/assets/'+str(uuid4());owner.put(path,content=envelope(),headers={'Content-Type':'application/octet-stream'}).raise_for_status()
+    body={'source_id':source['id'],'revision':source['revision'],'sha256':source['sha256']}
+    forbidden=rust_server.post(path+'/move-in',json=body,headers=auth(other));assert forbidden.status_code==404
+    stale=rust_server.post(path+'/move-in',json={**body,'revision':999},headers=auth(owner));assert stale.status_code==409
+    moved=rust_server.post(path+'/move-in',json=body,headers=auth(owner));assert moved.status_code==200,moved.text
+    assert owner.get('/api/files/'+source['id']+'/content').status_code==404
+    assert owner.post(path+'/move-in',json=body).status_code==200
+    assert rust_server.post(path+'/move-in',json=body,headers=auth(owner)).status_code==200
+    assert owner.get(path+'/content').content==envelope()
+    with connection() as db:
+        row=db.execute('SELECT * FROM files WHERE id=%s',(source['id'],)).fetchone();assert row['size']==0 and row['purpose']=='photo_locked' and row['trashed']
+    restored=upload(owner,private_owner(user),'Restored.png');out={'file_id':restored['id'],'revision':1,'sha256':restored['sha256']}
+    wrong=rust_server.post(path+'/move-out',json={**out,'sha256':'0'*64},headers=auth(owner));assert wrong.status_code==409
+    returned=rust_server.post(path+'/move-out',json=out,headers=auth(owner));assert returned.status_code==200,returned.text
+    assert returned.json()['id']==restored['id']
+    assert owner.post(path+'/move-out',json=out).status_code==200
+    assert owner.get('/api/files/'+restored['id']+'/content').content==png()
+    assert owner.get('/api/photos/locked/assets',params={'trash':True}).json()['items'][0]['revision']==2
+
+
+def test_native_lock_moves_respect_shared_roles_and_active_tasks(rust_server):
+    from test_photo_locked import config,envelope
+    from photo_fixtures import set_role
+    owner,user=account();guest,other=account();project=shared_library(owner,other);source=upload(owner,project)
+    guest.post('/api/photos/locked',json=config()).raise_for_status();path='/api/photos/locked/assets/'+str(uuid4())
+    guest.put(path,content=envelope(),headers={'Content-Type':'application/octet-stream'}).raise_for_status()
+    body={'source_id':source['id'],'sha256':source['sha256'],'revision':source['revision']}
+    reader=rust_server.post(path+'/move-in',json=body,headers=auth(guest));assert reader.status_code==403
+    set_role(owner,project,other,'editor')
+    active=owner.post('/api/photos/'+source['id']+'/process',json={'request_id':str(uuid4())});active.raise_for_status()
+    busy=rust_server.post(path+'/move-in',json=body,headers=auth(guest));assert busy.status_code==409
+    assert owner.get('/api/files/'+source['id']+'/content').status_code==200
+    owner.post('/api/tasks/'+active.json()['id']+'/cancel').raise_for_status()
+    moved=rust_server.post(path+'/move-in',json=body,headers=auth(guest));assert moved.status_code==200,moved.text
+    assert owner.get('/api/files/'+source['id']+'/content').status_code==404
+    assert guest.get(path+'/content').content==envelope()
+
+
+@pytest.mark.parametrize('path', ['native', 'python', 'generic'])
+def test_photo_admission_rechecks_source_after_concurrent_removal(rust_server,path):
+    from concurrent.futures import ThreadPoolExecutor
+    import time
+    from server.db import connection
+    owner,user=account();source=upload(owner,private_owner(user))
+    def request():
+        if path=='generic':
+            return owner.post('/api/tasks',json={'kind':'photo_process','media_file':source['id'],'prompt':'Preview','idempotency_key':str(uuid4())})
+        route='/api/photos/'+source['id']+'/process';body={'request_id':str(uuid4())}
+        return rust_server.post(route,json=body,headers=auth(owner)) if path=='native' else owner.post(route,json=body)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with connection() as blocker:
+            blocker.execute('UPDATE files SET trashed=true WHERE id=%s',(source['id'],))
+            future=pool.submit(request)
+            deadline=time.monotonic()+2
+            while True:
+                with connection() as observer:
+                    waiting=observer.execute("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND wait_event_type='Lock' AND query LIKE '%%FROM files%%FOR SHARE%%') AS value").fetchone()['value']
+                if waiting:break
+                assert not future.done(), 'Photo admission did not lock the current source'
+                assert time.monotonic()<deadline, 'Photo source lock was not reached'
+                time.sleep(.01)
+        result=future.result(timeout=3)
+    assert result.status_code==404,result.text
+    with connection() as db:
+        assert db.execute('SELECT count(*) AS n FROM tasks WHERE media_file=%s',(source['id'],)).fetchone()['n']==0
+
+
+def test_native_places_keep_local_names_visible_groups_and_cursors(rust_server):
+    from server.db import connection
+    from psycopg.types.json import Jsonb
+    from test_photo_cache import prepared
+    owner,user=account();other,_=account();photo,_,_=prepared(owner,user)
+    with connection() as db:
+        db.execute('UPDATE photos SET metadata=metadata||%s WHERE file_id=%s',(Jsonb({'latitude':47.37,'longitude':8.54}),photo['id']))
+    for client in (owner,other):
+        for params in ({},{'after':'473:85'},{'after':'zzz'},{'after':'x'*21}):
+            ref=client.get('/api/photos/places',params=params);got=rust_server.get('/api/photos/places',params=params,headers=auth(client))
+            assert got.status_code==ref.status_code,(got.text,ref.text)
+            if got.is_success:assert got.json()==ref.json()
+    locality=rust_server.get('/api/photos/places',headers=auth(owner)).json()['items'][0]['locality']
+    assert locality['country']=='CH' and locality['distance_km']<2
+
+
+def test_native_comparison_batch_preserves_receipts_limits_and_scope(rust_server):
+    owner,user=account();stranger,_=account()
+    originals=[upload(owner,private_owner(user),f'Compare {n}.png') for n in range(3)]
+    route='/api/photos/comparisons';body={'request_id':str(uuid4())}
+    response=rust_server.post(route,json=body,headers=auth(owner));assert response.status_code==200,response.text
+    tasks=response.json();assert {t['media_file'] for t in tasks}=={f['id'] for f in originals}
+    assert all(t['prompt'].startswith('Fotovergleich vorbereiten: ') for t in tasks)
+    replay=owner.post(route,json=body);assert replay.status_code==200,replay.text
+    assert {t['id'] for t in replay.json()}=={t['id'] for t in tasks}
+    assert rust_server.post(route,json=body,headers=auth(owner)).json()==replay.json()
+    assert rust_server.post(route,json={'request_id':str(uuid4())},headers=auth(owner)).json()==[]
+    assert rust_server.post(route,json=body,headers=auth(stranger)).json()==[]
+    assert rust_server.post(route,json=body,headers={"Origin":"http://testserver"}).status_code==401
+
+
+def test_native_import_preview_and_start_keep_manifest_receipts_and_worker_handoff(import_source,rust_server):
+    from server.worker import execute
+    from test_photo_import import scan
+    owner,user,folder,source_id=import_source;stranger,outsider=account();base='/api/photos/imports'
+    from test_photos import configure
+    configure(stranger,private_owner(outsider))
+    body={'source_id':source_id};old=scan(import_source)
+    result=rust_server.post(base,json=body,headers=auth(owner));assert result.status_code==200,result.text
+    manifest=result.json();assert manifest['items']==old['items'] and manifest['summary']==old['summary']
+    assert [i['state'] for i in manifest['items']].count('pending')==3
+    assert rust_server.post(base,json=body,headers=auth(stranger)).status_code==404
+    for extra,code in (({'path':'../'},400),({'path':'link.png'},503),({'unknown':True},422)):
+        got=rust_server.post(base,json={**body,**extra},headers=auth(owner));assert got.status_code==code,got.text
+    route=base+'/'+manifest['id']+'/start';request={'request_id':str(uuid4())}
+    task=rust_server.post(route,json=request,headers=auth(owner));assert task.status_code==200,task.text
+    task=task.json();old_retry=owner.post(route,json=request);assert old_retry.status_code==200,old_retry.text
+    assert old_retry.json()['id']==task['id']
+    assert rust_server.post(route,json={'request_id':str(uuid4())},headers=auth(owner)).status_code==409
+    execute(task['id']);done=owner.get('/api/tasks/'+task['id']).json();assert done['state']=='completed',done.get('error')
+    final=owner.get(base+'/'+manifest['id']).json();assert sum(v['count'] for v in final['summary'] if v['state']=='imported')==2
+    assert rust_server.post(route,json=request,headers=auth(owner)).json()['id']==task['id']
+    assert (folder/'a.png').read_bytes()==__import__('test_photo_import').image('red')
+
+
+def test_native_import_rejects_replaced_source_before_queuing(import_source,rust_server):
+    owner,_,folder,source_id=import_source
+    preview=rust_server.post('/api/photos/imports',json={'source_id':source_id},headers=auth(owner));assert preview.status_code==200,preview.text
+    moved=folder.with_name('retired-source');folder.rename(moved);folder.mkdir()
+    response=rust_server.post('/api/photos/imports/'+preview.json()['id']+'/start',json={'request_id':str(uuid4())},headers=auth(owner))
+    assert response.status_code==409,response.text
+
+
+def test_native_ocr_note_preserves_source_receipt_path_and_revocation(rust_server):
+    from server.db import connection
+    from server.worker import execute
+    from pathlib import Path
+    owner,user=account();other,_=account();pixels=Path('tests/fixtures/photo-ocr.png').read_bytes()
+    photo=upload(owner,private_owner(user),data=pixels)
+    task=owner.post('/api/photos/'+photo['id']+'/text',json={'request_id':str(uuid4())});task.raise_for_status();execute(task.json()['id'])
+    current=owner.get('/api/tasks/'+task.json()['id']).json();assert current['state']=='completed',current.get('error')
+    route='/api/photos/text/'+current['id']+'/note';body={'request_id':str(uuid4()),'title':'Workshop','text':'Corrected text.  \n','collection':'Photos/Checked','ai_allowed':True}
+    assert rust_server.post(route,json=body,headers=auth(other)).status_code==404
+    got=rust_server.post(route,json=body,headers=auth(owner));assert got.status_code==200,got.text
+    old=owner.post(route,json=body);assert old.status_code==200,old.text
+    assert got.json()==old.json()
+    note=got.json();assert note['collection']==body['collection'] and not note['ai_allowed'] and not note['ai_override']
+    assert 'Corrected text.\n\n---' in note['body'] and photo['id'] in note['body']
+    assert rust_server.post(route,json={**body,'text':'Different'},headers=auth(owner)).status_code==409
+    for collection in ('../Hidden','attachments/Photos',' Invalid','Photos//Checked','Photo\\Hidden'):
+        assert rust_server.post(route,json={**body,'request_id':str(uuid4()),'collection':collection},headers=auth(owner)).status_code==422
+    with connection() as db:db.execute('UPDATE files SET trashed=true WHERE id=%s',(photo['id'],))
+    assert rust_server.post(route,json={**body,'request_id':str(uuid4())},headers=auth(owner)).status_code==409

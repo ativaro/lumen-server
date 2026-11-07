@@ -521,3 +521,7 @@ The Lumen EULA does not replace any of these third-party licenses.
 Opaque photo-key envelopes use RustCrypto PKCS#1 0.8.0, SPKI 0.8.1 and DER 0.8.3
 (MIT OR Apache-2.0) to parse public-key formats. Original notices and exact
 lockfile versions are included in `licenses/rust/manifest.json`.
+
+Local photo-place data is decompressed by flate2 1.1.10 (MIT OR Apache-2.0),
+miniz_oxide 0.9.1 (MIT OR Zlib OR Apache-2.0), crc32fast 1.5.4, adler2 2.0.1
+and simd-adler32 0.3.10. Exact original notices are in `licenses/rust/manifest.json`.

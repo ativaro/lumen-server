@@ -88,6 +88,8 @@ def rerun(identity: UUID, body: Rerun, user=Depends(current_user)):
             or (association["item_id"] if association else None) != old["project_item_id"]):
             raise HTTPException(409, "Auftrag oder Quellen inzwischen geändert. Bitte neu laden.")
         _check_rerun(db, candidate, body, old["project_item_id"])
+        from .jobs import lock_photo_source
+        lock_photo_source(db, candidate["kind"], candidate["media_file"], candidate["data_owner"])
         if old["project_item_id"]:
             from .projects import StartItem, _prepare_run
 

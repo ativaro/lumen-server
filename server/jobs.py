@@ -303,6 +303,22 @@ def _replay(db, body, user, request_hash):
     return replay
 
 
+def lock_photo_source(db, kind, identity, owner):
+    if kind not in ("photo_process", "photo_analyze", "photo_edit", "photo_ocr"):
+        return
+    from .photos import ELIGIBLE
+
+    source = db.execute(
+        "SELECT lumen_data_role(f.data_owner) IN ('manager','editor') AS can_write "
+        "FROM files f WHERE f.id=%s AND f.data_owner=%s AND " + ELIGIBLE + " FOR SHARE OF f",
+        (identity, owner),
+    ).fetchone()
+    if not source:
+        raise HTTPException(404, "Dieses Foto ist nicht mehr in Lumen Drive verfügbar.")
+    if not source["can_write"]:
+        raise HTTPException(403, "Dieser Bereich ist nicht freigegeben.")
+
+
 def submit(body, user, *, transaction=None, snapshots=None, native_code=False):
     if user.get('desktop_app')=='projects':
         from .project_app_access import followup
@@ -323,6 +339,7 @@ def submit(body, user, *, transaction=None, snapshots=None, native_code=False):
             "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("task-owner:" + str(body.data_owner),)
         )
         db.execute('SELECT lumen_lock_data_owner(%s,true)', (body.data_owner,))
+        lock_photo_source(db, body.kind, body.media_file, body.data_owner)
         replay = _replay(db, body, user, request_hash)
         if replay:
             return replay

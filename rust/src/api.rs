@@ -127,8 +127,14 @@ pub fn router(database: Database) -> Router {
             get(crate::photo_timeline::timeline).head(not_allowed),
         )
         .route(
+            "/api/photos/places",
+            get(crate::photo_places::places).head(not_allowed),
+        )
+        .route(
             "/api/photos/comparisons",
-            get(crate::photo_timeline::comparisons).head(not_allowed),
+            get(crate::photo_timeline::comparisons)
+                .head(not_allowed)
+                .post(crate::photo_submit::compare),
         )
         .route(
             "/api/photos/organize",
@@ -146,6 +152,14 @@ pub fn router(database: Database) -> Router {
             "/api/photos/discover/analyze/{identity}",
             axum::routing::post(crate::photo_submit::create),
         )
+        .route(
+            "/api/photos/locked/assets/{identity}/move-in",
+            axum::routing::post(crate::photo_locked::move_asset),
+        )
+        .route(
+            "/api/photos/locked/assets/{identity}/move-out",
+            axum::routing::post(crate::photo_locked::move_asset),
+        )
         .route("/api/me", get(me).head(not_allowed))
         .route(
             "/api/photos/{identity}/prepare",
@@ -155,6 +169,7 @@ pub fn router(database: Database) -> Router {
             "/api/photos/{identity}/process",
             axum::routing::post(crate::photo_submit::create),
         )
+        .route("/api/photos/text/{task_id}/note",axum::routing::post(crate::photo_note::save))
         .route(
             "/api/photos/text-recognition",
             get(crate::photo_history::text_capabilities).head(not_allowed),
@@ -194,7 +209,13 @@ pub fn router(database: Database) -> Router {
         )
         .route(
             "/api/photos/imports",
-            get(crate::photo_history::imports).head(not_allowed),
+            get(crate::photo_history::imports)
+                .head(not_allowed)
+                .post(crate::photo_import::scan),
+        )
+        .route(
+            "/api/photos/imports/{identity}/start",
+            axum::routing::post(crate::photo_submit::import_start),
         )
         .route(
             "/api/photos/imports/{identity}",

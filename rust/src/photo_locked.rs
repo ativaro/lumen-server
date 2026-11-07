@@ -12,7 +12,7 @@ use axum::{
 };
 use base64::Engine;
 use serde_json::{Value, json};
-use sqlx::types::Json as SqlJson;
+use sqlx::{Row, types::Json as SqlJson};
 use std::collections::HashMap;
 use uuid::Uuid;
 
@@ -263,4 +263,159 @@ pub(crate) async fn edit(
     };
     tx.commit().await?;
     Ok(Json(result))
+}
+
+pub(crate) async fn move_asset(
+    State(db): State<Database>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let uri = request.uri().clone();
+    reject_retired_scope(&uri)?;
+    let inward = uri.path().ends_with("/move-in");
+    let id = uri
+        .path()
+        .strip_prefix("/api/photos/locked/assets/")
+        .and_then(|v| v.split('/').next())
+        .and_then(|v| Uuid::parse_str(v).ok())
+        .ok_or_else(invalid)?;
+    let headers = request.headers().clone();
+    let mut initial = db
+        .begin(&headers, &Method::POST, Scope::Area("photos"))
+        .await?;
+    if matches!(initial.session.device, Device::Mobile(_)) {
+        return Err(Error::Scope.into());
+    }
+    snapshot(&mut initial, id).await?;
+    initial.commit().await?;
+    let bytes = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        axum::body::to_bytes(request.into_body(), 8192),
+    )
+    .await
+    .map_err(|_| invalid())?
+    .map_err(|_| invalid())?;
+    let body: Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    let source =
+        drive_edit::id(&body, if inward { "source_id" } else { "file_id" })?.ok_or_else(invalid)?;
+    let revision = drive_edit::revision(&body)?;
+    let checksum = body["sha256"]
+        .as_str()
+        .filter(|s| {
+            s.len() == 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+        .ok_or_else(invalid)?;
+    let mut tx = db
+        .begin(&headers, &Method::POST, Scope::Area("photos"))
+        .await?;
+    snapshot(&mut tx, id).await?;
+    let (owner, original) = drive_edit::row(&mut tx, source, false, false).await?;
+    let allowed:bool=sqlx::query_scalar("SELECT coalesce(lumen_data_role($1::text::lumen_data_owner) IN ('manager','editor'),false)").bind(owner.sql()).fetch_one(tx.connection()).await?;
+    if !allowed {
+        return Err(Error::Scope.into());
+    }
+    tx.upload_quota(&owner, 0, crate::file_upload::quota()?)
+        .await?;
+    let asset =
+        sqlx::query("SELECT revision,trashed FROM photo_locked_assets WHERE id=$1 FOR UPDATE")
+            .bind(id)
+            .fetch_optional(tx.connection())
+            .await?
+            .ok_or(ASSET)?;
+    let trashed: bool = asset.try_get("trashed")?;
+    let sealed = snapshot(&mut tx, id).await?;
+    if inward
+        && !trashed
+        && original["purpose"] == "photo_locked"
+        && original["storage_key"] == sealed["storage_key"]
+        && original["storage_target"] == sealed["storage_target"]
+    {
+        tx.commit().await?;
+        return Ok(Json(json!({"id":id})));
+    }
+    let conflict = ApiError(
+        StatusCode::CONFLICT,
+        if inward {
+            "Das Foto wurde inzwischen geändert. Die Quelle bleibt erhalten."
+        } else {
+            "Das Ziel wurde inzwischen geändert. Das geschützte Foto bleibt erhalten."
+        },
+    );
+    let sql = format!(
+        "SELECT to_jsonb(f) FROM files f WHERE f.id=$2 AND {} {}",
+        crate::photo_catalog::ELIGIBLE,
+        if inward { "FOR UPDATE" } else { "FOR SHARE" }
+    );
+    let row = sqlx::query_scalar::<_, SqlJson<Value>>(sqlx::AssertSqlSafe(sql))
+        .bind(crate::photo_catalog::mimes())
+        .bind(source)
+        .fetch_optional(tx.connection())
+        .await?
+        .ok_or(conflict)?;
+    let row = row.0;
+    if row["sha256"] != checksum
+        || (inward && (trashed || row["revision"] != revision))
+        || (!inward
+            && (i64::from(asset.try_get::<i32, _>("revision")?) - i64::from(trashed) != revision
+                || row["author_id"] != tx.session.id.to_string()))
+    {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Die Fotoauswahl wurde inzwischen geändert. Bitte neu laden.",
+        ));
+    }
+    file_read::file(&mut tx, source, None, db.origin()).await?;
+    let _slot = db.pdf_read_slot().await?.ok_or(ApiError(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Die Dateiprüfung ist ausgelastet. Bitte erneut versuchen.",
+    ))?;
+    sqlx::query("SET LOCAL idle_in_transaction_session_timeout='130s'")
+        .execute(tx.connection())
+        .await?;
+    if inward {
+        let family = drive_edit::id(&row, "family")?.ok_or_else(invalid)?;
+        let versions: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM files WHERE family=$1 AND id!=$2)")
+                .bind(family)
+                .bind(source)
+                .fetch_one(tx.connection())
+                .await?;
+        if versions {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Dieses Foto hat mehrere Dateiversionen. Das Verschieben ist dafür noch nicht verfügbar; alle Versionen bleiben erhalten.",
+            ));
+        }
+        let busy:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks WHERE media_file=$1 AND state NOT IN ('completed','failed','cancelled','interrupted'))").bind(source).fetch_one(tx.connection()).await?;
+        if busy {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Für dieses Foto läuft noch ein Auftrag. Bitte zuerst abschließen oder stoppen.",
+            ));
+        }
+        let location = tx.file_storage(id).await?;
+        let object = crate::file_storage::Object::open(location, false).await?;
+        crate::file_copy::verified(object, &sealed, None, false).await?;
+        tx.retire_photo_plaintext(source, id).await?;
+    } else {
+        let location = tx.file_storage(source).await?;
+        let object = crate::file_storage::Object::open(location, false).await?;
+        crate::file_copy::verified(object, &row, None, false).await?;
+        sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner,true)")
+            .bind(owner.sql())
+            .execute(tx.connection())
+            .await
+            .map_err(|_| Error::Scope)?;
+        if !trashed {
+            sqlx::query(
+                "UPDATE photo_locked_assets SET trashed=true,revision=revision+1 WHERE id=$1",
+            )
+            .bind(id)
+            .execute(tx.connection())
+            .await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(Json(json!({"id":if inward{id}else{source}})))
 }

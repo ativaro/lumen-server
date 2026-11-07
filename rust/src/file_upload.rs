@@ -323,7 +323,7 @@ async fn access(tx: &mut RequestTransaction, owner: &Owner, body: &Upload) -> Re
     }
     Ok(())
 }
-async fn photo_folder(
+pub(crate) async fn photo_folder(
     tx: &mut RequestTransaction,
     owner: &Owner,
     folder: Option<Uuid>,

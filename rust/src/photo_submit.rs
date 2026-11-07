@@ -30,6 +30,7 @@ enum PhotoJob {
     Ocr,
     Analyze,
     Edit,
+    Import,
 }
 impl PhotoJob {
     fn kind(self) -> &'static str {
@@ -38,6 +39,7 @@ impl PhotoJob {
             Self::Ocr => "photo_ocr",
             Self::Analyze => "photo_analyze",
             Self::Edit => "photo_edit",
+            Self::Import => "photo_import",
         }
     }
     fn prompt(self, name: &str) -> String {
@@ -46,6 +48,7 @@ impl PhotoJob {
             Self::Ocr => "Text aus Foto erkennen",
             Self::Analyze => "Personen und Motive erkennen",
             Self::Edit => "Bildvariante erstellen",
+            Self::Import => return "Lumen Fotos: Ordner importieren".into(),
         };
         format!("{prefix}: {name}")
     }
@@ -61,6 +64,7 @@ struct Submission<'a> {
     origin: &'a str,
     background: bool,
     recipe: Option<&'a Value>,
+    prompt: Option<&'a str>,
 }
 
 fn fingerprint(request: &Submission<'_>, legacy: Option<Uuid>) -> String {
@@ -74,8 +78,16 @@ fn fingerprint(request: &Submission<'_>, legacy: Option<Uuid>) -> String {
         recipe,
         ..
     } = *request;
-    let prompt = job.prompt(name);
-    let mut body = json!({"prompt":prompt,"kind":job.kind(),"media_file":photo,"target":"server","context_ids":[],"idempotency_key":key,"data_owner":[owner.0,owner.1]});
+    let prompt = request
+        .prompt
+        .map(str::to_owned)
+        .unwrap_or_else(|| job.prompt(name));
+    let mut body = json!({"prompt":prompt,"kind":job.kind(),"target":"server","context_ids":[],"idempotency_key":key,"data_owner":[owner.0,owner.1]});
+    body[if job == PhotoJob::Import {
+        "photo_import_id"
+    } else {
+        "media_file"
+    }] = json!(photo);
     if let Some(recipe) = recipe {
         body["photo_recipe"] = recipe.clone();
     }
@@ -133,6 +145,7 @@ async fn submit(tx: &mut RequestTransaction, request: Submission<'_>) -> Result<
         origin,
         background,
         recipe,
+        ..
     } = request;
     if background && !matches!(tx.session.device, Device::Worker) {
         return Err(Error::Scope.into());
@@ -157,7 +170,10 @@ async fn submit(tx: &mut RequestTransaction, request: Submission<'_>) -> Result<
             "Die lokalen Bildbearbeitungsmodelle sind noch nicht eingerichtet.",
         ));
     }
-    let prompt = job.prompt(name);
+    let prompt = request
+        .prompt
+        .map(str::to_owned)
+        .unwrap_or_else(|| job.prompt(name));
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("task-owner:{}", owner.key()))
         .execute(tx.connection())
@@ -184,7 +200,7 @@ async fn submit(tx: &mut RequestTransaction, request: Submission<'_>) -> Result<
             "Die lokale Texterkennung ist noch nicht eingerichtet.",
         ));
     }
-    if !photo_catalog::processor_ready() {
+    if job != PhotoJob::Import && !photo_catalog::processor_ready() {
         return Err(ApiError(
             StatusCode::SERVICE_UNAVAILABLE,
             "Die lokale Bildverarbeitung fehlt im Server-Image.",
@@ -192,6 +208,15 @@ async fn submit(tx: &mut RequestTransaction, request: Submission<'_>) -> Result<
     }
     if let Some(id) = replay(tx, &request).await? {
         return Ok(id);
+    }
+    if job == PhotoJob::Import {
+        let active:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks WHERE photo_import_id=$1 AND state IN ('queued','running'))").bind(photo).fetch_one(tx.connection()).await?;
+        if active {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Dieser Import läuft bereits.",
+            ));
+        }
     }
     let actor = tx.session.id;
     if !background {
@@ -211,8 +236,8 @@ async fn submit(tx: &mut RequestTransaction, request: Submission<'_>) -> Result<
     let title = prompt.chars().take(100).collect::<String>();
     let device = task_read::device(tx);
     let hash = fingerprint(&request, None);
-    let created:Option<Uuid>=sqlx::query_scalar("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,target,context_ids,idempotency_key,request_hash,parent_id,conversation_id,attachments,service_refs,media_file,speech_language,model,persona_choice,tools_enabled,tool_device_id,photo_import_id,photo_recipe,photo_background,dismissed) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,$10,'server','[]',$6,$7,NULL,$1,'[]','[]',$8,'auto',NULL,'',false,$9,NULL,$12,$11,$11) ON CONFLICT(actor_id,idempotency_key) DO NOTHING RETURNING id")
-        .bind(id).bind(owner.sql()).bind(actor).bind(title).bind(&prompt).bind(key).bind(hash).bind(photo).bind(device).bind(job.kind()).bind(background).bind(recipe.map(SqlJson)).fetch_optional(tx.connection()).await?;
+    let created:Option<Uuid>=sqlx::query_scalar("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,target,context_ids,idempotency_key,request_hash,parent_id,conversation_id,attachments,service_refs,media_file,speech_language,model,persona_choice,tools_enabled,tool_device_id,photo_import_id,photo_recipe,photo_background,dismissed) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,$10,'server','[]',$6,$7,NULL,$1,'[]','[]',$8,'auto',NULL,'',false,$9,$13,$12,$11,$11) ON CONFLICT(actor_id,idempotency_key) DO NOTHING RETURNING id")
+        .bind(id).bind(owner.sql()).bind(actor).bind(title).bind(&prompt).bind(key).bind(hash).bind((job!=PhotoJob::Import).then_some(photo)).bind(device).bind(job.kind()).bind(background).bind(recipe.map(SqlJson)).bind((job==PhotoJob::Import).then_some(photo)).fetch_optional(tx.connection()).await?;
     if created.is_none() {
         return replay(tx, &request).await?.ok_or(CONFLICT);
     }
@@ -232,7 +257,10 @@ async fn source(
     origin: &str,
 ) -> Result<sqlx::postgres::PgRow, ApiError> {
     photo_catalog::original(tx, id, origin).await?;
-    let row=sqlx::query("SELECT (data_owner).user_id AS owner,(data_owner).project_id AS project FROM files WHERE id=$1").bind(id).fetch_one(tx.connection()).await?;
+    let row=sqlx::query("SELECT (data_owner).user_id AS owner,(data_owner).project_id AS project,lumen_data_role(data_owner) IN ('manager','editor') AS can_write FROM files WHERE id=$1").bind(id).fetch_one(tx.connection()).await?;
+    if !row.try_get::<bool, _>("can_write")? {
+        return Err(WRITE);
+    }
     let owner = Owner::row(&row)?;
     for lock in [
         format!("task-user:{}", tx.session.id),
@@ -244,7 +272,7 @@ async fn source(
             .await?;
     }
     let sql = format!(
-        "SELECT (f.data_owner).user_id AS owner,(f.data_owner).project_id AS project,f.name,f.mime,f.revision,lumen_data_role(f.data_owner) IN ('manager','editor') AS can_write FROM files f WHERE f.id=$2 AND {ELIGIBLE}"
+        "SELECT (f.data_owner).user_id AS owner,(f.data_owner).project_id AS project,f.name,f.mime,f.revision,lumen_data_role(f.data_owner) IN ('manager','editor') AS can_write FROM files f WHERE f.id=$2 AND {ELIGIBLE} FOR SHARE OF f"
     );
     let row = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(mimes())
@@ -418,6 +446,7 @@ pub(crate) async fn create(
                 origin: db.origin(),
                 background: false,
                 recipe: recipe.as_ref(),
+                prompt: None,
             },
         )
         .await?
@@ -435,6 +464,188 @@ pub(crate) async fn create(
     };
     tx.commit().await?;
     Ok(Json(result))
+}
+
+pub(crate) async fn import_start(
+    State(db): State<Database>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    reject_retired_scope(request.uri())?;
+    let id = request
+        .uri()
+        .path()
+        .strip_prefix("/api/photos/imports/")
+        .and_then(|v| v.strip_suffix("/start"))
+        .and_then(|v| Uuid::parse_str(v).ok())
+        .ok_or_else(invalid)?;
+    let headers = request.headers().clone();
+    let initial = db
+        .begin(&headers, &Method::POST, Scope::Area("photos"))
+        .await?;
+    if matches!(initial.session.device, Device::Mobile(_)) {
+        return Err(Error::Scope.into());
+    }
+    initial.commit().await?;
+    let raw = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        axum::body::to_bytes(request.into_body(), 8192),
+    )
+    .await
+    .map_err(|_| invalid())?
+    .map_err(|_| invalid())?;
+    let body: Value = serde_json::from_slice(&raw).map_err(|_| invalid())?;
+    let key = format!(
+        "photo-import:{}",
+        drive_edit::id(&body, "request_id")?.ok_or_else(invalid)?
+    );
+    let mut tx = db
+        .begin(&headers, &Method::POST, Scope::Area("photos"))
+        .await?;
+    task_read::check_reader(&mut tx, db.origin()).await?;
+    let row=sqlx::query("SELECT (data_owner).user_id AS owner,(data_owner).project_id AS project,lumen_data_role(data_owner) IN ('manager','editor') AS can_write FROM photo_imports WHERE id=$1").bind(id).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Import nicht gefunden."))?;
+    if !row.try_get::<bool, _>("can_write")? {
+        return Err(WRITE);
+    }
+    let owner = Owner::row(&row)?;
+    for key in [
+        format!("task-user:{}", tx.session.id),
+        format!("task-owner:{}", owner.key()),
+    ] {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(key)
+            .execute(tx.connection())
+            .await?;
+    }
+    let row=sqlx::query("SELECT source_id,source_path,source_device,source_inode,folder_id,album_id FROM photo_imports WHERE id=$1 AND data_owner=$2::text::lumen_data_owner FOR UPDATE").bind(id).bind(owner.sql()).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Import nicht gefunden."))?;
+    let copying:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM photo_import_items WHERE import_id=$1 AND state IN ('pending','failed'))").bind(id).fetch_one(tx.connection()).await?;
+    if copying {
+        let mut folder: Option<Uuid> = row.try_get("folder_id")?;
+        if folder.is_none() {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Dieser Import hat noch kein Photos-Verzeichnis. Bitte eine neue Importvorschau erstellen.",
+            ));
+        }
+        if crate::photo_import::destination(&mut tx, &mut folder, row.try_get("album_id")?).await?
+            != owner
+        {
+            return Err(WRITE);
+        }
+        let origin = crate::photo_import::source(&mut tx, row.try_get("source_id")?).await?;
+        let path: String = row.try_get("source_path")?;
+        let device: i64 = row.try_get("source_device")?;
+        let inode: i64 = row.try_get("source_inode")?;
+        tokio::task::spawn_blocking(move || {
+            let fd = origin.open(&path)?;
+            let stat = rustix::fs::fstat(&fd).map_err(|_| crate::access::Error::Database)?;
+            if i64::try_from(stat.st_dev).ok() != Some(device)
+                || i64::try_from(stat.st_ino).ok() != Some(inode)
+            {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "Die Importquelle wurde geändert. Bitte Vorschau neu erstellen.",
+                ));
+            }
+            Ok::<_, ApiError>(())
+        })
+        .await
+        .map_err(|_| Error::Database)??;
+        tx.photo_import_storage_name(id).await?;
+    }
+    let task = submit(
+        &mut tx,
+        Submission {
+            job: PhotoJob::Import,
+            owner: &owner,
+            photo: id,
+            name: "",
+            key: &key,
+            origin: db.origin(),
+            background: false,
+            recipe: None,
+            prompt: None,
+        },
+    )
+    .await?;
+    let result = public(&mut tx, task, db.origin()).await?;
+    tx.commit().await?;
+    Ok(Json(result))
+}
+
+pub(crate) async fn compare(
+    State(db): State<Database>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    reject_retired_scope(request.uri())?;
+    let headers = request.headers().clone();
+    let initial = db
+        .begin(&headers, &Method::POST, Scope::Area("photos"))
+        .await?;
+    if matches!(initial.session.device, Device::Mobile(_)) {
+        return Err(Error::Scope.into());
+    }
+    initial.commit().await?;
+    let raw = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        axum::body::to_bytes(request.into_body(), 8192),
+    )
+    .await
+    .map_err(|_| invalid())?
+    .map_err(|_| invalid())?;
+    let body: Value = serde_json::from_slice(&raw).map_err(|_| invalid())?;
+    let request = drive_edit::id(&body, "request_id")?.ok_or_else(invalid)?;
+    let prefix = format!("photo-compare-v1:{request}:account:");
+    let mut tx = db
+        .begin(&headers, &Method::POST, Scope::Area("photos"))
+        .await?;
+    let actor = tx.session.id;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("task-user:{actor}"))
+        .execute(tx.connection())
+        .await?;
+    let previous:Vec<Uuid>=sqlx::query_scalar("SELECT id FROM tasks WHERE actor_id=$1 AND starts_with(idempotency_key,$2) ORDER BY created,id").bind(actor).bind(&prefix).fetch_all(tx.connection()).await?;
+    let mut tasks = previous;
+    if tasks.is_empty() {
+        let sql = format!(
+            "SELECT f.id FROM files f LEFT JOIN photos p ON p.file_id=f.id WHERE lumen_data_role(f.data_owner) IN ('manager','editor') AND {ELIGIBLE} AND coalesce(p.metadata->>'comparison_version','')!='1' AND NOT EXISTS(SELECT 1 FROM tasks t WHERE t.media_file=f.id AND starts_with(t.idempotency_key,'photo-compare-v1:')) AND NOT EXISTS(SELECT 1 FROM tasks t WHERE t.media_file=f.id AND t.kind='photo_process' AND t.state IN ('queued','running','paused','pause_requested')) ORDER BY f.created DESC,f.id DESC LIMIT 10"
+        );
+        let chosen: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .bind(mimes())
+            .fetch_all(tx.connection())
+            .await?;
+        for photo in chosen {
+            let row = source(&mut tx, photo, db.origin()).await?;
+            let owner = Owner::row(&row)?;
+            let name: &str = row.try_get("name")?;
+            let key = format!("{prefix}{photo}");
+            let prompt = format!("Fotovergleich vorbereiten: {name}");
+            tasks.push(
+                submit(
+                    &mut tx,
+                    Submission {
+                        job: PhotoJob::Preview,
+                        owner: &owner,
+                        photo,
+                        name,
+                        key: &key,
+                        origin: db.origin(),
+                        background: false,
+                        recipe: None,
+                        prompt: Some(&prompt),
+                    },
+                )
+                .await?,
+            );
+        }
+    }
+    let mut result = Vec::new();
+    for id in tasks {
+        task_read::result(&mut tx, id, db.origin()).await?;
+        let row:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(t)-'data_owner'-'owner_user_id'-'owner_project_id'-'legacy_receipt_owner'-'photo_background' FROM tasks t WHERE id=$1").bind(id).fetch_one(tx.connection()).await?;
+        result.push(crate::drive::public_row(row));
+    }
+    tx.commit().await?;
+    Ok(Json(json!(result)))
 }
 
 pub(crate) async fn background(
@@ -498,6 +709,7 @@ pub(crate) async fn background(
                 origin: db.origin(),
                 background: true,
                 recipe: None,
+                prompt: None,
             },
         )
         .await?
@@ -541,6 +753,7 @@ mod tests {
             origin: "",
             background: false,
             recipe: None,
+            prompt: None,
         };
         assert_eq!(
             fingerprint(&request, None),
