@@ -203,6 +203,29 @@ pub(crate) async fn execute(
     origin: &str,
 ) -> Result<Value, ApiError> {
     match call.name.as_str() {
+        "lumen_observations_list" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Page {
+                #[serde(default)]
+                offset: i64,
+            }
+            let args: Page =
+                serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+            scope(call, None, false, origin).await?;
+            crate::project_watch::observations_values(&mut call.request, args.offset).await
+        }
+        "lumen_observation_read" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Read {
+                id: Uuid,
+            }
+            let args: Read =
+                serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+            scope(call, None, false, origin).await?;
+            crate::project_watch::observation_value(&mut call.request, args.id).await
+        }
         "lumen_project_watch_control" => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]

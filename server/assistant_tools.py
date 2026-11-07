@@ -658,18 +658,14 @@ def lumen_project_watch_read(task, user, call_id, project_id: UUID):
     """Read the current observation, revision and saved project goal before proposing changes. Does not activate or alter anything. Use lumen_project_read to discover allowed project sources."""
 
 
-@tool(private=True)
+@tool(private=True,native=True)
 def lumen_observations_list(task, user, call_id, offset: Offset = 0):
     """List the user's proactive goals and project observations. Metadata only, paginate with next_offset. Does not activate or execute anything."""
-    from .project_watch import observations
-    return observations(offset, user)
 
 
-@tool(private=True)
+@tool(private=True,native=True)
 def lumen_observation_read(task, user, call_id, id: UUID):
     """Read an existing personal proactive goal and its selected source metadata before proposing an edit. Does not change anything; project observations use lumen_project_watch_read."""
-    from .project_watch import personal_observation
-    return personal_observation(id, user)
 
 
 @tool(private=True)

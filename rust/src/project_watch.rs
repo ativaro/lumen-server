@@ -1081,18 +1081,27 @@ pub(crate) async fn observations(
     crate::api::reject_retired_scope(&uri)?;
     let offset = project_collections::offset(parameters.get("offset"))?;
     let mut tx = personal_session(&db, &headers).await?;
+    let result = observations_values(&mut tx, offset).await?;
+    tx.commit().await?;
+    Ok(Json(result))
+}
+
+pub(crate) async fn observations_values(
+    tx: &mut RequestTransaction,
+    offset: i64,
+) -> Result<Value, ApiError> {
+    if !(0..=5000).contains(&offset) {
+        return Err(invalid());
+    }
     let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'name',name,'prompt',prompt,'enabled',enabled,'revision',revision,'source_ids',source_ids,'timezone',timezone,'interval_minutes',interval_minutes,'quiet_start',quiet_start,'quiet_end',quiet_end,'project_error',project_error,'project_id',project_id,'preparation',preparation,'next_review_at',next_review_at,'next_run',next_run) FROM routines WHERE user_id=lumen_uid() AND watch_project ORDER BY created DESC,id DESC LIMIT 51 OFFSET $1").bind(offset).fetch_all(tx.connection()).await?;
-    let budget = budget(&mut tx).await?;
+    let budget = budget(tx).await?;
     let next = (rows.len() > 50).then_some(offset + 50);
     let items = rows
         .into_iter()
         .take(50)
         .map(|r| public(r.0, budget.clone()))
         .collect::<Result<Vec<_>, _>>()?;
-    tx.commit().await?;
-    Ok(Json(
-        json!({"items":items,"budget":budget,"next_offset":next}),
-    ))
+    Ok(json!({"items":items,"budget":budget,"next_offset":next}))
 }
 
 pub(crate) async fn observation(
@@ -1103,6 +1112,15 @@ pub(crate) async fn observation(
 ) -> Result<Json<Value>, ApiError> {
     crate::api::reject_retired_scope(&uri)?;
     let mut tx = personal_session(&db, &headers).await?;
+    let result = observation_value(&mut tx, id).await?;
+    tx.commit().await?;
+    Ok(Json(result))
+}
+
+pub(crate) async fn observation_value(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+) -> Result<Value, ApiError> {
     let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(r)-'data_owner'-'owner_user_id'-'owner_project_id' FROM routines r WHERE id=$1 AND user_id=lumen_uid() AND watch_project AND project_id IS NULL").bind(id).fetch_optional(tx.connection()).await?;
     let row = row
         .ok_or(ApiError(StatusCode::NOT_FOUND, "Thema nicht gefunden."))?
@@ -1113,13 +1131,19 @@ pub(crate) async fn observation(
         .filter_map(|v| v.as_str())
         .map(|v| v.parse::<Uuid>().map_err(|_| invalid()))
         .collect::<Result<Vec<_>, _>>()?;
-    if matches!(tx.session.device, Device::Mobile(_)) {
+    if matches!(tx.session.device, Device::Mobile(_) | Device::Paired(_)) {
         let kinds: Vec<(Uuid,String)> = sqlx::query_as("SELECT id,'notes'::text FROM documents WHERE id=ANY($1) UNION ALL SELECT id,'projects'::text FROM project_items WHERE id=ANY($1) AND kind='manual' UNION ALL SELECT a.id,'drive'::text FROM files a JOIN files f ON a.family=f.family AND a.data_owner=f.data_owner WHERE a.id=ANY($1) AND f.current AND NOT a.trashed AND NOT f.trashed AND f.purpose='user'").bind(&ids).fetch_all(tx.connection()).await?;
         let local = ids.iter().flat_map(|id| {
             let mut areas = kinds
                 .iter()
                 .filter(|(key, _)| key == id)
-                .map(|(_, area)| area.as_str())
+                .map(|(_, area)| {
+                    if area == "notes" && matches!(tx.session.device, Device::Paired(_)) {
+                        "memory"
+                    } else {
+                        area.as_str()
+                    }
+                })
                 .collect::<Vec<_>>();
             if areas.is_empty() {
                 areas.push("drive");
@@ -1144,10 +1168,9 @@ pub(crate) async fn observation(
         }
     }
     let sources: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',title,'kind','note','revision',revision) FROM documents WHERE id=ANY($1) AND NOT deleted AND ai_allowed UNION ALL SELECT jsonb_build_object('id',a.id,'title',f.name,'kind','file','revision',f.version) FROM files a JOIN files f ON a.family=f.family AND a.data_owner=f.data_owner WHERE a.id=ANY($1) AND f.current AND NOT a.trashed AND NOT f.trashed AND f.purpose='user'").bind(&ids).fetch_all(tx.connection()).await?;
-    let mut result = public(row, budget(&mut tx).await?)?;
+    let mut result = public(row, budget(tx).await?)?;
     result["sources"] = json!(sources.into_iter().map(|v| v.0).collect::<Vec<_>>());
-    tx.commit().await?;
-    Ok(Json(result))
+    Ok(result)
 }
 
 #[cfg(test)]

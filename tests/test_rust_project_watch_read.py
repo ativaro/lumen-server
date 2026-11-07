@@ -1,12 +1,14 @@
 """Watch metadata keeps per-user budgets and dates, without invoking a model."""
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
+import pytest
 
 from server.db import connection
 from test_auth import account
 from test_projects import collection
 from test_project_watch import setup_watch
 from test_rust_api import rust_server as rust_server, auth
+from rust_tool_fixture import running, invoke_project_tool
 
 
 def test_native_watch_configuration_matches_budget_and_quiet_review(rust_server):
@@ -94,3 +96,45 @@ def test_native_personal_observation_checks_current_mobile_source_grants(rust_se
     owner.put(access,json={'areas':['tasks'],'revision':revision}).raise_for_status()
     assert rust_server.get(path,headers=auth(mobile)).status_code==403
     assert rust_server.get('/api/observations',headers=auth(mobile)).status_code==200
+
+
+def test_native_personal_observation_tools_reuse_the_http_result(rust_server):
+    from test_observation_control import observation
+    owner,user=account()
+    saved,note=observation(owner)
+    task=running(owner,user)
+    listed=invoke_project_tool(task,'lumen_observations_list',{'offset':0},uuid4())
+    assert listed==owner.get('/api/observations').json()
+    result=invoke_project_tool(task,'lumen_observation_read',{'id':saved['id']},uuid4())
+    assert result==owner.get('/api/observations/'+saved['id']).json()
+    assert note['body'] not in str(result)
+    from fastapi import HTTPException
+    other,outsider=account()
+    with pytest.raises(HTTPException) as denied:
+        invoke_project_tool(running(other,outsider),'lumen_observation_read',{'id':saved['id']},uuid4())
+    assert denied.value.status_code==404
+
+
+@pytest.mark.parametrize('mobile',[False,True])
+def test_native_observation_tool_needs_the_current_source_grant(rust_server,mobile):
+    from fastapi import HTTPException
+    from test_observation_control import observation
+    if mobile:
+        from test_mobile_scopes import paired_mobile
+        owner,user,client,device=paired_mobile()
+    else:
+        from test_project_sync import paired
+        owner,user=account()
+        _,paired_device=paired(owner,['tasks','memory'])
+        client,device=owner,paired_device['id']
+    saved,_=observation(owner)
+    task=running(client,user,device)
+    result=invoke_project_tool(task,'lumen_observation_read',{'id':saved['id']},uuid4())
+    assert result['id']==saved['id']
+    access='/api/devices/'+device+'/data-access'
+    revision=owner.get(access).json()['revision']
+    owner.put(access,json={'areas':['tasks'],'revision':revision}).raise_for_status()
+    with pytest.raises(HTTPException) as denied:
+        invoke_project_tool(task,'lumen_observation_read',{'id':saved['id']},uuid4())
+    assert denied.value.status_code==403
+    assert invoke_project_tool(task,'lumen_observations_list',{},uuid4())['items'][0]['id']==saved['id']
