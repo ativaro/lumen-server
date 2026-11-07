@@ -617,7 +617,6 @@ def capture(identity: UUID, body: Capture, user=Depends(current_user)):
             "INSERT INTO events(project_id,kind,payload) VALUES(%s,'project.capture',%s)",
             (identity, Jsonb(dict(operation_id=str(body.operation_id), sha256=fingerprint))),
         )
-        changed(db, identity, {"id": str(identity)})
         lock(db, user, "projects")
         return dict(project=row, operation_id=body.operation_id)
 

@@ -1,5 +1,5 @@
 use crate::{
-    access::{Database, Scope},
+    access::{Database, RequestTransaction, Scope},
     api::{ApiError, invalid},
     project_collections, project_sources,
 };
@@ -176,6 +176,14 @@ pub(crate) async fn web_link(
     }).await.map(Json)
 }
 
+pub(crate) async fn anchored(
+    tx: &mut RequestTransaction,
+    project: Uuid,
+    file: Uuid,
+) -> Result<bool, ApiError> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project_collection_links l JOIN files a ON a.id=l.resource_id JOIN files f ON f.family=a.family AND f.data_owner=a.data_owner WHERE l.project_id=$1 AND l.kind='file' AND f.id=$2 AND a.purpose='user' AND NOT a.trashed AND f.purpose='user' AND NOT f.trashed AND f.current)").bind(project).bind(file).fetch_one(tx.connection()).await?)
+}
+
 pub(crate) async fn change(
     State(db): State<Database>,
     Path(identity): Path<String>,
@@ -203,10 +211,7 @@ pub(crate) async fn change(
             project_sources::resolve(&mut tx,&[(body.kind.clone(),body.resource_id)]).await?.remove(&(body.kind.clone(),body.resource_id))
                 .filter(|v|body.kind!="file" || v["id"].as_str()==Some(&body.resource_id.to_string()))
                 .ok_or(ApiError(StatusCode::NOT_FOUND,"Inhalt nicht verfügbar oder nicht freigegeben."))?;
-            let duplicate=if body.kind=="file" {
-                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project_collection_links l JOIN files a ON a.id=l.resource_id JOIN files f ON f.family=a.family AND f.data_owner=a.data_owner WHERE l.project_id=$1 AND l.kind='file' AND f.id=$2 AND a.purpose='user' AND NOT a.trashed AND f.purpose='user' AND NOT f.trashed AND f.current)")
-                    .bind(id).bind(body.resource_id).fetch_one(tx.connection()).await?
-            } else { false };
+            let duplicate=body.kind=="file" && anchored(&mut tx,id,body.resource_id).await?;
             // The referenced resource is checked independently; membership never moves it.
             if !duplicate {
                 sqlx::query("INSERT INTO project_collection_links(project_id,kind,resource_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING")
