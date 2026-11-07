@@ -45,7 +45,7 @@ def test_percentile_contract():
 @pytest.mark.skipif(
     not os.getenv("LUMEN_BACKEND_BASELINE_OUTPUT"), reason="Explicit isolated performance qualification only"
 )
-@pytest.mark.parametrize("phase", ("api", "warm", "background", "memory", "fault", "write"))
+@pytest.mark.parametrize("phase", ("api", "warm", "background", "memory", "fault", "write", "reader"))
 def test_real_http_backend_baseline(phase):
     from server.db import connection, migrate, close_pool
     from server.identity import create_user
@@ -60,7 +60,7 @@ def test_real_http_backend_baseline(phase):
         import re
 
         assert re.fullmatch(r"git\.example.com/lumen/server-rust@sha256:[a-f0-9]{64}", rust_image)
-    assert phase not in ("fault", "write") or rust_image, "The failure probe qualifies the Rust pilot image"
+    assert phase not in ("fault", "write", "reader") or rust_image, "This probe qualifies the Rust image"
     dsn = os.environ["LUMEN_DATABASE_URL"]
     db_settings = conninfo_to_dict(dsn)
     assert db_settings["host"] == "127.0.0.1" and db_settings["port"] == "18672"
@@ -90,7 +90,7 @@ def test_real_http_backend_baseline(phase):
         "limits": [
             "Isolated loopback profile, never compare its absolute latency with HTTPS Staging.",
             "API 2 CPU/2 GiB, worker 2 CPU/6 GiB, PostgreSQL limits recorded by operator.",
-            "2 identities for memory/fault/write, otherwise 50 identities; 112 metadata rows each, only seed text and PNG bytes exist.",
+            "2 identities for memory/fault/write/reader, otherwise 50 identities; 112 metadata rows each, only seed text and PNG bytes exist.",
             "Cold API process/pool; DB and OS page cache stay warm. No machine reboot.",
             "RSS sampled every 100 ms; process high-water includes startup, cgroup CPU covers all API work.",
             "Read-only source overlay on installed runtime image; not a publishable release image.",
@@ -124,6 +124,8 @@ def test_real_http_backend_baseline(phase):
                 values["TMPDIR"] = str(data)
                 values["LUMEN_DRIVE_STAGE_RESERVE_BYTES"] = "0"
                 values["LUMEN_DRIVE_STAGE_RESERVE_PERCENT"] = "0"
+            if phase == "reader":
+                values["LUMEN_COMPOSE_SCRATCH"] = "/reader-scratch"
         assert all("\n" not in str(v) for v in values.values())
         envfile.write_text("\n".join(k + "=" + str(v) for k, v in values.items()) + "\n")
         envfile.chmod(0o600)
@@ -148,9 +150,9 @@ def test_real_http_backend_baseline(phase):
             "--cpus",
             "2",
             "--memory",
-            ("512m" if rust and phase == "write" else "2g") if role == "api" else "6g",
+            ("512m" if rust and phase in ("write", "reader") else "2g") if role == "api" else "6g",
             "--memory-swap",
-            ("512m" if rust and phase == "write" else "2g") if role == "api" else "6g",
+            ("512m" if rust and phase in ("write", "reader") else "2g") if role == "api" else "6g",
             "--pids-limit",
             "256",
             "--cap-drop",
@@ -166,6 +168,8 @@ def test_real_http_backend_baseline(phase):
         ]
         if source_overlay and not rust:
             command += ["-v", str(ROOT / "server") + ":/app/server:ro"]
+        if rust and phase == "reader":
+            command += ["--tmpfs", "/reader-scratch:rw,size=768m,mode=1777"]
         command += [rust_image, "api"] if rust else ["--entrypoint", "python", IMAGE] + (
             ["-m", "uvicorn", "server.app:app", "--host", "127.0.0.1", "--port", str(port), "--no-access-log"]
             if role == "api"
@@ -289,7 +293,7 @@ def test_real_http_backend_baseline(phase):
             )
         users, owners, seeds = [], [], []
         password = secrets.token_urlsafe(24)
-        for index in range(2 if phase in ("memory", "fault", "write") else 50):
+        for index in range(2 if phase in ("memory", "fault", "write", "reader") else 50):
             user = create_user(f"r02-{index}@test.invalid", f"Synthetic {index}", password)
             owner = DataOwner(user["id"])
             seed = immutable_file(uuid4(), owner, user, "Seed.txt", b"Synthetic fixture", mime="text/plain")
@@ -321,6 +325,10 @@ def test_real_http_backend_baseline(phase):
             assert r.status_code == 200
             client.headers["X-Lumen-CSRF"] = r.json()["csrf"]
             assert client.get("/api/me").json()["user"]["id"] == str(user["id"])
+        if phase == "reader":
+            device = clients[0].post("/api/devices", json={"name": "Image decoder test", "capabilities": ["drive"]})
+            device.raise_for_status()
+            reader_headers = {"Authorization": "Bearer " + device.json()["token"]}
         own_content = clients[1].get("/api/files/" + seeds[1] + "/content")
         assert own_content.status_code == 200 and own_content.content == b"Synthetic fixture"
         assert clients[0].get("/api/files/" + seeds[1] + "/content").status_code == 404
@@ -389,6 +397,63 @@ def test_real_http_backend_baseline(phase):
         if phase in ("api", "warm"):
             for concurrency in (1, 10, 50):
                 profile(concurrency)
+        if phase == "reader":
+            from test_reader_office import documents
+            from test_resource_text import pdf
+            from test_rust_document_read import image_bytes
+
+            # Qualify the packaged decoders, never overlay the host Python environment.
+            packaged = ("__init__.py", "resource_portion_worker.py", "document_reader.py", "office_text.py",
+                        "sandbox.py", "photo_decode.py", "photo_formats.py", "photo_exec.py")
+            sums = subprocess.check_output(["docker", "exec", api, "sha256sum",
+                                           *["/app/server/" + f for f in packaged]], text=True)
+            assert {line.split()[0] for line in sums.splitlines()} == {
+                hashlib.sha256((ROOT / "server" / f).read_bytes()).hexdigest() for f in packaged}
+            raw = image_bytes()
+            cases = documents() | {"txt": "Grüezi 漢字".encode(), "pdf": pdf(), "png": raw}
+            # Exercise the HEIF/JXL subprocess libraries and Pillow's AVIF codec in the image.
+            for extension in ("heic", "jxl", "avif"):
+                encoder = '''import sys, subprocess
+from pathlib import Path
+from PIL import Image
+source=Path('/tmp/reader-fixture.png'); source.write_bytes(sys.stdin.buffer.read())
+target=Path('/tmp/reader-fixture.'+sys.argv[1])
+if sys.argv[1]=='heic':
+ subprocess.run(['/usr/bin/convert','-limit','thread','2',str(source),'heic:'+str(target)],check=True,stderr=subprocess.DEVNULL)
+elif sys.argv[1]=='jxl':
+ subprocess.run(['/usr/bin/cjxl',str(source),str(target),'--num_threads=2'],check=True,stderr=subprocess.DEVNULL)
+else:
+ Image.open(source).save(target,format='AVIF')
+sys.stdout.buffer.write(target.read_bytes()); source.unlink(); target.unlink()
+'''
+                cases[extension] = subprocess.run(["docker", "exec", "-i", api, "python", "-I", "-c", encoder, extension],
+                                                  input=raw, capture_output=True, check=True, timeout=30).stdout
+            results = []
+            with resources(api) as measured:
+                for extension, raw in cases.items():
+                    start = time.perf_counter()
+                    response = clients[0].post("/bridge/drive/documents/read", params={"format": extension},
+                                               headers=reader_headers, content=raw)
+                    assert response.status_code == 200, (extension, response.text)
+                    result = response.json()
+                    expected = "CHF 123.45" if extension in ("pdf", "png", "heic", "jxl", "avif") else "Grüezi 漢字" if extension == "txt" else "Alpine Reader"
+                    assert expected in result["text"], (extension, result)
+                    assert result["blocks"] and result["next_offset"] is None
+                    results.append({"format": extension, "seconds": time.perf_counter() - start, "sha256": hashlib.sha256(raw).hexdigest()})
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    replies = list(pool.map(lambda _: clients[0].post("/bridge/drive/documents/read?format=png", headers=reader_headers, content=cases["png"]), range(2)))
+                assert all(r.status_code == 200 and "123.45" in r.json()["text"] for r in replies)
+                for payload, code in ((pdf(password="test-only"), "password_required"), (b"broken", "parse_failed")):
+                    response = clients[0].post("/bridge/drive/documents/read?format=pdf", headers=reader_headers, content=payload)
+                    assert response.status_code == 422 and response.headers["x-lumen-document-error"] == code
+            assert subprocess.check_output(["docker", "exec", api, "ls", "-A", "/reader-scratch"]) == b""
+            assert clients[1].post("/bridge/drive/documents/read?format=txt", content=b"denied").status_code == 401
+            with connection() as db:
+                db.execute("UPDATE devices SET revoked=true WHERE id=%s", (device.json()["id"],))
+            assert clients[0].post("/bridge/drive/documents/read?format=txt", headers=reader_headers, content=b"denied").status_code in (401, 403)
+            report["reader_contract"] = {"formats": results, "resources": measured, "parallel_decoders": 2,
+                                         "scratch_empty": True, "packaged_sources_match": True, "revocation_rejected": True}
+            save()
         if phase == "write":
             assert rust_image
             client = clients[0]
