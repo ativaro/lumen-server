@@ -63,6 +63,19 @@ pub(crate) async fn writable(tx: &mut RequestTransaction, id: Uuid) -> Result<Va
     Ok(crate::file_read::public(row))
 }
 
+/// Writers acquire the exclusive project lock directly, avoiding shared-lock upgrade deadlocks.
+pub(crate) async fn editable_or_current(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+) -> Result<Value, ApiError> {
+    let editable:bool=sqlx::query_scalar("SELECT coalesce((SELECT NOT archived AND lumen_collection_role(id) IN ('manager','editor') FROM project_collections WHERE id=$1),false)").bind(id).fetch_one(tx.connection()).await?;
+    if editable {
+        writable(tx, id).await
+    } else {
+        current(tx, id).await
+    }
+}
+
 pub(crate) async fn editing(
     tx: &mut RequestTransaction,
     id: Uuid,

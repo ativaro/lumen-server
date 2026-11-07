@@ -91,6 +91,14 @@ pub fn router(database: Database) -> Router {
                 .head(not_allowed),
         )
         .route(
+            "/api/project-collections/{project}/questions",
+            axum::routing::post(crate::project_question::ask),
+        )
+        .route(
+            "/bridge/project-collections/{project}/questions",
+            axum::routing::post(crate::project_question::ask),
+        )
+        .route(
             "/api/project-collections/{project}/tasks/actions",
             get(crate::project_tasks::actions).head(not_allowed),
         )

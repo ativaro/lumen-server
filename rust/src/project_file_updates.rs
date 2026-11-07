@@ -94,7 +94,11 @@ async fn offers(
             "Projektgespräch nicht gefunden.",
         ))?
         .0;
-    let collection = project_collections::current(tx, project).await?;
+    let _collection = if decision.is_some() {
+        project_collections::editable_or_current(tx, project).await?
+    } else {
+        project_collections::current(tx, project).await?
+    };
     sqlx::query("SELECT lumen_lock_project_chat_task($1,$2)")
         .bind(turn)
         .bind(origin)
@@ -146,11 +150,6 @@ async fn offers(
         .and_then(|s| s.parse::<Uuid>().ok())
         .ok_or_else(invalid)?;
     if decision.is_some() {
-        if matches!(collection["role"].as_str(), Some("manager" | "editor"))
-            && collection["archived"] != true
-        {
-            project_collections::writable(tx, project).await?;
-        }
         let state:Option<String>=sqlx::query_scalar("SELECT state FROM tasks WHERE id=$1 AND actor_id=$2 AND lumen_data_role(data_owner) IN ('manager','editor') FOR UPDATE").bind(turn).bind(actor).fetch_optional(tx.connection()).await?;
         if !state.is_some_and(|s| {
             matches!(

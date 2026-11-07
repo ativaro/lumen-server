@@ -321,29 +321,98 @@ pub(crate) async fn start(
         let current=plan(&mut tx,project,id,revision).await?;
         if original.snapshot!=current.snapshot || original.prompt!=current.prompt {return Err(ApiError(StatusCode::CONFLICT,"Der Projektkontext wurde während des Lesens geändert. Bitte neu laden."));}
         for source in &current.sources {crate::project_source::check(&mut tx,None,&source.source(),project_collections::revision(&source.revision)?).await?;}
-        let owner=Owner(tx.session.id,None);let key=format!("project:{}",body.request_id);
-        for key in [format!("task-user:{}",owner.0),format!("task-space:{}",owner.key()),format!("task-owner:{}",owner.key())] {sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))").bind(key).execute(tx.connection()).await?;}
-        sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner,true)").bind(owner.sql()).execute(tx.connection()).await?;
-        let mut request=json!({"prompt":current.prompt,"kind":"assistant","target":"server","context_ids":[],"idempotency_key":key,"data_owner":[owner.0,null]});
-        if !current.sources.is_empty() {request["attachments"]=json!(current.sources.iter().map(Material::normalized).collect::<Result<Vec<_>,_>>()?);}
-        let hash=python_digest(&python_json(&request));
-        let existing:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t WHERE actor_id=$1 AND idempotency_key=$2").bind(owner.0).bind(&key).fetch_optional(tx.connection()).await?;
-        let task=if let Some(value)=existing {
-            let mut valid=value.0["request_hash"]==hash;
-            if !valid && !value.0["legacy_receipt_owner"].is_null() && value.0["data_owner"]==json!({"user_id":owner.0,"project_id":null}) {request.as_object_mut().ok_or_else(invalid)?.remove("data_owner");request["workspace_id"]=value.0["legacy_receipt_owner"].clone();valid=value.0["request_hash"]==python_digest(&python_json(&request));}
-            if !valid {return Err(CONFLICT);}
-            let task=value.0["id"].as_str().and_then(|v|v.parse::<Uuid>().ok()).ok_or_else(invalid)?;
-            crate::task_read::result(&mut tx,task,db.origin()).await?;
-            task
-        } else {
-            crate::translate::limits(&mut tx,&owner).await?;
-            let task=Uuid::new_v4();let device=crate::task_read::device(&tx);
-            sqlx::query("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,target,context_ids,idempotency_key,request_hash,conversation_id,attachments,service_refs,speech_language,persona_choice,tools_enabled,tool_device_id) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,'assistant','server','[]',$6,$7,$1,$8,'[]','auto','',true,$9)").bind(task).bind(owner.sql()).bind(owner.0).bind(current.prompt.chars().take(100).collect::<String>()).bind(&current.prompt).bind(&key).bind(&hash).bind(SqlJson(&attachments)).bind(device).execute(tx.connection()).await?;
-            sqlx::query("INSERT INTO outbox(task_id) VALUES($1)").bind(task).execute(tx.connection()).await?;
-            crate::drive_edit::event(&mut tx,&owner,"task.created",json!({"id":task})).await?;task
-        };
+        let task=queue(&mut tx,&current.prompt,&current.sources,&json!(attachments),&format!("project:{}",body.request_id),db.origin()).await?;
         sqlx::query("INSERT INTO project_runs(task_id,project_id,item_id,request_id,snapshot) VALUES($1,$2,$3,$4,$5)").bind(task).bind(project).bind(id).bind(body.request_id).bind(SqlJson(current.snapshot)).execute(tx.connection()).await?;
         let row:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(t)-'data_owner'-'owner_user_id'-'owner_project_id'-'legacy_receipt_owner'-'photo_background' FROM tasks t WHERE id=$1").bind(task).fetch_one(tx.connection()).await?;
         tx.commit().await?;Ok(Json(crate::drive::public_row(row)).into_response())
     }).await
+}
+
+pub(crate) async fn queue(
+    tx: &mut RequestTransaction,
+    prompt: &str,
+    sources: &[Material],
+    attachments: &Value,
+    key: &str,
+    origin: &str,
+) -> Result<Uuid, ApiError> {
+    let owner = Owner(tx.session.id, None);
+    for key in [
+        format!("task-user:{}", owner.0),
+        format!("task-space:{}", owner.key()),
+        format!("task-owner:{}", owner.key()),
+    ] {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(key)
+            .execute(tx.connection())
+            .await?;
+    }
+    sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner,true)")
+        .bind(owner.sql())
+        .execute(tx.connection())
+        .await?;
+    let mut request = json!({"prompt":prompt,"kind":"assistant","target":"server","context_ids":[],"idempotency_key":key,"data_owner":[owner.0,null]});
+    if !sources.is_empty() {
+        request["attachments"] = json!(
+            sources
+                .iter()
+                .map(Material::normalized)
+                .collect::<Result<Vec<_>, _>>()?
+        );
+    }
+    let hash = python_digest(&python_json(&request));
+    let existing: Option<SqlJson<Value>> = sqlx::query_scalar(
+        "SELECT to_jsonb(t) FROM tasks t WHERE actor_id=$1 AND idempotency_key=$2",
+    )
+    .bind(owner.0)
+    .bind(key)
+    .fetch_optional(tx.connection())
+    .await?;
+    let task = if let Some(value) = existing {
+        let mut valid = value.0["request_hash"] == hash;
+        if !valid
+            && !value.0["legacy_receipt_owner"].is_null()
+            && value.0["data_owner"] == json!({"user_id":owner.0,"project_id":null})
+        {
+            request
+                .as_object_mut()
+                .ok_or_else(invalid)?
+                .remove("data_owner");
+            request["workspace_id"] = value.0["legacy_receipt_owner"].clone();
+            valid = value.0["request_hash"] == python_digest(&python_json(&request));
+        }
+        if !valid {
+            return Err(CONFLICT);
+        }
+        let task = value.0["id"]
+            .as_str()
+            .and_then(|v| v.parse::<Uuid>().ok())
+            .ok_or_else(invalid)?;
+        if let Device::Desktop { .. } = tx.session.device {
+            let bound: bool = sqlx::query_scalar("SELECT lumen_lock_project_chat_task($1,$2)")
+                .bind(task)
+                .bind(origin)
+                .fetch_one(tx.connection())
+                .await
+                .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
+            if !bound {
+                return Err(ApiError(StatusCode::FORBIDDEN, crate::task_read::DENIED));
+            }
+        } else {
+            crate::task_read::result(tx, task, origin).await?;
+        }
+        task
+    } else {
+        crate::translate::limits(tx, &owner).await?;
+        let task = Uuid::new_v4();
+        let device = crate::task_read::device(tx);
+        sqlx::query("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,target,context_ids,idempotency_key,request_hash,conversation_id,attachments,service_refs,speech_language,persona_choice,tools_enabled,tool_device_id) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,'assistant','server','[]',$6,$7,$1,$8,'[]','auto','',true,$9)").bind(task).bind(owner.sql()).bind(owner.0).bind(prompt.chars().take(100).collect::<String>()).bind(prompt).bind(key).bind(&hash).bind(SqlJson(attachments)).bind(device).execute(tx.connection()).await?;
+        sqlx::query("INSERT INTO outbox(task_id) VALUES($1)")
+            .bind(task)
+            .execute(tx.connection())
+            .await?;
+        crate::drive_edit::event(tx, &owner, "task.created", json!({"id":task})).await?;
+        task
+    };
+    Ok(task)
 }
