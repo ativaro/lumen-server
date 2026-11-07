@@ -467,14 +467,13 @@ pub(crate) async fn proposal(
     project: Uuid,
     value: Value,
 ) -> Result<Value, ApiError> {
-    let mut config = parse_config(value)?;
+    let config = parse_config(value)?;
     if !config.enabled || config.prompt.as_ref().is_none_or(|s| s.trim().is_empty()) {
         return Err(ApiError(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Bitte ein Ziel für die Beobachtung angeben.",
         ));
     }
-    project_collections::writable(&mut call.request, project).await?;
     if let Some(task) = call.task_id() {
         let bound: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM project_chat_contexts WHERE task_id=$1)",
@@ -496,14 +495,30 @@ pub(crate) async fn proposal(
             }
         }
     }
-    let revision:Option<i32>=sqlx::query_scalar("SELECT revision FROM routines WHERE project_id=$1 AND user_id=lumen_uid() AND watch_project").bind(project).fetch_optional(call.request.connection()).await?;
+    preview(&mut call.request, project, config).await
+}
+
+async fn preview(
+    tx: &mut RequestTransaction,
+    project: Uuid,
+    mut config: WatchConfig,
+) -> Result<Value, ApiError> {
+    // Preview holds read locks; the originating desktop worker already guards this project.
+    let row = project_collections::current(tx, project).await?;
+    if !matches!(row["role"].as_str(), Some("manager" | "editor")) {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Dieses Projekt ist nur zum Lesen freigegeben.",
+        ));
+    }
+    let revision:Option<i32>=sqlx::query_scalar("SELECT revision FROM routines WHERE project_id=$1 AND user_id=lumen_uid() AND watch_project").bind(project).fetch_optional(tx.connection()).await?;
     if config.revision.as_i64() != Some(i64::from(revision.unwrap_or(0))) {
         return Err(ApiError(
             StatusCode::CONFLICT,
             "Mitdenken wurde inzwischen geändert. Bitte neu lesen.",
         ));
     }
-    let selected = selected_sources(&mut call.request, project, &config).await?;
+    let selected = selected_sources(tx, project, &config).await?;
     config.source_ids = selected.ids;
     let sources = selected
         .sources
@@ -513,6 +528,89 @@ pub(crate) async fn proposal(
     Ok(
         json!({"project_id":project,"configuration":config,"snapshot":selected.snapshot,"sources":sources,"active":false}),
     )
+}
+
+pub(crate) async fn validate_snapshot(
+    tx: &mut RequestTransaction,
+    project: Uuid,
+    routine: &Value,
+    expected: &Value,
+) -> Result<(), ApiError> {
+    let row = project_collections::current(tx, project).await?;
+    if !matches!(row["role"].as_str(), Some("manager" | "editor")) {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Mitdenken benötigt weiterhin Bearbeitungsrechte am Projekt.",
+        ));
+    }
+    let root = expected["project"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["id"] == json!(project)))
+        .ok_or_else(invalid)?;
+    let config = parse_config(json!({
+        "revision":0,"project_revision":root["revision"],"enabled":true,
+        "source_ids":routine["source_ids"],"prompt":routine["prompt"],
+        "timezone":"UTC","quiet_start":0,"quiet_end":0
+    }))?;
+    if selected_sources(tx, project, &config).await?.snapshot != *expected {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Quellen inzwischen geändert. Bitte die nächste Prüfung abwarten.",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn read_proposal(
+    State(db): State<Database>,
+    Path((project, id)): Path<(Uuid, Uuid)>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    crate::api::reject_retired_scope(&uri)?;
+    let mut tx = project_collections::begin(&db, &headers, &Method::GET, &uri).await?;
+    let row:Option<(Uuid,SqlJson<Value>)>=sqlx::query_as("SELECT task_id,result FROM assistant_tool_calls WHERE id=$1 AND actor_id=lumen_uid() AND name='lumen_project_watch_propose' AND state='completed' AND result->>'project_id'=$2").bind(id).bind(project.to_string()).fetch_optional(tx.connection()).await?;
+    let (task, saved) = row.ok_or(ApiError(StatusCode::NOT_FOUND, "Vorschlag nicht gefunden."))?;
+    if let Device::Desktop { id, app } = &tx.session.device {
+        if app != "projects" {
+            return Err(ApiError(StatusCode::FORBIDDEN, crate::task_read::DENIED));
+        }
+        let id = *id;
+        sqlx::query("SELECT lumen_lock_project_chat_device($1,NULL)")
+            .bind(id)
+            .execute(tx.connection())
+            .await
+            .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
+        let allowed:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks t JOIN project_chat_contexts p ON p.task_id=t.id WHERE t.id=$1 AND t.actor_id=lumen_uid() AND p.project_id=$2)").bind(task).bind(project).fetch_one(tx.connection()).await?;
+        if !allowed {
+            return Err(ApiError(
+                StatusCode::NOT_FOUND,
+                "Dieses Gespräch gehört nicht zum Projekt.",
+            ));
+        }
+        sqlx::query("SELECT lumen_lock_project_chat_task($1,$2)")
+            .bind(task)
+            .bind(db.origin())
+            .execute(tx.connection())
+            .await
+            .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
+    } else {
+        crate::task_read::text(&mut tx, task, db.origin()).await?;
+    }
+    let result = preview(
+        &mut tx,
+        project,
+        parse_config(saved.0["configuration"].clone())?,
+    )
+    .await?;
+    if result["snapshot"] != saved.0["snapshot"] {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Die vorgeschlagenen Quellen haben sich geändert. Bitte neu planen.",
+        ));
+    }
+    tx.commit().await?;
+    Ok(Json(result))
 }
 
 pub(crate) async fn configure(

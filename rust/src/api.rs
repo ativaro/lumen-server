@@ -109,6 +109,22 @@ pub fn router(database: Database) -> Router {
                 .head(not_allowed),
         )
         .route(
+            "/api/projects/{project}/watch/proposals/{id}",
+            get(crate::project_watch::read_proposal).head(not_allowed),
+        )
+        .route(
+            "/api/projects/{project}/suggestions",
+            get(crate::project_findings::list).head(not_allowed),
+        )
+        .route(
+            "/api/projects/{project}/suggestions/{id}",
+            axum::routing::post(crate::project_findings::act),
+        )
+        .route(
+            "/api/projects/{project}/suggestions/{id}/task",
+            axum::routing::post(crate::project_findings::act),
+        )
+        .route(
             "/api/observations",
             get(crate::project_watch::observations).head(not_allowed),
         )

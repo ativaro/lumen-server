@@ -106,8 +106,50 @@ def test_native_watch_proposal_stays_inactive_and_reopens_in_existing_ui(inbox_t
     assert reopened.status_code==200,reopened.text
     assert reopened.json()['snapshot']==value['snapshot']
     assert reopened.json()['sources']==value['sources']
+    native=rust_server.get(f'/api/projects/{project}/watch/proposals/{call}',headers=auth(owner))
+    assert native.status_code==200,native.text
+    assert native.json()==reopened.json()
     with connection() as db:
         assert db.execute('SELECT count(*) AS n FROM routines WHERE project_id=%s',(project,)).fetchone()['n']==0
+        if external:
+            db.execute('UPDATE inbox_tasks SET revision=revision+1 WHERE id=%s',(item['id'],))
+        else:
+            db.execute('UPDATE documents SET revision=revision+1 WHERE id=%s',(note['id'],))
+    stale=rust_server.get(f'/api/projects/{project}/watch/proposals/{call}',headers=auth(owner))
+    assert stale.status_code==409,stale.text
+
+
+def test_native_project_app_proposal_reader_rechecks_its_source_grants(rust_server):
+    from test_desktop_project_chat import environment
+    from test_project_chat import start, raw
+    from server import assistant_tools
+    owner,user,device,native,app,project,note=environment(('projects','tasks','notes'))
+    root=owner.get('/api/projects/'+project['id']).json()['project']
+    root=save(owner,project['id'],root,goal='Review the selected note.').json()
+    project=owner.get('/api/project-collections/'+project['id']).json()['project']
+    task=start(app,project).json()['task']
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '2 minutes' WHERE id=%s",(task['id'],))
+    call=uuid4()
+    args={'project_id':project['id'],'configuration':{'revision':0,'project_revision':root['revision'],
+          'enabled':True,'source_ids':[note['id']],'prompt':'Review changes.'}}
+    result=assistant_tools.execute(raw(task['id']),'lumen_project_watch_propose',args,call,lambda:None)
+    assert 'active' in result,result
+    assert result['active'] is False
+    path=f"/api/projects/{project['id']}/watch/proposals/{call}"
+    response=rust_server.get(path,headers=auth(app))
+    assert response.status_code==200,response.text
+    assert response.json()==owner.get(path).json()
+    access='/api/devices/'+device['id']+'/data-access'
+    revision=owner.get(access).json()['revision']
+    owner.put(access,json={'areas':['projects','tasks'],'revision':revision}).raise_for_status()
+    assert rust_server.get(path,headers=auth(app)).status_code in (401,403)
+    # Re-enabling Notes cannot revive a conversation bound to the withdrawn grant.
+    changed=owner.get(access).json()['revision']
+    owner.put(access,json={'areas':['projects','tasks','notes'],'revision':changed}).raise_for_status()
+    from test_desktop_app_scopes import app_client
+    fresh=app_client(native,user,device,'projects')
+    assert rust_server.get(path,headers=auth(fresh)).status_code==403
 
 
 @pytest.mark.parametrize('sources', [
