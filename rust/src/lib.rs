@@ -81,6 +81,7 @@ pub mod translate;
 mod project_item_edit;
 
 mod project_runs;
+mod project_schedule;
 
 mod notification_delivery;
 mod project_reminders;

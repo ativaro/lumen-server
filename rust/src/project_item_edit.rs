@@ -16,7 +16,7 @@ use sqlx::types::Json as SqlJson;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 pub(crate) struct Material {
     pub id: Uuid,
     pub kind: String,

@@ -123,6 +123,10 @@ pub fn router(database: Database) -> Router {
                 .head(not_allowed),
         )
         .route(
+            "/api/projects/{project}/items/{item}/automation",
+            axum::routing::put(crate::project_schedule::configure),
+        )
+        .route(
             "/api/projects/{project}/items/{item}",
             axum::routing::put(crate::project_item_edit::edit),
         )

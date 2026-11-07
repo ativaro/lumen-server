@@ -95,16 +95,17 @@ async fn replay(
     Ok(None)
 }
 
-struct Plan {
-    prompt: String,
-    sources: Vec<Material>,
-    snapshot: Value,
+pub(crate) struct Plan {
+    pub prompt: String,
+    pub sources: Vec<Material>,
+    pub snapshot: Value,
 }
-async fn plan(
+pub(crate) async fn plan(
     tx: &mut RequestTransaction,
     project: Uuid,
     id: Uuid,
     revision: i64,
+    check_dependencies: bool,
 ) -> Result<Plan, ApiError> {
     let rows: Vec<(Uuid, SqlJson<Value>)> =
         sqlx::query_as("SELECT id,to_jsonb(p) FROM project_items p WHERE project_id=$1")
@@ -173,7 +174,12 @@ async fn plan(
             "Die Aufgabe läuft noch. Zuerst den Auftrag beenden.",
         ));
     }
-    for dep in item["depends"].as_array().ok_or_else(invalid)? {
+    for dep in item["depends"]
+        .as_array()
+        .ok_or_else(invalid)?
+        .iter()
+        .filter(|_| check_dependencies)
+    {
         let dep = dep
             .as_str()
             .and_then(|v| v.parse::<Uuid>().ok())
@@ -314,11 +320,11 @@ pub(crate) async fn start(
         if matches!(tx.session.device,Device::Desktop{..}) {return Err(ApiError(StatusCode::FORBIDDEN,"Bitte eine Frage im Projekt oder ein bestehendes Projektgespräch öffnen."));}
         lock(&mut tx,project).await?;
         if let Some(value)=replay(&mut tx,project,id,body.request_id,revision).await? {tx.commit().await?;return Ok(Json(value).into_response());}
-        let original=plan(&mut tx,project,id,revision).await?;
+        let original=plan(&mut tx,project,id,revision,true).await?;
         let (next,attachments)=match project_item_edit::prepare(&db,tx,(&headers,&method,&uri),&original.sources).await {Ok(value)=>value,Err(error)=>return crate::project_source::decoder(error)};tx=next;
         lock(&mut tx,project).await?;
         if let Some(value)=replay(&mut tx,project,id,body.request_id,revision).await? {tx.commit().await?;return Ok(Json(value).into_response());}
-        let current=plan(&mut tx,project,id,revision).await?;
+        let current=plan(&mut tx,project,id,revision,true).await?;
         if original.snapshot!=current.snapshot || original.prompt!=current.prompt {return Err(ApiError(StatusCode::CONFLICT,"Der Projektkontext wurde während des Lesens geändert. Bitte neu laden."));}
         for source in &current.sources {crate::project_source::check(&mut tx,None,&source.source(),project_collections::revision(&source.revision)?).await?;}
         let task=queue(&mut tx,&current.prompt,&current.sources,&json!(attachments),&format!("project:{}",body.request_id),db.origin()).await?;
