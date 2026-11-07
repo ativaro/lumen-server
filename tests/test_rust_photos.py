@@ -399,3 +399,41 @@ def test_native_labels_follow_family_and_reject_stale_or_revoked_writes(rust_ser
     assert rust_server.put(shared_path, json=body, headers=auth(guest)).status_code == 403
     revoke(shared, other)
     assert rust_server.get(shared_path, headers=auth(guest)).status_code == 404
+
+
+def test_native_detail_duplicates_and_series_match_visible_current_photos(rust_server):
+    from server.db import connection
+    from server.worker import execute
+    from psycopg.types.json import Jsonb
+    owner, user = account()
+    outsider, _ = account()
+    first = upload(owner, private_owner(user), "One.png")
+    second = upload(owner, private_owner(user), "Two.png")
+    for photo in (first, second):
+        execute(start(owner, photo).json()["id"])
+    with connection(user["id"]) as db:
+        db.execute("UPDATE photos SET metadata=metadata || %s", (Jsonb({"captured_local": "2026:01:02 03:04:05", "make": "Synthetic"}),))
+
+    def compare(client, path, **params):
+        expected = client.get(path, params=params)
+        actual = rust_server.get(path, params=params, headers=auth(client))
+        assert actual.status_code == expected.status_code, (actual.text, expected.text)
+        if expected.is_success:
+            assert actual.json() == expected.json()
+        return actual
+
+    for photo in (first, second):
+        compare(owner, "/api/photos/" + photo["id"])
+        assert compare(outsider, "/api/photos/" + photo["id"]).status_code == 404
+    for kind, maximum in (("duplicates", 64), ("series", 32)):
+        path = "/api/photos/" + kind
+        page = compare(owner, path).json()
+        assert len(page["items"]) == 1 and page["items"][0]["count"] == 2
+        assert not compare(outsider, path).json()["items"]
+        compare(owner, path, after="a")
+        assert compare(owner, path, after="A").status_code == 422
+        assert compare(owner, path, after="a" * (maximum + 1)).status_code == 422
+    owner.patch("/api/files/" + first["id"], json={"name": first["name"], "revision": first["revision"], "folder_id": first["folder_id"], "trashed": True}).raise_for_status()
+    assert compare(owner, "/api/photos/" + first["id"]).status_code == 404
+    assert not compare(owner, "/api/photos/duplicates").json()["items"]
+    assert not compare(owner, "/api/photos/series").json()["items"]

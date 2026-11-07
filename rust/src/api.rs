@@ -106,6 +106,18 @@ pub fn router(database: Database) -> Router {
                 .put(crate::photo_labels::labels)
                 .head(not_allowed),
         )
+        .route(
+            "/api/photos/{identity}",
+            get(crate::photo_catalog::detail).head(not_allowed),
+        )
+        .route(
+            "/api/photos/duplicates",
+            get(crate::photo_groups::groups).head(not_allowed),
+        )
+        .route(
+            "/api/photos/series",
+            get(crate::photo_groups::groups).head(not_allowed),
+        )
         .route("/api/me", get(me).head(not_allowed))
         .route(
             "/bridge/drive/documents/read",
