@@ -214,13 +214,17 @@ pub(crate) async fn observation(
         .map(|v| v.parse::<Uuid>().map_err(|_| invalid()))
         .collect::<Result<Vec<_>, _>>()?;
     if matches!(tx.session.device, Device::Mobile(_)) {
-        let kinds: Vec<(Uuid,String)> = sqlx::query_as("SELECT id,'notes'::text FROM documents WHERE id=ANY($1) UNION ALL SELECT id,'projects'::text FROM project_items WHERE id=ANY($1) AND kind='manual'").bind(&ids).fetch_all(tx.connection()).await?;
-        let local = ids.iter().map(|id| {
-            kinds
+        let kinds: Vec<(Uuid,String)> = sqlx::query_as("SELECT id,'notes'::text FROM documents WHERE id=ANY($1) UNION ALL SELECT id,'projects'::text FROM project_items WHERE id=ANY($1) AND kind='manual' UNION ALL SELECT a.id,'drive'::text FROM files a JOIN files f ON a.family=f.family AND a.data_owner=f.data_owner WHERE a.id=ANY($1) AND f.current AND NOT a.trashed AND NOT f.trashed AND f.purpose='user'").bind(&ids).fetch_all(tx.connection()).await?;
+        let local = ids.iter().flat_map(|id| {
+            let mut areas = kinds
                 .iter()
-                .find(|(key, _)| key == id)
+                .filter(|(key, _)| key == id)
                 .map(|(_, area)| area.as_str())
-                .unwrap_or("drive")
+                .collect::<Vec<_>>();
+            if areas.is_empty() {
+                areas.push("drive");
+            }
+            areas
         });
         let external = selected.iter().filter(|v| v.is_object()).map(|v| {
             if v["kind"] == "mcp" {

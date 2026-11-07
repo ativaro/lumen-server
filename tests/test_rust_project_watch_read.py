@@ -1,6 +1,6 @@
 """Watch metadata keeps per-user budgets and dates, without invoking a model."""
 from datetime import datetime, timedelta, timezone
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from server.db import connection
 from test_auth import account
@@ -53,7 +53,7 @@ def test_native_observation_pages_match_personal_budget(rust_server):
     other,_=account()
     with connection() as db:
         for index in range(52):
-            db.execute("INSERT INTO routines(id,user_id,data_owner,name,kind,prompt,trigger,interval_minutes,cron,timezone,watch_project,created,next_review_at) VALUES(%s,%s,%s,%s,'assistant','Test goal','document.changed',15,'0 9 * * *','Europe/Zurich',true,now()-%s*interval '1 second',CASE WHEN %s THEN now()+interval '1 day' ELSE NULL END)",
+            db.execute("INSERT INTO routines(id,user_id,data_owner,name,kind,prompt,trigger,interval_minutes,cron,timezone,watch_project,created,next_review_at) VALUES(%s,%s,%s,%s,'assistant','Test goal','document.changed',15,'0 9 * * *','Europe/Zurich',true,now()-%s*interval '1 second',CASE WHEN %s THEN date_trunc('second',now())+interval '1 day 0.1234 seconds' ELSE NULL END)",
                        (uuid4(),user['id'],user['data_owner'],'Synthetic '+str(index),index,index%2==0))
     for offset in (0,50,5000):
         path='/api/observations?offset='+str(offset)
@@ -78,9 +78,18 @@ def test_native_personal_observation_checks_current_mobile_source_grants(rust_se
     assert result.status_code==200,result.text
     assert result.json()==mobile.get(path).json()
     assert 'Do not include this body' not in result.text
+    # IDs are unique per table, not across note/file tables; check every matching kind.
+    from server.files import immutable_file
+    immutable_file(UUID(note['id']),user['data_owner'],user,'Separate private file.txt',b'Unrelated file')
+    access='/api/devices/'+device+'/data-access'
+    revision=owner.get(access).json()['revision']
+    owner.put(access,json={'areas':['tasks','notes'],'revision':revision}).raise_for_status()
+    assert rust_server.get(path,headers=auth(mobile)).status_code==403
+    assert mobile.get(path).status_code==403
+    with connection() as db:
+        db.execute('UPDATE files SET trashed=true WHERE id=%s',(note['id'],))
     stranger,_=account()
     assert rust_server.get(path,headers=auth(stranger)).status_code==404
-    access='/api/devices/'+device+'/data-access'
     revision=owner.get(access).json()['revision']
     owner.put(access,json={'areas':['tasks'],'revision':revision}).raise_for_status()
     assert rust_server.get(path,headers=auth(mobile)).status_code==403

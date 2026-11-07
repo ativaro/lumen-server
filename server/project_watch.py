@@ -154,6 +154,8 @@ def source_device_access(db, body, user, *, lock=False):
                 kind = db.execute('SELECT kind FROM documents WHERE id=%s', (source,)).fetchone()
                 project_task = None if kind else db.execute("SELECT 1 FROM project_items WHERE id=%s AND kind='manual'",(source,)).fetchone()
                 check(('notes' if user.get('device_kind')=='mobile' else 'memory') if kind else 'projects' if project_task else 'drive')
+                if (kind or project_task) and db.execute("SELECT 1 FROM files a JOIN files f ON f.family=a.family AND f.data_owner=a.data_owner WHERE a.id=%s AND NOT a.trashed AND f.current AND NOT f.trashed AND f.purpose='user'", (source,)).fetchone():
+                    check('drive')
             else:
                 check('services' if isinstance(source, external.MCPSource) else 'inbox')
 
