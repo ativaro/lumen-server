@@ -3,7 +3,7 @@ use rustix::process::{Signal, getppid, set_parent_process_death_signal};
 use std::{
     env,
     fs::{File, OpenOptions},
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -15,7 +15,7 @@ fn program(name: &str) -> Result<PathBuf, i32> {
     let path = PathBuf::from(env::var_os(name).ok_or(CONFIG)?);
     path.is_absolute().then_some(path).ok_or(CONFIG)
 }
-fn report(path: &Path, max: u64) -> Result<File, i32> {
+fn report(path: &Path, max: u64) -> Result<std::io::Take<File>, i32> {
     let fd = rustix::fs::open(
         path,
         rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK,
@@ -27,7 +27,7 @@ fn report(path: &Path, max: u64) -> Result<File, i32> {
     if !meta.is_file() || meta.len() > max {
         return Err(15);
     }
-    Ok(file)
+    Ok(file.take(max + 1))
 }
 struct Job<'a> {
     root: &'a Path,
@@ -294,4 +294,21 @@ pub async fn run(args: &[String]) -> Result<(), i32> {
     }
     .work()
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn report_reader_remains_bounded_if_the_file_grows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("result.json");
+        std::fs::write(&path, b"{}").unwrap();
+        let mut input = report(&path, 8).unwrap();
+        let mut writer = OpenOptions::new().append(true).open(path).unwrap();
+        writer.write_all(&[b' '; 128]).unwrap();
+        let mut bytes = Vec::new();
+        input.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes.len(), 9);
+    }
 }
