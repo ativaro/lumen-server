@@ -23,13 +23,13 @@ fn policy(error: sqlx::Error) -> ApiError {
         crate::task_read::policy(error, "Dieser Bereich ist nicht freigegeben.")
     }
 }
-struct Write {
+pub(crate) struct Write {
     payload: Value,
     operation: Option<Uuid>,
     override_present: bool,
 }
 impl Write {
-    fn parse(value: Value, create: bool) -> Result<Self, ApiError> {
+    pub(crate) fn parse(value: Value, create: bool) -> Result<Self, ApiError> {
         let fields = value.as_object().ok_or_else(invalid)?;
         let allowed = [
             "operation_id",
@@ -331,7 +331,7 @@ pub(crate) async fn create(
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
     let (headers, value, slot) = crate::notes::document_input(&db, request).await?;
-    let mut body = Write::parse(value, true)?;
+    let body = Write::parse(value, true)?;
     let kind = body.payload["kind"]
         .as_str()
         .ok_or_else(invalid)?
@@ -341,18 +341,30 @@ pub(crate) async fn create(
     if matches!(&tx.session.device,Device::Desktop{app,..} if app!="notes" || kind!="note") {
         return Err(crate::access::Error::Scope.into());
     }
+    let (row, _) = create_in(&mut tx, body).await?;
+    tx.commit().await?;
+    response(&db, &headers, &Method::POST, area, row, slot).await
+}
+
+pub(crate) async fn create_in(
+    tx: &mut RequestTransaction,
+    mut body: Write,
+) -> Result<(Value, bool), ApiError> {
+    let kind = body.payload["kind"]
+        .as_str()
+        .ok_or_else(invalid)?
+        .to_owned();
     let owner = Owner(tx.session.id, None);
     body.payload["data_owner"] = json!([owner.0, owner.1]);
     memory_size(&kind, &body.payload)?;
-    if let Some(row) = receipt(&mut tx, &body, None, &owner).await? {
-        tx.commit().await?;
-        return response(&db, &headers, &Method::POST, area, row, slot).await;
+    if let Some(row) = receipt(tx, &body, None, &owner).await? {
+        return Ok((row, false));
     }
-    lock(&mut tx, &owner).await?;
+    lock(tx, &owner).await?;
     let id = Uuid::new_v4();
     let path = if kind == "note" {
         path(
-            &mut tx,
+            tx,
             &owner,
             id,
             Some(body.payload["collection"].as_str().unwrap_or("")),
@@ -375,10 +387,9 @@ pub(crate) async fn create(
     };
     let row:SqlJson<Value>=sqlx::query_scalar("INSERT INTO documents(id,data_owner,author_id,kind,title,body,confirmed,note_path,ai_override,memory_meta) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING to_jsonb(documents)||jsonb_build_object('can_write',true)")
        .bind(id).bind(owner.sql()).bind(actor).bind(&kind).bind(body.payload["title"].as_str()).bind(body.payload["body"].as_str()).bind(body.payload["confirmed"].as_bool()).bind(path).bind(override_value).bind(SqlJson(meta)).fetch_one(tx.connection()).await.map_err(policy)?;
-    crate::notes::document_event(&mut tx, &owner, "document.changed", &row.0).await?;
-    finish(&mut tx, &body, None, &row.0).await?;
-    tx.commit().await?;
-    response(&db, &headers, &Method::POST, area, row.0, slot).await
+    crate::notes::document_event(tx, &owner, "document.changed", &row.0).await?;
+    finish(tx, &body, None, &row.0).await?;
+    Ok((row.0, true))
 }
 pub(crate) async fn edit(
     State(db): State<Database>,

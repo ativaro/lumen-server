@@ -386,7 +386,7 @@ def delete_document(identity: UUID, revision: int, user=Depends(current_user)):
 def events(after: int = Query(0, ge=0), user=Depends(current_user)):
     with connection(user["id"]) as db:
         # All authorized writers finish before the account cursor advances.
-        for row in db.execute("SELECT lumen_data_destinations() AS data_owner ORDER BY data_owner").fetchall():
+        for row in db.execute("SELECT data_owner FROM (SELECT lumen_data_destinations() AS data_owner) d ORDER BY lumen_data_key(data_owner)").fetchall():
             db.execute("SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))", (str(row["data_owner"]),))
         rows = db.execute("SELECT * FROM events WHERE id>%s ORDER BY id LIMIT 200", (after,)).fetchall()
     return [{key: value for key, value in row.items() if key not in ("data_owner", "owner_user_id", "owner_project_id")} for row in rows]

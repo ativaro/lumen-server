@@ -122,7 +122,7 @@ def documents(db, query, *, kind, limit, offset=0, browse=False, destination=Non
     if not user:
         raise HTTPException(403, "Die Suche benötigt ein angemeldetes Konto.")
     # Match ACL event locks so a revoked snapshot cannot refill an account cache.
-    for row in db.execute("SELECT lumen_data_destinations() AS data_owner ORDER BY data_owner").fetchall():
+    for row in db.execute("SELECT data_owner FROM (SELECT lumen_data_destinations() AS data_owner) d ORDER BY lumen_data_key(data_owner)").fetchall():
         db.execute("SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))", (str(row["data_owner"]),))
     permission = 'confirmed' if kind == 'memory' else 'ai_allowed'
     from .context import audience_storages

@@ -120,7 +120,7 @@ pub(crate) async fn authorize(
     Ok(match invocation {
         Invocation::Task(proof) => (
             database
-                .tool_call(proof.task, proof.call, proof.generation)
+                .tool_call(proof.task, proof.call, proof.generation, false)
                 .await?,
             Some(proof.call),
         ),

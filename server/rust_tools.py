@@ -13,11 +13,11 @@ from fastapi import HTTPException
 
 from .db import connection
 
-def execute(task, name, arguments, call_id):
+def execute(task, name, arguments, call_id, *, observation_guard=None):
     from .desktop_app_tasks import lock
     from .service_tasks import guard
 
-    mode = "document-read" if name in ("lumen_files_read", "lumen_files_describe") else "pdf-export" if name == "lumen_drive_pdf_export" else "tool"
+    mode = "note-create" if name == "lumen_notes_create" else "document-read" if name in ("lumen_files_read", "lumen_files_describe") else "pdf-export" if name == "lumen_drive_pdf_export" else "tool"
     if not task.get("id"):
         from .assistant_tools import TOOLS
 
@@ -48,15 +48,26 @@ def execute(task, name, arguments, call_id):
             device = _task_write(db, task["id"], principal(task))
             _target_access(db, device, {"kind": "note"})
         invocation = dict(task=str(task["id"]), call=str(call_id), generation=task["generation"])
+        if observation_guard is not None:
+            if mode != "note-create":
+                raise HTTPException(422, "Ungültige Werkzeugparameter.")
+            invocation["guard"] = observation_guard
         if mode == "document-read":
             invocation["attachment"] = next((ref for ref in task.get("attachments", []) if ref["kind"] == "file" and str(ref["id"]) == arguments["id"]), None)
-        if mode not in ("document-read", "pdf-export", "text-transform"):
+        if mode not in ("document-read", "pdf-export", "text-transform", "note-create"):
             return _run(name, invocation, mode=mode)
     # Source reads release task locks during I/O so cancellation can commit.
     result = _run(name, invocation, mode=mode)
     with connection(task["actor_id"]) as db:
         lock(db, task["id"])
         guard(db, task["id"], {"id": task["actor_id"]}, task["generation"], ("running",))
+    return result
+
+
+def observation_snapshot(task, call_id):
+    result = _run("lumen_notes_create", dict(task=str(task["id"]), call=str(call_id), generation=task["generation"]), mode="note-watch")
+    if not isinstance(result, str) or len(result) != 64 or any(c not in "0123456789abcdef" for c in result):
+        raise RuntimeError("Invalid observation snapshot")
     return result
 
 
@@ -115,7 +126,7 @@ def _run(name, invocation, *, mode="tool"):
     env["LUMEN_DATABASE_URL"] = database_url(env["LUMEN_DATABASE_URL"])
     from .desktop_app_session import origin
     env["LUMEN_ORIGIN"] = origin()
-    if mode in ("photo-publish", "photo-import", "document-index", "document-read", "pdf-export", "text-transform", "compose-pdf"):
+    if mode in ("photo-publish", "photo-import", "document-index", "document-read", "pdf-export", "text-transform", "compose-pdf", "note-create", "note-watch"):
         invocation = {**invocation, "parent": os.getpid()}
     if mode in ("document-index", "document-read", "pdf-export", "compose-pdf"):
         env.update(LUMEN_READER_PYTHON=os.getenv("LUMEN_READER_PYTHON", sys.executable if mode in ("pdf-export", "compose-pdf") else str(Path(sys.prefix)/"bin/python")),

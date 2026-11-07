@@ -210,6 +210,11 @@ def invoke(task, name, arguments, call_id):
     from .observation_tools import invocation as observation_invocation
     from .automation_policy import originating
     with originating((task.get('engine_trace') or {}).get('automation_origin', [])), invocation(task) as delegated:
+        if name == 'lumen_notes_create' and task.get('watch_snapshot'):
+            from .rust_tools import observation_snapshot
+            with observation_invocation(task, name, arguments):
+                stamp = observation_snapshot(task, call_id)
+            return _invoke(task, name, arguments, call_id, {**delegated, '_note_watch_guard': stamp})
         with observation_invocation(task, name, arguments) as observed:
             return _invoke(task,name,arguments,call_id,{**delegated,**observed})
 
@@ -224,7 +229,7 @@ def _invoke(task, name, arguments, call_id,delegated):
     args = spec["model"].model_validate(arguments)
     if spec["native"]:
         from . import rust_tools
-        result = rust_tools.execute(task, name, arguments, call_id)
+        result = rust_tools.execute(task, name, arguments, call_id, **({'observation_guard': user['_note_watch_guard']} if '_note_watch_guard' in user else {}))
         permitted(task, spec, principal(task))
     else:
         result = jsonable_encoder(spec["fn"](task, user, call_id, **{key:getattr(args,key) for key in args.model_fields_set}))
@@ -948,24 +953,10 @@ def lumen_vault_status(task, user, call_id):
         ).fetchall()
 
 
-@tool("memory", private=True, writes=True)
+@tool("memory", private=True, writes=True, native=True)
 def lumen_notes_create(task, user, call_id, title: Title, body: Text,
                        collection: Annotated[str, Field(max_length=512)] = ''):
     """Create a new personal note in the requested collection, preserving existing notes. Returns the stored content and link after readback. Retries keep the same operation identity. In background observations only the explicitly permitted collection is available."""
-    from contextlib import nullcontext
-    from .content import Document, store_document, personal_owner
-    from .observation_tools import operation
-    identity = operation(task, 'lumen_notes_create', call_id, transaction=user.get('_observation_db'))
-    collection = user.get('_observation_note_collection', collection)
-    target = Document(operation_id=identity, data_owner=personal_owner(user), title=title, body=body,
-                      collection=collection, ai_allowed=True)
-    with (nullcontext(user['_observation_db']) if '_observation_db' in user else connection(user['id'])) as db:
-        existed = bool(db.execute('SELECT 1 FROM note_receipts WHERE user_id=%s AND operation_id=%s', (user['id'],identity)).fetchone())
-        row = store_document(target,user,transaction=db)
-        saved = db.execute('SELECT id,title,body,revision FROM documents WHERE id=%s AND NOT deleted', (row['id'],)).fetchone()
-        if not saved or (saved['title'], saved['body']) != (title, body):
-            raise HTTPException(409, 'Die gespeicherte Notiz stimmt nicht mehr mit der Vorbereitung überein.')
-        return {**saved, 'created':not existed, 'url':'/?app=note&document='+str(saved['id'])}
 
 
 @tool("memory", writes=True, native=True)

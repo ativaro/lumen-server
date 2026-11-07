@@ -80,11 +80,16 @@ def source_options(project_id: UUID, kind: Literal['accounts','folders','calenda
             raise HTTPException(403,'Die Beobachtung benötigt ein bearbeitbares Projekt.')
         if project_app_access.REVISION in reader:
             lock(db,reader,'services' if kind=='services' else 'inbox')
-        if kind=='accounts':return inbox.accounts(reader)
-        if kind=='calendars':return calendar_shared.calendars(False,reader)
-        if kind=='tasks':return inbox.inbox_tasks(False,offset,reader)
-        if kind=='services':return [row for row in remote_mcp.connections(reader) if str(project_id) in row.get('project_ids',[])]
-        if account_id is None:raise HTTPException(422,'Bitte ein Mailkonto wählen.')
+        if kind=='accounts':
+            return inbox.accounts(reader)
+        if kind=='calendars':
+            return calendar_shared.calendars(False,reader)
+        if kind=='tasks':
+            return inbox.inbox_tasks(False,offset,reader)
+        if kind=='services':
+            return [row for row in remote_mcp.connections(reader) if str(project_id) in row.get('project_ids',[])]
+        if account_id is None:
+            raise HTTPException(422,'Bitte ein Mailkonto wählen.')
         return inbox.folders(account_id,reader)
 
 
@@ -873,15 +878,16 @@ def parse(text, sources):
 def lock_sources(db, task, routine):
     if routine['project_id']:
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("project:" + str(routine["project_id"]),))
-    for row in db.execute("""SELECT data_owner FROM documents WHERE id=ANY(%s::uuid[])
-        UNION SELECT data_owner FROM files WHERE id=ANY(%s::uuid[]) ORDER BY data_owner""",
-        (task["context_ids"], external.local_ids(routine['source_ids']))).fetchall():
-        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(row["data_owner"]),))
     for identity in sorted({str(s.calendar_id) for s in external.selections(routine['source_ids']) if isinstance(s, external.CalendarWindow)}):
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ('shared-calendar:' + identity,))
     accounts = [s.account_id for s in external.selections(routine['source_ids']) if isinstance(s, external.MailFolder)]
     if accounts:
         db.execute('SELECT id FROM mail_accounts WHERE id=ANY(%s::uuid[]) ORDER BY id FOR SHARE', (accounts,)).fetchall()
+
+    for row in db.execute("""SELECT data_owner FROM (SELECT data_owner FROM documents WHERE id=ANY(%s::uuid[])
+        UNION SELECT data_owner FROM files WHERE id=ANY(%s::uuid[])) d ORDER BY lumen_data_key(data_owner)""",
+        (task["context_ids"], external.local_ids(routine['source_ids']))).fetchall():
+        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(row["data_owner"]),))
 
 
 def record(db, task, evaluation):

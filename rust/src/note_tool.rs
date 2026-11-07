@@ -253,7 +253,7 @@ pub(crate) async fn search(call: &mut ToolCall) -> Result<Value, ApiError> {
     if args.query.chars().count() > 200 || !(0..=5000).contains(&args.offset) {
         return Err(invalid());
     }
-    let boundaries=sqlx::query("SELECT (data_owner).user_id AS owner,(data_owner).project_id AS project FROM (SELECT lumen_data_destinations() AS data_owner) d ORDER BY data_owner").fetch_all(call.request.connection()).await?;
+    let boundaries=sqlx::query("SELECT (data_owner).user_id AS owner,(data_owner).project_id AS project FROM (SELECT lumen_data_destinations() AS data_owner) d ORDER BY lumen_data_key(data_owner)").fetch_all(call.request.connection()).await?;
     for row in boundaries {
         sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))")
             .bind(Owner::row(&row)?.key())

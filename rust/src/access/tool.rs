@@ -90,6 +90,7 @@ impl Database {
         task: Uuid,
         call: Uuid,
         generation: i32,
+        note_write: bool,
     ) -> Result<ToolCall, ApiError> {
         let mut tx = self.transaction().await?;
         // Only identity is resolved before RLS, never file data or model-selected authority.
@@ -114,6 +115,26 @@ impl Database {
             .bind(actor.to_string())
             .execute(&mut *tx)
             .await?;
+        if note_write {
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+                .bind(format!("desktop-task:{task}"))
+                .execute(&mut *tx)
+                .await?;
+            let project: Option<Uuid> = sqlx::query_scalar("SELECT r.project_id FROM tasks t JOIN routines r ON r.id=t.routine_id WHERE t.id=$1 AND t.actor_id=$2 AND t.watch_snapshot IS NOT NULL AND t.watch_snapshot<>'{}'::jsonb")
+                .bind(task).bind(actor).fetch_optional(&mut *tx).await?.flatten();
+            if let Some(project) = project {
+                sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+                    .bind(format!("project:{project}"))
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            sqlx::query("SELECT lumen_lock_desktop_task($1,$2,false,NULL,NULL)")
+                .bind(task)
+                .bind(self.origin())
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
+        }
         let row = sqlx::query("SELECT c.name,c.arguments,t.data_owner::text AS destination,t.tool_device_id,t.routine_id,t.manual_run,t.routine_revision,t.tools_enabled,coalesce(t.engine_trace->'automation_origin','[]'::jsonb) AS automation_origin FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id WHERE c.id=$1 AND t.id=$2 AND c.actor_id=$3 AND t.actor_id=$3 AND c.data_owner=t.data_owner AND c.state='started' AND t.state='running' AND t.generation=$4 AND t.lease_until>clock_timestamp() FOR SHARE OF t,c")
             .bind(call).bind(task).bind(actor).bind(generation).fetch_optional(&mut *tx).await?.ok_or(INACTIVE)?;
         let tool: String = row.try_get("name")?;
@@ -280,6 +301,7 @@ impl ToolCall {
 
 fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static str]), ApiError> {
     Ok(match tool {
+        "lumen_notes_create" => ("memory", true, &["notes"]),
         "lumen_files_read" | "lumen_files_describe" => ("artifacts", false, &["tasks"]),
         "lumen_drive_pdf_export" => ("drive", true, &["drive"]),
         "lumen_server_translate" => ("tasks", false, &["translate"]),
