@@ -38,6 +38,7 @@ pub(crate) async fn history(
     let project = project.parse::<Uuid>().map_err(|_| invalid())?;
     let id = id.parse::<Uuid>().map_err(|_| invalid())?;
     let mut tx = project_collections::begin(&db, &headers, &Method::GET, &uri).await?;
+    project_collections::paired_tasks(&tx, &uri)?;
     project_collections::current(&mut tx, project).await?;
     let exists: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM project_items WHERE project_id=$1 AND id=$2)",

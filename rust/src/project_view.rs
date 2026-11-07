@@ -45,6 +45,10 @@ pub(crate) async fn overview(
 ) -> Result<Json<Value>, ApiError> {
     reject_retired_scope(&uri)?;
     let mut tx = project_collections::begin(&db, &headers, &Method::GET, &uri).await?;
+    let activity = uri.path().starts_with("/bridge/") && uri.path().ends_with("/activity");
+    if activity {
+        project_collections::paired_tasks(&tx, &uri)?;
+    }
     let id = Uuid::parse_str(&project).map_err(|_| invalid())?;
     let info = project_collections::current(&mut tx, id).await?;
     let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(p) FROM project_items p WHERE project_id=$1 ORDER BY created,id LIMIT 1001").bind(id).fetch_all(tx.connection()).await?;
@@ -87,7 +91,7 @@ pub(crate) async fn overview(
         .into_iter()
         .filter(|r| r["kind"] != "project")
         .collect::<Vec<_>>();
-    let result = if uri.path().starts_with("/bridge/") {
+    let result = if uri.path().starts_with("/bridge/") && !activity {
         let links:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('kind',kind,'resource_id',resource_id) FROM project_collection_links WHERE project_id=$1 AND kind IN ('file','note','conversation','task','project_task') ORDER BY kind,resource_id").bind(id).fetch_all(tx.connection()).await?;
         json!({"project_id":id,"role":info["role"],"project":project,"items":items,"links":links.into_iter().map(|r|r.0).collect::<Vec<_>>(),"collection_revision":info["revision"]})
     } else {
@@ -96,6 +100,18 @@ pub(crate) async fn overview(
         result["role"] = info["role"].clone();
         result["project"] = project;
         result["items"] = json!(items);
+        if activity {
+            for key in ["notes", "files"] {
+                if let Some(rows) = result[key].as_array_mut() {
+                    for row in rows {
+                        row.as_object_mut().ok_or_else(invalid)?.retain(|key, _| {
+                            matches!(key.as_str(), "id" | "title" | "name" | "revision")
+                        });
+                    }
+                }
+            }
+            result["members"] = json!(tx.project_people(id).await?.1);
+        }
         result
     };
     tx.commit().await?;

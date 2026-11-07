@@ -45,6 +45,16 @@ pub(crate) async fn current(tx: &mut RequestTransaction, id: Uuid) -> Result<Val
     Ok(crate::drive::public_row(result))
 }
 
+pub(crate) fn paired_tasks(tx: &RequestTransaction, uri: &Uri) -> Result<(), ApiError> {
+    if uri.path().starts_with("/bridge/") && !tx.session.capabilities.iter().any(|v| v == "tasks") {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Diese Gerätefähigkeit ist nicht freigegeben.",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) async fn writable(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
     let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',title,'notes',notes,'archived',archived,'revision',revision,'created',created,'updated',updated,'role',lumen_collection_role(id)) FROM project_collections WHERE id=$1 FOR UPDATE")
         .bind(id).fetch_optional(tx.connection()).await?;
