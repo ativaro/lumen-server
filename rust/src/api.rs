@@ -264,6 +264,11 @@ pub fn router(database: Database) -> Router {
                 .layer(axum::extract::DefaultBodyLimit::disable()),
         )
         .route(
+            "/api/drive/documents/export",
+            axum::routing::post(crate::document_export::create)
+                .layer(axum::extract::DefaultBodyLimit::disable()),
+        )
+        .route(
             "/api/drive/documents/status",
             axum::routing::get(crate::document_index::status),
         )

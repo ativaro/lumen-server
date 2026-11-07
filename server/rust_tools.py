@@ -17,7 +17,7 @@ def execute(task, name, arguments, call_id):
     from .desktop_app_tasks import lock
     from .service_tasks import guard
 
-    mode = "document-read" if name in ("lumen_files_read", "lumen_files_describe") else "tool"
+    mode = "document-read" if name in ("lumen_files_read", "lumen_files_describe") else "pdf-export" if name == "lumen_drive_pdf_export" else "tool"
     if not task.get("id"):
         from .assistant_tools import TOOLS
 
@@ -45,7 +45,7 @@ def execute(task, name, arguments, call_id):
         invocation = dict(task=str(task["id"]), call=str(call_id), generation=task["generation"])
         if mode == "document-read":
             invocation["attachment"] = next((ref for ref in task.get("attachments", []) if ref["kind"] == "file" and str(ref["id"]) == arguments["id"]), None)
-        if mode != "document-read":
+        if mode not in ("document-read", "pdf-export"):
             return _run(name, invocation, mode=mode)
     # Source reads release task locks during I/O so cancellation can commit.
     result = _run(name, invocation, mode=mode)
@@ -107,10 +107,10 @@ def _run(name, invocation, *, mode="tool"):
     env["LUMEN_DATABASE_URL"] = database_url(env["LUMEN_DATABASE_URL"])
     from .desktop_app_session import origin
     env["LUMEN_ORIGIN"] = origin()
-    if mode in ("photo-publish", "photo-import", "document-index", "document-read"):
+    if mode in ("photo-publish", "photo-import", "document-index", "document-read", "pdf-export"):
         invocation = {**invocation, "parent": os.getpid()}
-    if mode in ("document-index", "document-read"):
-        env.update(LUMEN_READER_PYTHON=os.getenv("LUMEN_READER_PYTHON", str(Path(sys.prefix)/"bin/python")),
+    if mode in ("document-index", "document-read", "pdf-export"):
+        env.update(LUMEN_READER_PYTHON=os.getenv("LUMEN_READER_PYTHON", sys.executable if mode == "pdf-export" else str(Path(sys.prefix)/"bin/python")),
                    LUMEN_READER_WORKER=os.getenv("LUMEN_READER_WORKER", str(Path(__file__).with_name("resource_portion_worker.py").resolve())))
     if mode == "photo-import":
         from .photos import binary as photo_binary
@@ -130,7 +130,7 @@ def _run(name, invocation, *, mode="tool"):
             stderr=diagnostics if diagnostics is not None else subprocess.DEVNULL,
             env=env,
             check=True,
-            timeout=None if mode == "photo-import" else 275 if mode in ("document-index", "document-read") else 260 if name == "lumen_drive_copy" or mode == "photo-publish" else 20,
+            timeout=None if mode == "photo-import" else 420 if mode == "pdf-export" else 275 if mode in ("document-index", "document-read") else 260 if name == "lumen_drive_copy" or mode == "photo-publish" else 20,
         )
         if diagnostics is not None:
             diagnostics.seek(0)

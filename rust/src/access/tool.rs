@@ -275,6 +275,7 @@ impl ToolCall {
 fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static str]), ApiError> {
     Ok(match tool {
         "lumen_files_read" | "lumen_files_describe" => ("artifacts", false, &["tasks"]),
+        "lumen_drive_pdf_export" => ("drive", true, &["drive"]),
         "lumen_reader_marks" => ("artifacts", false, &["artifacts"]),
         "lumen_files_search" | "lumen_drive_folders" => ("artifacts", false, &["drive"]),
         "lumen_drive_create_folder" => ("artifacts", false, &["drive", "photos"]),

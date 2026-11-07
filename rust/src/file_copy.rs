@@ -332,7 +332,7 @@ pub(crate) async fn copy_file(
     Ok(saved)
 }
 
-async fn publish_copy(
+pub(crate) async fn publish_copy(
     database: &Database,
     tx: &mut RequestTransaction,
     identity: Uuid,

@@ -1774,22 +1774,10 @@ def lumen_drive_create_folder(task, user, call_id, name: Title, parent_id: UUID 
     """Create an explicitly requested Lumen Drive folder in your account. Existing opted-in desktops receive it automatically. Does not move files or enable desktop synchronization."""
 
 
-@tool("drive", private=True, writes=True)
+@tool("drive", private=True, writes=True, native=True)
 def lumen_drive_pdf_export(task,user,call_id,plan:ExportPlan):
     """Execute the user's explicit PDF page recipe as a NEW personal Drive PDF. Never overwrites originals. sources contain current file IDs and metadata revisions from lumen_drive_info. pages is the exact output order: source is the zero-based index in sources, page is one-based, rotation is 0/90/180/270; omitted pages are excluded, repeated pages are duplicated. boxes are normalized top-left [x0,y0,x1,y1] redactions after rotation. Any redaction rasterizes the ENTIRE export into fresh objects, removing original hidden text, annotations, attachments and metadata. ocr=True adds a local searchable text layer from the sanitized pixels. Explain loss of selectable vector text/links on redaction and ask the user to choose exact redaction areas; never guess sensitive regions. Up to 20 sources, 64 MiB total, 2000 pages within time/output budgets. No model or cloud OCR is used. Link the returned file, disclose partial failure and never retry an uncertain write under a new ID."""
-    from .document_export import Export,export
-    from .context import ensure_file_audience
-    from .files import file_record
-    for source in plan.sources:
-        row=file_record(source.id,user)
-        with connection(user['id']) as db:
-            ensure_file_audience(db,row,task['data_owner'])
-    def check():
-        from .service_tasks import guard
-        with connection(task['actor_id']) as db:
-            guard(db,task['id'],user,task['generation'],('running',))
-    value=export(Export(**plan.model_dump(),operation_id=call_id),user,check)
-    return dict(value,open_url=f"/?app=reader&file={value['file']['id']}")
+
 
 
 @tool("drive", private=True, native=True)

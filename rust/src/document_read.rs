@@ -25,8 +25,27 @@ const MAX_TEXT: usize = 60000;
 const TIMEOUT: Duration = Duration::from_secs(150);
 const SCRATCH_PREFIX: &str = "lumen-rust-reader-";
 
-fn scratch(root: &Path) -> std::io::Result<(tempfile::TempDir, File)> {
+#[cfg(test)]
+mod scratch_tests {
+    #[test]
+    fn shared_processing_directory_is_private_before_content_is_created() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let (directory, _lease) = super::scratch(root.path()).unwrap();
+        assert_eq!(
+            std::fs::metadata(directory.path())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+    }
+}
+
+pub(crate) fn scratch(root: &Path) -> std::io::Result<(tempfile::TempDir, File)> {
     use rustix::fs::{FlockOperation, Mode, OFlags, flock, open};
+    use std::os::unix::fs::PermissionsExt;
     for entry in std::fs::read_dir(root)? {
         let entry = entry?;
         if !entry
@@ -70,6 +89,7 @@ fn scratch(root: &Path) -> std::io::Result<(tempfile::TempDir, File)> {
     let directory = tempfile::Builder::new()
         .prefix(SCRATCH_PREFIX)
         .tempdir_in(root)?;
+    std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))?;
     let lease = open(
         directory.path(),
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,

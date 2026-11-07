@@ -54,6 +54,7 @@ def rust_server(tmp_path, request):
             wait_ready()
             return previous, process.pid
         client.rust_restart = restart
+        client.rust_pid = lambda: process.pid
         try:
             wait_ready()
             yield client

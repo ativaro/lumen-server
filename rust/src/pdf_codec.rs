@@ -97,7 +97,20 @@ pub struct Output {
     pub pdf: Option<File>,
 }
 
+struct Phase(&'static str);
+impl Drop for Phase {
+    fn drop(&mut self) {
+        if self.0 != "complete" {
+            eprintln!(
+                "{{\"event\":\"pdf.codec_incomplete\",\"phase\":\"{}\"}}",
+                self.0
+            );
+        }
+    }
+}
+
 pub async fn process(root: &Path, request: &Value) -> Result<Output, ApiError> {
+    let mut phase = Phase("directory");
     use std::os::unix::fs::MetadataExt;
     let meta = root.symlink_metadata().map_err(|_| FAILED)?;
     if !root.is_absolute()
@@ -109,6 +122,7 @@ pub async fn process(root: &Path, request: &Value) -> Result<Output, ApiError> {
         return Err(FAILED);
     }
     let action = request["action"].as_str().ok_or_else(invalid)?;
+    phase.0 = "request";
     let expected: &[&str] = match action {
         "inspect" => &["action"],
         "write" => &["action", "manifest", "translations"],
@@ -125,11 +139,13 @@ pub async fn process(root: &Path, request: &Value) -> Result<Output, ApiError> {
     {
         return Err(invalid());
     }
+    phase.0 = "work";
     let work = root.join("work");
     let work_meta = work.symlink_metadata().map_err(|_| FAILED)?;
     if !work_meta.is_dir() || work_meta.uid() != meta.uid() || work_meta.mode() & 0o077 != 0 {
         return Err(FAILED);
     }
+    phase.0 = "sources";
     let mut sources = Vec::new();
     for entry in std::fs::read_dir(root).map_err(|_| FAILED)? {
         let entry = entry.map_err(|_| FAILED)?;
@@ -155,6 +171,7 @@ pub async fn process(root: &Path, request: &Value) -> Result<Output, ApiError> {
         }
         copies.push((path.clone(), digest(&path).await?));
     }
+    phase.0 = "bootstrap";
     let fonts = work.join("fonts.conf");
     // This directory is private, and the trusted launcher creates the fixed filename only once.
     let mut font_file = std::fs::OpenOptions::new()
@@ -216,6 +233,7 @@ pub async fn process(root: &Path, request: &Value) -> Result<Output, ApiError> {
         .env("FONTCONFIG_PATH", &work)
         .kill_on_drop(true);
     command.process_group(0);
+    phase.0 = "child";
     let mut child = command.spawn().map_err(|_| FAILED)?;
     let mut group = Group(Some(
         rustix::process::Pid::from_raw(child.id().ok_or(FAILED)? as i32).ok_or(FAILED)?,
@@ -229,6 +247,7 @@ pub async fn process(root: &Path, request: &Value) -> Result<Output, ApiError> {
     if !status.success() {
         return Err(FAILED);
     }
+    phase.0 = "report";
     output.rewind().map_err(|_| FAILED)?;
     let mut raw = Vec::new();
     output
@@ -242,11 +261,13 @@ pub async fn process(root: &Path, request: &Value) -> Result<Output, ApiError> {
     if !report.is_object() || report.get("path").is_some() {
         return Err(FAILED);
     }
+    phase.0 = "source_verification";
     for (path, hash) in copies {
         if digest(&path).await? != hash {
             return Err(FAILED);
         }
     }
+    phase.0 = "result";
     let pdf = if action == "inspect" {
         None
     } else {
@@ -263,6 +284,7 @@ pub async fn process(root: &Path, request: &Value) -> Result<Output, ApiError> {
         file.rewind().map_err(|_| FAILED)?;
         Some(file)
     };
+    phase.0 = "complete";
     Ok(Output { report, pdf })
 }
 

@@ -88,6 +88,23 @@ async fn refresh(
 }
 
 impl Database {
+    pub(crate) async fn pdf_processing_slot(
+        &self,
+    ) -> Result<Option<Transaction<'static, Postgres>>, Error> {
+        let mut tx = self.transaction().await?;
+        let allowed: bool = sqlx::query_scalar(
+            "SELECT pg_try_advisory_xact_lock(hashtextextended('compose-pdf-worker',0))",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        if !allowed {
+            return Ok(None);
+        }
+        sqlx::query("SET LOCAL idle_in_transaction_session_timeout=0")
+            .execute(&mut *tx)
+            .await?;
+        Ok(Some(tx))
+    }
     pub(crate) async fn document_input(
         &self,
         id: Uuid,
