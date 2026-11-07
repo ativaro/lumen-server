@@ -42,6 +42,9 @@ impl Database {
                 | "lumen_server_translate"
                 | "lumen_notes_read"
                 | "lumen_notes_search"
+                | "lumen_projects_list"
+                | "lumen_project_tasks"
+                | "lumen_project_task_read"
         ) {
             return Err(Error::Scope.into());
         }
@@ -68,7 +71,13 @@ impl Database {
             device,
             capability,
             areas,
-            name != "lumen_reader_marks",
+            !matches!(
+                name.as_str(),
+                "lumen_reader_marks"
+                    | "lumen_projects_list"
+                    | "lumen_project_tasks"
+                    | "lumen_project_task_read"
+            ),
         )
         .await?;
         let destination = crate::file_upload::Owner(actor, None).sql();
@@ -301,6 +310,12 @@ impl ToolCall {
 
 fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static str]), ApiError> {
     Ok(match tool {
+        "lumen_projects_list"
+        | "lumen_project_create"
+        | "lumen_project_update"
+        | "lumen_project_tasks"
+        | "lumen_project_task_read"
+        | "lumen_project_task_create" => ("projects", true, &["projects"]),
         "lumen_notes_create" => ("memory", true, &["notes"]),
         "lumen_files_read" | "lumen_files_describe" => ("artifacts", false, &["tasks"]),
         "lumen_drive_pdf_export" => ("drive", true, &["drive"]),

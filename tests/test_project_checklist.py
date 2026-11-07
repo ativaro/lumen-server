@@ -1,3 +1,4 @@
+from rust_tool_fixture import drive_tools as drive_tools
 from uuid import UUID, uuid4
 from datetime import datetime, timedelta, timezone
 from test_auth import account
@@ -164,10 +165,13 @@ def test_projects_desktop_window_uses_both_grants_for_code_and_preserves_plain_t
     assert fresh.post(base+'/action',json={'revision':item['revision'],'request_id':str(uuid4())}).status_code in (403,409)
 
 
-def test_llm_task_patch_preserves_link_and_newline_text():
+def test_llm_task_patch_preserves_link_and_newline_text(drive_tools):
     from server import assistant_tools
-    owner,user=account();project=collection(owner)['id'];context={'actor_id':user['id'],'id':None,'_project_chat':None}
-    created=assistant_tools.lumen_project_task_create(context,user,uuid4(),UUID(project),'Entscheidung vorbereiten')
+    from rust_tool_fixture import running, invoke
+    owner,user=account()
+    project=collection(owner)['id']
+    context=running(owner,user)
+    created=invoke(context,'lumen_project_task_create',{'project_id':project,'title':'Entscheidung vorbereiten'})
     saved=assistant_tools.lumen_project_task_update(context,user,uuid4(),UUID(project),created['id'],created['revision'],{'notes':'test\n\n\n\ntest1'})
     done=assistant_tools.lumen_project_task_update(context,user,uuid4(),UUID(project),created['id'],saved['revision'],{'done':True})
     assert done['notes']=='test\n\n\n\ntest1' and done['done']

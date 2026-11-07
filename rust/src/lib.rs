@@ -90,3 +90,5 @@ mod project_file_updates;
 mod project_watch;
 
 mod project_question;
+
+mod project_tool;

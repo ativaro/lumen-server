@@ -1,0 +1,64 @@
+"""Agent and MCP project metadata use the native dispatcher with persisted authority."""
+from server import assistant_tools
+from server.db import connection
+from test_auth import account
+from test_project_chat import setup,start,raw
+from test_project_checklist import task
+from test_project_sync import paired
+from rust_tool_fixture import drive_tools as drive_tools, running, receipt, invoke
+from test_rust_tools import direct
+
+
+def test_native_project_tools_create_edit_and_list_without_starting_jobs(drive_tools):
+    owner,user=account()
+    context=running(owner,user)
+    create_args={'title':'Native tool project','notes':'Original notes'}
+    call=receipt(context,'lumen_project_create',create_args)
+    result=direct(drive_tools,context,call)
+    assert 'result' in result,result
+    project=result['result']
+    assert project['id']==str(call)
+    assert direct(drive_tools,context,call)==result
+    changed=invoke(context,'lumen_project_update',{'project_id':project['id'],'revision':project['revision'],'title':project['title'],'notes':'Updated notes'})
+    assert changed['notes']=='Updated notes'
+    assert any(p['id']==project['id'] for p in invoke(context,'lumen_projects_list',{})['items'])
+    created=invoke(context,'lumen_project_task_create',{'project_id':project['id'],'title':'A checkbox'})
+    assert not created['done'] and created['last_action'] is None
+    assert invoke(context,'lumen_project_task_read',{'project_id':project['id'],'item_id':created['id']})==created
+    listing=invoke(context,'lumen_project_tasks',{'project_id':project['id']})
+    assert listing['items'][0]['id']==created['id'] and 'notes' not in listing['items'][0]
+    with connection() as db:
+        assert db.execute('SELECT count(*) AS n FROM tasks WHERE actor_id=%s',(user['id'],)).fetchone()['n']==1
+    assert all(assistant_tools.TOOLS[name]['native'] for name in ('lumen_projects_list','lumen_project_create','lumen_project_update','lumen_project_tasks','lumen_project_task_read','lumen_project_task_create'))
+
+
+def test_native_project_read_tools_recheck_current_pairing_and_scope(drive_tools):
+    owner,user,project,note=setup()
+    item=task(owner,project['id'])
+    context=raw(start(owner,owner.get('/api/project-collections/'+project['id']).json()['project']).json()['task']['id'])
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '2 minutes' WHERE id=%s",(context['id'],))
+    context=raw(context['id'])
+    own=receipt(context,'lumen_project_task_read',{'project_id':project['id'],'item_id':item['id']})
+    assert direct(drive_tools,context,own)['result']['id']==item['id']
+    forbidden=receipt(context,'lumen_project_create',{'title':'Not allowed in source conversation'})
+    assert direct(drive_tools,context,forbidden)['status']==403
+    native,device=paired(owner,['projects'])
+    from server.rust_tools import _run
+    result=_run('lumen_project_tasks',{'device':device['id'],'name':'lumen_project_tasks','arguments':{'project_id':project['id']}})
+    assert result['items'][0]['id']==item['id']
+    from server import mcp
+    from server.devices import token_user
+    marker=mcp.caller.set(token_user(native.headers['Authorization'].split(' ',1)[1]))
+    try:
+        assert mcp.lumen_server_projects()['items'][0]['id']==project['id']
+        assert mcp.lumen_server_project_tasks(project['id'])==result
+        assert mcp.lumen_server_project_task(project['id'],item['id'])['id']==item['id']
+    finally:
+        mcp.caller.reset(marker)
+    with connection() as db:
+        db.execute('UPDATE devices SET revoked=true WHERE id=%s',(device['id'],))
+    from fastapi import HTTPException
+    import pytest
+    with pytest.raises(HTTPException):
+        _run('lumen_project_tasks',{'device':device['id'],'name':'lumen_project_tasks','arguments':{'project_id':project['id']}})

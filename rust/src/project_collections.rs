@@ -218,15 +218,12 @@ async fn create_request(
     crate::telemetry::owned_request(async move {
         let _slot = _slot;
         let mut tx = begin(&db, &headers, &Method::POST, &uri).await?;
-    // A stable ID makes retries safe, including two first requests racing each other.
-    sqlx::query("INSERT INTO project_collections(id,owner_id,title,notes) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING")
-        .bind(body.id).bind(tx.session.id).bind(&body.title).bind(&body.notes).execute(tx.connection()).await?;
-    let result: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',title,'notes',notes,'archived',archived,'revision',revision,'created',created,'updated',updated,'role',lumen_collection_role(id)) FROM project_collections WHERE id=$1 AND owner_id=lumen_uid() AND title=$2 AND notes=$3")
-        .bind(body.id).bind(body.title).bind(body.notes).fetch_optional(tx.connection()).await?;
-    let result = crate::drive::public_row(result.ok_or(CONFLICT)?);
-    tx.commit().await?;
-    Ok(result)
-    }).await.map(Json)
+        let result = insert(&mut tx, body.id, &body.title, &body.notes).await?;
+        tx.commit().await?;
+        Ok(result)
+    })
+    .await
+    .map(Json)
 }
 
 pub(crate) fn offset(value: Option<&String>) -> Result<i64, ApiError> {
@@ -279,11 +276,44 @@ pub(crate) async fn list(
         Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid())?;
     let after = offset(params.get("offset"))?;
     let legacy = uri.path() == "/bridge/projects";
-    let limit = if legacy { 100 } else { 50 };
     let query = params.get("query").map(String::as_str).unwrap_or("");
     if !legacy && query.chars().count() > 200 {
         return Err(invalid());
     }
+    let result = list_values(&mut tx, query, after, legacy).await?;
+    tx.commit().await?;
+    Ok(Json(result))
+}
+
+pub(crate) async fn insert(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    title: &str,
+    notes: &str,
+) -> Result<Value, ApiError> {
+    let title = self::title(title)?;
+    if notes.chars().count() > 12000 || notes.contains('\0') {
+        return Err(invalid());
+    }
+    // A stable ID makes retries safe, including two first requests racing each other.
+    sqlx::query("INSERT INTO project_collections(id,owner_id,title,notes) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING")
+        .bind(id).bind(tx.session.id).bind(&title).bind(notes).execute(tx.connection()).await?;
+    let result: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',title,'notes',notes,'archived',archived,'revision',revision,'created',created,'updated',updated,'role',lumen_collection_role(id)) FROM project_collections WHERE id=$1 AND owner_id=lumen_uid() AND title=$2 AND notes=$3")
+        .bind(id).bind(title).bind(notes).fetch_optional(tx.connection()).await?;
+    let result = crate::drive::public_row(result.ok_or(CONFLICT)?);
+    Ok(result)
+}
+
+pub(crate) async fn list_values(
+    tx: &mut RequestTransaction,
+    query: &str,
+    after: i64,
+    legacy: bool,
+) -> Result<Value, ApiError> {
+    if query.chars().count() > 200 || !(0..=5000).contains(&after) {
+        return Err(invalid());
+    }
+    let limit = if legacy { 100 } else { 50 };
     let rows: Vec<SqlJson<Value>> = if legacy {
         sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',title,'owned',owner_id=lumen_uid(),'role',lumen_collection_role(id)) FROM project_collections ORDER BY created,id LIMIT 101 OFFSET $1").bind(after).fetch_all(tx.connection()).await?
     } else {
@@ -291,6 +321,5 @@ pub(crate) async fn list(
     };
     let next = (rows.len() > limit).then_some(after + limit as i64);
     let result = json!({"items":rows.into_iter().take(limit).map(crate::drive::public_row).collect::<Vec<_>>(),"next_offset":next});
-    tx.commit().await?;
-    Ok(Json(result))
+    Ok(result)
 }
