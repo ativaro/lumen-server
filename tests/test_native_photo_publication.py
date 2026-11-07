@@ -162,3 +162,17 @@ child.stdin.write(json.dumps(body).encode());child.stdin.close();child.wait()
         assert (
             db.execute("SELECT state FROM tasks WHERE id=%s", (task["id"],)).fetchone()["state"] == "running"
         )
+
+
+def test_native_publication_preserves_large_valid_source_dimensions(monkeypatch, tmp_path):
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    client, user = account()
+    source = upload(client, private_owner(user))
+    task = running_photo(client, source)
+    data = photo_jobs.process(task, lambda: None, lambda _: None)
+    # Publication retains original dimensions; image decoder budgets are qualified separately.
+    data["metadata"].update(width=100000, height=100)
+    photo_jobs.finish(task, data)
+    with connection() as db:
+        row = db.execute("SELECT width,height FROM photos WHERE file_id=%s", (source["id"],)).fetchone()
+        assert row == {"width": 100000, "height": 100}

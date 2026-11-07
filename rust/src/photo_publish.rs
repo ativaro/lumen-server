@@ -181,11 +181,11 @@ async fn preview(
         ))?;
     let width = data["width"]
         .as_i64()
-        .filter(|n| *n > 0 && *n <= 65536)
+        .filter(|n| *n > 0 && *n <= i64::from(i32::MAX))
         .ok_or(DAMAGED)?;
     let height = data["height"]
         .as_i64()
-        .filter(|n| *n > 0 && *n <= 65536)
+        .filter(|n| *n > 0 && *n <= i64::from(i32::MAX))
         .ok_or(DAMAGED)?;
     let task_id = Uuid::parse_str(task["id"].as_str().ok_or(DAMAGED)?).map_err(|_| DAMAGED)?;
     let generation = task["generation"].as_i64().ok_or(DAMAGED)?;

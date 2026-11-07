@@ -64,7 +64,7 @@ impl Database {
             .await?;
         tx.upload_quota(&owner, 0, crate::file_upload::quota()?)
             .await?;
-        let row:Json<Value>=sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t WHERE id=$1 AND actor_id=lumen_uid() AND state='running' AND generation=$2 AND lease_until>clock_timestamp() AND routine_id IS NULL AND parent_id IS NULL AND attachments='[]'::jsonb AND context_ids='[]'::jsonb AND service_refs='[]'::jsonb FOR UPDATE").bind(id).bind(generation).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::CONFLICT,"Auftrag abgebrochen oder Berechtigung entzogen."))?;
+        let row:Json<Value>=sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t WHERE id=$1 AND actor_id=lumen_uid() AND target='server' AND state='running' AND generation=$2 AND lease_until>clock_timestamp() AND routine_id IS NULL AND parent_id IS NULL AND attachments='[]'::jsonb AND context_ids='[]'::jsonb AND service_refs='[]'::jsonb FOR UPDATE").bind(id).bind(generation).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::CONFLICT,"Auftrag abgebrochen oder Berechtigung entzogen."))?;
         sqlx::query("SET LOCAL idle_in_transaction_session_timeout='250s'")
             .execute(tx.connection())
             .await?;
