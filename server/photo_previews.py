@@ -87,6 +87,7 @@ def tick():
               ORDER BY actor.id,priority,f.created,f.id
             ) chosen ORDER BY priority,last_scheduled NULLS FIRST,created,id LIMIT %s""", (analysis_ready(), 2 - len(active)),
         ).fetchall()
+        created = False
         for candidate in candidates:
             if candidate["actor_id"] in actors:
                 continue
@@ -114,6 +115,8 @@ def tick():
                         task = analysis_task(db, photo, user, key='photo-auto-analysis:' + str(uuid4()), background=True)
                     if task["photo_background"]:
                         actors.add(user["id"])
+                        created = True
             except HTTPException:
                 # Source rights or library availability may change after candidate selection.
                 logging.getLogger("lumen.photos").info("photo.preview.skipped file_id=%s", candidate["id"])
+        return created

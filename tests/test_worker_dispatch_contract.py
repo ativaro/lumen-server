@@ -137,7 +137,7 @@ def dispatch_once(state):
         n
         for n in ast.parse((root / "server/worker.py").read_text()).body
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and n.name in ("dispatch", "_dispatch_pending", "_enqueue", "_queue_receipt")
+        and n.name in ("dispatch", "_dispatch_pending", "_dispatch_outbox", "_enqueue", "_queue_receipt")
         or isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id=="PENDING_TASKS" for t in n.targets)
     ]
     package = types.ModuleType("dispatch_audit")

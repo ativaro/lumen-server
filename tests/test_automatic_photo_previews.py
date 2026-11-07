@@ -159,6 +159,22 @@ def test_automatic_and_interactive_queues_do_not_block_each_other(monkeypatch):
     }
 
 
+def test_background_previews_reach_queue_without_another_periodic_dispatch():
+    client, user = account()
+    first = upload(client, private_owner(user))
+    upload(client, private_owner(user), "Next.png")
+    with connection() as db:
+        db.execute(worker.queue.schema_manager.get_schema())
+    worker._dispatch_ready_photos()
+    worker._dispatch_ready_photos()
+    initial = attempts()
+    assert len(initial) == 1 and str(initial[0]["media_file"]) == first["id"]
+    with connection() as db:
+        rows = db.execute("SELECT queue_name,args FROM procrastinate_jobs").fetchall()
+        assert rows == [{"queue_name": "photo-previews", "args": {"task_id": str(initial[0]["id"]), "generation": 1}}]
+        assert db.execute("SELECT queued FROM outbox WHERE task_id=%s", (initial[0]["id"],)).fetchone()["queued"]
+
+
 def test_tick_has_global_and_per_user_bounds():
     photos = []
     for _ in range(3):

@@ -63,7 +63,10 @@ def process(task, check, progress):
                         original(row["id"], user, task["data_owner"])
                         if time.monotonic() - began > timeout:
                             raise RuntimeError("Die Bildverarbeitung hat das Zeitlimit erreicht.")
-                        time.sleep(0.2)
+                        try:
+                            child.wait(timeout=0.2)
+                        except subprocess.TimeoutExpired:
+                            pass
                     check()
                 finally:
                     if child.poll() is None:

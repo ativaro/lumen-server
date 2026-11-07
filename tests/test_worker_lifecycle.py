@@ -60,6 +60,7 @@ def test_worker_owns_model_until_all_jobs_and_pool_stop(monkeypatch, tmp_path, f
     monkeypatch.setattr(worker, "connection", connection)
     monkeypatch.setattr(worker.queue, "open_async", pool)
     monkeypatch.setattr(worker, "dispatch", lambda: job("dispatch"))
+    monkeypatch.setattr(worker, "dispatch_photos", lambda: job("photos-scheduler"))
     monkeypatch.setattr(worker.queue, "run_worker_async", lambda *, queues, **kw: job(queues[0]))
     if failure:
         with pytest.raises(RuntimeError, match="worker failed"):

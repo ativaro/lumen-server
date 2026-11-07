@@ -6,6 +6,7 @@ import json
 import logging
 import os
 from datetime import datetime, timezone
+from functools import partial
 import procrastinate
 from fastapi import HTTPException
 from .db import connection, migrate
@@ -18,6 +19,8 @@ from . import desktop_app_tasks
 queue = procrastinate.App(connector=procrastinate.PsycopgConnector(conninfo=os.environ["LUMEN_DATABASE_URL"]))
 # Dispatch owns a synchronous transaction even while the worker's async pool is open.
 _dispatch_queue = procrastinate.App(connector=procrastinate.SyncPsycopgConnector())
+
+_wake_photo_scheduler = None
 
 
 @queue.task(name="lumen.watch.capture")
@@ -564,6 +567,9 @@ def execute(task_id, generation=1):
             ).fetchone()
             if paused:
                 event(db, paused["data_owner"], "task.changed", {"id": str(task_id)})
+        wake = _wake_photo_scheduler
+        if task.get("photo_background") and wake is not None:
+            wake()
 
 
 def recover_expired(db):
@@ -685,6 +691,39 @@ PENDING_TASKS = """SELECT o.task_id,t.generation FROM outbox o JOIN tasks t ON t
                 ORDER BY t.created,t.id FOR UPDATE OF o SKIP LOCKED LIMIT 20"""
 
 
+def _dispatch_outbox(db):
+    for row in db.execute(PENDING_TASKS).fetchall():
+        _enqueue(db, row)
+
+
+def _dispatch_ready_photos():
+    from .photo_previews import tick
+    if tick():
+        with connection() as db:
+            _dispatch_outbox(db)
+
+
+async def dispatch_photos():
+    global _wake_photo_scheduler
+    loop = asyncio.get_running_loop()
+    wake = asyncio.Event()
+    _wake_photo_scheduler = partial(loop.call_soon_threadsafe, wake.set)
+    try:
+        while True:
+            wake.clear()
+            active = asyncio.create_task(asyncio.to_thread(_dispatch_ready_photos))
+            try:
+                await asyncio.shield(active)
+            finally:
+                await active
+            try:
+                await asyncio.wait_for(wake.wait(), timeout=2)
+            except TimeoutError:
+                pass  # Discover uploads even if nobody has opened Photos.
+    finally:
+        _wake_photo_scheduler = None
+
+
 def _dispatch_pending():
     with connection() as db:
         db.execute(
@@ -706,9 +745,7 @@ def _dispatch_pending():
         db.execute(
             "UPDATE tasks SET state='interrupted',error='Die Frist für die Desktop-Übergabe ist abgelaufen.',revision=revision+1 WHERE state='waiting_device' AND expires<now()"
         )
-        pending = db.execute(PENDING_TASKS).fetchall()
-        for row in pending:
-            _enqueue(db, row)
+        _dispatch_outbox(db)
         recover_expired(db)
         from .vault_remote_unlock import cleanup as cleanup_vault_unlocks
 
@@ -741,9 +778,6 @@ async def dispatch():
             from .code_block_triggers import tick as block_tick
 
             await asyncio.to_thread(block_tick)
-            from .photo_previews import tick as photo_tick
-
-            await asyncio.to_thread(photo_tick)
         except ImportError:
             pass
         storage_tick += 1
@@ -771,6 +805,7 @@ async def main():
                 await queue.schema_manager.apply_schema_async()
             running = [
                 asyncio.create_task(dispatch()),
+                asyncio.create_task(dispatch_photos()),
                 asyncio.create_task(
                     queue.run_worker_async(
                         queues=["default"],
