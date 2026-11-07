@@ -87,7 +87,7 @@ pub(crate) async fn browse(
         AND ($3!='shared' OR (f.data_owner).user_id<>lumen_uid())
         AND ($3!='favorites' OR EXISTS(SELECT 1 FROM file_favorites v WHERE v.family=f.family AND v.user_id=lumen_uid()))
         AND ($4='all' OR (f.mime LIKE 'image/%')=($4='images'))
-        AND (f.name ILIKE $5 OR ($6 AND f.id IN(SELECT s.file_id FROM document_sections s WHERE s.search @@ websearch_to_tsquery('simple',$7))))
+        AND (f.name ILIKE $5 OR ($6 AND f.id IN(SELECT s.file_id FROM document_sections s JOIN document_preparations p ON p.file_id=s.file_id JOIN files d ON d.id=s.file_id WHERE p.reader=3 AND p.resume->'revision'=to_jsonb(d.revision) AND s.search @@ websearch_to_tsquery('simple',$7))))
         AND (NOT $8 OR NOT lumen_photo_contains(f.data_owner,f.folder_id))
         ORDER BY "#,
     );
@@ -485,7 +485,7 @@ pub(crate) async fn search_files(
             .replace('_', "\\_")
     );
     let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(r#"SELECT to_jsonb(page) FROM (SELECT id,name,mime,size,version,revision,folder_id,updated FROM files
-        WHERE current AND NOT trashed AND purpose='user' AND (name ILIKE $1 OR id IN(SELECT s.file_id FROM document_sections s WHERE s.search @@ websearch_to_tsquery('simple',$2)))
+        WHERE current AND NOT trashed AND purpose='user' AND (name ILIKE $1 OR id IN(SELECT s.file_id FROM document_sections s JOIN document_preparations p ON p.file_id=s.file_id JOIN files d ON d.id=s.file_id WHERE p.reader=3 AND p.resume->'revision'=to_jsonb(d.revision) AND s.search @@ websearch_to_tsquery('simple',$2)))
         AND ($4::text[] IS NULL OR data_owner=ANY(ARRAY(SELECT unnest($4::text[])::lumen_data_owner)))
         AND (NOT $5 OR NOT lumen_photo_contains(data_owner,folder_id))
         AND ($6::uuid IS NULL OR folder_id=$6)
@@ -529,8 +529,9 @@ async fn matches(
 ) -> Result<Vec<Value>, ApiError> {
     let rows = sqlx::query(
         r#"WITH hits AS (
-        SELECT *,row_number() OVER(PARTITION BY file_id ORDER BY offset_start) AS position
-        FROM document_sections WHERE file_id=ANY($1) AND search @@ websearch_to_tsquery('simple',$2)
+        SELECT s.*,row_number() OVER(PARTITION BY s.file_id ORDER BY s.offset_start) AS position
+        FROM document_sections s JOIN document_preparations p ON p.file_id=s.file_id JOIN files f ON f.id=s.file_id
+        WHERE p.reader=3 AND p.resume->'revision'=to_jsonb(f.revision) AND s.file_id=ANY($1) AND s.search @@ websearch_to_tsquery('simple',$2)
     ) SELECT s.file_id,s.offset_start,coalesce(b.location,'{}') AS location,
       ts_headline('simple',s.payload->>'text',websearch_to_tsquery('simple',$2),
                   'StartSel="", StopSel="", MaxWords=28, MinWords=10') AS snippet

@@ -280,6 +280,10 @@ pub fn router(database: Database) -> Router {
             axum::routing::get(crate::document_index::search),
         )
         .route(
+            "/api/drive/documents/{identity}/content",
+            axum::routing::get(crate::document_index::content),
+        )
+        .route(
             "/api/files/{identity}/marks",
             axum::routing::get(crate::reader_marks::read).post(crate::reader_marks::edit),
         )

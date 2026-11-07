@@ -2,7 +2,7 @@
 use std::{
     fs::File,
     io::{Read, Seek},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Stdio,
     time::{Duration, Instant},
 };
@@ -15,7 +15,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::{io::AsyncWriteExt, process::Command, sync::Semaphore};
+use tokio::{io::AsyncWriteExt, process::Command};
 use tokio_stream::StreamExt;
 
 use crate::{access::Database, api::ApiError};
@@ -23,16 +23,11 @@ use crate::{access::Database, api::ApiError};
 const SOURCE_LIMIT: u64 = 512 * 1024 * 1024;
 const MAX_TEXT: usize = 60000;
 const TIMEOUT: Duration = Duration::from_secs(150);
-static SLOTS: Semaphore = Semaphore::const_new(2);
 const SCRATCH_PREFIX: &str = "lumen-rust-reader-";
 
-fn scratch() -> std::io::Result<(tempfile::TempDir, File)> {
+fn scratch(root: &Path) -> std::io::Result<(tempfile::TempDir, File)> {
     use rustix::fs::{FlockOperation, Mode, OFlags, flock, open};
-    let root = PathBuf::from(
-        std::env::var_os("LUMEN_COMPOSE_SCRATCH")
-            .ok_or_else(|| std::io::Error::other("Missing scratch volume"))?,
-    );
-    for entry in std::fs::read_dir(&root)? {
+    for entry in std::fs::read_dir(root)? {
         let entry = entry?;
         if !entry
             .file_name()
@@ -74,7 +69,7 @@ fn scratch() -> std::io::Result<(tempfile::TempDir, File)> {
     }
     let directory = tempfile::Builder::new()
         .prefix(SCRATCH_PREFIX)
-        .tempdir_in(&root)?;
+        .tempdir_in(root)?;
     let lease = open(
         directory.path(),
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
@@ -116,7 +111,7 @@ fn format(input: &str) -> Result<&str, ApiError> {
     })
 }
 
-fn detail(code: &str) -> &'static str {
+pub(crate) fn detail(code: &str) -> &'static str {
     match code {
         "password_required" => {
             "Diese Datei benötigt ein Öffnungspasswort. Der Dokumentleser hat keinen Zugriff auf dieses Passwort."
@@ -139,9 +134,27 @@ fn detail(code: &str) -> &'static str {
     }
 }
 
-async fn decode(mut source: File, format: &str, offset: u64) -> Result<Value, &'static str> {
+pub(crate) async fn decode(
+    mut source: File,
+    format: &str,
+    offset: u64,
+    page: Option<u32>,
+    resume: Option<Value>,
+    root: &Path,
+) -> Result<Value, &'static str> {
+    if page.is_some_and(|p| p == 0 || offset != 0 || !matches!(format, "pdf" | "image")) {
+        return Err("parse_failed");
+    }
+    if let Some(value) = resume.as_ref()
+        && (format != "pdf"
+            || value.as_object().is_none_or(|v| v.len() != 2)
+            || value["page"].as_u64().is_none()
+            || value["base"].as_u64().is_none_or(|v| v > offset))
+    {
+        return Err("parse_failed");
+    }
     let unavailable = |_| "parser_unavailable";
-    let (scratch, _lease) = scratch().map_err(unavailable)?;
+    let (scratch, _lease) = scratch(root).map_err(unavailable)?;
     let mut output = tempfile::tempfile_in(scratch.path()).map_err(unavailable)?;
     source.rewind().map_err(unavailable)?;
     let python = PathBuf::from(
@@ -161,7 +174,11 @@ async fn decode(mut source: File, format: &str, offset: u64) -> Result<Value, &'
         .arg(format)
         .arg(offset.to_string())
         .arg(scratch.path())
-        .args(["-", "{}"])
+        .arg(page.map_or_else(|| "-".into(), |p| p.to_string()))
+        .arg(
+            serde_json::to_string(&resume.unwrap_or_else(|| json!({})))
+                .map_err(|_| "parse_failed")?,
+        )
         .arg(std::process::id().to_string())
         .stdin(source)
         .stdout(output.try_clone().map_err(unavailable)?)
@@ -214,20 +231,43 @@ async fn decode(mut source: File, format: &str, offset: u64) -> Result<Value, &'
     }
     let text = value["text"].as_str().ok_or("parse_failed")?;
     let length = text.chars().count();
+    let end = offset.checked_add(length as u64).ok_or("parse_failed")?;
     if length > MAX_TEXT
         || text.contains('\0')
         || value.get("next_offset").is_none()
         || (!value["next_offset"].is_null()
             && (length == 0 || value["next_offset"].as_u64() != offset.checked_add(length as u64)))
-        || value.get("_image").is_some()
     {
         return Err("parse_failed");
     }
-    Ok(
-        json!({"text":text,"next_offset":value["next_offset"],"truncated":!value["next_offset"].is_null(),
+    let mut result = json!({"text":text,"next_offset":value["next_offset"],"truncated":!value["next_offset"].is_null(),
         "blocks":value.get("blocks").cloned().unwrap_or_else(|| json!([])),
-        "coverage":value.get("coverage").cloned().unwrap_or_else(|| json!({}))}),
-    )
+        "coverage":value.get("coverage").cloned().unwrap_or_else(|| json!({}))});
+    if let Some(bookmark) = value.get("_resume").filter(|v| !v.is_null()) {
+        if format != "pdf"
+            || bookmark.as_object().is_none_or(|v| v.len() != 2)
+            || bookmark["page"].as_u64().is_none()
+            || bookmark["base"].as_u64().is_none_or(|v| v > end)
+        {
+            return Err("parse_failed");
+        }
+        result["_resume"] = bookmark.clone();
+    }
+    if let Some(image) = value.get("_image") {
+        use base64::Engine;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(image["data"].as_str().ok_or("parse_failed")?)
+            .map_err(|_| "parse_failed")?;
+        if page.is_none()
+            || image["mime_type"] != "image/jpeg"
+            || bytes.len() > 90000
+            || !bytes.starts_with(b"\xff\xd8")
+        {
+            return Err("parse_failed");
+        }
+        result["_image"] = image.clone();
+    }
+    Ok(result)
 }
 
 pub(crate) async fn read(
@@ -243,7 +283,7 @@ pub(crate) async fn read(
     let Query(input) =
         Query::<Input>::try_from_uri(request.uri()).map_err(|_| crate::api::invalid())?;
     let format = format(&input.format)?.to_owned();
-    let slot = SLOTS.try_acquire().map_err(|_| {
+    let slot = database.pdf_read_slot().await?.ok_or({
         ApiError(
             StatusCode::SERVICE_UNAVAILABLE,
             "Der Dokumentleser ist beschäftigt. Bitte den Leseaufruf gleich erneut versuchen.",
@@ -301,7 +341,13 @@ pub(crate) async fn read(
         .await?;
     let reading = json!({"supported":true,"inspectable":true,"readable":null,"format":format,
         "limits":{"characters":MAX_TEXT,"source_bytes":SOURCE_LIMIT,"seconds":150,"memory_bytes":1536 * 1024 * 1024,"paginated":true},"reason":""});
-    let parsed = decode(source, &format, input.offset).await;
+    let root = PathBuf::from(std::env::var_os("LUMEN_COMPOSE_SCRATCH").ok_or({
+        ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Der Verarbeitungsbereich ist nicht erreichbar.",
+        )
+    })?);
+    let parsed = decode(source, &format, input.offset, None, None, &root).await;
     drop(slot);
     database
         .begin_device(&headers, "drive")
@@ -310,6 +356,10 @@ pub(crate) async fn read(
         .await?;
     Ok(match parsed {
         Ok(mut result) => {
+            result
+                .as_object_mut()
+                .expect("decoder result object")
+                .remove("_resume");
             result["reading"] = reading;
             Json(result).into_response()
         }

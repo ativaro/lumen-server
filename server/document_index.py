@@ -13,7 +13,7 @@ from .db import connection
 from .auth import current_user
 from .resource_text import capability
 
-VERSION = 2
+VERSION = 3
 FILE_BUDGET = 2 * 1024**2
 ACCOUNT_BUDGET = 128 * 1024**2
 
@@ -21,9 +21,10 @@ ACCOUNT_BUDGET = 128 * 1024**2
 def matches(db, identities, query):
     rows = db.execute(
         """WITH hits AS (
-          SELECT *,row_number() OVER(PARTITION BY file_id ORDER BY offset_start) AS position
-          FROM document_sections WHERE file_id=ANY(%s::uuid[])
-          AND search @@ websearch_to_tsquery('simple',%s)
+          SELECT s.*,row_number() OVER(PARTITION BY s.file_id ORDER BY s.offset_start) AS position
+          FROM document_sections s JOIN document_preparations p ON p.file_id=s.file_id JOIN files f ON f.id=s.file_id
+          WHERE p.reader=3 AND p.resume->'revision'=to_jsonb(f.revision) AND s.file_id=ANY(%s::uuid[])
+          AND s.search @@ websearch_to_tsquery('simple',%s)
         ) SELECT s.file_id,s.offset_start,coalesce(b.location,'{}') AS location,
         ts_headline('simple',s.payload->>'text',websearch_to_tsquery('simple',%s),
                     'StartSel="", StopSel="", MaxWords=28, MinWords=10') AS snippet
@@ -62,9 +63,9 @@ def portion(db, row, offset):
     value = db.execute(
         """SELECT s.payload FROM document_sections s
         JOIN document_preparations p ON p.file_id=s.file_id
-        WHERE s.file_id=%s AND s.offset_start=%s AND p.reader=%s AND p.version=%s
+        WHERE p.resume->>'format'=%s AND s.file_id=%s AND s.offset_start=%s AND p.reader=%s AND p.version=%s
         AND p.sha256 IS NOT DISTINCT FROM %s""",
-        (row["id"], offset, VERSION, row["version"], row["sha256"]),
+        (capability(row)["format"], row["id"], offset, VERSION, row["version"], row["sha256"]),
     ).fetchone()
     return value["payload"] if value else None
 
@@ -88,29 +89,34 @@ def prepare(identity, offset=0):
         ).fetchone()
         if not row or not row["active"] or not enabled(db, row["data_owner"].user_id):
             return
+        supported = capability(row)
         old = db.execute("SELECT * FROM document_preparations WHERE file_id=%s", (identity,)).fetchone()
-        if old and (old["version"], old["sha256"], old["reader"]) != (row["version"], row["sha256"], VERSION):
+        if old and ((old["version"], old["sha256"], old["reader"]) != (row["version"], row["sha256"], VERSION)
+                    or (old["resume"] or {}).get("format") != supported["format"]):
             db.execute("DELETE FROM document_preparations WHERE file_id=%s", (identity,))
             old = None
+        if old and old["resume"].get("revision") != row["revision"]:
+            old["resume"]["revision"] = row["revision"]
+            db.execute("UPDATE document_preparations SET resume=%s WHERE file_id=%s", (Jsonb(old["resume"]), identity))
         if old and (old["state"] not in ("queued", "partial") or old["next_offset"] != offset):
             return
         if not old and offset:
             return
-        supported = capability(row)
         db.execute(
-            """INSERT INTO document_preparations(file_id,version,sha256,reader,state)
-            VALUES(%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
+            """INSERT INTO document_preparations(file_id,version,sha256,reader,state,resume)
+            VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
             (
                 identity,
                 row["version"],
                 row["sha256"],
                 VERSION,
                 "queued" if supported["supported"] else "unsupported",
+                Jsonb(dict(format=supported["format"], revision=row["revision"], bookmark=None)),
             ),
         )
         if not supported["supported"]:
             return
-        resume = old["resume"] if old else None
+        resume = old["resume"].get("bookmark") if old else None
     try:
         value = file_portion(row, supported["format"], offset, resume=resume)
     except (HTTPException, OSError, ValueError) as error:
@@ -152,6 +158,7 @@ def prepare(identity, offset=0):
             or not state
             or not enabled(db, row["data_owner"].user_id)
             or any(current[k] != row[k] for k in ("version", "sha256", "data_owner"))
+            or capability(current)["format"] != supported["format"]
             or state["next_offset"] != offset
             or state["reader"] != VERSION
         ):
@@ -179,7 +186,7 @@ def prepare(identity, offset=0):
                 (
                     "complete" if value["next_offset"] is None else "partial",
                     value["next_offset"] or offset,
-                    Jsonb(bookmark),
+                    Jsonb(dict(format=supported["format"], revision=current["revision"], bookmark=bookmark)),
                     size,
                     identity,
                 ),
@@ -204,21 +211,28 @@ def enqueue(db, queue):
         LEFT JOIN document_preferences c ON c.user_id=u.id
         WHERE f.current AND NOT f.trashed AND f.purpose='user' AND u.active
         AND NOT lumen_photo_contains(f.data_owner,f.folder_id) AND coalesce(c.enabled,true)
-        AND (p.file_id IS NULL OR p.reader!=%s) ORDER BY f.created,f.id LIMIT 20""",
+        AND (p.file_id IS NULL OR p.reader!=%s OR p.resume->'revision' IS DISTINCT FROM to_jsonb(f.revision)) ORDER BY f.created,f.id LIMIT 20""",
         (VERSION,),
     ).fetchall()
     for row in fresh:
-        if db.execute("SELECT reader FROM document_preparations WHERE file_id=%s", (row["id"],)).fetchone():
+        old = db.execute("SELECT * FROM document_preparations WHERE file_id=%s FOR UPDATE", (row["id"],)).fetchone()
+        supported = capability(row)
+        if old and (old["reader"], old["version"], old["sha256"], (old["resume"] or {}).get("format")) == (VERSION, row["version"], row["sha256"], supported["format"]):
+            old["resume"]["revision"] = row["revision"]
+            db.execute("UPDATE document_preparations SET resume=%s WHERE file_id=%s", (Jsonb(old["resume"]), row["id"]))
+            continue
+        if old:
             db.execute("DELETE FROM document_preparations WHERE file_id=%s", (row["id"],))
         db.execute(
-            """INSERT INTO document_preparations(file_id,version,sha256,reader,state)
-            VALUES(%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
+            """INSERT INTO document_preparations(file_id,version,sha256,reader,state,resume)
+            VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
             (
                 row["id"],
                 row["version"],
                 row["sha256"],
                 VERSION,
                 "queued" if capability(row)["supported"] else "unsupported",
+                Jsonb(dict(format=capability(row)["format"], revision=row["revision"], bookmark=None)),
             ),
         )
     pending = db.execute(
@@ -256,12 +270,12 @@ def mobile_lock(db, user):
 def status(user=Depends(current_user)):
     with connection(user["id"]) as db:
         mobile_lock(db, user)
-        counts = db.execute("""SELECT coalesce(p.state,'queued') AS state,count(*) AS count,
+        counts = db.execute("""SELECT CASE WHEN p.reader=3 AND p.resume->'revision'=to_jsonb(f.revision) THEN p.state ELSE 'queued' END AS state,count(*) AS count,
             coalesce(sum(p.bytes),0) AS bytes FROM files f
             LEFT JOIN document_preparations p ON p.file_id=f.id
             WHERE f.current AND NOT f.trashed AND f.purpose='user'
             AND NOT lumen_photo_contains(f.data_owner,f.folder_id)
-            GROUP BY coalesce(p.state,'queued')""").fetchall()
+            GROUP BY CASE WHEN p.reader=3 AND p.resume->'revision'=to_jsonb(f.revision) THEN p.state ELSE 'queued' END""").fetchall()
         return dict(
             enabled=enabled(db, user["id"]),
             states=counts,

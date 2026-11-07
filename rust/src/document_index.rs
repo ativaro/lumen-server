@@ -5,14 +5,17 @@ use crate::{
 };
 use axum::{
     Json,
-    extract::{Query, Request, State},
-    http::{HeaderMap, Method, Uri},
+    extract::{Path, Query, Request, State},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, Uri},
+    response::{IntoResponse, Response},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
 use std::collections::HashMap;
 use uuid::Uuid;
+
+pub(crate) const VERSION: i32 = 3;
 
 pub(crate) const FILE_BUDGET: i64 = 2 * 1024 * 1024;
 pub(crate) const ACCOUNT_BUDGET: i64 = 128 * 1024 * 1024;
@@ -46,7 +49,7 @@ pub(crate) async fn status(
         .begin(&headers, &Method::GET, Scope::Area("drive"))
         .await?;
     let enabled = enabled(&mut tx).await?;
-    let rows=sqlx::query_scalar::<_,SqlJson<Value>>("SELECT jsonb_build_object('state',coalesce(p.state,'queued'),'count',count(*),'bytes',coalesce(sum(p.bytes),0)) FROM files f LEFT JOIN document_preparations p ON p.file_id=f.id WHERE f.current AND NOT f.trashed AND f.purpose='user' AND NOT lumen_photo_contains(f.data_owner,f.folder_id) GROUP BY coalesce(p.state,'queued')")
+    let rows=sqlx::query_scalar::<_,SqlJson<Value>>("SELECT jsonb_build_object('state',CASE WHEN p.reader=3 AND p.resume->'revision'=to_jsonb(f.revision) THEN p.state ELSE 'queued' END,'count',count(*),'bytes',coalesce(sum(p.bytes),0)) FROM files f LEFT JOIN document_preparations p ON p.file_id=f.id WHERE f.current AND NOT f.trashed AND f.purpose='user' AND NOT lumen_photo_contains(f.data_owner,f.folder_id) GROUP BY CASE WHEN p.reader=3 AND p.resume->'revision'=to_jsonb(f.revision) THEN p.state ELSE 'queued' END")
         .fetch_all(tx.connection()).await?;
     tx.commit().await?;
     Ok(Json(
@@ -127,4 +130,137 @@ pub(crate) async fn search(
     let result = crate::drive::search_files(&mut tx, query, offset, None, folder).await?;
     tx.commit().await?;
     Ok(Json(result))
+}
+
+async fn source(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    version: i64,
+    origin: &str,
+) -> Result<Value, ApiError> {
+    crate::file_read::authorize(tx, id, false).await?;
+    let binding = crate::file_read::binding(tx, id).await?;
+    let (row, _) = crate::file_read::file(tx, id, binding, origin).await?;
+    if row["purpose"] != "user" {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Diese Datei gehört zu einer Lumen-App. Für Änderungen zuerst in Drive speichern.",
+        ));
+    }
+    if row["current"] != true || row["trashed"] != false {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "Diese Dateifassung ist nicht mehr verfügbar.",
+        ));
+    }
+    if row["version"] != version {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Die Dateiversion stimmt nicht überein.",
+        ));
+    }
+    Ok(row)
+}
+
+pub(crate) async fn content(
+    State(db): State<Database>,
+    Path(identity): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    reject_retired_scope(&uri)?;
+    let id = Uuid::parse_str(&identity).map_err(|_| invalid())?;
+    let Query(params) =
+        Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid())?;
+    let version = params
+        .get("revision")
+        .ok_or_else(invalid)?
+        .parse::<i64>()
+        .map_err(|_| invalid())?;
+    let offset = params
+        .get("offset")
+        .map(|v| v.parse::<u64>())
+        .transpose()
+        .map_err(|_| invalid())?
+        .unwrap_or(0);
+    let page = params
+        .get("page")
+        .map(|v| v.parse::<u32>())
+        .transpose()
+        .map_err(|_| invalid())?;
+    if version < 1 || page.is_some_and(|v| !(1..=2000).contains(&v)) {
+        return Err(invalid());
+    }
+    if page.is_some() && offset != 0 {
+        return Err(ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Eine Bildansicht beginnt am Seitenanfang.",
+        ));
+    }
+    let mut tx = db
+        .begin(&headers, &Method::GET, Scope::Area("drive"))
+        .await?;
+    let row = source(&mut tx, id, version, db.origin()).await?;
+    let reading = crate::document_source::capability(&row);
+    if !reading.supported {
+        return Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY, reading.reason));
+    }
+    if page.is_some() && !matches!(reading.format, "pdf" | "image") {
+        return Err(ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Seitenansichten benötigen PDF/Bild, page ab 1 und offset 0.",
+        ));
+    }
+    let prepared: Option<SqlJson<Value>> = if page.is_none() && offset <= i32::MAX as u64 {
+        sqlx::query_scalar("SELECT s.payload FROM document_sections s JOIN document_preparations p ON p.file_id=s.file_id WHERE p.resume->>'format'=$6 AND s.file_id=$1 AND s.offset_start=$2 AND p.reader=$3 AND p.version=$4 AND p.sha256 IS NOT DISTINCT FROM $5")
+            .bind(id).bind(offset as i32).bind(VERSION).bind(version as i32).bind(row["sha256"].as_str()).bind(reading.format).fetch_optional(tx.connection()).await?
+    } else {
+        None
+    };
+    let (cached, resume) = crate::document_source::cached(&row, reading.format, offset, page);
+    let parsed = if let Some(value) = prepared.map(|v| v.0).or(cached) {
+        Ok(value)
+    } else {
+        let location = tx.file_storage(id).await?;
+        tx.commit().await?;
+        let parsed =
+            crate::document_source::extract(&db, location, &row, &reading, offset, page, resume)
+                .await;
+        tx = db
+            .begin(&headers, &Method::GET, Scope::Area("drive"))
+            .await?;
+        parsed
+    };
+    let current = source(&mut tx, id, version, db.origin()).await?;
+    if crate::document_source::capability(&current).format != reading.format
+        || ["version", "sha256", "size", "data_owner", "purpose"]
+            .iter()
+            .any(|k| row[*k] != current[*k])
+    {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Die Kontextdatei wurde während des Lesens geändert oder entzogen.",
+        ));
+    }
+    tx.commit().await?;
+    match parsed {
+        Ok(value) => {
+            let mut value =
+                crate::document_source::result(&current, value, reading.format, offset)?;
+            value["reading"] = reading.public();
+            Ok(Json(value).into_response())
+        }
+        Err(crate::document_source::Error::Access(error)) => Err(error),
+        Err(crate::document_source::Error::Decoder(code)) => {
+            let mut response = ApiError(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                crate::document_read::detail(code),
+            )
+            .into_response();
+            response
+                .headers_mut()
+                .insert("x-lumen-document-error", HeaderValue::from_static(code));
+            Ok(response)
+        }
+    }
 }

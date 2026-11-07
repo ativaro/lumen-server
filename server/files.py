@@ -96,8 +96,8 @@ def search(user, query="", offset=0, *, destination=None, folder=None):
         rows = db.execute(
             """SELECT id,name,mime,size,version,revision,folder_id,updated FROM files
             WHERE current AND NOT trashed AND purpose='user' AND (%s::lumen_data_owner[] IS NULL OR data_owner=ANY(%s::lumen_data_owner[]))
-            AND (name ILIKE %s OR id IN(SELECT s.file_id FROM document_sections s
-                 WHERE s.search @@ websearch_to_tsquery('simple',%s)))
+            AND (name ILIKE %s OR id IN(SELECT s.file_id FROM document_sections s JOIN document_preparations p ON p.file_id=s.file_id JOIN files d ON d.id=s.file_id
+                 WHERE p.reader=3 AND p.resume->'revision'=to_jsonb(d.revision) AND s.search @@ websearch_to_tsquery('simple',%s)))
             AND (%s::uuid IS NULL OR folder_id=%s)
             AND (NOT %s OR NOT lumen_photo_contains(data_owner,folder_id)) ORDER BY updated DESC,id LIMIT 50 OFFSET %s""",
             (allowed, allowed, pattern, query, folder, folder, hide_photos(user), offset),
