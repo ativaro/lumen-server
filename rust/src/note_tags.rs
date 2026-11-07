@@ -559,6 +559,36 @@ fn remove(text: &str, tag: &str) -> DraftResult<String> {
     Ok(result)
 }
 
+pub(crate) fn search_terms(query: &str) -> DraftResult<(String, Vec<String>)> {
+    let mut words = Vec::new();
+    let mut selected = Vec::new();
+    for word in query.split(unicode::whitespace).filter(|v| !v.is_empty()) {
+        if word.starts_with('#') && word.len() > 1 {
+            selected.push(identity(word)?);
+        } else {
+            words.push(word);
+        }
+    }
+    Ok((
+        if selected.is_empty() {
+            query.to_owned()
+        } else {
+            words.join(" ")
+        },
+        selected,
+    ))
+}
+pub(crate) fn matches_tags(values: &[String], selected: &[String]) -> bool {
+    selected.iter().all(|wanted| {
+        values.iter().any(|tag| {
+            tag == wanted
+                || tag
+                    .strip_prefix(wanted)
+                    .is_some_and(|suffix| suffix.starts_with('/'))
+        })
+    })
+}
+
 #[derive(Deserialize)]
 struct Draft {
     body: String,

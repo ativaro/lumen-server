@@ -15,20 +15,21 @@ from test_auth import account
 from test_rust_api import rust_server as rust_server, auth
 
 
-def test_native_full_note_pages_bound_memory(rust_server, record_testsuite_property):
+@pytest.mark.parametrize("endpoint",["/api/notes/trash","/api/documents"])
+def test_native_full_note_pages_bound_memory(rust_server, record_testsuite_property, endpoint):
     clients = []
     for _ in range(6):
         owner, user = account()
         clients.append(auth(owner))
         with connection() as db:
             db.execute("""INSERT INTO documents(id,data_owner,author_id,kind,title,body,note_path,deleted)
-                SELECT gen_random_uuid(),%s,%s,'note','Large page',repeat('🙂',200000),'Stress/'||n||'.md',true
-                FROM generate_series(1,100) n""", (user['data_owner'],user['id']))
+                SELECT gen_random_uuid(),%s,%s,'note','Large page',repeat('🙂',200000),'Stress/'||n||'.md',%s
+                FROM generate_series(1,100) n""", (user['data_owner'],user['id'],endpoint.endswith('/trash')))
     barrier = Barrier(len(clients))
     def read(headers, simultaneous=True):
         if simultaneous:
             barrier.wait(timeout=5)
-        with rust_server.stream('GET','/api/notes/trash',headers=headers,timeout=30) as response:
+        with rust_server.stream('GET',endpoint,headers=headers,timeout=30) as response:
             if response.status_code == 503:
                 assert response.headers['retry-after'] == '1'
                 response.read()
@@ -45,7 +46,7 @@ def test_native_full_note_pages_bound_memory(rust_server, record_testsuite_prope
             assert read(headers,False)[0] == 200
     status = Path('/proc/'+str(rust_server.rust_pid())+'/status').read_text()
     peak = int(next(line.split()[1] for line in status.splitlines() if line.startswith('VmHWM:')))*1024
-    record_testsuite_property('native_notes_maximum_pages',json.dumps({'users':6,'notes_per_user':100,'characters_per_note':200000,'maximum_response_bytes':max(size for _,size in responses),'native_process_peak_rss_bytes':peak,'statuses':[s for s,_ in responses],'scope':'local Linux process, not installed container/cgroup or HTTPS'}))
+    record_testsuite_property('native_notes_maximum_pages',json.dumps({'users':6,'notes_per_user':100,'characters_per_note':200000,'maximum_response_bytes':max(size for _,size in responses),'native_process_peak_rss_bytes':peak,'statuses':[s for s,_ in responses],'endpoint':endpoint,'scope':'local Linux process, not installed container/cgroup or HTTPS'}))
     assert peak < 512*1024*1024, peak
 
 

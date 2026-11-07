@@ -6,7 +6,7 @@ use crate::{
 };
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, Method, StatusCode, Uri},
     response::{IntoResponse, Response},
 };
@@ -60,6 +60,133 @@ async fn context(
     }
     tx.commit().await?;
     Ok((id, area))
+}
+
+pub(crate) async fn list(
+    State(db): State<Database>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    reject_retired_scope(&uri)?;
+    let tx = db.begin(&headers, &Method::GET, Scope::Profile).await?;
+    if matches!(&tx.session.device, Device::Desktop { app, .. } if app != "notes") {
+        return Err(crate::access::Error::Scope.into());
+    }
+    tx.commit().await?;
+    let Query(params) = Query::<std::collections::HashMap<String, String>>::try_from_uri(&uri)
+        .map_err(|_| invalid())?;
+    let kind = match params.get("kind").map(String::as_str).unwrap_or("note") {
+        "note" => "note",
+        "memory" => "memory",
+        "project" => "project",
+        _ => return Err(invalid()),
+    };
+    let area = area(kind)?;
+    db.begin(&headers, &Method::GET, Scope::Area(area))
+        .await?
+        .commit()
+        .await?;
+    let q = params.get("q").map(String::as_str).unwrap_or("");
+    let collection = params.get("collection").cloned();
+    let category = params.get("memory_category").cloned();
+    let offset = params
+        .get("offset")
+        .map(|v| v.parse::<i64>())
+        .transpose()
+        .map_err(|_| invalid())?
+        .unwrap_or(0);
+    if q.chars().count() > 200
+        || collection.as_ref().is_some_and(|v| v.chars().count() > 512)
+        || category.as_ref().is_some_and(|v| {
+            !matches!(
+                v.as_str(),
+                "fact" | "preference" | "decision" | "solution" | "profile" | "correction"
+            )
+        })
+        || !(0..=5000).contains(&offset)
+    {
+        return Err(invalid());
+    }
+    let ai_only = crate::drive_edit::boolean(&json!(params), "ai_only", Some(false))?;
+    let (q, selected) = if kind == "note" {
+        crate::note_tags::search_terms(q)
+            .map_err(|message| ApiError(StatusCode::UNPROCESSABLE_ENTITY, message))?
+    } else {
+        (q.to_owned(), Vec::new())
+    };
+    let query = format!("%{q}%");
+    let tagged = !selected.is_empty();
+    let category = if tagged { None } else { category };
+    let mut slot = crate::document_page::slot().await?;
+    let mut result = Vec::new();
+    let mut after = None::<(String, Uuid)>;
+    let mut scanned = 0usize;
+    let mut skipped = 0i64;
+    loop {
+        let mut tx = db.begin(&headers, &Method::GET, Scope::Area(area)).await?;
+        let rows: Vec<(Uuid,String,SqlJson<Value>)> = sqlx::query_as(r#"
+          SELECT d.id,d.updated::text,to_jsonb(d)||jsonb_build_object('can_write',lumen_data_role(data_owner) IN ('manager','editor'))
+          FROM documents d WHERE kind=$1 AND NOT deleted
+          AND data_owner=ANY(ARRAY(SELECT data_owner FROM lumen_data_destinations()))
+          AND (title ILIKE $2 OR body ILIKE $2) AND ($3::text IS NULL OR collection=$3)
+          AND (NOT $4 OR ai_allowed)
+          AND ($5::text IS NULL OR (kind='memory' AND (coalesce(memory_meta->>'kind','fact')=$5
+             OR ($5='profile' AND coalesce(memory_meta->>'kind','fact') IN ('fact','preference','decision') AND coalesce(memory_meta->>'scope','global')='global')
+             OR ($5='correction' AND memory_meta->>'correction'='true'))))
+          AND ($6::text IS NULL OR updated < $6::text::timestamptz OR (updated=$6::text::timestamptz AND id>$7))
+          ORDER BY updated DESC,id LIMIT $8 OFFSET $9
+        "#).bind(kind).bind(&query).bind(&collection).bind(ai_only).bind(&category)
+          .bind(after.as_ref().map(|v|v.0.as_str())).bind(after.as_ref().map(|v|v.1))
+          .bind(if tagged {25i64} else {100}).bind(if tagged {0} else {offset})
+          .fetch_all(tx.connection()).await?;
+        tx.commit().await?;
+        let last = rows.last().map(|(id, updated, _)| (updated.clone(), *id));
+        let short = rows.len() < 25;
+        let selected = selected.clone();
+        (result,slot,scanned,skipped)=tokio::task::spawn_blocking(move || {
+            for (_,_,row) in rows {
+                if tagged {
+                    scanned+=row.0["body"].as_str().unwrap_or("").len();
+                    if scanned>64*1024*1024 { return Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY,"Die Tag-Suche ist zu groß. Bitte mit Text oder einer Sammlung eingrenzen.")); }
+                }
+                let mut row=file_read::public(row.0);
+                if kind=="note" {
+                    let values=crate::note_tags::tags(row["body"].as_str().unwrap_or(""));
+                    if tagged && !crate::note_tags::matches_tags(&values,&selected) {continue;}
+                    row["tags"]=json!(values);
+                }
+                if tagged && skipped<offset {skipped+=1; continue;}
+                result.push(row);
+                if result.len()==100 {break;}
+            }
+            Ok((result,slot,scanned,skipped))
+        }).await.map_err(|_|ApiError(StatusCode::INTERNAL_SERVER_ERROR,"Einträge konnten nicht verarbeitet werden."))??;
+        if !tagged || result.len() == 100 || short {
+            break;
+        }
+        after = last;
+    }
+    let ids = result
+        .iter()
+        .filter_map(|v| v["id"].as_str().and_then(|v| Uuid::parse_str(v).ok()))
+        .collect();
+    let (encoded, slot) = tokio::task::spawn_blocking(move || {
+        serde_json::to_vec(&result).map(|encoded| (encoded, slot))
+    })
+    .await
+    .map_err(|_| {
+        ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Einträge konnten nicht verarbeitet werden.",
+        )
+    })?
+    .map_err(|_| {
+        ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Einträge konnten nicht verarbeitet werden.",
+        )
+    })?;
+    crate::document_page::response(db, headers, ids, area, kind, encoded, slot).await
 }
 
 pub(crate) async fn read(

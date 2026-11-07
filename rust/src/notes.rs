@@ -7,7 +7,6 @@ use crate::{
 };
 use axum::{
     Json,
-    body::{Body, Bytes},
     extract::{Path, Query, Request, State},
     http::{HeaderMap, Method, StatusCode, Uri},
     response::Response,
@@ -23,7 +22,6 @@ use std::{
 use uuid::Uuid;
 
 static BODIES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
-static PAGES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
 pub(crate) async fn work_slot() -> Result<tokio::sync::SemaphorePermit<'static>, ApiError> {
     tokio::time::timeout(Duration::from_secs(2), BODIES.acquire())
@@ -101,10 +99,7 @@ pub(crate) async fn trash(
         .await?
         .commit()
         .await?;
-    let slot = tokio::time::timeout(Duration::from_secs(2), PAGES.acquire())
-        .await
-        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, crate::task_read::BUSY))?
-        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, crate::task_read::BUSY))?;
+    let slot = crate::document_page::slot().await?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("notes"))
         .await?;
@@ -152,63 +147,8 @@ pub(crate) async fn trash(
             "Notizen konnten nicht verarbeitet werden.",
         )
     })??;
-    page_visible(&db, &headers, &ids).await?;
     let (encoded, slot) = result;
-    let length = encoded.len();
-    let (send, receive) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(2);
-    tokio::spawn(async move {
-        let _slot = slot;
-        let transfer = async {
-            for chunk in encoded.chunks(64 * 1024) {
-                if send.is_closed() {
-                    return;
-                }
-                if page_visible(&db, &headers, &ids).await.is_err() {
-                    let _ = send.try_send(Err(std::io::Error::new(
-                        std::io::ErrorKind::PermissionDenied,
-                        "Notizfreigabe nicht mehr gültig.",
-                    )));
-                    return;
-                }
-                if send.send(Ok(Bytes::copy_from_slice(chunk))).await.is_err() {
-                    return;
-                }
-            }
-        };
-        if tokio::time::timeout(Duration::from_secs(30), transfer)
-            .await
-            .is_err()
-        {
-            let _ = send.try_send(Err(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                "Notizübertragung abgelaufen.",
-            )));
-        }
-    });
-    Ok(Response::builder()
-        .header("content-type", "application/json")
-        .header("cache-control", "no-store")
-        .header("content-length", length)
-        .body(Body::from_stream(
-            tokio_stream::wrappers::ReceiverStream::new(receive),
-        ))
-        .expect("constant response headers"))
-}
-
-async fn page_visible(db: &Database, headers: &HeaderMap, ids: &[Uuid]) -> Result<(), ApiError> {
-    let mut tx = db
-        .begin(headers, &Method::GET, Scope::Area("notes"))
-        .await?;
-    let count: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM documents WHERE kind='note' AND id=ANY($1)")
-            .bind(ids)
-            .fetch_one(tx.connection())
-            .await?;
-    if count != ids.len() as i64 {
-        return Err(crate::access::Error::Scope.into());
-    }
-    tx.commit().await?;
-    Ok(())
+    crate::document_page::response(db, headers, ids, "notes", "note", encoded, slot).await
 }
 
 #[derive(Deserialize)]

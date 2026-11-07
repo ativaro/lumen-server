@@ -4,6 +4,7 @@ pub mod compose_pdf;
 pub mod document_export;
 mod document_index;
 pub mod document_jobs;
+mod document_page;
 mod document_read;
 mod document_source;
 pub mod document_tool;
