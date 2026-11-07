@@ -265,7 +265,7 @@ def test_running_photo_child_stops_on_cancel_and_timeout(monkeypatch, tmp_path):
     # Advance only the decoder's elapsed-time clock, leaving queue leases real.
     from types import SimpleNamespace
 
-    elapsed = iter([0, 100])
+    elapsed = iter([0, 10000])
     monkeypatch.setattr(
         photo_jobs, "time", SimpleNamespace(monotonic=lambda: next(elapsed), sleep=time.sleep)
     )
@@ -372,12 +372,20 @@ def test_photo_queue_recovers_after_worker_death(monkeypatch, tmp_path, isolated
             task = start(owner, photo).json()
 
             def decoder_pid():
-                # The Python worker may launch the decoder from an executor thread.
-                for path in Path(f"/proc/{worker.pid}/task").glob("*/children"):
-                    for child in path.read_text().split():
-                        command = Path(f"/proc/{child}/cmdline")
-                        if command.exists() and b"/usr/bin/sleep" in command.read_bytes():
-                            return int(child)
+                # Verify death of the actual codec, not just of its Rust supervisor.
+                def children(pid):
+                    for path in Path(f"/proc/{pid}/task").glob("*/children"):
+                        try:
+                            for child in path.read_text().split():
+                                yield int(child), Path(f"/proc/{child}/cmdline").read_bytes().split(b"\0")
+                        except (FileNotFoundError, ProcessLookupError):
+                            continue
+
+                for supervisor, args in children(worker.pid):
+                    if b"photo-codec" in args:
+                        for child, command in children(supervisor):
+                            if command[0] == b"/usr/bin/sleep":
+                                return child
                 return None
 
             child = wait_for(decoder_pid)

@@ -369,3 +369,16 @@ The immutable candidate `a624d93a878bc36257c26541caaa18d711fafe88b3b17f6250d756d
 readback with the unchanged previous Python image (no source overlay) and a
 second native start. This is a two-actor loopback contract test, not the final
 HTTPS load or installed mount qualification. The candidate remains uninstalled.
+
+### Photo codec supervision
+
+The worker starts the installed `lumen-backend photo-codec` for each photo job.
+The original and any editing recipe are prepared in a private job directory.
+Rust orders the existing offline decoders, limits each stage, checks the render
+report before delivery, and ties child lifetime to the worker. No database or
+provider credentials are inherited by decoders. The worker continues to verify
+access and the task generation, and publishes the results in its existing
+fenced transaction. This is not a replacement for the image codecs or models.
+
+For host-side photo tests build with `cargo build --locked --manifest-path rust/Cargo.toml`
+and set `LUMEN_RUST_TOOL_BINARY` to the absolute path of the resulting executable.

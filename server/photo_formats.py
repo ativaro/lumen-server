@@ -19,7 +19,6 @@ ALIASES = {"image/x-ms-bmp": "image/bmp", "image/x-tiff": "image/tiff",
            "image/x-fujifilm-raf": "image/x-fuji-raf", "video/x-m4v": "video/mp4"}
 MIMES = frozenset(FORMATS.values()) | ALIASES.keys()
 SQL_MIMES = ",".join("'" + mime + "'" for mime in sorted(MIMES))
-PREVIEW_FORMATS = frozenset(("jpeg", "png", "gif", "bmp", "tiff", "webp", "heif", "avif", "jxl", "raw", "video"))
 
 
 def normalize_mime(name, declared):

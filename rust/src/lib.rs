@@ -16,6 +16,7 @@ mod file_upload;
 pub mod file_write;
 mod photo_batches;
 mod photo_catalog;
+pub mod photo_codec;
 mod photo_media;
 pub mod queue;
 mod task_read;

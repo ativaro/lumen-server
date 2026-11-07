@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import selectors
 import shutil
 import subprocess
 import sys
@@ -16,7 +17,7 @@ from .content import event
 from .db import connection
 from .files import check_quota, open_content
 from .photos import binary, original
-from .photo_formats import PREVIEW_FORMATS, SQL_MIMES
+from .photo_formats import SQL_MIMES
 from .storage import Objects, target
 
 VERSION = 1
@@ -24,6 +25,74 @@ VERSION = 1
 
 def root():
     return Path(os.getenv("LUMEN_DATA", ".runtime/data")).resolve() / "photo-jobs"
+
+
+def _run_codec(task, row, directory, mode, check, progress):
+    from .photo_analysis import python
+    from .photo_edit_models import root as model_root
+    from .photo_ocr import binary as ocr_binary
+
+    native = Path(os.getenv("LUMEN_RUST_TOOL_BINARY", "/usr/local/bin/lumen-backend"))
+    if not native.is_absolute():
+        raise RuntimeError("Der Pfad zur Fotoverarbeitung ist ungültig.")
+    env = {"LUMEN_CODEC_PYTHON": sys.executable, "LUMEN_PHOTO_AI_PYTHON": python(),
+           "LUMEN_PHOTO_BIN": str(Path(binary()).resolve()), "LUMEN_PHOTO_MODELS": str(model_root()),
+           "LUMEN_PHOTO_OCR_BIN": ocr_binary()}
+    stages = {
+        "edit_source": "Bildbearbeitung wird farbtreu und speicherschonend vorbereitet …",
+        "preview_source": "Vorschau wird speicherschonend vorbereitet …",
+        "model": "Bild wird mit lokalen Modellen bearbeitet …",
+        "ocr": "Text wird lokal erkannt (Deutsch und Englisch) …",
+    }
+    with subprocess.Popen([str(native), "photo-codec", str(directory), str(os.getpid()), mode, row["mime"]],
+                          env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, start_new_session=True, bufsize=0) as child:
+        report = None
+        began = time.monotonic()
+        budget = 90 + 90 + (900 if row["mime"].startswith("video/") else 90)
+        budget += 900 if mode == "enhanced" else 150 if mode == "ocr" else 0
+        try:
+            with selectors.DefaultSelector() as ready:
+                ready.register(child.stdout, selectors.EVENT_READ)
+                while True:
+                    check()
+                    original(row["id"], {"id": task["actor_id"]}, task["data_owner"])
+                    if time.monotonic() - began > budget + 5:
+                        raise RuntimeError("Die Bildverarbeitung hat das Zeitlimit erreicht.")
+                    if ready.select(.2):
+                        line = child.stdout.readline(32769)
+                        if not line:
+                            break
+                        if len(line) > 32768 or not line.endswith(b"\n"):
+                            raise RuntimeError("Die Bildverarbeitung lieferte ungültige Metadaten.")
+                        if line.startswith(b"result:"):
+                            if report is not None:
+                                raise RuntimeError("Die Bildverarbeitung lieferte ungültige Metadaten.")
+                            report = json.loads(line[7:])
+                            continue
+                        phase = line.decode("ascii").strip()
+                        if phase in stages:
+                            progress(stages[phase])
+            child.wait(timeout=3)
+            check()
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=3)
+    errors = {
+        10: ("Das Bild konnte nicht für die Bearbeitung vorbereitet werden. Das Original bleibt erhalten."
+             if mode in ("edit", "enhanced") else "Die Bildvorschau konnte nicht erstellt werden. Prüfe Bildformat, Arbeitsspeicher und Verarbeitungszeit. Das Original bleibt erhalten."),
+        11: "Die lokale KI-Bearbeitung ist fehlgeschlagen. Eingabe höchstens 8 MP, Ausgabe höchstens 40 MP; prüfe Modelle und Serverspeicher.",
+        13: "Die Bildvorschau konnte nicht für die Anzeige aufbereitet werden. Das Original bleibt erhalten.",
+        14: "Die Texterkennung ist fehlgeschlagen. Prüfe Bild und lokale Sprachdaten.",
+        15: "Die Bildverarbeitung lieferte ungültige Metadaten.",
+        124: "Die Bildverarbeitung hat das Zeitlimit erreicht.",
+    }
+    if child.returncode not in (0, 12):
+        raise RuntimeError(errors.get(child.returncode, "Die sichere Fotoverarbeitung ist nicht verfügbar."))
+    if not isinstance(report, dict):
+        raise RuntimeError("Die Bildverarbeitung lieferte ungültige Metadaten.")
+    return child.returncode, report
 
 
 def process(task, check, progress):
@@ -40,111 +109,9 @@ def process(task, check, progress):
         if task.get("photo_recipe"):
             (directory / "recipe.json").write_text(json.dumps(task["photo_recipe"]))
 
-        def run(command, output_name, timeout):
-            with (directory / output_name).open("wb") as output:
-                child = subprocess.Popen(
-                    command,
-                    stdout=output,
-                    stderr=subprocess.DEVNULL,
-                    start_new_session=True,
-                    env={
-                        "PATH": "/usr/local/bin:/usr/bin:/bin",
-                        "LANG": "C.UTF-8",
-                        "HOME": temporary,
-                        "PYTHONDONTWRITEBYTECODE": "1",
-                        "OMP_NUM_THREADS": "2",
-                        "OPENBLAS_NUM_THREADS": "1",
-                    },
-                )
-                began = time.monotonic()
-                try:
-                    while child.poll() is None:
-                        check()
-                        original(row["id"], user, task["data_owner"])
-                        if time.monotonic() - began > timeout:
-                            raise RuntimeError("Die Bildverarbeitung hat das Zeitlimit erreicht.")
-                        try:
-                            child.wait(timeout=0.2)
-                        except subprocess.TimeoutExpired:
-                            pass
-                    check()
-                finally:
-                    if child.poll() is None:
-                        child.terminate()
-                        try:
-                            child.wait(timeout=3)
-                        except subprocess.TimeoutExpired:
-                            child.kill()
-                            child.wait(timeout=3)
-                return child.returncode
-
-        enhanced = (
-            task.get("photo_recipe", {}).get("operation", "basic") in ("cutout", "upscale", "restore")
-            if task.get("photo_recipe")
-            else False
-        )
-        if task.get("photo_recipe"):
-            from .photo_analysis import python
-            progress("Bildbearbeitung wird farbtreu und speicherschonend vorbereitet …")
-            if run([python(), "-m", "server.photo_decode", temporary, str(os.getpid()), row["mime"], "edit"], "decode.log", 90):
-                raise RuntimeError("Das Bild konnte nicht für die Bearbeitung vorbereitet werden. Das Original bleibt erhalten.")
-        if enhanced:
-            from .photo_analysis import python
-            from .photo_edit_models import root as model_root
-
-            progress("Bild wird mit lokalen Modellen bearbeitet …")
-            code = run(
-                [
-                    python(),
-                    "-m",
-                    "server.photo_edit_inference",
-                    temporary,
-                    str(model_root()),
-                    str(os.getpid()),
-                ],
-                "model.json",
-                900,
-            )
-            if code:
-                raise RuntimeError(
-                    "Die lokale KI-Bearbeitung ist fehlgeschlagen. Eingabe höchstens 8 MP, Ausgabe höchstens 40 MP; prüfe Modelle und Serverspeicher."
-                )
-            (directory / "recipe.json").rename(directory / "applied-recipe.json")
-        if task["kind"] == "photo_ocr":
-            (directory / "ocr.request").touch()
-        if not task.get('photo_recipe'):
-            from .photo_analysis import python
-            progress('Vorschau wird speicherschonend vorbereitet …')
-            video = row['mime'].startswith('video/')
-            command = [python(), '-m', 'server.photo_video_exec', temporary, str(os.getpid())] if video else [python(), '-m', 'server.photo_decode', temporary, str(os.getpid()), row['mime']]
-            if run(command, 'decode.log', 900 if video else 90):
-                raise RuntimeError('Die Bildvorschau konnte nicht erstellt werden. Prüfe Bildformat, Arbeitsspeicher und Verarbeitungszeit. Das Original bleibt erhalten.')
-        code = run(
-            [
-                sys.executable,
-                "-m",
-                "server.photo_exec",
-                temporary,
-                str(Path(binary()).resolve()),
-                str(os.getpid()),
-                "ocr"
-                if task["kind"] == "photo_ocr"
-                else "enhanced"
-                if enhanced
-                else "edit"
-                if task.get("photo_recipe")
-                else "preview",
-            ],
-            "metadata.json",
-            90,
-        )
-        output = directory / "metadata.json"
-        if output.stat().st_size > 16384:
-            raise RuntimeError("Die Bildverarbeitung lieferte ungültige Metadaten.")
-        try:
-            data = json.loads(output.read_text())
-        except (ValueError, UnicodeError):
-            data = {}
+        enhanced = (task.get("photo_recipe") or {}).get("operation") in ("cutout", "upscale", "restore")
+        mode = "ocr" if task["kind"] == "photo_ocr" else "enhanced" if enhanced else "edit" if task.get("photo_recipe") else "preview"
+        code, data = _run_codec(task, row, directory, mode, check, progress)
         if code:
             if data.get("error") == "color_profile":
                 raise RuntimeError(
@@ -159,17 +126,6 @@ def process(task, check, progress):
             raise RuntimeError(
                 "Das Bild konnte nicht verarbeitet werden. Prüfe JPEG/PNG-Datei und Serverspeicher."
             )
-        if (
-            data.get("format") not in PREVIEW_FORMATS
-            or type(data.get("width")) is not int
-            or type(data.get("height")) is not int
-            or data["width"] <= 0
-            or data["height"] <= 0
-        ):
-            raise RuntimeError("Die Bildverarbeitung lieferte ungültige Metadaten.")
-        from .photo_analysis import python
-        if run([python(), "-m", "server.photo_decode", temporary, str(os.getpid()), row["mime"], "delivery"], "delivery.log", 90):
-            raise RuntimeError("Die Bildvorschau konnte nicht für die Anzeige aufbereitet werden. Das Original bleibt erhalten.")
         images = {}
         for kind in ("thumbnail", "preview"):
             path = directory / (kind + ".webp")
@@ -192,7 +148,7 @@ def process(task, check, progress):
             from .photo_edit_models import MODEL_FILES
 
             model_report = directory / "model.json"
-            if model_report.stat().st_size > 16384:
+            if model_report.is_symlink() or not model_report.is_file() or model_report.stat().st_size > 16384:
                 raise RuntimeError("Ungültiger Modellbericht.")
             report = json.loads(model_report.read_text())
             expected = {
@@ -212,22 +168,14 @@ def process(task, check, progress):
             result["models"] = expected
         if task.get("photo_recipe"):
             variant = directory / "variant.png"
-            if not variant.is_file() or not 0 < variant.stat().st_size <= 64 * 1024**2:
+            if variant.is_symlink() or not variant.is_file() or not 0 < variant.stat().st_size <= 64 * 1024**2:
                 raise RuntimeError("Die Bildvariante überschreitet die Ausgabegrenze von 64 MiB.")
             result["variant"] = variant.read_bytes()
             if not result["variant"].startswith(b"\x89PNG\r\n\x1a\n"):
                 raise RuntimeError("Die Bildvariante ist ungültig.")
         if task["kind"] == "photo_ocr":
-            from .photo_ocr import binary as ocr_binary
-
-            progress("Text wird lokal erkannt (Deutsch und Englisch) …")
-            code = run(
-                [sys.executable, "-m", "server.photo_ocr_exec", temporary, ocr_binary(), str(os.getpid())],
-                "text.txt",
-                150,
-            )
             output = directory / "text.txt"
-            if code or output.stat().st_size > 1024**2:
+            if output.is_symlink() or not output.is_file() or output.stat().st_size > 1024**2:
                 raise RuntimeError("Die Texterkennung ist fehlgeschlagen. Prüfe Bild und lokale Sprachdaten.")
             text = output.read_text(encoding="utf-8").strip()
             if len(text) > 160000:
