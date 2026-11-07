@@ -58,7 +58,7 @@ pub(crate) fn revision(body: &Value) -> Result<i64, ApiError> {
         .filter(|n| *n >= 1)
         .ok_or_else(invalid)
 }
-fn boolean(body: &Value, key: &str, default: Option<bool>) -> Result<bool, ApiError> {
+pub(crate) fn boolean(body: &Value, key: &str, default: Option<bool>) -> Result<bool, ApiError> {
     match body.get(key) {
         None => default.ok_or_else(invalid),
         Some(Value::Bool(v)) => Ok(*v),

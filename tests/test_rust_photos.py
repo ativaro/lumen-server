@@ -197,3 +197,89 @@ def test_logout_in_the_middle_of_large_thumbnail_batch(rust_server):
         assert b'{"*":401}' in received and len(received) < len(ids) * len(data)
         assert received.endswith(b"--\r\n")
     assert rust_server.get("/api/photos/thumbnails", headers=h, params={"ids": ids[0]}).status_code == 401
+
+
+def test_photo_library_settings_reads_follow_membership_and_revisions(rust_server):
+    owner, user = account()
+    guest, other = account()
+    path = "/api/photos/settings"
+
+    def compare(client, **params):
+        expected = client.get(path, params=params)
+        actual = rust_server.get(path, params=params, headers=auth(client))
+        assert actual.status_code == expected.status_code, (actual.text, expected.text)
+        if expected.is_success:
+            assert actual.json() == expected.json()
+        return actual
+
+    assert rust_server.get(path).status_code == 401
+    assert compare(owner).json()["can_create"]
+    upload(owner, private_owner(user))
+    assert not compare(owner).json()["can_create"]
+    shared = shared_library(owner, other)
+    upload(owner, shared)
+    visible = compare(guest).json()["libraries"]
+    assert len(visible) == 1 and not visible[0]["can_manage"]
+    compare(owner)
+    identity = visible[0]["id"]
+    compare(guest, library_id=identity)
+    assert compare(guest, library_id=str(uuid4())).status_code == 404
+    assert compare(owner, library_id="invalid").status_code == 422
+    revoke(shared, other)
+    assert not compare(guest).json()["libraries"]
+    assert compare(guest, library_id=identity).status_code == 404
+
+
+def test_photo_format_registry_matches_native_and_mobile_access(rust_server):
+    owner, _, mobile, identity = paired_mobile()
+    path = "/api/photos/formats"
+    assert rust_server.get(path).status_code == 401
+    assert rust_server.get(path, headers=auth(owner)).json() == owner.get(path).json()
+    access = "/api/devices/" + identity + "/data-access"
+    assert rust_server.put("/api/photos/settings", json={}, headers=auth(mobile)).status_code == 403
+    for caps in (["drive"], ["photos"]):
+        owner.put(access, json={"areas": caps, "revision": owner.get(access).json()["revision"]}).raise_for_status()
+        expected = mobile.get(path)
+        actual = rust_server.get(path, headers=auth(mobile))
+        assert actual.status_code == expected.status_code
+        if expected.is_success:
+            assert actual.json() == expected.json()
+
+
+def test_photo_library_changes_keep_revisions_folders_and_manager_access(rust_server):
+    from concurrent.futures import ThreadPoolExecutor
+    from test_photo_directory import folder
+
+    owner, user = account()
+    path = "/api/photos/settings"
+    root = folder(owner, private_owner(user), "Native library")
+    body = {"enabled": True, "folder_id": root["id"], "auto_analysis": False, "revision": 0}
+    created = rust_server.put(path, json=body, headers=auth(owner))
+    assert created.status_code == 200, created.text
+    record = created.json()
+    assert record["enabled"] and not record["auto_analysis"] and record["revision"] == 1
+    assert owner.get(path, params={"library_id": record["id"]}).json() == record
+    body.update(library_id=record["id"], revision=1, auto_analysis=True)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: rust_server.put(path, json=body, headers=auth(owner)), range(2)))
+    assert sorted(r.status_code for r in results) == [200, 409]
+    current = owner.get(path, params={"library_id": record["id"]}).json()
+    assert current["revision"] == 2 and current["auto_analysis"]
+    mixed = dict(body, revision=2, auto_analysis=False)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        calls = [pool.submit(rust_server.put, path, json=mixed, headers=auth(owner)),
+                 pool.submit(owner.put, path, json=mixed)]
+        assert sorted(call.result().status_code for call in calls) == [200, 409]
+    assert owner.get(path, params={"library_id": record["id"]}).json()["revision"] == 3
+    no_csrf = {k: v for k, v in auth(owner).items() if k != "X-Lumen-CSRF"}
+    assert rust_server.put(path, json=mixed, headers=no_csrf).status_code == 403
+    assert owner.put(path, json=body).status_code == rust_server.put(path, json=body, headers=auth(owner)).status_code == 409
+    for bad in ({"enabled": True}, {"revision": -1}, {"unexpected": True}, {"revision": None}):
+        assert rust_server.put(path, json=bad, headers=auth(owner)).status_code == owner.put(path, json=bad).status_code == 422
+    guest, other = account()
+    project = shared_library(owner, other)
+    upload(owner, project)
+    shared = guest.get(path).json()["libraries"][0]
+    denied = {"library_id": shared["id"], "folder_id": shared["folder_id"], "enabled": False, "revision": shared["revision"]}
+    assert owner.get(path).status_code == 200
+    assert guest.put(path, json=denied).status_code == rust_server.put(path, json=denied, headers=auth(guest)).status_code == 403

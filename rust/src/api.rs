@@ -69,6 +69,16 @@ pub fn router(database: Database) -> Router {
             "/api/photos/thumbnails",
             get(crate::photo_batches::batch).head(not_allowed),
         )
+        .route(
+            "/api/photos/settings",
+            get(crate::photo_library::settings)
+                .put(crate::photo_library::save)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/photos/formats",
+            get(crate::photo_library::formats).head(not_allowed),
+        )
         .route("/api/me", get(me).head(not_allowed))
         .route(
             "/bridge/drive/documents/read",
