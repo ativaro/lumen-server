@@ -32,7 +32,10 @@ impl Database {
         let permitted = if writing {
             matches!(
                 name.as_str(),
-                "lumen_project_create"
+                "lumen_project_task_update"
+                    | "lumen_project_task_remind"
+                    | "lumen_project_task_archive"
+                    | "lumen_project_create"
                     | "lumen_project_update"
                     | "lumen_project_task_create"
                     | "lumen_project_link"
@@ -54,6 +57,8 @@ impl Database {
                     | "lumen_notes_read"
                     | "lumen_notes_search"
                     | "lumen_project_read"
+                    | "lumen_project_task_actions"
+                    | "lumen_project_watch_read"
                     | "lumen_project_resources"
                     | "lumen_projects_list"
                     | "lumen_project_tasks"
@@ -88,7 +93,12 @@ impl Database {
             areas,
             !matches!(
                 name.as_str(),
-                "lumen_project_read"
+                "lumen_project_task_update"
+                    | "lumen_project_task_remind"
+                    | "lumen_project_task_archive"
+                    | "lumen_project_task_actions"
+                    | "lumen_project_watch_read"
+                    | "lumen_project_read"
                     | "lumen_project_link"
                     | "lumen_project_unlink"
                     | "lumen_project_resources"
@@ -332,7 +342,12 @@ impl ToolCall {
 
 fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static str]), ApiError> {
     Ok(match tool {
-        "lumen_project_read"
+        "lumen_project_task_update"
+        | "lumen_project_task_remind"
+        | "lumen_project_task_archive"
+        | "lumen_project_task_actions"
+        | "lumen_project_watch_read"
+        | "lumen_project_read"
         | "lumen_project_link"
         | "lumen_project_unlink"
         | "lumen_project_resources"

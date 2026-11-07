@@ -1,5 +1,5 @@
 from rust_tool_fixture import drive_tools as drive_tools
-from uuid import UUID, uuid4
+from uuid import uuid4
 from datetime import datetime, timedelta, timezone
 from test_auth import account
 from test_projects import collection
@@ -172,8 +172,8 @@ def test_llm_task_patch_preserves_link_and_newline_text(drive_tools):
     project=collection(owner)['id']
     context=running(owner,user)
     created=invoke(context,'lumen_project_task_create',{'project_id':project,'title':'Entscheidung vorbereiten'})
-    saved=assistant_tools.lumen_project_task_update(context,user,uuid4(),UUID(project),created['id'],created['revision'],{'notes':'test\n\n\n\ntest1'})
-    done=assistant_tools.lumen_project_task_update(context,user,uuid4(),UUID(project),created['id'],saved['revision'],{'done':True})
+    saved=invoke(context,'lumen_project_task_update',{'project_id':project,'item_id':str(created['id']),'revision':created['revision'],'changes':{'notes':'test\n\n\n\ntest1'}})
+    done=invoke(context,'lumen_project_task_update',{'project_id':project,'item_id':str(created['id']),'revision':saved['revision'],'changes':{'done':True}})
     assert done['notes']=='test\n\n\n\ntest1' and done['done']
     assert assistant_tools.TOOLS['lumen_project_task_action']['writes'] is True
     assert assistant_tools.TOOLS['lumen_project_tasks']['capability']=='projects'

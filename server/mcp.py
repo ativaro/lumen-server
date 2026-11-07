@@ -389,9 +389,7 @@ def lumen_server_project(project_id: str, offset: int = 0) -> dict:
 @server.tool()
 def lumen_server_project_watch(project_id: str) -> dict:
     """Read a project's goal and current observation configuration. Does not activate it. To prepare a change, submit the user's request as a normal server task; Lumen can return a reviewed proposal with lumen_project_watch_propose."""
-    from .project_collections import paired
-    from .project_watch import configuration
-    return jsonable_encoder(configuration(UUID(project_id), paired(caller.get())))
+    return _project_call('lumen_project_watch_read',dict(project_id=str(UUID(project_id))))
 
 
 @server.tool()
@@ -449,34 +447,26 @@ def lumen_server_project_task_create(project_id:str,title:str,idempotency_key:st
 @server.tool()
 def lumen_server_project_task_update(project_id:str,item_id:str,revision:int,changes:dict)->dict:
     """Patch requested title, notes, done, due, code_entry_id/code_revision only. Read current revision first. Other fields remain. A Code link never starts it."""
-    from .project_tasks import patch_task
-    from .project_collections import paired
-    return jsonable_encoder(patch_task(UUID(project_id),UUID(item_id),revision,changes,paired(caller.get())))
+    return _project_call('lumen_project_task_update',dict(project_id=str(UUID(project_id)),item_id=str(UUID(item_id)),revision=revision,changes=changes),uuid4())
 
 
 @server.tool()
 def lumen_server_project_task_remind(project_id:str,item_id:str,revision:int,due:str='',phone:bool=False,reminder_revision:int=0)->dict:
     """Set the user's personal reminder with a future ISO timestamp and timezone, or cancel with empty due. phone=True only when requested. Read the top-level reminder_revision first, including when reminder is null. Does not execute Code."""
-    from .project_tasks import remind,Reminder
-    from .project_collections import paired
-    return jsonable_encoder(remind(UUID(project_id),UUID(item_id),Reminder(revision=revision,due=due or None,phone=phone,reminder_revision=reminder_revision),paired(caller.get())))
+    return _project_call('lumen_project_task_remind',dict(project_id=str(UUID(project_id)),item_id=str(UUID(item_id)),revision=revision,due=due,phone=phone,reminder_revision=reminder_revision),uuid4())
 
 
 @server.tool()
 def lumen_server_project_task_archive(project_id:str,item_id:str,revision:int,archived:bool)->dict:
     """Move a requested to-do to recoverable trash or restore it; preserve the linked Code original and its executions."""
-    from .project_tasks import archive
-    from .projects import ArchiveItem
-    from .project_collections import paired
-    return jsonable_encoder(archive(UUID(project_id),UUID(item_id),ArchiveItem(revision=revision,archived=archived),paired(caller.get())))
+    return _project_call('lumen_project_task_archive',dict(project_id=str(UUID(project_id)),item_id=str(UUID(item_id)),revision=revision,archived=archived),uuid4())
 
 
 @server.tool()
 def lumen_server_project_task_actions(project_id:str,offset:int=0)->dict:
     """Discover accessible Code tools and automations to link, with actual IDs and revisions. Follow next. Starts and grants nothing."""
-    from .project_tasks import actions
-    from .project_collections import paired
-    return jsonable_encoder(actions(UUID(project_id),offset,paired(caller.get())))
+    if not 0<=offset<=5000:raise ValueError('Invalid offset')
+    return _project_call('lumen_project_task_actions',dict(project_id=str(UUID(project_id)),offset=offset))
 
 
 @server.tool()

@@ -157,3 +157,40 @@ def test_native_project_inventory_keeps_saved_scope_and_historical_file_version(
     assert row['eligible'] is False and row['title'] is None
     with connection() as db:
         assert db.execute('SELECT count(*) AS n FROM project_chat_contexts WHERE task_id=%s',(context['id'],)).fetchone()['n']==1
+
+
+def test_task_mutation_tools_preserve_fields_reminders_and_archive(drive_tools):
+    from datetime import datetime,timedelta,timezone
+    from server import mcp
+    from server.devices import token_user
+    owner,user=account()
+    context=running(owner,user)
+    project=invoke(context,'lumen_project_create',{'title':'Task actions'})
+    item=invoke(context,'lumen_project_task_create',{'project_id':project['id'],'title':'Keep this title'})
+    tool=owner.post('/api/code-library',json={'kind':'tool','title':'Linked action','definition':{'prompt':'Review inputs'}}).json()
+    base={'project_id':project['id'],'item_id':item['id']}
+    item=invoke(context,'lumen_project_task_update',{**base,'revision':item['revision'],'changes':{'code_entry_id':tool['id'],'code_revision':tool['revision']}})
+    item=invoke(context,'lumen_project_task_update',{**base,'revision':item['revision'],'changes':{'notes':'line one\n\n\nline two'}})
+    assert item['title']=='Keep this title' and item['code_entry_id']==tool['id']
+    assert item['notes']=='line one\n\n\nline two'
+    due=(datetime.now(timezone.utc)+timedelta(hours=3)).isoformat()
+    item=invoke(context,'lumen_project_task_remind',{**base,'revision':item['revision'],'due':due})
+    assert item['reminder'] is not None and item['reminder']['phone'] is False
+    actions=invoke(context,'lumen_project_task_actions',{'project_id':project['id']})
+    assert actions['items'][0]['id']==tool['id']
+    watch=invoke(context,'lumen_project_watch_read',{'project_id':project['id']})
+    assert watch==owner.get('/api/projects/'+project['id']+'/watch').json()
+    native,device=paired(owner,['projects'])
+    marker=mcp.caller.set(token_user(native.headers['Authorization'].split(' ',1)[1]))
+    try:
+        cancelled=mcp.lumen_server_project_task_remind(project['id'],item['id'],item['revision'],'',False,item['reminder_revision'])
+        assert cancelled['reminder'] is None
+        saved=mcp.lumen_server_project_task_update(project['id'],item['id'],item['revision'],{'done':True})
+        assert saved['done'] and saved['notes']==item['notes']
+        archived=mcp.lumen_server_project_task_archive(project['id'],item['id'],saved['revision'],True)
+        assert archived['archived'] and archived['done']
+        assert mcp.lumen_server_project_watch(project['id'])==watch
+    finally:
+        mcp.caller.reset(marker)
+    with connection() as db:
+        assert db.execute('SELECT count(*) AS n FROM tasks WHERE actor_id=%s',(user['id'],)).fetchone()['n']==1

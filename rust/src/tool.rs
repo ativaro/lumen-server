@@ -150,7 +150,12 @@ async fn execute(input: &[u8]) -> Result<Value, ApiError> {
     .await?;
     let (mut call, operation) = authorize(&database, input).await?;
     let result = match call.name.as_str() {
-        "lumen_project_read"
+        "lumen_project_task_update"
+        | "lumen_project_task_remind"
+        | "lumen_project_task_archive"
+        | "lumen_project_task_actions"
+        | "lumen_project_watch_read"
+        | "lumen_project_read"
         | "lumen_project_link"
         | "lumen_project_unlink"
         | "lumen_project_resources"

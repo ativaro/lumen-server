@@ -57,7 +57,7 @@ pub(crate) async fn edit(
 ) -> Result<Json<Value>, ApiError> {
     let uri = request.uri().clone();
     let method = request.method().clone();
-    let (headers, mut value, slot) = crate::notes::input(
+    let (headers, value, slot) = crate::notes::input(
         &db,
         request,
         256 * 1024,
@@ -65,10 +65,27 @@ pub(crate) async fn edit(
         "projects",
     )
     .await?;
-    value["done"] = json!(crate::drive_edit::boolean(&value, "done", Some(false))?);
-    let mut body: Edit = serde_json::from_value(value).map_err(|_| invalid())?;
     let project = Uuid::parse_str(&project).map_err(|_| invalid())?;
     let id = Uuid::parse_str(&id).map_err(|_| invalid())?;
+    crate::telemetry::owned_request(async move {
+        let _slot = slot;
+        let mut tx = project_collections::begin(&db, &headers, &method, &uri).await?;
+        let row = apply(&mut tx, project, id, value).await?;
+        tx.commit().await?;
+        Ok(row)
+    })
+    .await
+    .map(Json)
+}
+
+pub(crate) async fn apply(
+    tx: &mut RequestTransaction,
+    project: Uuid,
+    id: Uuid,
+    mut value: Value,
+) -> Result<Value, ApiError> {
+    value["done"] = json!(crate::drive_edit::boolean(&value, "done", Some(false))?);
+    let mut body: Edit = serde_json::from_value(value).map_err(|_| invalid())?;
     let revision = project_collections::revision(&body.revision)?;
     body.title = project_collections::title(&body.title)?;
     if body.notes.chars().count() > 12000
@@ -91,26 +108,57 @@ pub(crate) async fn edit(
         }
         Some(value.date.to_string())
     };
-    crate::telemetry::owned_request(async move {
-        let _slot=slot;
-        let mut tx=project_collections::begin(&db,&headers,&method,&uri).await?;
-        let (collection,item)=locking(&mut tx,project,id).await?;
-        if collection["archived"]==true { return Err(ApiError(StatusCode::CONFLICT,"Projekt zuerst wiederherstellen.")); }
-        if item["revision"].as_i64()!=Some(revision) { return Err(ApiError(StatusCode::CONFLICT,"Der Eintrag wurde inzwischen geändert. Neu laden und Änderungen vergleichen.")); }
-        if item["archived"]==true { return Err(ApiError(StatusCode::CONFLICT,"Aufgabe zuerst wiederherstellen.")); }
-        if let Some(entry)=body.code_entry_id && (item["code_entry_id"]!=json!(entry) || item["code_revision"].as_i64()!=code_revision) {
-            if !tx.project_code_access().await? { return Err(ApiError(StatusCode::FORBIDDEN,"Diese Gerätefähigkeit ist nicht freigegeben.")); }
-            let code:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('kind',kind,'revision',revision,'archived',archived) FROM code_library WHERE id=$1").bind(entry).fetch_optional(tx.connection()).await?;
-            let code=code.ok_or(ApiError(StatusCode::NOT_FOUND,"Eintrag nicht gefunden."))?.0;
-            if code["archived"]==true || !matches!(code["kind"].as_str(),Some("tool"|"automation")) || code["revision"].as_i64()!=code_revision { return Err(ApiError(StatusCode::CONFLICT,"Die Code-Aktion wurde geändert. Bitte die Verknüpfung prüfen.")); }
+    let (collection, item) = locking(tx, project, id).await?;
+    if collection["archived"] == true {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Projekt zuerst wiederherstellen.",
+        ));
+    }
+    if item["revision"].as_i64() != Some(revision) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Der Eintrag wurde inzwischen geändert. Neu laden und Änderungen vergleichen.",
+        ));
+    }
+    if item["archived"] == true {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Aufgabe zuerst wiederherstellen.",
+        ));
+    }
+    if let Some(entry) = body.code_entry_id
+        && (item["code_entry_id"] != json!(entry)
+            || item["code_revision"].as_i64() != code_revision)
+    {
+        if !tx.project_code_access().await? {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Diese Gerätefähigkeit ist nicht freigegeben.",
+            ));
         }
-        sqlx::query("UPDATE project_items SET title=$2,notes=$3,done=$4,due=$5::text::date,code_entry_id=$6,code_revision=$7,revision=revision+1,updated=now() WHERE id=$1")
+        let code:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('kind',kind,'revision',revision,'archived',archived) FROM code_library WHERE id=$1").bind(entry).fetch_optional(tx.connection()).await?;
+        let code = code
+            .ok_or(ApiError(StatusCode::NOT_FOUND, "Eintrag nicht gefunden."))?
+            .0;
+        if code["archived"] == true
+            || !matches!(code["kind"].as_str(), Some("tool" | "automation"))
+            || code["revision"].as_i64() != code_revision
+        {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Die Code-Aktion wurde geändert. Bitte die Verknüpfung prüfen.",
+            ));
+        }
+    }
+    sqlx::query("UPDATE project_items SET title=$2,notes=$3,done=$4,due=$5::text::date,code_entry_id=$6,code_revision=$7,revision=revision+1,updated=now() WHERE id=$1")
             .bind(id).bind(body.title).bind(body.notes).bind(body.done).bind(due).bind(body.code_entry_id).bind(code_revision).execute(tx.connection()).await?;
-        project_collections::changed(&mut tx,project,id).await?;
-        let row=values(&mut tx,project,Some(id),None).await?.pop().ok_or_else(invalid)?;
-        tx.commit().await?;
-        Ok(row)
-    }).await.map(Json)
+    project_collections::changed(tx, project, id).await?;
+    let row = values(tx, project, Some(id), None)
+        .await?
+        .pop()
+        .ok_or_else(invalid)?;
+    Ok(row)
 }
 
 #[derive(serde::Deserialize)]
@@ -301,6 +349,18 @@ pub(crate) async fn actions(
     let offset = project_collections::offset(params.get("offset"))?;
     let mut tx = project_collections::begin(&db, &headers, &Method::GET, &uri).await?;
     project_collections::current(&mut tx, project).await?;
+    let result = action_values(&mut tx, offset).await?;
+    tx.commit().await?;
+    Ok(Json(result))
+}
+
+pub(crate) async fn action_values(
+    tx: &mut RequestTransaction,
+    offset: i64,
+) -> Result<Value, ApiError> {
+    if !(0..=5000).contains(&offset) {
+        return Err(invalid());
+    }
     if !tx.project_code_access().await? {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
@@ -310,8 +370,5 @@ pub(crate) async fn actions(
     let mut items:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',title,'kind',kind,'description',description,'revision',revision) FROM code_library WHERE kind IN ('tool','automation') AND NOT archived ORDER BY lower(title),id LIMIT 101 OFFSET $1").bind(offset).fetch_all(tx.connection()).await?;
     let next = (items.len() > 100).then_some(offset + 100);
     items.truncate(100);
-    tx.commit().await?;
-    Ok(Json(
-        json!({"items":items.into_iter().map(|v|v.0).collect::<Vec<_>>(),"next":next}),
-    ))
+    Ok(json!({"items":items.into_iter().map(|v|v.0).collect::<Vec<_>>(),"next":next}))
 }

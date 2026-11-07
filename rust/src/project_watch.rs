@@ -19,8 +19,29 @@ fn point(value: &Value) -> Result<Option<Timestamp>, ApiError> {
         .map(|v| v.parse().map_err(|_| invalid()))
         .transpose()
 }
+fn timestamp(time: Timestamp, zone: jiff::tz::TimeZone) -> String {
+    let value = time.to_zoned(zone);
+    let civil = value.datetime().to_string();
+    let civil = if let Some((whole, fraction)) = civil.split_once('.') {
+        format!("{whole}.{:0<6}", &fraction[..fraction.len().min(6)])
+    } else {
+        civil
+    };
+    let offset = value.offset().seconds();
+    let seconds = offset.unsigned_abs();
+    let mut result = format!(
+        "{civil}{}{:02}:{:02}",
+        if offset < 0 { '-' } else { '+' },
+        seconds / 3600,
+        seconds / 60 % 60
+    );
+    if !seconds.is_multiple_of(60) {
+        result.push_str(&format!(":{:02}", seconds % 60));
+    }
+    result
+}
 fn utc(time: Timestamp) -> String {
-    time.to_string().replace('Z', "+00:00")
+    timestamp(time, jiff::tz::TimeZone::UTC)
 }
 async fn budget(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
     let max = crate::photo_submit::limit("LUMEN_AUTOMATIC_MODEL_MAX", 512)?;
@@ -70,6 +91,15 @@ pub(crate) async fn configuration(
     let project = project.parse::<Uuid>().map_err(|_| invalid())?;
     let mut tx = project_collections::begin(&db, &headers, &Method::GET, &uri).await?;
     project_collections::current(&mut tx, project).await?;
+    let result = configuration_value(&mut tx, project).await?;
+    tx.commit().await?;
+    Ok(Json(result))
+}
+
+pub(crate) async fn configuration_value(
+    tx: &mut RequestTransaction,
+    project: Uuid,
+) -> Result<Value, ApiError> {
     let row:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(r)-'data_owner'-'owner_user_id'-'owner_project_id' FROM routines r WHERE project_id=$1 AND watch_project AND user_id=lumen_uid()").bind(project).fetch_optional(tx.connection()).await?;
     let mut latest = Value::Null;
     let routine = if let Some(mut row) = row {
@@ -79,7 +109,7 @@ pub(crate) async fn configuration(
             .ok_or_else(invalid)?;
         let value:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'state',state,'error',error,'created',created) FROM tasks WHERE routine_id=$1 ORDER BY created DESC LIMIT 1").bind(id).fetch_optional(tx.connection()).await?;
         latest = value.map(crate::drive::public_row).unwrap_or(Value::Null);
-        let mut budget = budget(&mut tx).await?;
+        let mut budget = budget(tx).await?;
         if point(&row.0["next_review_at"])?.is_some_and(|v| v <= Timestamp::now()) {
             budget["limit"] = budget["daily_limit"].clone();
             budget["remaining"] = budget["priority_remaining"].clone();
@@ -102,8 +132,10 @@ pub(crate) async fn configuration(
             effective = if ready == review {
                 json!(utc(ready))
             } else {
-                let z = ready.in_tz(zone).map_err(|_| invalid())?;
-                json!(format!("{}{}", z.datetime(), z.offset()))
+                json!(timestamp(
+                    ready,
+                    jiff::tz::TimeZone::get(zone).map_err(|_| invalid())?
+                ))
             };
         }
         row.0["budget"] = budget;
@@ -118,8 +150,18 @@ pub(crate) async fn configuration(
             .fetch_optional(tx.connection())
             .await?;
     let (goal, revision) = root.unwrap_or((String::new(), 0));
-    tx.commit().await?;
-    Ok(Json(
-        json!({"routine":routine,"latest":latest,"goal":goal,"project_revision":revision}),
-    ))
+    Ok(json!({"routine":routine,"latest":latest,"goal":goal,"project_revision":revision}))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn times_keep_python_microseconds_and_complete_offset() {
+        let value = "2026-11-08T07:00:00.1234Z".parse().unwrap();
+        assert_eq!(super::utc(value), "2026-11-08T07:00:00.123400+00:00");
+        assert_eq!(
+            super::timestamp(value, jiff::tz::TimeZone::get("Europe/Zurich").unwrap()),
+            "2026-11-08T08:00:00.123400+01:00"
+        );
+    }
 }

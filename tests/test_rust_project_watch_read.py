@@ -19,10 +19,11 @@ def test_native_watch_configuration_matches_budget_and_quiet_review(rust_server)
         db.execute('INSERT INTO automatic_model_preferences(user_id,daily_limit) VALUES(%s,2)',(user['id'],))
         for i in range(2):
             identity=uuid4()
-            db.execute("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,state,idempotency_key,request_hash,conversation_id,routine_id,created) VALUES(%s,%s,%s,'Check','Synthetic check','assistant','completed',%s,'fixture',%s,%s,now()-%s*interval '1 hour')",(identity,user['data_owner'],user['id'],str(identity),identity,routine['id'],i+1))
+            db.execute("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,state,idempotency_key,request_hash,conversation_id,routine_id,created) VALUES(%s,%s,%s,'Check','Synthetic check','assistant','completed',%s,'fixture',%s,%s,date_trunc('second',now())-%s*interval '1 hour'+interval '0.1234 seconds')",(identity,user['data_owner'],user['id'],str(identity),identity,routine['id'],i+1))
     actual=rust_server.get(path,headers=auth(owner))
     assert actual.status_code==200,actual.text
-    assert actual.json()==owner.get(path).json()
+    expected=owner.get(path).json()
+    assert actual.json()==expected,{k:(actual.json()['routine'].get(k),expected['routine'].get(k)) for k in expected['routine'] if actual.json()['routine'].get(k)!=expected['routine'].get(k)}
     assert actual.json()['routine']['budget']['remaining']==0
     other,_=account()
     assert rust_server.get(path,headers=auth(other)).status_code==404
@@ -40,7 +41,8 @@ def test_native_action_catalog_has_only_current_visible_actions(rust_server):
     path='/api/project-collections/'+project+'/tasks/actions'
     actual=rust_server.get(path,headers=auth(owner))
     assert actual.status_code==200,actual.text
-    assert actual.json()==owner.get(path).json()
+    expected=owner.get(path).json()
+    assert actual.json()==expected,{k:(actual.json()['routine'].get(k),expected['routine'].get(k)) for k in expected['routine'] if actual.json()['routine'].get(k)!=expected['routine'].get(k)}
     assert [v['title'] for v in actual.json()['items']]==['Visible']
     assert 'definition' not in actual.text
     assert rust_server.get(path+'?offset=-1',headers=auth(owner)).status_code==422

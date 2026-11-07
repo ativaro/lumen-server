@@ -184,6 +184,36 @@ struct ReadProject {
     offset: i64,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChangeTask {
+    project_id: Uuid,
+    item_id: Uuid,
+    revision: i64,
+    changes: serde_json::Map<String, Value>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reminder {
+    project_id: Uuid,
+    item_id: Uuid,
+    revision: i64,
+    #[serde(default)]
+    due: String,
+    #[serde(default)]
+    phone: bool,
+    #[serde(default)]
+    reminder_revision: i64,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArchiveTask {
+    project_id: Uuid,
+    item_id: Uuid,
+    revision: i64,
+    archived: bool,
+}
+
 async fn scope(
     call: &mut ToolCall,
     project: Option<Uuid>,
@@ -292,6 +322,87 @@ pub(crate) async fn execute(
                 "all",
             )
             .await
+        }
+        "lumen_project_task_update" => {
+            let args: ChangeTask =
+                serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+            if args.revision < 1
+                || args.changes.keys().any(|s| {
+                    !matches!(
+                        s.as_str(),
+                        "title" | "notes" | "done" | "due" | "code_entry_id" | "code_revision"
+                    )
+                })
+            {
+                return Err(invalid());
+            }
+            scope(call, Some(args.project_id), false, origin).await?;
+            let (_, item) =
+                crate::project_tasks::locking(&mut call.request, args.project_id, args.item_id)
+                    .await?;
+            let mut body = serde_json::Map::new();
+            for field in [
+                "title",
+                "notes",
+                "done",
+                "due",
+                "code_entry_id",
+                "code_revision",
+            ] {
+                body.insert(field.into(), item[field].clone());
+            }
+            body.extend(args.changes);
+            body.insert("revision".into(), json!(args.revision));
+            crate::project_tasks::apply(
+                &mut call.request,
+                args.project_id,
+                args.item_id,
+                Value::Object(body),
+            )
+            .await
+        }
+        "lumen_project_task_remind" => {
+            let args: Reminder =
+                serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+            if args.revision < 1 || args.reminder_revision < 0 {
+                return Err(invalid());
+            }
+            scope(call, Some(args.project_id), false, origin).await?;
+            crate::project_reminders::apply(&mut call.request,args.project_id,args.item_id,json!({"revision":args.revision,"reminder_revision":args.reminder_revision,"phone":args.phone,"due":if args.due.is_empty(){Value::Null}else{json!(args.due)}})).await
+        }
+        "lumen_project_task_archive" => {
+            let args: ArchiveTask =
+                serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+            if args.revision < 1 {
+                return Err(invalid());
+            }
+            scope(call, Some(args.project_id), false, origin).await?;
+            crate::project_items::archive_item(
+                &mut call.request,
+                args.project_id,
+                args.item_id,
+                args.revision,
+                args.archived,
+                true,
+            )
+            .await
+        }
+        "lumen_project_task_actions" | "lumen_project_watch_read" => {
+            let args: ReadProject =
+                serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+            scope(
+                call,
+                Some(args.project_id),
+                call.name == "lumen_project_watch_read",
+                origin,
+            )
+            .await?;
+            project_collections::current(&mut call.request, args.project_id).await?;
+            if call.name == "lumen_project_watch_read" {
+                crate::project_watch::configuration_value(&mut call.request, args.project_id).await
+            } else {
+                crate::project_tasks::action_values(&mut call.request, args.offset).await
+            }
         }
         "lumen_project_tasks" => {
             let args: Tasks =

@@ -66,29 +66,89 @@ pub(crate) async fn archive(
     let project = Uuid::parse_str(&project).map_err(|_| invalid())?;
     let id = Uuid::parse_str(&id).map_err(|_| invalid())?;
     crate::telemetry::owned_request(async move {
-        let _slot=slot;
-        let mut tx=project_collections::begin(&db,&headers,&method,&uri).await?;
-        project_collections::writable(&mut tx,project).await?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))").bind(format!("project:{project}")).execute(tx.connection()).await?;
-        if id==project { root(&mut tx,project).await?; }
-        let row:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(p) FROM project_items p WHERE project_id=$1 AND id=$2 FOR UPDATE").bind(project).bind(id).fetch_optional(tx.connection()).await?;
-        let row=row.filter(|r|!manual || r.0["kind"]=="manual").ok_or(ApiError(StatusCode::NOT_FOUND,"Projekteintrag nicht gefunden."))?.0;
-        if row["revision"].as_i64()!=Some(revision) { return Err(ApiError(StatusCode::CONFLICT,"Der Eintrag wurde inzwischen geändert. Neu laden und Änderungen vergleichen.")); }
-        if !body.archived && let Some(parent)=row["parent_id"].as_str() {
-            let parent=Uuid::parse_str(parent).map_err(|_|invalid())?;
-            let archived:bool=sqlx::query_scalar("SELECT archived FROM project_items WHERE project_id=$1 AND id=$2").bind(project).bind(parent).fetch_one(tx.connection()).await?;
-            if archived { return Err(ApiError(StatusCode::CONFLICT,"Zuerst das Vorhaben wiederherstellen.")); }
-        }
-        let running:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM lumen_project_run_states($1) r JOIN project_items i ON i.id=r.item_id WHERE i.project_id=$1 AND ($2=$1 OR i.id=$2 OR i.parent_id=$2) AND r.state NOT IN ('completed','failed','cancelled','interrupted'))").bind(project).bind(id).fetch_one(tx.connection()).await?;
-        if running { return Err(ApiError(StatusCode::CONFLICT,"Die Aufgabe läuft noch. Zuerst den Auftrag beenden.")); }
-        let row:SqlJson<Value>=sqlx::query_scalar("UPDATE project_items SET archived=$2,revision=revision+1,updated=now() WHERE id=$1 RETURNING to_jsonb(project_items)").bind(id).bind(body.archived).fetch_one(tx.connection()).await?;
-        if id==project { sqlx::query("UPDATE project_collections SET archived=$2,revision=revision+1,updated=now() WHERE id=$1").bind(project).bind(body.archived).execute(tx.connection()).await?; }
-        sqlx::query("UPDATE routines SET enabled=false,revision=revision+1 WHERE enabled AND project_id=$1 AND project_item_id IN(SELECT id FROM project_items WHERE project_id=$1 AND (id=$2 OR parent_id=$2 OR $2=$1))").bind(project).bind(id).execute(tx.connection()).await?;
-        project_collections::changed(&mut tx,project,id).await?;
-        let result=if manual { crate::project_tasks::values(&mut tx,project,Some(id),None).await?.pop().ok_or_else(invalid)? } else { public(&mut tx,row).await? };
+        let _slot = slot;
+        let mut tx = project_collections::begin(&db, &headers, &method, &uri).await?;
+        let result = archive_item(&mut tx, project, id, revision, body.archived, manual).await?;
         tx.commit().await?;
         Ok(result)
-    }).await.map(Json)
+    })
+    .await
+    .map(Json)
+}
+
+pub(crate) async fn archive_item(
+    tx: &mut RequestTransaction,
+    project: Uuid,
+    id: Uuid,
+    revision: i64,
+    archived: bool,
+    manual: bool,
+) -> Result<Value, ApiError> {
+    project_collections::writable(tx, project).await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("project:{project}"))
+        .execute(tx.connection())
+        .await?;
+    if id == project {
+        root(tx, project).await?;
+    }
+    let row: Option<SqlJson<Value>> = sqlx::query_scalar(
+        "SELECT to_jsonb(p) FROM project_items p WHERE project_id=$1 AND id=$2 FOR UPDATE",
+    )
+    .bind(project)
+    .bind(id)
+    .fetch_optional(tx.connection())
+    .await?;
+    let row = row
+        .filter(|r| !manual || r.0["kind"] == "manual")
+        .ok_or(ApiError(
+            StatusCode::NOT_FOUND,
+            "Projekteintrag nicht gefunden.",
+        ))?
+        .0;
+    if row["revision"].as_i64() != Some(revision) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Der Eintrag wurde inzwischen geändert. Neu laden und Änderungen vergleichen.",
+        ));
+    }
+    if !archived && let Some(parent) = row["parent_id"].as_str() {
+        let parent = Uuid::parse_str(parent).map_err(|_| invalid())?;
+        let archived: bool =
+            sqlx::query_scalar("SELECT archived FROM project_items WHERE project_id=$1 AND id=$2")
+                .bind(project)
+                .bind(parent)
+                .fetch_one(tx.connection())
+                .await?;
+        if archived {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Zuerst das Vorhaben wiederherstellen.",
+            ));
+        }
+    }
+    let running:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM lumen_project_run_states($1) r JOIN project_items i ON i.id=r.item_id WHERE i.project_id=$1 AND ($2=$1 OR i.id=$2 OR i.parent_id=$2) AND r.state NOT IN ('completed','failed','cancelled','interrupted'))").bind(project).bind(id).fetch_one(tx.connection()).await?;
+    if running {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Die Aufgabe läuft noch. Zuerst den Auftrag beenden.",
+        ));
+    }
+    let row:SqlJson<Value>=sqlx::query_scalar("UPDATE project_items SET archived=$2,revision=revision+1,updated=now() WHERE id=$1 RETURNING to_jsonb(project_items)").bind(id).bind(archived).fetch_one(tx.connection()).await?;
+    if id == project {
+        sqlx::query("UPDATE project_collections SET archived=$2,revision=revision+1,updated=now() WHERE id=$1").bind(project).bind(archived).execute(tx.connection()).await?;
+    }
+    sqlx::query("UPDATE routines SET enabled=false,revision=revision+1 WHERE enabled AND project_id=$1 AND project_item_id IN(SELECT id FROM project_items WHERE project_id=$1 AND (id=$2 OR parent_id=$2 OR $2=$1))").bind(project).bind(id).execute(tx.connection()).await?;
+    project_collections::changed(tx, project, id).await?;
+    let result = if manual {
+        crate::project_tasks::values(tx, project, Some(id), None)
+            .await?
+            .pop()
+            .ok_or_else(invalid)?
+    } else {
+        public(tx, row).await?
+    };
+    Ok(result)
 }
 
 #[derive(Deserialize)]
