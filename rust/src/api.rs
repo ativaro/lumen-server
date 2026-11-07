@@ -58,6 +58,14 @@ pub fn router(database: Database) -> Router {
     Router::new()
         .route("/readyz", get(ready))
         .route(
+            "/api/documents/{identity}",
+            get(crate::documents::read).head(not_allowed),
+        )
+        .route(
+            "/api/documents/{identity}/export",
+            get(crate::documents::read).head(not_allowed),
+        )
+        .route(
             "/api/notes/trash",
             get(crate::notes::trash).head(not_allowed),
         )

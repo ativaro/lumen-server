@@ -7,6 +7,7 @@ pub mod document_jobs;
 mod document_read;
 mod document_source;
 pub mod document_tool;
+mod documents;
 mod drive;
 mod drive_binding;
 mod drive_edit;

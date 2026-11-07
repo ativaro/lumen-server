@@ -25,6 +25,13 @@ use uuid::Uuid;
 static BODIES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 static PAGES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
+pub(crate) async fn work_slot() -> Result<tokio::sync::SemaphorePermit<'static>, ApiError> {
+    tokio::time::timeout(Duration::from_secs(2), BODIES.acquire())
+        .await
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, crate::task_read::BUSY))?
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, crate::task_read::BUSY))
+}
+
 pub(crate) async fn history(
     State(db): State<Database>,
     Path(path): Path<HashMap<String, String>>,
@@ -316,10 +323,7 @@ async fn input(
             .commit()
             .await?;
     }
-    let slot = tokio::time::timeout(Duration::from_secs(2), BODIES.acquire())
-        .await
-        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, crate::task_read::BUSY))?
-        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, crate::task_read::BUSY))?;
+    let slot = work_slot().await?;
     let bytes = tokio::time::timeout(
         Duration::from_secs(60),
         axum::body::to_bytes(request.into_body(), limit),
