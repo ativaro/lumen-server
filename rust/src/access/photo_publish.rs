@@ -148,3 +148,72 @@ impl RequestTransaction {
         Ok(())
     }
 }
+impl Database {
+    pub(crate) async fn register_photo_outputs(
+        &self,
+        outputs: &[(String, Uuid)],
+    ) -> Result<(), ApiError> {
+        if outputs.is_empty() || outputs.len() > 3 {
+            return Err(crate::api::invalid());
+        }
+        let targets: Vec<_> = outputs.iter().map(|v| v.0.clone()).collect();
+        let ids: Vec<_> = outputs.iter().map(|v| v.1).collect();
+        let keys: Vec<_> = ids.iter().map(ToString::to_string).collect();
+        let mut tx = self.transaction().await?;
+        let occupied: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM files WHERE id=ANY($1))")
+                .bind(ids)
+                .fetch_one(&mut *tx)
+                .await?;
+        if occupied {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Diese Dateikennung ist bereits belegt.",
+            ));
+        }
+        sqlx::query("INSERT INTO storage_gc(target_id,key) SELECT * FROM unnest($1::text[],$2::text[]) ON CONFLICT DO NOTHING").bind(targets).bind(keys).execute(&mut *tx).await?;
+        tx.commit().await.map_err(Error::from)?;
+        Ok(())
+    }
+}
+impl RequestTransaction {
+    pub(crate) async fn lock_photo_outputs(
+        &mut self,
+        outputs: &[(String, Uuid)],
+    ) -> Result<(), ApiError> {
+        let targets: Vec<_> = outputs.iter().map(|v| v.0.clone()).collect();
+        let keys: Vec<_> = outputs.iter().map(|v| v.1.to_string()).collect();
+        sqlx::query("RESET ROLE").execute(self.connection()).await?;
+        let count:i64=sqlx::query_scalar("SELECT count(*) FROM (SELECT 1 FROM storage_gc WHERE (target_id,key) IN (SELECT * FROM unnest($1::text[],$2::text[])) FOR UPDATE) reserved").bind(targets).bind(keys).fetch_one(self.connection()).await?;
+        sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(self.connection())
+            .await?;
+        if count != outputs.len() as i64 {
+            return Err(ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Die Übertragung wurde bereinigt. Bitte erneut versuchen.",
+            ));
+        }
+        sqlx::query("SET LOCAL idle_in_transaction_session_timeout='250s'")
+            .execute(self.connection())
+            .await?;
+        Ok(())
+    }
+    pub(crate) async fn retire_photo_outputs(
+        &mut self,
+        outputs: &[(String, Uuid)],
+    ) -> Result<(), ApiError> {
+        let targets: Vec<_> = outputs.iter().map(|v| v.0.clone()).collect();
+        let keys: Vec<_> = outputs.iter().map(|v| v.1.to_string()).collect();
+        let count:i64=sqlx::query_scalar("SELECT count(*) FROM unnest($1::text[],$2::text[]) k(target,key) WHERE EXISTS(SELECT 1 FROM files f WHERE f.storage_target=k.target AND coalesce(f.storage_key,f.id::text)=k.key)").bind(&targets).bind(&keys).fetch_one(self.connection()).await?;
+        if count != outputs.len() as i64 {
+            return Err(Error::Scope.into());
+        }
+        sqlx::query("RESET ROLE").execute(self.connection()).await?;
+        sqlx::query("DELETE FROM storage_gc WHERE (target_id,key) IN (SELECT * FROM unnest($1::text[],$2::text[]))").bind(targets).bind(keys).execute(self.connection()).await?;
+        sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(self.connection())
+            .await?;
+        Ok(())
+    }
+}
