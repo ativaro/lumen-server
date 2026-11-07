@@ -437,3 +437,41 @@ def test_native_detail_duplicates_and_series_match_visible_current_photos(rust_s
     assert compare(owner, "/api/photos/" + first["id"]).status_code == 404
     assert not compare(owner, "/api/photos/duplicates").json()["items"]
     assert not compare(owner, "/api/photos/series").json()["items"]
+
+
+def test_native_timeline_and_comparison_counters_match_scoped_metadata(rust_server):
+    from datetime import datetime, timezone
+    from server.db import connection
+    from server.worker import execute
+    from psycopg.types.json import Jsonb
+    owner, user = account()
+    outsider, _ = account()
+    photo = upload(owner, private_owner(user))
+    undated = upload(owner, private_owner(user), "Undated.png")
+    execute(start(owner, photo).json()["id"])
+    day = datetime.now(timezone.utc).date()
+    with connection(user["id"]) as db:
+        db.execute("UPDATE photos SET metadata=metadata || %s WHERE file_id=%s", (Jsonb({"captured_local": f"{day.year - 1:04}:{day.month:02}:{day.day:02} 10:00:00"}), photo["id"]))
+    for zone in ("UTC", "Europe/Zurich", "Asia/Tokyo", "America/New_York"):
+        for client in (owner, outsider):
+            expected = client.get("/api/photos/timeline", params={"timezone": zone})
+            actual = rust_server.get("/api/photos/timeline", params={"timezone": zone}, headers=auth(client))
+            assert actual.status_code == expected.status_code == 200
+            assert actual.json() == expected.json()
+    for params in ({"timezone": "No/Such_Zone"}, {"timezone": "a" * 101}, {"after": 0}, {"after": 10001}):
+        expected = owner.get("/api/photos/timeline", params=params)
+        actual = rust_server.get("/api/photos/timeline", params=params, headers=auth(owner))
+        assert actual.status_code == expected.status_code == 422
+    for client in (owner, outsider):
+        expected = client.get("/api/photos/comparisons")
+        actual = rust_server.get("/api/photos/comparisons", headers=auth(client))
+        assert actual.status_code == expected.status_code == 200
+        assert actual.json() == expected.json()
+    prepare = owner.post("/api/photos/comparisons", json={"request_id": str(uuid4())})
+    assert prepare.status_code == 200, prepare.text
+    expected = owner.get("/api/photos/comparisons")
+    actual = rust_server.get("/api/photos/comparisons", headers=auth(owner))
+    assert actual.status_code == 200 and actual.json() == expected.json()
+    assert actual.json()["attempted"] >= 1
+    assert rust_server.get("/api/photos/timeline").status_code == 401
+    assert undated["id"] != photo["id"]

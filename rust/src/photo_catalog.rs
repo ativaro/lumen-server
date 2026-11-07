@@ -59,9 +59,11 @@ use sqlx::{Postgres, QueryBuilder, types::Json as SqlJson};
 use std::collections::HashMap;
 use uuid::Uuid;
 
+pub(crate) const ELIGIBLE: &str = "f.current AND f.purpose='user' AND f.mime=ANY($1) AND NOT f.trashed AND lumen_photo_contains(f.data_owner,f.folder_id)";
+
 pub(crate) const PROJECTION: &str = "SELECT f.id,lumen_data_role(f.data_owner) IN ('manager','editor') AS can_write,f.name,f.mime,f.size,f.created,f.version,f.family,f.revision,f.folder_id,f.trashed,EXISTS(SELECT FROM file_favorites v WHERE v.family=f.family) AS favorite,p.width,p.height,p.metadata,p.processed_at,p.thumbnail_id IS NOT NULL AS ready FROM files f LEFT JOIN photos p ON p.file_id=f.id";
 
-const CAPTURE_DAY: &str = "CASE WHEN left(p.metadata->>'captured_local',10) ~ '^[0-9]{4}[:-][0-9]{2}[:-][0-9]{2}$' AND pg_input_is_valid(replace(left(p.metadata->>'captured_local',10),':','-'),'date') THEN replace(left(p.metadata->>'captured_local',10),':','-')::date END";
+pub(crate) const CAPTURE_DAY: &str = "CASE WHEN left(p.metadata->>'captured_local',10) ~ '^[0-9]{4}[:-][0-9]{2}[:-][0-9]{2}$' AND pg_input_is_valid(replace(left(p.metadata->>'captured_local',10),':','-'),'date') THEN replace(left(p.metadata->>'captured_local',10),':','-')::date END";
 pub(crate) const SERIES: &str = "CASE WHEN p.metadata->>'captured_local' ~ '^[0-9]{4}[:-][0-9]{2}[:-][0-9]{2}[ T][0-9]{2}:[0-9]{2}:[0-9]{2}$' AND pg_input_is_valid(replace(left(p.metadata->>'captured_local',10),':','-') || substring(p.metadata->>'captured_local',11),'timestamp') THEN md5(jsonb_build_array(f.storage_target,f.folder_id,replace(left(p.metadata->>'captured_local',10),':','-') || replace(substring(p.metadata->>'captured_local',11),'T',' '),p.width,p.height,coalesce(p.metadata->>'make',''),coalesce(p.metadata->>'model',''))::text) END";
 
 pub(crate) fn processor_ready() -> bool {

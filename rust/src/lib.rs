@@ -22,6 +22,7 @@ mod photo_groups;
 mod photo_labels;
 mod photo_library;
 mod photo_media;
+mod photo_timeline;
 pub mod queue;
 mod task_read;
 mod telemetry;

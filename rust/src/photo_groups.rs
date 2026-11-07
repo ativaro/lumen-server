@@ -2,7 +2,7 @@
 use crate::{
     access::{Database, Device, Error, Scope},
     api::{ApiError, invalid, reject_retired_scope},
-    photo_catalog::{SERIES, mimes},
+    photo_catalog::{ELIGIBLE, SERIES, mimes},
 };
 use axum::{
     Json,
@@ -37,15 +37,14 @@ pub(crate) async fn groups(
     {
         return Err(invalid());
     }
-    let eligible = "f.current AND f.purpose='user' AND f.mime=ANY($1) AND NOT f.trashed AND lumen_photo_contains(f.data_owner,f.folder_id)";
     // Only compiled grouping expressions are interpolated; request cursors are bound.
     let sql = if series {
         format!(
-            "WITH candidates AS (SELECT {SERIES} AS id,f.size,p.metadata->>'captured_local' AS captured_local FROM files f JOIN photos p ON p.file_id=f.id WHERE {eligible}) SELECT jsonb_build_object('id',id,'count',count(*),'size',sum(size),'captured_local',min(captured_local)) FROM candidates WHERE id>$2 GROUP BY id HAVING count(*)>1 ORDER BY id LIMIT 41"
+            "WITH candidates AS (SELECT {SERIES} AS id,f.size,p.metadata->>'captured_local' AS captured_local FROM files f JOIN photos p ON p.file_id=f.id WHERE {ELIGIBLE}) SELECT jsonb_build_object('id',id,'count',count(*),'size',sum(size),'captured_local',min(captured_local)) FROM candidates WHERE id>$2 GROUP BY id HAVING count(*)>1 ORDER BY id LIMIT 41"
         )
     } else {
         format!(
-            "SELECT jsonb_build_object('sha256',f.sha256,'count',count(*),'size',min(f.size)) FROM files f WHERE {eligible} AND f.sha256>$2 GROUP BY f.sha256 HAVING count(*)>1 ORDER BY f.sha256 LIMIT 41"
+            "SELECT jsonb_build_object('sha256',f.sha256,'count',count(*),'size',min(f.size)) FROM files f WHERE {ELIGIBLE} AND f.sha256>$2 GROUP BY f.sha256 HAVING count(*)>1 ORDER BY f.sha256 LIMIT 41"
         )
     };
     let mut rows = sqlx::query_scalar::<_, SqlJson<Value>>(sqlx::AssertSqlSafe(sql))

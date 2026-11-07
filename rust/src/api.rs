@@ -118,6 +118,14 @@ pub fn router(database: Database) -> Router {
             "/api/photos/series",
             get(crate::photo_groups::groups).head(not_allowed),
         )
+        .route(
+            "/api/photos/timeline",
+            get(crate::photo_timeline::timeline).head(not_allowed),
+        )
+        .route(
+            "/api/photos/comparisons",
+            get(crate::photo_timeline::comparisons).head(not_allowed),
+        )
         .route("/api/me", get(me).head(not_allowed))
         .route(
             "/bridge/drive/documents/read",
