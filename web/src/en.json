@@ -5624,7 +5624,8 @@
   "Das KI-Budget überschreitet die Grenze dieses Servers.": "The AI budget exceeds this server’s limit.",
   "Das KI-Budget wurde inzwischen geändert. Bitte neu laden.": "The AI budget has changed. Reload it before saving.",
   "Diese Seite auswählen": "Select this page",
-  "Gerätesicherung": "device backup",
-  "Sicherungsstand": "backup snapshot",
-  "Beschreibung anzeigen": "Show description"
+  "Beschreibung anzeigen": "Show description",
+  "1 Gerätesicherung": "1 device backup",
+  "1 Stand": "1 snapshot",
+  "1 Sicherungsstand": "1 backup snapshot"
 }

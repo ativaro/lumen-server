@@ -26,6 +26,10 @@ async (page, output = 'output/playwright/ui-craft') => {
   await page.waitForTimeout(250);
   result.backupSingle = await page.locator('main').innerText();
   if(!result.backupSingle.includes('1 Gerätesicherung')||!result.backupSingle.includes('1 Sicherungsstand')||/1 (Stände|Sicherungsstände|Gerätesicherungen)/.test(result.backupSingle))throw Error('Backup singular labels regressed');
+  await page.goto(origin+'?app=backups&data=one&lang=en');
+  await page.waitForFunction(()=>document.querySelector('main')?.textContent.includes('1 backup snapshot'));
+  result.backupSingleEnglish=await page.locator('main').innerText();
+  if(!result.backupSingleEnglish.includes('1 snapshot')||!result.backupSingleEnglish.includes('1 device backup')||result.backupSingleEnglish.includes('1 Generation'))throw Error('Backup singular translation lost its context');
   await page.setViewportSize({width: 1440, height: 1000});
   await page.goto(origin + '?app=projects&data=demo');
   const key = page.getByRole('button', {name: 'Notes', exact: true}).first();

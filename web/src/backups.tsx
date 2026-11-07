@@ -35,7 +35,7 @@ const size = (value: number | null | undefined) => {
 const date = (value: string | null) => value ? new Date(value).toLocaleString(locale(), { timeZone: "UTC", day: "2-digit", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" }) : tr("Noch nicht gemeldet");
 const monthLabel = (value: string) => new Date(value + "-01T12:00:00Z").toLocaleDateString(locale(), { month: "long", year: "numeric", timeZone: "UTC" });
 const count = (value:number) => value.toLocaleString(locale());
-const counted = (value:number, one:string, many:string) => count(value)+" "+tr(value===1?one:many);
+const counted = (value:number, one:string, many:string) => value===1?tr(one):count(value)+" "+tr(many);
 const views = [["library", "Sicherungsstände"], ["storage", "Speicher & Aufbewahrung"], ["history", "Wiederherstellungen"]] as const;
 const operation: Record<string, string> = { backup: "Sicherung", check: "Prüfung", restore: "Wiederherstellung" };
 const states: Record<string, string> = { running: "Läuft", completed: "Abgeschlossen", failed: "Fehlgeschlagen", cancelled: "Abgebrochen", interrupted: "Verbindung unterbrochen", idle: "Bereit" };
@@ -182,7 +182,7 @@ export function Backups({ action, embedded = false }: { embedded?: boolean; acti
 <div className="bl-number">{!overview ? tr("Wird geladen …") : repositoryDevices.length && !anyUsageKnown ? tr("Wird ermittelt …") : size(totalBytes)}{!completeUsage && <small>{tr("teilweise erfasst")}</small>}</div>
         <div className="bl-meter" role="img" aria-label={tr("Verteilung des erfassten Speichers auf die Geräte")}>{repositoryDevices.map((item, index) => <span key={item.id} style={{ width: `${totalBytes ? (bytes(item) || 0) / totalBytes * 100 : 0}%`, opacity: 1 - index % 3 * .22 }}/>)}</div>
         <div className="bl-row bl-between bl-meta">
-<span>{counted(repositoryDevices.length,"Gerätesicherung","Gerätesicherungen")}</span>
+<span>{counted(repositoryDevices.length,"1 Gerätesicherung","Gerätesicherungen")}</span>
 <span>{overview && <>{tr("Limit je Gerät:")} {size(overview.quota_per_device)}</>}</span>
 </div>
 <button className="bl-link" onClick={() => setTab("storage")}>{tr("Verbrauch & Aufbewahrung ansehen")}<ArrowRight size={14}/>
@@ -210,8 +210,8 @@ export function Backups({ action, embedded = false }: { embedded?: boolean; acti
     }}>{views.map(([id, name]) => <button key={id} id={`bl-tab-${id}`} role="tab" tabIndex={tab === id ? 0 : -1} aria-selected={tab === id} aria-controls={`bl-view-${id}`} onClick={() => setTab(id)}>{tr(name)}</button>)}</div>
     <section id="bl-view-library" role="tabpanel" aria-labelledby="bl-tab-library" hidden={tab !== "library"}>
       <div className="bl-months">
-<button aria-pressed={!filter.month} onClick={() => setFilters({ month: "" })}>{tr("Alle Stände")}<small>{counted(totalPoints,"Stand","Stände")}</small>
-</button>{overview?.months.slice(0, 5).map(item => <button key={item.month} aria-pressed={filter.month === item.month} onClick={() => setFilters({ month: item.month })}>{monthLabel(item.month)}<small>{counted(item.count,"Stand","Stände")}</small>
+<button aria-pressed={!filter.month} onClick={() => setFilters({ month: "" })}>{tr("Alle Stände")}<small>{counted(totalPoints,"1 Stand","Stände")}</small>
+</button>{overview?.months.slice(0, 5).map(item => <button key={item.month} aria-pressed={filter.month === item.month} onClick={() => setFilters({ month: item.month })}>{monthLabel(item.month)}<small>{counted(item.count,"1 Stand","Stände")}</small>
 </button>)}</div>
       <div className="bl-filters">
 <label className="bl-search">
@@ -231,7 +231,7 @@ export function Backups({ action, embedded = false }: { embedded?: boolean; acti
       <div className="bl-library" aria-busy={loading}>
 <div>
 <div className="bl-list-head">
-<span role="status">{loading ? tr("Sicherungen werden geladen …") : counted(catalogue?.total||0,"Sicherungsstand","Sicherungsstände")}</span>
+<span role="status">{loading ? tr("Sicherungen werden geladen …") : counted(catalogue?.total||0,"1 Sicherungsstand","Sicherungsstände")}</span>
 <button className="bl-link" onClick={() => setFilters({ oldest: !filter.oldest })}>{tr(filter.oldest ? "Älteste zuerst" : "Neueste zuerst")}</button>
 </div>
         {!loading && catalogue?.items.map(item => <button className="bl-snapshot" key={`${item.device_id}/${item.snapshot_id}`} aria-pressed={selected === `${item.device_id}/${item.snapshot_id}`} onClick={() => setSelected(`${item.device_id}/${item.snapshot_id}`)}>
@@ -303,7 +303,7 @@ export function Backups({ action, embedded = false }: { embedded?: boolean; acti
 <div className="bl-row bl-between">
 <span>
 <strong>{item.name}</strong>
-<small>{counted(item.snapshot_count,"Stand","Stände")}{item.backup_disposition === "delete" ? tr(" · zur Löschung bestimmt") : item.revoked ? tr(" · Gerät getrennt") : ""}</small>
+<small>{counted(item.snapshot_count,"1 Stand","Stände")}{item.backup_disposition === "delete" ? tr(" · zur Löschung bestimmt") : item.revoked ? tr(" · Gerät getrennt") : ""}</small>
 </span>
 <strong>{size(bytes(item))}</strong>
 </div>
