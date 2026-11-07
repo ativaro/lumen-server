@@ -658,6 +658,8 @@ def test_native_discovery_mobile_denies_and_concurrent_rename(monkeypatch, tmp_p
         ("get", "/api/photos/imports", None),
         ("get", "/api/photos/imports/" + str(uuid4()), None),
         ("get", "/api/photos/" + photo["id"] + "/variants", None),
+        ("get", "/api/photos/" + photo["id"] + "/text", None),
+        ("get", "/api/photos/text-recognition", None),
         ("get", "/api/photos/locked", None),
         ("get", "/api/photos/locked/assets", None),
         ("get", "/api/photos/locked/assets/" + str(uuid4()) + "/header", None),
@@ -809,3 +811,35 @@ def test_native_locked_envelopes_keep_prefix_ranges_and_live_authority(rust_serv
     revoked = auth(owner)
     owner.post("/api/auth/logout").raise_for_status()
     assert rust_server.get(path + "/content", headers=revoked).status_code == 401
+
+
+def test_native_latest_photo_text_keeps_public_task_and_original_scope(rust_server):
+    from pathlib import Path
+    from server.worker import execute
+    owner, user = account()
+    other, _ = account()
+    photo = upload(owner, private_owner(user), data=Path("tests/fixtures/photo-ocr.png").read_bytes())
+    path = "/api/photos/" + photo["id"] + "/text"
+    assert rust_server.get(path, headers=auth(owner)).json() is None
+    task = owner.post(path, json={"request_id": str(uuid4())})
+    assert task.status_code == 200, task.text
+    for completed in (False, True):
+        if completed:
+            execute(task.json()["id"])
+        actual = rust_server.get(path, headers=auth(owner))
+        assert actual.status_code == 200, actual.text
+        assert actual.json() == owner.get(path).json()
+    assert "Lumen Workshop" in actual.json()["result"] and actual.json()["state"] == "completed"
+    assert not {"data_owner", "owner_user_id", "owner_project_id", "legacy_receipt_owner", "photo_background"}.intersection(actual.json())
+    assert rust_server.get(path, headers=auth(other)).status_code == 404
+    owner.patch("/api/files/" + photo["id"], json={"name": photo["name"], "folder_id": photo["folder_id"], "revision": 1, "trashed": True}).raise_for_status()
+    assert rust_server.get(path, headers=auth(owner)).status_code == 404
+
+
+def test_native_ocr_capabilities_match_the_installed_engine(rust_server):
+    owner, _ = account()
+    path = "/api/photos/text-recognition"
+    actual = rust_server.get(path, headers=auth(owner))
+    assert actual.status_code == 200, actual.text
+    assert actual.json() == owner.get(path).json()
+    assert rust_server.get(path).status_code == 401

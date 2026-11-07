@@ -108,3 +108,56 @@ pub(crate) async fn variants(
         .collect::<Vec<_>>();
     Ok(Json(json!(rows)))
 }
+
+pub(crate) async fn latest_text(
+    State(db): State<Database>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    reject_retired_scope(&uri)?;
+    let mut tx = db
+        .begin(&headers, &Method::GET, Scope::Area("photos"))
+        .await?;
+    if matches!(tx.session.device, Device::Mobile(_)) {
+        return Err(Error::Scope.into());
+    }
+    let id = uri
+        .path()
+        .strip_prefix("/api/photos/")
+        .and_then(|s| s.strip_suffix("/text"))
+        .and_then(|s| Uuid::parse_str(s).ok())
+        .ok_or_else(invalid)?;
+    original(&mut tx, id, db.origin()).await?;
+    let sql = format!(
+        "SELECT to_jsonb(t) FROM tasks t JOIN files f ON f.id=t.media_file AND f.data_owner=t.data_owner WHERE t.media_file=$2 AND t.kind='photo_ocr' AND {ELIGIBLE} ORDER BY t.created DESC LIMIT 1"
+    );
+    let mut row = sqlx::query_scalar::<_, SqlJson<Value>>(sqlx::AssertSqlSafe(sql))
+        .bind(mimes())
+        .bind(id)
+        .fetch_optional(tx.connection())
+        .await?
+        .map_or(Value::Null, |v| file_read::public(v.0));
+    if let Some(fields) = row.as_object_mut() {
+        fields.remove("legacy_receipt_owner");
+        fields.remove("photo_background");
+    }
+    Ok(Json(row))
+}
+
+pub(crate) async fn text_capabilities(
+    State(db): State<Database>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    reject_retired_scope(&uri)?;
+    let tx = db
+        .begin(&headers, &Method::GET, Scope::Area("photos"))
+        .await?;
+    if matches!(tx.session.device, Device::Mobile(_)) {
+        return Err(Error::Scope.into());
+    }
+    let binary =
+        std::env::var_os("LUMEN_PHOTO_OCR_BIN").unwrap_or_else(|| "/usr/bin/tesseract".into());
+    let ready = std::path::Path::new(&binary).is_file();
+    Ok(Json(json!({"ready":ready,"languages":["deu","eng"]})))
+}
