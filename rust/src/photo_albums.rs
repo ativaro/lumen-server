@@ -109,10 +109,7 @@ pub(crate) async fn edit(
     State(db): State<Database>,
     request: axum::extract::Request,
 ) -> Result<Json<Value>, ApiError> {
-    use crate::{
-        drive_edit,
-        file_upload::{self, Owner},
-    };
+    use crate::{drive_edit, file_upload::Owner};
     use sqlx::Row;
     let headers = request.headers().clone();
     let method = request.method().clone();
@@ -200,22 +197,7 @@ pub(crate) async fn edit(
         return Ok(Json(file_read::public(record.0)));
     }
     let identity = identity.ok_or_else(invalid)?;
-    let row=sqlx::query("SELECT (data_owner).user_id AS owner,(data_owner).project_id AS project,coalesce(lumen_data_role(data_owner) IN ('manager','editor'),false) AS writable FROM photo_albums WHERE id=$1")
-        .bind(identity).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Album nicht gefunden."))?;
-    if !row.try_get::<bool, _>("writable")? {
-        return Err(ApiError(
-            StatusCode::FORBIDDEN,
-            "Dieser Bereich ist nicht freigegeben.",
-        ));
-    }
-    let owner = Owner::row(&row)?;
-    file_upload::lock_project_owner(&mut tx, &owner).await?;
-    let row = sqlx::query("SELECT revision FROM photo_albums WHERE id=$1 FOR UPDATE")
-        .bind(identity)
-        .fetch_optional(tx.connection())
-        .await?
-        .ok_or(ApiError(StatusCode::NOT_FOUND, "Album nicht gefunden."))?;
-    let current_revision = i64::from(row.try_get::<i32, _>("revision")?);
+    let current_revision = i64::from(locked_revision(&mut tx, identity).await?);
     if expected.is_some_and(|v| v != current_revision) {
         return Err(ApiError(
             StatusCode::CONFLICT,
@@ -264,4 +246,29 @@ pub(crate) async fn edit(
     };
     tx.commit().await?;
     Ok(Json(result))
+}
+
+pub(crate) async fn locked_revision(
+    tx: &mut crate::access::RequestTransaction,
+    identity: Uuid,
+) -> Result<i32, ApiError> {
+    use crate::file_upload::{self, Owner};
+    use sqlx::Row;
+    let row=sqlx::query("SELECT (data_owner).user_id AS owner,(data_owner).project_id AS project,coalesce(lumen_data_role(data_owner) IN ('manager','editor'),false) AS writable FROM photo_albums WHERE id=$1")
+        .bind(identity).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Album nicht gefunden."))?;
+    if !row.try_get::<bool, _>("writable")? {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Dieser Bereich ist nicht freigegeben.",
+        ));
+    }
+    let owner = Owner::row(&row)?;
+    file_upload::lock_project_owner(tx, &owner).await?;
+    let row = sqlx::query("SELECT revision FROM photo_albums WHERE id=$1 FOR UPDATE")
+        .bind(identity)
+        .fetch_optional(tx.connection())
+        .await?
+        .ok_or(ApiError(StatusCode::NOT_FOUND, "Album nicht gefunden."))?;
+    let current_revision = row.try_get::<i32, _>("revision")?;
+    Ok(current_revision)
 }

@@ -59,6 +59,7 @@ use sqlx::{Postgres, QueryBuilder, types::Json as SqlJson};
 use std::collections::HashMap;
 use uuid::Uuid;
 
+pub(crate) const CATALOG: &str = "f.current AND f.purpose='user' AND f.mime=ANY($2) AND lumen_photo_contains(f.data_owner,f.folder_id)";
 pub(crate) const ELIGIBLE: &str = "f.current AND f.purpose='user' AND f.mime=ANY($1) AND NOT f.trashed AND lumen_photo_contains(f.data_owner,f.folder_id)";
 
 pub(crate) const PROJECTION: &str = "SELECT f.id,lumen_data_role(f.data_owner) IN ('manager','editor') AS can_write,f.name,f.mime,f.size,f.created,f.version,f.family,f.revision,f.folder_id,f.trashed,EXISTS(SELECT FROM file_favorites v WHERE v.family=f.family) AS favorite,p.width,p.height,p.metadata,p.processed_at,p.thumbnail_id IS NOT NULL AS ready FROM files f LEFT JOIN photos p ON p.file_id=f.id";

@@ -126,6 +126,10 @@ pub fn router(database: Database) -> Router {
             "/api/photos/comparisons",
             get(crate::photo_timeline::comparisons).head(not_allowed),
         )
+        .route(
+            "/api/photos/organize",
+            axum::routing::post(crate::photo_organize::organize),
+        )
         .route("/api/me", get(me).head(not_allowed))
         .route(
             "/bridge/drive/documents/read",

@@ -475,3 +475,58 @@ def test_native_timeline_and_comparison_counters_match_scoped_metadata(rust_serv
     assert actual.json()["attempted"] >= 1
     assert rust_server.get("/api/photos/timeline").status_code == 401
     assert undated["id"] != photo["id"]
+
+
+def test_native_bulk_organization_is_atomic_and_keeps_originals(rust_server):
+    owner, user = account()
+    first = upload(owner, private_owner(user), "One.png")
+    second = upload(owner, private_owner(user), "Two.png")
+    path = "/api/photos/organize"
+
+    def selection():
+        return [{"id": f["id"], "revision": owner.get("/api/files/" + f["id"]).json()["revision"]} for f in (first, second)]
+
+    selected = selection()
+    owner.patch("/api/files/" + second["id"], json={"name": second["name"], "folder_id": second["folder_id"], "revision": 1, "trashed": False}).raise_for_status()
+    stale = rust_server.post(path, json={"files": selected, "action": "trash"}, headers=auth(owner))
+    assert stale.status_code == 409
+    assert not owner.get("/api/files/" + first["id"]).json()["trashed"]
+    assert rust_server.post(path, json={"files": selection(), "action": "trash"}, headers=auth(owner)).json() == {"updated": 2}
+    duplicate = upload(owner, private_owner(user), first["name"])
+    failed = rust_server.post(path, json={"files": selection(), "action": "restore"}, headers=auth(owner))
+    assert failed.status_code == 409
+    assert all(owner.get("/api/files/" + f["id"]).json()["trashed"] for f in (first, second))
+    owner.patch("/api/files/" + duplicate["id"], json={"name": duplicate["name"], "folder_id": duplicate["folder_id"], "revision": 1, "trashed": True}).raise_for_status()
+    assert rust_server.post(path, json={"files": selection(), "action": "restore"}, headers=auth(owner)).json() == {"updated": 2}
+    assert all(owner.get("/api/files/" + f["id"] + "/content").status_code == 200 for f in (first, second))
+    album = owner.post("/api/photos/albums", json={"title": "Bulk"}).json()
+    body = {"files": selection(), "action": "album-add", "album_id": album["id"]}
+    assert rust_server.post(path, json=body, headers=auth(owner)).json() == {"updated": 2}
+    assert owner.get("/api/photos/albums/" + album["id"]).json()["count"] == 2
+    body["action"] = "album-remove"
+    assert rust_server.post(path, json=body, headers=auth(owner)).json() == {"updated": 2}
+    assert owner.get("/api/photos/albums/" + album["id"]).json()["count"] == 0
+    for bad in ({"files": [], "action": "trash"}, {"files": selection()[:1] * 2, "action": "trash"}, {"files": selection(), "action": "album-add"}):
+        assert rust_server.post(path, json=bad, headers=auth(owner)).status_code == owner.post(path, json=bad).status_code == 422
+
+
+def test_native_bulk_reader_can_reference_but_cannot_change_shared_originals(rust_server):
+    owner, _ = account()
+    reader, guest = account()
+    project = shared_library(owner, guest)
+    source = upload(owner, project)
+    album = reader.post("/api/photos/albums", json={"title": "References"}).json()
+    path = "/api/photos/organize"
+    body = {"files": [{"id": source["id"], "revision": source["revision"]}], "action": "album-add", "album_id": album["id"]}
+    assert rust_server.post(path, json=body, headers=auth(reader)).json() == {"updated": 1}
+    assert reader.get("/api/photos/albums/" + album["id"]).json()["count"] == 1
+    body.update(action="trash", album_id=None)
+    assert rust_server.post(path, json=body, headers=auth(reader)).status_code == 403
+    assert not owner.get("/api/files/" + source["id"]).json()["trashed"]
+    headers = auth(owner)
+    del headers["X-Lumen-CSRF"]
+    assert rust_server.post(path, json=body, headers=headers).status_code == 403
+    revoke(project, guest)
+    body.update(action="album-add", album_id=album["id"])
+    assert rust_server.post(path, json=body, headers=auth(reader)).status_code == 409
+    assert reader.get("/api/photos/albums/" + album["id"]).json()["count"] == 0
