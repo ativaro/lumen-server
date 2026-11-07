@@ -14,7 +14,7 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libseccomp2=2.5.4-1+deb12u1 tesseract-ocr=5.3.0-2 \
     tesseract-ocr-deu=1:4.1.0-2 tesseract-ocr-eng=1:4.1.0-2 \
-    imagemagick=8:6.9.11.60+dfsg-1.6+deb12u13 libjxl-tools=0.7.0-10+deb12u1 \
+    imagemagick=8:6.9.11.60+dfsg-1.6+deb12u15 libjxl-tools=0.7.0-10+deb12u1 \
     fonts-liberation2=2.1.5-1 fonts-noto-core=20201225-1 && rm -rf /var/lib/apt/lists/*
 COPY requirements-hashed.txt /tmp/requirements-hashed.txt
 # Reuse the API's exact decoder pins and hashes without its application dependencies.
