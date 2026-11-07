@@ -66,6 +66,10 @@ pub fn router(database: Database) -> Router {
             get(crate::file_content::photo).head(not_allowed),
         )
         .route(
+            "/api/photos/{identity}/similar",
+            get(crate::photo_groups::similar).head(not_allowed),
+        )
+        .route(
             "/api/photos/thumbnails",
             get(crate::photo_batches::batch).head(not_allowed),
         )

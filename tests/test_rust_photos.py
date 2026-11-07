@@ -530,3 +530,41 @@ def test_native_bulk_reader_can_reference_but_cannot_change_shared_originals(rus
     body.update(action="album-add", album_id=album["id"])
     assert rust_server.post(path, json=body, headers=auth(reader)).status_code == 409
     assert reader.get("/api/photos/albums/" + album["id"]).json()["count"] == 0
+
+
+def test_native_similar_photos_matches_rank_bounds_and_visibility(rust_server):
+    from server.db import connection
+    from server.photo_jobs import publish
+    from test_photo_cache import JPEG
+    from test_photo_similarity import annotated_image
+
+    owner, user = account()
+    stranger, _ = account()
+    photos = [upload(owner, private_owner(user), f"Frame-{n}.png", data=annotated_image(n)) for n in range(33)]
+    source = photos[-1]
+    path = "/api/photos/" + source["id"] + "/similar"
+
+    def compare():
+        expected = owner.get(path)
+        actual = rust_server.get(path, headers=auth(owner))
+        assert actual.status_code == expected.status_code == 200, actual.text
+        assert actual.json() == expected.json()
+        return actual.json()
+
+    assert compare() == {"prepared": False, "comparable": False, "items": [], "more": False}
+    with connection() as db:
+        for n, photo in enumerate(photos):
+            metadata = {"width": 320, "height": 240, "comparison_version": 1, "comparison_hash": "0" * 128 if photo == source else "1" * (n % 4) + "0" * (128 - n % 4)}
+            publish(db, dict(id=uuid4(), generation=1, media_file=photo["id"], data_owner=private_owner(user), actor_id=user["id"]), {"metadata": metadata, "images": dict(thumbnail=JPEG, preview=JPEG)})
+    result = compare()
+    assert result["prepared"] and result["comparable"] and result["more"] and len(result["items"]) == 30
+    assert [p["difference"] for p in result["items"]] == sorted(p["difference"] for p in result["items"])
+    with connection() as db:
+        db.execute("UPDATE files SET trashed=true WHERE id=%s", (photos[0]["id"],))
+        db.execute("UPDATE photos SET metadata=jsonb_set(metadata,'{comparison_hash}','\"malformed\"') WHERE file_id=%s", (photos[1]["id"],))
+        db.execute("UPDATE photos SET width=100 WHERE file_id=%s", (photos[2]["id"],))
+    assert len(compare()["items"]) == 29
+    assert rust_server.get(path, headers=auth(stranger)).status_code == 404
+    with connection() as db:
+        db.execute("UPDATE photos SET metadata=jsonb_set(metadata,'{comparison_hash}','\"bad\"') WHERE file_id=%s", (source["id"],))
+    assert compare() == {"prepared": True, "comparable": False, "items": [], "more": False}
