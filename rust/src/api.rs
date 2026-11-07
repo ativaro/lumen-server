@@ -127,6 +127,28 @@ pub fn router(database: Database) -> Router {
             axum::routing::put(crate::project_schedule::configure),
         )
         .route(
+            "/api/source-options",
+            get(crate::mounted_sources::options).head(not_allowed),
+        )
+        .route(
+            "/api/sources",
+            get(crate::mounted_sources::list)
+                .post(crate::mounted_sources::attach)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/sources/{id}",
+            axum::routing::delete(crate::mounted_sources::detach),
+        )
+        .route(
+            "/api/sources/{id}/browse",
+            get(crate::mounted_sources::browse).head(not_allowed),
+        )
+        .route(
+            "/api/sources/{id}/content",
+            get(crate::mounted_sources::content).head(not_allowed),
+        )
+        .route(
             "/api/projects/{project}/items/{item}",
             axum::routing::put(crate::project_item_edit::edit),
         )

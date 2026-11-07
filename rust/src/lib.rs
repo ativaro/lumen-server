@@ -80,6 +80,7 @@ pub mod translate;
 
 mod project_item_edit;
 
+mod mounted_sources;
 mod project_runs;
 mod project_schedule;
 
