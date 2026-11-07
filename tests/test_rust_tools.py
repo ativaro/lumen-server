@@ -42,8 +42,11 @@ with connection() as db:
 proof = tools.invoke(task,'lumen_drive_create_folder',{'name':'Packaged native tool'},call)
 assert proof['id'] == str(call)
 assert tools.invoke(task,'lumen_drive_create_folder',{'name':'Packaged native tool'},call) == proof
-assert sum(bool(spec['native']) for spec in tools.TOOLS.values()) == 9
-manifest=json.loads(Path('/app/lumen-r08-overlay.json').read_text())
+assert {name for name,spec in tools.TOOLS.items() if spec['native']} == {
+    'lumen_files_search','lumen_drive_search','lumen_files_read','lumen_files_versions',
+    'lumen_storage_usage','lumen_drive_folders','lumen_drive_create_folder','lumen_drive_pdf_export',
+    'lumen_drive_info','lumen_drive_edit','lumen_drive_copy'}
+manifest=json.loads(Path('/app/lumen-photo-overlay.json').read_text())
 import hashlib
 assert all(hashlib.sha256((Path('/app')/p).read_bytes()).hexdigest()==h for p,h in manifest['files'].items())
 print(proof['id'])'''

@@ -14,12 +14,16 @@ from test_rust_access import rust_test_database_url
 @pytest.fixture
 def drive_tools(monkeypatch):
     root = Path(__file__).resolve().parents[1]
-    subprocess.run(
-        ["cargo", "build", "--locked", "--quiet", "--manifest-path", str(root / "rust/Cargo.toml")],
-        check=True,
-        timeout=180,
-    )
-    target = Path(os.environ.get("CARGO_TARGET_DIR", root / "rust/target")) / "debug/lumen-backend"
+    if os.getenv('LUMEN_TEST_INSTALLED_PHOTOS') == '1':
+        target = Path('/usr/local/bin/lumen-backend')
+        assert target.is_file() and os.access(target, os.X_OK)
+    else:
+        subprocess.run(
+            ["cargo", "build", "--locked", "--quiet", "--manifest-path", str(root / "rust/Cargo.toml")],
+            check=True,
+            timeout=180,
+        )
+        target = Path(os.environ.get("CARGO_TARGET_DIR", root / "rust/target")) / "debug/lumen-backend"
     monkeypatch.setenv("LUMEN_DATABASE_URL", rust_test_database_url())
     monkeypatch.setenv("LUMEN_RUST_TOOL_BINARY", str(target))
     return target

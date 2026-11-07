@@ -24,7 +24,7 @@ def image_bytes():
 
     image = Image.new("RGB", (1000, 300), "white")
     ImageDraw.Draw(image).text((50, 80), "Invoice CHF 123.45", fill="black",
-                              font=ImageFont.truetype("/usr/share/fonts/TTF/DejaVuSans.ttf", 48))
+                              font=ImageFont.load_default(size=48))
     output = io.BytesIO()
     image.save(output, format="PNG")
     return output.getvalue()
