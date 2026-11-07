@@ -506,22 +506,14 @@ def lumen_server_translate(
 ) -> dict:
     """Use Lumen Compose to translate, rewrite or correct text as a persistent task. Any target language is supported by the selected model; credentials are never arguments."""
     from .devices import require
-    from .translate import TextRequest, transform
+    from .translate import TextRequest
+    from .rust_tools import _run
 
-    user = caller.get()
-    require(user, "tasks")
-    return jsonable_encoder(
-        transform(
-            TextRequest(
-                        text=text,
-                idempotency_key=idempotency_key,
-                mode=mode,
-                language=language,
-                style=style,
-            ),
-            user,
-        )
-    )
+    user=caller.get()
+    require(user,"tasks")
+    body=TextRequest(text=text,idempotency_key=idempotency_key,mode=mode,language=language,style=style)
+    return _run("lumen_server_translate",dict(device=str(user["device_id"]),body=body.model_dump(mode="json")),mode="text-transform")
+
 
 
 @server.tool()

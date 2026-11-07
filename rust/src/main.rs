@@ -13,6 +13,9 @@ const USAGE: &str = "Usage: lumen-backend api|worker|tool | photo-codec DIR PARE
 #[tokio::main(worker_threads = 2)]
 async fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = env::args().skip(1).collect();
+    if arguments == ["text-transform"] {
+        return lumen_backend::translate::run().await;
+    }
     if arguments == ["pdf-export"] {
         return lumen_backend::document_export::run().await;
     }

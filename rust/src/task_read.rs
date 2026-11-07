@@ -34,9 +34,45 @@ fn reader(
         Device::Worker => ("legacy", None, None),
         Device::Mobile(id) => ("mobile", Some(*id), Some(request.session.csrf.clone())),
         Device::Paired(id) => ("native", Some(*id), None),
+        Device::Desktop { id, app } if app == "compose" => {
+            ("compose", Some(*id), Some(request.session.csrf.clone()))
+        }
         _ => return Err(denied(DENIED)),
     })
 }
+pub(crate) async fn public_row(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    bound: bool,
+) -> Result<Value, ApiError> {
+    let row=sqlx::query_scalar::<_,Json<Value>>("SELECT to_jsonb(t)||jsonb_build_object('routine_name',r.name,'routine_enabled',r.enabled,'current_routine_revision',r.revision,'project_item_id',p.item_id,'project_item_title',i.title,'project_kind',i.kind,'can_write',lumen_data_role(t.data_owner) IN ('manager','editor'),'can_control',NOT $2 AND lumen_data_role(t.data_owner) IN ('manager','editor'),'conversation_title',root.title,'project_context',CASE WHEN pc.task_id IS NULL THEN NULL ELSE jsonb_build_object('id',pc.project_id,'revision',pc.project_revision,'title',pc.metadata->>'title','purpose',coalesce(pc.metadata->>'purpose','conversation')) END) FROM tasks t LEFT JOIN tasks root ON root.id=t.conversation_id AND root.data_owner=t.data_owner LEFT JOIN routines r ON r.id=t.routine_id LEFT JOIN project_runs p ON p.task_id=t.id LEFT JOIN project_items i ON i.id=p.item_id LEFT JOIN project_chat_contexts pc ON pc.task_id=t.id WHERE t.id=$1")
+        .bind(id).bind(bound).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Auftrag nicht gefunden."))?;
+    let mut value = crate::file_read::public(row.0);
+    if let Some(fields) = value.as_object_mut() {
+        fields.remove("legacy_receipt_owner");
+        fields.remove("photo_background");
+    }
+    Ok(value)
+}
+
+pub(crate) async fn text(
+    request: &mut RequestTransaction,
+    id: Uuid,
+    origin: &str,
+) -> Result<bool, ApiError> {
+    let (kind, device, csrf) = reader(request)?;
+    sqlx::query_scalar("SELECT lumen_lock_desktop_task_result($1,$2,$3,$4,$5,$6)")
+        .bind(id)
+        .bind(origin)
+        .bind(kind)
+        .bind(device)
+        .bind(csrf)
+        .bind("tasks")
+        .fetch_one(request.connection())
+        .await
+        .map_err(|e| policy(e, DENIED))
+}
+
 pub(crate) async fn check_reader(
     request: &mut RequestTransaction,
     origin: &str,

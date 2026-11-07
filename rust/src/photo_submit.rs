@@ -2,7 +2,7 @@
 use crate::{
     access::{Database, Device, Error, RequestTransaction, Scope},
     api::{ApiError, invalid, reject_retired_scope},
-    drive_edit, file_read,
+    drive_edit,
     file_upload::{self, Owner},
     photo_catalog::{self, ELIGIBLE, mimes},
     task_read,
@@ -124,7 +124,7 @@ async fn replay(
     Ok(Some(row.try_get("id")?))
 }
 
-fn limit(name: &str, default: i64) -> Result<i64, ApiError> {
+pub(crate) fn limit(name: &str, default: i64) -> Result<i64, ApiError> {
     std::env::var(name).map_or(Ok(default), |s| {
         s.trim().parse().map_err(|_| {
             ApiError(
@@ -727,13 +727,7 @@ pub(crate) async fn background(
 
 async fn public(tx: &mut RequestTransaction, id: Uuid, origin: &str) -> Result<Value, ApiError> {
     let bound = task_read::result(tx, id, origin).await?;
-    let row=sqlx::query_scalar::<_,SqlJson<Value>>("SELECT to_jsonb(t)||jsonb_build_object('routine_name',r.name,'routine_enabled',r.enabled,'current_routine_revision',r.revision,'project_item_id',p.item_id,'project_item_title',i.title,'project_kind',i.kind,'can_write',lumen_data_role(t.data_owner) IN ('manager','editor'),'can_control',NOT $2 AND lumen_data_role(t.data_owner) IN ('manager','editor'),'conversation_title',root.title,'project_context',CASE WHEN pc.task_id IS NULL THEN NULL ELSE jsonb_build_object('id',pc.project_id,'revision',pc.project_revision,'title',pc.metadata->>'title','purpose',coalesce(pc.metadata->>'purpose','conversation')) END) FROM tasks t LEFT JOIN tasks root ON root.id=t.conversation_id AND root.data_owner=t.data_owner LEFT JOIN routines r ON r.id=t.routine_id LEFT JOIN project_runs p ON p.task_id=t.id LEFT JOIN project_items i ON i.id=p.item_id LEFT JOIN project_chat_contexts pc ON pc.task_id=t.id WHERE t.id=$1")
-        .bind(id).bind(bound).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Auftrag nicht gefunden."))?;
-    let mut value = file_read::public(row.0);
-    if let Some(fields) = value.as_object_mut() {
-        fields.remove("legacy_receipt_owner");
-        fields.remove("photo_background");
-    }
+    let value = task_read::public_row(tx, id, bound).await?;
     task_read::result(tx, id, origin).await?;
     Ok(value)
 }

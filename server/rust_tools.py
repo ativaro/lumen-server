@@ -45,7 +45,7 @@ def execute(task, name, arguments, call_id):
         invocation = dict(task=str(task["id"]), call=str(call_id), generation=task["generation"])
         if mode == "document-read":
             invocation["attachment"] = next((ref for ref in task.get("attachments", []) if ref["kind"] == "file" and str(ref["id"]) == arguments["id"]), None)
-        if mode not in ("document-read", "pdf-export"):
+        if mode not in ("document-read", "pdf-export", "text-transform"):
             return _run(name, invocation, mode=mode)
     # Source reads release task locks during I/O so cancellation can commit.
     result = _run(name, invocation, mode=mode)
@@ -99,6 +99,9 @@ def _run(name, invocation, *, mode="tool"):
             "LUMEN_STORAGE_S3_ORIGINS",
             "LUMEN_COMPOSE_SCRATCH",
             "LUMEN_USER_QUOTA_BYTES",
+            "LUMEN_USER_PENDING_TASKS",
+            "LUMEN_TASK_SCOPE_PENDING_TASKS",
+            "LUMEN_USER_TASKS_PER_HOUR",
             "LUMEN_EXTERNAL_CONTENT_ONLY",
             "TMPDIR",
         )
@@ -107,7 +110,7 @@ def _run(name, invocation, *, mode="tool"):
     env["LUMEN_DATABASE_URL"] = database_url(env["LUMEN_DATABASE_URL"])
     from .desktop_app_session import origin
     env["LUMEN_ORIGIN"] = origin()
-    if mode in ("photo-publish", "photo-import", "document-index", "document-read", "pdf-export"):
+    if mode in ("photo-publish", "photo-import", "document-index", "document-read", "pdf-export", "text-transform"):
         invocation = {**invocation, "parent": os.getpid()}
     if mode in ("document-index", "document-read", "pdf-export"):
         env.update(LUMEN_READER_PYTHON=os.getenv("LUMEN_READER_PYTHON", sys.executable if mode == "pdf-export" else str(Path(sys.prefix)/"bin/python")),
@@ -120,7 +123,7 @@ def _run(name, invocation, *, mode="tool"):
         if "LUMEN_SOURCE_ROOTS" in os.environ:
             env["LUMEN_SOURCE_ROOTS"] = os.environ["LUMEN_SOURCE_ROOTS"]
     encoded = json.dumps(invocation).encode()
-    if len(encoded) > (1024 * 1024 if mode in ("photo-publish", "document-read") else 8192):
+    if len(encoded) > (1024 * 1024 if mode in ("photo-publish", "document-read") else 256 * 1024 if mode == "text-transform" else 8192):
         raise HTTPException(422, "Ungültige Werkzeugparameter.")
     with tempfile.TemporaryFile() as output, (tempfile.TemporaryFile() if mode == "photo-publish" else nullcontext()) as diagnostics:
         subprocess.run(
