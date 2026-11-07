@@ -16,7 +16,7 @@ counts and Unicode initials use the browser's `Intl` implementation. It adds no
 server-side business logic, Python implementation, database migration or separate
 UI runtime; the existing Rust backend and updater keep their own boundaries.
 
-A tool saves an instruction and starts a fresh existing Lumen task for each new input. **Als Werkzeug speichern** in a conversation creates an editable draft; private attachments, service permissions and history are not copied. Select the sources needed for each run. Existing task status, cancellation, approval and changes remain in the task view.
+A tool saves an instruction and starts a fresh existing Lumen task for each new input. Input and output are optional free descriptions, such as notes/calendar data and a planning summary. There is no fixed eight-rule limit; the existing definition and task size contract still applies. Descriptions do not grant access to sources or run result actions. Renaming preserves the existing definition. Native Mobile and Web use the same server contract. **Als Werkzeug speichern** in a conversation creates an editable draft; private attachments, service permissions and history are not copied. Select the sources needed for each run. Existing task status, cancellation, approval and changes remain in the task view.
 
 Automations can use the current typed v3 block-run path with explicit sources,
 conditions, results and manual/scheduled starts. Saving invalidates the tested
