@@ -169,7 +169,10 @@ pub fn router(database: Database) -> Router {
             "/api/photos/{identity}/process",
             axum::routing::post(crate::photo_submit::create),
         )
-        .route("/api/photos/text/{task_id}/note",axum::routing::post(crate::photo_note::save))
+        .route(
+            "/api/photos/text/{task_id}/note",
+            axum::routing::post(crate::photo_note::save),
+        )
         .route(
             "/api/photos/text-recognition",
             get(crate::photo_history::text_capabilities).head(not_allowed),
