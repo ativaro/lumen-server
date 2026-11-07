@@ -1,10 +1,77 @@
 """General documents retain human-read areas and lossless Markdown exports."""
+import os
+import pytest
 from server.db import connection
 from test_account_sync import share
 from test_auth import account
 from test_desktop_app_session import connect
 from test_mobile_scopes import paired_mobile
 from test_rust_api import rust_server as rust_server, auth
+
+
+@pytest.mark.skipif(os.getenv('LUMEN_TEST_INSTALLED_PHOTOS') != '1', reason='Latency is measured on the optimized installed artifact, not a debug binary')
+def test_notes_page_timing_under_ten_accounts(rust_server, record_testsuite_property):
+    import hashlib
+    import json
+    import math
+    import socket
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    import httpx
+    import uvicorn
+    from server.app import app
+
+    identities=[]
+    for _ in range(10):
+        client,user=account()
+        identities.append(auth(client))
+        with connection(user['id']) as db:
+            db.execute("""INSERT INTO documents(id,data_owner,author_id,kind,title,body,note_path,updated)
+                SELECT gen_random_uuid(),%s,%s,'note','Ordinary note '||n,repeat('Plan für die Woche. ',32),
+                'Profile/'||n||'.md',now()+n*interval '1 millisecond' FROM generate_series(1,100) n""",(user['data_owner'],user['id']))
+    sock=socket.socket()
+    sock.bind(('127.0.0.1',0))
+    sock.listen(128)
+    origin='http://127.0.0.1:'+str(sock.getsockname()[1])
+    server=uvicorn.Server(uvicorn.Config(app,log_level='error',lifespan='off'))
+    thread=threading.Thread(target=server.run,kwargs={'sockets':[sock]})
+    thread.start()
+    try:
+        end=time.monotonic()+5
+        while not server.started:
+            assert thread.is_alive() and time.monotonic()<end
+            time.sleep(.01)
+        reports={}
+        reference={}
+        for name,url in [('python',origin),('rust',str(rust_server.base_url))]:
+            def read(index):
+                samples=[]
+                with httpx.Client(base_url=url,headers=identities[index],timeout=5) as client:
+                    for _ in range(10):
+                        start=time.perf_counter()
+                        response=client.get('/api/documents')
+                        response.raise_for_status()
+                        rows=response.json()
+                        samples.append((time.perf_counter()-start)*1000)
+                        assert len(rows)==100
+                        digest=hashlib.sha256(json.dumps(rows,sort_keys=True).encode()).hexdigest()
+                        if name=='python':
+                            reference[index]=digest
+                        else:
+                            assert digest==reference[index]
+                return samples
+            with ThreadPoolExecutor(max_workers=10) as pool:
+                values=sorted(v for samples in pool.map(read,range(10)) for v in samples)
+            reports[name]={'n':len(values),'p50_ms':values[49],'p95_ms':values[math.ceil(.95*len(values))-1],'max_ms':values[-1]}
+        record_testsuite_property('notes_page_profile',json.dumps({'accounts':10,'notes_per_account':100,'results':reports,'scope':'Same installed API artifact and database, loopback HTTP; no WAN/browser latency claim'}))
+        assert reports['rust']['p95_ms']<150,reports
+        assert reports['rust']['p95_ms']<=max(reports['python']['p95_ms']*1.05,reports['python']['p95_ms']+5),reports
+    finally:
+        server.should_exit=True
+        thread.join(10)
+        sock.close()
+        assert not thread.is_alive()
 
 
 def test_native_document_detail_and_export_all_kinds(rust_server):

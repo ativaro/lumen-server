@@ -11,6 +11,8 @@ use axum::{
 use std::time::Duration;
 use uuid::Uuid;
 static PAGES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+// Small transfers may overlap without retaining multiple large document pages.
+static SMALL_PAGES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
 pub(crate) async fn slot() -> Result<tokio::sync::SemaphorePermit<'static>, ApiError> {
     tokio::time::timeout(Duration::from_secs(2), PAGES.acquire())
         .await
@@ -26,6 +28,16 @@ pub(crate) async fn response(
     encoded: Vec<u8>,
     slot: tokio::sync::SemaphorePermit<'static>,
 ) -> Result<Response, ApiError> {
+    let slot = if encoded.len() <= 128 * 1024 {
+        let small = tokio::time::timeout(Duration::from_secs(2), SMALL_PAGES.acquire())
+            .await
+            .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, crate::task_read::BUSY))?
+            .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, crate::task_read::BUSY))?;
+        drop(slot);
+        small
+    } else {
+        slot
+    };
     visible(&db, &headers, &ids, area, kind).await?;
     let length = encoded.len();
     let (send, receive) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(2);

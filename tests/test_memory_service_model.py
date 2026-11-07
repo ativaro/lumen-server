@@ -19,6 +19,53 @@ from test_native_tools import running, rpc
 from test_project_sync import paired
 
 
+def test_packaged_model_routes_as_runtime_user(isolated_database, tmp_path):
+    """Run the same model contract with the image's UID and its unchanged private model files."""
+    import re
+    import subprocess
+    import sys
+    image = os.getenv('LUMEN_MODEL_TEST_IMAGE')
+    if not image:
+        pytest.skip('Explicit pinned model image required')
+    assert re.fullmatch(r'git\.example.com/lumen/server-api@sha256:[a-f0-9]{64}', image)
+    from test_rust_access import rust_test_database_url
+    settings = {key: os.environ[key] for key in ('LUMEN_SECRET_KEY', 'LUMEN_SETUP_TOKEN')}
+    settings.update(LUMEN_DATABASE_URL=rust_test_database_url(), LUMEN_ORIGIN='http://testserver',
+                    LUMEN_COOKIE_SECURE='false', LUMEN_TEST_MEMORY_MODEL='/opt/lumen-memory/model',
+                    LUMEN_TEST_MEMORY_ENV='/opt/lumen-memory/env')
+    environment = tmp_path/'runtime.env'
+    environment.write_text('\n'.join(key+'='+value for key,value in settings.items())+'\n')
+    environment.chmod(0o600)
+    tests = Path(__file__).parent
+    dependencies = Path(sys.prefix)/'lib/python3.14/site-packages'
+    script = '''import os,site,sys,tempfile,json
+site.addsitedir('/qa-testdeps');sys.path.insert(0,'/app/tests')
+from pathlib import Path
+from pytest import MonkeyPatch
+from test_memory_service_model import test_all_server_ai_search_routes_reuse_model_and_recheck_rights
+assert os.getuid()==10001
+with tempfile.TemporaryDirectory() as path, MonkeyPatch.context() as patch:
+ test_all_server_ai_search_routes_reuse_model_and_recheck_rights(None,Path(path),patch)
+print(json.dumps({'runtime_uid':os.getuid(),'real_model_routes':7,'same_resident_encoder':True,'revocation_checked':True}))
+'''
+    try:
+        result = subprocess.run(['docker','run','--rm','--network','host','--read-only','--user','10001:10001',
+            '--cpus=2','--memory=1536m','--memory-swap=1536m','--cap-drop=ALL',
+            '--tmpfs','/tmp:rw,nosuid,nodev,uid=10001,gid=10001,mode=1777,size=256m',
+            '--env-file',str(environment),'-v',str(tests)+':/app/tests:ro',
+            '-v',str(dependencies)+':/qa-testdeps:ro','--entrypoint','python',image,'-c',script],
+            capture_output=True,text=True,timeout=90)
+        output = result.stdout+result.stderr
+        for value in settings.values():
+            if len(value)>20:
+                output=output.replace(value,'[redacted]')
+        assert result.returncode==0,output
+        assert '"real_model_routes": 7' in output
+        print(output)
+    finally:
+        environment.unlink(missing_ok=True)
+
+
 def test_all_server_ai_search_routes_reuse_model_and_recheck_rights(isolated_database, tmp_path, monkeypatch):
     model, runtime = os.getenv("LUMEN_TEST_MEMORY_MODEL"), os.getenv("LUMEN_TEST_MEMORY_ENV")
     if not model or not runtime:
