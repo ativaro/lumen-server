@@ -136,6 +136,14 @@ pub fn router(database: Database) -> Router {
         )
         .route("/api/me", get(me).head(not_allowed))
         .route(
+            "/api/photos/locked/assets/{identity}/header",
+            get(crate::file_content::locked_photo).head(not_allowed),
+        )
+        .route(
+            "/api/photos/locked/assets/{identity}/content",
+            get(crate::file_content::locked_photo).head(not_allowed),
+        )
+        .route(
             "/api/photos/locked",
             get(crate::photo_locked::read)
                 .patch(crate::photo_locked::edit)

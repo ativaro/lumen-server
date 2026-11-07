@@ -660,6 +660,8 @@ def test_native_discovery_mobile_denies_and_concurrent_rename(monkeypatch, tmp_p
         ("get", "/api/photos/" + photo["id"] + "/variants", None),
         ("get", "/api/photos/locked", None),
         ("get", "/api/photos/locked/assets", None),
+        ("get", "/api/photos/locked/assets/" + str(uuid4()) + "/header", None),
+        ("get", "/api/photos/locked/assets/" + str(uuid4()) + "/content", None),
         ("patch", "/api/photos/locked", {"revision": 1, "passkey": {}}),
         ("patch", "/api/photos/locked/assets/" + str(uuid4()), {"revision": 1, "trashed": True}),
         ("patch", base + "/people/" + person["id"], {"title": "Mobile", "revision": 3}),
@@ -783,3 +785,27 @@ def test_native_locked_folder_metadata_keeps_opaque_keys_paging_and_revisions(mo
     assert owner.get(base).json() == owner_before
     other.post(base, json=config()).raise_for_status()
     assert rust_server.get(base + "/assets", params={"after": asset["id"]}, headers=auth(other)).status_code == 404
+
+
+def test_native_locked_envelopes_keep_prefix_ranges_and_live_authority(rust_server):
+    from test_photo_locked import config, envelope
+    from server.db import connection
+    owner, _ = account()
+    other, _ = account()
+    owner.post("/api/photos/locked", json=config()).raise_for_status()
+    with connection() as db:
+        db.execute("INSERT INTO storage_classes VALUES('photos','local-data') ON CONFLICT(name) DO NOTHING")
+    path = "/api/photos/locked/assets/" + str(uuid4())
+    owner.put(path, content=envelope(), headers={"Content-Type": "application/octet-stream"}).raise_for_status()
+    for kind in ("header", "content"):
+        for extra in ({}, {"Range": "bytes=5-10"}, {"Range": "bytes=-20"}):
+            actual = rust_server.get(path + "/" + kind, headers={**auth(owner), **extra})
+            expected = owner.get(path + "/" + kind, headers=extra)
+            assert actual.status_code == expected.status_code, (actual.text, expected.text)
+            assert actual.content == expected.content
+            assert actual.headers["cache-control"] == "no-store"
+        assert rust_server.get(path + "/" + kind, headers=auth(other)).status_code == 404
+        assert rust_server.get(path + "/" + kind).status_code == 401
+    revoked = auth(owner)
+    owner.post("/api/auth/logout").raise_for_status()
+    assert rust_server.get(path + "/content", headers=revoked).status_code == 401

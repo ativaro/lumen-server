@@ -62,6 +62,7 @@ struct Reader {
     identity: Uuid,
     bridge: bool,
     photo: Option<String>,
+    locked_header: Option<bool>,
 }
 impl Reader {
     async fn inspect(
@@ -70,7 +71,7 @@ impl Reader {
     ) -> Result<(Value, bool, Option<Uuid>, Option<Location>), ApiError> {
         let mut request = if self.bridge {
             self.database.begin_device(&self.headers, "drive").await?
-        } else if self.photo.is_some() {
+        } else if self.photo.is_some() || self.locked_header.is_some() {
             self.database
                 .begin(&self.headers, &Method::GET, Scope::Area("photos"))
                 .await?
@@ -83,6 +84,23 @@ impl Reader {
                 )
                 .await?
         };
+        if let Some(header) = self.locked_header {
+            let mut row = crate::photo_locked::snapshot(&mut request, self.identity).await?;
+            let location = if storage {
+                Some(request.file_storage(self.identity).await?)
+            } else {
+                None
+            };
+            if header {
+                let size = row["_header_size"].as_u64().ok_or(DAMAGED)?;
+                if size < 24 || size > row["size"].as_u64().ok_or(DAMAGED)? {
+                    return Err(DAMAGED);
+                }
+                row["size"] = Value::from(size);
+            }
+            request.commit().await?;
+            return Ok((row, false, None, location));
+        }
         if let Some(kind) = &self.photo {
             let mut v = crate::photo_media::snapshot(
                 &mut request,
@@ -335,6 +353,7 @@ pub(crate) async fn download(
         identity: Uuid::parse_str(&identity).map_err(|_| invalid())?,
         bridge,
         photo: None,
+        locked_header: None,
     };
     serve(reader, preview).await
 }
@@ -356,8 +375,34 @@ pub(crate) async fn photo(
             identity: Uuid::parse_str(&identity).map_err(|_| invalid())?,
             bridge: false,
             photo: Some(kind),
+            locked_header: None,
         },
         true,
+    )
+    .await
+}
+
+pub(crate) async fn locked_photo(
+    State(database): State<Database>,
+    Path(identity): Path<String>,
+    uri: Uri,
+    mut headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    reject_retired_scope(&uri)?;
+    let header = uri.path().ends_with("/header");
+    // The existing opaque-envelope endpoints ignore range requests.
+    headers.remove("range");
+    headers.remove("if-range");
+    serve(
+        Reader {
+            database,
+            headers,
+            identity: Uuid::parse_str(&identity).map_err(|_| invalid())?,
+            bridge: false,
+            photo: None,
+            locked_header: Some(header),
+        },
+        false,
     )
     .await
 }
@@ -487,6 +532,9 @@ async fn serve(reader: Reader, preview: bool) -> Result<Response, ApiError> {
         response = response
             .header("cache-control", policy)
             .header("vary", "Cookie");
+    }
+    if reader.locked_header.is_some() {
+        response = response.header("cache-control", "no-store");
     }
     if range.partial {
         response = response.header(

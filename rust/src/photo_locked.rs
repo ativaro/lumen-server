@@ -22,6 +22,17 @@ const FOLDER: ApiError = ApiError(
 );
 const ASSET: ApiError = ApiError(StatusCode::NOT_FOUND, "Geschütztes Foto nicht gefunden.");
 
+pub(crate) async fn snapshot(
+    tx: &mut crate::access::RequestTransaction,
+    id: Uuid,
+) -> Result<Value, ApiError> {
+    if matches!(tx.session.device, Device::Mobile(_)) {
+        return Err(Error::Scope.into());
+    }
+    sqlx::query_scalar::<_,SqlJson<Value>>("SELECT to_jsonb(f)||jsonb_build_object('_header_size',a.header_size,'_photo_stamp',jsonb_build_array(a.lock_id,a.revision,a.header_size)) FROM photo_locked_assets a JOIN files f ON f.id=a.id WHERE a.id=$1 AND f.purpose='photo_locked'")
+        .bind(id).fetch_optional(tx.connection()).await?.map(|v|v.0).ok_or(ASSET)
+}
+
 pub(crate) async fn read(
     State(db): State<Database>,
     uri: Uri,
