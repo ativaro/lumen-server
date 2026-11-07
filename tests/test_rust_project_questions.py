@@ -30,7 +30,12 @@ def test_native_question_preserves_replay_and_model_source_boundary(rust_server,
     if project_chat:
         names={row['name'] for row in assistant_tools.catalogue(task)}
         assert 'lumen_project_source_read' in names and 'lumen_notes_read' not in names
-        source=assistant_tools.invoke(task,'lumen_project_read',{'project_id':project['id']},uuid4())['sources'][0]
+        from rust_tool_fixture import receipt
+        with connection() as db:
+            db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '2 minutes' WHERE id=%s",(task['id'],))
+        task=raw(task['id'])
+        arguments={'project_id':project['id']}
+        source=assistant_tools.invoke(task,'lumen_project_read',arguments,receipt(task,'lumen_project_read',arguments))['sources'][0]
         assert source['id']==note['id'] and source['revision']==1
         other=owner.post('/api/documents',json={'title':'Outside','body':'Not a project source','ai_allowed':True}).json()
         from fastapi import HTTPException

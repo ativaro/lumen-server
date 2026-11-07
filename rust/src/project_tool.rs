@@ -9,6 +9,107 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+async fn read_project(call: &mut ToolCall, project: Uuid, offset: i64) -> Result<Value, ApiError> {
+    use sqlx::types::Json as SqlJson;
+    use std::collections::HashMap;
+    let context: Option<SqlJson<Value>> = if let Some(task) = call.task_id() {
+        sqlx::query_scalar("SELECT to_jsonb(p) FROM project_chat_contexts p WHERE task_id=$1")
+            .bind(task)
+            .fetch_optional(call.request.connection())
+            .await?
+    } else {
+        None
+    };
+    let Some(context) = context else {
+        return project_collections::details(&mut call.request, project, offset).await;
+    };
+    project_collections::current(&mut call.request, project).await?;
+    let all = context.0["sources"].as_array().ok_or_else(invalid)?;
+    let mut sources = all
+        .iter()
+        .skip(offset as usize)
+        .take(50)
+        .cloned()
+        .collect::<Vec<_>>();
+    let next = (all.len() > offset as usize + 50).then_some(offset + 50);
+    let ids = |kind: &str| {
+        sources
+            .iter()
+            .filter(|s| s["kind"] == kind)
+            .filter_map(|s| s["id"].as_str()?.parse::<Uuid>().ok())
+            .collect::<Vec<_>>()
+    };
+    let grants = call.request.project_resource_grants().await?;
+    let allowed = |area: &str| grants.as_ref().is_none_or(|v| v.iter().any(|s| s == area));
+    let mobile = matches!(
+        call.request.session.device,
+        crate::access::Device::Mobile(_)
+    );
+    let mut visible: HashMap<(String, Uuid), i32> = HashMap::new();
+    for (kind, area, query) in [
+        (
+            "note",
+            "notes",
+            "SELECT d.id,d.revision FROM documents d WHERE d.id=ANY($1) AND d.kind='note' AND NOT d.deleted AND d.ai_allowed AND EXISTS(SELECT 1 FROM project_collection_links l WHERE l.project_id=$2 AND l.kind='note' AND l.resource_id=d.id)",
+        ),
+        (
+            "conversation",
+            "tasks",
+            "SELECT t.id,t.context_revision FROM tasks t WHERE t.id=ANY($1) AND t.kind='assistant' AND t.state='completed' AND NOT t.dismissed AND EXISTS(SELECT 1 FROM project_collection_links l WHERE l.project_id=$2 AND l.kind='conversation' AND l.resource_id=t.conversation_id)",
+        ),
+    ] {
+        let selected = ids(kind);
+        if !selected.is_empty() && allowed(area) {
+            let rows: Vec<(Uuid, i32)> = sqlx::query_as(query)
+                .bind(selected)
+                .bind(project)
+                .fetch_all(call.request.connection())
+                .await?;
+            visible.extend(
+                rows.into_iter()
+                    .map(|(id, revision)| ((kind.to_owned(), id), revision)),
+            );
+        }
+    }
+    let selected = ids("file");
+    if !selected.is_empty() && (allowed("drive") || mobile && allowed("photos")) {
+        let rows:Vec<(Uuid,i32)>=sqlx::query_as("WITH RECURSIVE source_folders AS(SELECT f.id,f.data_owner,1 AS depth FROM file_folders f JOIN project_collection_links l ON l.resource_id=f.id AND l.kind='folder' WHERE l.project_id=$2 AND NOT f.trashed UNION SELECT c.id,c.data_owner,d.depth+1 FROM file_folders c JOIN source_folders d ON c.parent_id=d.id AND c.data_owner=d.data_owner WHERE NOT c.trashed AND d.depth<32) SELECT f.id,f.version FROM files f WHERE f.id=ANY($1) AND f.purpose='user' AND NOT f.trashed AND (NOT $3 OR CASE WHEN lumen_photo_contains(f.data_owner,f.folder_id) THEN $4 ELSE $5 END) AND (EXISTS(SELECT 1 FROM project_collection_links l JOIN files a ON a.id=l.resource_id WHERE l.project_id=$2 AND l.kind='file' AND a.family=f.family AND a.data_owner=f.data_owner AND a.purpose='user' AND NOT a.trashed) OR EXISTS(SELECT 1 FROM source_folders d WHERE f.folder_id=d.id AND f.data_owner=d.data_owner))")
+            .bind(selected).bind(project).bind(mobile).bind(allowed("photos")).bind(allowed("drive")).fetch_all(call.request.connection()).await?;
+        visible.extend(
+            rows.into_iter()
+                .map(|(id, revision)| (("file".to_owned(), id), revision)),
+        );
+    }
+    for source in &mut sources {
+        let id = source["id"]
+            .as_str()
+            .and_then(|v| v.parse::<Uuid>().ok())
+            .ok_or_else(invalid)?;
+        let kind = source["kind"].as_str().ok_or_else(invalid)?.to_owned();
+        match visible
+            .get(&(kind, id))
+            .filter(|_| source["eligible"] == true)
+        {
+            Some(revision) if Some(i64::from(*revision)) != source["revision"].as_i64() => {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "Die ausgewählte Quellfassung stimmt nicht überein.",
+                ));
+            }
+            Some(_) => {}
+            None => {
+                source["title"] = Value::Null;
+                source["eligible"] = json!(false);
+                source["reason"] = json!("Inhalt nicht mehr verfügbar");
+            }
+        }
+    }
+    let mut metadata = context.0["metadata"].clone();
+    metadata["id"] = json!(project);
+    metadata["revision"] = context.0["project_revision"].clone();
+    Ok(json!({"project":metadata,"sources":sources,"next_offset":next}))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct List {
@@ -75,6 +176,14 @@ struct Resources {
     offset: i64,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadProject {
+    project_id: Uuid,
+    #[serde(default)]
+    offset: i64,
+}
+
 async fn scope(
     call: &mut ToolCall,
     project: Option<Uuid>,
@@ -118,6 +227,15 @@ pub(crate) async fn execute(
             scope(call, None, false, origin).await?;
             project_collections::list_values(&mut call.request, &args.query, args.offset, false)
                 .await
+        }
+        "lumen_project_read" => {
+            let args: ReadProject =
+                serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+            if !(0..=5000).contains(&args.offset) {
+                return Err(invalid());
+            }
+            scope(call, Some(args.project_id), true, origin).await?;
+            read_project(call, args.project_id, args.offset).await
         }
         "lumen_project_create" => {
             let args: Create =

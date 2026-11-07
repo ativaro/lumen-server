@@ -53,6 +53,7 @@ impl Database {
                     | "lumen_server_translate"
                     | "lumen_notes_read"
                     | "lumen_notes_search"
+                    | "lumen_project_read"
                     | "lumen_project_resources"
                     | "lumen_projects_list"
                     | "lumen_project_tasks"
@@ -87,7 +88,8 @@ impl Database {
             areas,
             !matches!(
                 name.as_str(),
-                "lumen_project_link"
+                "lumen_project_read"
+                    | "lumen_project_link"
                     | "lumen_project_unlink"
                     | "lumen_project_resources"
                     | "lumen_reader_marks"
@@ -330,7 +332,8 @@ impl ToolCall {
 
 fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static str]), ApiError> {
     Ok(match tool {
-        "lumen_project_link"
+        "lumen_project_read"
+        | "lumen_project_link"
         | "lumen_project_unlink"
         | "lumen_project_resources"
         | "lumen_projects_list"

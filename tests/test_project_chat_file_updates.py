@@ -1,3 +1,4 @@
+from rust_tool_fixture import invoke_project_read, drive_tools as drive_tools
 from uuid import uuid4
 
 import pytest
@@ -52,7 +53,7 @@ def test_new_file_is_offered_once_and_only_read_on_request(isolated_database,tmp
     assert any(f['deferred'] for f in client.get(path).json()['files'] if f['id']==second['id'])
     child=follow(client,task,'Vergleiche jetzt alle Angebote.').json()
     worker=raw(child['id'])
-    inventory=assistant_tools.invoke(worker,'lumen_project_read',dict(project_id=project['id']),uuid4())['sources']
+    inventory=invoke_project_read(worker,dict(project_id=project['id']),uuid4())['sources']
     assert any(s['id']==first['id'] and s['request_only'] for s in inventory) is (not selected)
     assert any(s['id']==old['id'] for s in inventory) is (not selected)
     from fastapi import HTTPException
@@ -73,7 +74,7 @@ def test_new_file_is_offered_once_and_only_read_on_request(isolated_database,tmp
     assert client.post(path,json=dict(action='skip',files=[second])).json()['files']==[]
     assert follow(client,child,'Read skipped', [second]).status_code==403
     next_task=follow(client,child,'Noch etwas?').json()
-    rows=assistant_tools.invoke(raw(next_task['id']),'lumen_project_read',dict(project_id=project['id']),uuid4())['sources']
+    rows=invoke_project_read(raw(next_task['id']),dict(project_id=project['id']),uuid4())['sources']
     assert not any(s['id']==second['id'] for s in rows)
     assert client.get(updates(project,next_task)).json()['files']==[]
 
@@ -203,5 +204,10 @@ def test_accepting_file_version_replaces_only_its_old_selected_version(isolated_
     assert [f['id'] for f in client.get(updates(project,task)).json()['files']]==[newer['id']]
     followup=follow(client,task,'Nutze die aktuelle Offerte.',[dict(kind='file',id=newer['id'],revision=newer['version'])])
     assert followup.status_code==200,followup.text
-    rows=assistant_tools.invoke(raw(followup.json()['id']),'lumen_project_read',dict(project_id=project['id']),uuid4())['sources']
+    rows=invoke_project_read(raw(followup.json()['id']),dict(project_id=project['id']),uuid4())['sources']
     assert {f['id'] for f in rows}=={newer['id'],note['id']}
+
+
+@pytest.fixture(autouse=True)
+def native_project_reader(drive_tools):
+    return drive_tools

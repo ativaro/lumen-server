@@ -148,7 +148,20 @@ pub(crate) async fn read(
     let Query(params) =
         Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid())?;
     let after = offset(params.get("offset"))?;
-    let project = current(&mut tx, id).await?;
+    let result = details(&mut tx, id, after).await?;
+    tx.commit().await?;
+    Ok(Json(result))
+}
+
+pub(crate) async fn details(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    after: i64,
+) -> Result<Value, ApiError> {
+    if !(0..=5000).contains(&after) {
+        return Err(invalid());
+    }
+    let project = current(tx, id).await?;
     let mut rows: Vec<(String,Uuid,SqlJson<Value>)> = sqlx::query_as("SELECT kind,resource_id,jsonb_build_object('kind',kind,'resource_id',resource_id,'created',created) FROM project_collection_links WHERE project_id=$1 ORDER BY created,kind,resource_id LIMIT 51 OFFSET $2")
         .bind(id).bind(after).fetch_all(tx.connection()).await?;
     let next = (rows.len() > 50).then_some(after + 50);
@@ -157,7 +170,7 @@ pub(crate) async fn read(
         .iter()
         .map(|(kind, id, _)| (kind.clone(), *id))
         .collect::<Vec<_>>();
-    let mut resources = crate::project_sources::resolve(&mut tx, &references).await?;
+    let mut resources = crate::project_sources::resolve(tx, &references).await?;
     let links = rows
         .into_iter()
         .map(|(kind, id, mut row)| {
@@ -167,10 +180,7 @@ pub(crate) async fn read(
             crate::drive::public_row(row)
         })
         .collect::<Vec<_>>();
-    tx.commit().await?;
-    Ok(Json(
-        json!({"project":project,"links":links,"next_offset":next}),
-    ))
+    Ok(json!({"project":project,"links":links,"next_offset":next}))
 }
 
 #[derive(Deserialize)]

@@ -1,3 +1,4 @@
+from rust_tool_fixture import invoke_project_read, drive_tools as drive_tools
 from server.data_ownership import DataOwner
 """Project conversations are bound by stored scope, never by source/model instructions."""
 from uuid import uuid4
@@ -56,7 +57,7 @@ def test_direct_question_keeps_scope_on_followup_reopen_and_project_conversation
     assert any(row['kind']=='conversation' and row['resource_id']==first['conversation_id'] for row in client.get(root).json()['links'])
     task=raw(first['id']);names={row['name'] for row in tools.catalogue(task)}
     assert names=={'lumen_project_read','lumen_project_source_read','lumen_project_source_describe','lumen_project_tasks','lumen_project_task_read','lumen_wait','lumen_project_watch_read','lumen_project_watch_propose','lumen_project_watch_control','lumen_conversation_read'}
-    listing=tools.invoke(task,'lumen_project_read',dict(project_id=p['id']),uuid4())
+    listing=invoke_project_read(task,dict(project_id=p['id']),uuid4())
     assert listing['sources'][0]['id']==note['id'] and 'body' not in str(listing)
     source=listing['sources'][0]
     value=tools.invoke(task,'lumen_project_source_read',{key:source[key] for key in ('id','kind','revision')},uuid4())
@@ -76,7 +77,7 @@ def test_scope_rejects_other_project_same_owner_foreign_user_ids_and_global_tool
     foreign=client.post('/api/documents',json=dict(title='Not in project',body='SECRET OUTSIDE',ai_allowed=True)).json()
     first=start(client,p).json()['task'];task=raw(first['id'])
     for name,args in [('lumen_project_read',dict(project_id=other['id'])),('lumen_project_source_read',dict(id=foreign['id'],kind='note',revision=1)),('lumen_notes_read',dict(id=foreign['id']))]:
-        with pytest.raises(HTTPException) as error:tools.invoke(task,name,args,uuid4())
+        with pytest.raises(HTTPException) as error:invoke_project_read(task,args,uuid4()) if name=='lumen_project_read' else tools.invoke(task,name,args,uuid4())
         assert error.value.status_code==403
     assert stranger.get('/api/tasks/'+first['id']).status_code==404
     with connection() as db:db.execute("UPDATE tasks SET state='completed',result='Done' WHERE id=%s",(first['id'],))
@@ -88,7 +89,7 @@ def test_scope_rejects_other_project_same_owner_foreign_user_ids_and_global_tool
 def test_empty_project_stale_and_revoked_sources_and_original_selection(isolated_database):
     client,user,p,note=setup();empty=create(client,'Empty project')
     response=start(client,empty,question='Welche Inhalte kennst du?');assert response.status_code==200,response.text
-    assert tools.invoke(raw(response.json()['task']['id']),'lumen_project_read',dict(project_id=empty['id']),uuid4())['sources']==[]
+    assert invoke_project_read(raw(response.json()['task']['id']),dict(project_id=empty['id']),uuid4())['sources']==[]
     assert start(client,p,question=' ').status_code==400
     changed=client.put('/api/project-collections/'+p['id'],json=dict(revision=p['revision'],title=p['title'],notes='Updated',archived=False)).json()
     assert start(client,p).status_code==409
@@ -149,13 +150,13 @@ def test_project_changes_do_not_detach_conversations_or_expand_current_source_sn
     extra=client.post('/api/documents',json=dict(title='New source',body='Only next turn',ai_allowed=True)).json()
     added=client.post(root+'/links',json=dict(revision=current['revision'],kind='note',resource_id=extra['id']))
     assert added.status_code==200,added.text
-    listing=tools.invoke(raw(first['id']),'lumen_project_read',dict(project_id=p['id']),uuid4())
+    listing=invoke_project_read(raw(first['id']),dict(project_id=p['id']),uuid4())
     assert [r['id'] for r in listing['sources']]==[note['id']]
     another=start(client,added.json());assert another.status_code==200,another.text
     with connection() as db:db.execute("UPDATE tasks SET state='completed',result='First analysis' WHERE id=%s",(first['id'],))
     child=client.post('/api/tasks',json=dict(prompt='Use current project sources',parent_id=first['id'],idempotency_key=str(uuid4())))
     assert child.status_code==200,child.text
-    listing=tools.invoke(raw(child.json()['id']),'lumen_project_read',dict(project_id=p['id']),uuid4())
+    listing=invoke_project_read(raw(child.json()['id']),dict(project_id=p['id']),uuid4())
     assert {r['id'] for r in listing['sources']}=={note['id'],extra['id']}
     assert len([r for r in client.get(root).json()['links'] if r['kind']=='conversation'])==2
 
@@ -168,7 +169,7 @@ def test_reader_chat_does_not_gain_write_rights_and_membership_revoke_keeps_boun
     first=response.json()['task'];assert response.json()['linked'] is False
     assert not any(r['kind']=='conversation' for r in owner.get(root).json()['links'])
     assert reader.post(root+'/links',json=dict(kind='conversation',resource_id=first['id'],revision=p['revision'])).status_code==404
-    task=raw(first['id']);listing=tools.invoke(task,'lumen_project_read',dict(project_id=p['id']),uuid4())
+    task=raw(first['id']);listing=invoke_project_read(task,dict(project_id=p['id']),uuid4())
     assert not listing['sources'][0]['eligible'] and listing['sources'][0]['title'] is None
     with connection() as db:db.execute('DELETE FROM project_collection_members WHERE project_id=%s AND user_id=%s',(p['id'],person['id']))
     assert project_chat.bound(task) is not None
@@ -249,3 +250,8 @@ def test_worker_native_tools_keep_project_boundary_and_no_global_retrieval(isola
     worker.execute(second.json()['id'])
     assert client.get('/api/tasks/'+second.json()['id']).json()['state']=='failed'
     assert len(calls)==1
+
+
+@pytest.fixture(autouse=True)
+def native_project_reader(drive_tools):
+    return drive_tools

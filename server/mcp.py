@@ -381,10 +381,9 @@ def lumen_server_projects(query: str = "", offset: int = 0) -> dict:
 @server.tool()
 def lumen_server_project(project_id: str, offset: int = 0) -> dict:
     """Read a discovered project and its references without reading linked contents. Each source still requires its own device capability and access. Paginate with next_offset."""
-    from .project_collections import paired, read
     if not 0 <= offset <= 5000:
         raise ValueError("Invalid offset")
-    return jsonable_encoder(read(UUID(project_id), offset, paired(caller.get())))
+    return _project_call('lumen_project_read', dict(project_id=str(UUID(project_id)), offset=offset))
 
 
 @server.tool()
