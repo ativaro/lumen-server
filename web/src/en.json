@@ -5627,5 +5627,8 @@
   "Beschreibung anzeigen": "Show description",
   "1 Gerätesicherung": "1 device backup",
   "1 Stand": "1 snapshot",
-  "1 Sicherungsstand": "1 backup snapshot"
+  "1 Sicherungsstand": "1 backup snapshot",
+  "Zum Beispiel Text, Dateien, Notizen oder Projektdaten": "For example text, files, notes or project data",
+  "Beschreibe das gewünschte Ergebnis": "Describe the desired result",
+  "Name oder Beschreibung prüfen.": "Check the name or description."
 }
