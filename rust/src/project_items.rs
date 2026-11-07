@@ -99,7 +99,7 @@ pub(crate) struct Create {
     pub title: String,
 }
 
-async fn root(tx: &mut RequestTransaction, project: Uuid) -> Result<(), ApiError> {
+pub(crate) async fn root(tx: &mut RequestTransaction, project: Uuid) -> Result<(), ApiError> {
     sqlx::query("INSERT INTO project_items(id,project_id,kind,title,notes,archived,revision) SELECT id,id,'project',title,notes,archived,0 FROM project_collections WHERE id=$1 ON CONFLICT DO NOTHING").bind(project).execute(tx.connection()).await?;
     Ok(())
 }

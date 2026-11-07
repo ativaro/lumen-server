@@ -2,6 +2,55 @@ use super::{Device, Error, RequestTransaction};
 use uuid::Uuid;
 
 impl RequestTransaction {
+    /// The caller selects a visible source first; only that source is held through publication.
+    pub(crate) async fn lock_project_material(
+        &mut self,
+        kind: &str,
+        id: Uuid,
+    ) -> Result<(), Error> {
+        let query = match kind {
+            "note" => {
+                "SELECT data_owner::text FROM documents WHERE id=$1 AND kind='note' AND NOT deleted AND ai_allowed"
+            }
+            "file" => "SELECT data_owner::text FROM files WHERE id=$1 AND NOT trashed",
+            "conversation" => {
+                "SELECT data_owner::text FROM tasks WHERE id=$1 AND kind='assistant' AND state='completed' AND NOT dismissed"
+            }
+            _ => return Err(Error::Scope),
+        };
+        let owner: String = sqlx::query_scalar(query)
+            .bind(id)
+            .fetch_optional(self.connection())
+            .await?
+            .ok_or(Error::Scope)?;
+        sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner)")
+            .bind(&owner)
+            .execute(self.connection())
+            .await?;
+        let locking = match kind {
+            "note" => {
+                "SELECT id FROM documents WHERE id=$1 AND data_owner=$2::text::lumen_data_owner FOR SHARE"
+            }
+            "file" => {
+                "SELECT id FROM files WHERE id=$1 AND data_owner=$2::text::lumen_data_owner FOR SHARE"
+            }
+            _ => {
+                "SELECT id FROM tasks WHERE id=$1 AND data_owner=$2::text::lumen_data_owner FOR SHARE"
+            }
+        };
+        sqlx::query("RESET ROLE").execute(self.connection()).await?;
+        let row: Option<Uuid> = sqlx::query_scalar(locking)
+            .bind(id)
+            .bind(owner)
+            .fetch_optional(self.connection())
+            .await?;
+        sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(self.connection())
+            .await?;
+        row.ok_or(Error::Scope)?;
+        Ok(())
+    }
+
     pub(crate) async fn project_code_access(&mut self) -> Result<bool, Error> {
         use sqlx::Connection;
         let grants = self.project_resource_grants().await?;

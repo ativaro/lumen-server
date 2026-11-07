@@ -8,7 +8,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, Request, State},
-    http::{HeaderValue, StatusCode},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, Uri},
     response::{IntoResponse, Response},
 };
 use serde::Deserialize;
@@ -19,24 +19,24 @@ use uuid::Uuid;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Source {
-    id: Uuid,
-    kind: String,
-    revision: Value,
+pub(crate) struct Source {
+    pub id: Uuid,
+    pub kind: String,
+    pub revision: Value,
 }
 
-async fn check(
+pub(crate) async fn check(
     tx: &mut RequestTransaction,
-    project: Uuid,
+    project: Option<Uuid>,
     source: &Source,
     revision: i64,
 ) -> Result<Value, ApiError> {
-    project_collections::current(tx, project).await?;
+    if let Some(project) = project {
+        project_collections::current(tx, project).await?;
+    }
     project_sources::require(tx, &source.kind, source.id).await?;
     let query = match source.kind.as_str() {
-        "file" => {
-            "SELECT to_jsonb(f) FROM files f WHERE id=$1 AND purpose='user' AND current AND NOT trashed"
-        }
+        "file" => "SELECT to_jsonb(f) FROM files f WHERE id=$1 AND NOT trashed",
         "note" => {
             "SELECT jsonb_build_object('id',id,'title',title,'revision',revision,'ai_allowed',ai_allowed) FROM documents WHERE id=$1 AND kind='note' AND NOT deleted"
         }
@@ -74,20 +74,34 @@ async fn check(
             "Die ausgewählte Quellenversion stimmt nicht überein.",
         ));
     }
-    sqlx::query("SELECT lumen_lock_project_source($1,$2,$3,$4)")
-        .bind(project)
-        .bind(&source.kind)
+    if let Some(project) = project {
+        sqlx::query("SELECT lumen_lock_project_source($1,$2,$3,$4)")
+            .bind(project)
+            .bind(&source.kind)
+            .bind(source.id)
+            .bind(revision as i32)
+            .execute(tx.connection())
+            .await
+            .map_err(|e| {
+                crate::task_read::policy(e, "Die Projektquelle ist nicht mehr freigegeben.")
+            })?;
+    } else {
+        tx.lock_project_material(&source.kind, source.id).await?;
+    }
+    let held: Option<SqlJson<Value>> = sqlx::query_scalar(query)
         .bind(source.id)
-        .bind(revision as i32)
-        .execute(tx.connection())
-        .await
-        .map_err(|e| {
-            crate::task_read::policy(e, "Die Projektquelle ist nicht mehr freigegeben.")
-        })?;
+        .fetch_optional(tx.connection())
+        .await?;
+    if held.is_none_or(|current| current.0 != row) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Die Quelle wurde geändert oder entzogen.",
+        ));
+    }
     Ok(row)
 }
 
-fn decoder(error: Error) -> Result<Response, ApiError> {
+pub(crate) fn decoder(error: Error) -> Result<Response, ApiError> {
     match error {
         Error::Access(error) => Err(error),
         Error::Decoder(code) => {
@@ -128,8 +142,58 @@ pub(crate) async fn preview(
     }
     drop(slot);
     let project = Uuid::parse_str(&project).map_err(|_| invalid())?;
-    let mut tx = project_collections::begin(&db, &headers, &method, &uri).await?;
-    let row = check(&mut tx, project, &source, revision).await?;
+    let tx = project_collections::begin(&db, &headers, &method, &uri).await?;
+    let (tx, mut result) = match content(
+        &db,
+        tx,
+        (&headers, &method, &uri),
+        Some(project),
+        &source,
+        false,
+    )
+    .await
+    {
+        Ok(value) => value,
+        Err(error) => return decoder(error),
+    };
+    let provenance = if let Some(evidence) = result.get("evidence") {
+        evidence.clone()
+    } else {
+        let text = result["text"].as_str().ok_or_else(invalid)?;
+        let digest = Sha256::digest(text.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        json!({"revision":revision,"sha256":digest})
+    };
+    result["source"] =
+        json!({"id":source.id,"kind":source.kind,"revision":revision,"mode":"reference"});
+    result["project_id"] = json!(project);
+    result["provenance"] = provenance;
+    tx.commit().await?;
+    Ok(Json(result).into_response())
+}
+
+pub(crate) async fn content(
+    db: &Database,
+    mut tx: RequestTransaction,
+    access: (&HeaderMap, &Method, &Uri),
+    project: Option<Uuid>,
+    source: &Source,
+    metadata_only: bool,
+) -> Result<(RequestTransaction, Value), Error> {
+    let (headers, method, uri) = access;
+    let revision = project_collections::revision(&source.revision)?;
+    if revision > i64::from(i32::MAX) {
+        return Err(invalid().into());
+    }
+    let row = check(&mut tx, project, source, revision).await?;
+    if metadata_only && source.kind != "conversation" {
+        return Ok((
+            tx,
+            json!({"title":if source.kind=="file" {&row["name"]} else {&row["title"]}, "text":""}),
+        ));
+    }
     let mut result = if source.kind == "note" {
         let (text,len):(String,i32)=sqlx::query_as("SELECT left(body,60000),char_length(body) FROM documents WHERE id=$1 AND NOT deleted AND ai_allowed AND revision=$2")
             .bind(source.id).bind(revision as i32).fetch_one(tx.connection()).await?;
@@ -152,8 +216,8 @@ pub(crate) async fn preview(
             let location = tx.file_storage(source.id).await?;
             tx.commit().await?;
             let result =
-                document_source::extract(&db, location, &row, &reading, 0, None, resume).await;
-            tx = project_collections::begin(&db, &headers, &method, &uri).await?;
+                document_source::extract(db, location, &row, &reading, 0, None, resume).await;
+            tx = project_collections::begin(db, headers, method, uri).await?;
             result
         } else {
             Ok(
@@ -181,7 +245,7 @@ pub(crate) async fn preview(
                 value["content_status"] = json!("metadata_only");
             }
         }
-        let current = check(&mut tx, project, &source, revision).await?;
+        let current = check(&mut tx, project, source, revision).await?;
         if ["version", "sha256", "size", "data_owner", "purpose"]
             .iter()
             .any(|key| row[*key] != current[*key])
@@ -190,11 +254,12 @@ pub(crate) async fn preview(
             return Err(ApiError(
                 StatusCode::CONFLICT,
                 "Die Kontextdatei wurde während des Lesens geändert oder entzogen.",
-            ));
+            )
+            .into());
         }
         let value = match parsed {
             Ok(value) => value,
-            Err(error) => return decoder(error),
+            Err(error) => return Err(error),
         };
         let mut value = document_source::result(&current, value, reading.format, 0)?;
         if !reading.supported {
@@ -203,22 +268,10 @@ pub(crate) async fn preview(
         value
     };
     if source.kind != "file" {
-        check(&mut tx, project, &source, revision).await?;
+        check(&mut tx, project, source, revision).await?;
     }
-    let provenance = if let Some(evidence) = result.get("evidence") {
-        evidence.clone()
-    } else {
-        let text = result["text"].as_str().ok_or_else(invalid)?;
-        let digest = Sha256::digest(text.as_bytes())
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>();
-        json!({"revision":revision,"sha256":digest})
-    };
-    result["source"] =
-        json!({"id":source.id,"kind":source.kind,"revision":revision,"mode":"reference"});
-    result["project_id"] = json!(project);
-    result["provenance"] = provenance;
-    tx.commit().await?;
-    Ok(Json(result).into_response())
+    if metadata_only {
+        result["text"] = json!("");
+    }
+    Ok((tx, result))
 }

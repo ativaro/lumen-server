@@ -222,3 +222,61 @@ def test_project_overview_full_page_budget(rust_server, record_property):
     assert len(response.json()['items'])==999 and 'not transmitted' not in response.text
     record_property('project_full_page_profile',json.dumps({'items':999,'references':999,'native_ms':[round(x*1000,2) for x in timings],'python_ms':round(baseline*1000,2),'environment':'local HTTP debug binary; UI/WAN excluded'}))
     assert max(timings)<2.0
+
+
+def test_native_planned_item_edit_checks_graph_and_manual_completion(rust_server):
+    from test_projects import create as planned
+    owner,_=account()
+    reader,user=account()
+    project=collection(owner)['id']
+    with connection() as db:
+        db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'reader')",(project,user['id']))
+    section=planned(owner,project,project,'Section')
+    first=planned(owner,project,section['id'],'First','manual')
+    second=planned(owner,project,section['id'],'Second','manual')
+    def native(item,client=owner,**changes):
+        return rust_server.put('/api/projects/'+project+'/items/'+item['id'],headers=auth(client),json={**item,**changes})
+    linked=native(second,depends=[first['id'],first['id']],notes='Preserve\n\n\nnewlines',due='2026-11-12')
+    assert linked.status_code==200,linked.text
+    second=linked.json()
+    assert second['depends']==[first['id']] and second['notes']=='Preserve\n\n\nnewlines'
+    assert native(first,depends=[second['id']]).status_code==400
+    assert native(first,depends=[first['id']]).status_code==400
+    assert native(second,done=True).status_code==409
+    assert native(second,reader,notes='Forbidden').status_code in (403,404)
+    done=native(first,done=True)
+    assert done.status_code==200,done.text
+    done=native(second,done=True)
+    assert done.status_code==200,done.text
+    assert done.json()==owner.get('/api/project-collections/resources/project-task/'+second['id']).json()['item']
+    without_due={k:v for k,v in done.json().items() if k!='due'}
+    preserved=native(without_due,notes='Keep due date')
+    assert preserved.status_code==200,preserved.text
+    assert preserved.json()['due']=='2026-11-12'
+    root=owner.get('/api/projects/'+project).json()['project']
+    assert native(root,depends=[first['id']]).status_code==400
+    assert native(root,notes='Project goal').status_code==200
+
+
+def test_native_item_source_prepare_and_stale_source_edit(rust_server):
+    from test_projects import create as planned
+    owner,_=account()
+    project=collection(owner)['id']
+    section=planned(owner,project,project,'Section')
+    item=planned(owner,project,section['id'],'Analysis','analysis')
+    note=owner.post('/api/documents',json={'title':'Evidence','body':'Private source','ai_allowed':True}).json()
+    path='/api/projects/'+project+'/items/'+item['id']
+    source={'id':note['id'],'kind':'note','revision':note['revision'],'mode':'copy'}
+    saved=rust_server.put(path,headers=auth(owner),json={**item,'attachments':[source]})
+    assert saved.status_code==200,saved.text
+    item=saved.json()
+    assert item['attachments'][0]['title']=='Evidence'
+    assert 'text' not in item['attachments'][0]
+    assert item==owner.get('/api/project-collections/resources/project-task/'+item['id']).json()['item']
+    with connection() as db:
+        db.execute('UPDATE documents SET deleted=true WHERE id=%s',(note['id'],))
+    edited=rust_server.put(path,headers=auth(owner),json={**item,'notes':'May still edit my own notes'})
+    assert edited.status_code==200,edited.text
+    assert not edited.json()['attachments'][0]['available']
+    again=rust_server.put(path,headers=auth(owner),json={**edited.json(),'attachments':[{**source,'mode':'reference'}]})
+    assert again.status_code==404,again.text

@@ -77,3 +77,5 @@ mod task_read;
 mod telemetry;
 pub mod tool;
 pub mod translate;
+
+mod project_item_edit;

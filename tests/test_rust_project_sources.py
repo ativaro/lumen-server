@@ -136,3 +136,34 @@ def test_project_encrypted_pdf_reports_reader_error_without_source_data(reader):
     assert actual.status_code==422,actual.text
     assert actual.headers['x-lumen-document-error']=='password_required'
     assert 'test-only-password' not in actual.text
+
+
+def test_native_item_file_copy_preserves_evidence_and_failed_root_edit_is_atomic(reader):
+    from test_projects import create as planned
+    rust,_,_,context=reader
+    owner,user=context['owner'],context['user']
+    project=collection(owner)['id']
+    section=planned(owner,project,project,'Files')
+    item=planned(owner,project,section['id'],'Analysis','analysis')
+    source=immutable_file(uuid4(),user['data_owner'],user,'Material.txt',b'Explicit file contents','text/plain')
+    ref={'kind':'file','id':str(source['id']),'revision':source['version'],'mode':'copy'}
+    path='/api/projects/'+project+'/items/'+item['id']
+    expected=owner.put(path,json={**item,'attachments':[ref]})
+    assert expected.status_code==200,expected.text
+    current=expected.json()
+    # Resetting then reattaching exercises native preparation, independently of the reference path.
+    cleared=owner.put(path,json={**current,'attachments':[]}).json()
+    actual=rust.put(path,headers=auth(owner),json={**cleared,'attachments':[ref]})
+    assert actual.status_code==200,actual.text
+    assert actual.json()['attachments']==expected.json()['attachments']
+    assert actual.json()['attachments'][0]['evidence']['sha256']==source['sha256']
+    assert 'Explicit file contents' not in actual.text
+    empty=collection(owner)['id']
+    root=owner.get('/api/projects/'+empty).json()['project']
+    long=immutable_file(uuid4(),user['data_owner'],user,'Long.txt',b'x'*60001,'text/plain')
+    ref={'kind':'file','id':str(long['id']),'revision':long['version'],'mode':'copy'}
+    rejected=rust.put('/api/projects/'+empty+'/items/'+empty,headers=auth(owner),json={**root,'attachments':[ref]})
+    assert rejected.status_code==422,rejected.text
+    with connection() as db:
+        assert db.execute('SELECT count(*) AS n FROM project_items WHERE project_id=%s',(empty,)).fetchone()['n']==0
+    assert owner.get('/api/projects/'+empty).json()['project']==root

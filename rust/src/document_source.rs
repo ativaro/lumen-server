@@ -208,6 +208,11 @@ pub(crate) enum Error {
     Access(ApiError),
     Decoder(&'static str),
 }
+impl From<sqlx::Error> for Error {
+    fn from(value: sqlx::Error) -> Self {
+        Self::Access(value.into())
+    }
+}
 impl From<ApiError> for Error {
     fn from(value: ApiError) -> Self {
         Self::Access(value)
