@@ -81,7 +81,7 @@ def test_native_tag_drafts_session_scope_and_no_write(rust_server):
     assert rust_server.post(route, headers={**auth(desktop),'X-Lumen-CSRF':'wrong'}, json=payload).status_code == 403
     assert rust_server.post(route, headers=auth(desktop), json=payload).json() == owner.post(route, json=payload).json()
     with connection() as db:
-        assert db.execute('SELECT count(*) n FROM documents').fetchone()['n'] == 0
+        assert db.execute('SELECT count(*) n FROM documents WHERE data_owner=%s', (user['data_owner'],)).fetchone()['n'] == 0
         db.execute('UPDATE devices SET revoked=true WHERE id=%s', (device['id'],))
     assert rust_server.post(route, headers=auth(desktop), json=payload).status_code == desktop.post(route, json=payload).status_code == 401
 

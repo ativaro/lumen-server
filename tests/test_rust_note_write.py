@@ -1,5 +1,6 @@
 """Offline Notes writes publish one revision/event and revoke old model vectors."""
 import hashlib
+import time
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from uuid import uuid4
@@ -163,3 +164,39 @@ def test_native_small_notes_do_not_reject_ten_concurrent_users(rust_server):
         responses = list(pool.map(create, clients))
     assert [r.status_code for r in responses] == [200]*10
     assert all(r.json()['applied'] and r.json()['note']['revision'] == 1 for r in responses)
+
+
+def test_native_note_publication_waits_for_existing_search_snapshot(writable_notes):
+    rust_server, tmp_path = writable_notes
+    owner, user = account()
+    native, _ = paired(owner, ['notes'])
+    note = owner.post('/api/documents', json={'title':'Actual','body':'Old source'}).json()
+    cache = tmp_path/'memory-index/accounts'/str(user['id'])/('a'*64+'.sqlite3')
+    cache.parent.mkdir(parents=True)
+    old_worker = Index(cache)
+    entry = Entry(note['id'],'Actual','Old source','1',str(user['id']),kind='note',allowed=True)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with connection() as blocker:
+                blocker.execute('SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))', (str(user['data_owner']),))
+                pending = pool.submit(rust_server.post, '/bridge/notes/'+note['id'], headers=dict(native.headers), json={'revision':1,'title':'Actual','body':'New source'}, timeout=5)
+                deadline = time.monotonic()+2
+                waiting = False
+                while time.monotonic()<deadline and not pending.done():
+                    with connection() as probe:
+                        waiting = probe.execute('SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE %s=ANY(pg_blocking_pids(pid))) b', (blocker.info.backend_pid,)).fetchone()['b']
+                    if waiting:
+                        break
+                    time.sleep(.01)
+                assert not pending.done(), 'Publisher passed an existing search/event-cursor fence'
+                assert waiting, 'Publication must actually wait for the existing owner fence'
+                old_worker.prepare([entry], str(user['id']))
+                old_worker.db.execute('INSERT INTO vectors VALUES(?,?,?)', (note['id'],0,b'old-snapshot'))
+                old_worker.db.commit()
+            response = pending.result(timeout=5)
+        assert response.status_code == 200
+        assert response.json()['note']['body'] == 'New source'
+        assert old_worker.db.execute('SELECT count(*) FROM records').fetchone()[0] == 0
+        assert old_worker.db.execute('SELECT count(*) FROM vectors').fetchone()[0] == 0
+    finally:
+        old_worker.close()

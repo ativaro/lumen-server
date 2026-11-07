@@ -1,6 +1,6 @@
 //! Paired Notes share the existing versioned document rows and RLS grants.
 use crate::{
-    access::{Database, Scope},
+    access::{Database, RequestTransaction, Scope},
     api::{ApiError, invalid, reject_retired_scope},
     file_read,
     file_upload::Owner,
@@ -323,7 +323,7 @@ pub(crate) async fn change(
             .bind(id).bind(owner.sql()).bind(actor).bind(title).bind(text).bind(body.path).bind(SqlJson(json!(body.assets.unwrap_or_default())))
             .fetch_optional(tx.connection()).await.map_err(policy)?.ok_or(ApiError(StatusCode::CONFLICT,"Notizkennung ist nicht verfügbar."))?.0
     };
-    crate::drive_edit::event(
+    document_event(
         &mut tx,
         &owner,
         if body.deleted {
@@ -331,14 +331,37 @@ pub(crate) async fn change(
         } else {
             "document.changed"
         },
-        json!({"id":id,"kind":"note","revision":row["revision"]}),
+        &row,
     )
     .await?;
-    let data =
-        PathBuf::from(std::env::var_os("LUMEN_DATA").unwrap_or_else(|| ".runtime/data".into()));
-    crate::memory_cache::revoke(&data).await?;
     tx.commit().await?;
     Ok(Json(json!({"applied":true,"note":file_read::public(row)})))
+}
+
+pub(crate) async fn document_event(
+    tx: &mut RequestTransaction,
+    owner: &Owner,
+    kind: &str,
+    row: &Value,
+) -> Result<(), ApiError> {
+    // Search snapshots and event cursors hold this same owner fence until their work commits.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(owner.key())
+        .execute(tx.connection())
+        .await?;
+    crate::drive_edit::event(
+        tx,
+        owner,
+        kind,
+        json!({"id":row["id"],"kind":row["kind"],"revision":row["revision"]}),
+    )
+    .await?;
+    if row["kind"] == "note" || row["kind"] == "memory" {
+        let data =
+            PathBuf::from(std::env::var_os("LUMEN_DATA").unwrap_or_else(|| ".runtime/data".into()));
+        crate::memory_cache::revoke(&data).await?;
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
