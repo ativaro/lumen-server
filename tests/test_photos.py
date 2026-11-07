@@ -284,15 +284,15 @@ def test_photos_reject_readers_and_revalidate_original_before_publication(monkey
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, _ = account()
     reader, person = account()
-    workspace = shared_library(owner, person)
-    photo = upload(owner, workspace)
+    data_owner = shared_library(owner, person)
+    photo = upload(owner, data_owner)
     assert reader.get("/api/photos/" + photo["id"]).status_code == 200
     assert start(reader, photo).status_code == 403
     real = photo_jobs.process
 
     def replace_after_processing(task, check, progress):
         result = real(task, check, progress)
-        upload(owner, workspace, data=png(12, 16), replaces=photo["id"])
+        upload(owner, data_owner, data=png(12, 16), replaces=photo["id"])
         return result
 
     monkeypatch.setattr(photo_jobs, "process", replace_after_processing)

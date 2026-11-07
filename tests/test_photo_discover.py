@@ -34,7 +34,7 @@ def setup(monkeypatch, tmp_path):
     monkeypatch.setattr(photo_analysis, "process", lambda *args: deepcopy(result()))
 
 
-def test_discover_filters_corrections_retry_and_cross_workspace(setup, monkeypatch):
+def test_discover_filters_corrections_retry_and_cross_account(setup, monkeypatch):
     owner, user = account()
     stranger, other = account()
     a = upload(owner, private_owner(user))
@@ -125,9 +125,9 @@ def test_discover_filters_corrections_retry_and_cross_workspace(setup, monkeypat
 def test_merge_is_revision_bound_scoped_and_reader_cannot_analyze(setup, monkeypatch):
     owner, user = account()
     reader, person = account()
-    workspace = shared_library(owner, person)
-    a = upload(owner, workspace)
-    b = upload(owner, workspace, "B.png")
+    data_owner = shared_library(owner, person)
+    a = upload(owner, data_owner)
+    b = upload(owner, data_owner, "B.png")
     run(owner, a)
     monkeypatch.setattr(photo_analysis, "process", lambda *args: result(1))
     run(owner, b)
@@ -149,7 +149,7 @@ def test_merge_is_revision_bound_scoped_and_reader_cannot_analyze(setup, monkeyp
     owner.post("/api/photos/discover/people/" + x["id"] + "/merge", json=body).raise_for_status()
     people = owner.get("/api/photos/discover/people", params={}).json()["items"]
     assert len(people) == 1 and people[0]["count"] == 2
-    revoke(workspace, person)
+    revoke(data_owner, person)
     assert reader.get("/api/photos/discover/people").json()["items"] == []
 
 

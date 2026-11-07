@@ -57,6 +57,6 @@ def test_hidden_faces_leave_people_search_and_matching_but_can_be_restored(monke
     assert len(owner.get('/api/photos/discover/people', params=params).json()['items']) == 2
     # A reader can view shared captions but cannot write them or hide detections.
     reader, person = account()
-    workspace = shared_library(owner, person)
-    shared = upload(owner, workspace)
+    data_owner = shared_library(owner, person)
+    shared = upload(owner, data_owner)
     assert reader.put('/api/photos/' + shared['id'] + '/labels', json={'caption': '', 'rating': 0, 'revision': 0}).status_code == 403

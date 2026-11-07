@@ -45,7 +45,7 @@ def test_percentile_contract():
 @pytest.mark.skipif(
     not os.getenv("LUMEN_BACKEND_BASELINE_OUTPUT"), reason="Explicit isolated performance qualification only"
 )
-@pytest.mark.parametrize("phase", ("api", "warm", "background", "memory", "fault", "write", "reader"))
+@pytest.mark.parametrize("phase", ("api", "warm", "background", "memory", "fault", "write", "reader", "gallery"))
 def test_real_http_backend_baseline(phase):
     from server.db import connection, migrate, close_pool
     from server.identity import create_user
@@ -60,7 +60,7 @@ def test_real_http_backend_baseline(phase):
         import re
 
         assert re.fullmatch(r"git\.example.com/lumen/server-rust@sha256:[a-f0-9]{64}", rust_image)
-    assert phase not in ("fault", "write", "reader") or rust_image, "This probe qualifies the Rust image"
+    assert phase not in ("fault", "write", "reader", "gallery") or rust_image, "This probe qualifies the Rust image"
     dsn = os.environ["LUMEN_DATABASE_URL"]
     db_settings = conninfo_to_dict(dsn)
     assert db_settings["host"] == "127.0.0.1" and db_settings["port"] == "18672"
@@ -150,9 +150,9 @@ def test_real_http_backend_baseline(phase):
             "--cpus",
             "2",
             "--memory",
-            ("512m" if rust and phase in ("write", "reader") else "2g") if role == "api" else "6g",
+            ("512m" if rust and phase in ("write", "reader", "gallery") else "2g") if role == "api" else "6g",
             "--memory-swap",
-            ("512m" if rust and phase in ("write", "reader") else "2g") if role == "api" else "6g",
+            ("512m" if rust and phase in ("write", "reader", "gallery") else "2g") if role == "api" else "6g",
             "--pids-limit",
             "256",
             "--cap-drop",
@@ -293,7 +293,7 @@ def test_real_http_backend_baseline(phase):
             )
         users, owners, seeds = [], [], []
         password = secrets.token_urlsafe(24)
-        for index in range(2 if phase in ("memory", "fault", "write", "reader") else 50):
+        for index in range(2 if phase in ("memory", "fault", "write", "reader", "gallery") else 50):
             user = create_user(f"r02-{index}@test.invalid", f"Synthetic {index}", password)
             owner = DataOwner(user["id"])
             seed = immutable_file(uuid4(), owner, user, "Seed.txt", b"Synthetic fixture", mime="text/plain")
@@ -397,6 +397,33 @@ def test_real_http_backend_baseline(phase):
         if phase in ("api", "warm"):
             for concurrency in (1, 10, 50):
                 profile(concurrency)
+        if phase == "gallery":
+            from test_auth import account
+            from test_photo_batches import parts, two
+            from test_rust_api import auth
+            owner, user = account()
+            first, second, jpeg = two(owner, user)
+            ids = [first["id"], second["id"]]
+            headers = {"Cookie": auth(owner)["Cookie"]}
+            url = "/api/photos/thumbnails"
+            params = [("ids", i) for i in ids]
+            with resources(api) as measured:
+                catalogue = clients[0].get("/api/photos", headers=headers)
+                catalogue.raise_for_status()
+                assert catalogue.json()["processor_ready"] and {p["id"] for p in catalogue.json()["items"]} == set(ids)
+                assert all(p["ready"] for p in catalogue.json()["items"])
+                response = clients[0].get(url, params=params, headers=headers)
+                response.raise_for_status()
+                assert parts(response.headers["content-type"], response.content) == dict.fromkeys(ids, jpeg)
+                preview = clients[0].get("/api/photos/"+ids[0]+"/preview", headers=headers)
+                assert preview.content == jpeg and preview.status_code == 200
+                assert clients[0].get("/api/photos/"+ids[0]+"/preview", headers=headers|{"If-None-Match":preview.headers["etag"]}).status_code == 304
+                assert clients[1].get(url, params=params).status_code == 404
+            paths = ["/usr/local/bin/lumen-backend", "/usr/local/bin/lumen-media"]
+            sums = subprocess.check_output(["docker","exec",api,"sha256sum",*paths],text=True)
+            report["gallery_contract"] = {"hashes":{line.split()[1]:line.split()[0] for line in sums.splitlines()},
+                                          "batch":len(ids),"variant_sha256":hashlib.sha256(jpeg).hexdigest(),"resources":measured}
+            save()
         if phase == "reader":
             from test_reader_office import documents
             from test_resource_text import pdf

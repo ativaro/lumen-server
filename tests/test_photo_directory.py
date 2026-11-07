@@ -7,16 +7,16 @@ from server.db import connection
 from server.worker import execute
 
 
-def folder(client, workspace, name, parent=None):
-    if workspace.project_id is not None and parent is None:return project_folder(client,workspace,name)
+def folder(client, data_owner, name, parent=None):
+    if data_owner.project_id is not None and parent is None:return project_folder(client,data_owner,name)
     r = client.post('/api/file-folders', params={}, json={'name': name, 'parent_id': parent})
     assert r.status_code == 200, r.text
     return r.json()
 
 
-def settings(client, workspace, **data):
+def settings(client, data_owner, **data):
     with connection() as db:
-        row=db.execute('SELECT id FROM photo_libraries WHERE data_owner=%s',(workspace,)).fetchone()
+        row=db.execute('SELECT id FROM photo_libraries WHERE data_owner=%s',(data_owner,)).fetchone()
     route='/api/photos/settings'
     current=client.get(route,params={'library_id':str(row['id'])} if row else {})
     if not data:return current
@@ -26,7 +26,7 @@ def settings(client, workspace, **data):
 
 
 
-def put(client, workspace, name, **data):
+def put(client, data_owner, name, **data):
     return client.post('/api/files', data={ **data}, files={'file': (name, png(), 'image/png')})
 
 

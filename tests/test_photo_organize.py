@@ -11,7 +11,6 @@ def test_duplicate_scope_compare_bulk_trash_restore_and_revision(monkeypatch, tm
     b = upload(owner, private_owner(user), "b.png")
     different = upload(owner, private_owner(user), "different.png", data=png(25))
     secret = upload(other, private_owner(outsider))
-    workspace = private_owner(user)
     groups = owner.get("/api/photos/duplicates", params={}).json()["items"]
     assert len(groups) == 1 and groups[0]["count"] == 2
     compared = owner.get(
@@ -55,9 +54,9 @@ def test_duplicate_scope_compare_bulk_trash_restore_and_revision(monkeypatch, tm
 def test_album_bulk_and_atomic_restore_conflict(monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
-    workspace = private_owner(user)
-    a = upload(client, workspace, "a.png")
-    b = upload(client, workspace, "b.png")
+    data_owner = private_owner(user)
+    a = upload(client, data_owner, "a.png")
+    b = upload(client, data_owner, "b.png")
     album = client.post("/api/photos/albums", params={}, json={"title": "Batch"}).json()
     body = {
         "files": [{"id": p["id"], "revision": 1} for p in (a, b)],
@@ -70,7 +69,7 @@ def test_album_bulk_and_atomic_restore_conflict(monkeypatch, tmp_path):
     assert client.get("/api/photos/albums/" + album["id"]).json()["count"] == 0
     trash = {**body, "action": "trash", "album_id": None}
     assert client.post("/api/photos/organize", json=trash).status_code == 200
-    upload(client, workspace, "b.png", data=png(30))
+    upload(client, data_owner, "b.png", data=png(30))
     restore = {**trash, "action": "restore", "files": [{"id": p["id"], "revision": 2} for p in (a, b)]}
     assert client.post("/api/photos/organize", json=restore).status_code == 409
     assert client.get("/api/files/" + a["id"]).json()["trashed"]
@@ -79,12 +78,12 @@ def test_album_bulk_and_atomic_restore_conflict(monkeypatch, tmp_path):
 def test_restore_rejects_trashed_destination_atomically(monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
-    workspace = private_owner(user)
+    data_owner = private_owner(user)
     folder = client.post(
-        "/api/file-folders", params={}, json={"name": "Destination", "parent_id": configure(client, workspace)}
+        "/api/file-folders", params={}, json={"name": "Destination", "parent_id": configure(client, data_owner)}
     ).json()
-    a = upload(client, workspace, "a.png", folder=folder["id"])
-    b = upload(client, workspace, "b.png")
+    a = upload(client, data_owner, "a.png", folder=folder["id"])
+    b = upload(client, data_owner, "b.png")
     body = {
         "files": [{"id": p["id"], "revision": 1} for p in (a, b)],
         "action": "trash",
@@ -110,11 +109,11 @@ def test_series_reuses_pictus_grouping_without_crossing_folders_or_access(monkey
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
     other, outsider = account()
-    workspace = private_owner(user)
-    files = [upload(owner, workspace, f"series-{n}.png", data=png(16 + n)) for n in range(7)]
+    data_owner = private_owner(user)
+    files = [upload(owner, data_owner, f"series-{n}.png", data=png(16 + n)) for n in range(7)]
     secret = upload(other, private_owner(outsider), "secret.png")
     folder = owner.post(
-        "/api/file-folders", params={}, json={"name": "Elsewhere", "parent_id": configure(owner, workspace)}
+        "/api/file-folders", params={}, json={"name": "Elsewhere", "parent_id": configure(owner, data_owner)}
     ).json()
     base = {"captured_local": "2026:10:09 10:00:00", "make": "Test", "model": "Demo"}
     for file in files + [secret]:

@@ -97,15 +97,8 @@ def save_note(task_id: UUID, body: SaveText, user=Depends(current_user)):
         )
         previous = db.execute("SELECT *,lumen_data_role(data_owner) IN ('manager','editor') AS can_write FROM documents WHERE id=%s", (identity,)).fetchone()
         if previous:
-            # Historical receipts retain their exact saved text and original target.
-            import re
-            legacy_pattern = re.escape(content).replace(
-                re.escape(f"(?app=photos&photo={source['id']})"),
-                re.escape('(?app=photos&workspace=') + r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
-                + re.escape(f"&photo={source['id']})"),
-            )
             if (
-                (previous["body"] != content and not re.fullmatch(legacy_pattern, previous['body']))
+                previous["body"] != content
                 or previous["title"] != body.title
                 or previous["collection"] != (body.collection or "")
                 or previous["deleted"]

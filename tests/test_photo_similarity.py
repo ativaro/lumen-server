@@ -20,8 +20,8 @@ def test_local_comparison_preparation_is_bounded_idempotent_and_scoped(monkeypat
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
     other, outsider = account()
-    workspace = private_owner(user)
-    photos = [upload(client, workspace, f"frame-{n}.png", data=annotated_image(n)) for n in range(12)]
+    data_owner = private_owner(user)
+    photos = [upload(client, data_owner, f"frame-{n}.png", data=annotated_image(n)) for n in range(12)]
     source = photos[-1]
     route = "/api/photos/" + source["id"] + "/similar"
     assert client.get(route).json()["prepared"] is False
@@ -61,10 +61,10 @@ def test_local_comparison_preparation_is_bounded_idempotent_and_scoped(monkeypat
 def test_failed_preparation_does_not_starve_older_valid_photos(monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
-    workspace = private_owner(user)
-    valid = upload(client, workspace, "older-valid.png", data=annotated_image(20))
+    data_owner = private_owner(user)
+    valid = upload(client, data_owner, "older-valid.png", data=annotated_image(20))
     for n in range(10):
-        upload(client, workspace, f"broken-{n}.png", data=b"broken png")
+        upload(client, data_owner, f"broken-{n}.png", data=b"broken png")
 
     def prepare():
         response = client.post(
