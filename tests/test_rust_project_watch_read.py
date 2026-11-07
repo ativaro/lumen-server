@@ -46,3 +46,42 @@ def test_native_action_catalog_has_only_current_visible_actions(rust_server):
     assert [v['title'] for v in actual.json()['items']]==['Visible']
     assert 'definition' not in actual.text
     assert rust_server.get(path+'?offset=-1',headers=auth(owner)).status_code==422
+
+
+def test_native_observation_pages_match_personal_budget(rust_server):
+    owner,user,_,_,_,_=setup_watch()
+    other,_=account()
+    with connection() as db:
+        for index in range(52):
+            db.execute("INSERT INTO routines(id,user_id,data_owner,name,kind,prompt,trigger,interval_minutes,cron,timezone,watch_project,created,next_review_at) VALUES(%s,%s,%s,%s,'assistant','Test goal','document.changed',15,'0 9 * * *','Europe/Zurich',true,now()-%s*interval '1 second',CASE WHEN %s THEN now()+interval '1 day' ELSE NULL END)",
+                       (uuid4(),user['id'],user['data_owner'],'Synthetic '+str(index),index,index%2==0))
+    for offset in (0,50,5000):
+        path='/api/observations?offset='+str(offset)
+        actual=rust_server.get(path,headers=auth(owner))
+        assert actual.status_code==200,actual.text
+        assert actual.json()==owner.get(path).json()
+        assert len(actual.json()['items'])<=50
+    assert rust_server.get('/api/observations',headers=auth(other)).json()['items']==[]
+    assert rust_server.get('/api/observations?offset=5001',headers=auth(owner)).status_code==422
+
+
+def test_native_personal_observation_checks_current_mobile_source_grants(rust_server):
+    from test_mobile_scopes import paired_mobile
+    owner,user,mobile,device=paired_mobile()
+    note=owner.post('/api/documents',json={'title':'Selected note','body':'Do not include this body','ai_allowed':True}).json()
+    identity=str(uuid4())
+    body={'revision':0,'enabled':True,'title':'My topic','prompt':'Review relevant changes','source_ids':[note['id']]}
+    saved=mobile.put('/api/observations/'+identity,json=body)
+    assert saved.status_code==200,saved.text
+    path='/api/observations/'+identity
+    result=rust_server.get(path,headers=auth(mobile))
+    assert result.status_code==200,result.text
+    assert result.json()==mobile.get(path).json()
+    assert 'Do not include this body' not in result.text
+    stranger,_=account()
+    assert rust_server.get(path,headers=auth(stranger)).status_code==404
+    access='/api/devices/'+device+'/data-access'
+    revision=owner.get(access).json()['revision']
+    owner.put(access,json={'areas':['tasks'],'revision':revision}).raise_for_status()
+    assert rust_server.get(path,headers=auth(mobile)).status_code==403
+    assert rust_server.get('/api/observations',headers=auth(mobile)).status_code==200

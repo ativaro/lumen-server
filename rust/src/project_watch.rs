@@ -1,11 +1,11 @@
 use crate::{
-    access::{Database, RequestTransaction},
+    access::{Database, Device, RequestTransaction, Scope},
     api::{ApiError, invalid},
     project_collections,
 };
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, Method, StatusCode, Uri},
 };
 use jiff::Timestamp;
@@ -81,6 +81,40 @@ async fn budget(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
     )
 }
 
+fn public(mut row: Value, mut budget: Value) -> Result<Value, ApiError> {
+    if point(&row["next_review_at"])?.is_some_and(|v| v <= Timestamp::now()) {
+        budget["limit"] = budget["daily_limit"].clone();
+        budget["remaining"] = budget["priority_remaining"].clone();
+        budget["resumes_at"] = budget["priority_resumes_at"].clone();
+    }
+    let mut effective = Value::Null;
+    if row["enabled"] == true
+        && let Some(mut review) = point(&row["next_review_at"])?
+    {
+        if let Some(resume) = point(&budget["priority_resumes_at"])? {
+            review = review.max(resume);
+        }
+        let zone = row["timezone"].as_str().ok_or_else(invalid)?;
+        let ready = crate::notification_delivery::quiet(
+            zone,
+            row["quiet_start"].as_i64().ok_or_else(invalid)? as i8,
+            row["quiet_end"].as_i64().ok_or_else(invalid)? as i8,
+            review,
+        )?;
+        effective = if ready == review {
+            json!(utc(ready))
+        } else {
+            json!(timestamp(
+                ready,
+                jiff::tz::TimeZone::get(zone).map_err(|_| invalid())?
+            ))
+        };
+    }
+    row["budget"] = budget;
+    row["effective_review_at"] = effective;
+    Ok(crate::drive::public_row(SqlJson(row)))
+}
+
 pub(crate) async fn configuration(
     State(db): State<Database>,
     Path(project): Path<String>,
@@ -102,45 +136,14 @@ pub(crate) async fn configuration_value(
 ) -> Result<Value, ApiError> {
     let row:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(r)-'data_owner'-'owner_user_id'-'owner_project_id' FROM routines r WHERE project_id=$1 AND watch_project AND user_id=lumen_uid()").bind(project).fetch_optional(tx.connection()).await?;
     let mut latest = Value::Null;
-    let routine = if let Some(mut row) = row {
+    let routine = if let Some(row) = row {
         let id = row.0["id"]
             .as_str()
             .and_then(|v| v.parse::<Uuid>().ok())
             .ok_or_else(invalid)?;
         let value:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'state',state,'error',error,'created',created) FROM tasks WHERE routine_id=$1 ORDER BY created DESC LIMIT 1").bind(id).fetch_optional(tx.connection()).await?;
         latest = value.map(crate::drive::public_row).unwrap_or(Value::Null);
-        let mut budget = budget(tx).await?;
-        if point(&row.0["next_review_at"])?.is_some_and(|v| v <= Timestamp::now()) {
-            budget["limit"] = budget["daily_limit"].clone();
-            budget["remaining"] = budget["priority_remaining"].clone();
-            budget["resumes_at"] = budget["priority_resumes_at"].clone();
-        }
-        let mut effective = Value::Null;
-        if row.0["enabled"] == true
-            && let Some(mut review) = point(&row.0["next_review_at"])?
-        {
-            if let Some(resume) = point(&budget["priority_resumes_at"])? {
-                review = review.max(resume);
-            }
-            let zone = row.0["timezone"].as_str().ok_or_else(invalid)?;
-            let ready = crate::notification_delivery::quiet(
-                zone,
-                row.0["quiet_start"].as_i64().ok_or_else(invalid)? as i8,
-                row.0["quiet_end"].as_i64().ok_or_else(invalid)? as i8,
-                review,
-            )?;
-            effective = if ready == review {
-                json!(utc(ready))
-            } else {
-                json!(timestamp(
-                    ready,
-                    jiff::tz::TimeZone::get(zone).map_err(|_| invalid())?
-                ))
-            };
-        }
-        row.0["budget"] = budget;
-        row.0["effective_review_at"] = effective;
-        crate::drive::public_row(row)
+        public(row.0, budget(tx).await?)?
     } else {
         Value::Null
     };
@@ -151,6 +154,96 @@ pub(crate) async fn configuration_value(
             .await?;
     let (goal, revision) = root.unwrap_or((String::new(), 0));
     Ok(json!({"routine":routine,"latest":latest,"goal":goal,"project_revision":revision}))
+}
+
+async fn personal_session(
+    db: &Database,
+    headers: &HeaderMap,
+) -> Result<RequestTransaction, ApiError> {
+    let tx = db
+        .begin(headers, &Method::GET, Scope::Area("tasks"))
+        .await?;
+    if matches!(tx.session.device, Device::Desktop { .. }) {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Dieses Thema ist für die App nicht freigegeben.",
+        ));
+    }
+    Ok(tx)
+}
+
+pub(crate) async fn observations(
+    State(db): State<Database>,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(parameters): Query<std::collections::HashMap<String, String>>,
+) -> Result<Json<Value>, ApiError> {
+    crate::api::reject_retired_scope(&uri)?;
+    let offset = project_collections::offset(parameters.get("offset"))?;
+    let mut tx = personal_session(&db, &headers).await?;
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'name',name,'prompt',prompt,'enabled',enabled,'revision',revision,'source_ids',source_ids,'timezone',timezone,'interval_minutes',interval_minutes,'quiet_start',quiet_start,'quiet_end',quiet_end,'project_error',project_error,'project_id',project_id,'preparation',preparation,'next_review_at',next_review_at,'next_run',next_run) FROM routines WHERE user_id=lumen_uid() AND watch_project ORDER BY created DESC,id DESC LIMIT 51 OFFSET $1").bind(offset).fetch_all(tx.connection()).await?;
+    let budget = budget(&mut tx).await?;
+    let next = (rows.len() > 50).then_some(offset + 50);
+    let items = rows
+        .into_iter()
+        .take(50)
+        .map(|r| public(r.0, budget.clone()))
+        .collect::<Result<Vec<_>, _>>()?;
+    tx.commit().await?;
+    Ok(Json(
+        json!({"items":items,"budget":budget,"next_offset":next}),
+    ))
+}
+
+pub(crate) async fn observation(
+    State(db): State<Database>,
+    Path(id): Path<Uuid>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    crate::api::reject_retired_scope(&uri)?;
+    let mut tx = personal_session(&db, &headers).await?;
+    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(r)-'data_owner'-'owner_user_id'-'owner_project_id' FROM routines r WHERE id=$1 AND user_id=lumen_uid() AND watch_project AND project_id IS NULL").bind(id).fetch_optional(tx.connection()).await?;
+    let row = row
+        .ok_or(ApiError(StatusCode::NOT_FOUND, "Thema nicht gefunden."))?
+        .0;
+    let selected = row["source_ids"].as_array().ok_or_else(invalid)?;
+    let ids = selected
+        .iter()
+        .filter_map(|v| v.as_str())
+        .map(|v| v.parse::<Uuid>().map_err(|_| invalid()))
+        .collect::<Result<Vec<_>, _>>()?;
+    if matches!(tx.session.device, Device::Mobile(_)) {
+        let kinds: Vec<(Uuid,String)> = sqlx::query_as("SELECT id,'notes'::text FROM documents WHERE id=ANY($1) UNION ALL SELECT id,'projects'::text FROM project_items WHERE id=ANY($1) AND kind='manual'").bind(&ids).fetch_all(tx.connection()).await?;
+        let local = ids.iter().map(|id| {
+            kinds
+                .iter()
+                .find(|(key, _)| key == id)
+                .map(|(_, area)| area.as_str())
+                .unwrap_or("drive")
+        });
+        let external = selected.iter().filter(|v| v.is_object()).map(|v| {
+            if v["kind"] == "mcp" {
+                "services"
+            } else {
+                "inbox"
+            }
+        });
+        if local
+            .chain(external)
+            .any(|area| !tx.session.capabilities.iter().any(|c| c == area))
+        {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Eine Quellfähigkeit ist für dieses Gerät nicht freigegeben.",
+            ));
+        }
+    }
+    let sources: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',title,'kind','note','revision',revision) FROM documents WHERE id=ANY($1) AND NOT deleted AND ai_allowed UNION ALL SELECT jsonb_build_object('id',a.id,'title',f.name,'kind','file','revision',f.version) FROM files a JOIN files f ON a.family=f.family AND a.data_owner=f.data_owner WHERE a.id=ANY($1) AND f.current AND NOT a.trashed AND NOT f.trashed AND f.purpose='user'").bind(&ids).fetch_all(tx.connection()).await?;
+    let mut result = public(row, budget(&mut tx).await?)?;
+    result["sources"] = json!(sources.into_iter().map(|v| v.0).collect::<Vec<_>>());
+    tx.commit().await?;
+    Ok(Json(result))
 }
 
 #[cfg(test)]

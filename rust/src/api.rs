@@ -107,6 +107,14 @@ pub fn router(database: Database) -> Router {
             get(crate::project_watch::configuration).head(not_allowed),
         )
         .route(
+            "/api/observations",
+            get(crate::project_watch::observations).head(not_allowed),
+        )
+        .route(
+            "/api/observations/{id}",
+            get(crate::project_watch::observation).head(not_allowed),
+        )
+        .route(
             "/api/project-collections/{project}/conversations/{turn}/file-updates",
             get(crate::project_file_updates::read)
                 .post(crate::project_file_updates::choose)
