@@ -10,6 +10,7 @@ use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 mod share;
+mod tool;
 mod transfer;
 mod upload;
 

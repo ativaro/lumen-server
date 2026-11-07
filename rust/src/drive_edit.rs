@@ -387,7 +387,7 @@ pub(crate) fn parent(
         "Maximal 32 Ordnerebenen.",
     ))
 }
-async fn edit_folder(
+pub(crate) async fn edit_folder(
     tx: &mut RequestTransaction,
     identity: Option<Uuid>,
     body: &Value,

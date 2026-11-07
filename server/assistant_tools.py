@@ -221,7 +221,12 @@ def _invoke(task, name, arguments, call_id,delegated):
     user.update(delegated)
     permitted(task, spec, user)
     args = spec["model"].model_validate(arguments)
-    result = jsonable_encoder(spec["fn"](task, user, call_id, **{key:getattr(args,key) for key in args.model_fields_set}))
+    from . import rust_tools
+    if rust_tools.configured(name):
+        result = rust_tools.execute(task, name, arguments, call_id)
+        permitted(task, spec, principal(task))
+    else:
+        result = jsonable_encoder(spec["fn"](task, user, call_id, **{key:getattr(args,key) for key in args.model_fields_set}))
     if name in RESOURCE_TOOLS:
         with connection(user["id"]) as db:
             result_sources(db, task, name, arguments, result)

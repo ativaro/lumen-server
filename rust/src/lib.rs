@@ -17,3 +17,4 @@ pub mod file_write;
 pub mod queue;
 mod task_read;
 mod telemetry;
+pub mod tool;

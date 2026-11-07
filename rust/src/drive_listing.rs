@@ -10,7 +10,7 @@ use sqlx::{Row, types::Json as SqlJson};
 use uuid::Uuid;
 
 use crate::{
-    access::{Database, Device, Scope, Session},
+    access::{Database, Device, RequestTransaction, Scope, Session},
     api::{ApiError, invalid, reject_retired_scope},
     drive::public_row,
 };
@@ -37,16 +37,23 @@ pub(crate) async fn folders(
     let mut request = database
         .begin(&headers, &Method::GET, Scope::Area("drive"))
         .await?;
+    let result = folder_rows(&mut request, None).await?;
+    request.commit().await?;
+    Ok(Json(result))
+}
+
+pub(crate) async fn folder_rows(
+    request: &mut RequestTransaction,
+    owners: Option<Vec<String>>,
+) -> Result<Value, ApiError> {
     let hidden = hide_photos(&request.session);
     let rows:Vec<SqlJson<Value>>=sqlx::query_scalar(r#"SELECT (to_jsonb(d)-'data_owner'-'owner_user_id'-'owner_project_id') || jsonb_build_object(
         'can_write',coalesce(lumen_data_role(d.data_owner) IN ('manager','editor'),false) OR d.id IN(SELECT id FROM lumen_drive_shared_folders(true)),
         'count',(SELECT count(*) FROM files f WHERE f.folder_id=d.id AND f.purpose='user' AND f.current AND NOT f.trashed))
-        FROM file_folders d WHERE NOT trashed AND (NOT $1 OR NOT lumen_photo_contains(d.data_owner,d.id)) ORDER BY name,id"#)
-        .bind(hidden).fetch_all(request.connection()).await?;
-    request.commit().await?;
-    Ok(Json(json!(
-        rows.into_iter().map(public_row).collect::<Vec<_>>()
-    )))
+        FROM file_folders d WHERE NOT trashed AND (NOT $1 OR NOT lumen_photo_contains(d.data_owner,d.id))
+        AND ($2::text[] IS NULL OR d.data_owner=ANY(ARRAY(SELECT unnest($2::text[])::lumen_data_owner))) ORDER BY name,id"#)
+        .bind(hidden).bind(owners).fetch_all(request.connection()).await?;
+    Ok(json!(rows.into_iter().map(public_row).collect::<Vec<_>>()))
 }
 
 pub(crate) async fn files(
@@ -209,6 +216,12 @@ pub(crate) async fn storage(
     let mut request = database
         .begin(&headers, &Method::GET, Scope::Area("drive"))
         .await?;
+    let result = usage(&mut request).await?;
+    request.commit().await?;
+    Ok(Json(result))
+}
+
+pub(crate) async fn usage(request: &mut RequestTransaction) -> Result<Value, ApiError> {
     let SqlJson(mut result): SqlJson<Value> = sqlx::query_scalar(
         r#"SELECT jsonb_build_object(
         'used',coalesce(sum(size),0),'files',coalesce(sum(size) FILTER(WHERE purpose='user'),0),
@@ -221,6 +234,5 @@ pub(crate) async fn storage(
     let (bytes, complete) = request.backup_usage().await?;
     result["backups"] = json!(bytes);
     result["backups_complete"] = json!(complete);
-    request.commit().await?;
-    Ok(Json(result))
+    Ok(result)
 }
