@@ -3,6 +3,7 @@ from contextlib import nullcontext
 import hashlib
 import io
 import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -24,7 +25,7 @@ def test_parent_passes_mime_and_cleans_temporary_bytes(tmp_path, monkeypatch):
     expected = {'faces': [], 'categories': []}
     marker=tmp_path/'invocation.json'
     decoder=tmp_path/'synthetic-model'
-    decoder.write_text("""#!/usr/bin/python3
+    decoder.write_text("#!" + sys.executable + """
 import json,os,sys
 from pathlib import Path
 directory=Path(sys.argv[3])
