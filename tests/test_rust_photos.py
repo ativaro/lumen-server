@@ -283,3 +283,88 @@ def test_photo_library_changes_keep_revisions_folders_and_manager_access(rust_se
     denied = {"library_id": shared["id"], "folder_id": shared["folder_id"], "enabled": False, "revision": shared["revision"]}
     assert owner.get(path).status_code == 200
     assert guest.put(path, json=denied).status_code == rust_server.put(path, json=denied, headers=auth(guest)).status_code == 403
+
+
+def test_album_pages_covers_and_counts_match_current_visible_files(rust_server):
+    from server.db import connection
+    from server.worker import execute
+    owner, user = account()
+    outsider, _ = account()
+    photo = upload(owner, private_owner(user))
+    execute(start(owner, photo).json()["id"])
+    album = owner.post("/api/photos/albums", json={"title": "Visible album"}).json()
+    owner.put("/api/photos/albums/" + album["id"] + "/items", json={"files": [photo["id"]]}).raise_for_status()
+
+    def compare(client, path, **params):
+        expected = client.get(path, params=params)
+        actual = rust_server.get(path, params=params, headers=auth(client))
+        assert actual.status_code == expected.status_code, (actual.text, expected.text)
+        if expected.is_success:
+            assert actual.json() == expected.json()
+        return actual
+
+    path = "/api/photos/albums"
+    assert rust_server.get(path).status_code == 401
+    assert compare(owner, path + "/" + album["id"]).json()["covers"] == [photo["id"]]
+    assert compare(outsider, path + "/" + album["id"]).status_code == 404
+    assert compare(owner, path + "/invalid").status_code == 422
+    with connection(user["id"]) as db:
+        for _ in range(65):
+            db.execute("INSERT INTO photo_albums(id,data_owner,title) VALUES(%s,%s,'Pagination')", (uuid4(), private_owner(user)))
+    first = compare(owner, path).json()
+    assert len(first["items"]) == 60 and first["next_cursor"]
+    second = compare(owner, path, after=first["next_cursor"]).json()
+    assert len(second["items"]) == 6 and second["next_cursor"] is None
+    assert compare(outsider, path, after=album["id"]).status_code == 404
+    assert compare(owner, path, after="invalid").status_code == 422
+    for action in ("", "/favorite"):
+        if action:
+            owner.put("/api/files/" + photo["id"] + action, json={"favorite": True}).raise_for_status()
+        compare(owner, "/api/photos/collections")
+    owner.patch("/api/files/" + photo["id"], json={"name": photo["name"], "folder_id": photo["folder_id"], "revision": photo["revision"], "trashed": True}).raise_for_status()
+    assert compare(owner, path + "/" + album["id"]).json()["count"] == 0
+    assert compare(owner, "/api/photos/collections").json()["trash"] == 1
+
+
+def test_native_album_edits_preserve_photos_and_enforce_revisions(rust_server):
+    from photo_fixtures import project_album
+    owner, user = account()
+    guest, other = account()
+    photo = upload(owner, private_owner(user))
+    shared = shared_library(owner, other)
+    project = project_album(owner, shared, "Shared album")
+    base = "/api/photos/albums"
+    created = rust_server.post(base, json={"title": "  Native album  "}, headers=auth(owner))
+    assert created.status_code == 200, created.text
+    album = created.json()
+    assert album["title"] == "Native album" and album["revision"] == 1
+    path = base + "/" + album["id"]
+    body = {"files": [photo["id"], photo["id"]]}
+    for _ in range(2):
+        assert rust_server.put(path + "/items", json=body, headers=auth(owner)).json() == {"updated": True}
+    current = owner.get(path).json()
+    assert current["revision"] == 2 and current["count"] == 1
+    renamed = rust_server.patch(path, json={"title": "Renamed", "revision": 2}, headers=auth(owner))
+    assert renamed.status_code == 200 and renamed.json()["revision"] == 3
+    assert owner.patch(path, json={"title": "Stale", "revision": 2}).status_code == 409
+    assert rust_server.put(path + "/items", json={"files": [photo["id"], str(uuid4())]}, headers=auth(owner)).status_code == 404
+    for payload in ({"files": []}, {"files": [photo["id"]] * 201}, {"files": ["invalid"]}):
+        expected = owner.put(path + "/items", json=payload)
+        actual = rust_server.put(path + "/items", json=payload, headers=auth(owner))
+        assert actual.status_code == expected.status_code == 422
+    assert owner.get(path).json()["count"] == 1
+    shared_path = base + "/" + project["id"]
+    for method, suffix, payload in (("patch", "", {"title": "No", "revision": 1}), ("put", "/items", body)):
+        assert getattr(rust_server, method)(shared_path + suffix, json=payload, headers=auth(guest)).status_code == 403
+    assert rust_server.delete(path, params={"revision": 2}, headers=auth(owner)).status_code == 409
+    assert rust_server.delete(path, params={"revision": 3}, headers=auth(owner)).json() == {"deleted": True}
+    assert owner.get(path).status_code == 404
+    assert owner.get("/api/files/" + photo["id"] + "/content").status_code == 200
+    for title in ("", "   ", "a" * 201, "line\nbreak"):
+        assert rust_server.post(base, json={"title": title}, headers=auth(owner)).status_code == owner.post(base, json={"title": title}).status_code == 422
+    no_csrf = {k: v for k, v in auth(owner).items() if k != "X-Lumen-CSRF"}
+    assert rust_server.post(base, json={"title": "Denied"}, headers=no_csrf).status_code == 403
+    assert rust_server.get(shared_path, headers=auth(guest)).status_code == 200
+    revoke(shared, other)
+    assert rust_server.get(shared_path, headers=auth(guest)).status_code == 404
+    assert rust_server.patch(shared_path, json={"title": "Revoked", "revision": 1}, headers=auth(guest)).status_code == 404

@@ -35,6 +35,14 @@ pub(crate) const ALIASES: &[(&str, &str)] = &[
     ("video/x-m4v", "video/mp4"),
 ];
 
+pub(crate) fn mimes() -> Vec<&'static str> {
+    FORMATS
+        .iter()
+        .map(|v| v.1)
+        .chain(ALIASES.iter().map(|v| v.0))
+        .collect()
+}
+
 use crate::{
     access::{Database, Scope},
     api::{ApiError, invalid, reject_retired_scope},

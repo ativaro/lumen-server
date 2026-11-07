@@ -79,6 +79,27 @@ pub fn router(database: Database) -> Router {
             "/api/photos/formats",
             get(crate::photo_library::formats).head(not_allowed),
         )
+        .route(
+            "/api/photos/albums",
+            get(crate::photo_albums::albums)
+                .post(crate::photo_albums::edit)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/photos/albums/{identity}",
+            get(crate::photo_albums::albums)
+                .patch(crate::photo_albums::edit)
+                .delete(crate::photo_albums::edit)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/photos/collections",
+            get(crate::photo_albums::collections).head(not_allowed),
+        )
+        .route(
+            "/api/photos/albums/{identity}/items",
+            axum::routing::put(crate::photo_albums::edit),
+        )
         .route("/api/me", get(me).head(not_allowed))
         .route(
             "/bridge/drive/documents/read",

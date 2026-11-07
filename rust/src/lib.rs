@@ -14,6 +14,7 @@ mod file_save;
 mod file_storage;
 mod file_upload;
 pub mod file_write;
+mod photo_albums;
 mod photo_batches;
 mod photo_catalog;
 pub mod photo_codec;
