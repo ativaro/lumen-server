@@ -51,7 +51,7 @@
 
 .inbox-app{border:1px solid var(--line);border-radius:var(--radius);overflow:clip;background:var(--window)}
 .li-header{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:16px 24px;border-bottom:1px solid var(--line)}
-.panorama .li-header h1{font-size:19px;font-weight:500;letter-spacing:-.4px;margin:0;line-height:1.4}
+.panorama .li-header h1{font-size:26px;font-weight:500;letter-spacing:-.4px;margin:0;line-height:1.4}
 .li-shell{display:grid;grid-template-columns:224px minmax(0,1fr);min-height:710px}
 .li-nav{display:flex;flex-direction:column;gap:5px;padding:24px 12px;border-right:1px solid var(--line)}
 .li-nav button{justify-content:flex-start;width:100%;font-size:13px;padding:10px}
