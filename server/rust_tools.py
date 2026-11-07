@@ -2,11 +2,11 @@
 
 import json
 from contextlib import nullcontext
-import logging
 import math
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 from fastapi import HTTPException
@@ -53,15 +53,16 @@ def _photo_diagnostics(raw, task):
               "storage.reserve", "storage.write", "storage.verify"}
     try:
         data = json.loads(raw)
-        number = lambda value: type(value) in (int, float) and math.isfinite(value) and 0 <= value <= 260000
+        def number(value):
+            return type(value) in (int, float) and math.isfinite(value) and 0 <= value <= 260000
         if (data.get("event") != "photo.publication" or data.get("task_id") != task
             or not number(data.get("elapsed_ms")) or type(data.get("success")) is not bool
             or not isinstance(data.get("phases_ms"), list) or len(data["phases_ms"]) > 64):
             return
         values = [row for row in data["phases_ms"] if isinstance(row, list) and len(row) == 2
                   and row[0] in phases and number(row[1])]
-        logging.getLogger("lumen.native.photo").info(json.dumps(dict(event="photo.publication", entry_point="photo-publish",
-            task_id=task, elapsed_ms=data["elapsed_ms"], success=data["success"], phases_ms=values)))
+        print(json.dumps(dict(event="photo.publication", entry_point="photo-publish",
+            task_id=task, elapsed_ms=data["elapsed_ms"], success=data["success"], phases_ms=values)), file=sys.stderr, flush=True)
     except (ValueError, TypeError, AttributeError):
         return
 

@@ -186,18 +186,16 @@ def test_native_publication_preserves_large_valid_source_dimensions(monkeypatch,
         assert row == {"width": 100000, "height": 100}
 
 
-def test_native_publication_reports_fixed_phase_timings_without_contents(monkeypatch, tmp_path, caplog):
+def test_native_publication_reports_fixed_phase_timings_without_contents(monkeypatch, tmp_path, capsys):
     import json
-    import logging
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
-    caplog.set_level(logging.INFO, logger="lumen.native.photo")
     client, user = account()
     source = upload(client, private_owner(user), "Private title must stay private.png")
     task = running_photo(client, source)
     processed = photo_jobs.process(task, lambda: None, lambda _: None)
     photo_jobs.finish(task, processed)
-    events = [json.loads(r.message) for r in caplog.records if r.name == "lumen.native.photo"]
+    events = [json.loads(line) for line in capsys.readouterr().err.splitlines() if line.startswith('{"event"')]
     assert len(events) == 1
     event = events[0]
     assert event["task_id"] == str(task["id"]) and event["success"] and event["elapsed_ms"] > 0
@@ -211,12 +209,10 @@ def test_native_publication_reports_fixed_phase_timings_without_contents(monkeyp
     assert set(event) == {"event", "entry_point", "task_id", "elapsed_ms", "success", "phases_ms"}
 
 
-def test_native_photo_diagnostics_never_forward_unexpected_fields(caplog):
+def test_native_photo_diagnostics_never_forward_unexpected_fields(capsys):
     import json
-    import logging
     from server.rust_tools import _photo_diagnostics
 
-    caplog.set_level(logging.INFO, logger="lumen.native.photo")
     task = str(uuid4())
     data = dict(
         event="photo.publication",
@@ -227,13 +223,12 @@ def test_native_photo_diagnostics_never_forward_unexpected_fields(caplog):
         api_key="PRIVATE_KEY",
     )
     _photo_diagnostics(json.dumps(data), task)
-    assert len(caplog.records) == 1
-    assert "PRIVATE" not in caplog.records[0].message
-    caplog.clear()
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 1 and "PRIVATE" not in lines[0]
     for changed in (
         {"task_id": str(uuid4())},
         {"elapsed_ms": float("nan")},
         {"phases_ms": [["storage.write", 1]] * 65},
     ):
         _photo_diagnostics(json.dumps({**data, **changed}), task)
-    assert not caplog.records
+    assert not capsys.readouterr().err
