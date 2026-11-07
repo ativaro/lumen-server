@@ -4,12 +4,16 @@ from threading import Barrier
 from uuid import uuid4
 import pytest
 
-from photo_fixtures import revoke, shared_library,set_role
+from photo_fixtures import revoke, shared_library, set_role
 from test_auth import account
-from test_photo_import import scan, source, start as start_import
+import test_photo_import
+from test_photo_import import scan, start as start_import
+
 from test_photos import png, start, upload
 from server.db import connection
 from server.worker import execute
+
+import_source = test_photo_import.source
 
 
 @pytest.fixture
@@ -56,10 +60,13 @@ def test_prepare_creates_real_previews_once_and_preserves_original(monkeypatch, 
     (tmp_path / "original.png").write_bytes(original)
     assert len(preview_tasks(photo)) == 1
     with connection() as db:
-        assert db.execute(
-            "SELECT count(*) AS n FROM files WHERE saved_from=%s AND purpose='photo_preview'",
-            (photo["id"],),
-        ).fetchone()["n"] == 2
+        assert (
+            db.execute(
+                "SELECT count(*) AS n FROM files WHERE saved_from=%s AND purpose='photo_preview'",
+                (photo["id"],),
+            ).fetchone()["n"]
+            == 2
+        )
         assert not db.execute(
             "SELECT 1 FROM tasks WHERE data_owner=%s AND kind IN ('photo_analyze','photo_ocr','photo_edit')",
             (private_owner(user),),
@@ -68,7 +75,10 @@ def test_prepare_creates_real_previews_once_and_preserves_original(monkeypatch, 
     assert again.status_code == 200 and again.json()["id"] != result["task"]["id"]
 
 
-@pytest.mark.parametrize("state", ["queued", "running", "paused", "pause_requested", "failed", "cancelled", "interrupted", "completed"])
+@pytest.mark.parametrize(
+    "state",
+    ["queued", "running", "paused", "pause_requested", "failed", "cancelled", "interrupted", "completed"],
+)
 def test_prepare_never_restarts_an_existing_attempt(monkeypatch, tmp_path, processor_available, state):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
@@ -87,12 +97,14 @@ def test_prepare_never_restarts_an_existing_attempt(monkeypatch, tmp_path, proce
 
 
 @pytest.mark.parametrize("manual", [False, True])
-def test_prepare_and_manual_requests_share_one_active_task(monkeypatch, tmp_path, processor_available, manual):
+def test_prepare_and_manual_requests_share_one_active_task(
+    monkeypatch, tmp_path, processor_available, manual
+):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
     editor, person = account()
-    target=shared_library(owner,person,role='editor')
-    photo = upload(owner,target)
+    target = shared_library(owner, person, role="editor")
+    photo = upload(owner, target)
     barrier = Barrier(2)
 
     def request(client, use_manual):
@@ -108,36 +120,58 @@ def test_prepare_and_manual_requests_share_one_active_task(monkeypatch, tmp_path
     assert len(preview_tasks(photo)) == 1
 
 
-def test_active_import_owns_its_original_previews(source, monkeypatch):
-    from server import photo_jobs
+def test_active_import_owns_its_original_previews(import_source, monkeypatch, tmp_path):
+    import os
+    import shlex
+    import time
 
-    client, _, _, _ = source
-    manifest = scan(source)
+    client, _, _, _ = import_source
+    manifest = scan(import_source)
     task = start_import(client, manifest)
-    real_process = photo_jobs.process
-    checked = []
-
-    def overlapping(current, check, progress):
-        photo = client.get("/api/photos/" + str(current["media_file"])).json()
-        response = prepare(client, photo)
-        assert response.status_code == 200, response.text
-        assert response.json()["task"]["id"] == task["id"]
-        manual = start(client, photo)
-        assert manual.status_code == 200 and manual.json()["id"] == task["id"]
-        assert preview_tasks(photo) == []
-        checked.append(photo["id"])
-        return real_process(current, check, progress)
-
-    monkeypatch.setattr(photo_jobs, "process", overlapping)
-    execute(task["id"])
+    original = os.environ["LUMEN_PHOTO_AI_PYTHON"]
+    marker, release = tmp_path / "decoder-started", tmp_path / "decoder-release"
+    wrapper = tmp_path / "held-decoder"
+    wrapper.write_text(
+        "#!/bin/sh\n: > "
+        + shlex.quote(str(marker))
+        + "\nwhile ! test -f "
+        + shlex.quote(str(release))
+        + "; do /bin/sleep 0.02; done\nexec "
+        + shlex.quote(original)
+        + ' "$@"\n'
+    )
+    wrapper.chmod(0o700)
+    monkeypatch.setenv("LUMEN_PHOTO_AI_PYTHON", str(wrapper))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(execute, task["id"])
+        try:
+            deadline = time.monotonic() + 5
+            while not marker.exists():
+                assert not future.done() and time.monotonic() < deadline
+                time.sleep(0.01)
+            items = client.get("/api/photos/imports/" + manifest["id"]).json()["items"]
+            identities = {r["file_id"] for r in items if r["file_id"]}
+            assert len(identities) == 2
+            for identity in identities:
+                photo = client.get("/api/photos/" + identity).json()
+                response = prepare(client, photo)
+                assert response.status_code == 200, response.text
+                assert response.json()["task"]["id"] == task["id"]
+                manual = start(client, photo)
+                assert manual.status_code == 200 and manual.json()["id"] == task["id"]
+                assert preview_tasks(photo) == []
+        finally:
+            release.touch()
+        future.result(timeout=30)
     done = client.get("/api/tasks/" + task["id"]).json()
     assert done["state"] == "completed", done
-    assert len(checked) == 2
-    assert all(client.get("/api/photos/" + identity).json()["ready"] for identity in checked)
+    assert all(client.get("/api/photos/" + identity).json()["ready"] for identity in identities)
 
 
 @pytest.mark.parametrize("kind", ["photo_analyze", "photo_ocr"])
-def test_prepare_and_manual_reuse_other_original_preview_producers(monkeypatch, tmp_path, processor_available, kind):
+def test_prepare_and_manual_reuse_other_original_preview_producers(
+    monkeypatch, tmp_path, processor_available, kind
+):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
     photo = upload(client, private_owner(user))
@@ -152,17 +186,17 @@ def test_prepare_checks_revision_scope_and_revocation(monkeypatch, tmp_path, pro
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
     reader, person = account()
-    target=shared_library(owner)
-    photo = upload(owner,target)
+    target = shared_library(owner)
+    photo = upload(owner, target)
     assert prepare(reader, photo).status_code == 404
-    set_role(owner,target,person,'reader')
+    set_role(owner, target, person, "reader")
     assert prepare(reader, photo).status_code == 403
-    set_role(owner,target,person,'editor')
+    set_role(owner, target, person, "editor")
     with connection() as db:
         db.execute("UPDATE files SET revision=revision+1 WHERE id=%s", (photo["id"],))
     assert prepare(owner, photo).status_code == 409
     photo = owner.get("/api/photos/" + photo["id"]).json()
-    revoke(target,person)
+    revoke(target, person)
     assert prepare(reader, photo).status_code == 404
     with connection() as db:
         db.execute("UPDATE files SET folder_id=NULL WHERE id=%s", (photo["id"],))
@@ -181,7 +215,9 @@ def test_prepare_keeps_central_task_budget(monkeypatch, tmp_path, processor_avai
     assert prepare(client, photo).status_code == 200
 
 
-def test_manual_replay_and_conflicting_request_keep_their_original_contract(monkeypatch, tmp_path, processor_available):
+def test_manual_replay_and_conflicting_request_keep_their_original_contract(
+    monkeypatch, tmp_path, processor_available
+):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
     photo = upload(client, private_owner(user))
@@ -205,8 +241,8 @@ def test_prepare_revalidates_the_locked_storage_boundary(monkeypatch, tmp_path, 
     photo = upload(client, private_owner(user))
     original = photos.original
 
-    def stale_boundary(identity,user,owner=None):
-        return {**original(identity,user,owner),"data_owner":private_owner({'id':uuid4()})}
+    def stale_boundary(identity, user, owner=None):
+        return {**original(identity, user, owner), "data_owner": private_owner({"id": uuid4()})}
 
     monkeypatch.setattr(photos, "original", stale_boundary)
     assert prepare(client, photo).status_code == 404

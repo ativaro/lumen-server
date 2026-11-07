@@ -150,7 +150,15 @@ child.stdin.write(json.dumps(body).encode());child.stdin.close();child.wait()
             parent.kill()
             assert parent.wait(timeout=3) == -signal.SIGKILL
             deadline = time.monotonic() + 3
-            while Path("/proc/" + str(child)).exists():
+            while True:
+                try:
+                    state = Path("/proc/" + str(child) + "/stat").read_text().rsplit(") ", 1)[1].split()
+                except FileNotFoundError:
+                    break
+                # A container PID 1 may leave a dead orphan unreaped; kernel exit status proves SIGKILL.
+                if state[0] == "Z":
+                    assert int(state[49]) & 0x7F == signal.SIGKILL
+                    break
                 assert time.monotonic() < deadline, "Native publisher outlived its killed worker"
                 time.sleep(0.01)
         finally:
