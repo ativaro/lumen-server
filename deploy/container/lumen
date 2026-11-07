@@ -9,11 +9,13 @@ if [ -f "$package/../../deploy/Dockerfile" ] && [ "$package" = "$(CDPATH= cd -- 
 fi
 action=${1:-install}
 if [ "$#" -gt 0 ]; then shift; fi
+if [ "$action" = updates ]; then exec sh "$package/updates" "$@"; fi
 case "$action" in
  help|-h|--help)
   printf '%s\n' 'Lumen: install [--build] | start | stop | status | logs | link | certificate' \
    'Optionen: --directory PFAD --origin URL --bind IP --name NAME --email ADRESSE --no-open' \
-   'Kubernetes: --kubernetes --context NAME --namespace NAME [--registry HOST/PFAD] [--values DATEI]'
+   'Kubernetes: --kubernetes --context NAME --namespace NAME [--registry HOST/PFAD] [--values DATEI]' \
+   'Updates: updates configure --public-key DATEI | updates status | updates check'
   exit 0;;
  install|start|stop|status|logs|link|certificate) ;;
  *) fail 'Unbekannter Befehl. Hilfe: ./lumen --help';;
@@ -143,6 +145,16 @@ case "$directory" in /*) ;; *) directory="$PWD/$directory";; esac
 [ ! -L "$directory" ] || fail 'Einen echten Datenordner verwenden.'
 mkdir -p -- "$directory"
 directory=$(CDPATH= cd -- "$directory" && pwd -P)
+case "$action" in install|start|stop)
+ if [ -f "$directory/updater-api/operation.lock" ]; then
+  command -v flock >/dev/null 2>&1 || fail 'flock fehlt; keine parallele Installation riskieren.'
+  exec 9>"$directory/updater-api/operation.lock"
+  flock -n 9 || fail 'Ein Updatevorgang läuft. Zuerst updates status prüfen.'
+ fi;;
+esac
+if [ -e "$directory/updater-api/maintenance" ]; then
+ case "$action" in install|start|stop) fail 'Ein Update oder eine Wiederherstellung läuft. Zuerst updates status prüfen.';; esac
+fi
 image_env="$package/images.env"
 if [ -n "$source_root" ]; then
  image_env="$directory/images.env"

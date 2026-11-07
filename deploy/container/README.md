@@ -5,6 +5,18 @@ Releasepakete. Docker ist der Standard für einen einzelnen Linux-x86_64-Host;
 Kubernetes verwendet dasselbe Programm mit dem vorhandenen Helm-Chart.
 Die Anwendung und ihre Datenverträge bleiben identisch.
 
+## Updates über Lumen
+
+Einmalig `./lumen updates configure --public-key /private/lumen-release.pub`
+ausführen, danach unter **Einstellungen → Server → Updates** prüfen,
+herunterladen oder mit Sicherung installieren. Bei einem eigenen Datenordner
+`--directory` ergänzen. Der getrennte Rust-Dienst verwendet den privaten
+Forgejo-Kanal und überlebt Neustarts der Anwendung. Automatische Installation
+ist zunächst ausgeschaltet. [Einrichtung und Rückweg](../../docs/server-updates.md).
+
+Kubernetes bleibt unter Helm/GitOps-Verwaltung; dort wird kein Docker-Updater
+mit zusätzlichen Clusterrechten installiert.
+
 ## Einfache Installation aus dem Repository
 
 Voraussetzungen: Linux x86_64, Docker Engine und Docker Compose, Zugriff auf den

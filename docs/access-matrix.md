@@ -14,6 +14,7 @@ All API tests use generated accounts and synthetic content. `test_access_matrix.
 | Concurrent RLS identities and missing context | `test_identity.py`, `test_artifacts_events.py` |
 | Quotas, concurrent submissions, fairness across users in actual worker | `test_task_quotas.py`, `test_queue_process.py` |
 | Separate real engine sessions and credentials, kernel boundaries | `scripts/check_engine_isolation.py`, `test_sandbox.py` |
+| Server updates: admin-only, CSRF-protected bridge, no arbitrary commands or Docker socket in apps | `test_server_updates.py`, `cargo test --manifest-path updater/Cargo.toml` |
 
 New resource types must join this matrix. Ordinary limits: 20 pending tasks per person, 100 per historical internal ACL/storage binding and 100 submissions per person/hour. Matching idempotency retries consume no additional slot. The dispatcher admits at most one queued/running delivery per person, so one user's long task cannot take both worker slots. Automated routines additionally have their own 24/day budget.
 

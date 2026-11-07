@@ -4,6 +4,13 @@ Dieser Download ist für den Betreiber und eingeladene Tester mit einer eigenen
 Serverinstallation. Wer nur einen bestehenden Lumen Server verwendet, braucht
 lediglich dessen Webadresse und eine Einladung für ein Lumen-Konto.
 
+Der unten fest gepinnte Erstinstaller gehört zum Paketstand vom 24.10.2026.
+Er enthält den neuen Rust-Updater noch nicht. Für dessen Quellstand derzeit
+`./lumen install --build` und anschließend die
+[Update-Einrichtung](server-updates.md) verwenden. Neue quellfreie Pakete werden
+mit Updater-Image und signierten Release-Metadaten erzeugt; ihre Veröffentlichung
+ist ein eigener Schritt. Die alte Prüfsumme nicht auf ein neues Paket anwenden.
+
 ## Zugang vorbereiten
 
 Der Zielhost benötigt Linux x86_64, eine laufende Docker Engine mit Compose,

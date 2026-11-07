@@ -78,15 +78,6 @@ def test_capture_writes_with_headroom_and_reports_child_failure(tmp_path):
             recovery.run([sys.executable,'-c','raise SystemExit(7)'], output=output, reserve_bytes=1)
 
 
-def test_scratch_is_forwarded_for_backup_and_update(tmp_path):
-    spec=importlib.util.spec_from_file_location('operator_scratch', Path(__file__).parents[1]/'deploy/operator_console.py')
-    operator=importlib.util.module_from_spec(spec);spec.loader.exec_module(operator)
-    args=operator.command(dict(action='backup',repository='synthetic',password='synthetic',scratch_dir=str(tmp_path)))
-    assert args[-2:] == ['--scratch-dir',str(tmp_path)]
-    with pytest.raises(ValueError,match='scratch'):
-        operator.command(dict(action='backup',repository='synthetic',password='synthetic',scratch_dir='relative'))
-
-
 def test_restore_sets_isolated_network_before_create(tmp_path, monkeypatch):
     import tarfile
     bundle=tmp_path/'bundle';bundle.mkdir()

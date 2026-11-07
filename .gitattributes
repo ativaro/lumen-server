@@ -1,3 +1,8 @@
 *.sh text eol=lf
 lumen text eol=lf
 deploy/container/lumen text eol=lf
+deploy/container/updates text eol=lf
+# Upstream notices and build reports retain the exact bytes recorded in their manifests.
+licenses/updater/** -text
+licenses/updater-tools/*.txt -text
+deploy/updater-tools/*/build-info.txt -text

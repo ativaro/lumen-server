@@ -30,6 +30,7 @@ x-app: &app
   volumes:
     - {type: bind, source: '${LUMEN_INSTALL_ROOT:?}/app', target: /data, bind: {create_host_path: false}}
     - {type: bind, source: '${LUMEN_INSTALL_ROOT:?}/keys', target: /service-keys, bind: {create_host_path: false}}
+    - {type: bind, source: '${LUMEN_INSTALL_ROOT:?}/updater-api', target: /run/lumen-updater, read_only: true, bind: {create_host_path: false}}
   depends_on:
     db: {condition: service_healthy}
   read_only: true

@@ -27,6 +27,23 @@ JavaScript. Vollständige Betriebssystem-/Binärinventare gehören bei der spät
 Veröffentlichung fertiger Container zusätzlich zu jedem konkreten Image-Digest.
 Dieses Quellinventar ersetzt sie nicht.
 
+## Rust-Updater und mitgelieferte Werkzeuge
+
+`updater/Cargo.lock` bindet die Rust-Abhängigkeiten. Der Updater läuft statisch
+gebaut in einem Scratch-Image. Docker CLI, Compose und restic werden aus per
+SHA-256 gebundenen Quellen mit den geprüften Modulständen in
+`deploy/updater-tools/` neu gebaut; Build-Informationen, Quellenarchive und
+Lizenztexte sind im Image enthalten. Die geänderten Werkzeugversionen tragen
+den Zusatz `lumen.1`. Details und bekannte Scanbefunde stehen in
+[deploy/updater-tools/README.md](../deploy/updater-tools/README.md).
+
+`scripts/notices.py` ergänzt die Rust-Lizenztexte unter `licenses/updater/`.
+`scripts/collect_go_notices.py --build-info` liest die tatsächlichen Go-Build-
+Informationen; deren Notices liegen unter `licenses/updater-tools/`.
+`scripts/sbom.py` nimmt diese Komponenten in das Quellinventar auf. Für jedes
+fertige Updater-Image bleiben zusätzlich ein Image-Scan und `cargo audit` nötig.
+Ein sauberer Rust-Audit ersetzt den Scan der mitgelieferten Go-Werkzeuge nicht.
+
 Historische Prüfung vom 06.10.2026: alle damals 54 Python-Pakete mit festgelegten Hashes tatsächlich
 heruntergeladen; Docker-API-Image mit erzwungenen Hashes gebaut. `pip-audit` und
 `npm audit --omit=dev` melden zum Prüfzeitpunkt keine bekannten Schwachstellen.

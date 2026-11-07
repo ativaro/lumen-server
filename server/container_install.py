@@ -252,6 +252,13 @@ def prepare(state, *, origin, bind, name, uid, gid, host_dir=None, email=""):
         if path.is_symlink() or not path.is_dir():
             raise ValueError("Ungültiges Datenverzeichnis.")
         own(path, owner, owner)
+    control = state / "updater-api"
+    if not control.exists():
+        control.mkdir(mode=0o755)
+    if control.is_symlink() or not control.is_dir():
+        raise ValueError("Ungültiges Updater-Verzeichnis.")
+    own(control, 0, 10001)
+    control.chmod(0o755)
     own(state, uid, gid)
     return read(state)
 

@@ -1,0 +1,308 @@
+use anyhow::{Result, bail, ensure};
+use base64::{Engine, prelude::BASE64_STANDARD};
+use ring::signature::{ED25519, UnparsedPublicKey};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::Write,
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, chown},
+    path::Path,
+};
+
+pub const ROLES: [&str; 5] = ["api", "web", "code_runtime", "db", "rest"];
+pub type Images = BTreeMap<String, String>;
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Envelope {
+    pub payload: String,
+    pub signature: String,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Release {
+    pub format: u32,
+    pub sequence: u64,
+    pub version: String,
+    pub revision: String,
+    pub expires: i64,
+    pub schema: u32,
+    pub notes: String,
+    pub images: Images,
+}
+
+pub fn digest_image(image: &str) -> bool {
+    let Some((repository, digest)) = image.split_once("@sha256:") else {
+        return false;
+    };
+    !repository.is_empty()
+        && !repository.starts_with('-')
+        && repository
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"./:_-".contains(&c))
+        && digest.len() == 64
+        && digest
+            .bytes()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+}
+
+pub fn verify(envelope: &Envelope, key: &[u8], registry: &str, now: i64) -> Result<Release> {
+    ensure!(
+        envelope.payload.len() <= 48_000 && envelope.signature.len() <= 100,
+        "Metadaten sind zu groß."
+    );
+    let payload = BASE64_STANDARD.decode(&envelope.payload)?;
+    let signature = BASE64_STANDARD.decode(&envelope.signature)?;
+    UnparsedPublicKey::new(&ED25519, key)
+        .verify(&payload, &signature)
+        .map_err(|_| anyhow::anyhow!("Die Signatur ist ungültig."))?;
+    let release: Release = serde_json::from_slice(&payload)?;
+    ensure!(
+        release.format == 2 && release.sequence > 0 && release.schema > 0,
+        "Unbekanntes Releaseformat."
+    );
+    ensure!(
+        release.expires > now,
+        "Die Veröffentlichung ist abgelaufen."
+    );
+    ensure!(
+        !release.version.is_empty() && release.version.len() <= 80 && release.notes.len() <= 8192,
+        "Ungültige Versionsbeschreibung."
+    );
+    ensure!(
+        release.revision.len() == 40 && release.revision.bytes().all(|c| c.is_ascii_hexdigit()),
+        "Ungültige Quellrevision."
+    );
+    ensure!(
+        release.images.len() == ROLES.len()
+            && ROLES.iter().all(|r| release.images.contains_key(*r)),
+        "Unvollständige Image-Gruppe."
+    );
+    for (role, image) in &release.images {
+        ensure!(
+            digest_image(image),
+            "Ein Image ist nicht unveränderlich adressiert."
+        );
+        if !["db", "rest"].contains(&role.as_str()) {
+            ensure!(
+                image.starts_with(&format!("{registry}/")),
+                "Ein Lumen-Image liegt außerhalb der eingerichteten Registry."
+            );
+        }
+    }
+    Ok(release)
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    #[default]
+    Notify,
+    Download,
+    Automatic,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Recovery {
+    pub images: Images,
+    pub current: Option<Release>,
+    pub snapshot: Option<String>,
+    pub changed: bool,
+    #[serde(default)]
+    pub target_sequence: u64,
+}
+
+#[derive(Clone, Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct State {
+    pub phase: String,
+    pub message: String,
+    pub current: Option<Release>,
+    pub candidate: Option<Envelope>,
+    pub downloaded: Option<u64>,
+    pub previous: Option<Release>,
+    pub highest_sequence: u64,
+    pub held_sequence: Option<u64>,
+    pub checked_at: Option<i64>,
+    pub mode: Mode,
+    pub hour: u8,
+    pub attempted_day: String,
+    pub recovery: Option<Recovery>,
+    pub snapshot: Option<String>,
+}
+
+pub fn atomic(path: &Path, data: &[u8]) -> Result<()> {
+    let owner = match fs::symlink_metadata(path) {
+        Ok(info) => {
+            ensure!(
+                info.is_file(),
+                "Das Konfigurationsziel ist keine reguläre Datei."
+            );
+            Some((info.uid(), info.gid()))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    let temporary = path.with_extension("new");
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&temporary)?;
+    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    file.write_all(data)?;
+    if let Some((uid, gid)) = owner {
+        chown(&temporary, Some(uid), Some(gid))?;
+    }
+    file.sync_all()?;
+    fs::rename(temporary, path)?;
+    fs::File::open(path.parent().unwrap())?.sync_all()?;
+    Ok(())
+}
+
+pub fn read_images(path: &Path) -> Result<Images> {
+    let mut images = Images::new();
+    for line in fs::read_to_string(path)?.lines() {
+        let Some((name, value)) = line.split_once('=') else {
+            bail!("Ungültige Image-Konfiguration.")
+        };
+        let role = name
+            .strip_prefix("LUMEN_")
+            .and_then(|v| v.strip_suffix("_IMAGE"))
+            .unwrap_or("")
+            .to_lowercase();
+        ensure!(
+            ROLES.contains(&role.as_str()) && !images.contains_key(&role),
+            "Unbekanntes oder doppeltes Image."
+        );
+        ensure!(
+            !value.is_empty()
+                && value
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"./:@_-".contains(&c)),
+            "Ungültiger Image-Verweis."
+        );
+        images.insert(role, value.to_owned());
+    }
+    ensure!(
+        images.len() == ROLES.len(),
+        "Unvollständige Image-Konfiguration."
+    );
+    Ok(images)
+}
+
+pub fn write_images(path: &Path, images: &Images) -> Result<()> {
+    let text = images
+        .iter()
+        .map(|(role, image)| format!("LUMEN_{}_IMAGE={}\n", role.to_uppercase(), image))
+        .collect::<String>();
+    atomic(path, text.as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ring::{
+        rand::SystemRandom,
+        signature::{Ed25519KeyPair, KeyPair},
+    };
+
+    #[test]
+    fn atomic_configuration_preserves_owner_and_private_mode() {
+        let folder =
+            std::env::temp_dir().join(format!("lumen-update-atomic-{}", std::process::id()));
+        fs::create_dir(&folder).unwrap();
+        let target = folder.join("images.env");
+        fs::write(&target, b"before").unwrap();
+        // The image build runs as root and exercises a real installer-owned file.
+        let _ = chown(&target, Some(1000), Some(1000));
+        let original = fs::metadata(&target).unwrap();
+        atomic(&target, b"after").unwrap();
+        let saved = fs::metadata(&target).unwrap();
+        assert_eq!((saved.uid(), saved.gid()), (original.uid(), original.gid()));
+        assert_eq!(saved.mode() & 0o777, 0o600);
+        assert_eq!(fs::read(&target).unwrap(), b"after");
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn signed_cohort_and_trust_boundaries() {
+        let key = Ed25519KeyPair::from_pkcs8(
+            Ed25519KeyPair::generate_pkcs8(&SystemRandom::new())
+                .unwrap()
+                .as_ref(),
+        )
+        .unwrap();
+        let mut release = Release {
+            format: 2,
+            sequence: 1,
+            version: "1.0".into(),
+            revision: "a".repeat(40),
+            expires: 2000,
+            schema: 1,
+            notes: "Notes".into(),
+            images: ROLES
+                .into_iter()
+                .map(|r| {
+                    (
+                        r.to_owned(),
+                        format!("git.example.com/lumen/{r}@sha256:{}", "b".repeat(64)),
+                    )
+                })
+                .collect(),
+        };
+        let sign = |r: &Release| {
+            let bytes = serde_json::to_vec(r).unwrap();
+            Envelope {
+                payload: BASE64_STANDARD.encode(&bytes),
+                signature: BASE64_STANDARD.encode(key.sign(&bytes).as_ref()),
+            }
+        };
+        let env = sign(&release);
+        assert!(
+            verify(
+                &env,
+                key.public_key().as_ref(),
+                "git.example.com/lumen",
+                1000
+            )
+            .is_ok()
+        );
+        assert!(verify(&env, &[0; 32], "git.example.com/lumen", 1000).is_err());
+        assert!(verify(&env, key.public_key().as_ref(), "evil.test", 1000).is_err());
+        assert!(
+            verify(
+                &env,
+                key.public_key().as_ref(),
+                "git.example.com/lumen",
+                2000
+            )
+            .is_err()
+        );
+        release
+            .images
+            .insert("api".into(), "git.example.com/lumen/api:latest".into());
+        assert!(
+            verify(
+                &sign(&release),
+                key.public_key().as_ref(),
+                "git.example.com/lumen",
+                1000
+            )
+            .is_err()
+        );
+        release.images.remove("db");
+        assert!(
+            verify(
+                &sign(&release),
+                key.public_key().as_ref(),
+                "git.example.com/lumen",
+                1000
+            )
+            .is_err()
+        );
+    }
+}

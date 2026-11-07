@@ -71,6 +71,8 @@ spec:
             {{- include "lumen.security" $ | nindent 12 }}
           env:
             {{- include "lumen.env" $ | nindent 12 }}
+            - name: LUMEN_DEPLOYMENT_MANAGER
+              value: helm
           resources:
             {{- index $.Values.resources $role | toYaml | nindent 12 }}
           {{- if eq $role "worker" }}

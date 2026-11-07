@@ -19,6 +19,18 @@ Documentation reconciled with the published source on 24 October 2026. This is a
 
 ## Limits requiring further work before broader exposure
 
+The optional Rust server updater is a separate privileged host component. Only it
+receives the Docker socket; API, worker and Code containers do not. The API bridge
+requires a server administrator and the existing CSRF checks. The updater accepts
+a closed command set over a UID-restricted Unix socket, verifies signed and pinned
+release cohorts, and checks that Compose resources belong to its installation.
+Its registry credentials, trust anchor, encryption key and transaction journal
+are outside application data. The release signing key is never installed on the
+server. A failed candidate restores a verified encrypted checkpoint before opening
+access; after commitment it cannot silently overwrite new user data with a backup.
+See [the operational contract](docs/server-updates.md). This Docker updater does
+not claim authority over Helm or GitOps installations.
+
 - API/worker hold privileged database credentials for identity/system work. RLS protects routed user operations, not a fully compromised backend process.
 - Engine profiles are account-bound; native runs have separate temporary profiles and tokens. The launcher enforces Landlock/seccomp without an unrestricted fallback, but engines still share the host kernel and container UID. HTTPS is port-restricted, not destination-domain restricted, and older supported Landlock ABIs lack the ABI 10 UDP restrictions. These controls do not qualify arbitrary agent tools or mutually hostile tenants. See [engine boundaries](docs/engine-isolation.md).
 - Device MCP authentication currently uses provisioned bearer credentials. General OAuth discovery/client registration and fine-grained per-tool capability consent are not implemented.
@@ -36,8 +48,8 @@ Its temporary registry configuration is removed on exit; an operator-supplied
 `--auth-file` remains the caller's responsibility. The installer neither installs
 Docker nor qualifies arbitrary host kernels, ARM or rootless operation.
 
-The web service has no Docker socket. The older source-installation recovery and
-update tools are not interchangeable with the source-free container package;
+The web service has no Docker socket. The older source-installation recovery
+tool is not interchangeable with the source-free container package;
 see [operation](deploy/README.md) before choosing a recovery path.
 
 ## Reporting and operations

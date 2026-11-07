@@ -114,6 +114,7 @@ from .memory_events import router as memory_events_router
 from .memory_preferences import router as memory_preferences_router
 from .memory_sources import router as memory_sources_router
 from .installation import router as installation_router
+from .server_updates import router as server_updates_router, maintenance as update_maintenance
 from .calendar_accounts import router as calendar_accounts_router
 from .calendar_shared import router as shared_calendar_router
 from .calendar_series import router as calendar_series_router
@@ -174,6 +175,8 @@ async def invalid_request(request: Request, error: RequestValidationError):
 
 @app.middleware("http")
 async def boundaries(request: Request, call_next):
+    if update_maintenance() and request.method not in ("GET", "HEAD", "OPTIONS") and not request.url.path.startswith("/api/server-updates"):
+        return JSONResponse({"detail": "Lumen wird aktualisiert. Bitte anschließend erneut versuchen."}, status_code=503, headers={"Retry-After": "30"})
     from .code_browser_preview import matches,handle
     if matches(request):
         return await handle(request)
@@ -236,6 +239,7 @@ app.add_middleware(RequestTelemetry)
 app.include_router(skill_catalog_router)
 app.include_router(engine_extensions_router)
 app.include_router(installation_router)
+app.include_router(server_updates_router)
 app.include_router(auth_router)
 app.include_router(mobile_renewal_router)
 app.include_router(mobile_login_router)

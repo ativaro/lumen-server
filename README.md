@@ -242,7 +242,7 @@ Die Befehle verwenden denselben privaten Datenordner wie bei der Installation:
 ~/.local/share/lumen-server/lumen start
 ```
 
-Starten und Stoppen löscht keine Daten. Den Datenordner nicht einfach verschieben, kopieren oder einer anderen Installation zuweisen; dafür ist eine geprüfte Wiederherstellung nötig. Das erste Containerpaket ist noch kein automatischer Selbst-Updater. Vor Updates Daten und Schlüssel sichern und den vorgesehenen Wiederherstellungsweg prüfen. [Containerbetrieb](deploy/container/README.md) · [Betrieb und Updates](deploy/README.md).
+Starten und Stoppen löscht keine Daten. Den Datenordner nicht einfach verschieben, kopieren oder einer anderen Installation zuweisen; dafür ist eine geprüfte Wiederherstellung nötig. Der getrennte Rust-Updater prüft private, signierte Releases, sichert Daten und Schlüssel und installiert aus Lumen heraus. Automatische Installation ist standardmäßig ausgeschaltet. [Server-Updates einrichten](docs/server-updates.md) · [Containerbetrieb](deploy/container/README.md).
 
 ### Quellcodeinstallation verwalten
 

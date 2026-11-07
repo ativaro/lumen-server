@@ -18,13 +18,12 @@ kennt das ausgewählte Datenverzeichnis und unterstützt `status`, `logs`, `stop
 [Adressen, Zertifikate und Containerbetrieb](container/README.md) erklären
 lokales HTTPS, vorhandene Reverse-Proxys und optionale Speicherziele.
 
-Das Containerpaket hat derzeit **keinen automatischen Updater und keinen
-integrierten vollständigen Server-Restore**. Die nachfolgenden Quellcodewerkzeuge
-arbeiten mit einem Git-Checkout und dessen Compose-Konfiguration; sie dürfen nicht
-als geprüftes Upgradeverfahren für das neue Paket dargestellt werden. Vor einem
-Versionswechsel braucht es eine zur konkreten Installation passende, getestete
-Sicherung und Wiederherstellung. Gerätebackups im Menü **Sicherungen** sind davon
-getrennt und ersetzen keine Sicherung der Serverdaten und Schlüssel.
+Der getrennte **Rust-Updater** verwaltet signierte private Image-Versionen,
+verschlüsselte Sicherungen und den Rückweg nach fehlgeschlagenen Updates.
+[Einrichtung, Wartungsfenster und Sicherheitsgrenzen](../docs/server-updates.md).
+Gerätebackups im Menü **Sicherungen** bleiben davon getrennt und ersetzen keine
+Sicherung der Serverdaten und Schlüssel. Der Quellarchiv-Updater und seine
+separate Host-Weboberfläche wurden entfernt.
 
 ## Entwicklung und bestehende Quellcodeinstallationen
 
@@ -52,10 +51,11 @@ keinen zweiten ungeschützten API-Eingang veröffentlichen.
 
 Für Ollama Cloud: Anbieter-ID `ollama-cloud`, passende Modell-ID `ollama-cloud/MODELL`, Basis-URL `https://ollama.com/v1` und eigener API-Schlüssel. Weitere kompatible API-Ursprünge muss die Administration ausdrücklich mit `LUMEN_PROVIDER_ORIGINS` freigeben (kommagetrennte reine HTTPS-Ursprünge). Keine lokalen Metadaten-/Adminadressen freigeben.
 
-## Host-Assistent für die Quellcodeinstallation
+## Update-Verwaltung
 
-Der lokale Host-Assistent für diesen Quellcodeweg ist über **Lumen Server · Betrieb** nutzbar.
-Einrichtung, VPS-Zugriff und signierte private Releases: [Host-Assistent](../docs/host-console.md).
+Updates bedient der Administrator unter **Einstellungen → Server → Updates**.
+Der Hintergrunddienst bleibt bei einem App-Neustart aktiv.
+[Host-Befehle und einmalige Einrichtung](../docs/host-console.md).
 
 ## Quellcodeinstallation sichern und wiederherstellen
 

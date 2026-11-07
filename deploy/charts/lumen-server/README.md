@@ -1,5 +1,10 @@
 # Lumen Server für externe Tester
 
+Server-Updates bleiben bei Helm beziehungsweise dem vorhandenen GitOps-Verwalter.
+Die Lumen-Verwaltung zeigt diesen Betriebsmodus an; das Chart installiert keinen
+Docker-Updater und vergibt keine zusätzlichen Clusterrechte. Die private
+Forgejo-Registry kann über die bestehenden `imagePullSecrets` verwendet werden.
+
 Das Chart startet mit seinen Standardwerten. Tester bauen die drei Lumen-Images
 selbst und machen sie auf ihren Kubernetes-Nodes verfügbar. Für die erste lokale
 Installation sind keine eigene Registry, Domain, vorbereiteten Secrets oder

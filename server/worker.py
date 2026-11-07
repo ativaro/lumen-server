@@ -752,8 +752,13 @@ async def dispatch():
             runtime_cleanup = asyncio.create_task(asyncio.to_thread(reconcile))
         if storage_tick % 30 == 0:
             from .storage import collect_deleted
+            from .server_updates import notify_administrators
 
             await asyncio.to_thread(collect_deleted)
+            try:
+                await notify_administrators()
+            except Exception as error:
+                logging.getLogger("lumen.updater").warning("Update-Mitteilung fehlgeschlagen: %s", type(error).__name__)
         await asyncio.sleep(2)
 
 
@@ -769,6 +774,12 @@ async def main():
                 exists = db.execute("SELECT to_regclass('procrastinate_jobs') AS found").fetchone()["found"]
             if not exists:
                 await queue.schema_manager.apply_schema_async()
+            # The candidate must be healthy without starting jobs before the update commits.
+            from .server_updates import maintenance
+            while maintenance():
+                with connection() as db:
+                    db.execute("INSERT INTO service_health(name) VALUES ('worker') ON CONFLICT(name) DO UPDATE SET seen=now()")
+                await asyncio.sleep(2)
             running = [
                 asyncio.create_task(dispatch()),
                 asyncio.create_task(
