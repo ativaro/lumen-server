@@ -24,6 +24,8 @@ mod memory_cache;
 mod note_assets;
 mod note_capture;
 mod note_collections;
+mod note_tags;
+mod note_unicode;
 mod notes;
 pub mod pdf_codec;
 mod photo_albums;

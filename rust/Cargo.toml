@@ -30,6 +30,9 @@ quick-xml = "=0.41.0"
 pkcs1 = { version = "=0.8.0", default-features = false }
 spki = { version = "=0.8.1", default-features = false }
 flate2 = { version = "=1.1.10", default-features = false, features = ["rust_backend"] }
+saphyr-parser = "=0.3.3"
+unicode-normalization = "=0.1.24"
+caseless = "=0.2.2"
 
 [lints.rust]
 unsafe_code = "forbid"

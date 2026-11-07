@@ -43,12 +43,16 @@ pub(crate) async fn history(
         .map_err(|_| invalid())?;
     let Query(params) =
         Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid())?;
-    let offset = params
-        .get("offset")
-        .map(|v| v.parse::<i64>())
-        .transpose()
-        .map_err(|_| invalid())?
-        .unwrap_or(0);
+    let offset = if revision.is_none() {
+        params
+            .get("offset")
+            .map(|v| v.parse::<i64>())
+            .transpose()
+            .map_err(|_| invalid())?
+            .unwrap_or(0)
+    } else {
+        0
+    };
     if !(0..=5000).contains(&offset) {
         return Err(invalid());
     }
@@ -82,9 +86,32 @@ pub(crate) async fn paired_input(
     request: Request,
     limit: usize,
 ) -> Result<(HeaderMap, Value, tokio::sync::SemaphorePermit<'static>), ApiError> {
+    input(db, request, limit, true).await
+}
+
+pub(crate) async fn browser_input(
+    db: &Database,
+    request: Request,
+) -> Result<(HeaderMap, Value, tokio::sync::SemaphorePermit<'static>), ApiError> {
+    input(db, request, 4 * 1024 * 1024, false).await
+}
+
+async fn input(
+    db: &Database,
+    request: Request,
+    limit: usize,
+    paired: bool,
+) -> Result<(HeaderMap, Value, tokio::sync::SemaphorePermit<'static>), ApiError> {
     reject_retired_scope(request.uri())?;
     let headers = request.headers().clone();
-    db.begin_device(&headers, "notes").await?.commit().await?;
+    if paired {
+        db.begin_device(&headers, "notes").await?.commit().await?;
+    } else {
+        db.begin(&headers, request.method(), Scope::Area("notes"))
+            .await?
+            .commit()
+            .await?;
+    }
     let slot = tokio::time::timeout(Duration::from_secs(2), BODIES.acquire())
         .await
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, crate::task_read::BUSY))?

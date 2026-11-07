@@ -19,6 +19,7 @@ def test_native_note_history_full_revision_parity_and_desktop(rust_server):
     assert owner.delete('/api/documents/'+note['id'], params={'revision': updated['revision']}).status_code == 200
     assert rust_server.get(path, headers=auth(desktop)).json() == owner.get(path).json()
     assert rust_server.get(path+'/0', headers=auth(owner)).status_code == 404
+    assert rust_server.get(path+'/1', headers=auth(owner), params={'offset':'ignored'}).json() == owner.get(path+'/1', params={'offset':'ignored'}).json()
     memory = owner.post('/api/documents', json={'kind': 'memory', 'title': 'Private memory'}).json()
     for client in (owner, desktop):
         wrong = '/api/notes/'+memory['id']+'/versions'

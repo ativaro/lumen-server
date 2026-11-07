@@ -1,5 +1,5 @@
 {
-  "cargo_lock_sha256": "310db99ba4be3764c504eae13f0a731aeb021ab6a06171f77d0ca5dfecad1440",
+  "cargo_lock_sha256": "393811bad74cb445f07883d771a794ea200b62b4a811f04a8ab8b79e94fb8ff0",
   "target": "x86_64-unknown-linux-gnu",
   "scope": "Resolved Rust dependencies including test-only and optional packages; original notice texts. Standard-library notices are copied from the pinned compiler image during build.",
   "packages": [
@@ -77,6 +77,19 @@
           "upstream_path": "LICENSE-MIT",
           "file": "80f275e90d799911ed3830a7f242a2ef5a4ade2092fe0aa07bfb2d2cf2f2b95e.txt",
           "sha256": "80f275e90d799911ed3830a7f242a2ef5a4ade2092fe0aa07bfb2d2cf2f2b95e"
+        }
+      ]
+    },
+    {
+      "name": "arraydeque",
+      "version": "0.5.1",
+      "license": "MIT/Apache-2.0",
+      "repository": "https://github.com/andylokandy/arraydeque",
+      "notices": [
+        {
+          "upstream_path": "LICENSE",
+          "file": "0aab2eeeaa27c8e946c235e5e605c6d52cb0a56d254c660bdcf618d6f7faf4af.txt",
+          "sha256": "0aab2eeeaa27c8e946c235e5e605c6d52cb0a56d254c660bdcf618d6f7faf4af"
         }
       ]
     },
@@ -332,6 +345,24 @@
           "upstream_path": "LICENSE",
           "file": "45f522cacecb1023856e46df79ca625dfc550c94910078bd8aec6e02880b3d42.txt",
           "sha256": "45f522cacecb1023856e46df79ca625dfc550c94910078bd8aec6e02880b3d42"
+        }
+      ]
+    },
+    {
+      "name": "caseless",
+      "version": "0.2.2",
+      "license": "MIT",
+      "repository": "https://github.com/unicode-rs/rust-caseless",
+      "notices": [
+        {
+          "upstream_path": "LICENSE",
+          "file": "9a1284e016a7770f3c033a108662a94490419796001b422f5c6738c9ebf486d7.txt",
+          "sha256": "9a1284e016a7770f3c033a108662a94490419796001b422f5c6738c9ebf486d7"
+        },
+        {
+          "upstream_path": "https://www.unicode.org/license.txt",
+          "file": "e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96.txt",
+          "sha256": "e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96"
         }
       ]
     },
@@ -2815,6 +2846,19 @@
       ]
     },
     {
+      "name": "saphyr-parser",
+      "version": "0.3.3",
+      "license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/saphyr-rs/saphyr",
+      "notices": [
+        {
+          "upstream_path": "LICENSE",
+          "file": "932dc213b1bbd3d5950e155cf0c8f065aaa6e520d01f410cfaacec5798b8215b.txt",
+          "sha256": "932dc213b1bbd3d5950e155cf0c8f065aaa6e520d01f410cfaacec5798b8215b"
+        }
+      ]
+    },
+    {
       "name": "schannel",
       "version": "0.1.30",
       "license": "MIT",
@@ -3824,10 +3868,15 @@
     },
     {
       "name": "unicode-normalization",
-      "version": "0.1.26",
-      "license": "(MIT OR Apache-2.0) AND Unicode-3.0",
+      "version": "0.1.24",
+      "license": "MIT/Apache-2.0",
       "repository": "https://github.com/unicode-rs/unicode-normalization",
       "notices": [
+        {
+          "upstream_path": "COPYRIGHT",
+          "file": "23860c2a7b5d96b21569afedf033469bab9fe14a1b24a35068b8641c578ce24d.txt",
+          "sha256": "23860c2a7b5d96b21569afedf033469bab9fe14a1b24a35068b8641c578ce24d"
+        },
         {
           "upstream_path": "LICENSE-APACHE",
           "file": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2.txt",
@@ -3839,9 +3888,9 @@
           "sha256": "7b63ecd5f1902af1b63729947373683c32745c16a10e8e6292e2e2dcd7e90ae0"
         },
         {
-          "upstream_path": "LICENSE-UNICODE",
-          "file": "f7db81051789b729fea528a63ec4c938fdcb93d9d61d97dc8cc2e9df6d47f2a1.txt",
-          "sha256": "f7db81051789b729fea528a63ec4c938fdcb93d9d61d97dc8cc2e9df6d47f2a1"
+          "upstream_path": "https://www.unicode.org/license.txt",
+          "file": "e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96.txt",
+          "sha256": "e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96"
         }
       ]
     },
