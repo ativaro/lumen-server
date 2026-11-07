@@ -15,6 +15,20 @@ fn program(name: &str) -> Result<PathBuf, i32> {
     let path = PathBuf::from(env::var_os(name).ok_or(CONFIG)?);
     path.is_absolute().then_some(path).ok_or(CONFIG)
 }
+fn report(path: &Path, max: u64) -> Result<File, i32> {
+    let fd = rustix::fs::open(
+        path,
+        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK,
+        rustix::fs::Mode::empty(),
+    )
+    .map_err(|_| 15)?;
+    let file = File::from(fd);
+    let meta = file.metadata().map_err(|_| 15)?;
+    if !meta.is_file() || meta.len() > max {
+        return Err(15);
+    }
+    Ok(file)
+}
 struct Job<'a> {
     root: &'a Path,
     kind: &'a str,
@@ -47,6 +61,8 @@ impl Job<'_> {
             .env("PYTHONDONTWRITEBYTECODE", "1")
             .env("OMP_NUM_THREADS", "2")
             .env("OPENBLAS_NUM_THREADS", "1")
+            .env("HF_HUB_OFFLINE", "1")
+            .env("TRANSFORMERS_OFFLINE", "1")
             .stdin(Stdio::null())
             .stdout(log)
             .stderr(Stdio::null())
@@ -68,6 +84,30 @@ impl Job<'_> {
         let media = program("LUMEN_PHOTO_BIN")?;
         let dir = self.root.to_str().ok_or(CONFIG)?;
         let parent = self.parent.as_str();
+        if self.kind == "analysis" {
+            let models = program("LUMEN_PHOTO_MODELS")?;
+            self.step(
+                "analysis",
+                "result.json",
+                &ai,
+                &[
+                    "-m",
+                    "server.photo_inference",
+                    dir,
+                    models.to_str().ok_or(CONFIG)?,
+                    parent,
+                    self.mime,
+                ],
+                180,
+                16,
+            )
+            .await?;
+            let data: serde_json::Value =
+                serde_json::from_reader(report(&self.root.join("result.json"), 512 * 1024)?)
+                    .map_err(|_| 16)?;
+            println!("result:{data}");
+            return Ok(());
+        }
         let video = self.mime.starts_with("video/");
         if matches!(self.kind, "edit" | "enhanced") {
             self.step(
@@ -101,7 +141,7 @@ impl Job<'_> {
             .await?;
         }
         if self.kind == "enhanced" {
-            let models = program("LUMEN_PHOTO_MODELS")?;
+            let models = program("LUMEN_PHOTO_EDIT_MODELS")?;
             self.step(
                 "model",
                 "model.json",
@@ -146,20 +186,7 @@ impl Job<'_> {
         if render == Err(124) {
             return Err(124);
         }
-        // A codec controls its output directory. Never follow a link or block on a FIFO.
-        let fd = rustix::fs::open(
-            self.root.join("metadata.json"),
-            rustix::fs::OFlags::RDONLY
-                | rustix::fs::OFlags::NOFOLLOW
-                | rustix::fs::OFlags::NONBLOCK,
-            rustix::fs::Mode::empty(),
-        )
-        .map_err(|_| 15)?;
-        let file = File::from(fd);
-        let stat = file.metadata().map_err(|_| 15)?;
-        if !stat.is_file() || stat.len() > 16384 {
-            return Err(15);
-        }
+        let file = report(&self.root.join("metadata.json"), 16384)?;
         let parsed = serde_json::from_reader(file);
         let v: serde_json::Value = match (parsed, render) {
             (Ok(value), _) => value,
@@ -246,7 +273,10 @@ pub async fn run(args: &[String]) -> Result<(), i32> {
     }
     let root = Path::new(dir);
     if !root.is_absolute()
-        || !matches!(kind.as_str(), "preview" | "edit" | "enhanced" | "ocr")
+        || !matches!(
+            kind.as_str(),
+            "preview" | "edit" | "enhanced" | "ocr" | "analysis"
+        )
         || !super::photo_catalog::FORMATS.iter().any(|v| v.1 == mime)
             && !super::photo_catalog::ALIASES.iter().any(|v| v.0 == mime)
         || !std::fs::symlink_metadata(root.join("original")).is_ok_and(|m| m.is_file())

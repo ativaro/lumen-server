@@ -1,19 +1,16 @@
 """Local face/motif inference using the same fenced queue as photo previews."""
 
-import json
 import math
 import os
 from pathlib import Path
-import subprocess
 import tempfile
-import time
 from uuid import uuid4
 from psycopg.types.json import Jsonb
 from .content import event
 from .photos import original
 from .photo_formats import SQL_MIMES
 from .files import open_content
-from .photo_jobs import root
+from .photo_jobs import root, run_codec
 from .photo_categories import CATEGORIES
 from .photo_models import MODEL_FILES
 
@@ -90,44 +87,8 @@ def process(task, check, progress):
         from .source_stream import verified_copy
         with open_content(row["id"]) as source, (directory / "original").open("xb") as out:
             verified_copy(source, out, row, directory, check)
-        with (directory / "result.json").open("wb") as output:
-            child = subprocess.Popen(
-                [python(), "-m", "server.photo_inference", temporary, str(models()), str(os.getpid()), row['mime']],
-                stdout=output,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-                env={
-                    "PATH": "/usr/local/bin:/usr/bin:/bin",
-                    "LANG": "C.UTF-8",
-                    "HOME": temporary,
-                    "PYTHONDONTWRITEBYTECODE": "1",
-                    "OMP_NUM_THREADS": "2",
-                    "OPENBLAS_NUM_THREADS": "1",
-                    "HF_HUB_OFFLINE": "1",
-                    "TRANSFORMERS_OFFLINE": "1",
-                },
-            )
-            began = time.monotonic()
-            try:
-                while child.poll() is None:
-                    check()
-                    original(row["id"], user, task["data_owner"])
-                    if time.monotonic() - began > 180:
-                        raise RuntimeError("Die Fotoanalyse hat das Zeitlimit erreicht.")
-                    time.sleep(0.2)
-                check()
-            finally:
-                if child.poll() is None:
-                    child.terminate()
-                    try:
-                        child.wait(timeout=3)
-                    except subprocess.TimeoutExpired:
-                        child.kill()
-                        child.wait(timeout=3)
-        path = directory / "result.json"
-        if child.returncode or path.stat().st_size > 512 * 1024:
-            raise RuntimeError("Die lokale Fotoanalyse ist fehlgeschlagen. Prüfe Modelle und Serverspeicher.")
-        return validate(json.loads(path.read_text()))
+        _, result = run_codec(task, row, directory, "analysis", check, progress)
+        return validate(result)
 
 
 def publish(db, task, data):

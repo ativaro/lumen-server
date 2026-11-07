@@ -185,5 +185,11 @@ def test_upload_catalog_and_worker_render_the_actual_format(monkeypatch,tmp_path
     assert state['state'] == 'completed', state
     detail = client.get('/api/photos/' + photo['id']).json()
     assert detail['ready']
-    assert client.get('/api/photos/'+photo['id']+'/preview').content.startswith(b'\xff\xd8')
+    from io import BytesIO
+    from PIL import Image
+    preview = client.get('/api/photos/'+photo['id']+'/preview')
+    assert preview.status_code == 200 and preview.headers['content-type'] == 'image/webp'
+    with Image.open(BytesIO(preview.content)) as image:
+        image.load()
+        assert image.format == 'WEBP' and image.size == (96, 64)
     assert client.get('/api/files/'+photo['id']+'/content').content==data

@@ -227,6 +227,23 @@ def test_real_models_through_fenced_queue(monkeypatch, tmp_path):
     assert not list((tmp_path / "photo-jobs").glob("*"))
 
 
+def test_real_local_analysis_of_synthetic_image(monkeypatch, tmp_path):
+    import os
+    if os.getenv("LUMEN_TEST_PHOTO_ANALYSIS_MODELS") != "1":
+        pytest.skip("Explicit isolated local-model qualification required")
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    owner, user = account()
+    source = upload(owner, private_owner(user), "Synthetic plain field.png")
+    original = owner.get("/api/files/" + source["id"] + "/content").content
+    completed = run(owner, source)
+    annotations = owner.get("/api/photos/discover/photo/" + source["id"]).json()
+    assert annotations["faces"] == []
+    assert isinstance(annotations["analysis"]["categories"], list)
+    assert owner.get("/api/files/" + source["id"] + "/content").content == original
+    assert completed["state"] == "completed"
+    assert not list((tmp_path / "photo-jobs").iterdir())
+
+
 def test_analysis_cancellation_terminates_child_and_removes_plaintext(monkeypatch, tmp_path):
     import concurrent.futures
     import subprocess
@@ -247,7 +264,7 @@ def test_analysis_cancellation_terminates_child_and_removes_plaintext(monkeypatc
         children.append(child)
         return child
 
-    monkeypatch.setattr(photo_analysis.subprocess, "Popen", slow)
+    monkeypatch.setattr(subprocess, "Popen", slow)
     task = owner.post("/api/photos/discover/analyze/" + photo["id"], json={"request_id": str(uuid4())}).json()
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(execute, task["id"])

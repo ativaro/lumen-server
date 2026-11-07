@@ -27,8 +27,8 @@ def root():
     return Path(os.getenv("LUMEN_DATA", ".runtime/data")).resolve() / "photo-jobs"
 
 
-def _run_codec(task, row, directory, mode, check, progress):
-    from .photo_analysis import python
+def run_codec(task, row, directory, mode, check, progress):
+    from .photo_analysis import python, models
     from .photo_edit_models import root as model_root
     from .photo_ocr import binary as ocr_binary
 
@@ -36,7 +36,8 @@ def _run_codec(task, row, directory, mode, check, progress):
     if not native.is_absolute():
         raise RuntimeError("Der Pfad zur Fotoverarbeitung ist ungültig.")
     env = {"LUMEN_CODEC_PYTHON": sys.executable, "LUMEN_PHOTO_AI_PYTHON": python(),
-           "LUMEN_PHOTO_BIN": str(Path(binary()).resolve()), "LUMEN_PHOTO_MODELS": str(model_root()),
+           "LUMEN_PHOTO_BIN": str(Path(binary()).resolve()), "LUMEN_PHOTO_MODELS": str(models()),
+           "LUMEN_PHOTO_EDIT_MODELS": str(model_root()),
            "LUMEN_PHOTO_OCR_BIN": ocr_binary()}
     stages = {
         "edit_source": "Bildbearbeitung wird farbtreu und speicherschonend vorbereitet …",
@@ -50,6 +51,8 @@ def _run_codec(task, row, directory, mode, check, progress):
         report = None
         began = time.monotonic()
         budget = 90 + 90 + (900 if row["mime"].startswith("video/") else 90)
+        budget = 180 if mode == "analysis" else budget
+        report_limit = 1024 * 1024 if mode == "analysis" else 32768
         budget += 900 if mode == "enhanced" else 150 if mode == "ocr" else 0
         try:
             with selectors.DefaultSelector() as ready:
@@ -60,10 +63,10 @@ def _run_codec(task, row, directory, mode, check, progress):
                     if time.monotonic() - began > budget + 5:
                         raise RuntimeError("Die Bildverarbeitung hat das Zeitlimit erreicht.")
                     if ready.select(.2):
-                        line = child.stdout.readline(32769)
+                        line = child.stdout.readline(report_limit + 1)
                         if not line:
                             break
-                        if len(line) > 32768 or not line.endswith(b"\n"):
+                        if len(line) > report_limit or not line.endswith(b"\n"):
                             raise RuntimeError("Die Bildverarbeitung lieferte ungültige Metadaten.")
                         if line.startswith(b"result:"):
                             if report is not None:
@@ -85,6 +88,7 @@ def _run_codec(task, row, directory, mode, check, progress):
         11: "Die lokale KI-Bearbeitung ist fehlgeschlagen. Eingabe höchstens 8 MP, Ausgabe höchstens 40 MP; prüfe Modelle und Serverspeicher.",
         13: "Die Bildvorschau konnte nicht für die Anzeige aufbereitet werden. Das Original bleibt erhalten.",
         14: "Die Texterkennung ist fehlgeschlagen. Prüfe Bild und lokale Sprachdaten.",
+        16: "Die lokale Fotoanalyse ist fehlgeschlagen. Prüfe Modelle und Serverspeicher.",
         15: "Die Bildverarbeitung lieferte ungültige Metadaten.",
         124: "Die Bildverarbeitung hat das Zeitlimit erreicht.",
     }
@@ -111,7 +115,7 @@ def process(task, check, progress):
 
         enhanced = (task.get("photo_recipe") or {}).get("operation") in ("cutout", "upscale", "restore")
         mode = "ocr" if task["kind"] == "photo_ocr" else "enhanced" if enhanced else "edit" if task.get("photo_recipe") else "preview"
-        code, data = _run_codec(task, row, directory, mode, check, progress)
+        code, data = run_codec(task, row, directory, mode, check, progress)
         if code:
             if data.get("error") == "color_profile":
                 raise RuntimeError(
