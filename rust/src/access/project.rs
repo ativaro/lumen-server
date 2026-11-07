@@ -2,6 +2,41 @@ use super::{Device, Error, RequestTransaction};
 use uuid::Uuid;
 
 impl RequestTransaction {
+    pub(crate) async fn project_code_access(&mut self) -> Result<bool, Error> {
+        use sqlx::Connection;
+        let grants = self.project_resource_grants().await?;
+        let has = |area: &str| grants.as_ref().is_none_or(|v| v.iter().any(|s| s == area));
+        let device = match self.session.device {
+            Device::Browser | Device::Worker => return Ok(true),
+            Device::Paired(_) => return Ok(has("code")),
+            Device::Mobile(id) | Device::Desktop { id, .. } => id,
+        };
+        if !has("code") || !has("tasks") {
+            return Ok(false);
+        }
+        // Code is optional in task views; a denied Code grant must not abort their transaction.
+        let mut check = self.connection().begin().await?;
+        let result =
+            sqlx::query_scalar::<_, i32>("SELECT lumen_lock_code_workflow_device($1,NULL)")
+                .bind(device)
+                .fetch_one(&mut *check)
+                .await;
+        match result {
+            Ok(_) => {
+                check.commit().await?;
+                Ok(true)
+            }
+            Err(e) if e.as_database_error().and_then(|e| e.code()).as_deref() == Some("42501") => {
+                check.rollback().await?;
+                Ok(false)
+            }
+            Err(e) => {
+                check.rollback().await?;
+                Err(e.into())
+            }
+        }
+    }
+
     pub(crate) async fn project_owner(&mut self, project: Uuid) -> Result<Uuid, Error> {
         Ok(
             sqlx::query_scalar("SELECT owner_id FROM project_collections WHERE id=$1")
@@ -80,7 +115,7 @@ impl RequestTransaction {
 
     /// Project source metadata uses the device's real grants, within the held project-app session.
     pub(crate) async fn project_resource_grants(&mut self) -> Result<Option<Vec<String>>, Error> {
-        if self.session.device == Device::Browser {
+        if matches!(self.session.device, Device::Browser | Device::Worker) {
             return Ok(None);
         }
         let Device::Desktop { id, .. } = self.session.device else {

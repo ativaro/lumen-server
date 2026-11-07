@@ -1,0 +1,166 @@
+"""Project to-do contracts keep Code and notification permissions separate."""
+from datetime import datetime, timedelta, timezone
+
+from server.db import connection
+from test_auth import account
+from test_projects import collection
+from test_project_checklist import task, edit
+from test_rust_api import rust_server as rust_server, auth
+
+
+def test_project_task_reads_match_personal_reminders_and_current_code(rust_server):
+    owner,user=account()
+    reader,person=account()
+    outsider,_=account()
+    project=collection(owner)['id']
+    item=task(owner,project)
+    with connection() as db:
+        db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'reader')",(project,person['id']))
+    tool=owner.post('/api/code-library',json={'kind':'tool','title':'Saved action','definition':{'prompt':'Use the given inputs.'}}).json()
+    item=edit(owner,project,item,code_entry_id=tool['id'],code_revision=tool['revision']).json()
+    base='/api/project-collections/'+project+'/tasks'
+    due=(datetime.now(timezone.utc)+timedelta(hours=1)).isoformat()
+    response=reader.put(base+'/'+item['id']+'/reminder',json={'revision':item['revision'],'due':due,'phone':False})
+    assert response.status_code==200,response.text
+    for client in (owner,reader):
+        for path in (base,base+'/'+item['id']):
+            actual=rust_server.get(path,headers=auth(client))
+            assert actual.status_code==200,actual.text
+            assert actual.json()==client.get(path).json()
+    hidden=rust_server.get(base,headers=auth(outsider))
+    assert hidden.status_code==404
+    saved=edit(owner,project,item,done=True)
+    assert saved.status_code==200,saved.text
+    actual=rust_server.get(base+'/'+item['id'],headers=auth(reader))
+    assert actual.json()==reader.get(base+'/'+item['id']).json()
+    assert actual.json()['reminder'] is None
+    # The action never reveals the owning account's private Code definition to a project reader.
+    assert actual.json()['action']=={'available':False}
+
+
+def test_native_project_task_create_retry_and_parent_rules(rust_server):
+    from concurrent.futures import ThreadPoolExecutor
+    from uuid import uuid4
+    owner,_=account()
+    project=collection(owner)['id']
+    base='/api/project-collections/'+project+'/tasks'
+    body={'id':str(uuid4()),'title':'  To do 漢字  '}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results=list(pool.map(lambda _:rust_server.post(base,headers=auth(owner),json=body),range(2)))
+    assert all(r.status_code==200 for r in results),[r.text for r in results]
+    item=results[0].json()
+    assert item==results[1].json()==owner.get(base+'/'+body['id']).json()
+    assert item['title']=='To do 漢字' and item['action'] is None and item['last_action'] is None
+    saved=edit(owner,project,item,notes='Keep my later edit')
+    assert saved.status_code==200,saved.text
+    retried=rust_server.post(base,headers=auth(owner),json=body)
+    assert retried.json()['notes']=='Keep my later edit'
+    hierarchy='/api/projects/'+project+'/items'
+    invalid=rust_server.post(hierarchy,headers=auth(owner),json={'id':str(uuid4()),'parent_id':project,'kind':'analysis','title':'Needs a section'})
+    assert invalid.status_code==400,invalid.text
+    parent=rust_server.post(hierarchy,headers=auth(owner),json={'id':str(uuid4()),'parent_id':project,'kind':'initiative','title':'Section'})
+    assert parent.status_code==200,parent.text
+    child=rust_server.post(hierarchy,headers=auth(owner),json={'id':str(uuid4()),'parent_id':parent.json()['id'],'kind':'analysis','title':'Analysis'})
+    assert child.status_code==200,child.text
+    assert child.json()['attachments']==[] and 'code_entry_id' not in child.json()
+    refs=owner.get('/api/project-collections/'+project).json()['links']
+    assert len(refs)==2 and all(r['kind']=='project_task' for r in refs)
+
+
+def test_native_task_edit_keeps_text_and_uses_code_only_as_a_link(rust_server):
+    owner,_=account()
+    other,_=account()
+    project=collection(owner)['id']
+    item=task(owner,project)
+    base='/api/project-collections/'+project+'/tasks/'+item['id']
+    tool=owner.post('/api/code-library',json={'kind':'tool','title':'Action','definition':{'prompt':'Review inputs.'}}).json()
+    foreign=other.post('/api/code-library',json={'kind':'tool','title':'Private','definition':{'prompt':'Private'}}).json()
+    body={'revision':item['revision'],'title':'  Updated  ','notes':'one\n\n\n\ntwo','done':True,'due':'2026-11-08','code_entry_id':tool['id'],'code_revision':tool['revision']}
+    with connection() as db:
+        before=db.execute('SELECT count(*) AS n FROM tasks').fetchone()['n']
+    hidden=rust_server.put(base,headers=auth(owner),json={**body,'code_entry_id':foreign['id']})
+    assert hidden.status_code==404,hidden.text
+    stale=rust_server.put(base,headers=auth(owner),json={**body,'code_revision':tool['revision']+1})
+    assert stale.status_code==409,stale.text
+    saved=rust_server.put(base,headers=auth(owner),json=body)
+    assert saved.status_code==200,saved.text
+    assert saved.json()==owner.get(base).json()
+    assert saved.json()['notes']=='one\n\n\n\ntwo' and saved.json()['done']
+    with connection() as db:
+        assert db.execute('SELECT count(*) AS n FROM tasks').fetchone()['n']==before
+    old=rust_server.put(base,headers=auth(owner),json=body)
+    assert old.status_code==409
+    for wrong in ({'due':'not-a-date'},{'code_entry_id':None},{'title':' '},{'extra':'field'}):
+        result=rust_server.put(base,headers=auth(owner),json={**body,'revision':saved.json()['revision'],**wrong})
+        assert result.status_code==422,result.text
+
+
+def test_native_task_trash_is_recoverable_and_resolves_only_its_reminder(rust_server):
+    owner,_=account()
+    project=collection(owner)['id']
+    item=task(owner,project)
+    base='/api/project-collections/'+project+'/tasks'
+    due=(datetime.now(timezone.utc)+timedelta(hours=2)).isoformat()
+    notice=owner.put(base+'/'+item['id']+'/reminder',json={'revision':item['revision'],'due':due,'phone':False})
+    assert notice.status_code==200,notice.text
+    path=base+'/'+item['id']+'/archive'
+    archived=rust_server.patch(path,headers=auth(owner),json={'revision':item['revision'],'archived':True})
+    assert archived.status_code==200,archived.text
+    assert archived.json()['archived'] and archived.json()['reminder'] is None
+    assert owner.get(base).json()['items']==[]
+    assert owner.get(base,params={'trashed':True}).json()['items'][0]['id']==item['id']
+    restored=rust_server.patch(path,headers=auth(owner),json={'revision':archived.json()['revision'],'archived':False})
+    assert restored.status_code==200,restored.text
+    assert not restored.json()['archived'] and restored.json()['reminder'] is None
+    assert restored.json()==owner.get(base+'/'+item['id']).json()
+
+
+def test_item_retry_does_not_reveal_withdrawn_attachment(rust_server):
+    from test_projects import create as planned, save
+    owner,_=account()
+    project=collection(owner)['id']
+    parent=planned(owner,project,project,'Section')
+    item=planned(owner,project,parent['id'],'Analysis','analysis')
+    note=owner.post('/api/documents',json={'title':'Withdrawn source','body':'Private','ai_allowed':True}).json()
+    changed=save(owner,project,item,attachments=[{'kind':'note','id':note['id'],'revision':note['revision'],'mode':'reference'}])
+    assert changed.status_code==200,changed.text
+    with connection() as db:
+        db.execute('UPDATE documents SET deleted=true WHERE id=%s',(note['id'],))
+    replay=rust_server.post('/api/projects/'+project+'/items',headers=auth(owner),json={'id':item['id'],'parent_id':parent['id'],'kind':'analysis','title':item['title']})
+    assert replay.status_code==200,replay.text
+    assert replay.json()['attachments'][0]['available'] is False
+    assert 'Withdrawn source' not in replay.text
+    expected=owner.get('/api/project-collections/resources/project-task/'+item['id']).json()['item']
+    assert replay.json()==expected
+    empty=collection(owner)['id']
+    archived=rust_server.patch('/api/projects/'+empty+'/items/'+empty+'/archive',headers=auth(owner),json={'revision':0,'archived':True})
+    assert archived.status_code==200,archived.text
+    assert archived.json()['revision']==1 and archived.json()['archived']
+
+
+def test_project_window_task_code_grant_is_current(rust_server):
+    from test_desktop_app_scopes import grant_all, app_client
+    owner,user,device,native=grant_all()
+    access='/api/devices/'+device['id']+'/data-access'
+    grant=owner.get(access).json()
+    owner.put(access,json={'areas':['projects','notes','code','tasks'],'revision':grant['revision']}).raise_for_status()
+    project=collection(owner)['id']
+    item=task(owner,project)
+    tool=owner.post('/api/code-library',json={'kind':'tool','title':'Scoped action','definition':{'prompt':'Review the selected input.'}}).json()
+    item=edit(owner,project,item,code_entry_id=tool['id'],code_revision=tool['revision']).json()
+    path='/api/project-collections/'+project+'/tasks/'+item['id']
+    window=app_client(native,user,device,'projects')
+    actual=rust_server.get(path,headers=auth(window))
+    assert actual.status_code==200,actual.text
+    assert actual.json()==window.get(path).json()
+    assert actual.json()['action']['available']
+    grant=owner.get(access).json()
+    owner.put(access,json={'areas':['projects','notes','tasks'],'revision':grant['revision']}).raise_for_status()
+    window=app_client(native,user,device,'projects')
+    actual=rust_server.get(path,headers=auth(window))
+    assert actual.json()==window.get(path).json()
+    assert actual.json()['action']=={'available':False}
+    body={k:actual.json()[k] for k in ('revision','title','notes','done','due','code_entry_id','code_revision')}
+    body['done']=True
+    saved=rust_server.put(path,headers=auth(window),json=body)
+    assert saved.status_code==200 and saved.json()['done'],saved.text

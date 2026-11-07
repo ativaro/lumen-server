@@ -79,6 +79,30 @@ pub fn router(database: Database) -> Router {
             get(crate::project_sources::search).head(not_allowed),
         )
         .route(
+            "/api/project-collections/{identity}/tasks",
+            get(crate::project_tasks::list)
+                .post(crate::project_tasks::create)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/project-collections/{identity}/tasks/{item}",
+            get(crate::project_tasks::read)
+                .put(crate::project_tasks::edit)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/projects/{project}/items",
+            axum::routing::post(crate::project_items::create),
+        )
+        .route(
+            "/api/project-collections/{identity}/tasks/{item}/archive",
+            axum::routing::patch(crate::project_items::archive),
+        )
+        .route(
+            "/api/projects/{project}/items/{item}/archive",
+            axum::routing::patch(crate::project_items::archive),
+        )
+        .route(
             "/api/project-collections/{identity}",
             get(crate::project_collections::read)
                 .put(crate::project_edit::edit)

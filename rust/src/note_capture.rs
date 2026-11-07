@@ -17,7 +17,7 @@ use sqlx::types::Json as SqlJson;
 use std::collections::HashMap;
 use uuid::Uuid;
 
-fn local_time(value: &Value) -> Result<DateTime, ApiError> {
+pub(crate) fn local_time(value: &Value) -> Result<DateTime, ApiError> {
     // Same parser/config as the pinned Pydantic Core input boundary, without a Python runtime.
     let config = DateTimeConfig {
         time_config: TimeConfig {

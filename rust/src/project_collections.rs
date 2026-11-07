@@ -45,11 +45,7 @@ pub(crate) async fn current(tx: &mut RequestTransaction, id: Uuid) -> Result<Val
     Ok(crate::drive::public_row(result))
 }
 
-pub(crate) async fn editing(
-    tx: &mut RequestTransaction,
-    id: Uuid,
-    revision: i64,
-) -> Result<Value, ApiError> {
+pub(crate) async fn writable(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
     let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',title,'notes',notes,'archived',archived,'revision',revision,'created',created,'updated',updated,'role',lumen_collection_role(id)) FROM project_collections WHERE id=$1 FOR UPDATE")
         .bind(id).fetch_optional(tx.connection()).await?;
     let row = row
@@ -64,13 +60,22 @@ pub(crate) async fn editing(
             "Dieses Projekt ist nur zum Lesen freigegeben.",
         ));
     }
+    Ok(crate::file_read::public(row))
+}
+
+pub(crate) async fn editing(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    revision: i64,
+) -> Result<Value, ApiError> {
+    let row = writable(tx, id).await?;
     if row["revision"].as_i64() != Some(revision) {
         return Err(ApiError(
             StatusCode::CONFLICT,
             "Projekt inzwischen geändert. Bitte neu laden.",
         ));
     }
-    Ok(crate::file_read::public(row))
+    Ok(row)
 }
 
 pub(crate) async fn changed(
@@ -100,17 +105,21 @@ pub(crate) fn title(raw: &str) -> Result<String, ApiError> {
 }
 
 pub(crate) fn revision(value: &Value) -> Result<i64, ApiError> {
+    item_revision(value).and_then(|v| (v >= 1).then_some(v).ok_or_else(invalid))
+}
+
+pub(crate) fn item_revision(value: &Value) -> Result<i64, ApiError> {
     match value {
         Value::Bool(v) => Some(i64::from(*v)),
         Value::Number(v) => v.as_i64().or_else(|| {
             v.as_f64()
-                .filter(|v| v.fract() == 0.0 && *v >= 1.0 && *v < (i64::MAX as f64))
+                .filter(|v| v.fract() == 0.0 && *v >= 0.0 && *v < (i64::MAX as f64))
                 .map(|v| v as i64)
         }),
         Value::String(v) => v.trim_matches(crate::note_unicode::whitespace).parse().ok(),
         _ => None,
     }
-    .filter(|v| *v >= 1)
+    .filter(|v| *v >= 0)
     .ok_or_else(invalid)
 }
 

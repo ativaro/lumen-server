@@ -161,6 +161,8 @@ pub(crate) fn public_row(SqlJson(mut row): SqlJson<Value>) -> Value {
         "expires",
         "lease_until",
         "watch_review_at",
+        "due",
+        "snoozed_until",
     ] {
         if let Some(Value::String(value)) = row.get_mut(key)
             && let Some(dot) = value.find('.')
