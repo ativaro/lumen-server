@@ -1,5 +1,6 @@
 pub mod access;
 pub mod api;
+pub mod compose_pdf;
 pub mod document_export;
 mod document_index;
 pub mod document_jobs;

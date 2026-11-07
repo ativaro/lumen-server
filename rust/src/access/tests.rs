@@ -133,6 +133,31 @@ async fn postgres_contract() {
         .fetch_one(&db.pool)
         .await
         .unwrap();
+    // Cancellation between PostgreSQL accepting BEGIN and SQLx updating its depth counter.
+    let mut interrupted = db.pool.acquire().await.unwrap();
+    sqlx::query("BEGIN")
+        .execute(&mut *interrupted)
+        .await
+        .unwrap();
+    drop(interrupted);
+    let recovered = db.pool.acquire().await.unwrap();
+    let observer = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(f["url"].as_str().unwrap())
+        .await
+        .unwrap();
+    let idle: bool =
+        sqlx::query_scalar("SELECT xact_start IS NULL FROM pg_stat_activity WHERE pid=$1")
+            .bind(pid)
+            .fetch_one(&observer)
+            .await
+            .unwrap();
+    assert!(
+        idle,
+        "A returned connection retained an unacknowledged BEGIN"
+    );
+    drop(recovered);
+    observer.close().await;
     let mut expected_a = vec![ids[0], ids[2]];
     expected_a.sort();
     let mut expected_b = vec![ids[1], ids[2]];

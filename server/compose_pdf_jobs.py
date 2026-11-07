@@ -178,68 +178,27 @@ def scratch():
     return path
 
 
-def _original(proof):
-    from .storage import Objects, target, dedicated
-    source = proof['source']
-    with Objects(dedicated(target(source['storage_target']))).open(source['storage_key'] or source['id']) as stored:
-        raw = stored.read(MAX_INPUT + 1)
-    if len(raw) != source['size'] or hashlib.sha256(raw).hexdigest() != source['sha256']:
-        raise RuntimeError('Die PDF-Quelle stimmt nicht mit ihrer gespeicherten Fassung überein.')
-    return raw
-
-
 def process(task, check, progress, respond):
-    from . import compose_pdf_process as pdf
+    """Provider adapter only; Rust owns source reading, offline layout and publication."""
     from .compose_pdf_protocol import batches, prompt, schema, parse_result
-    from .content import event
-    from .files import immutable_file
-    from .storage import dedicated, target
-    # A process-wide filesystem/Qt concurrency ceiling also spans separate worker processes.
-    with connection() as slot:
-        if not slot.execute("SELECT pg_try_advisory_lock(hashtextextended('compose-pdf-worker',0)) AS ok").fetchone()['ok']:
-            raise RuntimeError('Ein PDF-Auftrag läuft bereits. Bitte später erneut versuchen.')
+    from .rust_tools import _run
+    identity = dict(task=str(task['id']), generation=task['generation'])
+    check()
+    progress('PDF wird geprüft …')
+    inspected = _run('compose_pdf', {**identity, 'operation': {'kind': 'inspect'}}, mode='compose-pdf')
+    manifest, options = inspected['manifest'], inspected['options']
+    translations = {}
+    chunks = batches(manifest['segments'])
+    for index, batch in enumerate(chunks):
         check()
-        with connection(task['actor_id']) as db:
-            proof = lock(db, task['id'])
-            raw = _original(proof)
-            lock(db, task['id'])
-        progress('PDF wird geprüft …')
-        with tempfile.TemporaryDirectory(prefix='lumen-pdf-job-', dir=scratch()) as directory:
-            source = Path(directory) / 'source.pdf'
-            source.write_bytes(raw)
-            del raw
-            manifest = pdf.run('inspect', source, directory, check)
-            translations = {}
-            chunks = batches(manifest['segments'])
-            for index, batch in enumerate(chunks):
-                check()
-                progress('PDF: Textabschnitt ' + str(index + 1) + ' von ' + str(len(chunks)) + ' …')
-                model_task = {**task, 'prompt': prompt(batch, **proof['options']), '_ephemeral': True,
-                              '_structured_schema': schema(batch)}
-                answer = respond(model_task, '', check)
-                translations.update(parse_result(answer, batch))
-            check()
-            progress('PDF-Layout wird erstellt und geprüft …')
-            output = pdf.run('write', source, directory, check, manifest=manifest, translations=translations)
-        check()
-        content, report = output['pdf'], output['report']
-        if not 0 < len(content) <= MAX_OUTPUT:
-            raise RuntimeError('Das PDF-Ergebnis überschreitet die Ausgabegrenze.')
-        with connection(task['actor_id']) as db:
-            lock(db, task['id'])
-            current = db.execute('SELECT state,generation,lease_until>clock_timestamp() AS live FROM tasks WHERE id=%s FOR UPDATE',
-                                 (task['id'],)).fetchone()
-            if not current or current['state'] != 'running' or current['generation'] != task['generation'] or not current['live']:
-                raise RuntimeError('Der PDF-Auftrag ist nicht mehr aktuell.')
-            dedicated(target(category='app_data'))
-            identity = uuid5(UUID(str(task['id'])), 'compose-pdf-result:' + str(task['generation']))
-            immutable_file(identity, task['data_owner'], {'id': task['actor_id']},
-                           'Lumen-Compose-' + str(task['id']) + '.pdf', content, 'application/pdf',
-                           purpose='task_result', saved_from=UUID(proof['input_id']), transaction=db)
-            db.execute('SELECT lumen_finish_compose_pdf_task(%s,%s,%s,%s,%s)',
-                       (task['id'], origin(), task['generation'], identity, Jsonb(report)))
-            event(db, task['data_owner'], 'task.completed', {'id': str(task['id'])})
-            lock(db, task['id'])
+        progress('PDF: Textabschnitt ' + str(index + 1) + ' von ' + str(len(chunks)) + ' …')
+        model_task = {**task, 'prompt': prompt(batch, **options), '_ephemeral': True,
+                      '_structured_schema': schema(batch)}
+        translations.update(parse_result(respond(model_task, '', check), batch))
+    check()
+    progress('PDF-Layout wird erstellt und geprüft …')
+    _run('compose_pdf', {**identity, 'operation': {'kind': 'publish', 'manifest': manifest,
+         'translations': translations}}, mode='compose-pdf')
 
 
 def result(identity, user, *, transaction=None):

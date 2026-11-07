@@ -161,13 +161,17 @@ def test_worker_and_result_fail_closed_on_changed_origin_authority(ready, monkey
 
 def test_cancel_during_model_never_publishes_output(ready, monkeypatch):
     task = create(ready)
+    entered=[]
     def model(*args):
+        entered.append(True)
         with connection() as db:
             db.execute("UPDATE tasks SET state='cancelled' WHERE id=%s", (task['id'],))
         return '{}'
     monkeypatch.setattr(worker, 'respond', model)
     worker.execute(task['id'])
+    assert entered
     with connection() as db:
+        assert db.execute('SELECT state FROM tasks WHERE id=%s',(task['id'],)).fetchone()['state']=='cancelled'
         assert db.execute('SELECT output_id FROM compose_pdf_jobs WHERE task_id=%s', (task['id'],)).fetchone()['output_id'] is None
         assert db.execute('SELECT count(*) n FROM files').fetchone()['n'] == 1
 

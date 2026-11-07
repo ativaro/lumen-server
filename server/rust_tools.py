@@ -110,10 +110,10 @@ def _run(name, invocation, *, mode="tool"):
     env["LUMEN_DATABASE_URL"] = database_url(env["LUMEN_DATABASE_URL"])
     from .desktop_app_session import origin
     env["LUMEN_ORIGIN"] = origin()
-    if mode in ("photo-publish", "photo-import", "document-index", "document-read", "pdf-export", "text-transform"):
+    if mode in ("photo-publish", "photo-import", "document-index", "document-read", "pdf-export", "text-transform", "compose-pdf"):
         invocation = {**invocation, "parent": os.getpid()}
-    if mode in ("document-index", "document-read", "pdf-export"):
-        env.update(LUMEN_READER_PYTHON=os.getenv("LUMEN_READER_PYTHON", sys.executable if mode == "pdf-export" else str(Path(sys.prefix)/"bin/python")),
+    if mode in ("document-index", "document-read", "pdf-export", "compose-pdf"):
+        env.update(LUMEN_READER_PYTHON=os.getenv("LUMEN_READER_PYTHON", sys.executable if mode in ("pdf-export", "compose-pdf") else str(Path(sys.prefix)/"bin/python")),
                    LUMEN_READER_WORKER=os.getenv("LUMEN_READER_WORKER", str(Path(__file__).with_name("resource_portion_worker.py").resolve())))
     if mode == "photo-import":
         from .photos import binary as photo_binary
@@ -123,7 +123,7 @@ def _run(name, invocation, *, mode="tool"):
         if "LUMEN_SOURCE_ROOTS" in os.environ:
             env["LUMEN_SOURCE_ROOTS"] = os.environ["LUMEN_SOURCE_ROOTS"]
     encoded = json.dumps(invocation).encode()
-    if len(encoded) > (1024 * 1024 if mode in ("photo-publish", "document-read") else 256 * 1024 if mode == "text-transform" else 8192):
+    if len(encoded) > (8 * 1024 * 1024 if mode == "compose-pdf" else 1024 * 1024 if mode in ("photo-publish", "document-read") else 256 * 1024 if mode == "text-transform" else 8192):
         raise HTTPException(422, "Ungültige Werkzeugparameter.")
     with tempfile.TemporaryFile() as output, (tempfile.TemporaryFile() if mode == "photo-publish" else nullcontext()) as diagnostics:
         subprocess.run(
@@ -133,14 +133,14 @@ def _run(name, invocation, *, mode="tool"):
             stderr=diagnostics if diagnostics is not None else subprocess.DEVNULL,
             env=env,
             check=True,
-            timeout=None if mode == "photo-import" else 420 if mode == "pdf-export" else 275 if mode in ("document-index", "document-read") else 260 if name == "lumen_drive_copy" or mode == "photo-publish" else 20,
+            timeout=None if mode == "photo-import" else 420 if mode in ("pdf-export", "compose-pdf") else 275 if mode in ("document-index", "document-read") else 260 if name == "lumen_drive_copy" or mode == "photo-publish" else 20,
         )
         if diagnostics is not None:
             diagnostics.seek(0)
             _photo_diagnostics(diagnostics.read(16385), invocation.get("task"))
         output.seek(0)
         # 1,000 marks, two 4,000-character fields, including JSON control-character escaping.
-        limit = 52 * 1024 * 1024 if name == "lumen_reader_marks" else 1024 * 1024
+        limit = 52 * 1024 * 1024 if name == "lumen_reader_marks" else 4 * 1024 * 1024 + 4096 if mode == "compose-pdf" else 1024 * 1024
         raw = output.read(limit + 1)
     if len(raw) > limit:
         raise RuntimeError("Native tool response exceeds its bound")

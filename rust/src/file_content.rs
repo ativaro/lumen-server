@@ -63,13 +63,18 @@ struct Reader {
     bridge: bool,
     photo: Option<String>,
     locked_header: Option<bool>,
+    pdf: Option<String>,
 }
 impl Reader {
     async fn inspect(
         &self,
         storage: bool,
     ) -> Result<(Value, bool, Option<Uuid>, Option<Location>), ApiError> {
-        let mut request = if self.bridge {
+        let mut request = if self.pdf.is_some() {
+            self.database
+                .begin(&self.headers, &Method::GET, Scope::Area("translate"))
+                .await?
+        } else if self.bridge {
             self.database.begin_device(&self.headers, "drive").await?
         } else if self.photo.is_some() || self.locked_header.is_some() {
             self.database
@@ -84,6 +89,40 @@ impl Reader {
                 )
                 .await?
         };
+        if let Some(part) = &self.pdf {
+            crate::compose_pdf::request_reader(&mut request, self.database.origin()).await?;
+            let proof = crate::compose_pdf::read(
+                &mut request,
+                self.identity,
+                self.database.origin(),
+                "artifacts",
+            )
+            .await?
+            .ok_or(ApiError(
+                StatusCode::NOT_FOUND,
+                "PDF-Auftrag nicht gefunden.",
+            ))?;
+            let row = proof[if part == "original" {
+                "source"
+            } else {
+                "output"
+            }]
+            .clone();
+            if row.is_null() {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "Das PDF-Ergebnis ist noch nicht bereit.",
+                ));
+            }
+            let id = crate::drive_edit::id(&row, "id")?.ok_or(DAMAGED)?;
+            let location = if storage {
+                Some(request.file_storage(id).await?)
+            } else {
+                None
+            };
+            request.commit().await?;
+            return Ok((row, true, Some(self.identity), location));
+        }
         if let Some(header) = self.locked_header {
             let mut row = crate::photo_locked::snapshot(&mut request, self.identity).await?;
             let location = if storage {
@@ -354,6 +393,7 @@ pub(crate) async fn download(
         bridge,
         photo: None,
         locked_header: None,
+        pdf: None,
     };
     serve(reader, preview).await
 }
@@ -376,6 +416,7 @@ pub(crate) async fn photo(
             bridge: false,
             photo: Some(kind),
             locked_header: None,
+            pdf: None,
         },
         true,
     )
@@ -401,6 +442,7 @@ pub(crate) async fn locked_photo(
             bridge: false,
             photo: None,
             locked_header: Some(header),
+            pdf: None,
         },
         false,
     )
@@ -479,25 +521,26 @@ async fn serve(reader: Reader, preview: bool) -> Result<Response, ApiError> {
         }
     };
     let mime = row["mime"].as_str().ok_or(DAMAGED)?;
-    let inline = preview
-        && matches!(
-            mime,
-            "image/png"
-                | "image/jpeg"
-                | "image/webp"
-                | "image/gif"
-                | "text/plain"
-                | "audio/mpeg"
-                | "audio/wav"
-                | "audio/x-wav"
-                | "audio/ogg"
-                | "audio/webm"
-                | "audio/mp4"
-                | "audio/flac"
-                | "video/mp4"
-                | "video/webm"
-                | "video/ogg"
-        );
+    let inline = reader.pdf.is_some()
+        || preview
+            && matches!(
+                mime,
+                "image/png"
+                    | "image/jpeg"
+                    | "image/webp"
+                    | "image/gif"
+                    | "text/plain"
+                    | "audio/mpeg"
+                    | "audio/wav"
+                    | "audio/x-wav"
+                    | "audio/ogg"
+                    | "audio/webm"
+                    | "audio/mp4"
+                    | "audio/flac"
+                    | "video/mp4"
+                    | "video/webm"
+                    | "video/ogg"
+            );
     let mut response = Response::builder()
         .status(if range.partial {
             StatusCode::PARTIAL_CONTENT
@@ -579,6 +622,31 @@ async fn serve(reader: Reader, preview: bool) -> Result<Response, ApiError> {
             tokio_stream::wrappers::ReceiverStream::new(receive),
         ))
         .map_err(|_| DAMAGED)
+}
+
+pub(crate) async fn compose_pdf(
+    State(database): State<Database>,
+    Path((identity, part)): Path<(String, String)>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    reject_retired_scope(&uri)?;
+    if !matches!(part.as_str(), "original" | "result") {
+        return Err(invalid());
+    }
+    serve(
+        Reader {
+            database,
+            headers,
+            identity: Uuid::parse_str(&identity).map_err(|_| invalid())?,
+            bridge: false,
+            photo: None,
+            locked_header: None,
+            pdf: Some(part),
+        },
+        true,
+    )
+    .await
 }
 
 #[cfg(test)]

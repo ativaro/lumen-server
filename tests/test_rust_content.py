@@ -252,10 +252,10 @@ def test_disconnect_releases_reader_connections(destination, request):
     deadline = time.monotonic()+3
     while True:
         with connection() as db:
-            count = db.execute("SELECT count(*) n FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND xact_start IS NOT NULL").fetchone()['n']
-        if not count:
+            active = db.execute("SELECT state,wait_event_type,wait_event,extract(epoch FROM clock_timestamp()-xact_start)::float AS seconds,CASE WHEN query LIKE 'BEGIN%%' THEN 'begin' WHEN query LIKE 'COMMIT%%' THEN 'commit' WHEN query LIKE 'ROLLBACK%%' THEN 'rollback' ELSE 'read' END AS phase FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND xact_start IS NOT NULL").fetchall()
+        if not active:
             break
-        assert time.monotonic()<deadline, 'Interrupted download retained its database transaction'
+        assert time.monotonic()<deadline, 'Interrupted download retained its database transaction: '+str(active)
         time.sleep(.02)
     compare(rust, owner, row, {'Range': 'bytes=0-100'})
 

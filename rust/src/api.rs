@@ -268,6 +268,24 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::translate::create),
         )
         .route(
+            "/api/translate/pdf",
+            get(crate::compose_pdf::history)
+                .post(crate::compose_pdf::create)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/translate/pdf/{identity}",
+            get(crate::compose_pdf::details).head(not_allowed),
+        )
+        .route(
+            "/api/translate/pdf/{identity}/cancel",
+            axum::routing::post(crate::compose_pdf::cancel),
+        )
+        .route(
+            "/api/translate/pdf/{identity}/{part}",
+            get(crate::file_content::compose_pdf).head(not_allowed),
+        )
+        .route(
             "/api/drive/documents/export",
             axum::routing::post(crate::document_export::create)
                 .layer(axum::extract::DefaultBodyLimit::disable()),

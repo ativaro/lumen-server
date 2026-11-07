@@ -9,6 +9,7 @@ use sqlx::{
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
+mod compose_pdf;
 mod document_index;
 mod photo_import;
 mod photo_locked;
@@ -350,7 +351,8 @@ pub(crate) struct PdfReadSlot {
 }
 
 async fn reset(connection: &mut PgConnection) -> Result<(), sqlx::Error> {
-    sqlx::raw_sql("RESET ROLE; RESET ALL; SET statement_timeout='5s'; SET lock_timeout='2s'; SET idle_in_transaction_session_timeout='15s'")
+    // A cancelled BEGIN may reach PostgreSQL before SQLx records its depth; clear it in the same reset round trip.
+    sqlx::raw_sql("BEGIN; ROLLBACK; RESET ROLE; RESET ALL; SET statement_timeout='5s'; SET lock_timeout='2s'; SET idle_in_transaction_session_timeout='15s'")
         .execute(connection).await?;
     Ok(())
 }

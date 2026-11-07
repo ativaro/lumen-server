@@ -26,7 +26,7 @@ pub(crate) fn device(request: &RequestTransaction) -> Option<Uuid> {
         Device::Mobile(id) | Device::Paired(id) | Device::Desktop { id, .. } => Some(id),
     }
 }
-fn reader(
+pub(crate) fn reader(
     request: &RequestTransaction,
 ) -> Result<(&'static str, Option<Uuid>, Option<String>), ApiError> {
     Ok(match &request.session.device {
