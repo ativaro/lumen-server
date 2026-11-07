@@ -1,6 +1,8 @@
 """Actual local worker boundary with persisted tasks, receipts and account isolation."""
 
 import json
+import os
+import re
 import subprocess
 import time
 from uuid import uuid4
@@ -18,6 +20,43 @@ from test_rust_access import rust_test_database_url
 from rust_tool_fixture import drive_tools as drive_tools, running, receipt
 from test_desktop_app_tasks import environment as environment
 from test_compose_pdf_jobs import ready as ready
+
+
+@pytest.mark.skipif(not os.getenv("LUMEN_BACKEND_API_IMAGE"), reason="Explicit packaged dispatcher qualification")
+def test_packaged_api_worker_uses_fixed_native_binary():
+    image = os.environ["LUMEN_BACKEND_API_IMAGE"]
+    assert re.fullmatch(r"git\.example.com/lumen/server-api@sha256:[a-f0-9]{64}", image)
+    client, user = account()
+    task = running(client, user)
+    args = {"name": "Packaged native tool"}
+    call = receipt(task, "lumen_drive_create_folder", args)
+    code = '''import json, os, sys
+from pathlib import Path
+from uuid import UUID
+from server.db import connection
+from server import assistant_tools as tools
+assert os.getuid() == 10001 and not os.getenv('LUMEN_RUST_TOOL_BINARY')
+identity, call = map(UUID, sys.argv[1:])
+with connection() as db:
+ task = db.execute('SELECT * FROM tasks WHERE id=%s',(identity,)).fetchone()
+proof = tools.invoke(task,'lumen_drive_create_folder',{'name':'Packaged native tool'},call)
+assert proof['id'] == str(call)
+assert tools.invoke(task,'lumen_drive_create_folder',{'name':'Packaged native tool'},call) == proof
+assert sum(bool(spec['native']) for spec in tools.TOOLS.values()) == 9
+manifest=json.loads(Path('/app/lumen-r08-overlay.json').read_text())
+import hashlib
+assert all(hashlib.sha256((Path('/app')/p).read_bytes()).hexdigest()==h for p,h in manifest['files'].items())
+print(proof['id'])'''
+    environment = dict(os.environ, LUMEN_DATABASE_URL=rust_test_database_url())
+    result = subprocess.run(["docker", "run", "--rm", "--network", "host", "--read-only", "--cpus", "2",
+                             "--memory", "512m", "--memory-swap", "512m", "--pids-limit", "128", "--cap-drop", "ALL",
+                             "--security-opt", "no-new-privileges", "--tmpfs", "/tmp:rw,size=16m", "-e", "LUMEN_DATABASE_URL",
+                             "-e", "LUMEN_ORIGIN", "-e", "LUMEN_SECRET_KEY", "--entrypoint", "python", image, "-c", code,
+                             str(task['id']), str(call)], env=environment, text=True, capture_output=True, timeout=35)
+    assert result.returncode == 0, 'Installed dispatcher failed; no database diagnostics exposed'
+    assert result.stdout.strip() == str(call)
+    with connection(user['id']) as db:
+        assert db.execute('SELECT count(*) n FROM file_folders WHERE id=%s',(call,)).fetchone()['n'] == 1
 
 
 @pytest.fixture
