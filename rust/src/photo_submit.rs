@@ -28,21 +28,35 @@ const CONFLICT: ApiError = ApiError(
 enum PhotoJob {
     Preview,
     Ocr,
+    Analyze,
 }
 impl PhotoJob {
     fn kind(self) -> &'static str {
         match self {
             Self::Preview => "photo_process",
             Self::Ocr => "photo_ocr",
+            Self::Analyze => "photo_analyze",
         }
     }
     fn prompt(self, name: &str) -> String {
         let prefix = match self {
             Self::Preview => "Fotovorschau erstellen",
             Self::Ocr => "Text aus Foto erkennen",
+            Self::Analyze => "Personen und Motive erkennen",
         };
         format!("{prefix}: {name}")
     }
+}
+
+#[derive(Clone, Copy)]
+struct Submission<'a> {
+    job: PhotoJob,
+    owner: &'a Owner,
+    photo: Uuid,
+    name: &'a str,
+    key: &'a str,
+    origin: &'a str,
+    background: bool,
 }
 
 fn fingerprint(
@@ -51,9 +65,13 @@ fn fingerprint(
     photo: Uuid,
     prompt: &str,
     key: &str,
+    background: bool,
     legacy: Option<Uuid>,
 ) -> String {
     let mut body = json!({"prompt":prompt,"kind":job.kind(),"media_file":photo,"target":"server","context_ids":[],"idempotency_key":key,"data_owner":[owner.0,owner.1]});
+    if background {
+        body["photo_background"] = json!(true);
+    }
     if let Some(id) = legacy {
         // Approved immutable historical receipt preimages retain their original field name.
         let object = body.as_object_mut().expect("constructed object");
@@ -91,6 +109,7 @@ async fn replay(
     photo: Uuid,
     prompt: &str,
     key: &str,
+    background: bool,
 ) -> Result<Option<Uuid>, ApiError> {
     let actor = tx.session.id;
     let row=sqlx::query("SELECT id,request_hash,legacy_receipt_owner,(data_owner).user_id AS owner,(data_owner).project_id AS project FROM tasks WHERE actor_id=$1 AND idempotency_key=$2")
@@ -99,11 +118,11 @@ async fn replay(
         return Ok(None);
     };
     let hash: String = row.try_get("request_hash")?;
-    if hash != fingerprint(job, owner, photo, prompt, key, None) {
+    if hash != fingerprint(job, owner, photo, prompt, key, background, None) {
         let legacy: Option<Uuid> = row.try_get("legacy_receipt_owner")?;
         if Owner::row(&row)? != *owner
             || legacy.is_none()
-            || hash != fingerprint(job, owner, photo, prompt, key, legacy)
+            || hash != fingerprint(job, owner, photo, prompt, key, background, legacy)
         {
             return Err(CONFLICT);
         }
@@ -122,15 +141,22 @@ fn limit(name: &str, default: i64) -> Result<i64, ApiError> {
     })
 }
 
-async fn submit(
-    tx: &mut RequestTransaction,
-    job: PhotoJob,
-    owner: &Owner,
-    photo: Uuid,
-    name: &str,
-    key: &str,
-    origin: &str,
-) -> Result<Uuid, ApiError> {
+async fn submit(tx: &mut RequestTransaction, request: Submission<'_>) -> Result<Uuid, ApiError> {
+    let Submission {
+        job,
+        owner,
+        photo,
+        name,
+        key,
+        origin,
+        background,
+    } = request;
+    if background && !matches!(tx.session.device, Device::Worker) {
+        return Err(Error::Scope.into());
+    }
+    if job == PhotoJob::Analyze && !background {
+        return Err(invalid());
+    }
     let prompt = job.prompt(name);
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("task-owner:{}", owner.key()))
@@ -141,6 +167,17 @@ async fn submit(
         .execute(tx.connection())
         .await
         .map_err(|e| task_read::policy(e, "Dieser Bereich ist nicht freigegeben."))?;
+    if background {
+        let manager: bool = sqlx::query_scalar(
+            "SELECT coalesce(lumen_data_role($1::text::lumen_data_owner)='manager',false)",
+        )
+        .bind(owner.sql())
+        .fetch_one(tx.connection())
+        .await?;
+        if !manager {
+            return Err(WRITE);
+        }
+    }
     if job == PhotoJob::Ocr && !photo_catalog::ocr_ready() {
         return Err(ApiError(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -153,29 +190,31 @@ async fn submit(
             "Die lokale Bildverarbeitung fehlt im Server-Image.",
         ));
     }
-    if let Some(id) = replay(tx, job, owner, photo, &prompt, key).await? {
+    if let Some(id) = replay(tx, job, owner, photo, &prompt, key, background).await? {
         return Ok(id);
     }
     let actor = tx.session.id;
-    let counts=sqlx::query("SELECT (SELECT count(*) FROM tasks WHERE actor_id=$1 AND NOT photo_background AND state IN ('queued','running','waiting_device','device_running','pause_requested','waiting_approval')) AS actor,(SELECT count(*) FROM tasks WHERE data_owner=$2::text::lumen_data_owner AND NOT photo_background AND state IN ('queued','running','waiting_device','device_running','pause_requested','waiting_approval')) AS owner,(SELECT count(*) FROM tasks WHERE actor_id=$1 AND NOT photo_background AND created>now()-interval '1 hour') AS recent")
+    if !background {
+        let counts=sqlx::query("SELECT (SELECT count(*) FROM tasks WHERE actor_id=$1 AND NOT photo_background AND state IN ('queued','running','waiting_device','device_running','pause_requested','waiting_approval')) AS actor,(SELECT count(*) FROM tasks WHERE data_owner=$2::text::lumen_data_owner AND NOT photo_background AND state IN ('queued','running','waiting_device','device_running','pause_requested','waiting_approval')) AS owner,(SELECT count(*) FROM tasks WHERE actor_id=$1 AND NOT photo_background AND created>now()-interval '1 hour') AS recent")
         .bind(actor).bind(owner.sql()).fetch_one(tx.connection()).await?;
-    if counts.try_get::<i64, _>("actor")? >= limit("LUMEN_USER_PENDING_TASKS", 20)?
-        || counts.try_get::<i64, _>("owner")? >= limit("LUMEN_TASK_SCOPE_PENDING_TASKS", 100)?
-        || counts.try_get::<i64, _>("recent")? >= limit("LUMEN_USER_TASKS_PER_HOUR", 100)?
-    {
-        return Err(ApiError(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Auftragslimit erreicht. Warte auf laufende Aufgaben oder brich nicht mehr benötigte ab.",
-        ));
+        if counts.try_get::<i64, _>("actor")? >= limit("LUMEN_USER_PENDING_TASKS", 20)?
+            || counts.try_get::<i64, _>("owner")? >= limit("LUMEN_TASK_SCOPE_PENDING_TASKS", 100)?
+            || counts.try_get::<i64, _>("recent")? >= limit("LUMEN_USER_TASKS_PER_HOUR", 100)?
+        {
+            return Err(ApiError(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Auftragslimit erreicht. Warte auf laufende Aufgaben oder brich nicht mehr benötigte ab.",
+            ));
+        }
     }
     let id = Uuid::new_v4();
     let title = prompt.chars().take(100).collect::<String>();
     let device = task_read::device(tx);
-    let hash = fingerprint(job, owner, photo, &prompt, key, None);
-    let created:Option<Uuid>=sqlx::query_scalar("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,target,context_ids,idempotency_key,request_hash,parent_id,conversation_id,attachments,service_refs,media_file,speech_language,model,persona_choice,tools_enabled,tool_device_id,photo_import_id,photo_recipe,photo_background,dismissed) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,$10,'server','[]',$6,$7,NULL,$1,'[]','[]',$8,'auto',NULL,'',false,$9,NULL,NULL,false,false) ON CONFLICT(actor_id,idempotency_key) DO NOTHING RETURNING id")
-        .bind(id).bind(owner.sql()).bind(actor).bind(title).bind(&prompt).bind(key).bind(hash).bind(photo).bind(device).bind(job.kind()).fetch_optional(tx.connection()).await?;
+    let hash = fingerprint(job, owner, photo, &prompt, key, background, None);
+    let created:Option<Uuid>=sqlx::query_scalar("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,target,context_ids,idempotency_key,request_hash,parent_id,conversation_id,attachments,service_refs,media_file,speech_language,model,persona_choice,tools_enabled,tool_device_id,photo_import_id,photo_recipe,photo_background,dismissed) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,$10,'server','[]',$6,$7,NULL,$1,'[]','[]',$8,'auto',NULL,'',false,$9,NULL,NULL,$11,$11) ON CONFLICT(actor_id,idempotency_key) DO NOTHING RETURNING id")
+        .bind(id).bind(owner.sql()).bind(actor).bind(title).bind(&prompt).bind(key).bind(hash).bind(photo).bind(device).bind(job.kind()).bind(background).fetch_optional(tx.connection()).await?;
     if created.is_none() {
-        return replay(tx, job, owner, photo, &prompt, key)
+        return replay(tx, job, owner, photo, &prompt, key, background)
             .await?
             .ok_or(CONFLICT);
     }
@@ -187,6 +226,50 @@ async fn submit(
         .await?;
     drive_edit::event(tx, owner, "task.created", json!({"id":id})).await?;
     Ok(id)
+}
+
+async fn source(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    origin: &str,
+) -> Result<sqlx::postgres::PgRow, ApiError> {
+    photo_catalog::original(tx, id, origin).await?;
+    let row=sqlx::query("SELECT (data_owner).user_id AS owner,(data_owner).project_id AS project FROM files WHERE id=$1").bind(id).fetch_one(tx.connection()).await?;
+    let owner = Owner::row(&row)?;
+    for lock in [
+        format!("task-user:{}", tx.session.id),
+        format!("task-space:{}", owner.key()),
+    ] {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(lock)
+            .execute(tx.connection())
+            .await?;
+    }
+    let sql = format!(
+        "SELECT (f.data_owner).user_id AS owner,(f.data_owner).project_id AS project,f.name,f.mime,f.revision,lumen_data_role(f.data_owner) IN ('manager','editor') AS can_write FROM files f WHERE f.id=$2 AND {ELIGIBLE}"
+    );
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(mimes())
+        .bind(id)
+        .fetch_optional(tx.connection())
+        .await?
+        .ok_or(ApiError(
+            StatusCode::NOT_FOUND,
+            "Dieses Foto ist nicht mehr in Lumen Drive verfügbar.",
+        ))?;
+    if !row.try_get::<bool, _>("can_write")? {
+        return Err(WRITE);
+    }
+    Ok(row)
+}
+
+async fn latest_preview(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    active_only: bool,
+) -> Result<Option<Uuid>, ApiError> {
+    sqlx::query_scalar("SELECT t.id FROM tasks t WHERE ((t.media_file=$1 AND t.kind IN ('photo_process','photo_analyze','photo_ocr')) OR (t.kind='photo_import' AND EXISTS(SELECT 1 FROM photo_import_items i WHERE i.file_id=$1 AND i.import_id=t.photo_import_id))) AND (NOT $2 OR t.state IN ('queued','running','paused','pause_requested')) ORDER BY (t.state IN ('queued','running','paused','pause_requested')) DESC,t.created DESC,t.id DESC LIMIT 1")
+        .bind(id).bind(active_only).fetch_optional(tx.connection()).await.map_err(Into::into)
 }
 
 pub(crate) async fn create(
@@ -250,33 +333,8 @@ pub(crate) async fn create(
     if !prepare {
         task_read::check_reader(&mut tx, db.origin()).await?;
     }
-    photo_catalog::original(&mut tx, id, db.origin()).await?;
-    let row=sqlx::query("SELECT (data_owner).user_id AS owner,(data_owner).project_id AS project FROM files WHERE id=$1").bind(id).fetch_one(tx.connection()).await?;
+    let row = source(&mut tx, id, db.origin()).await?;
     let owner = Owner::row(&row)?;
-    for lock in [
-        format!("task-user:{}", tx.session.id),
-        format!("task-space:{}", owner.key()),
-    ] {
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-            .bind(lock)
-            .execute(tx.connection())
-            .await?;
-    }
-    let sql = format!(
-        "SELECT f.name,f.mime,f.revision,lumen_data_role(f.data_owner) IN ('manager','editor') AS can_write FROM files f WHERE f.id=$2 AND {ELIGIBLE}"
-    );
-    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
-        .bind(mimes())
-        .bind(id)
-        .fetch_optional(tx.connection())
-        .await?
-        .ok_or(ApiError(
-            StatusCode::NOT_FOUND,
-            "Dieses Foto ist nicht mehr in Lumen Drive verfügbar.",
-        ))?;
-    if !row.try_get::<bool, _>("can_write")? {
-        return Err(WRITE);
-    }
     if job == PhotoJob::Ocr && row.try_get::<&str, _>("mime")?.starts_with("video/") {
         return Err(ApiError(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -311,8 +369,7 @@ pub(crate) async fn create(
         .fetch_one(tx.connection())
         .await?;
         if prepare || !replayed {
-            sqlx::query_scalar("SELECT t.id FROM tasks t WHERE ((t.media_file=$1 AND t.kind IN ('photo_process','photo_analyze','photo_ocr')) OR (t.kind='photo_import' AND EXISTS(SELECT 1 FROM photo_import_items i WHERE i.file_id=$1 AND i.import_id=t.photo_import_id))) AND ($2 OR t.state IN ('queued','running','paused','pause_requested')) ORDER BY (t.state IN ('queued','running','paused','pause_requested')) DESC,t.created DESC,t.id DESC LIMIT 1")
-            .bind(id).bind(prepare).fetch_optional(tx.connection()).await?
+            latest_preview(&mut tx, id, !prepare).await?
         } else {
             None
         }
@@ -324,12 +381,15 @@ pub(crate) async fn create(
     } else {
         submit(
             &mut tx,
-            job,
-            &owner,
-            id,
-            row.try_get("name")?,
-            &key,
-            db.origin(),
+            Submission {
+                job,
+                owner: &owner,
+                photo: id,
+                name: row.try_get("name")?,
+                key: &key,
+                origin: db.origin(),
+                background: false,
+            },
         )
         .await?
     };
@@ -346,6 +406,79 @@ pub(crate) async fn create(
     };
     tx.commit().await?;
     Ok(Json(result))
+}
+
+pub(crate) async fn background(
+    db: &Database,
+    id: Uuid,
+    actor: Uuid,
+    analysis: bool,
+) -> Result<bool, ApiError> {
+    let mut tx = db.begin_photo_background(id, actor).await?;
+    let row = source(&mut tx, id, db.origin()).await?;
+    if !row.try_get::<&str, _>("mime")?.starts_with("image/") {
+        return Ok(false);
+    }
+    let owner = Owner::row(&row)?;
+    let (job, key, existing) = if analysis {
+        let sql = format!(
+            "SELECT EXISTS(SELECT 1 FROM files f JOIN photo_libraries library ON library.data_owner=f.data_owner {} WHERE f.id=$1 AND library.enabled AND library.auto_analysis AND ({})='pending' AND NOT EXISTS(SELECT 1 FROM photo_analysis a WHERE a.file_id=f.id))",
+            crate::photo_producer::HISTORY,
+            crate::photo_producer::ANALYSIS_STATE
+        );
+        let pending: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .bind(id)
+            .fetch_one(tx.connection())
+            .await?;
+        if !pending {
+            return Ok(false);
+        }
+        let existing=sqlx::query_scalar("SELECT id FROM tasks WHERE media_file=$1 AND kind='photo_analyze' AND state IN ('queued','running','paused','pause_requested') ORDER BY created DESC,id DESC LIMIT 1")
+            .bind(id).fetch_optional(tx.connection()).await?;
+        (
+            PhotoJob::Analyze,
+            format!("photo-auto-analysis:{}", Uuid::new_v4()),
+            existing,
+        )
+    } else {
+        let ready: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM photos WHERE file_id=$1)")
+                .bind(id)
+                .fetch_one(tx.connection())
+                .await?;
+        if ready {
+            return Ok(false);
+        }
+        (
+            PhotoJob::Preview,
+            format!("photo-auto-v1:{id}"),
+            latest_preview(&mut tx, id, false).await?,
+        )
+    };
+    let task = if let Some(task) = existing {
+        task
+    } else {
+        submit(
+            &mut tx,
+            Submission {
+                job,
+                owner: &owner,
+                photo: id,
+                name: row.try_get("name")?,
+                key: &key,
+                origin: db.origin(),
+                background: true,
+            },
+        )
+        .await?
+    };
+    let automatic: bool = sqlx::query_scalar("SELECT photo_background FROM tasks WHERE id=$1")
+        .bind(task)
+        .fetch_optional(tx.connection())
+        .await?
+        .ok_or(ApiError(StatusCode::NOT_FOUND, "Auftrag nicht gefunden."))?;
+    tx.commit().await?;
+    Ok(automatic)
 }
 
 async fn public(tx: &mut RequestTransaction, id: Uuid, origin: &str) -> Result<Value, ApiError> {
@@ -371,12 +504,20 @@ mod tests {
         let key = format!("photo:{}", Uuid::from_u128(3));
         let prompt = "Fotovorschau erstellen: Été 😀.png";
         assert_eq!(
-            fingerprint(PhotoJob::Preview, &owner, photo, prompt, &key, None),
+            fingerprint(PhotoJob::Preview, &owner, photo, prompt, &key, false, None),
             "20a0d117fa0823304db8a50552ee61681eceee2082a498c8347ac9613ff06376"
         );
         let project = Owner(owner.0, Some(Uuid::from_u128(4)));
         assert_eq!(
-            fingerprint(PhotoJob::Preview, &project, photo, prompt, &key, None),
+            fingerprint(
+                PhotoJob::Preview,
+                &project,
+                photo,
+                prompt,
+                &key,
+                false,
+                None
+            ),
             "aa5dbdba9e0d79121efd39088d1bdd4edac9dbb9b9692f97a1338add52ed0d60"
         );
         assert_eq!(
@@ -386,6 +527,7 @@ mod tests {
                 photo,
                 prompt,
                 &key,
+                false,
                 Some(Uuid::from_u128(5))
             ),
             "804317d2ed9405a4a6865a0f253ace1c00f479154bc3a1ca7fbbaa4dd3c12798"

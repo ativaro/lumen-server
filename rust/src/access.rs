@@ -9,6 +9,7 @@ use sqlx::{
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
+mod photo_producer;
 mod share;
 mod tool;
 mod transfer;

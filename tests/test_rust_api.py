@@ -23,14 +23,17 @@ def rust_server(tmp_path, request):
     url = rust_test_database_url()
     migrate()
     root = Path(__file__).resolve().parents[1]
-    subprocess.run(['cargo', 'build', '--locked', '--quiet', '--manifest-path', str(root/'rust/Cargo.toml')], check=True, timeout=180)
-    target = Path(os.environ.get('CARGO_TARGET_DIR', root/'rust/target'))
+    if os.getenv('LUMEN_TEST_INSTALLED_PHOTOS') == '1':
+        binary = Path('/usr/local/bin/lumen-backend')
+    else:
+        subprocess.run(['cargo', 'build', '--locked', '--quiet', '--manifest-path', str(root/'rust/Cargo.toml')], check=True, timeout=180)
+        binary = Path(os.environ.get('CARGO_TARGET_DIR', root/'rust/target'))/'debug/lumen-backend'
     with socket.socket() as reserved:
         reserved.bind(('127.0.0.1', 0))
         port = reserved.getsockname()[1]
     env = {**os.environ, 'LUMEN_DATABASE_URL': url, 'LUMEN_RUST_LISTEN': f'127.0.0.1:{port}', 'LUMEN_ORIGIN': 'http://testserver'}
     with (tmp_path/'rust.log').open('w+') as log, httpx.Client(base_url=f'http://127.0.0.1:{port}', timeout=3) as client:
-        process = subprocess.Popen([str(target/'debug/lumen-backend'), 'api'], env=env, stdout=log, stderr=log)
+        process = subprocess.Popen([str(binary), 'api'], env=env, stdout=log, stderr=log)
         def wait_ready():
             deadline = time.monotonic()+6
             while True:
@@ -47,7 +50,7 @@ def rust_server(tmp_path, request):
             previous = process.pid
             process.kill()
             assert process.wait(timeout=3) == -signal.SIGKILL
-            process = subprocess.Popen([str(target/'debug/lumen-backend'), 'api'], env=env, stdout=log, stderr=log)
+            process = subprocess.Popen([str(binary), 'api'], env=env, stdout=log, stderr=log)
             wait_ready()
             return previous, process.pid
         client.rust_restart = restart

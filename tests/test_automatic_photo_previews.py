@@ -21,6 +21,8 @@ from test_photos import png, upload
 
 @pytest.fixture(autouse=True)
 def private_database(isolated_database, monkeypatch, tmp_path):
+    from test_rust_access import rust_test_database_url
+    monkeypatch.setenv("LUMEN_DATABASE_URL", rust_test_database_url())
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
 
 

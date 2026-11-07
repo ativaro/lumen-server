@@ -1,8 +1,6 @@
 """Bounded local Photos work for enabled libraries, independent of open clients."""
-import logging
 import os
 
-from fastapi import HTTPException
 from .db import connection
 from . import photos
 
@@ -49,74 +47,28 @@ def analysis_task(db, photo, user, *, key, background=False):
 
 def tick():
     if os.getenv("LUMEN_PHOTO_PREVIEWS", "true") != "true" or not photos.ready():
-        return
-    with connection() as scheduler:
-        if not scheduler.execute("SELECT pg_try_advisory_xact_lock(86249053) AS acquired").fetchone()["acquired"]:
-            return
-        active = scheduler.execute(
-            "SELECT actor_id FROM tasks WHERE photo_background AND state NOT IN ('completed','failed','cancelled','interrupted')"
-        ).fetchall()
-        if len(active) >= 2:
-            return
-        actors = {row["actor_id"] for row in active}
-        from .photo_analysis import ready as analysis_ready
-        candidates = scheduler.execute(
-            """SELECT chosen.* FROM (
-              SELECT DISTINCT ON (actor.id) f.id,actor.id AS actor_id,f.created,
-                CASE WHEN p.file_id IS NULL THEN 'photo_process' ELSE 'photo_analyze' END AS kind,
-                CASE WHEN p.file_id IS NULL THEN 0 ELSE 1 END AS priority,
-                (SELECT max(prior.created) FROM tasks prior WHERE prior.actor_id=actor.id AND prior.photo_background) AS last_scheduled
-              FROM files f
-              JOIN photo_libraries library ON library.data_owner=f.data_owner AND library.enabled
-              LEFT JOIN photos p ON p.file_id=f.id
-              LEFT JOIN photo_analysis a ON a.file_id=f.id
-              """ + ANALYSIS_HISTORY + """
-              JOIN LATERAL (SELECT u.id FROM users u
-                WHERE u.active AND lumen_data_actor_role(f.data_owner,u.id)='manager'
-                ORDER BY (u.id=(f.data_owner).user_id) DESC,u.id LIMIT 1) actor ON true
-              WHERE """ + photos.ELIGIBLE + """ AND f.mime LIKE 'image/%%'
-              AND ((p.file_id IS NULL AND NOT EXISTS(SELECT 1 FROM tasks t WHERE
-                  (t.media_file=f.id AND t.kind IN ('photo_process','photo_analyze','photo_ocr'))
-                  OR (t.kind='photo_import' AND EXISTS(SELECT 1 FROM photo_import_items i
-                    WHERE i.file_id=f.id AND i.import_id=t.photo_import_id))))
-                OR (p.file_id IS NOT NULL AND a.file_id IS NULL AND %s AND (""" + ANALYSIS_STATE + """)='pending'
-                  AND NOT EXISTS(SELECT 1 FROM tasks t WHERE t.media_file=f.id
-                    AND t.kind IN ('photo_process','photo_ocr') AND t.state IN ('queued','running','paused','pause_requested'))))
-              AND NOT EXISTS(SELECT 1 FROM tasks busy WHERE busy.actor_id=actor.id AND busy.photo_background
-                AND busy.state NOT IN ('completed','failed','cancelled','interrupted'))
-              ORDER BY actor.id,priority,f.created,f.id
-            ) chosen ORDER BY priority,last_scheduled NULLS FIRST,created,id LIMIT %s""", (analysis_ready(), 2 - len(active)),
-        ).fetchall()
-        created = False
-        for candidate in candidates:
-            if candidate["actor_id"] in actors:
-                continue
-            user = {"id": candidate["actor_id"]}
-            try:
-                with connection(user["id"]) as db:
-                    if os.getenv("LUMEN_PHOTO_PREVIEWS", "true") != "true":
-                        return
-                    photo = photos.processing_original(db, candidate["id"], user)
-                    if candidate['kind']=='photo_process':
-                        if db.execute("SELECT 1 FROM photos WHERE file_id=%s", (photo["id"],)).fetchone():
-                            continue
-                        task = photos.submit_preview(db, photo, user,
-                            key="photo-auto-v1:" + str(photo["id"]), background=True)
-                    else:
-                        if not db.execute("SELECT 1 FROM photo_libraries WHERE data_owner=%s AND enabled AND auto_analysis",
-                                          (photo['data_owner'],)).fetchone():
-                            continue
-                        if not db.execute("SELECT 1 FROM files f JOIN photo_libraries library ON library.data_owner=f.data_owner "
-                                          + ANALYSIS_HISTORY + " WHERE f.id=%s AND (" + ANALYSIS_STATE + ")='pending'"
-                                          " AND NOT EXISTS(SELECT 1 FROM photo_analysis a WHERE a.file_id=f.id)",
-                                          (photo['id'],)).fetchone():
-                            continue
-                        from uuid import uuid4
-                        task = analysis_task(db, photo, user, key='photo-auto-analysis:' + str(uuid4()), background=True)
-                    if task["photo_background"]:
-                        actors.add(user["id"])
-                        created = True
-            except HTTPException:
-                # Source rights or library availability may change after candidate selection.
-                logging.getLogger("lumen.photos").info("photo.preview.skipped file_id=%s", candidate["id"])
-        return created
+        return False
+    import json
+    from pathlib import Path
+    import subprocess
+    import tempfile
+    from .desktop_app_session import origin
+    from .photo_analysis import ready as analysis_ready
+
+    binary = Path(os.environ.get("LUMEN_RUST_TOOL_BINARY", "/usr/local/bin/lumen-backend"))
+    if not binary.is_absolute():
+        raise RuntimeError("The native photo executable must be an absolute operator path")
+    env = {key: os.environ[key] for key in ("LUMEN_DATABASE_URL", "LUMEN_PHOTO_BIN", "LUMEN_PHOTO_PREVIEWS") if key in os.environ}
+    env["LUMEN_ORIGIN"] = origin()
+    with tempfile.TemporaryFile() as output:
+        subprocess.run([str(binary), "photo-produce"],
+            input=json.dumps({"previews_ready": True, "analysis_ready": analysis_ready()}).encode(),
+            stdout=output, stderr=subprocess.DEVNULL, env=env, check=True, timeout=20)
+        output.seek(0)
+        raw = output.read(257)
+    if len(raw) > 256:
+        raise RuntimeError("Native photo response exceeds its bound")
+    reply = json.loads(raw)
+    if set(reply) != {"created"} or not isinstance(reply["created"], bool):
+        raise RuntimeError("Invalid native photo response")
+    return reply["created"]
