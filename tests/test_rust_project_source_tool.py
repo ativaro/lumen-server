@@ -104,6 +104,37 @@ def test_project_image_expert_callback_uses_bound_page_receipt(reader):
         rust_tools.execute(task, 'lumen_project_source_describe', {**args, 'page':1}, call)
 
 
+@pytest.mark.parametrize('withdrawn', [False, True])
+def test_project_image_expert_rechecks_source_after_provider_response(reader, monkeypatch, withdrawn):
+    from test_resource_text import pdf
+    from server import engine, vision
+    _, _, _, context = reader
+    owner, user = context['owner'], context['user']
+    project = collection(owner)
+    source = immutable_file(uuid4(), user['data_owner'], user, 'Evidence.pdf', pdf())
+    link(owner, project['id'], 'file', source['id'])
+    task = bound(owner, project)
+    config = {'provider':'synthetic', 'model':'synthetic/project-image'}
+    monkeypatch.setattr(engine, 'load_config', lambda actor: {'vision':config})
+    def inference(cfg, image, question, **kwargs):
+        assert cfg == config and image['mime_type'] == 'image/jpeg'
+        if withdrawn:
+            with connection() as db:
+                db.execute('DELETE FROM project_collection_links WHERE project_id=%s AND resource_id=%s',
+                           (project['id'],source['id']))
+        return 'Synthetic visual interpretation'
+    monkeypatch.setattr(vision, 'infer', inference)
+    args = {'id':str(source['id']), 'revision':1, 'question':'Describe this source'}
+    if withdrawn:
+        with pytest.raises(HTTPException):
+            invoke(task, 'lumen_project_source_describe', args)
+    else:
+        result = invoke(task, 'lumen_project_source_describe', args)
+        assert result['text'] == 'Synthetic visual interpretation'
+        assert result['derived_analysis'] and result['analysis_model'] == config['model']
+        assert result['source']['id'] == str(source['id']) and '_image' not in result
+
+
 @pytest.mark.parametrize('change', ['unlink', 'cancel'])
 def test_source_tool_does_not_publish_after_concurrent_change(reader, document_barrier, change):
     _, _, _, context = reader

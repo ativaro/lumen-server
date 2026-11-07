@@ -106,21 +106,21 @@ def test_collection_device_grants_and_input_bounds(monkeypatch, tmp_path):
 
 
 def test_project_tools_have_explicit_project_ids_and_safe_links(monkeypatch, tmp_path):
-    from test_assistant_tools import task_for
+    from rust_tool_fixture import running, invoke
     from server import assistant_tools as tools
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
-    _, user = account()
-    task = task_for(user)
+    owner, user = account()
+    task = running(owner, user)
     file = immutable_file(uuid4(), user["data_owner"], user, "Tool file.txt", b"never read")
-    created = tools.invoke(task, "lumen_project_create", {"title": "Tool project"}, uuid4())
-    found = tools.invoke(task, "lumen_projects_list", {"query": "Tool project"}, uuid4())
+    created = invoke(task, "lumen_project_create", {"title": "Tool project"})
+    found = invoke(task, "lumen_projects_list", {"query": "Tool project"})
     assert found["items"][0]["id"] == created["id"]
     args = dict(project_id=created["id"], revision=1, kind="file", resource_id=str(file["id"]))
-    tools.invoke(task, "lumen_project_link", args, uuid4())
-    read = tools.invoke(task, "lumen_project_read", {"project_id": created["id"]}, uuid4())
+    invoke(task, "lumen_project_link", args)
+    read = invoke(task, "lumen_project_read", {"project_id": created["id"]})
     assert read["links"][0]["resource"]["title"] == "Tool file.txt"
-    tools.invoke(task, "lumen_project_unlink", {**args, "revision": 2}, uuid4())
-    assert tools.invoke(task, "lumen_project_read", {"project_id": created["id"]}, uuid4())["links"] == []
+    invoke(task, "lumen_project_unlink", {**args, "revision": 2})
+    assert invoke(task, "lumen_project_read", {"project_id": created["id"]})["links"] == []
     names = {r["name"] for r in tools.catalogue(task)}
     assert "lumen_project_create_item" not in names
     assert "workspace" not in tools.TOOLS["lumen_project_link"]["model"].model_fields
@@ -228,7 +228,7 @@ def test_paired_mcp_uses_same_collections_and_source_grants(monkeypatch, tmp_pat
 
 def test_long_project_notes_keep_structured_tool_results(monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "true")
-    from server import assistant_tools as tools, worker
+    from server import worker
     from server.db import connection
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
