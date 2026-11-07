@@ -2,10 +2,10 @@ from server.data_ownership import DataOwner
 from uuid import UUID, uuid4
 from fastapi import HTTPException
 from server import assistant_tools as tools
-from test_assistant_tools import task_for
 
 import pytest
 from test_auth import account
+from rust_tool_fixture import drive_tools as drive_tools, running as drive_task, invoke as drive_invoke
 from test_project_sync import paired
 from server.db import connection
 from server.files import immutable_file, _consumer_file
@@ -153,29 +153,29 @@ def test_share_follows_versions_without_revealing_app_data(monkeypatch, tmp_path
     assert reader.get(f"/api/files/{second['id']}/versions").status_code == 404
 
 
-def test_shared_files_feed_only_private_answers_and_recheck_device_rights(monkeypatch, tmp_path, isolated_database):
+def test_shared_files_feed_only_private_answers_and_recheck_device_rights(monkeypatch, tmp_path, isolated_database, drive_tools):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, who = account(); reader, recipient = account(); _, other = account()
     _, device = paired(reader, ["drive", "tasks", "artifacts"])
     file = create(who); create(who, "Hidden.txt")
     share = grant(owner,file,recipient)
-    task = task_for(recipient); task["tool_device_id"] = device["id"]
+    personal_task = task = drive_task(reader, recipient, device["id"])
     for name in ("lumen_drive_search","lumen_files_search"):
-        assert [row["id"] for row in tools.invoke(task,name,{},uuid4())] == [str(file["id"])]
+        assert [row["id"] for row in drive_invoke(task,name,{})] == [str(file["id"])]
     result = tools.invoke(task,"lumen_files_read",{"id":str(file["id"])},uuid4())
     assert "Shared content" in result["text"] and result["evidence"]["file_id"] == str(file["id"])
-    assert len(tools.invoke(task,"lumen_files_versions",{"id":str(file["id"])},uuid4())) == 1
+    assert len(drive_invoke(task,"lumen_files_versions",{"id":str(file["id"])})) == 1
     # Sharing a result with a second person must not inherit the first person's grant.
     from test_account_sync import share as shared_project
     shared=shared_project(recipient,other)
-    task['data_owner']=shared
-    assert tools.invoke(task,"lumen_files_search",{},uuid4()) == []
+    task=drive_task(reader, recipient, device['id'], shared)
+    assert drive_invoke(task,"lumen_files_search",{}) == []
     with pytest.raises(HTTPException) as denied:
         tools.invoke(task,"lumen_files_read",{"id":str(file["id"])},uuid4())
     assert denied.value.status_code == 403
     with connection() as db:
         db.execute('DELETE FROM project_collection_members WHERE project_id=%s AND user_id=%s',(shared.project_id,other['id']))
-        task['data_owner']=DataOwner(recipient['id'])
+        task=personal_task
         db.execute("UPDATE devices SET capabilities=ARRAY['tasks','artifacts']::text[] WHERE id=%s", (UUID(device["id"]),))
     with pytest.raises(HTTPException) as denied:
         tools.invoke(task,"lumen_files_read",{"id":str(file["id"])},uuid4())
@@ -183,7 +183,7 @@ def test_shared_files_feed_only_private_answers_and_recheck_device_rights(monkey
     with connection() as db:
         db.execute("UPDATE devices SET capabilities=ARRAY['tasks','artifacts','drive']::text[] WHERE id=%s", (UUID(device["id"]),))
     assert owner.delete(endpoint("file",file["id"])+"/"+share["id"],params={"revision":1}).status_code == 200
-    assert tools.invoke(task,"lumen_drive_search",{},uuid4()) == []
+    assert drive_invoke(task,"lumen_drive_search",{}) == []
     with pytest.raises(HTTPException):
         tools.invoke(task,"lumen_files_read",{"id":str(file["id"])},uuid4())
 

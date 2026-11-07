@@ -5,20 +5,19 @@ import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
 from test_auth import account
-from test_assistant_tools import task_for
+from rust_tool_fixture import drive_tools as drive_tools, running as drive_task, invoke as drive_invoke
 from test_project_sync import paired
 from server import assistant_tools as tools
 from server.db import connection
 from server.files import immutable_file
 
 
-def test_drive_search_shared_by_assistant_and_paired_desktop(monkeypatch, tmp_path, isolated_database):
+def test_drive_search_shared_by_assistant_and_paired_desktop(monkeypatch, tmp_path, isolated_database, drive_tools):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
     _, other = account()
     desktop, device = paired(owner, ["drive", "tasks"])
     denied, _ = paired(owner, ["artifacts", "tasks"])
-    workspace = DataOwner(user['id'])
 
     def create(name, who=user, **kwargs):
         return immutable_file(uuid4(), DataOwner(who['id']), who, name, b"never disclose this body", **kwargs)
@@ -36,11 +35,10 @@ def test_drive_search_shared_by_assistant_and_paired_desktop(monkeypatch, tmp_pa
         db.execute("UPDATE files SET folder_id=%s WHERE id=%s", (folder["id"], visible["id"]))
         db.execute("UPDATE files SET trashed=true WHERE id=%s", (trashed["id"],))
         db.execute("UPDATE files SET current=false WHERE id=%s", (old["id"],))
-    task = task_for(user)
-    task["tool_device_id"] = device["id"]
+    task = drive_task(owner, user, device["id"])
     names = {row["name"] for row in tools.catalogue(task)}
     assert "lumen_drive_search" in names and "lumen_files_search" not in names
-    result = tools.invoke(task, "lumen_drive_search", {"query": "100%_öl"}, uuid4())
+    result = drive_invoke(task, "lumen_drive_search", {"query": "100%_öl"})
     assert [row["id"] for row in result] == [str(visible["id"])]
     assert set(result[0]) == {"id", "name", "mime", "size", "version", "revision", "folder_id", "updated", "open_url", "download_url", "matches"}
     response = desktop.get("/bridge/drive/search", params={"query": "100%_öl"})
@@ -53,13 +51,13 @@ def test_drive_search_shared_by_assistant_and_paired_desktop(monkeypatch, tmp_pa
     for params in ({"offset": -1}, {"offset": 5001}, {"query": "x" * 201}):
         assert desktop.get("/bridge/drive/search", params=params).status_code == 422
         with pytest.raises(ValidationError):
-            tools.invoke(task, "lumen_drive_search", params, uuid4())
+            drive_invoke(task, "lumen_drive_search", params)
     with pytest.raises(ValidationError):
-        tools.invoke(task, "lumen_drive_search", {"workspace": str(other['id'])}, uuid4())
+        drive_invoke(task, "lumen_drive_search", {"workspace": str(other['id'])})
     # Paginate the same stable order through both public entry points.
     for i in range(51):
         create(f"Page {i:02d}.txt")
-    first = tools.invoke(task, "lumen_drive_search", {"query": "Page"}, uuid4())
+    first = drive_invoke(task, "lumen_drive_search", {"query": "Page"})
     second = desktop.get("/bridge/drive/search", params={"query": "Page", "offset": 50}).json()
     assert len(first) == 50 and len(second) == 1
     assert len({r["id"] for r in first + second}) == 51
@@ -70,10 +68,10 @@ def test_drive_search_shared_by_assistant_and_paired_desktop(monkeypatch, tmp_pa
         )
     assert desktop.get("/bridge/drive/search").status_code == 403
     with pytest.raises(HTTPException):
-        tools.invoke(task, "lumen_drive_search", {}, uuid4())
+        drive_invoke(task, "lumen_drive_search", {})
 
 
-def test_drive_links_open_existing_reader_without_granting_access(monkeypatch, tmp_path, isolated_database):
+def test_drive_links_open_existing_reader_without_granting_access(monkeypatch, tmp_path, isolated_database, drive_tools):
     from fastapi.testclient import TestClient
     from server.app import app
     from server import mcp
@@ -85,14 +83,14 @@ def test_drive_links_open_existing_reader_without_granting_access(monkeypatch, t
     _, device = paired(owner, ["drive", "tasks"])
     pdf = immutable_file(uuid4(), DataOwner(user['id']), user, "Grize.pdf",
                          b"%PDF-1.7\nSynthetic PDF fixture", mime="application/pdf")
-    task = task_for(user)
-    rows = tools.invoke(task, "lumen_drive_search", {"query": "Grize"}, uuid4())
+    task = drive_task(owner, user)
+    rows = drive_invoke(task, "lumen_drive_search", {"query": "Grize"})
     assert len(rows) == 1
     row = rows[0]
     identity = str(pdf["id"])
     assert row["open_url"] == f"/?app=reader&file={identity}"
     assert row["download_url"] == f"/api/files/{identity}/content"
-    assert tools.invoke(task, "lumen_files_search", {"query": "Grize"}, uuid4()) == rows
+    assert drive_invoke(task, "lumen_files_search", {"query": "Grize"}) == rows
     marker = mcp.caller.set(token_user(device["token"]))
     try:
         assert mcp.lumen_server_read("lumen_drive_search", {"query": "Grize"})["result"] == rows
@@ -106,22 +104,21 @@ def test_drive_links_open_existing_reader_without_granting_access(monkeypatch, t
     assert owner.get(row["download_url"]).content == b"%PDF-1.7\nSynthetic PDF fixture"
     with connection() as db:
         db.execute("UPDATE files SET trashed=true WHERE id=%s", (pdf["id"],))
-    assert tools.invoke(task, "lumen_drive_search", {"query": "Grize"}, uuid4()) == []
+    assert drive_invoke(task, "lumen_drive_search", {"query": "Grize"}) == []
     # Owners retain the existing ability to download their own trashed versions.
     assert stranger.get(row["download_url"]).status_code == 404
 
 
-def test_drive_links_available_through_native_engine_mcp(monkeypatch, tmp_path, isolated_database):
+def test_drive_links_available_through_native_engine_mcp(monkeypatch, tmp_path, isolated_database, drive_tools):
     import json
     from server import native_tools
-    from test_native_tools import running, rpc
+    from test_native_tools import rpc
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
     file = immutable_file(uuid4(), DataOwner(user['id']), user, "Native link.pdf", b"%PDF-1.7", mime="application/pdf")
     _, device = paired(client, ["tasks", "drive", "artifacts"])
-    task = running(client, user)
-    task["tool_device_id"] = device["id"]
+    task = drive_task(client, user, device["id"])
     with native_tools.binding(task, lambda: None) as native:
         names = {row["name"] for row in rpc(native, "tools/list").json()["result"]["tools"]}
         assert {"lumen_drive_search", "lumen_files_search"} <= names

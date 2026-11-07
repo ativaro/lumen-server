@@ -92,7 +92,7 @@ def result_sources(db, task, name, arguments, result):
     return references
 
 
-def tool(capability="tasks", *, private=False, writes=False, external=False):
+def tool(capability="tasks", *, private=False, writes=False, external=False, native=False):
     def register(fn):
         hints = get_type_hints(fn, include_extras=True)
         fields = {
@@ -101,7 +101,7 @@ def tool(capability="tasks", *, private=False, writes=False, external=False):
             if name not in ("task", "user", "call_id")
         }
         model = create_model(fn.__name__ + "Input", __config__=ConfigDict(extra="forbid"), **fields)
-        TOOLS[fn.__name__] = dict(fn=fn, model=model, capability=capability, private=private, writes=writes, external=external)
+        TOOLS[fn.__name__] = dict(fn=fn, model=model, capability=capability, native=native, private=private, writes=writes, external=external)
         return fn
 
     return register
@@ -221,8 +221,8 @@ def _invoke(task, name, arguments, call_id,delegated):
     user.update(delegated)
     permitted(task, spec, user)
     args = spec["model"].model_validate(arguments)
-    from . import rust_tools
-    if rust_tools.configured(name):
+    if spec["native"]:
+        from . import rust_tools
         result = rust_tools.execute(task, name, arguments, call_id)
         permitted(task, spec, principal(task))
     else:
@@ -463,20 +463,14 @@ def lumen_memory_forget(task, user, call_id, id: UUID, revision: Annotated[int, 
     )
 
 
-@tool("artifacts")
+@tool("artifacts", native=True)
 def lumen_files_search(task, user, call_id, query: Query = "", offset: Offset = 0):
     """Find Lumen Drive files by name or locally prepared content/OCR. Matches contain a short passage, source location and authenticated open_url. Content indexing is incremental; no match is not proof that unprepared documents lack the requested content. Results include metadata and authenticated open_url/download_url, not contents. Use lumen_files_read with a returned ID to read supported documents without an attachment. Present a found file as a Markdown link [name](open_url); use download_url only when a download is requested. Discovery grants no access beyond current file permissions."""
-    from .files import search
-
-    return search(user=user, query=query, offset=offset, destination=task["data_owner"])
 
 
-@tool("drive", private=True)
+@tool("drive", private=True, native=True)
 def lumen_drive_search(task, user, call_id, query: Query = "", offset: Offset = 0):
     """Search Lumen Drive names and locally prepared content/OCR across your accessible files and folders. Names use a case-insensitive literal match; content accepts search words or quoted phrases. Matches include source passages and page/sheet locations. Preparation is incremental; no match does not prove absence in unprepared content. Empty query lists files. Up to 50 results; increase offset by 50 for another page. Returns metadata and authenticated open_url/download_url, excluding trash, old versions and internal app files. Read a returned ID with lumen_files_read; supported PDFs, Office documents and text do not require an attachment. Present found files as Markdown links [name](open_url). Search never grants additional file access or enables synchronization."""
-    from .files import search
-
-    return search(user=user, query=query, offset=offset, destination=task["data_owner"])
 
 
 @tool("artifacts")
@@ -529,15 +523,9 @@ def lumen_files_describe(task,user,call_id,id:UUID,revision:Annotated[int,Field(
     return describe(user,lambda:lumen_files_read(task,user,call_id,id,revision=revision,page=page),question)
 
 
-@tool("artifacts")
+@tool("artifacts", native=True)
 def lumen_files_versions(task, user, call_id, id: UUID):
     """List versions of a server file across accessible content. Does not restore, overwrite or download anything."""
-    from .files import file_record, versions
-
-    from .context import ensure_file_audience
-    with connection(user["id"]) as db:
-        ensure_file_audience(db, file_record(id, user), task["data_owner"])
-    return versions(id, user)
 
 
 @tool()
@@ -1222,12 +1210,9 @@ def lumen_household_list(task, user, call_id, offset: Offset = 0):
     return list_entries(user=user, archived=False, offset=offset, destination=task["data_owner"])
 
 
-@tool("artifacts", private=True)
+@tool("artifacts", private=True, native=True)
 def lumen_storage_usage(task, user, call_id):
     """Show accessible file, knowledge, backup and cache usage. Reports sizes only; does not delete or clean anything."""
-    from .files import usage
-
-    return usage(user=user)
 
 
 @tool("inbox", private=True)
@@ -1812,21 +1797,14 @@ def lumen_calendar_propose(
     )
 
 
-@tool("artifacts")
+@tool("artifacts", native=True)
 def lumen_drive_folders(task, user, call_id):
     """List available Lumen Drive folders and their parent IDs in your account. Returns metadata only. Desktop Lumen Files is a separate app; this does not enable folder synchronization."""
-    from .files import list_folders
-
-    return list_folders(user=user, destination=task["data_owner"])
 
 
-@tool("artifacts", writes=True)
+@tool("artifacts", writes=True, native=True)
 def lumen_drive_create_folder(task, user, call_id, name: Title, parent_id: UUID | None = None):
     """Create an explicitly requested Lumen Drive folder in your account. Existing opted-in desktops receive it automatically. Does not move files or enable desktop synchronization."""
-    from .files import CreateFolder
-    from .drive_folders import create
-
-    return create(CreateFolder(id=call_id, name=name, parent_id=parent_id), user=user)
 
 
 @tool("drive", private=True, writes=True)
@@ -1847,45 +1825,20 @@ def lumen_drive_pdf_export(task,user,call_id,plan:ExportPlan):
     return dict(value,open_url=f"/?app=reader&file={value['file']['id']}")
 
 
-@tool("drive", private=True)
+@tool("drive", private=True, native=True)
 def lumen_drive_info(task,user,call_id,id:UUID):
     """Inspect current Drive file metadata, metadata revision and source version before editing/copying. Does not read content, grant rights or modify anything. Original links require authentication."""
-    from .files import file_record, public_file, user_file
-    from .context import ensure_file_audience
-    row=file_record(id,user)
-    user_file(row)
-    with connection(user['id']) as db:
-        ensure_file_audience(db,row,task['data_owner'])
-        from .files import mobile_folder_access
-        mobile_folder_access(db,user,row['data_owner'],row['folder_id'])
-    return dict(public_file(row),open_url=f"/?app=reader&file={id}")
 
 
-@tool("drive", private=True, writes=True)
+@tool("drive", private=True, writes=True, native=True)
 def lumen_drive_edit(task,user,call_id,id:UUID,revision:Annotated[int,Field(ge=1)],
                      action:Literal['rename','move','trash','restore'],name:Title|None=None,folder_id:UUID|None=None):
     """Apply exactly the requested Drive rename, move, trash or restore at its current metadata revision. Inspect with lumen_drive_info first. Move uses folder_id (null is the root); rename needs name. Trash is recoverable; never deletes file bytes. Does not grant access or execute content."""
-    from .files import FileEdit,edit_file,file_record
-    from .context import ensure_file_audience
-    row=file_record(id,user)
-    with connection(user['id']) as db:
-        ensure_file_audience(db,row,task['data_owner'])
-    if action=='rename' and name is None:
-        raise HTTPException(422,'Der neue Dateiname fehlt.')
-    return edit_file(id,FileEdit(revision=revision,name=name if action=='rename' else row['name'],
-        folder_id=folder_id if action=='move' else row['folder_id'],
-        trashed=action=='trash' if action in ('trash','restore') else row['trashed']),user)
 
 
-@tool("drive", private=True, writes=True)
+@tool("drive", private=True, writes=True, native=True)
 def lumen_drive_copy(task,user,call_id,id:UUID,revision:Annotated[int,Field(ge=1)],name:Title,folder_id:UUID|None=None):
     """Copy one explicitly requested current Drive original to a new personal Drive file (up to 512 MiB). Use current metadata revision from lumen_drive_info and an explicit destination name. Existing names are never overwritten; no access rights are copied. The original is unchanged. A call is idempotent under its tool receipt."""
-    from .files import FileCopy,copy_file,file_record
-    from .context import ensure_file_audience
-    row=file_record(id,user)
-    with connection(user['id']) as db:
-        ensure_file_audience(db,row,task['data_owner'])
-    return copy_file(id,FileCopy(operation_id=call_id,revision=revision,name=name,folder_id=folder_id),user)
 
 
 @tool(private=True)

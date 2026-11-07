@@ -5,14 +5,14 @@ from uuid import uuid4
 import pytest
 
 from test_auth import account
-from test_account_assistant_context import legacy_content, task_for
-from server import assistant_tools
+from rust_tool_fixture import drive_tools as drive_tools, running as drive_task, invoke as drive_invoke
+from test_account_assistant_context import legacy_content
 from server.db import connection
 
 pytestmark = pytest.mark.usefixtures("isolated_database")
 
 
-def test_empty_legacy_conversation_scope_does_not_hide_accessible_drive_files():
+def test_empty_legacy_conversation_scope_does_not_hide_accessible_drive_files(drive_tools):
     client, user = account()
     _, owner = account()
     _, stranger = account()
@@ -34,22 +34,22 @@ def test_empty_legacy_conversation_scope_does_not_hide_accessible_drive_files():
     expected = {str(personal_id), str(shared_id)}
     assert {row["id"] for row in client.get("/api/files").json()} == expected
     for destination in (DataOwner(user['id']), old_conversation_storage):
-        task = task_for(user, destination)
+        task = drive_task(client, user, destination=destination)
         for name in ("lumen_drive_search", "lumen_files_search"):
-            rows = assistant_tools.invoke(task, name, {}, uuid4())
+            rows = drive_invoke(task, name, {})
             assert {row["id"] for row in rows} == expected
             assert all("text" not in row and "workspace_id" not in row for row in rows)
 
     # A conversation shared with another reader must not reveal the user's private files.
-    shared_task = task_for(user, shared)
     with connection() as db:
         db.execute("UPDATE project_collection_members SET role='editor' WHERE project_id=(%s::lumen_data_owner).project_id AND user_id=%s",
                    (shared, user["id"]))
-    rows = assistant_tools.invoke(shared_task, "lumen_files_search", {}, uuid4())
+    shared_task = drive_task(client, user, destination=shared)
+    rows = drive_invoke(shared_task, "lumen_files_search", {})
     assert [row["id"] for row in rows] == [str(shared_id)]
 
     # Revocation affects the next lookup, even for the resumed historical conversation.
     with connection() as db:
         db.execute("DELETE FROM project_collection_members WHERE project_id=(%s::lumen_data_owner).project_id AND user_id=%s", (shared, user["id"]))
-    rows = assistant_tools.invoke(task_for(user, old_conversation_storage), "lumen_drive_search", {}, uuid4())
+    rows = drive_invoke(drive_task(client, user, destination=old_conversation_storage), "lumen_drive_search", {})
     assert [row["id"] for row in rows] == [str(personal_id)]

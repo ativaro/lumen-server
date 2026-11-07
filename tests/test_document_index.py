@@ -9,6 +9,7 @@ from server import context, document_index as index
 from server.db import connection
 from server.files import immutable_file
 from test_auth import account
+from rust_tool_fixture import drive_tools as drive_tools, running as drive_task, invoke as drive_invoke
 
 
 def test_prepared_chunks_are_reused_and_hide_after_revocation_or_source_change(
@@ -139,9 +140,8 @@ def test_content_search_preview_settings_and_source_changes(isolated_database):
     assert client.get(path).status_code == 404
 
 
-def test_mobile_drive_alone_can_search_read_and_preview_but_not_photos(isolated_database):
+def test_mobile_drive_alone_can_search_read_and_preview_but_not_photos(isolated_database, drive_tools):
     from server import assistant_tools
-    from server.data_ownership import DataOwner
 
     owner, user = account()
     public = immutable_file(uuid4(), user["data_owner"], user, "Readable.txt", b"ALPINE CONTRACT")
@@ -152,6 +152,7 @@ def test_mobile_drive_alone_can_search_read_and_preview_but_not_photos(isolated_
     )
     assert response.status_code == 200, response.text
     device = owner.post("/api/devices", json={"name": "Drive-only Mobile"}).json()
+    task = drive_task(owner, user, device["id"])
     with connection() as db:
         db.execute("UPDATE files SET folder_id=%s WHERE id=%s", (folder["id"], secret["id"]))
         db.execute(
@@ -162,21 +163,13 @@ def test_mobile_drive_alone_can_search_read_and_preview_but_not_photos(isolated_
             "UPDATE sessions SET device_id=%s WHERE user_id=%s AND csrf=%s",
             (device["id"], user["id"], owner.headers["X-Lumen-CSRF"]),
         )
-    task = dict(
-        id=uuid4(),
-        actor_id=user["id"],
-        data_owner=DataOwner(user["id"]),
-        generation=1,
-        attachments=[],
-        tool_device_id=device["id"],
-    )
     names = {r["name"] for r in assistant_tools.catalogue(task)}
     assert {"lumen_files_read", "lumen_files_search", "lumen_drive_search"} <= names
-    found = assistant_tools.invoke(task, "lumen_drive_search", {"query": "Readable"}, uuid4())
+    found = drive_invoke(task, "lumen_drive_search", {"query": "Readable"})
     assert [r["id"] for r in found] == [str(public["id"])]
     value = assistant_tools.invoke(task, "lumen_files_read", {"id": str(public["id"])}, uuid4())
     assert value["text"] == "ALPINE CONTRACT"
-    assert assistant_tools.invoke(task, "lumen_drive_search", {"query": "Photo"}, uuid4()) == []
+    assert drive_invoke(task, "lumen_drive_search", {"query": "Photo"}) == []
     with pytest.raises(HTTPException) as denied:
         assistant_tools.invoke(task, "lumen_files_read", {"id": str(secret["id"])}, uuid4())
     assert denied.value.status_code == 403

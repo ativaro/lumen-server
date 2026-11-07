@@ -223,9 +223,10 @@ it never listens on a network socket. A task call contains only its saved task I
 receipt ID and generation. Identity, destination, tool, parameters and automation
 origin come from that receipt/task, under RLS and live lease/device checks. The
 Python dispatcher still owns unported origin/policy checks and retains their
-fences. Its operator-only `LUMEN_RUST_TOOL_BINARY` selects this qualified source
-path; an installed-binary failure never retries the Python function. Packaging
-and the final removal of the old tool bodies are not yet complete.
+fences. Both API and worker use the packaged `/usr/local/bin/lumen-backend`
+(`LUMEN_RUST_TOOL_BINARY` overrides its absolute path in local tests). These
+nine registrations keep their schemas and descriptions only. A native failure
+never retries the write in Python.
 
 The existing read-only MCP catalogue has no queued task. Its separate local
 reader envelope uses the authenticated caller's saved device and a fixed read
@@ -336,9 +337,7 @@ Name folding uses the existing PostgreSQL 18 `casefold` with `pg_unicode_fast`
 ([documented behavior](https://www.postgresql.org/docs/18/functions-string.html));
 Stage/Prod already run the pinned PostgreSQL 18.3 image. No new dependency/schema.
 
-R08 remains open: nine inventoried internal agent tools, decoder packaging,
-installed writable-mount qualification
-and scoped cutover. The previous subtask list omitted these inventoried entries.
+R08 remains open for installed writable-mount qualification, rollback and scoped cutover. The previous subtask list omitted these inventoried entries.
 The live R06 image and GET-only routing remain unchanged. No schema/data migration
 or broad `/api/files` routing is authorized by this local qualification alone.
 
@@ -353,9 +352,10 @@ requests, and rechecks paired-device authority before and after extraction. It
 uses the existing credential-free `resource_portion_worker.py` sandbox; the
 library runtime is not claimed to be rewritten or removed. The operator supplies
 `LUMEN_READER_PYTHON` and `LUMEN_READER_WORKER` as absolute paths (defaults:
-`/usr/local/bin/python3`, `/app/server/resource_portion_worker.py`). The current
-Rust-only image does not yet contain that decoder runtime; do not route this
-endpoint until the packaged image is qualified.
+`/usr/local/bin/python3`, `/app/server/resource_portion_worker.py`). The packaged image carries the isolated decoder, hash-locked Pillow/PDFium,
+Tesseract (German/English) and HEIC/JXL libraries. Fifteen real formats plus
+parallel OCR, protected/corrupt PDFs and device revocation passed over HTTP
+with a read-only root and a 512 MiB limit.
 
 Sixteen HTTP/process cases pass: all nine modern Office formats, PDF, text and
 real PNG OCR, Unicode portions, protected/broken files, device revocation during

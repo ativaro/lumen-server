@@ -10,25 +10,6 @@ from fastapi import HTTPException
 
 from .db import connection
 
-NAMES = frozenset(
-    (
-        "lumen_files_search",
-        "lumen_drive_search",
-        "lumen_drive_folders",
-        "lumen_storage_usage",
-        "lumen_drive_create_folder",
-        "lumen_files_versions",
-        "lumen_drive_info",
-        "lumen_drive_edit",
-        "lumen_drive_copy",
-    )
-)
-
-
-def configured(name):
-    return name in NAMES and bool(os.environ.get("LUMEN_RUST_TOOL_BINARY"))
-
-
 def execute(task, name, arguments, call_id):
     from .desktop_app_tasks import lock
     from .service_tasks import guard
@@ -55,7 +36,7 @@ def execute(task, name, arguments, call_id):
 
 
 def _run(name, invocation):
-    binary = Path(os.environ["LUMEN_RUST_TOOL_BINARY"])
+    binary = Path(os.environ.get("LUMEN_RUST_TOOL_BINARY", "/usr/local/bin/lumen-backend"))
     if not binary.is_absolute():
         raise RuntimeError("The native tool executable must be an absolute operator path")
     env = {

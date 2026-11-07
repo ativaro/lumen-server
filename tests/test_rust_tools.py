@@ -1,8 +1,6 @@
 """Actual local worker boundary with persisted tasks, receipts and account isolation."""
 
 import json
-import os
-from pathlib import Path
 import subprocess
 import time
 from uuid import uuid4
@@ -17,45 +15,15 @@ from test_auth import account
 from test_drive_sharing import create, grant
 from test_project_sync import paired
 from test_rust_access import rust_test_database_url
+from rust_tool_fixture import drive_tools as drive_tools, running, receipt
 from test_desktop_app_tasks import environment as environment
 from test_compose_pdf_jobs import ready as ready
 
 
 @pytest.fixture
-def native(monkeypatch, tmp_path):
-    root = Path(__file__).resolve().parents[1]
-    subprocess.run(
-        ["cargo", "build", "--locked", "--quiet", "--manifest-path", str(root / "rust/Cargo.toml")],
-        check=True,
-        timeout=180,
-    )
-    target = Path(os.environ.get("CARGO_TARGET_DIR", root / "rust/target")) / "debug/lumen-backend"
-    monkeypatch.setenv("LUMEN_DATABASE_URL", rust_test_database_url())
+def native(drive_tools, monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
-    return target
-
-
-def running(client, user, device=None, destination=None):
-    response = client.post(
-        "/api/tasks", json=dict(prompt="Synthetic file tool contract", idempotency_key=str(uuid4()))
-    )
-    response.raise_for_status()
-    identity = response.json()["id"]
-    with connection(user["id"]) as db:
-        return db.execute(
-            "UPDATE tasks SET state='running',generation=1,lease_until=now()+interval '2 minutes',tool_device_id=%s,data_owner=%s WHERE id=%s RETURNING *",
-            (device, destination or user["data_owner"], identity),
-        ).fetchone()
-
-
-def receipt(task, name, arguments):
-    identity = uuid4()
-    with connection(task["actor_id"]) as db:
-        db.execute(
-            "INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments) VALUES(%s,%s,%s,%s,%s,%s)",
-            (identity, task["id"], task["data_owner"], task["actor_id"], name, Jsonb(arguments)),
-        )
-    return identity
+    return drive_tools
 
 
 def direct(binary, job, call, **changes):
@@ -83,14 +51,14 @@ def test_search_parity_and_receipt_dispatch(native, monkeypatch, name):
     task = running(client, user)
     for arguments in ({}, {"query": "%_"}, {"query": "missing"}, {"offset": 50}):
         call = receipt(task, name, arguments)
-        expected = tools.invoke(task, name, arguments, call)
+        from fastapi.encoders import jsonable_encoder
+        from server.files import search
+        expected = jsonable_encoder(search(user=user, destination=task["data_owner"], query=arguments.get("query", ""), offset=arguments.get("offset", 0)))
         before = time.monotonic()
         result = direct(native, task, call)
         assert time.monotonic() - before < 2, "Local tool boundary exceeds the page interaction budget"
         assert result == {"result": expected}
-        with monkeypatch.context() as enabled:
-            enabled.setenv("LUMEN_RUST_TOOL_BINARY", str(native))
-            assert tools.invoke(task, name, arguments, call) == expected
+        assert tools.invoke(task, name, arguments, call) == expected
     assert {row["id"] for row in direct(native, task, receipt(task, name, {}))["result"]} == {
         str(own["id"]),
         str(shared["id"]),
@@ -346,11 +314,14 @@ def test_mcp_read_uses_native_device_authority_without_fake_tasks(native, monkey
             "lumen_storage_usage": {},
             "lumen_drive_folders": {},
         }
-        expected = {name: mcp.lumen_server_read(name, args) for name, args in names.items()}
         with connection() as db:
             before = db.execute("SELECT count(*) n FROM tasks").fetchone()["n"]
         monkeypatch.setenv("LUMEN_RUST_TOOL_BINARY", str(native))
-        assert {name: mcp.lumen_server_read(name, args) for name, args in names.items()} == expected
+        results = {name: mcp.lumen_server_read(name, args)["result"] for name, args in names.items()}
+        for name in ("lumen_files_search", "lumen_drive_search", "lumen_files_versions"):
+            assert [r["id"] for r in results[name]] == [str(file["id"])]
+        assert results["lumen_drive_info"]["id"] == str(file["id"])
+        assert results["lumen_drive_folders"] == [] and results["lumen_storage_usage"]
         with pytest.raises(HTTPException):
             mcp.lumen_server_read("lumen_drive_create_folder", {"name": "No write"})
         forged = {
