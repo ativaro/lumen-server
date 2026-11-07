@@ -287,3 +287,31 @@ pub(crate) async fn read(
     tx.commit().await?;
     Ok(Json(row))
 }
+
+pub(crate) async fn actions(
+    State(db): State<Database>,
+    Path(project): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    reject_retired_scope(&uri)?;
+    let project = project.parse::<Uuid>().map_err(|_| invalid())?;
+    let Query(params) =
+        Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid())?;
+    let offset = project_collections::offset(params.get("offset"))?;
+    let mut tx = project_collections::begin(&db, &headers, &Method::GET, &uri).await?;
+    project_collections::current(&mut tx, project).await?;
+    if !tx.project_code_access().await? {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Diese Gerätefähigkeit ist nicht freigegeben.",
+        ));
+    }
+    let mut items:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',title,'kind',kind,'description',description,'revision',revision) FROM code_library WHERE kind IN ('tool','automation') AND NOT archived ORDER BY lower(title),id LIMIT 101 OFFSET $1").bind(offset).fetch_all(tx.connection()).await?;
+    let next = (items.len() > 100).then_some(offset + 100);
+    items.truncate(100);
+    tx.commit().await?;
+    Ok(Json(
+        json!({"items":items.into_iter().map(|v|v.0).collect::<Vec<_>>(),"next":next}),
+    ))
+}

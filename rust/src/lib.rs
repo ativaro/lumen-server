@@ -84,3 +84,7 @@ mod project_runs;
 
 mod notification_delivery;
 mod project_reminders;
+
+mod project_file_updates;
+
+mod project_watch;

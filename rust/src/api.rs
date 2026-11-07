@@ -91,6 +91,20 @@ pub fn router(database: Database) -> Router {
                 .head(not_allowed),
         )
         .route(
+            "/api/project-collections/{project}/tasks/actions",
+            get(crate::project_tasks::actions).head(not_allowed),
+        )
+        .route(
+            "/api/projects/{project}/watch",
+            get(crate::project_watch::configuration).head(not_allowed),
+        )
+        .route(
+            "/api/project-collections/{project}/conversations/{turn}/file-updates",
+            get(crate::project_file_updates::read)
+                .post(crate::project_file_updates::choose)
+                .head(not_allowed),
+        )
+        .route(
             "/api/project-collections/{identity}/tasks/{item}/reminder",
             axum::routing::put(crate::project_reminders::set),
         )

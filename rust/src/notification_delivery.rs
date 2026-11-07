@@ -135,6 +135,26 @@ pub(crate) async fn schedule(
     Ok(())
 }
 
+pub(crate) fn quiet(
+    zone: &str,
+    start: i8,
+    end: i8,
+    point: Timestamp,
+) -> Result<Timestamp, ApiError> {
+    due(
+        &Delivery {
+            timezone: zone.into(),
+            quiet_from: start,
+            quiet_until: end,
+            modes: HashMap::from([("review".into(), Mode::Immediate)]),
+            ..Default::default()
+        },
+        "review",
+        point,
+    )
+    .map(|(_, time)| time)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
