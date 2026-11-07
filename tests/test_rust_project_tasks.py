@@ -164,3 +164,61 @@ def test_project_window_task_code_grant_is_current(rust_server):
     body['done']=True
     saved=rust_server.put(path,headers=auth(window),json=body)
     assert saved.status_code==200 and saved.json()['done'],saved.text
+
+
+def test_project_overview_has_same_flat_metadata_and_independent_sources(rust_server):
+    from test_projects import create as planned, save
+    owner,user=account()
+    reader,person=account()
+    project=collection(owner)['id']
+    path='/api/projects/'+project
+    empty=rust_server.get(path,headers=auth(owner))
+    assert empty.status_code==200,empty.text
+    assert empty.json()==owner.get(path).json()
+    parent=planned(owner,project,project,'Section')
+    item=planned(owner,project,parent['id'],'Analysis','analysis')
+    note=owner.post('/api/documents',json={'title':'Source','body':'Never include this body','ai_allowed':True}).json()
+    changed=save(owner,project,item,attachments=[{'id':note['id'],'kind':'note','revision':note['revision'],'mode':'reference'}])
+    assert changed.status_code==200,changed.text
+    with connection() as db:
+        db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'reader')",(project,person['id']))
+    owner.post('/api/project-collections/'+project+'/links',json={'revision':owner.get('/api/project-collections/'+project).json()['project']['revision'],'kind':'note','resource_id':note['id']}).raise_for_status()
+    for client in (owner,reader):
+        actual=rust_server.get(path,headers=auth(client))
+        assert actual.status_code==200,actual.text
+        assert actual.json()==client.get(path).json()
+        assert 'Never include this body' not in actual.text
+    from test_project_sync import paired
+    native,_=paired(owner,['projects'])
+    snapshot=rust_server.get('/bridge/projects/'+project,headers=dict(native.headers))
+    assert snapshot.status_code==200,snapshot.text
+    assert snapshot.json()==native.get('/bridge/projects/'+project).json()
+
+
+def test_project_overview_full_page_budget(rust_server, record_property):
+    import json
+    import time
+    from psycopg.types.json import Jsonb
+    owner,user=account()
+    project=collection(owner)['id']
+    first=task(owner,project)
+    note=owner.post('/api/documents',json={'title':'Common source','body':'not transmitted','ai_allowed':True}).json()
+    refs=[{'id':note['id'],'kind':'note','revision':note['revision'],'mode':'reference','title':'Common source'}]
+    with connection() as db:
+        db.execute("UPDATE project_items SET attachments=%s WHERE id=%s",(Jsonb(refs),first['id']))
+        db.execute("INSERT INTO project_items(id,project_id,parent_id,kind,title,attachments) SELECT gen_random_uuid(),%s,%s,'manual','Large project '||n::text,%s FROM generate_series(1,998)n",(project,project,Jsonb(refs)))
+    path='/api/projects/'+project
+    timings=[]
+    for _ in range(6):
+        started=time.monotonic()
+        response=rust_server.get(path,headers=auth(owner))
+        timings.append(time.monotonic()-started)
+        assert response.status_code==200,response.text[:200]
+    started=time.monotonic()
+    expected=owner.get(path)
+    baseline=time.monotonic()-started
+    assert expected.status_code==200,expected.text[:200]
+    assert response.json()==expected.json()
+    assert len(response.json()['items'])==999 and 'not transmitted' not in response.text
+    record_property('project_full_page_profile',json.dumps({'items':999,'references':999,'native_ms':[round(x*1000,2) for x in timings],'python_ms':round(baseline*1000,2),'environment':'local HTTP debug binary; UI/WAN excluded'}))
+    assert max(timings)<2.0

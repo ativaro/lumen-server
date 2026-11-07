@@ -134,7 +134,13 @@ pub fn router(database: Database) -> Router {
         )
         .route(
             "/bridge/projects/{identity}",
-            axum::routing::post(crate::project_collections::create_paired),
+            get(crate::project_view::overview)
+                .post(crate::project_collections::create_paired)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/projects/{project}",
+            get(crate::project_view::overview).head(not_allowed),
         )
         .route(
             "/bridge/projects",

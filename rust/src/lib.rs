@@ -67,6 +67,7 @@ mod project_links;
 mod project_members;
 mod project_sources;
 mod project_tasks;
+mod project_view;
 pub mod queue;
 mod reader_marks;
 mod task_read;

@@ -168,9 +168,19 @@ pub(crate) async fn insert(
 
 pub(crate) async fn public(
     tx: &mut RequestTransaction,
-    mut row: SqlJson<Value>,
+    row: SqlJson<Value>,
 ) -> Result<Value, ApiError> {
-    let refs = row.0["attachments"].as_array().cloned().unwrap_or_default();
+    public_many(tx, vec![row]).await?.pop().ok_or_else(invalid)
+}
+
+pub(crate) async fn public_many(
+    tx: &mut RequestTransaction,
+    mut rows: Vec<SqlJson<Value>>,
+) -> Result<Vec<Value>, ApiError> {
+    let refs = rows
+        .iter()
+        .flat_map(|r| r.0["attachments"].as_array().into_iter().flatten().cloned())
+        .collect::<Vec<_>>();
     if !refs.is_empty() {
         let regular = refs
             .iter()
@@ -210,40 +220,49 @@ pub(crate) async fn public(
         } else {
             HashMap::new()
         };
-        row.0["attachments"] = Value::Array(
-            refs.into_iter()
-                .map(|mut r| {
-                    let id = r["id"].as_str().and_then(|s| s.parse::<Uuid>().ok());
-                    let kind = r["kind"].as_str().unwrap_or_default();
-                    let title = id.and_then(|id| match kind {
-                        "photo" => photos.get(&id).cloned(),
-                        "conversation" => conversations
-                            .get(&id)
-                            .filter(|(_, revision)| {
-                                Some(i64::from(*revision)) == r["revision"].as_i64()
-                            })
-                            .map(|(title, _)| title.clone()),
-                        _ => sources
-                            .get(&(kind.to_owned(), id))
-                            .filter(|v| kind != "file" || v["id"] == r["id"])
-                            .and_then(|v| v["title"].as_str())
-                            .map(str::to_owned),
-                    });
-                    r["available"] = title.is_some().into();
-                    r["title"] = title
-                        .unwrap_or_else(|| "Inhalt nicht mehr verfügbar".into())
-                        .into();
-                    r
-                })
-                .collect(),
-        );
-    }
-    if let Some(fields) = row.0.as_object_mut() {
-        for key in ["code_entry_id", "code_revision", "last_action"] {
-            fields.remove(key);
+        for row in &mut rows {
+            let current = row.0["attachments"].as_array().cloned().unwrap_or_default();
+            row.0["attachments"] = Value::Array(
+                current
+                    .into_iter()
+                    .map(|mut r| {
+                        let id = r["id"].as_str().and_then(|s| s.parse::<Uuid>().ok());
+                        let kind = r["kind"].as_str().unwrap_or_default();
+                        let title = id.and_then(|id| match kind {
+                            "photo" => photos.get(&id).cloned(),
+                            "conversation" => conversations
+                                .get(&id)
+                                .filter(|(_, revision)| {
+                                    Some(i64::from(*revision)) == r["revision"].as_i64()
+                                })
+                                .map(|(title, _)| title.clone()),
+                            _ => sources
+                                .get(&(kind.to_owned(), id))
+                                .filter(|v| kind != "file" || v["id"] == r["id"])
+                                .and_then(|v| v["title"].as_str())
+                                .map(str::to_owned),
+                        });
+                        r["available"] = title.is_some().into();
+                        r["title"] = title
+                            .unwrap_or_else(|| "Inhalt nicht mehr verfügbar".into())
+                            .into();
+                        r
+                    })
+                    .collect(),
+            );
         }
     }
-    Ok(crate::drive::public_row(row))
+    Ok(rows
+        .into_iter()
+        .map(|mut row| {
+            if let Some(fields) = row.0.as_object_mut() {
+                for key in ["code_entry_id", "code_revision", "last_action"] {
+                    fields.remove(key);
+                }
+            }
+            crate::drive::public_row(row)
+        })
+        .collect())
 }
 
 pub(crate) async fn create(
