@@ -57,6 +57,18 @@ impl IntoResponse for Error {
 pub fn router(database: Database) -> Router {
     Router::new()
         .route("/readyz", get(ready))
+        .route(
+            "/api/photos",
+            get(crate::photo_catalog::library).head(not_allowed),
+        )
+        .route(
+            "/api/photos/{identity}/{kind}",
+            get(crate::file_content::photo).head(not_allowed),
+        )
+        .route(
+            "/api/photos/thumbnails",
+            get(crate::photo_batches::batch).head(not_allowed),
+        )
         .route("/api/me", get(me).head(not_allowed))
         .route(
             "/bridge/drive/documents/read",

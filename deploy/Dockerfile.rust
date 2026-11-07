@@ -1,3 +1,10 @@
+FROM golang:1.26.9-bookworm@sha256:d9c68c2c51161e12fd77e4c6320687c9cd86e1af1e3ad6e6cd63ff970641453c AS photos-build
+WORKDIR /build
+COPY media-tools/go.mod media-tools/go.sum ./
+RUN go mod download && go mod verify
+COPY media-tools/main.go media-tools/main_test.go ./
+RUN go test ./... && CGO_ENABLED=0 go build -trimpath -ldflags=-s -o /lumen-media .
+
 FROM rust:1.99.1-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd AS build
 WORKDIR /build
 COPY LICENSE ./LICENSE
@@ -26,6 +33,8 @@ COPY server/__init__.py server/resource_portion_worker.py server/document_reader
     server/photo_formats.py server/photo_exec.py /app/server/
 COPY licenses/python/pillow /usr/share/lumen/licenses/python/pillow
 COPY licenses/python/pypdfium2 /usr/share/lumen/licenses/python/pypdfium2
+COPY --from=photos-build /lumen-media /usr/local/bin/lumen-media
+COPY licenses/media-tools /usr/share/lumen/licenses/media-tools
 COPY --from=build /build/rust/target/release/lumen-backend /usr/local/bin/lumen-backend
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /rust-notices /usr/share/lumen/licenses/rust-standard-library

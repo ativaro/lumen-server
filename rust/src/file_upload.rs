@@ -719,40 +719,14 @@ pub(crate) fn public(mut row: Value) -> Value {
 }
 pub(crate) fn photo_mime(name: &str, declared: &str) -> Option<&'static str> {
     let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();
-    let expected = match ext.as_str() {
-        "jpg" | "jpeg" => "image/jpeg",
-        "png" => "image/png",
-        "gif" => "image/gif",
-        "bmp" => "image/bmp",
-        "tif" | "tiff" => "image/tiff",
-        "webp" => "image/webp",
-        "heic" => "image/heic",
-        "heif" => "image/heif",
-        "avif" => "image/avif",
-        "jxl" => "image/jxl",
-        "dng" => "image/x-adobe-dng",
-        "cr2" => "image/x-canon-cr2",
-        "cr3" => "image/x-canon-cr3",
-        "nef" => "image/x-nikon-nef",
-        "arw" => "image/x-sony-arw",
-        "raf" => "image/x-fuji-raf",
-        "orf" => "image/x-olympus-orf",
-        "rw2" => "image/x-panasonic-rw2",
-        "mp4" | "m4v" => "video/mp4",
-        "mov" => "video/quicktime",
-        "webm" => "video/webm",
-        "avi" => "video/x-msvideo",
-        "mkv" => "video/x-matroska",
-        _ => return None,
-    };
-    let actual = match declared {
-        "image/x-ms-bmp" => "image/bmp",
-        "image/x-tiff" => "image/tiff",
-        "image/dng" | "image/x-dng" => "image/x-adobe-dng",
-        "image/x-fujifilm-raf" => "image/x-fuji-raf",
-        "video/x-m4v" => "video/mp4",
-        v => v,
-    };
+    let expected = crate::photo_catalog::FORMATS
+        .iter()
+        .find(|(suffix, _)| suffix[1..] == ext)?
+        .1;
+    let actual = crate::photo_catalog::ALIASES
+        .iter()
+        .find(|(alias, _)| *alias == declared)
+        .map_or(declared, |pair| pair.1);
     (matches!(actual, "" | "application/octet-stream")
         || actual == expected
         || (matches!(actual, "image/heic" | "image/heif")

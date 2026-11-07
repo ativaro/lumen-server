@@ -158,6 +158,48 @@ impl RequestTransaction {
             header: row.try_get("header")?,
         })
     }
+    /// Resolve backend headers for the RLS-visible variant IDs, not client-provided paths.
+    pub(crate) async fn photo_locations(
+        &mut self,
+        ids: &[Uuid],
+    ) -> Result<std::collections::HashMap<Uuid, crate::file_storage::Location>, Error> {
+        if ids.len() > 32 {
+            return Err(Error::Scope);
+        }
+        let locators=sqlx::query("SELECT id,storage_target,coalesce(storage_key,id::text) AS key FROM files WHERE id=ANY($1) AND purpose='photo_preview'").bind(ids).fetch_all(self.connection()).await?;
+        let mut files = Vec::<Uuid>::new();
+        let mut targets = Vec::<String>::new();
+        let mut keys = Vec::<String>::new();
+        for r in locators {
+            files.push(r.try_get("id")?);
+            targets.push(r.try_get("storage_target")?);
+            keys.push(r.try_get("key")?);
+        }
+        if files.len() != ids.len() {
+            return Err(Error::FileScope);
+        }
+        sqlx::query("RESET ROLE").execute(self.connection()).await?;
+        let rows=sqlx::query("SELECT a.*,t.kind,t.checked_at IS NOT NULL AS checked,t.config_cipher,o.header FROM unnest($1::uuid[],$2::text[],$3::text[]) a(id,target,key) JOIN storage_targets t ON t.id=a.target LEFT JOIN storage_objects o ON o.target_id=a.target AND o.key=a.key")
+          .bind(&files).bind(&targets).bind(&keys).fetch_all(self.connection()).await?;
+        sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(self.connection())
+            .await?;
+        rows.into_iter()
+            .map(|r| {
+                Ok((
+                    r.try_get("id")?,
+                    crate::file_storage::Location {
+                        target: r.try_get("target")?,
+                        key: r.try_get("key")?,
+                        kind: r.try_get("kind")?,
+                        checked: r.try_get("checked")?,
+                        config: r.try_get("config_cipher")?,
+                        header: r.try_get("header")?,
+                    },
+                ))
+            })
+            .collect()
+    }
     /// Only the visible Code result's associated project may cross this private lookup.
     pub(crate) async fn lock_file_result_project(&mut self, project: Uuid) -> Result<bool, Error> {
         let visible: bool =

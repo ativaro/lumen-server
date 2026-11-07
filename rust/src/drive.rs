@@ -153,7 +153,7 @@ pub(crate) async fn browse(
 
 pub(crate) fn public_row(SqlJson(mut row): SqlJson<Value>) -> Value {
     // PostgreSQL trims fractional trailing zeros; the existing JSON contract keeps six digits.
-    for key in ["created", "updated"] {
+    for key in ["created", "updated", "processed_at"] {
         if let Some(Value::String(value)) = row.get_mut(key)
             && let Some(dot) = value.find('.')
             && let Some(digits) = value[dot + 1..].find(['+', '-', 'Z'])

@@ -61,6 +61,7 @@ struct Reader {
     headers: HeaderMap,
     identity: Uuid,
     bridge: bool,
+    photo: Option<String>,
 }
 impl Reader {
     async fn inspect(
@@ -69,6 +70,10 @@ impl Reader {
     ) -> Result<(Value, bool, Option<Uuid>, Option<Location>), ApiError> {
         let mut request = if self.bridge {
             self.database.begin_device(&self.headers, "drive").await?
+        } else if self.photo.is_some() {
+            self.database
+                .begin(&self.headers, &Method::GET, Scope::Area("photos"))
+                .await?
         } else {
             self.database
                 .begin(
@@ -78,6 +83,29 @@ impl Reader {
                 )
                 .await?
         };
+        if let Some(kind) = &self.photo {
+            let mut v = crate::photo_media::snapshot(
+                &mut request,
+                &[self.identity],
+                kind,
+                self.database.origin(),
+            )
+            .await?
+            .remove(&self.identity)
+            .ok_or(crate::photo_media::MISSING)?;
+            let location = if storage {
+                Some(request.file_storage(v.id).await?)
+            } else {
+                None
+            };
+            v.row["_photo_stamp"] = v.stamp;
+            v.row["_mobile"] = Value::Bool(matches!(
+                request.session.device,
+                crate::access::Device::Mobile(_)
+            ));
+            request.commit().await?;
+            return Ok((v.row, v.bound, v.binding, location));
+        }
         if self.bridge {
             let purpose: String = sqlx::query_scalar("SELECT purpose FROM files WHERE id=$1")
                 .bind(self.identity)
@@ -114,6 +142,7 @@ impl Reader {
         let (current, current_bound, current_binding, _) = self.inspect(false).await?;
         if current_bound != bound
             || current_binding != binding
+            || current["_photo_stamp"] != row["_photo_stamp"]
             || FIELDS.iter().any(|key| current[*key] != row[*key])
         {
             return Err(CHANGED);
@@ -305,8 +334,59 @@ pub(crate) async fn download(
         headers,
         identity: Uuid::parse_str(&identity).map_err(|_| invalid())?,
         bridge,
+        photo: None,
     };
+    serve(reader, preview).await
+}
+
+pub(crate) async fn photo(
+    State(database): State<Database>,
+    Path((identity, kind)): Path<(String, String)>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    reject_retired_scope(&uri)?;
+    if !matches!(kind.as_str(), "thumbnail" | "preview" | "playback") {
+        return Err(invalid());
+    }
+    serve(
+        Reader {
+            database,
+            headers,
+            identity: Uuid::parse_str(&identity).map_err(|_| invalid())?,
+            bridge: false,
+            photo: Some(kind),
+        },
+        true,
+    )
+    .await
+}
+
+async fn serve(reader: Reader, preview: bool) -> Result<Response, ApiError> {
     let (row, bound, binding, location) = reader.inspect(true).await?;
+    let photo_cache = reader.photo.as_ref().map(|_| {
+        if row["_mobile"] == true {
+            "private, no-cache"
+        } else {
+            "private, no-store"
+        }
+    });
+    let etag = format!("\"{}\"", row["sha256"].as_str().ok_or(DAMAGED)?);
+    if let Some(policy) = photo_cache
+        && reader
+            .headers
+            .get("if-none-match")
+            .and_then(|h| h.to_str().ok())
+            == Some(&etag)
+    {
+        return Response::builder()
+            .status(StatusCode::NOT_MODIFIED)
+            .header("etag", &etag)
+            .header("cache-control", policy)
+            .header("vary", "Cookie")
+            .body(Body::empty())
+            .map_err(|_| DAMAGED);
+    }
     let pdf = bound && row["mime"] == "application/pdf";
     let slot: Option<PdfReadSlot> = if pdf {
         Some(reader.database.pdf_read_slot().await?.ok_or(PDF_BUSY)?)
@@ -327,7 +407,6 @@ pub(crate) async fn download(
     // Recheck every download, including owner/device reads, after storage I/O and before each chunk.
     reader.validate(&row, bound, binding).await?;
     let size = row["size"].as_u64().ok_or(DAMAGED)?;
-    let etag = format!("\"{}\"", row["sha256"].as_str().ok_or(DAMAGED)?);
     let range = match range(
         size,
         reader
@@ -404,6 +483,11 @@ pub(crate) async fn download(
         .header("etag", &etag)
         .header("accept-ranges", "bytes")
         .header("content-length", range.end - range.start);
+    if let Some(policy) = photo_cache {
+        response = response
+            .header("cache-control", policy)
+            .header("vary", "Cookie");
+    }
     if range.partial {
         response = response.header(
             "content-range",

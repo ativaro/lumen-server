@@ -20,7 +20,7 @@ fn hide_photos(session: &Session) -> bool {
         && !session.capabilities.iter().any(|c| c == "photos")
 }
 
-fn boolean(value: Option<&String>) -> Result<bool, ApiError> {
+pub(crate) fn boolean(value: Option<&String>) -> Result<bool, ApiError> {
     match value.map(|v| v.to_ascii_lowercase()).as_deref() {
         None | Some("0" | "false" | "f" | "off" | "no" | "n") => Ok(false),
         Some("1" | "true" | "t" | "on" | "yes" | "y") => Ok(true),
