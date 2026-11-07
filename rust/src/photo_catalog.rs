@@ -60,6 +60,18 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 pub(crate) const CATALOG: &str = "f.current AND f.purpose='user' AND f.mime=ANY($2) AND lumen_photo_contains(f.data_owner,f.folder_id)";
+pub(crate) const CATEGORIES: &[&str] = &[
+    "pet",
+    "vehicle",
+    "food",
+    "landscape",
+    "night",
+    "wedding",
+    "document",
+    "receipt",
+    "portrait",
+    "screenshot",
+];
 pub(crate) const ELIGIBLE: &str = "f.current AND f.purpose='user' AND f.mime=ANY($1) AND NOT f.trashed AND lumen_photo_contains(f.data_owner,f.folder_id)";
 
 pub(crate) const PROJECTION: &str = "SELECT f.id,lumen_data_role(f.data_owner) IN ('manager','editor') AS can_write,f.name,f.mime,f.size,f.created,f.version,f.family,f.revision,f.folder_id,f.trashed,EXISTS(SELECT FROM file_favorites v WHERE v.family=f.family) AS favorite,p.width,p.height,p.metadata,p.processed_at,p.thumbnail_id IS NOT NULL AS ready FROM files f LEFT JOIN photos p ON p.file_id=f.id";
@@ -128,21 +140,10 @@ pub(crate) async fn library(
     }) {
         return Err(invalid());
     }
-    if params.get("category").is_some_and(|v| {
-        ![
-            "pet",
-            "vehicle",
-            "food",
-            "landscape",
-            "night",
-            "wedding",
-            "document",
-            "receipt",
-            "portrait",
-            "screenshot",
-        ]
-        .contains(&v.as_str())
-    }) {
+    if params
+        .get("category")
+        .is_some_and(|v| !CATEGORIES.contains(&v.as_str()))
+    {
         return Err(ApiError(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Unbekanntes Motiv.",

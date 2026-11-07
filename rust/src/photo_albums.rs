@@ -96,7 +96,7 @@ fn revision(value: Option<&Value>) -> Result<i64, ApiError> {
         .filter(|v| *v >= 1)
         .ok_or_else(invalid)
 }
-fn title(body: &Value) -> Result<&str, ApiError> {
+pub(crate) fn title(body: &Value) -> Result<&str, ApiError> {
     let text = body["title"].as_str().ok_or_else(invalid)?;
     let clean = text.trim();
     if text.chars().count() > 200 || clean.is_empty() || clean.chars().any(|c| c < ' ') {

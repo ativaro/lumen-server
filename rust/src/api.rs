@@ -136,6 +136,34 @@ pub fn router(database: Database) -> Router {
         )
         .route("/api/me", get(me).head(not_allowed))
         .route(
+            "/api/photos/discover/people",
+            get(crate::photo_discover::read).head(not_allowed),
+        )
+        .route(
+            "/api/photos/discover/photo/{identity}",
+            get(crate::photo_discover::read).head(not_allowed),
+        )
+        .route(
+            "/api/photos/discover/people/{identity}",
+            axum::routing::patch(crate::photo_discover::edit),
+        )
+        .route(
+            "/api/photos/discover/people/{identity}/merge",
+            axum::routing::post(crate::photo_discover::edit),
+        )
+        .route(
+            "/api/photos/discover/faces/{identity}",
+            axum::routing::patch(crate::photo_discover::edit),
+        )
+        .route(
+            "/api/photos/discover/faces/{identity}/visibility",
+            axum::routing::put(crate::photo_discover::edit),
+        )
+        .route(
+            "/api/photos/discover/photo/{identity}/categories",
+            axum::routing::put(crate::photo_discover::edit),
+        )
+        .route(
             "/bridge/drive/documents/read",
             axum::routing::post(crate::document_read::read)
                 .layer(axum::extract::DefaultBodyLimit::disable()),
