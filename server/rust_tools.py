@@ -120,6 +120,10 @@ def _run(name, invocation, *, mode="tool"):
             "LUMEN_TASK_SCOPE_PENDING_TASKS",
             "LUMEN_USER_TASKS_PER_HOUR",
             "LUMEN_EXTERNAL_CONTENT_ONLY",
+            "LUMEN_SERVICE_KEY_FILE",
+            "LUMEN_SERVICE_ORIGINS",
+            "LUMEN_AUTOMATIC_MODEL_MAX",
+            "LUMEN_AUTOMATIC_MODEL_BUDGET",
             "TMPDIR",
         )
         if key in os.environ

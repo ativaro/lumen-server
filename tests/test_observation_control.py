@@ -175,7 +175,8 @@ def test_review_reports_quiet_hours_and_cancels_old_evaluation(isolated_database
     with connection(user['id']) as db:
         db.execute("UPDATE routines SET timezone='UTC',quiet_start=22,quiet_end=7 WHERE id=%s", (saved['id'],))
     requested = (datetime.now(timezone.utc)+timedelta(days=1)).replace(hour=23,minute=0,second=0,microsecond=0)
-    result = assistant_tools.invoke(running(client,user), 'lumen_project_watch_control',
+    from rust_tool_fixture import invoke_project_tool
+    result = invoke_project_tool(running(client,user), 'lumen_project_watch_control',
         dict(project_id=project,revision=saved['revision'],action='schedule',next_review_at=requested.isoformat()),uuid4())
     assert datetime.fromisoformat(result['effective_review_at']) == (requested+timedelta(days=1)).replace(hour=7)
     monkeypatch.setattr('server.worker.respond', lambda *a:output(note))

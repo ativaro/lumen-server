@@ -689,13 +689,10 @@ def lumen_observation_control(task, user, call_id, id: UUID, revision: Annotated
     return control(task, user, revision, action, next_review_at, identity=id)
 
 
-@tool('projects', private=True, writes=True)
+@tool('projects', private=True, writes=True, native=True)
 def lumen_project_watch_control(task, user, call_id, project_id: UUID, revision: Annotated[int, Field(ge=1)],
                                 action: Literal['schedule', 'pause'], next_review_at: ReviewTime | None = None):
     """Set a requested timed review or pause the existing project observation. Read lumen_project_watch_read first. schedule requires an active existing grant and a future timezone-explicit datetime; pause takes no datetime. Never activates or changes sources/grants. Earlier source changes remain eligible; quiet hours affect effective_review_at. Confirm only the returned saved receipt, re-read after changes/uncertain writes. To finish an individual finding use its feedback instead of pausing the project."""
-    project_task_scope(task, project_id)
-    from .project_watch import control
-    return control(task, user, revision, action, next_review_at, project_id=project_id)
 
 
 @tool('projects', private=True, native=True)

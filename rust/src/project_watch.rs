@@ -146,6 +146,7 @@ async fn selected_sources(
     tx: &mut RequestTransaction,
     project: Uuid,
     config: &WatchConfig,
+    control_only: bool,
 ) -> Result<Selection, ApiError> {
     let missing = || {
         ApiError(
@@ -300,7 +301,11 @@ async fn selected_sources(
     }
     let mut external = vec![];
     for selection in config.source_ids.iter().filter(|v| v.is_object()) {
-        if !allowed("inbox") {
+        if !allowed(if selection["kind"] == "mcp" {
+            "services"
+        } else {
+            "inbox"
+        }) {
             return Err(ApiError(
                 StatusCode::FORBIDDEN,
                 "Diese Gerätefähigkeit ist nicht freigegeben.",
@@ -334,6 +339,9 @@ async fn selected_sources(
                     format!("lumen:project-watch:{selection}").as_bytes(),
                 );
                 external.push(json!({"id":key,"task_id":id,"revision":revision,"sha256":sha256}));
+            }
+            Some("calendar" | "inbox" | "mcp") if control_only => {
+                control_external(tx, project, selection).await?;
             }
             _ => return Err(missing()),
         }
@@ -518,7 +526,7 @@ async fn preview(
             "Mitdenken wurde inzwischen geändert. Bitte neu lesen.",
         ));
     }
-    let selected = selected_sources(tx, project, &config).await?;
+    let selected = selected_sources(tx, project, &config, false).await?;
     config.source_ids = selected.ids;
     let sources = selected
         .sources
@@ -552,7 +560,11 @@ pub(crate) async fn validate_snapshot(
         "source_ids":routine["source_ids"],"prompt":routine["prompt"],
         "timezone":"UTC","quiet_start":0,"quiet_end":0
     }))?;
-    if selected_sources(tx, project, &config).await?.snapshot != *expected {
+    if selected_sources(tx, project, &config, false)
+        .await?
+        .snapshot
+        != *expected
+    {
         return Err(ApiError(
             StatusCode::CONFLICT,
             "Quellen inzwischen geändert. Bitte die nächste Prüfung abwarten.",
@@ -613,6 +625,257 @@ pub(crate) async fn read_proposal(
     Ok(Json(result))
 }
 
+async fn control_external(
+    tx: &mut RequestTransaction,
+    project: Uuid,
+    selection: &Value,
+) -> Result<(), ApiError> {
+    let id = selection[match selection["kind"].as_str() {
+        Some("calendar") => "calendar_id",
+        Some("inbox") => "account_id",
+        _ => "connection_id",
+    }]
+    .as_str()
+    .and_then(|s| s.parse::<Uuid>().ok())
+    .ok_or_else(invalid)?;
+    match selection["kind"].as_str() {
+        Some("calendar") => {
+            sqlx::query("SELECT lumen_lock_inbox_task($1)")
+                .bind(crate::task_read::device(tx))
+                .execute(tx.connection())
+                .await
+                .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+                .bind(format!("shared-calendar:{id}"))
+                .execute(tx.connection())
+                .await?;
+            let role:Option<String>=sqlx::query_scalar("SELECT CASE WHEN owner_id=lumen_uid() THEN 'owner' ELSE lumen_calendar_role(id) END FROM inbox_calendars WHERE id=$1 AND NOT archived").bind(id).fetch_optional(tx.connection()).await?;
+            match role.as_deref() {
+                Some("owner" | "editor" | "reader") => (),
+                Some("invited") => {
+                    return Err(ApiError(
+                        StatusCode::FORBIDDEN,
+                        "Bitte die Kalendereinladung zuerst annehmen.",
+                    ));
+                }
+                _ => return Err(ApiError(StatusCode::NOT_FOUND, "Kalender nicht verfügbar.")),
+            }
+        }
+        Some("inbox") => {
+            sqlx::query("SELECT lumen_lock_inbox_task($1)")
+                .bind(crate::task_read::device(tx))
+                .execute(tx.connection())
+                .await
+                .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
+            let target:Option<Uuid>=sqlx::query_scalar("SELECT imap_target FROM mail_accounts WHERE id=$1 AND user_id=lumen_uid() AND NOT revoked FOR SHARE").bind(id).fetch_optional(tx.connection()).await?;
+            let target =
+                target.ok_or(ApiError(StatusCode::NOT_FOUND, "Mailkonto nicht gefunden."))?;
+            sqlx::query("RESET ROLE").execute(tx.connection()).await?;
+            let available:Option<Uuid>=sqlx::query_scalar("SELECT id FROM mail_targets WHERE id=$1 AND protocol='imap' AND NOT revoked FOR SHARE").bind(target).fetch_optional(tx.connection()).await?;
+            sqlx::query("SET LOCAL ROLE lumen_app")
+                .execute(tx.connection())
+                .await?;
+            if available.is_none() {
+                return Err(ApiError(
+                    StatusCode::FORBIDDEN,
+                    "Dieses Mailziel ist nicht freigegeben.",
+                ));
+            }
+        }
+        Some("mcp") => {
+            let row:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(s)||jsonb_build_object('data_owner',lumen_data_key(s.data_owner)) FROM service_access s WHERE id=$1 AND user_id=lumen_uid() AND NOT revoked FOR SHARE").bind(id).fetch_optional(tx.connection()).await?;
+            let row = row
+                .ok_or(ApiError(
+                    StatusCode::NOT_FOUND,
+                    "Die MCP-Verbindung ist nicht verfügbar.",
+                ))?
+                .0;
+            if row["data_owner"] != json!(crate::file_upload::Owner(tx.session.id, None).key()) {
+                return Err(ApiError(
+                    StatusCode::FORBIDDEN,
+                    "Die MCP-Verbindung ist nicht persönlich zugeordnet.",
+                ));
+            }
+            let cfg = crate::service_config::config(&row)?;
+            if cfg["kind"] != "remote_mcp" || cfg["enabled"] != true || cfg["allow_tools"] != true {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "Diese Remote-MCP-Verbindung ist nicht mehr freigegeben.",
+                ));
+            }
+            if cfg["project_ids"]
+                .as_array()
+                .is_none_or(|ids| !ids.contains(&json!(project)))
+            {
+                return Err(ApiError(
+                    StatusCode::FORBIDDEN,
+                    "Diesen Dienst zuerst ausdrücklich für das Projekt freigeben.",
+                ));
+            }
+            let origin = row["origin"].as_str().ok_or_else(invalid)?;
+            let configured = std::env::var("LUMEN_SERVICE_ORIGINS")
+                .unwrap_or_default()
+                .split(',')
+                .any(|v| v == origin);
+            sqlx::query("RESET ROLE").execute(tx.connection()).await?;
+            let listed:Option<String>=sqlx::query_scalar("SELECT origin FROM service_origins WHERE origin=$1 AND purpose='service' FOR SHARE").bind(origin).fetch_optional(tx.connection()).await?;
+            sqlx::query("SET LOCAL ROLE lumen_app")
+                .execute(tx.connection())
+                .await?;
+            if !configured && listed.is_none() {
+                return Err(ApiError(
+                    StatusCode::FORBIDDEN,
+                    "Dieses Dienstziel ist nicht mehr freigegeben.",
+                ));
+            }
+            crate::service_config::endpoint(
+                if cfg["vault_ref"].is_object() {
+                    origin
+                } else {
+                    cfg["url"].as_str().ok_or_else(invalid)?
+                },
+                origin,
+                cfg["allow_plaintext"] == true,
+            )
+            .await?;
+        }
+        _ => return Err(invalid()),
+    }
+    Ok(())
+}
+
+pub(crate) async fn control(
+    call: &mut crate::access::ToolCall,
+    project: Uuid,
+    revision: i64,
+    action: &str,
+    review: Option<&str>,
+) -> Result<Value, ApiError> {
+    if (action == "schedule") != review.is_some()
+        || !matches!(action, "schedule" | "pause")
+        || call.task_id().is_none()
+    {
+        return Err(invalid());
+    }
+    let review = review
+        .map(|s| s.parse::<Timestamp>().map_err(|_| invalid()))
+        .transpose()?;
+    if let Some(review) = review {
+        let now = Timestamp::now();
+        if review
+            < now
+                .checked_add(jiff::SignedDuration::from_secs(60))
+                .map_err(|_| invalid())?
+            || review
+                > now
+                    .checked_add(jiff::SignedDuration::from_secs(366 * 86400))
+                    .map_err(|_| invalid())?
+        {
+            return Err(invalid());
+        }
+    }
+    let tx = &mut call.request;
+    let row:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(r) FROM routines r WHERE project_id=$1 AND user_id=lumen_uid() AND watch_project FOR UPDATE").bind(project).fetch_optional(tx.connection()).await?;
+    let row = row
+        .ok_or(ApiError(
+            StatusCode::NOT_FOUND,
+            "Beobachtung nicht gefunden.",
+        ))?
+        .0;
+    let collection = project_collections::current(tx, project).await?;
+    if !matches!(collection["role"].as_str(), Some("manager" | "editor")) {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Dieses Projekt ist nur zum Lesen freigegeben.",
+        ));
+    }
+    if row["revision"].as_i64() != Some(revision) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Die Beobachtung wurde inzwischen geändert. Bitte neu lesen.",
+        ));
+    }
+    let id = row["id"]
+        .as_str()
+        .and_then(|s| s.parse::<Uuid>().ok())
+        .ok_or_else(invalid)?;
+    if review.is_some() {
+        if row["enabled"] != true {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Die Beobachtung ist pausiert. Eine Wiedervorlage aktiviert sie nicht.",
+            ));
+        }
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(format!("project:{project}"))
+            .execute(tx.connection())
+            .await?;
+        let root: i32 =
+            sqlx::query_scalar("SELECT revision FROM project_items WHERE id=$1 AND project_id=$1")
+                .bind(project)
+                .fetch_optional(tx.connection())
+                .await?
+                .ok_or_else(invalid)?;
+        let mut config = row.clone();
+        config
+            .as_object_mut()
+            .ok_or_else(invalid)?
+            .retain(|key, _| {
+                [
+                    "revision",
+                    "enabled",
+                    "source_ids",
+                    "prompt",
+                    "timezone",
+                    "quiet_start",
+                    "quiet_end",
+                    "interval_minutes",
+                    "preparation",
+                ]
+                .contains(&key.as_str())
+            });
+        config["project_revision"] = json!(root);
+        selected_sources(tx, project, &parse_config(config)?, true).await?;
+    }
+    let saved:SqlJson<Value>=sqlx::query_scalar("UPDATE routines SET enabled=$2,next_review_at=$3::text::timestamptz,next_run=CASE WHEN $3::text IS NULL THEN next_run ELSE least(next_run,$3::text::timestamptz) END,revision=revision+1 WHERE id=$1 RETURNING to_jsonb(routines)").bind(id).bind(review.is_some()).bind(review.map(utc)).fetch_one(tx.connection()).await?;
+    if review.is_some() {
+        let owner = crate::file_upload::Owner(tx.session.id, None);
+        let base:Option<String>=sqlx::query_scalar("SELECT payload->>'preparation_revision' FROM events WHERE data_owner=$1::text::lumen_data_owner AND kind='observation.rescheduled' AND payload->>'id'=$2 AND payload->>'revision'=$3 ORDER BY id DESC LIMIT 1").bind(owner.sql()).bind(id.to_string()).bind(revision.to_string()).fetch_optional(tx.connection()).await?;
+        let base = base
+            .map(|v| v.parse::<i64>().map_err(|_| invalid()))
+            .transpose()?
+            .unwrap_or(revision);
+        crate::drive_edit::event(
+            tx,
+            &owner,
+            "observation.rescheduled",
+            json!({"id":id,"revision":saved.0["revision"],"preparation_revision":base}),
+        )
+        .await?;
+    }
+    let budget = budget(tx).await?;
+    let effective = if let Some(review) = review {
+        let when = point(&budget["resumes_at"])?.map_or(review, |resume| review.max(resume));
+        let zone = saved.0["timezone"].as_str().ok_or_else(invalid)?;
+        let ready = crate::notification_delivery::quiet(
+            zone,
+            saved.0["quiet_start"].as_i64().ok_or_else(invalid)? as i8,
+            saved.0["quiet_end"].as_i64().ok_or_else(invalid)? as i8,
+            when,
+        )?;
+        json!(if ready == when {
+            utc(when)
+        } else {
+            timestamp(ready, jiff::tz::TimeZone::get(zone).map_err(|_| invalid())?)
+        })
+    } else {
+        Value::Null
+    };
+    Ok(
+        json!({"budget":budget,"id":id,"revision":saved.0["revision"],"state":if review.is_some(){"active"}else{"paused"},"next_review_at":review.map(utc),"timezone":saved.0["timezone"],"effective_review_at":effective,"receipt":true,"url":format!("/?app=projects&project={project}")}),
+    )
+}
+
 pub(crate) async fn configure(
     State(db): State<Database>,
     Path(project): Path<Uuid>,
@@ -637,7 +900,7 @@ pub(crate) async fn configure(
         let row:Option<(Uuid,i32)>=sqlx::query_as("SELECT id,revision FROM routines WHERE project_id=$1 AND user_id=lumen_uid() AND watch_project FOR UPDATE").bind(project).fetch_optional(tx.connection()).await?;
         project_collections::writable(&mut tx,project).await?;
         if i64::from(row.map(|(_,r)|r).unwrap_or(0))!=revision {return Err(ApiError(StatusCode::CONFLICT,"Mitdenken wurde inzwischen geändert. Bitte neu lesen."));}
-        let selected=if body.enabled {json!(selected_sources(&mut tx,project,&body).await?.ids)} else {json!(body.source_ids)};
+        let selected=if body.enabled {json!(selected_sources(&mut tx,project,&body,false).await?.ids)} else {json!(body.source_ids)};
         let id=if let Some((id,_))=row {id}else{
             let id=Uuid::new_v4();
             sqlx::query("INSERT INTO routines(id,user_id,data_owner,project_id,name,kind,prompt,trigger,interval_minutes,cron,timezone,watch_project) VALUES($1,$2,$3::text::lumen_data_owner,$4,'Lumen Mitdenken','assistant','Prüfe die Auswirkungen auf das Projektziel.','document.changed',15,'0 9 * * *',$5,true)").bind(id).bind(tx.session.id).bind(crate::file_upload::Owner(tx.session.id,None).sql()).bind(project).bind(&body.timezone).execute(tx.connection()).await?;

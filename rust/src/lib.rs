@@ -91,6 +91,7 @@ mod project_file_updates;
 
 mod project_findings;
 mod project_watch;
+mod service_config;
 
 mod project_question;
 

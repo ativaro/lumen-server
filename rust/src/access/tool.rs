@@ -351,6 +351,7 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         | "lumen_project_task_actions"
         | "lumen_project_watch_read"
         | "lumen_project_watch_propose"
+        | "lumen_project_watch_control"
         | "lumen_project_read"
         | "lumen_project_link"
         | "lumen_project_unlink"

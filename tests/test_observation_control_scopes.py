@@ -141,7 +141,11 @@ def test_project_chat_cannot_control_another_scope(isolated_database, action, ta
         name = 'lumen_observation_control'
         payload = arguments(action, personal['revision'], id=personal['id'])
     with pytest.raises(HTTPException) as error:
-        tools.invoke(task, name, payload, uuid4())
+        if name == 'lumen_project_watch_control':
+            from rust_tool_fixture import invoke_project_tool
+            invoke_project_tool(task, name, payload, uuid4())
+        else:
+            tools.invoke(task, name, payload, uuid4())
     assert error.value.status_code == 403
     assert routine_state(user, own['id'], outside['id'], personal['id']) == before
 
