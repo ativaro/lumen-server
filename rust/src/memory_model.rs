@@ -23,6 +23,8 @@ fn available(home: &Path) -> bool {
 fn home(data: &Path) -> Option<PathBuf> {
     let home = if let Some(path) = std::env::var_os("LUMEN_MEMORY_HOME") {
         PathBuf::from(path)
+    } else if available(&data.join("memory-search")) {
+        data.join("memory-search")
     } else if available(Path::new("/opt/lumen-memory")) {
         PathBuf::from("/opt/lumen-memory")
     } else {

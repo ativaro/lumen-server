@@ -110,6 +110,7 @@ def _run(name, invocation, *, mode="tool"):
             "LUMEN_DATABASE_URL",
             "LUMEN_ORIGIN",
             "LUMEN_DATA",
+            "LUMEN_MEMORY_HOME",
             "LUMEN_SECRET_KEY",
             "LUMEN_STORAGE_ROOTS",
             "LUMEN_STORAGE_S3_ORIGINS",

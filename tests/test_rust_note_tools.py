@@ -138,7 +138,8 @@ def test_native_note_search_matches_current_ranking_and_filters(drive_tools,monk
 
 
 @pytest.mark.parametrize("model_reply",["ready","failed","stale"])
-def test_native_note_search_uses_existing_private_encoder_protocol(drive_tools,monkeypatch,tmp_path,model_reply):
+@pytest.mark.parametrize("location",["configured","data"])
+def test_native_note_search_uses_existing_private_encoder_protocol(drive_tools,monkeypatch,tmp_path,model_reply,location):
     import json
     import os
     import socket
@@ -152,13 +153,16 @@ def test_native_note_search_uses_existing_private_encoder_protocol(drive_tools,m
     data=tmp_path/'data'
     root=data/'memory-search'
     root.mkdir(parents=True,mode=0o700)
-    home=tmp_path/'model'
+    home=tmp_path/'model' if location=='configured' else root
     for name in ('env/bin/python','model/model.onnx','model/tokenizer.json'):
         path=home/name
         path.parent.mkdir(parents=True,exist_ok=True)
         path.write_bytes(b'synthetic-protocol-only')
     monkeypatch.setenv('LUMEN_DATA',str(data))
-    monkeypatch.setenv('LUMEN_MEMORY_HOME',str(home))
+    if location=='configured':
+        monkeypatch.setenv('LUMEN_MEMORY_HOME',str(home))
+    else:
+        monkeypatch.delenv('LUMEN_MEMORY_HOME',raising=False)
     client,user=account()
     first=client.post('/api/documents',json={'title':'Holiday plans','body':'Beach and train','ai_allowed':True}).json()
     second=client.post('/api/documents',json={'title':'Expedition gear','body':'Pack the bag','ai_allowed':True}).json()
@@ -212,7 +216,8 @@ def test_native_note_search_uses_existing_private_encoder_protocol(drive_tools,m
     thread.start()
     try:
         args={'query':'expedition'}
-        result=direct(drive_tools,task,receipt(task,'lumen_notes_search',args))
+        from server import assistant_tools
+        result={'result':assistant_tools.invoke(task,'lumen_notes_search',args,receipt(task,'lumen_notes_search',args))}
         native_status=json.loads((cache_path(data,str(user['id']),'note').parent/'status.json').read_text())
         assert native_status['mode']==('text' if model_reply=='failed' else 'hybrid')
         with connection(user['id']) as db:
