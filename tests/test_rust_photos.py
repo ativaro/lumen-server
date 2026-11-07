@@ -1078,3 +1078,31 @@ def test_native_analysis_rechecks_shared_rights_and_missing_models(monkeypatch, 
     revoke(project,other)
     assert rust.get('/api/photos/discover',headers=auth(guest)).json()['total']==0
     assert rust.post(path,json=body,headers=auth(guest)).status_code==404
+
+
+@pytest.mark.parametrize('recipe', [
+    {}, {'brightness':12.5}, {'x':0.000001,'width':99.0}, {'x':-0.0,'warmth':0.0},
+    {'x':1e-300,'width':90}, {'operation':'mask','marks':[{'x':5e-7,'y':20.0,'radius':0.5,'visible':True}]},
+    {'flip_horizontal':True,'warmth':2.5,'straighten':-0.5},
+    {'brightness':'12.5','rotation':1.0,'flip_horizontal':'yes'},
+    {'x':False,'brightness':True},
+])
+def test_native_edit_recipes_match_python_receipts_and_existing_worker(monkeypatch, tmp_path, rust_server, recipe):
+    from server.worker import execute
+    owner,user=account();photo=upload(owner,private_owner(user));path='/api/photos/'+photo['id']+'/variants';body={'request_id':str(uuid4()),'recipe':recipe}
+    task=rust_server.post(path,json=body,headers=auth(owner));assert task.status_code==200,task.text
+    legacy=owner.post(path,json=body);assert legacy.status_code==200,legacy.text
+    assert legacy.json()==task.json()
+    assert rust_server.post(path,json=body,headers=auth(owner)).json()['id']==task.json()['id']
+    if recipe.get('operation','basic')=='basic':
+        execute(task.json()['id']);done=owner.get('/api/tasks/'+task.json()['id']).json();assert done['state']=='completed',done['error']
+        assert owner.get('/api/files/'+photo['id']+'/content').content.startswith(b'\x89PNG')
+
+
+@pytest.mark.parametrize('recipe',[{'x':50,'width':51},{'operation':'cutout','rotation':1},{'operation':'mask'}, {'marks':[{'x':1,'y':1,'radius':1,'visible':True}]},{'strength':2},{'marks':[{'x':1,'y':1,'radius':0,'visible':True}]},{'unknown':True}])
+def test_native_edit_rejects_invalid_recipes_before_task_creation(rust_server,recipe):
+    from server.db import connection
+    owner,user=account();photo=upload(owner,private_owner(user));path='/api/photos/'+photo['id']+'/variants';body={'request_id':str(uuid4()),'recipe':recipe}
+    assert owner.post(path,json=body).status_code==422
+    rejected=rust_server.post(path,json=body,headers=auth(owner));assert rejected.status_code==422
+    with connection() as db:assert db.execute("SELECT count(*) n FROM tasks WHERE media_file=%s",(photo['id'],)).fetchone()['n']==0

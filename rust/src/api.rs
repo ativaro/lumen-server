@@ -197,7 +197,9 @@ pub fn router(database: Database) -> Router {
         )
         .route(
             "/api/photos/{identity}/variants",
-            get(crate::photo_history::variants).head(not_allowed),
+            get(crate::photo_history::variants)
+                .post(crate::photo_submit::create)
+                .head(not_allowed),
         )
         .route(
             "/api/photos/discover/people",

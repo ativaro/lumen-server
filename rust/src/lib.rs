@@ -27,6 +27,7 @@ mod photo_locked;
 mod photo_media;
 mod photo_organize;
 pub mod photo_producer;
+mod photo_recipe;
 mod photo_submit;
 mod photo_timeline;
 pub mod queue;

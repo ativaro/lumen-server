@@ -29,7 +29,7 @@ def test_new_adjustments_preserve_zero_recipe_hash_and_validate_combinations(mon
     assert task.status_code == 200, task.text
     execute(task.json()["id"])
     done = owner.get("/api/tasks/" + task.json()["id"]).json()
-    assert done["state"] == "completed", done
+    assert done["state"] == "completed", done.get("error")
     variant = owner.get(f"/api/photos/{source['id']}/variants").json()[0]
     assert all(variant["recipe"][key] == value for key, value in recipe.items())
     assert owner.get("/api/files/" + source["id"] + "/content").content == png()
@@ -63,7 +63,7 @@ def test_still_edit_normalizes_source_and_preserves_original(monkeypatch, tmp_pa
     assert task.status_code == 200, task.text
     execute(task.json()["id"])
     done = owner.get("/api/tasks/" + task.json()["id"]).json()
-    assert done["state"] == "completed", done
+    assert done["state"] == "completed", done.get("error")
     variants = owner.get(f"/api/photos/{identity}/variants").json()
     content = owner.get("/api/files/" + variants[0]["file_id"] + "/content").content
     assert content.startswith(b"\x89PNG\r\n\x1a\n")
@@ -89,7 +89,7 @@ def test_edit_keeps_source_recipe_preview_and_task_controls(monkeypatch, tmp_pat
     assert owner.post(route, json=body).json()["id"] == task.json()["id"]
     execute(task.json()["id"])
     done = owner.get("/api/tasks/" + task.json()["id"]).json()
-    assert done["state"] == "completed", done
+    assert done["state"] == "completed", done.get("error")
     variants = owner.get(route).json()
     assert len(variants) == 1
     variant = variants[0]
@@ -207,7 +207,7 @@ def test_local_model_variants_use_real_weights(monkeypatch, tmp_path):
         assert task.status_code == 200, task.text
         execute(task.json()["id"])
         done = owner.get("/api/tasks/" + task.json()["id"]).json()
-        assert done["state"] == "completed", done
+        assert done["state"] == "completed", done.get("error")
         variant = owner.get(route).json()[0]
         assert variant["recipe"]["operation"] == operation and variant["recipe"]["models"]
         content = owner.get("/api/files/" + variant["file_id"] + "/content").content
@@ -244,7 +244,7 @@ def test_model_export_strips_exif_and_preserves_palette_transparency(monkeypatch
         task = owner.post(route, json={"request_id": str(uuid4()), "recipe": {"operation": operation}}).json()
         execute(task["id"])
         done = owner.get("/api/tasks/" + task["id"]).json()
-        assert done["state"] == "completed", done
+        assert done["state"] == "completed", done.get("error")
         variant = owner.get(route).json()[0]
         output = tmp_path / (operation + ".png")
         output.write_bytes(owner.get("/api/files/" + variant["file_id"] + "/content").content)
@@ -277,7 +277,7 @@ def test_mask_correction_is_versioned_bounded_and_model_independent(monkeypatch,
     assert task.status_code == 200, task.text
     execute(task.json()["id"])
     done = owner.get("/api/tasks/" + task.json()["id"]).json()
-    assert done["state"] == "completed", done
+    assert done["state"] == "completed", done.get("error")
     variant = owner.get(route).json()[0]
     assert variant["recipe"]["marks"] == recipe["marks"]
     content = owner.get("/api/files/" + variant["file_id"] + "/content").content

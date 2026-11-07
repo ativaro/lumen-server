@@ -404,6 +404,39 @@ pub(crate) fn fingerprint_fields(
     );
     python_digest(&text)
 }
+pub(crate) fn python_json(value: &Value) -> String {
+    match value {
+        Value::Object(fields) => format!(
+            "{{{}}}",
+            fields
+                .iter()
+                .map(|(k, v)| format!("{}: {}", json!(k), python_json(v)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Value::Array(values) => format!(
+            "[{}]",
+            values
+                .iter()
+                .map(python_json)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Value::Number(n) if n.is_f64() => {
+            let text = format!("{:?}", n.as_f64().expect("finite JSON number"));
+            if let Some((mantissa, exponent)) = text.split_once('e') {
+                format!(
+                    "{mantissa}e{:+03}",
+                    exponent.parse::<i32>().expect("formatted exponent")
+                )
+            } else {
+                text
+            }
+        }
+        _ => value.to_string(),
+    }
+}
+
 pub(crate) fn python_digest(text: &str) -> String {
     let mut ascii = String::new();
     for c in text.chars() {
