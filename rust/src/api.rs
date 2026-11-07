@@ -141,6 +141,14 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::project_items::create),
         )
         .route(
+            "/bridge/projects/{project}/items/{item}",
+            axum::routing::post(crate::project_item_edit::edit),
+        )
+        .route(
+            "/bridge/projects/{project}/items/{item}/archive",
+            axum::routing::post(crate::project_items::archive),
+        )
+        .route(
             "/bridge/projects/{project}/items/{item}/automation",
             axum::routing::post(crate::project_schedule::configure),
         )

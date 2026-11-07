@@ -243,11 +243,12 @@ pub(crate) async fn edit(
 ) -> Result<Response, ApiError> {
     let uri = request.uri().clone();
     let method = request.method().clone();
+    let paired = uri.path().starts_with("/bridge/");
     let (headers, mut value, slot) = crate::notes::input(
         &db,
         request,
         512 * 1024,
-        Some(Scope::Area("projects")),
+        (!paired).then_some(Scope::Area("projects")),
         "projects",
     )
     .await?;
@@ -284,9 +285,20 @@ pub(crate) async fn edit(
     };
     let project = project.parse::<Uuid>().map_err(|_| invalid())?;
     let id = id.parse::<Uuid>().map_err(|_| invalid())?;
+    let revision = project_collections::item_revision(&body.revision)?;
     crate::telemetry::owned_request(async move {
         let _slot=slot;
         let mut tx=project_collections::begin(&db,&headers,&method,&uri).await?;
+        if paired && let Some(row)=crate::project_items::paired_item(&mut tx,project,id).await?
+            && row["revision"].as_i64().is_some_and(|v|v>revision) {
+            let expected=json!({"title":body.title,"notes":body.notes,"goal":body.goal,"done":body.done,"due":due,"operation":body.operation,"interval_minutes":body.interval_minutes,"depends":body.depends,"attachments":refs});
+            let mut current=row.clone();
+            current["attachments"]=json!(row["attachments"].as_array().ok_or_else(invalid)?.iter().map(|v|json!({"id":v["id"],"kind":v["kind"],"revision":v["revision"],"mode":v["mode"]})).collect::<Vec<_>>());
+            if expected.as_object().ok_or_else(invalid)?.iter().all(|(key,value)|&current[key]==value) {
+                tx.commit().await?;
+                return Ok(Json(row).into_response());
+            }
+        }
         let original=planning(&mut tx,project,id,&body).await?;
         let old=original["attachments"].as_array().ok_or_else(invalid)?.iter().map(|v|json!({"id":v["id"],"kind":v["kind"],"revision":v["revision"],"mode":v["mode"]})).collect::<Vec<_>>();
         let changed=refs!=old;

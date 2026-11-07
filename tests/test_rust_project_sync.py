@@ -93,3 +93,30 @@ def test_native_paired_creation_run_and_schedule_keep_independent_task_grant(rus
     assert client.post(route+'/runs',json=command).json()==replay.json()
     with connection() as db:
         assert db.execute('SELECT count(*) AS n FROM outbox WHERE task_id=%s',(queued.json()['id'],)).fetchone()['n']==1
+
+
+def test_native_paired_edit_and_archive_replay_do_not_repeat_mutations(rust_server):
+    owner,user=account()
+    project=collection(owner)['id']
+    client,_=paired(owner,['projects'])
+    path='/bridge/projects/'+project+'/items/'+project
+    restored=rust_server.post(path+'/archive',headers=dict(client.headers),json={'revision':0,'archived':False})
+    assert restored.status_code==200 and restored.json()['revision']==0,restored.text
+    with connection() as db:
+        assert db.execute('SELECT count(*) AS n FROM project_items WHERE project_id=%s',(project,)).fetchone()['n']==0
+    request={'revision':0,'title':'Paired edited title','notes':'Notes from the paired client'}
+    changed=rust_server.post(path,headers=dict(client.headers),json=request)
+    assert changed.status_code==200,changed.text
+    replay=rust_server.post(path,headers=dict(client.headers),json=request)
+    assert replay.status_code==200,replay.text
+    assert replay.json()['revision']==changed.json()['revision']
+    assert replay.json()==client.post(path,json=request).json()
+    assert rust_server.post(path,headers=dict(client.headers),json={**request,'notes':'Stale changed notes'}).status_code==409
+    archive={'revision':changed.json()['revision'],'archived':True}
+    first=rust_server.post(path+'/archive',headers=dict(client.headers),json=archive)
+    assert first.status_code==200,first.text
+    again=rust_server.post(path+'/archive',headers=dict(client.headers),json=archive)
+    assert again.status_code==200,again.text
+    assert again.json()['revision']==first.json()['revision']
+    assert again.json()==client.post(path+'/archive',json=archive).json()
+    assert rust_server.post(path+'/archive',headers=dict(client.headers),json={**archive,'archived':False}).status_code==409

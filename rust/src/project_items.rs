@@ -44,6 +44,34 @@ struct Archive {
     archived: bool,
 }
 
+pub(crate) async fn paired_item(
+    tx: &mut RequestTransaction,
+    project: Uuid,
+    id: Uuid,
+) -> Result<Option<Value>, ApiError> {
+    let collection = project_collections::writable(tx, project).await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("project:{project}"))
+        .execute(tx.connection())
+        .await?;
+    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(p)||jsonb_build_object('state',CASE WHEN done THEN 'completed' ELSE coalesce((SELECT state FROM lumen_project_run_states($1) r WHERE r.item_id=p.id),'open') END) FROM project_items p WHERE project_id=$1 AND id=$2")
+        .bind(project).bind(id).fetch_optional(tx.connection()).await?;
+    if let Some(mut row) = row {
+        if matches!(
+            row.0["kind"].as_str(),
+            Some("automation" | "analysis" | "research")
+        ) {
+            let automation: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('project_item_id',project_item_id,'enabled',enabled,'next_run',next_run,'revision',revision,'user_id',user_id,'project_error',project_error) FROM routines WHERE project_item_id=$1")
+                .bind(id).fetch_optional(tx.connection()).await?;
+            row.0["automation"] = automation
+                .map(crate::drive::public_row)
+                .unwrap_or(Value::Null);
+        }
+        return public(tx, row).await.map(Some);
+    }
+    Ok((id==project).then(||serde_json::json!({"id":id,"project_id":id,"parent_id":null,"kind":"project","title":collection["title"],"notes":collection["notes"],"goal":"","attachments":[],"depends":[],"done":false,"archived":collection["archived"],"revision":0})))
+}
+
 pub(crate) async fn archive(
     State(db): State<Database>,
     Path((project, id)): Path<(String, String)>,
@@ -52,11 +80,12 @@ pub(crate) async fn archive(
     let uri = request.uri().clone();
     let method = request.method().clone();
     let manual = uri.path().starts_with("/api/project-collections/");
+    let paired = uri.path().starts_with("/bridge/");
     let (headers, mut value, slot) = crate::notes::input(
         &db,
         request,
         16 * 1024,
-        Some(Scope::Area("projects")),
+        (!paired).then_some(Scope::Area("projects")),
         "projects",
     )
     .await?;
@@ -68,6 +97,13 @@ pub(crate) async fn archive(
     crate::telemetry::owned_request(async move {
         let _slot = slot;
         let mut tx = project_collections::begin(&db, &headers, &method, &uri).await?;
+        if paired
+            && let Some(row) = paired_item(&mut tx, project, id).await?
+            && row["archived"] == body.archived
+        {
+            tx.commit().await?;
+            return Ok(row);
+        }
         let result = archive_item(&mut tx, project, id, revision, body.archived, manual).await?;
         tx.commit().await?;
         Ok(result)
