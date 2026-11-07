@@ -57,10 +57,9 @@
 @media(max-width:760px) { .lpj-layout{grid-template-columns:minmax(0,1fr)}.lpj-aside{border-left:0;border-top:1px solid var(--line);padding:22px 0 0}.lpj-entry{grid-template-columns:64px minmax(0,1fr);gap:10px}.lpj-overview h3{font-size:27px}.lpc-heading h2{font-size:26px}.lpj-tabs{gap:18px} }
 
 /* The same card geometry is used by the native ProjectOverview. */
-.lpc-page { padding: 8px 28px 32px; }
+.lpc-page { padding:0; }
 .panorama .lpc-page .page-title { margin-bottom:16px; }
-.panorama .lpc-page .page-title h1 { font-size:34px;font-weight:500;letter-spacing:-1px; }
-.lpc-page .lp-subtitle { font-size:14px;line-height:1.6;margin-bottom:0; }
+.lpc-page .lp-subtitle { font-size:12px;line-height:1.6;margin-bottom:0; }
 .lpc-toolbar { display:flex;align-items:center;justify-content:space-between;gap:24px;margin:35px 0 22px; }
 .lpc-toolbar .lp-search { display:flex;flex-direction:row;align-items:center;gap:10px;flex:0 1 360px;max-width:100%;border:0;border-bottom:1px solid var(--line);border-radius:0;background:none;padding:11px 0; }
 .lpc-toolbar .lp-search > svg { position:static;flex:none; }
@@ -69,8 +68,8 @@
 .lpc-filters button { border:0;border-radius:20px;padding:9px 13px;font-size:12px;color:var(--muted); }
 .lpc-filters button[aria-pressed=true] { background:var(--soft);color:var(--accent); }
 .lpc-cards { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px; }
-.lpc-page .lpc-project-card { min-width:0;min-height:256px;padding:24px;display:flex;flex-direction:column;align-items:stretch;gap:0;text-align:left;white-space:normal;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--text);transition:border-color .16s,transform .16s; }
-.lpc-project-card:hover { border-color:var(--accent);transform:translateY(-3px); }
+.lpc-page .lpc-project-card { min-width:0;min-height:224px;padding:24px;display:flex;flex-direction:column;align-items:stretch;gap:0;text-align:left;white-space:normal;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);color:var(--text);transition:none; }
+.lpc-project-card:hover { border-color:var(--accent); }
 .lpc-card-top { display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:26px; }
 .lpc-project-icon { width:40px;height:40px;display:grid;place-items:center;border-radius:12px;color:var(--accent);background:var(--soft);flex:none; }
 .lpc-card-top time { font-size:11px;color:var(--muted); }
@@ -91,8 +90,7 @@
 .lpc-detail>article { min-width:0; }
 .lpc-empty { padding:40px 0;color:var(--muted); }
 @media(max-width:1150px) { .lpc-page{padding:8px 0 26px} }
-@media(max-width:700px) { .lpc-toolbar{flex-wrap:wrap;gap:14px}.lpc-toolbar .lp-search{flex-basis:100%}.lpc-recent header>span{display:none}.panorama .lpc-page .page-title h1{font-size:29px}.lpc-page .lpc-project-card{min-height:240px} }
-@media(prefers-reduced-motion:reduce) { .lpc-project-card{transition:none}.lpc-project-card:hover{transform:none} }
+@media(max-width:700px) { .lpc-toolbar{flex-wrap:wrap;gap:14px}.lpc-toolbar .lp-search{flex-basis:100%}.lpc-recent header>span{display:none}.lpc-page .lpc-project-card{min-height:240px} }
 
 .lpc-overview { container-type:inline-size; }
 @container(max-width:1050px) { .lpc-cards { grid-template-columns:repeat(2,minmax(0,1fr)); } }

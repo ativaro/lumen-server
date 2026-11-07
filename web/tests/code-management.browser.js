@@ -60,16 +60,17 @@ async page=>{
  await dialog.getByRole('button',{name:'In den Papierkorb',exact:true}).click();await dialog.getByRole('alert').filter({hasText:'inzwischen geändert'}).waitFor();assert(!(await api('/code-library/'+fresh.id,undefined,'GET')).value.archived,'stale confirmation cannot archive');await dialog.getByRole('button',{name:'Abbrechen',exact:true}).click();
  await page.setViewportSize({width:1280,height:900});
  for(const unmount of [false,true]){
-  await page.goto(origin+'/?app=code');await row(fixtures.app.title).locator('[data-select-entry]').click();
+  await page.goto(origin+'/?app=code');await row(fixtures.app.title).getByRole('button',{name:'Beschreibung anzeigen: '+fixtures.app.title,exact:true}).click();await page.locator('.lc-selection[open]').waitFor();
   let ready,release;const started=new Promise(r=>ready=r),gate=new Promise(r=>release=r);
   const routePattern='**/api/code-library/'+fixtures.app.id;
   await page.route(routePattern,async route=>{if(route.request().method()!=='GET')return route.continue();const response=await route.fetch();ready();await gate;await route.fulfill({response});});
   await page.locator('.lc-selection').getByRole('button',{name:'In den Papierkorb: '+fixtures.app.title,exact:true}).click();await started;
-  if(unmount)await page.getByRole('button',{name:'Gespräche',exact:true}).click();else await row(fixtures.tool.title).locator('[data-select-entry]').click();
+  await page.locator('.lc-selection').getByRole('button',{name:'Schließen',exact:true}).click();
+  if(unmount)await page.getByRole('button',{name:'Gespräche',exact:true}).click();else await row(fixtures.tool.title).locator('[data-select-entry]').focus();
   const response=page.waitForResponse(r=>r.url().endsWith('/api/code-library/'+fixtures.app.id)&&r.request().method()==='GET');release();await response;
   await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
   assert(await page.getByRole('dialog').count()===0,'late response cannot open an old intent');
-  if(!unmount)await page.locator('.lc-selection').getByRole('heading',{name:fixtures.tool.title,exact:true}).waitFor();
+  if(!unmount)assert(await page.locator('#lc-selection-title').textContent()===fixtures.tool.title,'description follows focused entry');
   await page.unroute(routePattern);
  }
  for(const language of ['de','en'])for(const theme of ['graphite','glass','atelier','midnight']){

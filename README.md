@@ -159,6 +159,8 @@ Native Lumen-Kalender können mit angemeldeten Lumen-Nutzern zum Ansehen oder Be
 
 ### Lumen Code & Automation – eigene Helfer und Abläufe
 
+Die Sammlung zeigt Titel, Beschreibung, Projekt und Status zusammen. Lange Titel bleiben auch in schmalen Fenstern lesbar; **Beschreibung anzeigen** öffnet den vollständigen Text. Ein Klick auf den Titel oder **Öffnen** führt zum Eintrag. Werkzeuge, Automationen, Zeitpläne/Routinen und Code-Projekte behalten ihre jeweiligen Erstellungs- und Bearbeitungsansichten.
+
 Speichere wiederverwendbare Anweisungen als Werkzeuge, erstelle kleine Apps oder stelle Abläufe aus vorhandenen Bausteinen zusammen. Ein Ablauf kann beispielsweise einen ausgewählten Inhalt lesen, mit KI verarbeiten, dich um Prüfung bitten und das Ergebnis als Notiz oder Datei speichern.
 
 Im Code-Projekt entwickelst du eine App im Gespräch mit OpenCode. Plane zunächst schreibgeschützt oder baue eine private Prüffassung. Vorschau, tatsächliche Dateiänderungen und Prüfstatus stehen nebeneinander; du übernimmst Änderungen ausdrücklich und stellst die App anschließend privat bereit. Ausgewählte Lumen-Materialien helfen beim Bauen. Die fertige App kann über die Host-Oberfläche gewählte Quellen verwenden sowie geprüfte Notizen und Projektaufgaben mit Erinnerung anlegen. Die erste Vorschau unterstützt eigenständige HTML-Apps mit eingebettetem CSS und JavaScript.

@@ -5667,5 +5667,8 @@
   "Neue Version wird gestartet und geprüft.": "Starting and checking the new release.",
   "Freigegebene Version wird geprüft.": "Checking the approved release.",
   "Images werden aus der privaten Registry geladen.": "Downloading images from the private registry.",
-  "Bisheriger Stand wird wiederhergestellt.": "Restoring the previous version."
+  "Bisheriger Stand wird wiederhergestellt.": "Restoring the previous version.",
+  "Gerätesicherung": "device backup",
+  "Sicherungsstand": "backup snapshot",
+  "Beschreibung anzeigen": "Show description"
 }

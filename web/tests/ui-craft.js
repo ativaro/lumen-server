@@ -90,6 +90,10 @@ window.fetch = async (input, options = {}) => {
     const offset = Number(url.searchParams.get('offset') || 0);
     return json({items: entries.slice(offset, offset + 100), next: offset + 100 < count ? offset + 100 : null});
   }
+  if (/^\/code-library\/[^/]+$/.test(path)) {
+    const entry=entries.find(item=>item.id===path.split('/').pop());
+    return entry?json(entry):json({detail:'Eintrag nicht gefunden'},404);
+  }
   if (path === '/photos/settings') return json({libraries: [{id: 'library', enabled: true, available: true, folder_id: 'photo-folder', revision: 1, can_manage: true}], enabled: true, available: true, can_create: false});
   if (path === '/photos/albums' || path === '/photos/places') return json({items: [], next_cursor: null});
   if (path === '/photos/collections') return json({library: 0, favorites: 0, trash: 0});

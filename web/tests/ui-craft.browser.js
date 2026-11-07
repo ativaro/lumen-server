@@ -70,6 +70,6 @@ async (page, output = 'output/playwright/ui-craft') => {
   await page.locator('.account-menu summary').click();
   await page.screenshot({path: `${output}/account-worst-320.png`});
   const account = await page.locator('.account-menu').evaluate(e => ({text: e.textContent, boxes: [...e.children].map(x => ({class: x.className, rect: x.getBoundingClientRect().toJSON()}))}));
-  return {source: '74d5a6f', cases: results.length, results, errors, motion, menu, escapeClosedMenu, account,
+  return {source: 'current Vite development tree', cases: results.length, results, errors, motion, menu, escapeClosedMenu, account,
     limits: ['Synthetic API responses; configured mail, photo content and vault gestures require their own dedicated fixtures', '200% equivalent viewport/DPR rendering; no physical-device test']};
 }

@@ -32,6 +32,14 @@ geometry, keyboard motion, singular counts, grapheme rendering, a read-only note
 and English layouts. The callbacks collect findings; a zero-overflow result is
 not a visual approval. Screenshots omit the fixture control bar.
 
+The focused callback also asserts readable narrow Code rows, the complete
+description and native Escape/focus behavior, singular backup labels, preserved
+emoji graphemes and immediate keyboard navigation. Its local API overrides test
+favorite updates, CSRF headers, stale archive confirmation, and delayed archive
+reads after selection changes or leaving Code. These are synthetic UI contracts;
+they do not replace the backend's authorization or real archive tests. Reloading
+restores the fixture's default blocked-write boundary before its isolation check.
+
 With a Playwright command-line wrapper (and a host browser configuration if
 needed), run from the repository root:
 

@@ -2,6 +2,20 @@
 
 Open **Code & Automation → Meine Sammlung**. Create a reusable tool, automation, schedule/routine or Code project. Apps are saved from complete Code projects. Search and filters stay in place when returning from a detail. Projects are optional associations and never grant access to their contents.
 
+The collection follows the shared Panorama layout. Click a title or **Öffnen** to
+open an entry; arrow keys move between entries and Enter opens the focused one.
+Long titles wrap, while descriptions use a two-line preview. **Beschreibung
+anzeigen** opens the complete description and project/status in a native dialog;
+Escape closes it and returns focus. Favorite and trash actions remain explicit,
+revision-bound actions. At narrow widths, categories become a select and row
+actions move below the text. Import, pagination, archive and restoration remain
+available. Preview clipping does not change stored text or admission limits.
+
+This is browser presentation in the existing React/CSS frontend. Locale-aware
+counts and Unicode initials use the browser's `Intl` implementation. It adds no
+server-side business logic, Python implementation, database migration or separate
+UI runtime; the existing Rust backend and updater keep their own boundaries.
+
 A tool saves an instruction and starts a fresh existing Lumen task for each new input. **Als Werkzeug speichern** in a conversation creates an editable draft; private attachments, service permissions and history are not copied. Select the sources needed for each run. Existing task status, cancellation, approval and changes remain in the task view.
 
 Automations can use the current typed v3 block-run path with explicit sources,
