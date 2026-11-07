@@ -1370,3 +1370,23 @@ def test_native_lock_withdraws_generated_ocr_reports_alongside_plaintext(rust_se
     current=owner.get('/api/tasks/'+done['id']).json();assert current['result']=='' and current['artifact_id'] is None
     with connection() as db:
         row=db.execute('SELECT size,purpose FROM files WHERE id=%s',(report,)).fetchone();assert row['size']==0 and row['purpose']=='photo_locked'
+
+
+def test_native_import_album_must_match_destination_owner(import_source, rust_server):
+    from photo_fixtures import project_album
+    from test_photo_import import scan
+    from server.db import connection
+
+    owner, _, _, source_id = import_source
+    project = shared_library(owner)
+    album = project_album(owner, project, "Different destination")
+    base = "/api/photos/imports"
+    rejected = rust_server.post(base, json={"source_id": source_id, "album_id": album["id"]}, headers=auth(owner))
+    assert rejected.status_code == 404, rejected.text
+    manifest = scan(import_source)
+    with connection() as db:
+        db.execute("UPDATE photo_imports SET album_id=%s WHERE id=%s", (album["id"], manifest["id"]))
+    rejected = rust_server.post(base + "/" + manifest["id"] + "/start", json={"request_id": str(uuid4())}, headers=auth(owner))
+    assert rejected.status_code == 404, rejected.text
+    with connection() as db:
+        assert not db.execute("SELECT 1 FROM tasks WHERE photo_import_id=%s", (manifest["id"],)).fetchone()

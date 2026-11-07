@@ -217,12 +217,13 @@ pub(crate) async fn destination(
     tx.upload_quota(&owner, 0, file_upload::quota()?).await?;
     *folder = Some(file_upload::photo_folder(tx, &owner, *folder).await?);
     if let Some(album) = album {
-        let role:Option<bool>=sqlx::query_scalar("SELECT lumen_data_role(data_owner) IN ('manager','editor') FROM photo_albums WHERE id=$1").bind(album).fetch_optional(tx.connection()).await?;
+        let role:Option<bool>=sqlx::query_scalar("SELECT lumen_data_role(data_owner) IN ('manager','editor') FROM photo_albums WHERE id=$1 AND data_owner=$2::text::lumen_data_owner").bind(album).bind(owner.sql()).fetch_optional(tx.connection()).await?;
         match role {
             None => return Err(ApiError(StatusCode::NOT_FOUND, "Album nicht gefunden.")),
             Some(false) => return Err(Error::Scope.into()),
             _ => {}
         }
+        sqlx::query("SELECT 1 FROM photo_albums WHERE id=$1 AND data_owner=$2::text::lumen_data_owner FOR UPDATE").bind(album).bind(owner.sql()).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Album nicht gefunden."))?;
     }
     Ok(owner)
 }
