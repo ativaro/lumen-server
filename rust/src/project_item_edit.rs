@@ -17,25 +17,25 @@ use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 #[derive(Deserialize)]
-struct Material {
-    id: Uuid,
-    kind: String,
-    revision: Value,
+pub(crate) struct Material {
+    pub id: Uuid,
+    pub kind: String,
+    pub revision: Value,
     #[serde(default = "reference")]
-    mode: String,
+    pub mode: String,
 }
 fn reference() -> String {
     "reference".into()
 }
 impl Material {
-    fn source(&self) -> project_source::Source {
+    pub(crate) fn source(&self) -> project_source::Source {
         project_source::Source {
             id: self.id,
             kind: self.kind.clone(),
             revision: self.revision.clone(),
         }
     }
-    fn normalized(&self) -> Result<Value, ApiError> {
+    pub(crate) fn normalized(&self) -> Result<Value, ApiError> {
         let revision = project_collections::revision(&self.revision)?;
         if revision > i64::from(i32::MAX)
             || !matches!(
@@ -208,7 +208,10 @@ async fn planning(
     }
     Ok(item.clone())
 }
-async fn photo(tx: &mut RequestTransaction, material: &Material) -> Result<Value, ApiError> {
+pub(crate) async fn photo(
+    tx: &mut RequestTransaction,
+    material: &Material,
+) -> Result<Value, ApiError> {
     let grants = tx.project_resource_grants().await?;
     if grants.is_some_and(|v| !v.iter().any(|s| s == "photos")) {
         return Err(ApiError(
@@ -289,21 +292,10 @@ pub(crate) async fn edit(
         let changed=refs!=old;
         let mut attachments=original["attachments"].clone();
         if changed {
-            let deadline=std::time::Instant::now()+std::time::Duration::from_secs(14);
-            let mut values=vec![];let mut total=0usize;
-            for material in &body.attachments {
-                if std::time::Instant::now()>deadline { return Err(ApiError(StatusCode::GATEWAY_TIMEOUT,"Das Lesen dieser Auswahl dauert zu lange. Bitte weniger Quellen auswählen.")); }
-                let mut value=if material.kind=="photo" { photo(&mut tx,material).await? } else {
-                    let result=project_source::content(&db,tx,(&headers,&method,&uri),None,&material.source(),material.mode=="reference").await;
-                    let content=match result { Ok((next,content))=>{tx=next;content}, Err(error)=>return project_source::decoder(error) };
-                    if material.mode=="copy" && content["truncated"]==true { return Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY,"Diese Quelle wird abschnittsweise gelesen. Bitte als Verweis hinzufügen, damit weitere Abschnitte erreichbar bleiben.")); }
-                    total+=content["text"].as_str().ok_or_else(invalid)?.chars().count();
-                    if total>60000 { return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE,"Die gewählten Inhalte überschreiten 60.000 Zeichen.")); }
-                    let mut value=material.normalized()?;value["title"]=content["title"].clone();
-                    if let Some(evidence)=content.get("evidence") { value["evidence"]=evidence.clone(); } value
-                };
-                value.as_object_mut().ok_or_else(invalid)?.remove("text");values.push(value);
-            }
+            let values=match prepare(&db,tx,(&headers,&method,&uri),&body.attachments).await {
+                Ok((next,mut values))=>{tx=next;for value in &mut values {value.as_object_mut().ok_or_else(invalid)?.remove("text");} values},
+                Err(error)=>return project_source::decoder(error),
+            };
             attachments=json!(values);
             // Decoding releases its transaction; lock the same revision again before publishing any edit.
             planning(&mut tx,project,id,&body).await?;
@@ -322,4 +314,68 @@ pub(crate) async fn edit(
         project_collections::changed(&mut tx,project,id).await?;
         let result=crate::project_items::public(&mut tx,row).await?;tx.commit().await?;Ok(Json(result).into_response())
     }).await
+}
+
+pub(crate) async fn prepare(
+    db: &Database,
+    mut tx: RequestTransaction,
+    access: (
+        &axum::http::HeaderMap,
+        &axum::http::Method,
+        &axum::http::Uri,
+    ),
+    materials: &[Material],
+) -> Result<(RequestTransaction, Vec<Value>), crate::document_source::Error> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(14);
+    let mut values = vec![];
+    let mut total = 0usize;
+    for material in materials {
+        if std::time::Instant::now() > deadline {
+            return Err(ApiError(
+                StatusCode::GATEWAY_TIMEOUT,
+                "Das Lesen dieser Auswahl dauert zu lange. Bitte weniger Quellen auswählen.",
+            )
+            .into());
+        }
+        let value = if material.kind == "photo" {
+            photo(&mut tx, material).await?
+        } else {
+            let (next, content) = project_source::content(
+                db,
+                tx,
+                access,
+                None,
+                &material.source(),
+                material.mode == "reference",
+            )
+            .await?;
+            tx = next;
+            if material.mode == "copy" && content["truncated"] == true {
+                return Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY,"Diese Quelle wird abschnittsweise gelesen. Bitte als Verweis hinzufügen, damit weitere Abschnitte erreichbar bleiben.").into());
+            }
+            total += content["text"]
+                .as_str()
+                .ok_or_else(invalid)?
+                .chars()
+                .count();
+            if total > 60000 {
+                return Err(ApiError(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "Die gewählten Inhalte überschreiten 60.000 Zeichen.",
+                )
+                .into());
+            }
+            let mut value = material.normalized()?;
+            value["title"] = content["title"].clone();
+            if let Some(evidence) = content.get("evidence") {
+                value["evidence"] = evidence.clone();
+            }
+            if material.mode == "copy" {
+                value["text"] = content["text"].clone();
+            }
+            value
+        };
+        values.push(value);
+    }
+    Ok((tx, values))
 }

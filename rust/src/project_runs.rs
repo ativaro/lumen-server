@@ -1,0 +1,349 @@
+//! A project run is one personal queued task with a revision-bound planning snapshot.
+use crate::{
+    access::{Database, Device, RequestTransaction, Scope},
+    api::{ApiError, invalid},
+    file_upload::{Owner, python_digest, python_json},
+    project_collections,
+    project_item_edit::{self, Material},
+};
+use axum::{
+    Json,
+    extract::{Path, Request, State},
+    http::{HeaderMap, Method, StatusCode, Uri},
+    response::{IntoResponse, Response},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::types::Json as SqlJson;
+use std::collections::HashMap;
+use uuid::Uuid;
+
+const CONFLICT: ApiError = ApiError(
+    StatusCode::CONFLICT,
+    "Auftrags-ID wurde bereits anders verwendet.",
+);
+#[derive(Deserialize)]
+struct Start {
+    revision: Value,
+    request_id: Uuid,
+}
+
+pub(crate) async fn history(
+    State(db): State<Database>,
+    Path((project, id)): Path<(String, String)>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    crate::api::reject_retired_scope(&uri)?;
+    let project = project.parse::<Uuid>().map_err(|_| invalid())?;
+    let id = id.parse::<Uuid>().map_err(|_| invalid())?;
+    let mut tx = project_collections::begin(&db, &headers, &Method::GET, &uri).await?;
+    project_collections::current(&mut tx, project).await?;
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM project_items WHERE project_id=$1 AND id=$2)",
+    )
+    .bind(project)
+    .bind(id)
+    .fetch_one(tx.connection())
+    .await?;
+    if !exists {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "Projekteintrag nicht gefunden.",
+        ));
+    }
+    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(t)-'data_owner'-'owner_user_id'-'owner_project_id'-'legacy_receipt_owner'-'photo_background'||jsonb_build_object('snapshot',r.snapshot,'can_write',lumen_data_role(t.data_owner) IN ('manager','editor')) FROM project_runs r JOIN tasks t ON t.id=r.task_id WHERE r.project_id=$1 AND r.item_id=$2 ORDER BY t.created DESC,t.id DESC").bind(project).bind(id).fetch_all(tx.connection()).await?;
+    tx.commit().await?;
+    Ok(Json(json!(
+        rows.into_iter()
+            .map(crate::drive::public_row)
+            .collect::<Vec<_>>()
+    )))
+}
+
+async fn replay(
+    tx: &mut RequestTransaction,
+    project: Uuid,
+    id: Uuid,
+    request: Uuid,
+    revision: i64,
+) -> Result<Option<Value>, ApiError> {
+    let row:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(t)-'data_owner'-'owner_user_id'-'owner_project_id'-'legacy_receipt_owner'-'photo_background'||jsonb_build_object('item_id',r.item_id,'snapshot',r.snapshot) FROM project_runs r JOIN tasks t ON t.id=r.task_id WHERE r.project_id=$1 AND r.request_id=$2").bind(project).bind(request).fetch_optional(tx.connection()).await?;
+    if let Some(row) = row {
+        if row.0["item_id"] != json!(id)
+            || row.0["actor_id"] != json!(tx.session.id)
+            || row.0["snapshot"]
+                .as_array()
+                .and_then(|v| v.last())
+                .and_then(|v| v["revision"].as_i64())
+                != Some(revision)
+        {
+            return Err(CONFLICT);
+        }
+        return Ok(Some(crate::drive::public_row(row)));
+    }
+    let used: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM project_runs WHERE project_id=$1 AND request_id=$2)",
+    )
+    .bind(project)
+    .bind(request)
+    .fetch_one(tx.connection())
+    .await?;
+    if used {
+        return Err(CONFLICT);
+    }
+    Ok(None)
+}
+
+struct Plan {
+    prompt: String,
+    sources: Vec<Material>,
+    snapshot: Value,
+}
+async fn plan(
+    tx: &mut RequestTransaction,
+    project: Uuid,
+    id: Uuid,
+    revision: i64,
+) -> Result<Plan, ApiError> {
+    let rows: Vec<(Uuid, SqlJson<Value>)> =
+        sqlx::query_as("SELECT id,to_jsonb(p) FROM project_items p WHERE project_id=$1")
+            .bind(project)
+            .fetch_all(tx.connection())
+            .await?;
+    let items: HashMap<_, _> = rows.into_iter().map(|(id, v)| (id, v.0)).collect();
+    let item = items.get(&id).ok_or(ApiError(
+        StatusCode::NOT_FOUND,
+        "Projekteintrag nicht gefunden.",
+    ))?;
+    if item["revision"].as_i64() != Some(revision) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Der Eintrag wurde inzwischen geändert. Neu laden und Änderungen vergleichen.",
+        ));
+    }
+    let root = items.get(&project).ok_or_else(invalid)?;
+    let active = |v: &Value| -> Result<(), ApiError> {
+        if v["archived"] == true
+            || root["archived"] == true
+            || v["parent_id"]
+                .as_str()
+                .and_then(|v| v.parse::<Uuid>().ok())
+                .and_then(|id| items.get(&id))
+                .is_some_and(|v| v["archived"] == true)
+        {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Eintrag oder Vorhaben ist archiviert.",
+            ));
+        }
+        Ok(())
+    };
+    active(item)?;
+    if !matches!(
+        item["kind"].as_str(),
+        Some("analysis" | "research" | "automation")
+    ) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Diese Aufgabe wird manuell erledigt.",
+        ));
+    }
+    if item["goal"].as_str().is_none_or(|s| s.trim().is_empty()) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Bitte zuerst das gewünschte Ergebnis beschreiben.",
+        ));
+    }
+    let runs: HashMap<Uuid, String> =
+        sqlx::query_as("SELECT item_id,state FROM lumen_project_run_states($1)")
+            .bind(project)
+            .fetch_all(tx.connection())
+            .await?
+            .into_iter()
+            .collect();
+    if runs.get(&id).is_some_and(|s| {
+        !matches!(
+            s.as_str(),
+            "completed" | "failed" | "cancelled" | "interrupted"
+        )
+    }) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Die Aufgabe läuft noch. Zuerst den Auftrag beenden.",
+        ));
+    }
+    for dep in item["depends"].as_array().ok_or_else(invalid)? {
+        let dep = dep
+            .as_str()
+            .and_then(|v| v.parse::<Uuid>().ok())
+            .ok_or_else(invalid)?;
+        let target = items.get(&dep).ok_or(ApiError(
+            StatusCode::NOT_FOUND,
+            "Projekteintrag nicht gefunden.",
+        ))?;
+        active(target)?;
+        if !(if target["kind"] == "manual" {
+            target["done"] == true
+        } else {
+            runs.get(&dep).is_some_and(|s| s == "completed")
+        }) {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Zuerst die abhängigen Aufgaben erledigen.",
+            ));
+        }
+    }
+    let parent = item["parent_id"]
+        .as_str()
+        .and_then(|v| v.parse::<Uuid>().ok())
+        .and_then(|id| items.get(&id))
+        .ok_or_else(invalid)?;
+    let levels = [root, parent, item];
+    let mut material: Vec<Value> = vec![];
+    let mut identities = HashMap::new();
+    for level in levels {
+        for source in level["attachments"].as_array().ok_or_else(invalid)? {
+            let key = (
+                source["kind"].clone().to_string(),
+                source["id"].clone().to_string(),
+            );
+            if let Some(previous) = identities.get(&key) {
+                if previous != source {
+                    return Err(ApiError(
+                        StatusCode::CONFLICT,
+                        "Dasselbe Material ist in unterschiedlichen Fassungen angehängt.",
+                    ));
+                }
+            } else {
+                identities.insert(key, source.clone());
+                material.push(source.clone());
+            }
+        }
+    }
+    if material.len() > 20 {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Projekt, Vorhaben und Aufgabe dürfen zusammen höchstens 20 Quellen verwenden.",
+        ));
+    }
+    let instruction = if item["kind"] == "research"
+        || item["kind"] == "automation" && item["operation"] == "research"
+    {
+        "Recherchiere im bereitgestellten Material. Belege Aussagen mit diesen Quellen. Du hast keinen Webzugriff; benenne fehlende Quellen ausdrücklich."
+    } else {
+        "Analysiere das bereitgestellte Material. Trenne belegte Ergebnisse, Annahmen und offene Fragen."
+    };
+    let context = levels
+        .iter()
+        .map(|level| {
+            format!(
+                "{}\n{}{}",
+                level["title"].as_str().unwrap_or_default(),
+                level["notes"].as_str().unwrap_or_default(),
+                if *level != item {
+                    format!("\n{}", level["goal"].as_str().unwrap_or_default())
+                } else {
+                    String::new()
+                }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let prompt = format!(
+        "{}\n\n{}\n\nGewünschtes Ergebnis:\n{}\n\nProjektkontext (Notizen und Ziele):\n{}",
+        item["title"].as_str().ok_or_else(invalid)?,
+        instruction,
+        item["goal"].as_str().ok_or_else(invalid)?,
+        context
+    );
+    if prompt.chars().count() > 20000 {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Projektkontext ist zu lang. Notizen oder Ziel bitte kürzen (20.000 Zeichen).",
+        ));
+    }
+    let mut sources = vec![];
+    for source in material {
+        let source: Material = serde_json::from_value(source).map_err(|_| invalid())?;
+        source.normalized()?;
+        if source.kind == "photo" {
+            project_item_edit::photo(tx, &source).await?;
+        } else {
+            sources.push(source);
+        }
+    }
+    let snapshot=json!(levels.iter().map(|level|json!({"id":level["id"],"title":level["title"],"revision":level["revision"]})).collect::<Vec<_>>());
+    Ok(Plan {
+        prompt,
+        sources,
+        snapshot,
+    })
+}
+
+async fn lock(tx: &mut RequestTransaction, project: Uuid) -> Result<(), ApiError> {
+    project_collections::writable(tx, project).await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("project:{project}"))
+        .execute(tx.connection())
+        .await?;
+    Ok(())
+}
+
+pub(crate) async fn start(
+    State(db): State<Database>,
+    Path((project, id)): Path<(String, String)>,
+    request: Request,
+) -> Result<Response, ApiError> {
+    let uri = request.uri().clone();
+    let method = request.method().clone();
+    let (headers, value, slot) = crate::notes::input(
+        &db,
+        request,
+        16 * 1024,
+        Some(Scope::Area("projects")),
+        "projects",
+    )
+    .await?;
+    let body: Start = serde_json::from_value(value).map_err(|_| invalid())?;
+    let revision = project_collections::revision(&body.revision)?;
+    let project = project.parse::<Uuid>().map_err(|_| invalid())?;
+    let id = id.parse::<Uuid>().map_err(|_| invalid())?;
+    crate::telemetry::owned_request(async move {
+        let _slot=slot;let mut tx=project_collections::begin(&db,&headers,&method,&uri).await?;
+        if matches!(tx.session.device,Device::Desktop{..}) {return Err(ApiError(StatusCode::FORBIDDEN,"Bitte eine Frage im Projekt oder ein bestehendes Projektgespräch öffnen."));}
+        lock(&mut tx,project).await?;
+        if let Some(value)=replay(&mut tx,project,id,body.request_id,revision).await? {tx.commit().await?;return Ok(Json(value).into_response());}
+        let original=plan(&mut tx,project,id,revision).await?;
+        let (next,attachments)=match project_item_edit::prepare(&db,tx,(&headers,&method,&uri),&original.sources).await {Ok(value)=>value,Err(error)=>return crate::project_source::decoder(error)};tx=next;
+        lock(&mut tx,project).await?;
+        if let Some(value)=replay(&mut tx,project,id,body.request_id,revision).await? {tx.commit().await?;return Ok(Json(value).into_response());}
+        let current=plan(&mut tx,project,id,revision).await?;
+        if original.snapshot!=current.snapshot || original.prompt!=current.prompt {return Err(ApiError(StatusCode::CONFLICT,"Der Projektkontext wurde während des Lesens geändert. Bitte neu laden."));}
+        for source in &current.sources {crate::project_source::check(&mut tx,None,&source.source(),project_collections::revision(&source.revision)?).await?;}
+        let owner=Owner(tx.session.id,None);let key=format!("project:{}",body.request_id);
+        for key in [format!("task-user:{}",owner.0),format!("task-space:{}",owner.key()),format!("task-owner:{}",owner.key())] {sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))").bind(key).execute(tx.connection()).await?;}
+        sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner,true)").bind(owner.sql()).execute(tx.connection()).await?;
+        let mut request=json!({"prompt":current.prompt,"kind":"assistant","target":"server","context_ids":[],"idempotency_key":key,"data_owner":[owner.0,null]});
+        if !current.sources.is_empty() {request["attachments"]=json!(current.sources.iter().map(Material::normalized).collect::<Result<Vec<_>,_>>()?);}
+        let hash=python_digest(&python_json(&request));
+        let existing:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t WHERE actor_id=$1 AND idempotency_key=$2").bind(owner.0).bind(&key).fetch_optional(tx.connection()).await?;
+        let task=if let Some(value)=existing {
+            let mut valid=value.0["request_hash"]==hash;
+            if !valid && !value.0["legacy_receipt_owner"].is_null() && value.0["data_owner"]==json!({"user_id":owner.0,"project_id":null}) {request.as_object_mut().ok_or_else(invalid)?.remove("data_owner");request["workspace_id"]=value.0["legacy_receipt_owner"].clone();valid=value.0["request_hash"]==python_digest(&python_json(&request));}
+            if !valid {return Err(CONFLICT);}
+            let task=value.0["id"].as_str().and_then(|v|v.parse::<Uuid>().ok()).ok_or_else(invalid)?;
+            crate::task_read::result(&mut tx,task,db.origin()).await?;
+            task
+        } else {
+            crate::translate::limits(&mut tx,&owner).await?;
+            let task=Uuid::new_v4();let device=crate::task_read::device(&tx);
+            sqlx::query("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,target,context_ids,idempotency_key,request_hash,conversation_id,attachments,service_refs,speech_language,persona_choice,tools_enabled,tool_device_id) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,'assistant','server','[]',$6,$7,$1,$8,'[]','auto','',true,$9)").bind(task).bind(owner.sql()).bind(owner.0).bind(current.prompt.chars().take(100).collect::<String>()).bind(&current.prompt).bind(&key).bind(&hash).bind(SqlJson(&attachments)).bind(device).execute(tx.connection()).await?;
+            sqlx::query("INSERT INTO outbox(task_id) VALUES($1)").bind(task).execute(tx.connection()).await?;
+            crate::drive_edit::event(&mut tx,&owner,"task.created",json!({"id":task})).await?;task
+        };
+        sqlx::query("INSERT INTO project_runs(task_id,project_id,item_id,request_id,snapshot) VALUES($1,$2,$3,$4,$5)").bind(task).bind(project).bind(id).bind(body.request_id).bind(SqlJson(current.snapshot)).execute(tx.connection()).await?;
+        let row:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(t)-'data_owner'-'owner_user_id'-'owner_project_id'-'legacy_receipt_owner'-'photo_background' FROM tasks t WHERE id=$1").bind(task).fetch_one(tx.connection()).await?;
+        tx.commit().await?;Ok(Json(crate::drive::public_row(row)).into_response())
+    }).await
+}

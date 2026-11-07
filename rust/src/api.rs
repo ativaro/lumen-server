@@ -91,6 +91,12 @@ pub fn router(database: Database) -> Router {
                 .head(not_allowed),
         )
         .route(
+            "/api/projects/{project}/items/{item}/runs",
+            get(crate::project_runs::history)
+                .post(crate::project_runs::start)
+                .head(not_allowed),
+        )
+        .route(
             "/api/projects/{project}/items/{item}",
             axum::routing::put(crate::project_item_edit::edit),
         )
