@@ -14,6 +14,7 @@ def test_notes_page_timing_under_ten_accounts(rust_server, record_testsuite_prop
     import hashlib
     import json
     import math
+    import re
     import socket
     import threading
     import time
@@ -53,7 +54,9 @@ def test_notes_page_timing_under_ten_accounts(rust_server, record_testsuite_prop
                         response=client.get('/api/documents')
                         response.raise_for_status()
                         rows=response.json()
-                        samples.append((time.perf_counter()-start)*1000)
+                        elapsed=(time.perf_counter()-start)*1000
+                        timings=dict(re.findall(r'([a-z_]+);dur=([0-9.]+)',response.headers.get('server-timing','')))
+                        samples.append((elapsed,float(timings.get('app',0)),float(timings.get('db_pool',0))))
                         assert len(rows)==100
                         digest=hashlib.sha256(json.dumps(rows,sort_keys=True).encode()).hexdigest()
                         if name=='python':
@@ -62,8 +65,11 @@ def test_notes_page_timing_under_ten_accounts(rust_server, record_testsuite_prop
                             assert digest==reference[index]
                 return samples
             with ThreadPoolExecutor(max_workers=10) as pool:
-                values=sorted(v for samples in pool.map(read,range(10)) for v in samples)
-            reports[name]={'n':len(values),'p50_ms':values[49],'p95_ms':values[math.ceil(.95*len(values))-1],'max_ms':values[-1]}
+                samples=[v for rows in pool.map(read,range(10)) for v in rows]
+            values=sorted(v[0] for v in samples)
+            reports[name]={'n':len(values),'p50_ms':values[49],'p95_ms':values[math.ceil(.95*len(values))-1],'max_ms':values[-1],
+                           'app_p95_ms':sorted(v[1] for v in samples)[94],'pool_p95_ms':sorted(v[2] for v in samples)[94]}
+        print('NOTES_PROFILE '+json.dumps(reports),flush=True)
         record_testsuite_property('notes_page_profile',json.dumps({'accounts':10,'notes_per_account':100,'results':reports,'scope':'Same installed API artifact and database, loopback HTTP; no WAN/browser latency claim'}))
         assert reports['rust']['p95_ms']<150,reports
         assert reports['rust']['p95_ms']<=max(reports['python']['p95_ms']*1.05,reports['python']['p95_ms']+5),reports

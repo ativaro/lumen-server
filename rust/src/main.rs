@@ -1,5 +1,6 @@
 use std::{env, error::Error, future::IntoFuture, net::SocketAddr, time::Duration};
 
+use axum::serve::ListenerExt;
 use axum::{Router, http::StatusCode, routing::get};
 use lumen_backend::{access::Database, api};
 use tokio::{
@@ -71,7 +72,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
     .map_err(|_| "LUMEN_RUST_LISTEN must be an IP address and port")?;
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
-    let listener = TcpListener::bind(address).await?;
+    let listener = TcpListener::bind(address).await?.tap_io(|stream| {
+        if stream.set_nodelay(true).is_err() {
+            eprintln!("lumen-backend TCP_NODELAY could not be enabled");
+        }
+    });
     let database = if mode == "api" {
         let url = env::var("LUMEN_DATABASE_URL").map_err(|_| "LUMEN_DATABASE_URL is required")?;
         let origin = env::var("LUMEN_ORIGIN").map_err(|_| "LUMEN_ORIGIN is required")?;
