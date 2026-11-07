@@ -1,13 +1,10 @@
 """Bounded, rebuildable Drive search derivatives on the existing database data volume."""
 
-import json
 from uuid import UUID
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict
-from procrastinate.exceptions import AlreadyEnqueued
-from psycopg.types.json import Jsonb
 
 from .db import connection
 from .auth import current_user
@@ -76,184 +73,15 @@ def enabled(db, user_id):
 
 
 def prepare(identity, offset=0):
-    """Process one portion, recheck source/consent, then atomically publish derivatives."""
-    from .context import file_portion
+    from .rust_tools import _run
 
-    identity = UUID(str(identity))
-    with connection() as db:
-        row = db.execute(
-            """SELECT f.*,u.active FROM files f JOIN users u ON u.id=(f.data_owner).user_id
-            WHERE f.id=%s AND f.current AND NOT f.trashed AND f.purpose='user'
-            AND NOT lumen_photo_contains(f.data_owner,f.folder_id)""",
-            (identity,),
-        ).fetchone()
-        if not row or not row["active"] or not enabled(db, row["data_owner"].user_id):
-            return
-        supported = capability(row)
-        old = db.execute("SELECT * FROM document_preparations WHERE file_id=%s", (identity,)).fetchone()
-        if old and ((old["version"], old["sha256"], old["reader"]) != (row["version"], row["sha256"], VERSION)
-                    or (old["resume"] or {}).get("format") != supported["format"]):
-            db.execute("DELETE FROM document_preparations WHERE file_id=%s", (identity,))
-            old = None
-        if old and old["resume"].get("revision") != row["revision"]:
-            old["resume"]["revision"] = row["revision"]
-            db.execute("UPDATE document_preparations SET resume=%s WHERE file_id=%s", (Jsonb(old["resume"]), identity))
-        if old and (old["state"] not in ("queued", "partial") or old["next_offset"] != offset):
-            return
-        if not old and offset:
-            return
-        db.execute(
-            """INSERT INTO document_preparations(file_id,version,sha256,reader,state,resume)
-            VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
-            (
-                identity,
-                row["version"],
-                row["sha256"],
-                VERSION,
-                "queued" if supported["supported"] else "unsupported",
-                Jsonb(dict(format=supported["format"], revision=row["revision"], bookmark=None)),
-            ),
-        )
-        if not supported["supported"]:
-            return
-        resume = old["resume"].get("bookmark") if old else None
-    try:
-        value = file_portion(row, supported["format"], offset, resume=resume)
-    except (HTTPException, OSError, ValueError) as error:
-        if isinstance(error, HTTPException) and error.status_code == 503:
-            # Admission pressure is transient; leave the portion available for the next batch.
-            with connection() as db:
-                db.execute(
-                    "UPDATE document_preparations SET updated=now() WHERE file_id=%s AND next_offset=%s",
-                    (identity, offset),
-                )
-            return
-        code = (getattr(error, "headers", None) or {}).get("X-Lumen-Document-Error") or (
-            "storage_unavailable" if isinstance(error, OSError) else "parse_failed"
-        )
-        with connection() as db:
-            db.execute(
-                """UPDATE document_preparations SET state='failed',error_code=%s,updated=now()
-                WHERE file_id=%s AND version=%s AND sha256 IS NOT DISTINCT FROM %s AND next_offset=%s""",
-                (code, identity, row["version"], row["sha256"], offset),
-            )
-        return
-    bookmark = value.pop("_resume", None)
-    size = len(json.dumps(value, ensure_ascii=False).encode())
-    with connection() as db:
-        db.execute(
-            "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
-            ("document-index:" + str(row["data_owner"].user_id),),
-        )
-        current = db.execute(
-            """SELECT * FROM files WHERE id=%s AND current AND NOT trashed AND purpose='user'
-            AND NOT lumen_photo_contains(data_owner,folder_id)""",
-            (identity,),
-        ).fetchone()
-        state = db.execute(
-            "SELECT * FROM document_preparations WHERE file_id=%s FOR UPDATE", (identity,)
-        ).fetchone()
-        if (
-            not current
-            or not state
-            or not enabled(db, row["data_owner"].user_id)
-            or any(current[k] != row[k] for k in ("version", "sha256", "data_owner"))
-            or capability(current)["format"] != supported["format"]
-            or state["next_offset"] != offset
-            or state["reader"] != VERSION
-        ):
-            return
-        used = db.execute(
-            """SELECT coalesce(sum(p.bytes),0) AS n FROM document_preparations p
-            JOIN files f ON f.id=p.file_id WHERE (f.data_owner).user_id=%s""",
-            (row["data_owner"].user_id,),
-        ).fetchone()["n"]
-        if used + size > ACCOUNT_BUDGET or state["bytes"] + size > FILE_BUDGET:
-            db.execute(
-                "UPDATE document_preparations SET state='budget',error_code='index_budget',updated=now() WHERE file_id=%s",
-                (identity,),
-            )
-            return
-        inserted = db.execute(
-            """INSERT INTO document_sections(file_id,offset_start,payload)
-            VALUES(%s,%s,%s) ON CONFLICT DO NOTHING RETURNING file_id""",
-            (identity, offset, Jsonb(value)),
-        ).fetchone()
-        if inserted:
-            db.execute(
-                """UPDATE document_preparations SET state=%s,next_offset=%s,resume=%s,
-                bytes=bytes+%s,error_code=NULL,updated=now() WHERE file_id=%s""",
-                (
-                    "complete" if value["next_offset"] is None else "partial",
-                    value["next_offset"] or offset,
-                    Jsonb(dict(format=supported["format"], revision=current["revision"], bookmark=bookmark)),
-                    size,
-                    identity,
-                ),
-            )
+    return _run("document_index", dict(operation=dict(kind="prepare", file_id=str(identity), offset=offset)), mode="document-index")
 
 
-def cleanup(db):
-    db.execute("""DELETE FROM document_preparations p WHERE NOT EXISTS(
-        SELECT 1 FROM files f WHERE f.id=p.file_id AND f.current AND NOT f.trashed AND f.purpose='user'
-        AND f.version=p.version AND f.sha256 IS NOT DISTINCT FROM p.sha256
-        AND NOT lumen_photo_contains(f.data_owner,f.folder_id))
-        OR EXISTS(SELECT 1 FROM files f JOIN document_preferences c ON c.user_id=(f.data_owner).user_id
-                  WHERE f.id=p.file_id AND NOT c.enabled)""")
+def enqueue():
+    from .rust_tools import _run
 
-
-def enqueue(db, queue):
-    """Small producer batches; ordinary queue locking deduplicates pending portions."""
-    cleanup(db)
-    fresh = db.execute(
-        """SELECT f.* FROM files f JOIN users u ON u.id=(f.data_owner).user_id
-        LEFT JOIN document_preparations p ON p.file_id=f.id
-        LEFT JOIN document_preferences c ON c.user_id=u.id
-        WHERE f.current AND NOT f.trashed AND f.purpose='user' AND u.active
-        AND NOT lumen_photo_contains(f.data_owner,f.folder_id) AND coalesce(c.enabled,true)
-        AND (p.file_id IS NULL OR p.reader!=%s OR p.resume->'revision' IS DISTINCT FROM to_jsonb(f.revision)) ORDER BY f.created,f.id LIMIT 20""",
-        (VERSION,),
-    ).fetchall()
-    for row in fresh:
-        old = db.execute("SELECT * FROM document_preparations WHERE file_id=%s FOR UPDATE", (row["id"],)).fetchone()
-        supported = capability(row)
-        if old and (old["reader"], old["version"], old["sha256"], (old["resume"] or {}).get("format")) == (VERSION, row["version"], row["sha256"], supported["format"]):
-            old["resume"]["revision"] = row["revision"]
-            db.execute("UPDATE document_preparations SET resume=%s WHERE file_id=%s", (Jsonb(old["resume"]), row["id"]))
-            continue
-        if old:
-            db.execute("DELETE FROM document_preparations WHERE file_id=%s", (row["id"],))
-        db.execute(
-            """INSERT INTO document_preparations(file_id,version,sha256,reader,state,resume)
-            VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
-            (
-                row["id"],
-                row["version"],
-                row["sha256"],
-                VERSION,
-                "queued" if capability(row)["supported"] else "unsupported",
-                Jsonb(dict(format=capability(row)["format"], revision=row["revision"], bookmark=None)),
-            ),
-        )
-    pending = db.execute(
-        """SELECT p.file_id,p.next_offset FROM document_preparations p
-        JOIN files f ON f.id=p.file_id JOIN users u ON u.id=(f.data_owner).user_id
-        LEFT JOIN document_preferences c ON c.user_id=u.id
-        WHERE p.state IN ('queued','partial') AND p.reader=%s AND u.active AND coalesce(c.enabled,true)
-        ORDER BY p.updated,p.file_id FOR UPDATE OF p SKIP LOCKED LIMIT 20""",
-        (VERSION,),
-    ).fetchall()
-    for row in pending:
-        try:
-            with db.transaction():
-                queue.configure_task(
-                    "lumen.document.prepare",
-                    connection=db,
-                    queue="document-previews",
-                    queueing_lock=f"document:{row['file_id']}:{VERSION}:{row['next_offset']}",
-                ).defer(file_id=str(row["file_id"]), offset=row["next_offset"])
-        except AlreadyEnqueued:
-            pass
+    return _run("document_index", dict(operation=dict(kind="enqueue")), mode="document-index")
 
 
 router = APIRouter(prefix="/api/drive/documents")

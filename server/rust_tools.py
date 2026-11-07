@@ -90,10 +90,12 @@ def _run(name, invocation, *, mode="tool"):
     env["LUMEN_DATABASE_URL"] = database_url(env["LUMEN_DATABASE_URL"])
     from .desktop_app_session import origin
     env["LUMEN_ORIGIN"] = origin()
-    if mode in ("photo-publish", "photo-import"):
+    if mode in ("photo-publish", "photo-import", "document-index"):
         invocation = {**invocation, "parent": os.getpid()}
+    if mode == "document-index":
+        env.update(LUMEN_READER_PYTHON=os.getenv("LUMEN_READER_PYTHON", str(Path(sys.prefix)/"bin/python")),
+                   LUMEN_READER_WORKER=os.getenv("LUMEN_READER_WORKER", str(Path(__file__).with_name("resource_portion_worker.py").resolve())))
     if mode == "photo-import":
-        import sys
         from .photos import binary as photo_binary
         from .photo_analysis import python
         env.update(LUMEN_CODEC_PYTHON=sys.executable, LUMEN_PHOTO_AI_PYTHON=python(),
@@ -111,7 +113,7 @@ def _run(name, invocation, *, mode="tool"):
             stderr=diagnostics if diagnostics is not None else subprocess.DEVNULL,
             env=env,
             check=True,
-            timeout=None if mode == "photo-import" else 260 if name == "lumen_drive_copy" or mode == "photo-publish" else 20,
+            timeout=None if mode == "photo-import" else 275 if mode == "document-index" else 260 if name == "lumen_drive_copy" or mode == "photo-publish" else 20,
         )
         if diagnostics is not None:
             diagnostics.seek(0)

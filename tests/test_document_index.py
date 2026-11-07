@@ -9,6 +9,7 @@ from server import context, document_index as index
 from server.db import connection
 from server.files import immutable_file
 from test_auth import account
+from test_rust_document_jobs import queue_schema
 from rust_tool_fixture import drive_tools as drive_tools, running as drive_task, invoke as drive_invoke
 
 
@@ -32,9 +33,12 @@ def test_prepared_chunks_are_reused_and_hide_after_revocation_or_source_change(
     with connection(user["id"]) as db:
         assert index.portion(db, file, 0) is None
         assert db.execute("SELECT * FROM document_sections").fetchall() == []
+    queue_schema()
+    index.enqueue()
     with connection() as db:
-        index.cleanup(db)
-        assert not db.execute("SELECT 1 FROM document_preparations").fetchone()
+        assert not db.execute("SELECT 1 FROM document_sections").fetchone()
+        refreshed = db.execute("SELECT state,sha256 FROM document_preparations WHERE file_id=%s", (file["id"],)).fetchone()
+        assert refreshed == {"state": "queued", "sha256": "0"*64}
 
 
 def test_partial_index_and_opt_out_do_not_block_full_live_reading(isolated_database, monkeypatch):
@@ -54,28 +58,18 @@ def test_partial_index_and_opt_out_do_not_block_full_live_reading(isolated_datab
         assert context.read(db, ref, offset=60000)["text"].endswith("LAST")
 
 
-def test_budget_and_version_race_publish_no_excess_or_wrong_text(isolated_database, monkeypatch):
+@pytest.mark.parametrize("limit", ["file", "account"])
+def test_native_budget_stops_before_publishing_excess(isolated_database, limit):
     _, user = account()
-    file = immutable_file(uuid4(), user["data_owner"], user, "Budget.txt", b"Actual source")
-    monkeypatch.setattr(index, "FILE_BUDGET", 1)
+    file = immutable_file(uuid4(), user["data_owner"], user, "Budget.txt", b"Word "*15000+b"LAST")
     index.prepare(file["id"])
+    with connection() as db:
+        db.execute("UPDATE document_preparations SET bytes=%s WHERE file_id=%s", ((index.FILE_BUDGET if limit == "file" else index.ACCOUNT_BUDGET)-1, file["id"]))
+    index.prepare(file["id"], 60000)
     with connection() as db:
         assert db.execute("SELECT state FROM document_preparations").fetchone()["state"] == "budget"
-        assert not db.execute("SELECT 1 FROM document_sections").fetchone()
-        db.execute("DELETE FROM document_preparations")
-    monkeypatch.setattr(index, "FILE_BUDGET", 1024)
-    original = context.file_portion
-
-    def changed(*args, **kwargs):
-        value = original(*args, **kwargs)
-        with connection() as db:
-            db.execute("UPDATE files SET trashed=true WHERE id=%s", (file["id"],))
-        return value
-
-    monkeypatch.setattr(context, "file_portion", changed)
-    index.prepare(file["id"])
-    with connection() as db:
-        assert not db.execute("SELECT 1 FROM document_sections").fetchone()
+        sections = db.execute("SELECT offset_start FROM document_sections").fetchall()
+        assert sections == [{"offset_start": 0}]
 
 
 def test_producer_reuses_durable_queue_and_stops_after_opt_out(isolated_database):
@@ -87,8 +81,9 @@ def test_producer_reuses_durable_queue_and_stops_after_opt_out(isolated_database
     with connection() as db:
         if not db.execute("SELECT to_regclass('procrastinate_jobs') AS found").fetchone()["found"]:
             db.execute(_dispatch_queue.schema_manager.get_schema())
-        index.enqueue(db, _dispatch_queue)
-        index.enqueue(db, _dispatch_queue)
+    index.enqueue()
+    index.enqueue()
+    with connection() as db:
         jobs = db.execute(
             "SELECT task_name,queue_name,args FROM procrastinate_jobs WHERE task_name='lumen.document.prepare'"
         ).fetchall()
@@ -103,7 +98,8 @@ def test_producer_reuses_durable_queue_and_stops_after_opt_out(isolated_database
             == "complete"
         )
         db.execute("INSERT INTO document_preferences(user_id,enabled) VALUES(%s,false)", (user["id"],))
-        index.cleanup(db)
+    index.enqueue()
+    with connection() as db:
         assert not db.execute(
             "SELECT 1 FROM document_preparations WHERE file_id=%s", (file["id"],)
         ).fetchone()
@@ -184,16 +180,14 @@ def test_background_admission_pressure_retries_without_publishing_or_marking_dam
     file = immutable_file(
         uuid4(), user["data_owner"], user, "Busy.txt", b"Retry after a temporary slot shortage"
     )
-    actual = context.file_portion
-    monkeypatch.setattr(
-        context, "file_portion", lambda *a, **kw: (_ for _ in ()).throw(HTTPException(503, "busy"))
-    )
-    index.prepare(file["id"])
+    with connection() as held:
+        for key in (86249067, 86249068):
+            held.execute("SELECT pg_advisory_xact_lock(%s)", (key,))
+        index.prepare(file["id"])
     with connection() as db:
         row = db.execute("SELECT state,error_code FROM document_preparations").fetchone()
         assert row == dict(state="queued", error_code=None)
         assert not db.execute("SELECT 1 FROM document_sections").fetchone()
-    monkeypatch.setattr(context, "file_portion", actual)
     index.prepare(file["id"])
     with connection() as db:
         assert db.execute("SELECT state FROM document_preparations").fetchone()["state"] == "complete"

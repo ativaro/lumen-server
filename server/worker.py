@@ -751,10 +751,10 @@ def _dispatch_pending():
         enqueue_mail_sync(db,_dispatch_queue)
         from .calendar_cache import enqueue as enqueue_calendar_sync
         enqueue_calendar_sync(db,_dispatch_queue)
-        if os.getenv("LUMEN_DOCUMENT_PREPARATION", "true") == "true":
-            from .document_index import enqueue
+    if os.getenv("LUMEN_DOCUMENT_PREPARATION", "true") == "true":
+        from .document_index import enqueue
 
-            enqueue(db, _dispatch_queue)
+        enqueue()
 
 
 async def dispatch():

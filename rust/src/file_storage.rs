@@ -56,6 +56,7 @@ pub(crate) fn connector() -> Result<Connector, ApiError> {
     Ok(Connector(CLIENT.get().ok_or(UNAVAILABLE)?.clone()))
 }
 
+#[derive(Clone)]
 pub(crate) struct Location {
     pub target: String,
     pub kind: String,

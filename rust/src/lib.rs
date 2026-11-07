@@ -1,6 +1,7 @@
 pub mod access;
 pub mod api;
 mod document_index;
+pub mod document_jobs;
 mod document_read;
 mod document_source;
 mod drive;
