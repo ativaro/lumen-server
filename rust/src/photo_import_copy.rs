@@ -252,7 +252,7 @@ pub(crate) async fn copy(
         let target = initial["storage_target"].as_str().ok_or_else(invalid)?;
         crate::photo_publish::store(db, &mut tx, target, key, &file, true).await?;
         sqlx::query("INSERT INTO files(id,data_owner,author_id,name,mime,size,sha256,family,folder_id,storage_target,storage_key) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,$6,$7,$1,$8,$9,$10)").bind(id).bind(owner.sql()).bind(tx.session.id).bind(name).bind(item["mime"].as_str()).bind(item["size"].as_i64()).bind(&digest).bind(folder).bind(target).bind(key.to_string()).execute(tx.connection()).await?;
-        tx.retire_photo_marker(target, key).await?;
+        tx.retire_photo_marker(target, key, id).await?;
         crate::drive_edit::event(&mut tx, &owner, "file.created", json!({"id":id})).await?;
         json!({"id":id,"family":id})
     };

@@ -297,7 +297,7 @@ async fn preview(
             sqlx::query("INSERT INTO files(id,data_owner,author_id,name,mime,size,sha256,family,storage_target,purpose,saved_from) VALUES($1,$2::text::lumen_data_owner,$3,$4,$9,$5,$6,$1,$7,'photo_preview',$8)").bind(id).bind(owner.sql()).bind(tx.session.id).bind(&filename).bind(out.size).bind(&out.sha).bind(target).bind(source).bind(mime).execute(tx.connection()).await?;
         }
         if !same {
-            tx.retire_photo_marker(target, key).await?;
+            tx.retire_photo_marker(target, key, id).await?;
         }
         if kind == "playback" {
             data["playback_id"] = json!(id);
@@ -368,7 +368,7 @@ async fn edit(
     let target = tx.upload_target(true).await?;
     store(db, tx, &target, id, &variant.file, true).await?;
     sqlx::query("INSERT INTO files(id,data_owner,author_id,name,mime,size,sha256,family,storage_target,purpose,saved_from,folder_id) VALUES($1,$2::text::lumen_data_owner,$3,$4,'image/png',$5,$6,$1,$7,'user',$8,$9)").bind(id).bind(owner.sql()).bind(tx.session.id).bind(name).bind(variant.size).bind(&variant.sha).bind(&target).bind(source).bind(folder).execute(tx.connection()).await?;
-    tx.retire_photo_marker(&target, id).await?;
+    tx.retire_photo_marker(&target, id, id).await?;
     let mut recipe = task["photo_recipe"].as_object().ok_or(DAMAGED)?.clone();
     if let Some(models) = models.filter(|v| v.as_object().is_some_and(|o| !o.is_empty())) {
         recipe.insert("models".into(), models.clone());
@@ -436,7 +436,7 @@ async fn artifact(
         }
     );
     sqlx::query("INSERT INTO files(id,data_owner,author_id,name,mime,size,sha256,family,storage_target,purpose) VALUES($1,$2::text::lumen_data_owner,$3,$4,'text/markdown',$5,$6,$1,$7,'task_result')").bind(id).bind(owner.sql()).bind(tx.session.id).bind(name).bind(out.size).bind(out.sha).bind(&target).execute(tx.connection()).await?;
-    tx.retire_photo_marker(&target, id).await?;
+    tx.retire_photo_marker(&target, id, id).await?;
     Ok(id)
 }
 fn cleanup_input(input: &Input, root: &OwnedFd) -> Result<(), ApiError> {

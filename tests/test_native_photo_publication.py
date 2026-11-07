@@ -232,3 +232,33 @@ def test_native_photo_diagnostics_never_forward_unexpected_fields(capsys):
     ):
         _photo_diagnostics(json.dumps({**data, **changed}), task)
     assert not capsys.readouterr().err
+
+
+def test_replaced_preview_keeps_file_identity_and_retires_only_current_markers(monkeypatch, tmp_path):
+    from io import BytesIO
+    from PIL import Image
+
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    client, user = account()
+    source = upload(client, private_owner(user))
+    first = running_photo(client, source)
+    processed = photo_jobs.process(first, lambda: None, lambda _: None)
+    photo_jobs.finish(first, processed)
+    with connection() as db:
+        before = db.execute("SELECT id,storage_target,coalesce(storage_key,id::text) AS key FROM files WHERE saved_from=%s AND purpose='photo_preview' ORDER BY id", (source["id"],)).fetchall()
+    assert len(before) == 2
+    second = running_photo(client, source)
+    changed = BytesIO()
+    Image.new("RGB", (processed["metadata"]["width"], processed["metadata"]["height"]), "crimson").save(changed, format="WEBP")
+    processed["images"] = {kind: changed.getvalue() for kind in ("thumbnail", "preview")}
+    photo_jobs.finish(second, processed)
+    with connection() as db:
+        after = db.execute("SELECT id,storage_target,coalesce(storage_key,id::text) AS key FROM files WHERE saved_from=%s AND purpose='photo_preview' ORDER BY id", (source["id"],)).fetchall()
+        assert [r["id"] for r in before] == [r["id"] for r in after]
+        assert {r["key"] for r in before}.isdisjoint({r["key"] for r in after})
+        for row in after:
+            assert row["key"] != str(row["id"])
+            assert not db.execute("SELECT 1 FROM storage_gc WHERE target_id=%s AND key=%s", (row["storage_target"], row["key"])).fetchone()
+        for row in before:
+            assert db.execute("SELECT 1 FROM storage_gc WHERE target_id=%s AND key=%s", (row["storage_target"], row["key"])).fetchone()
+        assert db.execute("SELECT sha256 FROM files WHERE id=%s", (source["id"],)).fetchone()["sha256"] == source["sha256"]

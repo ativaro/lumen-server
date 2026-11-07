@@ -131,8 +131,9 @@ impl RequestTransaction {
         &mut self,
         target: &str,
         key: Uuid,
+        file: Uuid,
     ) -> Result<(), ApiError> {
-        let visible:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM files WHERE storage_target=$1 AND coalesce(storage_key,id::text)=$2)").bind(target).bind(key.to_string()).fetch_one(self.connection()).await?;
+        let visible:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM files WHERE id=$3 AND storage_target=$1 AND coalesce(storage_key,id::text)=$2)").bind(target).bind(key.to_string()).bind(file).fetch_one(self.connection()).await?;
         if !visible {
             return Err(Error::Scope.into());
         }
