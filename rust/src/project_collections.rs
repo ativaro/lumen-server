@@ -73,6 +73,32 @@ pub(crate) async fn editing(
     Ok(crate::file_read::public(row))
 }
 
+pub(crate) async fn changed(
+    tx: &mut RequestTransaction,
+    project: Uuid,
+    id: Uuid,
+) -> Result<(), ApiError> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("project:{project}"))
+        .execute(tx.connection())
+        .await?;
+    let payload = tx.event_payload(json!({"id":id}));
+    sqlx::query("INSERT INTO events(project_id,kind,payload) VALUES($1,'project.changed',$2)")
+        .bind(project)
+        .bind(SqlJson(payload))
+        .execute(tx.connection())
+        .await?;
+    Ok(())
+}
+
+pub(crate) fn title(raw: &str) -> Result<String, ApiError> {
+    let value = raw.trim_matches(crate::note_unicode::whitespace);
+    if value.is_empty() || raw.chars().count() > 160 || raw.contains('\0') {
+        return Err(invalid());
+    }
+    Ok(value.to_owned())
+}
+
 pub(crate) fn revision(value: &Value) -> Result<i64, ApiError> {
     match value {
         Value::Bool(v) => Some(i64::from(*v)),
@@ -163,21 +189,10 @@ async fn create_request(
             json!({"id":Uuid::parse_str(&identity).map_err(|_|invalid())?,"title":value["title"]});
     }
     let mut body: Create = serde_json::from_value(value).map_err(|_| invalid())?;
-    if body.title.is_empty()
-        || body.title.chars().count() > 160
-        || body.notes.chars().count() > 12000
-        || body.title.contains('\0')
-        || body.notes.contains('\0')
-    {
+    if body.notes.chars().count() > 12000 || body.notes.contains('\0') {
         return Err(invalid());
     }
-    body.title = body
-        .title
-        .trim_matches(crate::note_unicode::whitespace)
-        .to_owned();
-    if body.title.is_empty() {
-        return Err(invalid());
-    }
+    body.title = title(&body.title)?;
     crate::telemetry::owned_request(async move {
         let _slot = _slot;
         let mut tx = begin(&db, &headers, &Method::POST, &uri).await?;
@@ -192,7 +207,7 @@ async fn create_request(
     }).await.map(Json)
 }
 
-fn offset(value: Option<&String>) -> Result<i64, ApiError> {
+pub(crate) fn offset(value: Option<&String>) -> Result<i64, ApiError> {
     let value = value
         .map(String::as_str)
         .unwrap_or("0")

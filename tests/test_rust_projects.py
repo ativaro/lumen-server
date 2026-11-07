@@ -158,6 +158,13 @@ def test_project_source_kinds_and_device_caps(rust_server):
         result = rust_server.get(path,headers=headers)
         assert result.status_code == expected.status_code == 200, result.text
         assert result.json() == expected.json()
+        for kind in {r[0] for r in references}:
+            search_path='/bridge/project-collections/resources/search' if path.startswith('/bridge/') else '/api/project-collections/resources/search'
+            search=rust_server.get(search_path,headers=headers,params={'kind':kind})
+            baseline=client.get(search_path,params={'kind':kind})
+            assert search.status_code==baseline.status_code, search.text
+            if search.status_code==200:
+                assert search.json()==baseline.json()
 
 
 def test_project_mobile_sources_follow_photos_and_drive_grants(rust_server, monkeypatch, tmp_path):
@@ -184,6 +191,13 @@ def test_project_mobile_sources_follow_photos_and_drive_grants(rust_server, monk
         assert actual.status_code==expected.status_code==200, actual.text
         assert actual.json()==expected.json()
         assert sum(x['available'] for x in actual.json()['links'])==visible
+        for kind in ('file','folder'):
+            search_path='/api/project-collections/resources/search'
+            search=rust_server.get(search_path,headers=auth(mobile),params={'kind':kind})
+            baseline=mobile.get(search_path,params={'kind':kind})
+            assert search.status_code==baseline.status_code,search.text
+            if search.status_code==200:
+                assert search.json()==baseline.json()
 
 
 def test_project_create_competing_first_requests_stress(rust_server):
@@ -277,3 +291,90 @@ def test_project_paired_creation_and_disconnected_write(rust_server):
     assert retry.status_code==200,retry.text
     with connection() as db:
         assert db.execute('SELECT count(*) AS n FROM project_collections WHERE id=%s',(new_id,)).fetchone()['n']==1
+
+
+def test_project_edit_preserves_running_work_and_pauses_attached_routines(rust_server):
+    from test_projects import create as planned
+    owner, user = account()
+    project = owner.post('/api/project-collections',json={'id':str(uuid4()),'title':'Before'}).json()
+    root = project['id']
+    parent = planned(owner,root,root,'Section')
+    child = planned(owner,root,parent['id'],'Work','analysis')
+    routine, task = uuid4(),uuid4()
+    with connection() as db:
+        db.execute("INSERT INTO routines(id,data_owner,user_id,name,kind,prompt,trigger,interval_minutes,cron,timezone,project_id,project_item_id,enabled) VALUES(%s,%s,%s,'Attached','assistant','Test','interval',60,'0 9 * * *','Europe/Zurich',%s,%s,true)",(routine,user['data_owner'],user['id'],root,child['id']))
+        db.execute("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,state,idempotency_key,request_hash,conversation_id) VALUES(%s,%s,%s,'Running','Fixture','assistant','running',%s,'fixture',%s)",(task,user['data_owner'],user['id'],str(task),task))
+        db.execute("INSERT INTO project_runs(task_id,project_id,item_id,request_id,snapshot) VALUES(%s,%s,%s,%s,'{}')",(task,root,child['id'],uuid4()))
+    path='/api/project-collections/'+root
+    project=owner.get(path).json()['project']
+    body={'revision':project['revision'],'title':'After','notes':'Updated','archived':True}
+    blocked=rust_server.put(path,headers=auth(owner),json=body)
+    assert blocked.status_code==409 and 'läuft noch' in blocked.json()['detail'],blocked.text
+    assert owner.get(path).json()['project']==project
+    with connection() as db:
+        assert db.execute('SELECT enabled FROM routines WHERE id=%s',(routine,)).fetchone()['enabled']
+        db.execute("UPDATE tasks SET state='completed' WHERE id=%s",(task,))
+    result=rust_server.put(path,headers=auth(owner),json=body)
+    assert result.status_code==200,result.text
+    assert result.json()==owner.get(path).json()['project']
+    with connection() as db:
+        item=db.execute('SELECT title,notes,archived FROM project_items WHERE id=%s',(root,)).fetchone()
+        assert item=={'title':'After','notes':'Updated','archived':True}
+        assert not db.execute('SELECT enabled FROM routines WHERE id=%s',(routine,)).fetchone()['enabled']
+        assert db.execute("SELECT count(*) AS n FROM events WHERE project_id=%s AND kind='project.changed' AND payload->>'id'=%s",(root,root)).fetchone()['n']>=1
+    conflict=rust_server.put(path,headers=auth(owner),json=body)
+    assert conflict.status_code==409
+
+
+def test_project_members_are_scoped_and_changes_require_current_manager(rust_server):
+    owner,user=account()
+    reader,person=account()
+    outsider,_=account()
+    project=owner.post('/api/project-collections',json={'id':str(uuid4()),'title':'Members'}).json()
+    path='/api/project-collections/'+project['id']+'/members'
+    loaded=rust_server.get(path,headers=auth(owner))
+    assert loaded.status_code==200,loaded.text
+    assert loaded.json()==owner.get(path).json()
+    body={'revision':1,'email':person['email'].upper(),'role':'reader'}
+    added=rust_server.put(path,headers=auth(owner),json=body)
+    assert added.status_code==200,added.text
+    assert added.json()==owner.get(path).json()
+    assert rust_server.get(path,headers=auth(reader)).json()==reader.get(path).json()
+    hidden=rust_server.get(path,headers=auth(outsider))
+    assert hidden.status_code==404
+    denied=rust_server.put(path,headers=auth(reader),json={**body,'revision':2,'email':user['email']})
+    assert denied.status_code in (403,404)
+    with connection() as db:
+        db.execute("UPDATE project_collection_members SET role='editor' WHERE project_id=%s AND user_id=%s",(project['id'],person['id']))
+    denied=rust_server.put(path,headers=auth(reader),json={**body,'revision':2,'email':user['email']})
+    assert denied.status_code==403
+    protected=rust_server.request('DELETE',path+'/'+str(user['id']),headers=auth(owner),params={'revision':2})
+    assert protected.status_code==409
+    stale=rust_server.put(path,headers=auth(owner),json=body)
+    assert stale.status_code==409
+    removed=rust_server.request('DELETE',path+'/'+str(person['id']),headers=auth(owner),params={'revision':2})
+    assert removed.status_code==200 and removed.json()=={'removed':True},removed.text
+    revoked=rust_server.get(path,headers=auth(reader))
+    assert revoked.status_code==404
+    assert len(owner.get(path).json()['items'])==1
+
+
+def test_project_resource_picker_keeps_literal_search_and_grants(rust_server):
+    owner,user=account()
+    outsider,_=account()
+    native,_=paired(owner,['projects','notes'])
+    with connection() as db:
+        for i in range(55):
+            db.execute("INSERT INTO documents(id,data_owner,author_id,kind,title,body) VALUES(%s,%s,%s,'note',%s,'private')",(uuid4(),user['data_owner'],user['id'],'Literal %_ 漢字 '+str(i)))
+    for path,client,headers in [('/api/project-collections/resources/search',owner,auth(owner)),('/bridge/project-collections/resources/search',native,dict(native.headers))]:
+        for params in ({'kind':'note'},{'kind':'note','offset':50},{'kind':'note','query':'%_ 漢字'},{'kind':'note','query':"' OR 1=1 --"},{'kind':'task','category':'results'}):
+            expected=client.get(path,params=params)
+            actual=rust_server.get(path,params=params,headers=headers)
+            assert actual.status_code==expected.status_code, actual.text
+            if actual.status_code==200:
+                assert actual.json()==expected.json()
+    hidden=rust_server.get('/api/project-collections/resources/search',params={'kind':'note'},headers=auth(outsider))
+    assert hidden.json()['items']==[]
+    for params in ({'kind':'bad'},{'kind':'note','category':'results'},{'kind':'note','offset':5001},{'kind':'note','query':'x'*201}):
+        actual=rust_server.get('/api/project-collections/resources/search',params=params,headers=auth(owner))
+        assert actual.status_code==422

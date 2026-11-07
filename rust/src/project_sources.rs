@@ -1,13 +1,108 @@
 //! Bounded metadata lookup under the caller's resource RLS and current device grants.
 use crate::{
-    access::{Device, RequestTransaction},
-    api::{ApiError, invalid},
+    access::{Database, Device, RequestTransaction},
+    api::{ApiError, invalid, reject_retired_scope},
 };
-use axum::http::StatusCode;
-use serde_json::Value;
+use axum::{
+    Json as ResponseJson,
+    extract::{Query, State},
+    http::{HeaderMap, Method, StatusCode, Uri},
+};
+use serde_json::{Value, json};
 use sqlx::types::Json;
 use std::collections::HashMap;
 use uuid::Uuid;
+
+pub(crate) async fn search(
+    State(db): State<Database>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<ResponseJson<Value>, ApiError> {
+    reject_retired_scope(&uri)?;
+    let mut tx = crate::project_collections::begin(&db, &headers, &Method::GET, &uri).await?;
+    let Query(params) =
+        Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid())?;
+    let kind = params.get("kind").map(String::as_str).ok_or_else(invalid)?;
+    let required = area(kind)?;
+    let query = params.get("query").map(String::as_str).unwrap_or("");
+    let after = crate::project_collections::offset(params.get("offset"))?;
+    let category = params.get("category").map(String::as_str).unwrap_or("all");
+    if query.chars().count() > 200
+        || !matches!(category, "all" | "results")
+        || (category == "results" && !matches!(kind, "task" | "project_task"))
+    {
+        return Err(invalid());
+    }
+    let grants = tx.project_resource_grants().await?;
+    let allowed = |area: &str| grants.as_ref().is_none_or(|v| v.iter().any(|s| s == area));
+    let mobile_files =
+        matches!(tx.session.device, Device::Mobile(_)) && matches!(kind, "file" | "folder");
+    if (mobile_files && !allowed("photos") && !allowed("drive"))
+        || (!mobile_files && !allowed(required))
+    {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Diese Gerätefähigkeit ist nicht freigegeben.",
+        ));
+    }
+    let selection = match kind {
+        "note" => "SELECT id,title,updated FROM documents WHERE kind='note' AND NOT deleted",
+        "file" => {
+            "SELECT id,name AS title,updated FROM files WHERE purpose='user' AND current AND NOT trashed"
+        }
+        "folder" => {
+            "SELECT id,name AS title,created AS updated FROM file_folders WHERE NOT trashed"
+        }
+        "url" => "SELECT id,title,updated FROM project_web_links",
+        "task" => {
+            "SELECT id,title,updated,kind AS task_kind FROM tasks WHERE kind!='assistant' AND NOT dismissed"
+        }
+        "project_task" => {
+            "SELECT id,title,updated,kind AS task_kind FROM project_items WHERE kind NOT IN ('project','initiative') AND NOT archived"
+        }
+        "conversation" => {
+            "SELECT DISTINCT ON(conversation_id) conversation_id AS id,title,created AS updated FROM tasks WHERE kind='assistant' AND NOT dismissed AND conversation_id IS NOT NULL ORDER BY conversation_id,created DESC,id DESC"
+        }
+        _ => return Err(invalid()),
+    };
+    let mut sql = sqlx::QueryBuilder::<sqlx::Postgres>::new("SELECT to_jsonb(r) FROM (");
+    sql.push(selection);
+    if mobile_files {
+        sql.push(if kind == "file" {
+            " AND CASE WHEN lumen_photo_contains(data_owner,folder_id) THEN "
+        } else {
+            " AND CASE WHEN lumen_photo_contains(data_owner,id) THEN "
+        });
+        sql.push_bind(allowed("photos"))
+            .push(" ELSE ")
+            .push_bind(allowed("drive"))
+            .push(" END");
+    }
+    sql.push(") r WHERE strpos(lower(title),lower(")
+        .push_bind(query)
+        .push("))>0");
+    if category == "results" {
+        sql.push(" AND task_kind IN ('analysis','research','summary','photo_analyze')");
+    }
+    sql.push(" ORDER BY updated DESC,id LIMIT 51 OFFSET ")
+        .push_bind(after);
+    let rows = sql
+        .build_query_scalar::<Json<Value>>()
+        .fetch_all(tx.connection())
+        .await?;
+    let next = (rows.len() > 50).then_some(after + 50);
+    let items = rows
+        .into_iter()
+        .take(50)
+        .map(|row| {
+            let mut row = crate::drive::public_row(row);
+            row["kind"] = json!(kind);
+            row
+        })
+        .collect::<Vec<_>>();
+    tx.commit().await?;
+    Ok(ResponseJson(json!({"items":items,"next_offset":next})))
+}
 
 pub(crate) fn area(kind: &str) -> Result<&'static str, ApiError> {
     match kind {
