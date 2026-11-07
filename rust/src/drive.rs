@@ -463,7 +463,7 @@ pub(crate) async fn search(
     if query.chars().count() > 200 || !(0..=5000).contains(&offset) {
         return Err(invalid());
     }
-    let result = search_files(&mut request, query, offset, None).await?;
+    let result = search_files(&mut request, query, offset, None, None).await?;
     request.commit().await?;
     Ok(Json(result))
 }
@@ -473,6 +473,7 @@ pub(crate) async fn search_files(
     query: &str,
     offset: i32,
     owners: Option<Vec<String>>,
+    folder: Option<Uuid>,
 ) -> Result<Value, ApiError> {
     let hidden = matches!(request.session.device, Device::Mobile(_))
         && !request.session.capabilities.iter().any(|v| v == "photos");
@@ -487,7 +488,8 @@ pub(crate) async fn search_files(
         WHERE current AND NOT trashed AND purpose='user' AND (name ILIKE $1 OR id IN(SELECT s.file_id FROM document_sections s WHERE s.search @@ websearch_to_tsquery('simple',$2)))
         AND ($4::text[] IS NULL OR data_owner=ANY(ARRAY(SELECT unnest($4::text[])::lumen_data_owner)))
         AND (NOT $5 OR NOT lumen_photo_contains(data_owner,folder_id))
-        ORDER BY updated DESC,id LIMIT 50 OFFSET $3) page"#).bind(pattern).bind(query).bind(offset).bind(owners).bind(hidden).fetch_all(request.connection()).await?;
+        AND ($6::uuid IS NULL OR folder_id=$6)
+        ORDER BY updated DESC,id LIMIT 50 OFFSET $3) page"#).bind(pattern).bind(query).bind(offset).bind(owners).bind(hidden).bind(folder).fetch_all(request.connection()).await?;
     let mut items: Vec<Value> = rows.into_iter().map(public_row).collect();
     let ids: Vec<Uuid> = items
         .iter()

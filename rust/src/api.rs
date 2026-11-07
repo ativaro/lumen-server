@@ -264,6 +264,22 @@ pub fn router(database: Database) -> Router {
                 .layer(axum::extract::DefaultBodyLimit::disable()),
         )
         .route(
+            "/api/drive/documents/status",
+            axum::routing::get(crate::document_index::status),
+        )
+        .route(
+            "/api/drive/documents/settings",
+            axum::routing::put(crate::document_index::settings),
+        )
+        .route(
+            "/api/drive/documents/retry",
+            axum::routing::post(crate::document_index::retry),
+        )
+        .route(
+            "/api/drive/documents/search",
+            axum::routing::get(crate::document_index::search),
+        )
+        .route(
             "/api/files/{identity}/marks",
             axum::routing::get(crate::reader_marks::read).post(crate::reader_marks::edit),
         )

@@ -154,7 +154,8 @@ async fn execute(input: &[u8]) -> Result<Value, ApiError> {
                 return Err(invalid());
             }
             let owners = call.file_owners().await?;
-            crate::drive::search_files(&mut call.request, &args.query, args.offset, owners).await?
+            crate::drive::search_files(&mut call.request, &args.query, args.offset, owners, None)
+                .await?
         }
         "lumen_drive_folders" => {
             empty(&call.arguments)?;

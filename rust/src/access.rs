@@ -9,6 +9,7 @@ use sqlx::{
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
+mod document_index;
 mod photo_import;
 mod photo_locked;
 mod photo_producer;
