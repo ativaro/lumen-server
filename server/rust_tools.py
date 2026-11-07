@@ -67,8 +67,16 @@ def _run(name, invocation, *, mode="tool"):
     env["LUMEN_DATABASE_URL"] = database_url(env["LUMEN_DATABASE_URL"])
     from .desktop_app_session import origin
     env["LUMEN_ORIGIN"] = origin()
-    if mode == "photo-publish":
+    if mode in ("photo-publish", "photo-import"):
         invocation = {**invocation, "parent": os.getpid()}
+    if mode == "photo-import":
+        import sys
+        from .photos import binary as photo_binary
+        from .photo_analysis import python
+        env.update(LUMEN_CODEC_PYTHON=sys.executable, LUMEN_PHOTO_AI_PYTHON=python(),
+                   LUMEN_PHOTO_BIN=str(Path(photo_binary()).resolve()))
+        if "LUMEN_SOURCE_ROOTS" in os.environ:
+            env["LUMEN_SOURCE_ROOTS"] = os.environ["LUMEN_SOURCE_ROOTS"]
     encoded = json.dumps(invocation).encode()
     if len(encoded) > (1024 * 1024 if mode == "photo-publish" else 8192):
         raise HTTPException(422, "Ungültige Werkzeugparameter.")
@@ -80,7 +88,7 @@ def _run(name, invocation, *, mode="tool"):
             stderr=subprocess.DEVNULL,
             env=env,
             check=True,
-            timeout=260 if name == "lumen_drive_copy" or mode == "photo-publish" else 20,
+            timeout=None if mode == "photo-import" else 260 if name == "lumen_drive_copy" or mode == "photo-publish" else 20,
         )
         output.seek(0)
         raw = output.read(1024 * 1024 + 1)

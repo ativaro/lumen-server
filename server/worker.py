@@ -397,7 +397,7 @@ def execute(task_id, generation=1):
                 evaluation = parse(result)
                 result = evaluation.summary
         check()
-        if task["kind"] in ("photo_process", "photo_ocr", "photo_analyze", "photo_edit"):
+        if task["kind"] in ("photo_process", "photo_ocr", "photo_analyze", "photo_edit", "photo_import"):
             from .photo_jobs import finish
             changed = finish(task, edit_result if edit_result is not None else photo_result, analysis=analysis_result)
         else:

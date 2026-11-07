@@ -28,7 +28,7 @@ const STORAGE: ApiError = ApiError(
     "Der Verarbeitungsbereich ist nicht erreichbar oder hat zu wenig freien Speicher.",
 );
 
-fn reserve(file: &std::fs::File, size: u64) -> Result<(), ApiError> {
+pub(crate) fn reserve(file: &std::fs::File, size: u64) -> Result<(), ApiError> {
     let stat = rustix::fs::fstatvfs(file).map_err(|_| STORAGE)?;
     let reserve = (stat.f_blocks.saturating_mul(stat.f_frsize) / 100).max(256 * 1024 * 1024);
     if stat

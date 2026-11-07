@@ -23,6 +23,8 @@ mod photo_discover;
 mod photo_groups;
 mod photo_history;
 mod photo_import;
+mod photo_import_copy;
+pub mod photo_import_job;
 mod photo_labels;
 mod photo_library;
 mod photo_locked;

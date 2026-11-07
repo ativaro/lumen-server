@@ -42,6 +42,12 @@ pub(crate) async fn source(tx: &mut RequestTransaction, id: Uuid) -> Result<Sour
 }
 impl Source {
     pub(crate) fn open(&self, path: &str) -> Result<OwnedFd, ApiError> {
+        self.open_path(path, true)
+    }
+    pub(crate) fn open_file(&self, path: &str) -> Result<OwnedFd, ApiError> {
+        self.open_path(path, false)
+    }
+    fn open_path(&self, path: &str, directory: bool) -> Result<OwnedFd, ApiError> {
         if path.starts_with('/')
             || path
                 .split('/')
@@ -62,9 +68,26 @@ impl Source {
         ))?;
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let mut fd = open(root, flags, Mode::empty()).map_err(|_| UNAVAILABLE)?;
-        for part in path.split('/').filter(|p| !p.is_empty()) {
-            fd = openat(&fd, part, flags | OFlags::NONBLOCK, Mode::empty())
-                .map_err(|_| UNAVAILABLE)?;
+        let parts = path
+            .split('/')
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>();
+        for (index, part) in parts.iter().enumerate() {
+            let mut flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+            if directory || index + 1 < parts.len() {
+                flags |= OFlags::DIRECTORY;
+            }
+            fd = openat(&fd, *part, flags, Mode::empty()).map_err(|_| UNAVAILABLE)?;
+        }
+        let info = fstat(&fd).map_err(|_| UNAVAILABLE)?;
+        if FileType::from_raw_mode(info.st_mode)
+            != if directory {
+                FileType::Directory
+            } else {
+                FileType::RegularFile
+            }
+        {
+            return Err(UNAVAILABLE);
         }
         Ok(fd)
     }
@@ -300,7 +323,7 @@ pub(crate) async fn scan(
     )
     .await
 }
-async fn audience(
+pub(crate) async fn audience(
     tx: &mut RequestTransaction,
     source: &Owner,
     destination: &Owner,

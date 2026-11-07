@@ -124,7 +124,7 @@ fn output(root: &OwnedFd, name: &str, limit: u64) -> Result<Output, ApiError> {
         sha: sha.finalize().iter().map(|v| format!("{v:02x}")).collect(),
     })
 }
-fn owner(task: &Value) -> Result<Owner, ApiError> {
+pub(crate) fn owner(task: &Value) -> Result<Owner, ApiError> {
     Ok(Owner(
         Uuid::parse_str(task["data_owner"]["user_id"].as_str().ok_or(DAMAGED)?)
             .map_err(|_| DAMAGED)?,
@@ -135,25 +135,20 @@ fn owner(task: &Value) -> Result<Owner, ApiError> {
             .map_err(|_| DAMAGED)?,
     ))
 }
-async fn store(
+pub(crate) async fn store(
     db: &Database,
     tx: &mut RequestTransaction,
     target: &str,
     key: Uuid,
-    out: &Output,
+    file: &File,
     new: bool,
 ) -> Result<(), ApiError> {
     if new {
         db.register_upload(target, key).await?;
         tx.upload_publication_lock(target, key).await?;
     }
-    db.write_upload(
-        target,
-        key,
-        out.file.try_clone().map_err(|_| DAMAGED)?,
-        false,
-    )
-    .await
+    db.write_upload(target, key, file.try_clone().map_err(|_| DAMAGED)?, false)
+        .await
 }
 async fn preview(
     db: &Database,
@@ -275,7 +270,7 @@ async fn preview(
         } else {
             generated
         };
-        store(db, tx, target, key, &out, !same).await?;
+        store(db, tx, target, key, &out.file, !same).await?;
         let filename = if kind == "playback" {
             "playback.mp4".into()
         } else {
@@ -366,7 +361,7 @@ async fn edit(
     tx.upload_quota(&owner, variant.size as u64, crate::file_upload::quota()?)
         .await?;
     let target = tx.upload_target(true).await?;
-    store(db, tx, &target, id, &variant, true).await?;
+    store(db, tx, &target, id, &variant.file, true).await?;
     sqlx::query("INSERT INTO files(id,data_owner,author_id,name,mime,size,sha256,family,storage_target,purpose,saved_from,folder_id) VALUES($1,$2::text::lumen_data_owner,$3,$4,'image/png',$5,$6,$1,$7,'user',$8,$9)").bind(id).bind(owner.sql()).bind(tx.session.id).bind(name).bind(variant.size).bind(&variant.sha).bind(&target).bind(source).bind(folder).execute(tx.connection()).await?;
     tx.retire_photo_marker(&target, id).await?;
     let mut recipe = task["photo_recipe"].as_object().ok_or(DAMAGED)?.clone();
@@ -426,7 +421,7 @@ async fn artifact(
     tx.upload_quota(&owner, out.size as u64, crate::file_upload::quota()?)
         .await?;
     let target = tx.photo_result_target().await?;
-    store(db, tx, &target, id, &out, true).await?;
+    store(db, tx, &target, id, &out.file, true).await?;
     let name = format!(
         "Lumen-Bericht-{task_id}{}.md",
         if generation > 1 {
@@ -470,22 +465,17 @@ fn cleanup_input(input: &Input, root: &OwnedFd) -> Result<(), ApiError> {
         .map_err(|e| crate::file_write::io_error(e.into()))?;
     Ok(())
 }
-async fn publish(input: Input) -> Result<Value, ApiError> {
+async fn publish_with(db: &Database, input: Input) -> Result<Value, ApiError> {
     if input.generation < 1
         || rustix::process::getppid().map(|p| p.as_raw_nonzero().get()) != Some(input.parent)
     {
         return Err(invalid());
     }
     let root = directory(&input)?;
-    let db = Database::connect(
-        &std::env::var("LUMEN_DATABASE_URL").map_err(|_| invalid())?,
-        &std::env::var("LUMEN_ORIGIN").map_err(|_| invalid())?,
-    )
-    .await?;
     let (mut tx, task) = db
         .begin_photo_publication(input.task, input.generation, input.permissions_revision)
         .await?;
-    if task["kind"] == "photo_import" {
+    if task["kind"] == "photo_import" && input.import_file.is_some() {
         let source = input.import_file.ok_or(DAMAGED)?;
         let import = Uuid::parse_str(task["photo_import_id"].as_str().ok_or(DAMAGED)?)
             .map_err(|_| DAMAGED)?;
@@ -497,7 +487,7 @@ async fn publish(input: Input) -> Result<Value, ApiError> {
         derivative["media_file"] = json!(source);
         derivative["id"] = json!(Uuid::new_v5(&input.task, source.to_string().as_bytes()));
         preview(
-            &db,
+            db,
             &mut tx,
             &derivative,
             &root,
@@ -516,19 +506,22 @@ async fn publish(input: Input) -> Result<Value, ApiError> {
         }
         cleanup_input(&input, &root)?;
         tx.commit().await?;
-        db.close().await;
         return Ok(json!({"completed":false}));
     }
     if input.import_file.is_some() {
         return Err(DAMAGED);
     }
-    let source =
-        Uuid::parse_str(task["media_file"].as_str().ok_or(DAMAGED)?).map_err(|_| DAMAGED)?;
     let kind = task["kind"].as_str().ok_or(DAMAGED)?;
+    let source = if kind == "photo_import" {
+        Uuid::nil()
+    } else {
+        Uuid::parse_str(task["media_file"].as_str().ok_or(DAMAGED)?).map_err(|_| DAMAGED)?
+    };
     if kind != "photo_edit" && !input.metadata.is_null() {
-        preview(&db, &mut tx, &task, &root, &input.metadata, input.playback).await?;
+        preview(db, &mut tx, &task, &root, &input.metadata, input.playback).await?;
     }
     let result = match kind {
+        "photo_import" => crate::photo_import_job::summary(&mut tx, &task).await?,
         "photo_process" => {
             if input.metadata.is_null() {
                 return Err(DAMAGED);
@@ -555,7 +548,7 @@ async fn publish(input: Input) -> Result<Value, ApiError> {
         }
         "photo_edit" => {
             let id = edit(
-                &db,
+                db,
                 &mut tx,
                 &task,
                 &root,
@@ -572,7 +565,7 @@ async fn publish(input: Input) -> Result<Value, ApiError> {
     let result_file = if task["photo_background"] == true {
         None
     } else {
-        Some(artifact(&db, &mut tx, &task, &result, &root).await?)
+        Some(artifact(db, &mut tx, &task, &result, &root).await?)
     };
     let device = task["tool_device_id"]
         .as_str()
@@ -597,8 +590,48 @@ async fn publish(input: Input) -> Result<Value, ApiError> {
     )
     .await?;
     tx.commit().await?;
-    db.close().await;
     Ok(json!({"completed":true}))
+}
+async fn publish(input: Input) -> Result<Value, ApiError> {
+    let db = Database::connect(
+        &std::env::var("LUMEN_DATABASE_URL").map_err(|_| invalid())?,
+        &std::env::var("LUMEN_ORIGIN").map_err(|_| invalid())?,
+    )
+    .await?;
+    let result = publish_with(&db, input).await;
+    db.close().await;
+    result
+}
+pub(crate) async fn import_preview(
+    db: &Database,
+    task: Uuid,
+    generation: i32,
+    file: Uuid,
+    directory: PathBuf,
+    metadata: Value,
+    playback: bool,
+) -> Result<(), ApiError> {
+    publish_with(
+        db,
+        Input {
+            parent: rustix::process::getppid()
+                .ok_or_else(invalid)?
+                .as_raw_nonzero()
+                .get(),
+            task,
+            generation,
+            directory,
+            metadata,
+            playback,
+            text: None,
+            analysis: None,
+            models: None,
+            import_file: Some(file),
+            permissions_revision: None,
+        },
+    )
+    .await?;
+    Ok(())
 }
 pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::KILL))

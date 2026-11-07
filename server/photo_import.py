@@ -3,7 +3,6 @@
 import os
 from pathlib import PurePosixPath
 import stat
-import tempfile
 import time
 from uuid import UUID, uuid4, uuid5
 
@@ -12,16 +11,15 @@ from pydantic import BaseModel, ConfigDict, Field
 from psycopg.types.json import Jsonb
 
 from .auth import current_user
-from .content import event
 from .db import connection
 from .files import FolderName, check_quota, upload_destination
 from .photos import get_album, ELIGIBLE
 from .photo_library import destination as library_destination
 from .sources import open_source
-from .storage import Objects, target
+from .storage import target
 
 router = APIRouter(prefix="/api/photos/imports")
-from .photo_formats import FORMATS, SQL_MIMES, matches_header
+from .photo_formats import FORMATS
 
 
 def stamp(info):
@@ -255,154 +253,15 @@ def validate(identity, owner, user):
 
 
 def process(task, check, progress):
-    user = {"id": task["actor_id"]}
-    row = validate(task["photo_import_id"], task["data_owner"], user)
-    with connection(user["id"]) as db:
-        items = db.execute(
-            "SELECT * FROM photo_import_items WHERE import_id=%s AND state IN ('pending','failed') ORDER BY position",
-            (row["id"],),
-        ).fetchall()
-    for index, item in enumerate(items):
-        check()
-        progress(f"Fotoimport: {index + 1} / {len(items)} – {item['path']}")
-        try:
-            copy_item(row, item, task, user, check)
-        except HTTPException as error:
-            check()
-            if error.status_code in (401, 403, 404):
-                raise
-            with connection(user["id"]) as db:
-                db.execute(
-                    "UPDATE photo_import_items SET state='failed',error=%s WHERE import_id=%s AND position=%s AND state IN ('pending','failed')",
-                    (str(error.detail), row["id"], item["position"]),
-                )
-    from . import photo_jobs
+    from .rust_tools import _run
 
-    with connection(user["id"]) as db:
-        pending = db.execute(
-            "SELECT DISTINCT i.file_id FROM photo_import_items i JOIN files f ON f.id=i.file_id LEFT JOIN photos p ON p.file_id=f.id WHERE i.import_id=%s AND " + ELIGIBLE + " AND p.file_id IS NULL",
-            (row["id"],),
-        ).fetchall()
-    for item in pending:
-        check()
-        file_id = item["file_id"]
-        preview_task = {**task, "media_file": file_id}
-        try:
-            data = photo_jobs.process(preview_task, check, progress)
-            check()
-            photo_jobs.finish(task, data, import_file=file_id)
-        except (HTTPException, RuntimeError):
-            check()
-            with connection(user["id"]) as db:
-                db.execute(
-                    "UPDATE photo_import_items SET error='Original übernommen, Vorschau fehlgeschlagen. Import fortsetzen versucht die Vorschau erneut.' WHERE import_id=%s AND file_id=%s",
-                    (row["id"], file_id),
-                )
-    result = report(row["id"], user=user)
-    counts = {r["state"]: r["count"] for r in result["summary"]}
-    return f"Fotoimport: {counts.get('imported', 0)} übernommen, {counts.get('duplicate', 0)} bereits vorhanden, {counts.get('skipped', 0)} übersprungen, {counts.get('failed', 0)} fehlgeschlagen; {result['previews_pending']} Vorschauen noch offen. Der Importbericht bleibt in Lumen Fotos verfügbar."
-
-
-def copy_item(row, item, task, user, check):
-    os.close(source_root(row, user))
-    from .photo_jobs import root
-    from .source_stream import verified_copy
-    root().mkdir(parents=True, mode=0o700, exist_ok=True)
-    fd, _, info = open_source(row["source_id"], item["path"], user)
-    with os.fdopen(fd, "rb") as source, tempfile.TemporaryFile(dir=root()) as out:
-        if stamp(info) != item["stamp"]:
-            raise HTTPException(409, "Die Datei hat sich seit der Vorschau geändert. Bitte neu scannen.")
-        size = item['size']
-        try:
-            # Unmanaged sources are pinned by their pre/post filesystem stamp.
-            digest = verified_copy(source, out, dict(size=size,sha256=None), root(), check)
-        except ValueError:
-            raise HTTPException(409, 'Die Datei wurde während des Imports geändert.') from None
-        except OSError:
-            raise HTTPException(503, 'Für den Import fehlt freier temporärer Speicher oder die Quelle ist nicht erreichbar.') from None
-        if stamp(os.fstat(source.fileno())) != item["stamp"]:
-            raise HTTPException(409, "Die Datei wurde während des Imports geändert.")
-        out.seek(0)
-        header = out.read(64)
-        if not matches_header(item["mime"], header):
-            raise HTTPException(422, "Dateiinhalt passt nicht zum Bildformat.")
-        out.seek(0)
-        check()
-        with connection(user["id"]) as db:
-            # The task lock fences each committed file against cancellation and old workers.
-            valid = db.execute(
-                "SELECT id FROM tasks WHERE id=%s AND generation=%s AND state='running' AND lease_until>now() FOR UPDATE",
-                (task["id"], task["generation"]),
-            ).fetchone()
-            if not valid:
-                raise RuntimeError("Auftrag abgebrochen.")
-            check_quota(db, row["data_owner"], 0)
-            source_row = db.execute(
-                "SELECT id,data_owner FROM sources WHERE id=%s FOR SHARE",
-                (row["source_id"],),
-            ).fetchone()
-            if not source_row:
-                raise HTTPException(403, "Die Importquelle ist nicht mehr freigegeben.")
-            from .context import ensure_audience
-            ensure_audience(db, [source_row["data_owner"]], row["data_owner"])
-            os.close(source_root(row, user))
-            current = db.execute(
-                "SELECT state FROM photo_import_items WHERE import_id=%s AND position=%s FOR UPDATE",
-                (row["id"], item["position"]),
-            ).fetchone()
-            if current["state"] not in ("pending", "failed"):
-                return
-            library_destination(db, row["data_owner"], row["folder_id"])
-            if row["album_id"]:
-                get_album(db, row["album_id"], write=True)
-            old = db.execute(
-                f"SELECT id,family FROM files WHERE data_owner=%s AND current AND NOT trashed AND purpose='user' AND mime IN ({SQL_MIMES}) AND lumen_photo_contains(data_owner,folder_id) AND sha256=%s ORDER BY created,id LIMIT 1",
-                (row["data_owner"], digest),
-            ).fetchone()
-            state = "duplicate" if old else "imported"
-            if not old:
-                name = PurePosixPath(item["path"]).name
-                if db.execute(
-                    "SELECT id FROM files WHERE data_owner=%s AND name=%s AND folder_id IS NOT DISTINCT FROM %s AND current AND NOT trashed AND purpose='user'",
-                    (row["data_owner"], name, row["folder_id"]),
-                ).fetchone():
-                    raise HTTPException(
-                        409, "Dateiname bereits vorhanden. Bitte einen anderen Zielordner wählen."
-                    )
-                identity = uuid5(row["id"], str(item["position"]))
-                check_quota(db, row["data_owner"], size)
-                object_key = str(
-                    uuid5(UUID(str(task["id"])), f"import:{task['generation']}:{item['position']}")
-                )
-                Objects(target(row["storage_target"])).put(object_key, out)
-                old = db.execute(
-                    "INSERT INTO files(id,data_owner,author_id,name,mime,size,sha256,family,folder_id,storage_target,storage_key) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id,family",
-                    (
-                        identity,
-                        row["data_owner"],
-                        user["id"],
-                        name,
-                        item["mime"],
-                        size,
-                        digest,
-                        identity,
-                        row["folder_id"],
-                        row["storage_target"],
-                        object_key,
-                    ),
-                ).fetchone()
-                event(db, row["data_owner"], "file.created", {"id": str(identity)})
-            if row["album_id"]:
-                changed = db.execute(
-                    "INSERT INTO photo_album_items(album_id,data_owner,family,source_id) VALUES(%s,%s,%s,%s) ON CONFLICT DO NOTHING",
-                    (row["album_id"], row["data_owner"], old["family"], old["id"]),
-                ).rowcount
-                if changed:
-                    db.execute("UPDATE photo_albums SET revision=revision+1 WHERE id=%s", (row["album_id"],))
-            db.execute(
-                "UPDATE photo_import_items SET state=%s,error='',file_id=%s,sha256=%s WHERE import_id=%s AND position=%s",
-                (state, old["id"], digest, row["id"], item["position"]),
-            )
+    check()
+    progress("Fotoimport wird vorbereitet …")
+    result = _run("photo-import", dict(task=str(task["id"]), generation=task["generation"]), mode="photo-import")
+    check()
+    if not isinstance(result, dict) or set(result) != {"summary"} or not isinstance(result["summary"], str):
+        raise RuntimeError("Ungültiges Ergebnis des Fotoimports.")
+    return result["summary"]
 
 
 def cleanup(identity):
