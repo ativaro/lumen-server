@@ -79,7 +79,11 @@ pub fn router(database: Database) -> Router {
         )
         .route(
             "/api/note-collections",
-            get(crate::note_collections::browser_read).head(not_allowed),
+            get(crate::note_collections::browser_read)
+                .post(crate::note_collections::edit)
+                .patch(crate::note_collections::edit)
+                .delete(crate::note_collections::edit)
+                .head(not_allowed),
         )
         .route(
             "/api/note-templates",

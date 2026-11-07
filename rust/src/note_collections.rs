@@ -6,7 +6,7 @@ use crate::{
 };
 use axum::{
     Json,
-    extract::{Request, State},
+    extract::{Query, Request, State},
     http::{HeaderMap, Method, StatusCode, Uri},
 };
 use serde::Deserialize;
@@ -15,6 +15,196 @@ use sqlx::Row;
 use std::collections::{BTreeMap, BTreeSet};
 
 const DENIED: &str = "Dieser Bereich ist nicht freigegeben.";
+
+#[derive(Deserialize)]
+struct Change {
+    collection: String,
+}
+
+pub(crate) async fn edit(
+    State(db): State<Database>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let method = request.method().clone();
+    let uri = request.uri().clone();
+    let (headers, value, _slot) = crate::notes::browser_input(&db, request).await?;
+    for key in ["ai_allowed", "ai_override"] {
+        if value.get(key).is_some_and(|v| !v.is_null()) {
+            crate::drive_edit::boolean(&value, key, None)?;
+        }
+    }
+    let target = if method == Method::PATCH {
+        let value = value["target"]
+            .as_str()
+            .filter(|v| valid_name(v))
+            .ok_or_else(invalid)?;
+        Some(value.to_owned())
+    } else {
+        None
+    };
+    let body: Change = serde_json::from_value(value).map_err(|_| invalid())?;
+    if !valid_name(&body.collection) {
+        return Err(invalid());
+    }
+    let Query(params) = Query::<std::collections::HashMap<String, String>>::try_from_uri(&uri)
+        .map_err(|_| invalid())?;
+    let document = params
+        .get("document_id")
+        .filter(|_| method != Method::POST)
+        .map(|v| uuid::Uuid::parse_str(v))
+        .transpose()
+        .map_err(|_| invalid())?;
+    let mut tx = db.begin(&headers, &method, Scope::Area("notes")).await?;
+    let owner = if method == Method::POST {
+        Owner(tx.session.id, None)
+    } else if let Some(id) = document {
+        let row=sqlx::query("SELECT (data_owner).user_id AS owner,(data_owner).project_id AS project,collection FROM documents WHERE id=$1 AND kind='note' AND NOT deleted")
+            .bind(id).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Eintrag nicht gefunden."))?;
+        let name: String = row.try_get("collection")?;
+        if name != body.collection && !name.starts_with(&(body.collection.clone() + "/")) {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Diese Notiz gehört nicht zu dieser Sammlung.",
+            ));
+        }
+        Owner::row(&row)?
+    } else {
+        let rows=sqlx::query(r#"SELECT (data_owner).user_id AS owner,(data_owner).project_id AS project FROM (
+            SELECT data_owner FROM note_collections WHERE name=$1
+            UNION SELECT data_owner FROM documents WHERE kind='note' AND NOT deleted AND (collection=$1 OR starts_with(collection,$1||'/'))
+            UNION SELECT data_owner FROM knowledge_permissions WHERE collection=$1 AND allowed IS NOT NULL) owners"#)
+            .bind(&body.collection).fetch_all(tx.connection()).await?;
+        if rows.len() != 1 {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Bitte zuerst eine Notiz dieser Sammlung auswählen; die Zuordnung ist nicht eindeutig.",
+            ));
+        }
+        Owner::row(&rows[0])?
+    };
+    if method == Method::PATCH {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(format!("memory-sync:{}", owner.key()))
+            .execute(tx.connection())
+            .await?;
+    }
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("collections:{}", owner.key()))
+        .execute(tx.connection())
+        .await?;
+    sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner,true)")
+        .bind(owner.sql())
+        .execute(tx.connection())
+        .await
+        .map_err(|e| crate::task_read::policy(e, DENIED))?;
+    let result = if method == Method::POST {
+        sqlx::query("INSERT INTO note_collections(data_owner,name) VALUES($1::text::lumen_data_owner,$2) ON CONFLICT DO NOTHING").bind(owner.sql()).bind(&body.collection).execute(tx.connection()).await?;
+        json!({"name":body.collection})
+    } else if method == Method::DELETE {
+        let permission:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM knowledge_permissions WHERE data_owner=$1::text::lumen_data_owner AND collection=$2 AND allowed IS NOT NULL)").bind(owner.sql()).bind(&body.collection).fetch_one(tx.connection()).await?;
+        if permission {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Vor dem Entfernen die Sammlungsfreigabe aufheben.",
+            ));
+        }
+        let occupied:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM documents WHERE data_owner=$1::text::lumen_data_owner AND collection=$2 AND kind='note' AND NOT deleted)").bind(owner.sql()).bind(&body.collection).fetch_one(tx.connection()).await?;
+        if occupied {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Bitte die Notizen zuerst in eine andere Sammlung verschieben.",
+            ));
+        }
+        sqlx::query(
+            "DELETE FROM note_collections WHERE data_owner=$1::text::lumen_data_owner AND name=$2",
+        )
+        .bind(owner.sql())
+        .bind(&body.collection)
+        .execute(tx.connection())
+        .await?;
+        json!({"ok":true})
+    } else {
+        let target = target.as_deref().ok_or_else(invalid)?;
+        if target == body.collection {
+            tx.commit().await?;
+            return Ok(Json(json!({"name":target})));
+        }
+        if target.starts_with(&(body.collection.clone() + "/")) {
+            return Err(ApiError(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Eine Sammlung kann nicht in sich selbst verschoben werden.",
+            ));
+        }
+        let permission:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM knowledge_permissions WHERE data_owner=$1::text::lumen_data_owner AND allowed IS NOT NULL AND (collection=$2 OR starts_with(collection,$2||'/')))").bind(owner.sql()).bind(&body.collection).fetch_one(tx.connection()).await?;
+        if permission {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Vor dem Umbenennen die Sammlungsfreigabe entfernen.",
+            ));
+        }
+        let known:Vec<String>=sqlx::query_scalar("SELECT name FROM note_collections WHERE data_owner=$1::text::lumen_data_owner UNION SELECT collection FROM documents WHERE data_owner=$1::text::lumen_data_owner AND kind='note' AND NOT deleted").bind(owner.sql()).fetch_all(tx.connection()).await?;
+        let prefix = format!("{}/", body.collection);
+        let target_prefix = format!("{target}/");
+        let moved: BTreeSet<_> = known
+            .iter()
+            .filter(|v| *v == &body.collection || v.starts_with(&prefix))
+            .cloned()
+            .collect();
+        if moved.is_empty() {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Die Sammlung wurde inzwischen geändert. Bitte neu laden.",
+            ));
+        }
+        if known
+            .iter()
+            .any(|v| !moved.contains(v) && (v == target || v.starts_with(&target_prefix)))
+        {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Die Zielsammlung existiert bereits.",
+            ));
+        }
+        let renamed: Vec<_> = moved
+            .iter()
+            .map(|v| format!("{target}{}", &v[body.collection.len()..]))
+            .collect();
+        if renamed.iter().any(|v| !valid_name(v)) {
+            return Err(invalid());
+        }
+        let rows=sqlx::query("SELECT id,note_path FROM documents WHERE data_owner=$1::text::lumen_data_owner AND kind='note' AND NOT deleted AND (collection=$2 OR starts_with(collection,$2||'/')) FOR UPDATE").bind(owner.sql()).bind(&body.collection).fetch_all(tx.connection()).await?;
+        let mut ids = Vec::with_capacity(rows.len());
+        for row in rows {
+            let path: String = row.try_get("note_path")?;
+            if !crate::notes::valid_path(&format!("{target}{}", &path[body.collection.len()..])) {
+                return Err(invalid());
+            }
+            ids.push(row.try_get::<uuid::Uuid, _>("id")?);
+        }
+        sqlx::query("UPDATE documents SET note_path=$1||substr(note_path,char_length($2)+1),revision=revision+1,updated=now() WHERE id=ANY($3) AND data_owner=$4::text::lumen_data_owner")
+            .bind(target).bind(&body.collection).bind(ids).bind(owner.sql()).execute(tx.connection()).await?;
+        sqlx::query("DELETE FROM note_collections WHERE data_owner=$1::text::lumen_data_owner AND name=ANY($2)").bind(owner.sql()).bind(moved.into_iter().collect::<Vec<_>>()).execute(tx.connection()).await?;
+        sqlx::query("INSERT INTO note_collections(data_owner,name) SELECT $1::text::lumen_data_owner,name FROM unnest($2::text[]) name ON CONFLICT DO NOTHING").bind(owner.sql()).bind(renamed).execute(tx.connection()).await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(owner.key())
+            .execute(tx.connection())
+            .await?;
+        crate::drive_edit::event(
+            &mut tx,
+            &owner,
+            "collection.renamed",
+            json!({"from":body.collection,"to":target}),
+        )
+        .await?;
+        let data = std::path::PathBuf::from(
+            std::env::var_os("LUMEN_DATA").unwrap_or_else(|| ".runtime/data".into()),
+        );
+        crate::memory_cache::revoke(&data).await?;
+        json!({"name":target})
+    };
+    tx.commit().await?;
+    Ok(Json(result))
+}
 
 pub(crate) async fn browser_read(
     State(db): State<Database>,

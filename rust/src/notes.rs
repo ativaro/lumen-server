@@ -345,7 +345,7 @@ async fn input(
     Ok((headers, value, slot))
 }
 
-fn valid_path(value: &str) -> bool {
+pub(crate) fn valid_path(value: &str) -> bool {
     !value.is_empty()
         && value.chars().count() <= 512
         && !value.starts_with('/')
