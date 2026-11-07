@@ -1,4 +1,4 @@
-from rust_tool_fixture import invoke_project_read, drive_tools as drive_tools
+from rust_tool_fixture import invoke_project_read, invoke_project_source, drive_tools as drive_tools
 from uuid import uuid4
 
 import pytest
@@ -58,7 +58,7 @@ def test_new_file_is_offered_once_and_only_read_on_request(isolated_database,tmp
     assert any(s['id']==old['id'] for s in inventory) is (not selected)
     from fastapi import HTTPException
     with pytest.raises(HTTPException) as denied:
-        assistant_tools.invoke(worker,'lumen_project_source_read',first,uuid4())
+        invoke_project_source(worker,first,uuid4())
     assert denied.value.status_code==(403 if selected else 409)
     if selected:
         # For an explicitly limited selection the owner, not the model, expands the boundary.
@@ -94,12 +94,12 @@ def test_including_new_files_uses_normal_followup_and_checks_live_source(isolate
     task=response.json();worker=raw(task['id'])
     assert task['conversation_id']==first['conversation_id']
     assert client.get(updates(project,task)).json()['files']==[]
-    assert '900' in assistant_tools.invoke(worker,'lumen_project_source_read',chosen,uuid4())['text']
+    assert '900' in invoke_project_source(worker,chosen,uuid4())['text']
     with connection() as db:
         db.execute('DELETE FROM project_collection_links WHERE resource_id=%s',(chosen['id'],))
     from fastapi import HTTPException
     with pytest.raises(HTTPException):
-        assistant_tools.invoke(worker,'lumen_project_source_read',chosen,uuid4())
+        invoke_project_source(worker,chosen,uuid4())
 
 
 def test_linked_folder_and_replaced_file_get_distinct_offers(isolated_database,tmp_path,monkeypatch):

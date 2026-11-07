@@ -19,6 +19,8 @@ struct Arguments {
     revision: Option<i64>,
     page: Option<u32>,
     question: Option<String>,
+    kind: Option<String>,
+    user_request: Option<String>,
 }
 
 async fn source(
@@ -27,6 +29,17 @@ async fn source(
     reference: &Option<Value>,
     origin: &str,
 ) -> Result<Value, ApiError> {
+    if call.name.starts_with("lumen_project_source_") {
+        crate::project_tool::source_ref(
+            call,
+            args.id,
+            "file",
+            args.revision.ok_or_else(invalid)?,
+            args.user_request.as_deref(),
+            origin,
+        )
+        .await?;
+    }
     if matches!(call.request.session.device, Device::Mobile(_)) {
         crate::file_read::authorize(&mut call.request, args.id, false).await?;
     }
@@ -61,6 +74,49 @@ async fn source(
     Ok(row)
 }
 
+async fn project_text(
+    call: &mut ToolCall,
+    args: &Arguments,
+    origin: &str,
+) -> Result<Value, ApiError> {
+    use sqlx::types::Json as SqlJson;
+    let kind = args.kind.as_deref().ok_or_else(invalid)?;
+    if args.page.is_some() || !matches!(kind, "note" | "conversation") {
+        return Err(invalid());
+    }
+    let revision = args.revision.ok_or_else(invalid)?;
+    let (project, reference) = crate::project_tool::source_ref(
+        call,
+        args.id,
+        kind,
+        revision,
+        args.user_request.as_deref(),
+        origin,
+    )
+    .await?;
+    let offset = args.offset.min(i64::from(i32::MAX) as u64) as i64;
+    let mut result = if kind == "note" {
+        let (title,text,length):(String,String,i32)=sqlx::query_as("SELECT title,substring(body FROM $2::integer FOR 60000),length(body) FROM documents WHERE id=$1 AND kind='note' AND ai_allowed AND NOT deleted AND revision=$3")
+            .bind(args.id).bind((offset+1).min(i64::from(i32::MAX)) as i32).bind(revision as i32).fetch_one(call.request.connection()).await?;
+        json!({"title":title,"text":text,"truncated":u64::from(length as u32)>args.offset.saturating_add(60000),"next_offset":(u64::from(length as u32)>args.offset.saturating_add(60000)).then_some(args.offset+60000)})
+    } else {
+        let value:SqlJson<Value>=sqlx::query_scalar("SELECT jsonb_build_object('title',title,'text',substring(value FROM $2::integer FOR 60000),'truncated',length(value)::bigint>$3,'next_offset',CASE WHEN length(value)::bigint>$3 THEN $3 ELSE NULL END,'evidence',jsonb_build_object('task_id',id,'conversation_id',conversation_id,'roles',jsonb_build_array('user','assistant'),'revision',context_revision,'sha256',encode(sha256(convert_to(value,'UTF8')),'hex'),'previous_ai_analysis',true)) FROM (SELECT id,conversation_id,title,context_revision,'User question:'||chr(10)||prompt||chr(10)||chr(10)||'Earlier AI analysis (not independent original evidence):'||chr(10)||coalesce(result,'') AS value FROM tasks WHERE id=$1 AND kind='assistant' AND state='completed' AND NOT dismissed AND context_revision=$4) source")
+            .bind(args.id).bind((offset+1).min(i64::from(i32::MAX)) as i32).bind(args.offset.saturating_add(60000).min(i64::MAX as u64) as i64).bind(revision as i32).fetch_one(call.request.connection()).await?;
+        value.0
+    };
+    crate::project_tool::source_ref(
+        call,
+        args.id,
+        kind,
+        revision,
+        args.user_request.as_deref(),
+        origin,
+    )
+    .await?;
+    result = crate::project_tool::source_result(result, project, reference)?;
+    Ok(result)
+}
+
 async fn execute(input: &[u8]) -> Result<Value, Error> {
     let mut invocation: Value = serde_json::from_slice(input).map_err(|_| invalid())?;
     let object = invocation.as_object_mut().ok_or_else(invalid)?;
@@ -81,7 +137,10 @@ async fn execute(input: &[u8]) -> Result<Value, Error> {
     let mut call = crate::tool::authorize(&db, &proof).await?.0;
     if !matches!(
         call.name.as_str(),
-        "lumen_files_read" | "lumen_files_describe"
+        "lumen_files_read"
+            | "lumen_files_describe"
+            | "lumen_project_source_read"
+            | "lumen_project_source_describe"
     ) {
         return Err(invalid().into());
     }
@@ -89,22 +148,63 @@ async fn execute(input: &[u8]) -> Result<Value, Error> {
     let expected_arguments = call.arguments.clone();
     let mut args: Arguments =
         serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
-    if args.revision.is_some_and(|v| v < 1)
+    let project = call.name.starts_with("lumen_project_source_");
+    if project && args.revision.is_none()
+        || call.name == "lumen_project_source_describe" && args.kind.is_some()
+        || !project && (args.kind.is_some() || args.user_request.is_some())
+        || args
+            .user_request
+            .as_ref()
+            .is_some_and(|s| s.chars().count() > 20000)
+        || args.revision.is_some_and(|v| v < 1)
         || args.page == Some(0)
-        || (call.name == "lumen_files_read" && args.question.is_some())
-        || (call.name == "lumen_files_describe"
-            && (args.revision.is_none()
-                || args
-                    .question
-                    .as_ref()
-                    .is_none_or(|v| v.is_empty() || v.chars().count() > 4000)))
+        || (matches!(
+            call.name.as_str(),
+            "lumen_files_read" | "lumen_project_source_read"
+        ) && args.question.is_some())
+        || (matches!(
+            call.name.as_str(),
+            "lumen_files_describe" | "lumen_project_source_describe"
+        ) && (args.revision.is_none()
+            || args
+                .question
+                .as_ref()
+                .is_none_or(|v| v.is_empty() || v.chars().count() > 4000)))
     {
         return Err(invalid().into());
     }
-    if call.name == "lumen_files_describe" {
+    if matches!(
+        call.name.as_str(),
+        "lumen_files_describe" | "lumen_project_source_describe"
+    ) {
         args.page = Some(args.page.unwrap_or(1));
     }
-    let reference = call.document_attachment(attachment.clone()).await?;
+    if project && call.name == "lumen_project_source_read" && args.kind.as_deref() != Some("file") {
+        let value = project_text(&mut call, &args, db.origin()).await?;
+        call.finish().await?;
+        db.close().await;
+        return Ok(value);
+    }
+    let project_scope = if project {
+        Some(
+            crate::project_tool::source_ref(
+                &mut call,
+                args.id,
+                "file",
+                args.revision.ok_or_else(invalid)?,
+                args.user_request.as_deref(),
+                db.origin(),
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+    let reference = if let Some((_, reference)) = &project_scope {
+        Some(reference.clone())
+    } else {
+        call.document_attachment(attachment.clone()).await?
+    };
     if let Some(reference) = &reference {
         if reference["kind"] != "file" || reference["id"] != args.id.to_string() {
             return Err(invalid().into());
@@ -206,9 +306,17 @@ async fn execute(input: &[u8]) -> Result<Value, Error> {
         }
         if let Ok(value) = &mut parsed {
             let metadata = json!({"name":row["name"],"mime":row["mime"],"size":row["size"],"version":row["version"],"sha256":row["sha256"]});
+            let description = if project {
+                format!(
+                    "{{\"name\": {}, \"mime\": {}, \"size\": {}, \"version\": {}, \"sha256\": {}}}",
+                    row["name"], row["mime"], row["size"], row["version"], row["sha256"]
+                )
+            } else {
+                metadata.to_string()
+            };
             value["text"] = json!(format!(
                 "Verified file metadata only; contents have not been read or transcribed. Do not infer speech, topic or purpose from the filename. {}\n{}",
-                metadata,
+                description,
                 value["text"].as_str().ok_or_else(invalid)?
             ));
             value["metadata"] = metadata;
@@ -219,7 +327,22 @@ async fn execute(input: &[u8]) -> Result<Value, Error> {
     if call.name != expected_name || call.arguments != expected_arguments {
         return Err(invalid().into());
     }
-    let reference = call.document_attachment(attachment).await?;
+    let reference = if project {
+        Some(
+            crate::project_tool::source_ref(
+                &mut call,
+                args.id,
+                "file",
+                args.revision.ok_or_else(invalid)?,
+                args.user_request.as_deref(),
+                db.origin(),
+            )
+            .await?
+            .1,
+        )
+    } else {
+        call.document_attachment(attachment).await?
+    };
     let current = source(&mut call, &args, &reference, db.origin()).await?;
     if ["version", "sha256", "size", "data_owner", "purpose"]
         .iter()
@@ -235,11 +358,15 @@ async fn execute(input: &[u8]) -> Result<Value, Error> {
     call.finish().await?;
     db.close().await;
     let mut value = document_source::result(&current, parsed?, reading.format, args.offset)?;
-    value["open_url"] = json!(format!("/?app=reader&file={}", args.id));
-    value["download_url"] = json!(format!("/api/files/{}/content", args.id));
     if !reading.supported {
         value["evidence"]["metadata_only"] = json!(true);
     }
+    if let Some((project, reference)) = project_scope {
+        return crate::project_tool::source_result(value, project, reference).map_err(Into::into);
+    }
+    value["open_url"] = json!(format!("/?app=reader&file={}", args.id));
+    value["download_url"] = json!(format!("/api/files/{}/content", args.id));
+
     Ok(value)
 }
 

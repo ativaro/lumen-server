@@ -1,5 +1,4 @@
 """Persisted per-turn project context; model text cannot choose or widen its boundary."""
-import hashlib
 import json
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
@@ -214,23 +213,6 @@ def inventory(db, task, project_id, offset, user):
         items.append(item)
     return dict(project=dict(id=str(scope['project_id']),revision=scope['project_revision'],**scope['metadata']),sources=items,
                 next_offset=offset+50 if len(scope['sources'])>offset+50 else None)
-
-
-def read(task,user,ref,*,offset=0,page=None,user_request=None):
-    from .context import read as context_read
-    from .project_collections import grant
-    scope=bound(task)
-    if not scope:raise HTTPException(403,'Dieses Werkzeug benötigt ein Projektgespräch.')
-    with connection(user['id']) as db:
-        grant(user,ref['kind'],db=db,identity=ref['id'])
-        allowed(db,scope,ref)
-        row=next(r for r in scope['sources'] if r['id']==str(ref['id']) and r['kind']==ref['kind'])
-        if row.get('request_only') and (not user_request or not user_request.strip() or user_request not in task['prompt']):
-            raise HTTPException(409,'Neue Projektdatei. Bitte zuerst fragen, ob sie gelesen werden soll.')
-        value=context_read(db,ref,destination=task['data_owner'],offset=offset,page=page)
-        allowed(db,scope,ref)
-    evidence=value.get('evidence',dict(sha256=hashlib.sha256(value['text'].encode()).hexdigest(),revision=ref['revision']))
-    return dict(**value,source={**ref,'mode':'reference'},provenance=evidence,project_id=str(scope['project_id']))
 
 
 def receipts(result):

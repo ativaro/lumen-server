@@ -17,7 +17,7 @@ def execute(task, name, arguments, call_id, *, observation_guard=None):
     from .desktop_app_tasks import lock
     from .service_tasks import guard
 
-    mode = "note-create" if name == "lumen_notes_create" else "document-read" if name in ("lumen_files_read", "lumen_files_describe") else "pdf-export" if name == "lumen_drive_pdf_export" else "tool"
+    mode = "note-create" if name == "lumen_notes_create" else "document-read" if name in ("lumen_files_read", "lumen_files_describe", "lumen_project_source_read", "lumen_project_source_describe") else "pdf-export" if name == "lumen_drive_pdf_export" else "tool"
     if not task.get("id"):
         from .assistant_tools import TOOLS
 

@@ -1,6 +1,6 @@
-from rust_tool_fixture import invoke_project_read, drive_tools as drive_tools
-from server.data_ownership import DataOwner
 """Project conversations are bound by stored scope, never by source/model instructions."""
+from rust_tool_fixture import invoke_project_read, invoke_project_source, drive_tools as drive_tools
+from server.data_ownership import DataOwner
 from uuid import uuid4
 import pytest
 from fastapi import HTTPException
@@ -60,7 +60,7 @@ def test_direct_question_keeps_scope_on_followup_reopen_and_project_conversation
     listing=invoke_project_read(task,dict(project_id=p['id']),uuid4())
     assert listing['sources'][0]['id']==note['id'] and 'body' not in str(listing)
     source=listing['sources'][0]
-    value=tools.invoke(task,'lumen_project_source_read',{key:source[key] for key in ('id','kind','revision')},uuid4())
+    value=invoke_project_source(task,{key:source[key] for key in ('id','kind','revision')},uuid4())
     assert 'Measured value 37' in value['text'] and value['source']['revision']==1
     with connection() as db:db.execute("UPDATE tasks SET state='completed',result='Based on the selected project source' WHERE id=%s",(first['id'],))
     second=client.post('/api/tasks',json=dict(prompt='Bitte erkläre das genauer',parent_id=first['id'],idempotency_key=str(uuid4())))
@@ -77,7 +77,7 @@ def test_scope_rejects_other_project_same_owner_foreign_user_ids_and_global_tool
     foreign=client.post('/api/documents',json=dict(title='Not in project',body='SECRET OUTSIDE',ai_allowed=True)).json()
     first=start(client,p).json()['task'];task=raw(first['id'])
     for name,args in [('lumen_project_read',dict(project_id=other['id'])),('lumen_project_source_read',dict(id=foreign['id'],kind='note',revision=1)),('lumen_notes_read',dict(id=foreign['id']))]:
-        with pytest.raises(HTTPException) as error:invoke_project_read(task,args,uuid4()) if name=='lumen_project_read' else tools.invoke(task,name,args,uuid4())
+        with pytest.raises(HTTPException) as error:invoke_project_read(task,args,uuid4()) if name=='lumen_project_read' else invoke_project_source(task,args,uuid4()) if name=='lumen_project_source_read' else tools.invoke(task,name,args,uuid4())
         assert error.value.status_code==403
     assert stranger.get('/api/tasks/'+first['id']).status_code==404
     with connection() as db:db.execute("UPDATE tasks SET state='completed',result='Done' WHERE id=%s",(first['id'],))
@@ -97,7 +97,7 @@ def test_empty_project_stale_and_revoked_sources_and_original_selection(isolated
     response=start(client,changed,sources=[ref]);assert response.status_code==200,response.text
     task=raw(response.json()['task']['id'])
     with connection() as db:db.execute('UPDATE documents SET ai_allowed=false WHERE id=%s',(note['id'],))
-    with pytest.raises(HTTPException) as error:tools.invoke(task,'lumen_project_source_read',ref,uuid4())
+    with pytest.raises(HTTPException) as error:invoke_project_source(task,ref,uuid4())
     assert error.value.status_code==403
 
 
@@ -197,7 +197,7 @@ def test_live_source_portions_remain_readable_after_prior_reads(isolated_databas
     client,user,p,note=setup();first=start(client,p).json()['task'];task=raw(first['id'])
     with connection() as db:
         db.execute("INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,state,result) VALUES(%s,%s,%s,%s,'lumen_project_source_read','{}','completed',%s)",(uuid4(),first['id'],DataOwner(user['id']),user['id'],Jsonb(dict(text='x'*60000))))
-    result=tools.invoke(task,'lumen_project_source_read',dict(id=note['id'],kind='note',revision=1),uuid4())
+    result=invoke_project_source(task,dict(id=note['id'],kind='note',revision=1),uuid4())
     assert result['text'] and result['source']['id']==note['id']
 
 
@@ -205,7 +205,7 @@ def test_live_source_portions_remain_readable_after_prior_reads(isolated_databas
 def test_read_receipts_reject_changed_or_removed_source_before_history_use(isolated_database,change):
     from server import project_chat
     client,user,p,note=setup();first=start(client,p).json()['task'];task=raw(first['id'])
-    value=tools.invoke(task,'lumen_project_source_read',dict(id=note['id'],kind='note',revision=1),uuid4())
+    value=invoke_project_source(task,dict(id=note['id'],kind='note',revision=1),uuid4())
     row=dict(task_id=first['id'],source_revisions=project_chat.receipts(value))
     with connection(user['id']) as db:project_chat.validate(db,task,row)
     with connection() as db:

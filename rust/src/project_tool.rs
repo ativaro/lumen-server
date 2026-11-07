@@ -11,7 +11,6 @@ use uuid::Uuid;
 
 async fn read_project(call: &mut ToolCall, project: Uuid, offset: i64) -> Result<Value, ApiError> {
     use sqlx::types::Json as SqlJson;
-    use std::collections::HashMap;
     let context: Option<SqlJson<Value>> = if let Some(task) = call.task_id() {
         sqlx::query_scalar("SELECT to_jsonb(p) FROM project_chat_contexts p WHERE task_id=$1")
             .bind(task)
@@ -32,54 +31,7 @@ async fn read_project(call: &mut ToolCall, project: Uuid, offset: i64) -> Result
         .cloned()
         .collect::<Vec<_>>();
     let next = (all.len() > offset as usize + 50).then_some(offset + 50);
-    let ids = |kind: &str| {
-        sources
-            .iter()
-            .filter(|s| s["kind"] == kind)
-            .filter_map(|s| s["id"].as_str()?.parse::<Uuid>().ok())
-            .collect::<Vec<_>>()
-    };
-    let grants = call.request.project_resource_grants().await?;
-    let allowed = |area: &str| grants.as_ref().is_none_or(|v| v.iter().any(|s| s == area));
-    let mobile = matches!(
-        call.request.session.device,
-        crate::access::Device::Mobile(_)
-    );
-    let mut visible: HashMap<(String, Uuid), i32> = HashMap::new();
-    for (kind, area, query) in [
-        (
-            "note",
-            "notes",
-            "SELECT d.id,d.revision FROM documents d WHERE d.id=ANY($1) AND d.kind='note' AND NOT d.deleted AND d.ai_allowed AND EXISTS(SELECT 1 FROM project_collection_links l WHERE l.project_id=$2 AND l.kind='note' AND l.resource_id=d.id)",
-        ),
-        (
-            "conversation",
-            "tasks",
-            "SELECT t.id,t.context_revision FROM tasks t WHERE t.id=ANY($1) AND t.kind='assistant' AND t.state='completed' AND NOT t.dismissed AND EXISTS(SELECT 1 FROM project_collection_links l WHERE l.project_id=$2 AND l.kind='conversation' AND l.resource_id=t.conversation_id)",
-        ),
-    ] {
-        let selected = ids(kind);
-        if !selected.is_empty() && allowed(area) {
-            let rows: Vec<(Uuid, i32)> = sqlx::query_as(query)
-                .bind(selected)
-                .bind(project)
-                .fetch_all(call.request.connection())
-                .await?;
-            visible.extend(
-                rows.into_iter()
-                    .map(|(id, revision)| ((kind.to_owned(), id), revision)),
-            );
-        }
-    }
-    let selected = ids("file");
-    if !selected.is_empty() && (allowed("drive") || mobile && allowed("photos")) {
-        let rows:Vec<(Uuid,i32)>=sqlx::query_as("WITH RECURSIVE source_folders AS(SELECT f.id,f.data_owner,1 AS depth FROM file_folders f JOIN project_collection_links l ON l.resource_id=f.id AND l.kind='folder' WHERE l.project_id=$2 AND NOT f.trashed UNION SELECT c.id,c.data_owner,d.depth+1 FROM file_folders c JOIN source_folders d ON c.parent_id=d.id AND c.data_owner=d.data_owner WHERE NOT c.trashed AND d.depth<32) SELECT f.id,f.version FROM files f WHERE f.id=ANY($1) AND f.purpose='user' AND NOT f.trashed AND (NOT $3 OR CASE WHEN lumen_photo_contains(f.data_owner,f.folder_id) THEN $4 ELSE $5 END) AND (EXISTS(SELECT 1 FROM project_collection_links l JOIN files a ON a.id=l.resource_id WHERE l.project_id=$2 AND l.kind='file' AND a.family=f.family AND a.data_owner=f.data_owner AND a.purpose='user' AND NOT a.trashed) OR EXISTS(SELECT 1 FROM source_folders d WHERE f.folder_id=d.id AND f.data_owner=d.data_owner))")
-            .bind(selected).bind(project).bind(mobile).bind(allowed("photos")).bind(allowed("drive")).fetch_all(call.request.connection()).await?;
-        visible.extend(
-            rows.into_iter()
-                .map(|(id, revision)| (("file".to_owned(), id), revision)),
-        );
-    }
+    let visible = source_versions(call, project, &sources).await?;
     for source in &mut sources {
         let id = source["id"]
             .as_str()
@@ -476,4 +428,181 @@ pub(crate) async fn execute(
         }
         _ => Err(invalid()),
     }
+}
+
+async fn source_versions(
+    call: &mut ToolCall,
+    project: Uuid,
+    sources: &[Value],
+) -> Result<std::collections::HashMap<(String, Uuid), i32>, ApiError> {
+    use std::collections::HashMap;
+    let ids = |kind: &str| {
+        sources
+            .iter()
+            .filter(|s| s["kind"] == kind)
+            .filter_map(|s| s["id"].as_str()?.parse::<Uuid>().ok())
+            .collect::<Vec<_>>()
+    };
+    let grants = call.request.project_resource_grants().await?;
+    let allowed = |area: &str| grants.as_ref().is_none_or(|v| v.iter().any(|s| s == area));
+    let mobile = matches!(
+        call.request.session.device,
+        crate::access::Device::Mobile(_)
+    );
+    let mut visible: HashMap<(String, Uuid), i32> = HashMap::new();
+    for (kind, area, query) in [
+        (
+            "note",
+            "notes",
+            "SELECT d.id,d.revision FROM documents d WHERE d.id=ANY($1) AND d.kind='note' AND NOT d.deleted AND d.ai_allowed AND EXISTS(SELECT 1 FROM project_collection_links l WHERE l.project_id=$2 AND l.kind='note' AND l.resource_id=d.id)",
+        ),
+        (
+            "conversation",
+            "tasks",
+            "SELECT t.id,t.context_revision FROM tasks t WHERE t.id=ANY($1) AND t.kind='assistant' AND t.state='completed' AND NOT t.dismissed AND EXISTS(SELECT 1 FROM project_collection_links l WHERE l.project_id=$2 AND l.kind='conversation' AND l.resource_id=t.conversation_id)",
+        ),
+    ] {
+        let selected = ids(kind);
+        if !selected.is_empty() && allowed(area) {
+            let rows: Vec<(Uuid, i32)> = sqlx::query_as(query)
+                .bind(selected)
+                .bind(project)
+                .fetch_all(call.request.connection())
+                .await?;
+            visible.extend(
+                rows.into_iter()
+                    .map(|(id, revision)| ((kind.to_owned(), id), revision)),
+            );
+        }
+    }
+    let selected = ids("file");
+    if !selected.is_empty() && (allowed("drive") || mobile && allowed("photos")) {
+        let rows:Vec<(Uuid,i32)>=sqlx::query_as("WITH RECURSIVE source_folders AS(SELECT f.id,f.data_owner,1 AS depth FROM file_folders f JOIN project_collection_links l ON l.resource_id=f.id AND l.kind='folder' WHERE l.project_id=$2 AND NOT f.trashed UNION SELECT c.id,c.data_owner,d.depth+1 FROM file_folders c JOIN source_folders d ON c.parent_id=d.id AND c.data_owner=d.data_owner WHERE NOT c.trashed AND d.depth<32) SELECT f.id,f.version FROM files f WHERE f.id=ANY($1) AND f.purpose='user' AND NOT f.trashed AND (NOT $3 OR CASE WHEN lumen_photo_contains(f.data_owner,f.folder_id) THEN $4 ELSE $5 END) AND (EXISTS(SELECT 1 FROM project_collection_links l JOIN files a ON a.id=l.resource_id WHERE l.project_id=$2 AND l.kind='file' AND a.family=f.family AND a.data_owner=f.data_owner AND a.purpose='user' AND NOT a.trashed) OR EXISTS(SELECT 1 FROM source_folders d WHERE f.folder_id=d.id AND f.data_owner=d.data_owner))")
+            .bind(selected).bind(project).bind(mobile).bind(allowed("photos")).bind(allowed("drive")).fetch_all(call.request.connection()).await?;
+        visible.extend(
+            rows.into_iter()
+                .map(|(id, revision)| (("file".to_owned(), id), revision)),
+        );
+    }
+    Ok(visible)
+}
+
+pub(crate) async fn source_ref(
+    call: &mut ToolCall,
+    id: Uuid,
+    kind: &str,
+    revision: i64,
+    user_request: Option<&str>,
+    origin: &str,
+) -> Result<(Uuid, Value), ApiError> {
+    if revision < 1
+        || revision > i64::from(i32::MAX)
+        || !matches!(kind, "note" | "file" | "conversation")
+    {
+        return Err(invalid());
+    }
+    let task = call.task_id().ok_or(ApiError(
+        StatusCode::FORBIDDEN,
+        "Dieses Werkzeug benötigt ein Projektgespräch.",
+    ))?;
+    let context: Option<sqlx::types::Json<Value>> =
+        sqlx::query_scalar("SELECT to_jsonb(p) FROM project_chat_contexts p WHERE task_id=$1")
+            .bind(task)
+            .fetch_optional(call.request.connection())
+            .await?;
+    let context = context
+        .ok_or(ApiError(
+            StatusCode::FORBIDDEN,
+            "Dieses Werkzeug benötigt ein Projektgespräch.",
+        ))?
+        .0;
+    let project = context["project_id"]
+        .as_str()
+        .and_then(|v| v.parse::<Uuid>().ok())
+        .ok_or_else(invalid)?;
+    scope(call, Some(project), true, origin).await?;
+    project_collections::current(&mut call.request, project).await?;
+    let source = context["sources"]
+        .as_array()
+        .ok_or_else(invalid)?
+        .iter()
+        .find(|s| s["id"] == json!(id) && s["kind"] == kind)
+        .filter(|s| s["eligible"] == true)
+        .ok_or(ApiError(
+            StatusCode::FORBIDDEN,
+            "Diese Quelle gehört nicht zum freigegebenen Projektkontext.",
+        ))?;
+    if source["revision"].as_i64() != Some(revision) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Die ausgewählte Quellfassung stimmt nicht überein.",
+        ));
+    }
+    if source["request_only"] == true {
+        let request = user_request
+            .filter(|s| !s.trim().is_empty() && s.chars().count() <= 20000)
+            .ok_or(ApiError(
+                StatusCode::CONFLICT,
+                "Neue Projektdatei. Bitte zuerst fragen, ob sie gelesen werden soll.",
+            ))?;
+        let explicit: bool =
+            sqlx::query_scalar("SELECT strpos(prompt,$2)>0 FROM tasks WHERE id=$1")
+                .bind(task)
+                .bind(request)
+                .fetch_one(call.request.connection())
+                .await?;
+        if !explicit {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Neue Projektdatei. Bitte zuerst fragen, ob sie gelesen werden soll.",
+            ));
+        }
+    }
+    let reference = json!({"id":id,"kind":kind,"revision":revision,"mode":"reference"});
+    let visible = source_versions(call, project, std::slice::from_ref(source)).await?;
+    if visible
+        .get(&(kind.to_owned(), id))
+        .is_some_and(|v| i64::from(*v) != revision)
+    {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Die ausgewählte Quellfassung stimmt nicht überein.",
+        ));
+    }
+    if visible.get(&(kind.to_owned(), id)) != Some(&(revision as i32)) {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Die Projektquelle ist nicht mehr freigegeben.",
+        ));
+    }
+    call.request.lock_project_material(kind, id).await?;
+    let visible = source_versions(call, project, std::slice::from_ref(source)).await?;
+    if visible.get(&(kind.to_owned(), id)) != Some(&(revision as i32)) {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Die Projektquelle ist nicht mehr freigegeben.",
+        ));
+    }
+    Ok((project, reference))
+}
+
+pub(crate) fn source_result(
+    mut value: Value,
+    project: Uuid,
+    reference: Value,
+) -> Result<Value, ApiError> {
+    use sha2::{Digest, Sha256};
+    let evidence = if let Some(evidence) = value.get("evidence") {
+        evidence.clone()
+    } else {
+        let sha = Sha256::digest(value["text"].as_str().ok_or_else(invalid)?.as_bytes())
+            .iter()
+            .map(|v| format!("{v:02x}"))
+            .collect::<String>();
+        json!({"revision":reference["revision"],"sha256":sha})
+    };
+    value["source"] = reference;
+    value["provenance"] = evidence;
+    value["project_id"] = json!(project);
+    Ok(value)
 }

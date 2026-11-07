@@ -90,8 +90,8 @@ def document_barrier(monkeypatch,tmp_path):
     return started,release
 
 
-def invoke_project_read(task, arguments, call_id):
-    """Give metadata-only planning tests a real receipt/lease without leaving model history."""
+def invoke_project_tool(task, name, arguments, call_id):
+    """Give planning tests a real receipt/lease without leaving model history."""
     from datetime import datetime, timedelta, timezone
     from psycopg.types.json import Jsonb
     with connection() as db:
@@ -99,11 +99,19 @@ def invoke_project_read(task, arguments, call_id):
         assert original['state'] in ('queued','running')
         if original['state']=='queued':
             db.execute("UPDATE tasks SET state='running',lease_until=%s WHERE id=%s",(datetime.now(timezone.utc)+timedelta(minutes=2),task['id']))
-        db.execute("INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments) VALUES(%s,%s,%s,%s,'lumen_project_read',%s)",(call_id,task['id'],task['data_owner'],task['actor_id'],Jsonb(arguments)))
+        db.execute("INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments) VALUES(%s,%s,%s,%s,%s,%s)",(call_id,task['id'],task['data_owner'],task['actor_id'],name,Jsonb(arguments)))
     try:
-        return assistant_tools.invoke(task,'lumen_project_read',arguments,call_id)
+        return assistant_tools.invoke(task,name,arguments,call_id)
     finally:
         with connection() as db:
             db.execute('DELETE FROM assistant_tool_calls WHERE id=%s',(call_id,))
             if original['state']=='queued':
                 db.execute("UPDATE tasks SET state='queued',lease_until=%s WHERE id=%s AND state='running'",(original['lease_until'],task['id']))
+
+
+def invoke_project_read(task, arguments, call_id):
+    return invoke_project_tool(task, 'lumen_project_read', arguments, call_id)
+
+
+def invoke_project_source(task, arguments, call_id):
+    return invoke_project_tool(task, 'lumen_project_source_read', arguments, call_id)
