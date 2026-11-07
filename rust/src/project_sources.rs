@@ -23,10 +23,25 @@ pub(crate) async fn search(
     let Query(params) =
         Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid())?;
     let kind = params.get("kind").map(String::as_str).ok_or_else(invalid)?;
-    let required = area(kind)?;
     let query = params.get("query").map(String::as_str).unwrap_or("");
     let after = crate::project_collections::offset(params.get("offset"))?;
     let category = params.get("category").map(String::as_str).unwrap_or("all");
+    let result = search_values(&mut tx, kind, query, after, category).await?;
+    tx.commit().await?;
+    Ok(ResponseJson(result))
+}
+
+pub(crate) async fn search_values(
+    tx: &mut RequestTransaction,
+    kind: &str,
+    query: &str,
+    after: i64,
+    category: &str,
+) -> Result<Value, ApiError> {
+    let required = area(kind)?;
+    if !(0..=5000).contains(&after) {
+        return Err(invalid());
+    }
     if query.chars().count() > 200
         || !matches!(category, "all" | "results")
         || (category == "results" && !matches!(kind, "task" | "project_task"))
@@ -100,8 +115,7 @@ pub(crate) async fn search(
             row
         })
         .collect::<Vec<_>>();
-    tx.commit().await?;
-    Ok(ResponseJson(json!({"items":items,"next_offset":next})))
+    Ok(json!({"items":items,"next_offset":next}))
 }
 
 pub(crate) fn area(kind: &str) -> Result<&'static str, ApiError> {

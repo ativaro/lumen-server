@@ -57,6 +57,24 @@ struct CreateTask {
     title: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Link {
+    project_id: Uuid,
+    revision: i64,
+    kind: String,
+    resource_id: Uuid,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Resources {
+    kind: String,
+    #[serde(default)]
+    query: String,
+    #[serde(default)]
+    offset: i64,
+}
+
 async fn scope(
     call: &mut ToolCall,
     project: Option<Uuid>,
@@ -127,6 +145,33 @@ pub(crate) async fn execute(
                 &args.title,
                 &args.notes,
                 args.archived,
+            )
+            .await
+        }
+        "lumen_project_link" | "lumen_project_unlink" => {
+            let args: Link =
+                serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+            scope(call, Some(args.project_id), false, origin).await?;
+            crate::project_links::apply(
+                &mut call.request,
+                args.project_id,
+                &args.kind,
+                args.resource_id,
+                args.revision,
+                call.name == "lumen_project_unlink",
+            )
+            .await
+        }
+        "lumen_project_resources" => {
+            let args: Resources =
+                serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+            scope(call, None, false, origin).await?;
+            crate::project_sources::search_values(
+                &mut call.request,
+                &args.kind,
+                &args.query,
+                args.offset,
+                "all",
             )
             .await
         }

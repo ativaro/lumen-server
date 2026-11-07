@@ -410,24 +410,21 @@ def lumen_server_project_update(project_id: str, revision: int, title: str, note
 @server.tool()
 def lumen_server_project_link(project_id: str, revision: int, kind: str, resource_id: str) -> dict:
     """Link an existing file, note, conversation, task or project_task to a requested project. Read current IDs and revision first. No copying, content reading, sharing or execution."""
-    from .project_collections import paired, Link, change_link
-    return jsonable_encoder(change_link(UUID(project_id), Link(revision=revision, kind=kind, resource_id=UUID(resource_id)), paired(caller.get())))
+    return _project_call('lumen_project_link', dict(project_id=str(UUID(project_id)), revision=revision, kind=kind, resource_id=str(UUID(resource_id))), uuid4())
 
 
 @server.tool()
 def lumen_server_project_unlink(project_id: str, revision: int, kind: str, resource_id: str) -> dict:
     """Remove only the requested reference. Original content and links from other projects remain unchanged."""
-    from .project_collections import paired, Link, change_link
-    return jsonable_encoder(change_link(UUID(project_id), Link(revision=revision, kind=kind, resource_id=UUID(resource_id)), paired(caller.get()), remove=True))
+    return _project_call('lumen_project_unlink', dict(project_id=str(UUID(project_id)), revision=revision, kind=kind, resource_id=str(UUID(resource_id))), uuid4())
 
 
 @server.tool()
 def lumen_server_project_resources(kind: str, query: str = "", offset: int = 0) -> dict:
     """Find accessible file, note, conversation, task, project_task, folder or url references by title. Metadata only, with next_offset pagination. Requires the source capability as well as projects."""
-    from .project_collections import paired, resources
     if kind not in ("file", "note", "conversation", "task", "project_task", "folder", "url") or len(query) > 200 or not 0 <= offset <= 5000:
         raise ValueError("Invalid resource query")
-    return jsonable_encoder(resources(kind, query, offset, paired(caller.get())))
+    return _project_call('lumen_project_resources', dict(kind=kind, query=query, offset=offset))
 
 
 @server.tool()

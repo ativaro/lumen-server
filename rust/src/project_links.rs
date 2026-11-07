@@ -199,30 +199,63 @@ pub(crate) async fn change(
     let revision = project_collections::revision(&body.revision)?;
     project_sources::area(&body.kind)?;
     crate::telemetry::owned_request(async move {
-        let _slot=slot;
-        let mut tx=project_collections::begin(&db,&headers,&method,&uri).await?;
-        let mut row=project_collections::editing(&mut tx,id,revision).await?;
-        if row["archived"]==true { return Err(ApiError(StatusCode::CONFLICT,"Projekt ist archiviert.")); }
-        if method==Method::DELETE {
-            sqlx::query("DELETE FROM project_collection_links WHERE project_id=$1 AND kind=$2 AND resource_id=$3")
-                .bind(id).bind(&body.kind).bind(body.resource_id).execute(tx.connection()).await?;
-        } else {
-            project_sources::require(&mut tx,&body.kind,body.resource_id).await?;
-            project_sources::resolve(&mut tx,&[(body.kind.clone(),body.resource_id)]).await?.remove(&(body.kind.clone(),body.resource_id))
-                .filter(|v|body.kind!="file" || v["id"].as_str()==Some(&body.resource_id.to_string()))
-                .ok_or(ApiError(StatusCode::NOT_FOUND,"Inhalt nicht verfügbar oder nicht freigegeben."))?;
-            let duplicate=body.kind=="file" && anchored(&mut tx,id,body.resource_id).await?;
-            // The referenced resource is checked independently; membership never moves it.
-            if !duplicate {
-                sqlx::query("INSERT INTO project_collection_links(project_id,kind,resource_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING")
-                    .bind(id).bind(&body.kind).bind(body.resource_id).execute(tx.connection()).await?;
-            }
-        }
-        let (version,updated): (i32,sqlx::types::Json<Value>)=sqlx::query_as("UPDATE project_collections SET revision=revision+1,updated=now() WHERE id=$1 RETURNING revision,to_jsonb(updated)")
-            .bind(id).fetch_one(tx.connection()).await?;
-        row["revision"]=version.into();
-        row["updated"]=updated.0;
+        let _slot = slot;
+        let mut tx = project_collections::begin(&db, &headers, &method, &uri).await?;
+        let row = apply(
+            &mut tx,
+            id,
+            &body.kind,
+            body.resource_id,
+            revision,
+            method == Method::DELETE,
+        )
+        .await?;
         tx.commit().await?;
         Ok(crate::file_read::public(row))
-    }).await.map(Json)
+    })
+    .await
+    .map(Json)
+}
+
+pub(crate) async fn apply(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    kind: &str,
+    resource: Uuid,
+    revision: i64,
+    remove: bool,
+) -> Result<Value, ApiError> {
+    if revision < 1 {
+        return Err(invalid());
+    }
+    project_sources::area(kind)?;
+    let mut row = project_collections::editing(tx, id, revision).await?;
+    if row["archived"] == true {
+        return Err(ApiError(StatusCode::CONFLICT, "Projekt ist archiviert."));
+    }
+    if remove {
+        sqlx::query("DELETE FROM project_collection_links WHERE project_id=$1 AND kind=$2 AND resource_id=$3")
+                .bind(id).bind(kind).bind(resource).execute(tx.connection()).await?;
+    } else {
+        project_sources::require(tx, kind, resource).await?;
+        project_sources::resolve(tx, &[(kind.to_owned(), resource)])
+            .await?
+            .remove(&(kind.to_owned(), resource))
+            .filter(|v| kind != "file" || v["id"].as_str() == Some(&resource.to_string()))
+            .ok_or(ApiError(
+                StatusCode::NOT_FOUND,
+                "Inhalt nicht verfügbar oder nicht freigegeben.",
+            ))?;
+        let duplicate = kind == "file" && anchored(tx, id, resource).await?;
+        // The referenced resource is checked independently; membership never moves it.
+        if !duplicate {
+            sqlx::query("INSERT INTO project_collection_links(project_id,kind,resource_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING")
+                    .bind(id).bind(kind).bind(resource).execute(tx.connection()).await?;
+        }
+    }
+    let (version,updated): (i32,sqlx::types::Json<Value>)=sqlx::query_as("UPDATE project_collections SET revision=revision+1,updated=now() WHERE id=$1 RETURNING revision,to_jsonb(updated)")
+            .bind(id).fetch_one(tx.connection()).await?;
+    row["revision"] = version.into();
+    row["updated"] = updated.0;
+    Ok(crate::file_read::public(row))
 }

@@ -638,25 +638,19 @@ def lumen_project_update(task, user, call_id, project_id: UUID, revision: Annota
     """Update a requested project using its current revision. Read first and preserve fields the user did not ask to change. Archiving preserves all linked originals and executes nothing."""
 
 
-@tool("projects", private=True, writes=True)
+@tool("projects", private=True, writes=True, native=True)
 def lumen_project_link(task, user, call_id, project_id: UUID, revision: Annotated[int, Field(ge=1)], kind: Literal["file", "note", "conversation", "task", "project_task", "folder", "url"], resource_id: UUID):
     """Add an existing material, conversation or task reference to a requested project. Discover/read both objects first. Does not copy, move or read contents, grant access, or execute the task. One source can belong to multiple projects."""
-    from .project_collections import Link, change_link
-    return change_link(project_id, Link(revision=revision, kind=kind, resource_id=resource_id), user)
 
 
-@tool("projects", private=True, writes=True)
+@tool("projects", private=True, writes=True, native=True)
 def lumen_project_unlink(task, user, call_id, project_id: UUID, revision: Annotated[int, Field(ge=1)], kind: Literal["file", "note", "conversation", "task", "project_task", "folder", "url"], resource_id: UUID):
     """Remove only the requested project reference using its current revision. Original files, conversations, tasks and references in other projects remain unchanged."""
-    from .project_collections import Link, change_link
-    return change_link(project_id, Link(revision=revision, kind=kind, resource_id=resource_id), user, remove=True)
 
 
-@tool("projects", private=True)
+@tool("projects", private=True, native=True)
 def lumen_project_resources(task, user, call_id, kind: Literal["file", "note", "conversation", "task", "project_task", "folder", "url"], query: Query = "", offset: Offset = 0):
     """Find accessible material, conversations or tasks for project references. Returns IDs and titles, never contents or credentials. Does not change app context. Paginate with next_offset; project_task means an existing planned project task."""
-    from .project_collections import resources
-    return resources(kind, query, offset, user)
 
 
 def project_task_scope(task,project_id):

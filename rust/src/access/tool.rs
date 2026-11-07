@@ -32,7 +32,11 @@ impl Database {
         let permitted = if writing {
             matches!(
                 name.as_str(),
-                "lumen_project_create" | "lumen_project_update" | "lumen_project_task_create"
+                "lumen_project_create"
+                    | "lumen_project_update"
+                    | "lumen_project_task_create"
+                    | "lumen_project_link"
+                    | "lumen_project_unlink"
             )
         } else {
             matches!(
@@ -49,6 +53,7 @@ impl Database {
                     | "lumen_server_translate"
                     | "lumen_notes_read"
                     | "lumen_notes_search"
+                    | "lumen_project_resources"
                     | "lumen_projects_list"
                     | "lumen_project_tasks"
                     | "lumen_project_task_read"
@@ -82,7 +87,10 @@ impl Database {
             areas,
             !matches!(
                 name.as_str(),
-                "lumen_reader_marks"
+                "lumen_project_link"
+                    | "lumen_project_unlink"
+                    | "lumen_project_resources"
+                    | "lumen_reader_marks"
                     | "lumen_project_create"
                     | "lumen_project_update"
                     | "lumen_project_task_create"
@@ -322,7 +330,10 @@ impl ToolCall {
 
 fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static str]), ApiError> {
     Ok(match tool {
-        "lumen_projects_list"
+        "lumen_project_link"
+        | "lumen_project_unlink"
+        | "lumen_project_resources"
+        | "lumen_projects_list"
         | "lumen_project_create"
         | "lumen_project_update"
         | "lumen_project_tasks"

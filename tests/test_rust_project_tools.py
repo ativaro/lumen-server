@@ -96,3 +96,30 @@ def test_paired_mcp_writes_keep_operation_identity_and_current_grants(drive_tool
         assert owner.get('/api/project-collections/'+identity).json()['project']['title']=='Edited MCP'
     finally:
         mcp.caller.reset(marker)
+
+
+def test_project_material_tools_and_mcp_keep_original_sources(drive_tools):
+    from server import mcp
+    from server.devices import token_user
+    owner,user=account()
+    context=running(owner,user)
+    project=invoke(context,'lumen_project_create',{'title':'Materials'})
+    note=owner.post('/api/documents',json={'title':'Linked material','body':'Original body stays','ai_allowed':True}).json()
+    found=invoke(context,'lumen_project_resources',{'kind':'note','query':'Linked material'})
+    assert [r['id'] for r in found['items']]==[note['id']]
+    assert 'Original body stays' not in str(found)
+    args={'project_id':project['id'],'revision':project['revision'],'kind':'note','resource_id':note['id']}
+    linked=invoke(context,'lumen_project_link',args)
+    assert linked['revision']==project['revision']+1
+    assert owner.get('/api/project-collections/'+project['id']).json()['links'][0]['resource_id']==note['id']
+    unlinked=invoke(context,'lumen_project_unlink',{**args,'revision':linked['revision']})
+    assert owner.get('/api/documents/'+note['id']).json()['body']=='Original body stays'
+    native,device=paired(owner,['projects','notes'])
+    marker=mcp.caller.set(token_user(native.headers['Authorization'].split(' ',1)[1]))
+    try:
+        assert mcp.lumen_server_project_resources('note','Linked material')['items'][0]['id']==note['id']
+        linked=mcp.lumen_server_project_link(project['id'],unlinked['revision'],'note',note['id'])
+        mcp.lumen_server_project_unlink(project['id'],linked['revision'],'note',note['id'])
+        assert owner.get('/api/project-collections/'+project['id']).json()['links']==[]
+    finally:
+        mcp.caller.reset(marker)
