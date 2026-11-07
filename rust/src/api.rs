@@ -132,7 +132,17 @@ pub fn router(database: Database) -> Router {
         )
         .route(
             "/bridge/projects/{project}/items/{item}/runs",
-            get(crate::project_runs::history).head(not_allowed),
+            get(crate::project_runs::history)
+                .post(crate::project_runs::start)
+                .head(not_allowed),
+        )
+        .route(
+            "/bridge/projects/{project}/items",
+            axum::routing::post(crate::project_items::create),
+        )
+        .route(
+            "/bridge/projects/{project}/items/{item}/automation",
+            axum::routing::post(crate::project_schedule::configure),
         )
         .route(
             "/bridge/projects/{project}/activity",

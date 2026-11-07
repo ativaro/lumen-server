@@ -304,25 +304,22 @@ pub(crate) async fn start(
 ) -> Result<Response, ApiError> {
     let uri = request.uri().clone();
     let method = request.method().clone();
-    let (headers, value, slot) = crate::notes::input(
-        &db,
-        request,
-        16 * 1024,
-        Some(Scope::Area("projects")),
-        "projects",
-    )
-    .await?;
+    let scope = (!uri.path().starts_with("/bridge/")).then_some(Scope::Area("projects"));
+    let (headers, value, slot) =
+        crate::notes::input(&db, request, 16 * 1024, scope, "projects").await?;
     let body: Start = serde_json::from_value(value).map_err(|_| invalid())?;
     let revision = project_collections::revision(&body.revision)?;
     let project = project.parse::<Uuid>().map_err(|_| invalid())?;
     let id = id.parse::<Uuid>().map_err(|_| invalid())?;
     crate::telemetry::owned_request(async move {
         let _slot=slot;let mut tx=project_collections::begin(&db,&headers,&method,&uri).await?;
+        project_collections::paired_tasks(&tx,&uri)?;
         if matches!(tx.session.device,Device::Desktop{..}) {return Err(ApiError(StatusCode::FORBIDDEN,"Bitte eine Frage im Projekt oder ein bestehendes Projektgespräch öffnen."));}
         lock(&mut tx,project).await?;
         if let Some(value)=replay(&mut tx,project,id,body.request_id,revision).await? {tx.commit().await?;return Ok(Json(value).into_response());}
         let original=plan(&mut tx,project,id,revision,true).await?;
         let (next,attachments)=match project_item_edit::prepare(&db,tx,(&headers,&method,&uri),&original.sources).await {Ok(value)=>value,Err(error)=>return crate::project_source::decoder(error)};tx=next;
+        project_collections::paired_tasks(&tx,&uri)?;
         lock(&mut tx,project).await?;
         if let Some(value)=replay(&mut tx,project,id,body.request_id,revision).await? {tx.commit().await?;return Ok(Json(value).into_response());}
         let current=plan(&mut tx,project,id,revision,true).await?;

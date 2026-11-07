@@ -94,14 +94,9 @@ pub(crate) async fn configure(
 ) -> Result<Response, ApiError> {
     let uri = request.uri().clone();
     let method = request.method().clone();
-    let (headers, mut value, slot) = crate::notes::input(
-        &db,
-        request,
-        16 * 1024,
-        Some(Scope::Area("projects")),
-        "projects",
-    )
-    .await?;
+    let scope = (!uri.path().starts_with("/bridge/")).then_some(Scope::Area("projects"));
+    let (headers, mut value, slot) =
+        crate::notes::input(&db, request, 16 * 1024, scope, "projects").await?;
     value["enabled"] = json!(crate::drive_edit::boolean(&value, "enabled", None)?);
     let body: Configuration = serde_json::from_value(value).map_err(|_| invalid())?;
     let project = project.parse::<Uuid>().map_err(|_| invalid())?;
@@ -111,6 +106,7 @@ pub(crate) async fn configure(
     crate::telemetry::owned_request(async move {
         let _slot = slot;
         let mut tx = project_collections::begin(&db, &headers, &method, &uri).await?;
+        project_collections::paired_tasks(&tx,&uri)?;
         let (mut item, mut routine) = current(&mut tx, project, id, revision, routine_revision).await?;
         if body.enabled {
             let original = project_runs::plan(&mut tx, project, id, revision, false).await?;
@@ -119,6 +115,7 @@ pub(crate) async fn configure(
                 Err(error) => return crate::project_source::decoder(error),
             };
             tx = next;
+            project_collections::paired_tasks(&tx,&uri)?;
             (item, routine) = current(&mut tx, project, id, revision, routine_revision).await?;
             let final_plan = project_runs::plan(&mut tx, project, id, revision, false).await?;
             if original.snapshot != final_plan.snapshot || original.prompt != final_plan.prompt || original.sources != final_plan.sources {

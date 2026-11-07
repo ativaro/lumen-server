@@ -356,14 +356,9 @@ pub(crate) async fn create(
 ) -> Result<Json<Value>, ApiError> {
     let uri = request.uri().clone();
     let method = request.method().clone();
-    let (headers, value, slot) = crate::notes::input(
-        &db,
-        request,
-        16 * 1024,
-        Some(Scope::Area("projects")),
-        "projects",
-    )
-    .await?;
+    let scope = (!uri.path().starts_with("/bridge/")).then_some(Scope::Area("projects"));
+    let (headers, value, slot) =
+        crate::notes::input(&db, request, 16 * 1024, scope, "projects").await?;
     let project = Uuid::parse_str(&project).map_err(|_| invalid())?;
     let body: Create = serde_json::from_value(value).map_err(|_| invalid())?;
     crate::telemetry::owned_request(async move {

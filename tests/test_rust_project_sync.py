@@ -60,3 +60,36 @@ def test_native_paired_source_picker_uses_current_project_and_note_grants(rust_s
     outsider,_=account()
     foreign,_=paired(outsider,['projects','notes'])
     assert rust_server.get(path,headers=dict(foreign.headers)).status_code==404
+
+
+def test_native_paired_creation_run_and_schedule_keep_independent_task_grant(rust_server):
+    owner,user=account()
+    project=collection(owner)['id']
+    restricted,_=paired(owner,['projects'])
+    client,_=paired(owner,['projects','tasks'])
+    path='/bridge/projects/'+project
+    request={'id':str(uuid4()),'parent_id':project,'kind':'initiative','title':'Paired plan'}
+    parent=rust_server.post(path+'/items',headers=dict(restricted.headers),json=request)
+    assert parent.status_code==200,parent.text
+    assert rust_server.post(path+'/items',headers=dict(restricted.headers),json=request).json()==parent.json()
+    assert rust_server.post(path+'/items',headers=dict(restricted.headers),json={**request,'title':'Different'}).status_code==409
+    child={**request,'id':str(uuid4()),'parent_id':parent.json()['id'],'kind':'analysis','title':'Paired analysis'}
+    item=rust_server.post(path+'/items',headers=dict(client.headers),json=child)
+    assert item.status_code==200,item.text
+    item=save(owner,project,item.json(),goal='Produce an evidence-based summary.').json()
+    route=path+'/items/'+item['id']
+    config={'revision':item['revision'],'enabled':True}
+    assert rust_server.post(route+'/automation',headers=dict(restricted.headers),json=config).status_code==403
+    configured=rust_server.post(route+'/automation',headers=dict(client.headers),json=config)
+    assert configured.status_code==200,configured.text
+    assert configured.json()['enabled']
+    command={'revision':item['revision'],'request_id':str(uuid4())}
+    assert rust_server.post(route+'/runs',headers=dict(restricted.headers),json=command).status_code==403
+    queued=rust_server.post(route+'/runs',headers=dict(client.headers),json=command)
+    assert queued.status_code==200,queued.text
+    replay=rust_server.post(route+'/runs',headers=dict(client.headers),json=command)
+    assert replay.status_code==200,replay.text
+    assert all(replay.json()[key]==value for key,value in queued.json().items())
+    assert client.post(route+'/runs',json=command).json()==replay.json()
+    with connection() as db:
+        assert db.execute('SELECT count(*) AS n FROM outbox WHERE task_id=%s',(queued.json()['id'],)).fetchone()['n']==1
