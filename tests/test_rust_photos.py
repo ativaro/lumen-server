@@ -658,6 +658,10 @@ def test_native_discovery_mobile_denies_and_concurrent_rename(monkeypatch, tmp_p
         ("get", "/api/photos/imports", None),
         ("get", "/api/photos/imports/" + str(uuid4()), None),
         ("get", "/api/photos/" + photo["id"] + "/variants", None),
+        ("get", "/api/photos/locked", None),
+        ("get", "/api/photos/locked/assets", None),
+        ("patch", "/api/photos/locked", {"revision": 1, "passkey": {}}),
+        ("patch", "/api/photos/locked/assets/" + str(uuid4()), {"revision": 1, "trashed": True}),
         ("patch", base + "/people/" + person["id"], {"title": "Mobile", "revision": 3}),
         ("post", base + "/people/" + person["id"] + "/merge", {"target": str(uuid4()), "revision": 3, "target_revision": 1}),
         ("patch", base + "/faces/" + face["id"], {"previous_person": person["id"], "revision": 3}),
@@ -726,3 +730,56 @@ def test_native_variant_history_keeps_descendants_and_original_visibility(monkey
     descendant = owner.get("/api/files/" + source["id"]).json()
     owner.patch("/api/files/" + source["id"], json={"name": descendant["name"], "folder_id": descendant["folder_id"], "revision": descendant["revision"], "trashed": True}).raise_for_status()
     assert rust_server.get(path, headers=auth(owner)).json() == owner.get(path).json()
+
+
+def test_native_locked_folder_metadata_keeps_opaque_keys_paging_and_revisions(monkeypatch, tmp_path, rust_server):
+    from copy import deepcopy
+    from test_photo_locked import config, envelope
+    from server.db import connection
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    owner, _ = account()
+    other, _ = account()
+    base = "/api/photos/locked"
+    assert rust_server.get(base, headers=auth(owner)).json() is None
+    setup = config()
+    initial = owner.post(base, json=setup)
+    assert initial.status_code == 200, initial.text
+    assert rust_server.get(base, headers=auth(owner)).json() == initial.json()
+    assert rust_server.get(base, headers=auth(other)).json() is None
+    body = {"revision": 1, "passkey": config()["passkey"]}
+    changed = rust_server.patch(base, json=body, headers=auth(owner))
+    assert changed.status_code == 200, changed.text
+    assert changed.json() == owner.get(base).json() and changed.json()["recovery"] == setup["recovery"]
+    assert rust_server.patch(base, json=body, headers=auth(owner)).status_code == 409
+    for key, invalid in (("iv", "bad"), ("salt", "AAAA"), ("version", 2), ("ciphertext", "!")):
+        bad = deepcopy(body)
+        bad["revision"] = 2
+        bad["passkey"][key] = invalid
+        assert rust_server.patch(base, json=bad, headers=auth(owner)).status_code == 422
+    with connection() as db:
+        db.execute("INSERT INTO storage_classes VALUES('photos','local-data') ON CONFLICT(name) DO NOTHING")
+    for _ in range(32):
+        path = base + "/assets/" + str(uuid4())
+        assert owner.put(path, content=envelope(), headers={"Content-Type": "application/octet-stream"}).status_code == 200
+    first = rust_server.get(base + "/assets", headers=auth(owner))
+    assert first.status_code == 200, first.text
+    assert first.json() == owner.get(base + "/assets").json()
+    after = first.json()["next_cursor"]
+    assert after and len(first.json()["items"]) == 30
+    assert rust_server.get(base + "/assets", params={"after": after}, headers=auth(owner)).json() == owner.get(base + "/assets", params={"after": after}).json()
+    asset = first.json()["items"][0]
+    path = base + "/assets/" + asset["id"]
+    assert rust_server.patch(path, json={"trashed": True, "revision": asset["revision"]}, headers=auth(owner)).json() == {"id": asset["id"], "trashed": True, "revision": 2}
+    assert rust_server.patch(path, json={"trashed": False, "revision": 1}, headers=auth(owner)).status_code == 409
+    assert rust_server.get(base + "/assets", params={"trash": True}, headers=auth(owner)).json() == owner.get(base + "/assets", params={"trash": True}).json()
+    assert owner.get(path + "/content").content == envelope()
+    assert rust_server.patch(path, json={"trashed": True, "revision": 2}, headers=auth(other)).status_code == 404
+    assert rust_server.patch(path, json={"trashed": False, "revision": 2}, headers=auth(owner)).json() == {"id": asset["id"], "trashed": False, "revision": 3}
+    assert owner.get(path + "/content").content == envelope()
+    owner_before = owner.get(base).json()
+    no_csrf = auth(owner)
+    del no_csrf["X-Lumen-CSRF"]
+    assert rust_server.patch(base, json={"revision": 2, "passkey": config()["passkey"]}, headers=no_csrf).status_code == 403
+    assert owner.get(base).json() == owner_before
+    other.post(base, json=config()).raise_for_status()
+    assert rust_server.get(base + "/assets", params={"after": asset["id"]}, headers=auth(other)).status_code == 404

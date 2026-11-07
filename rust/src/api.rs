@@ -136,6 +136,20 @@ pub fn router(database: Database) -> Router {
         )
         .route("/api/me", get(me).head(not_allowed))
         .route(
+            "/api/photos/locked",
+            get(crate::photo_locked::read)
+                .patch(crate::photo_locked::edit)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/photos/locked/assets",
+            get(crate::photo_locked::read).head(not_allowed),
+        )
+        .route(
+            "/api/photos/locked/assets/{identity}",
+            axum::routing::patch(crate::photo_locked::edit),
+        )
+        .route(
             "/api/photos/imports",
             get(crate::photo_history::imports).head(not_allowed),
         )

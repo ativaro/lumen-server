@@ -23,6 +23,7 @@ mod photo_groups;
 mod photo_history;
 mod photo_labels;
 mod photo_library;
+mod photo_locked;
 mod photo_media;
 mod photo_organize;
 mod photo_timeline;
