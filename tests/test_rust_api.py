@@ -161,7 +161,8 @@ def test_drive_browse_http_parity(rust_server):
         db.execute("""INSERT INTO files(id,family,data_owner,author_id,name,mime,size,sha256,storage_target,folder_id)
             SELECT gen_random_uuid(),gen_random_uuid(),data_owner,author_id,'File '||lpad(n::text,3,'0')||'.txt',
                    mime,n,sha256,storage_target,folder_id FROM files CROSS JOIN generate_series(1,110) AS n WHERE id=%s""", (sample['id'],))
-        db.execute("INSERT INTO document_preparations(file_id,version,sha256,reader,state) SELECT id,version,sha256,2,'complete' FROM files WHERE id=%s", (sample['id'],))
+        from server.document_index import VERSION
+        db.execute("INSERT INTO document_preparations(file_id,version,sha256,reader,state,resume) SELECT id,version,sha256,%s,'complete',jsonb_build_object('format','text','revision',revision,'bookmark',NULL) FROM files WHERE id=%s", (VERSION,sample['id']))
         db.execute("INSERT INTO document_sections(file_id,offset_start,payload) VALUES(%s,0,%s)", (sample['id'], Jsonb({'text': 'Synthetic amberneedle document for the comparison.', 'blocks': [{'start': 0, 'end': 48, 'location': {'page': 2}}]})))
     create(other, 'Foreign.txt')
     image = create(user, 'Picture.png')
