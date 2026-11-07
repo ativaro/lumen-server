@@ -1,0 +1,188 @@
+//! Durable notification delivery uses the same system IANA zone data as existing schedules.
+use crate::{access::RequestTransaction, api::ApiError};
+use axum::http::StatusCode;
+use jiff::{
+    Timestamp,
+    civil::DateTime,
+    tz::{AmbiguousOffset, TimeZone},
+};
+use serde::Deserialize;
+use serde_json::Value;
+use sqlx::types::Json;
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Mode {
+    #[default]
+    Inbox,
+    Immediate,
+    Digest,
+}
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct Delivery {
+    pub modes: HashMap<String, Mode>,
+    timezone: String,
+    quiet_from: i8,
+    quiet_until: i8,
+    digest_hour: i8,
+}
+impl Default for Delivery {
+    fn default() -> Self {
+        Self {
+            modes: HashMap::new(),
+            timezone: "UTC".into(),
+            quiet_from: 22,
+            quiet_until: 8,
+            digest_hour: 9,
+        }
+    }
+}
+fn unavailable() -> ApiError {
+    ApiError(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Die Zustellungseinstellungen sind derzeit nicht verfügbar.",
+    )
+}
+
+pub(crate) async fn settings(tx: &mut RequestTransaction) -> Result<Delivery, ApiError> {
+    let user = tx.session.id;
+    let row: Option<Json<Value>> = sqlx::query_scalar(
+        "SELECT delivery FROM notification_preferences WHERE user_id=$1 FOR SHARE",
+    )
+    .bind(user)
+    .fetch_optional(tx.connection())
+    .await?;
+    serde_json::from_value(row.map(|v| v.0).unwrap_or_else(|| serde_json::json!({})))
+        .map_err(|_| unavailable())
+}
+
+pub(crate) fn due(
+    prefs: &Delivery,
+    kind: &str,
+    now: Timestamp,
+) -> Result<(Mode, Timestamp), ApiError> {
+    if ![prefs.quiet_from, prefs.quiet_until, prefs.digest_hour]
+        .iter()
+        .all(|v| (0..=23).contains(v))
+    {
+        return Err(unavailable());
+    }
+    let zone = TimeZone::get(&prefs.timezone).map_err(|_| unavailable())?;
+    let mode = prefs.modes.get(kind).copied().unwrap_or_default();
+    let local = now.to_zoned(zone.clone()).datetime();
+    let ambiguity = zone.to_ambiguous_timestamp(local);
+    let mut fold = matches!(ambiguity.offset(), AmbiguousOffset::Fold { .. })
+        && ambiguity.earlier().map_err(|_| unavailable())? != now;
+    let hour = |value: DateTime, hour: i8| {
+        value
+            .with()
+            .hour(hour)
+            .minute(0)
+            .second(0)
+            .subsec_nanosecond(0)
+            .build()
+            .map_err(|_| unavailable())
+    };
+    let next_day = |value: DateTime| {
+        value
+            .checked_add(jiff::Span::new().days(1))
+            .map_err(|_| unavailable())
+    };
+    let mut ready = local;
+    if matches!(mode, Mode::Digest) {
+        ready = hour(local, prefs.digest_hour)?;
+        if ready < local {
+            ready = next_day(ready)?;
+            fold = false;
+        }
+    }
+    let (start, end) = (prefs.quiet_from, prefs.quiet_until);
+    let quiet = start != end
+        && if start < end {
+            start <= ready.hour() && ready.hour() < end
+        } else {
+            ready.hour() >= start || ready.hour() < end
+        };
+    if quiet {
+        if start > end && ready.hour() >= start {
+            ready = next_day(ready)?;
+            fold = false;
+        }
+        ready = hour(ready, end)?;
+    }
+    let ambiguity = zone.to_ambiguous_timestamp(ready);
+    let resolved = match ambiguity.offset() {
+        AmbiguousOffset::Fold { .. } if fold => ambiguity.later(),
+        AmbiguousOffset::Gap { .. } if fold => ambiguity.earlier(),
+        _ => ambiguity.compatible(),
+    }
+    .map_err(|_| unavailable())?;
+    Ok((mode, resolved))
+}
+
+pub(crate) async fn schedule(
+    tx: &mut RequestTransaction,
+    id: i64,
+    kind: &str,
+    visible: Timestamp,
+    prefs: &Delivery,
+) -> Result<(), ApiError> {
+    let (mode, ready) = due(prefs, kind, visible.max(Timestamp::now()))?;
+    sqlx::query("UPDATE notifications SET push_pending=$2,push_after=$3::text::timestamptz,push_mode=$4 WHERE id=$1")
+        .bind(id).bind(!matches!(mode,Mode::Inbox)).bind(ready.to_string()).bind(if matches!(mode,Mode::Digest){"digest"}else{"immediate"}).execute(tx.connection()).await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn scheduling_keeps_midnight_and_dst_transitions() {
+        for (zone, from, until, input, expected) in [
+            (
+                "Europe/Zurich",
+                22,
+                8,
+                "2026-11-07T22:30:00Z",
+                "2026-11-08T07:00:00Z",
+            ),
+            (
+                "Europe/Zurich",
+                22,
+                2,
+                "2026-03-28T23:30:00Z",
+                "2026-03-29T01:00:00Z",
+            ),
+            (
+                "Europe/Zurich",
+                22,
+                2,
+                "2026-10-25T01:15:00Z",
+                "2026-10-25T01:15:00Z",
+            ),
+            (
+                "Australia/Lord_Howe",
+                22,
+                2,
+                "2026-10-03T14:30:00Z",
+                "2026-10-03T15:30:00Z",
+            ),
+        ] {
+            let prefs = Delivery {
+                timezone: zone.into(),
+                quiet_from: from,
+                quiet_until: until,
+                ..Default::default()
+            };
+            assert_eq!(
+                due(&prefs, "reminder", input.parse().unwrap())
+                    .map_err(|e| e.1)
+                    .unwrap()
+                    .1,
+                expected.parse::<Timestamp>().unwrap()
+            );
+        }
+    }
+}

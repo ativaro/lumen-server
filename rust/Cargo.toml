@@ -35,6 +35,7 @@ unicode-normalization = "=0.1.24"
 caseless = "=0.2.2"
 speedate = "=0.17.0"
 form_urlencoded = "=1.2.2"
+jiff = { version = "=0.2.39", default-features = false, features = ["std", "tzdb-zoneinfo"] }
 
 [lints.rust]
 unsafe_code = "forbid"
