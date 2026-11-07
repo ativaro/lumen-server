@@ -1202,6 +1202,7 @@ dependencies = [
  "caseless",
  "fernet",
  "flate2",
+ "form_urlencoded",
  "object_store",
  "percent-encoding",
  "pkcs1",

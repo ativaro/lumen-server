@@ -34,6 +34,7 @@ saphyr-parser = "=0.3.3"
 unicode-normalization = "=0.1.24"
 caseless = "=0.2.2"
 speedate = "=0.17.0"
+form_urlencoded = "=1.2.2"
 
 [lints.rust]
 unsafe_code = "forbid"
