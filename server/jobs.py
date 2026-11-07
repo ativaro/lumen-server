@@ -688,15 +688,20 @@ def conversation_sources(db, task, rows, user, *, selection=None):
 
     identities = [row['id'] for row in rows]
     refs = {}
+    origins = {}
     context_ids = set()
     for row in [*rows, task]:
         for ref in row['attachments']:
-            refs[(ref['kind'], str(ref['id']), ref['revision'], ref['mode'])] = ref
+            key = (ref['kind'], str(ref['id']), ref['revision'], ref['mode'])
+            refs[key] = ref
+            origins[key] = row['id']
         context_ids.update(map(str, row['context_ids']))
     if selection is not None:
         refs = {(ref['kind'], str(ref['id'])): ref for ref in selection['attachments']}
         context_ids = set(selection['context_ids'])
-    inherited = {**task, 'attachments': list(refs.values()), 'context_ids': list(context_ids)}
+    from .proposals import source_reference
+    attachments = [source_reference(db, origins.get((ref['kind'], str(ref['id']), ref['revision'], ref['mode']), task['id']), ref, task['data_owner']) for ref in refs.values()]
+    inherited = {**task, 'attachments': attachments, 'context_ids': list(context_ids)}
     validate(db, inherited['attachments'], destination=task['data_owner'])
     sources(db, inherited['context_ids'], destination=task['data_owner'])
     validate_context(db, identities, destination=task['data_owner'])

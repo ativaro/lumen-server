@@ -1,6 +1,6 @@
 import json
 import pytest
-from uuid import UUID
+from uuid import UUID, uuid4
 from fastapi import HTTPException
 from server.db import connection
 from server import assistant_tools
@@ -33,7 +33,7 @@ def test_agent_dry_run_has_no_tools_and_live_run_uses_normal_tools():
 def test_paused_agent_cannot_use_tools_or_be_blindly_retried():
     owner,user=account();item=entry(owner,plan({'kind':'text','text':'Context'},node('agent','Read my Inbox.')))
     url,run,_=start(owner,item);run=advance(owner,url,run);run=advance(owner,url,run)
-    with connection(user['id']) as db:task=db.execute('SELECT * FROM tasks WHERE id=%s',(UUID(run['value']['steps'][1]['task_id']),)).fetchone()
+    with connection(user['id']) as db:task=db.execute("UPDATE tasks SET state='running',generation=1,lease_until=now()+interval '2 minutes' WHERE id=%s RETURNING *",(UUID(run['value']['steps'][1]['task_id']),)).fetchone()
     run=advance(owner,url,run,'pause')
     assert run['state']=='paused'
     with pytest.raises(HTTPException):assistant_tools.invoke(task,'lumen_inbox_accounts',{},UUID('33333333-3333-4333-8333-333333333333'))
@@ -58,11 +58,11 @@ def test_agent_policy_limits_catalog_and_direct_calls(monkeypatch):
         response=owner.post('/api/code-library',json=dict(kind='automation',title='Scoped agent',definition={'flow':json.dumps(value),'assistant_policy':policy}))
         assert response.status_code==200,response.text
         item=response.json();url,run,_=start(owner,item);run=advance(owner,url,run);run=advance(owner,url,run)
-        with connection(user['id']) as db:task=db.execute('SELECT * FROM tasks WHERE id=%s',(UUID(run['value']['steps'][1]['task_id']),)).fetchone()
+        with connection(user['id']) as db:task=db.execute("UPDATE tasks SET state='running',generation=1,lease_until=now()+interval '2 minutes' WHERE id=%s RETURNING *",(UUID(run['value']['steps'][1]['task_id']),)).fetchone()
         names={v['name'] for v in assistant_tools.catalogue(task)}
         assert 'lumen_inbox_contacts' in names
         assert {'lumen_notes_search','lumen_notes_read'} <= names
-        assert assistant_tools.invoke(task,'lumen_notes_read',{'id':note['id']},UUID(int=8))['body']=='Use variant B.'
+        assert assistant_tools.execute(task,'lumen_notes_read',{'id':note['id']},uuid4(),lambda:None)['body']=='Use variant B.'
         assert note['id'] in [str(v['id']) for v in assistant_tools.invoke(task,'lumen_notes_search',{'query':'Meeting preparation'},UUID(int=9))]
         assert 'lumen_web_read' not in names and 'lumen_notes_propose_edit' not in names
         assert ('lumen_inbox_task_create' in names)==(policy=='inbox_tasks')

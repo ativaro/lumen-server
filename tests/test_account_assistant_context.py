@@ -1,5 +1,6 @@
 """Account-wide retrieval retains RLS, AI consent and the output audience."""
 from uuid import UUID, uuid4
+from rust_tool_fixture import document_invoke
 import pytest
 from fastapi import HTTPException
 from test_auth import account
@@ -33,20 +34,20 @@ def test_shared_note_found_and_read_without_global_context_then_revocation():
     _, blocked = legacy_content(owner, user, allowed=False)
     _, foreign = legacy_content(stranger)
     task = task_for(user)
-    rows = assistant_tools.invoke(task, "lumen_notes_search", {}, uuid4())
+    rows = document_invoke(task, "lumen_notes_search", {}, uuid4())
     assert [row["id"] for row in rows] == [str(note)]
-    assert assistant_tools.invoke(task,"lumen_notes_read",dict(id=str(note)),uuid4())["body"] == "Bounded source text"
+    assert document_invoke(task,"lumen_notes_read",dict(id=str(note)),uuid4())["body"] == "Bounded source text"
     ref = dict(id=str(note),kind="note",revision=1)
     assert client.post("/api/context/preview",json=ref).json()["text"] == "Bounded source text"
     assert client.post("/api/context/preview",json={**ref,"revision":2}).status_code == 409
     for identity in (blocked,foreign):
         with pytest.raises(HTTPException):
-            assistant_tools.invoke(task,"lumen_notes_read",dict(id=str(identity)),uuid4())
+            document_invoke(task,"lumen_notes_read",dict(id=str(identity)),uuid4())
     with connection() as db:
         db.execute("DELETE FROM project_collection_members WHERE project_id=(%s::lumen_data_owner).project_id AND user_id=%s",(storage,user["id"]))
     assert client.post("/api/context/preview",json=ref).status_code == 404
     with pytest.raises(HTTPException):
-        assistant_tools.invoke(task,"lumen_notes_read",dict(id=str(note)),uuid4())
+        document_invoke(task,"lumen_notes_read",dict(id=str(note)),uuid4())
 
 
 def test_output_audience_cannot_gain_access_from_account_wide_read():
@@ -57,13 +58,13 @@ def test_output_audience_cannot_gain_access_from_account_wide_read():
     with connection(owner["id"]) as db:
         assert context.sources(db,[str(shared_note)],destination=owner["data_owner"])
         assert context.sources(db,[str(shared_note)],destination=shared)
-        with pytest.raises(HTTPException,match="") as error:
+        with pytest.raises(HTTPException) as error:
             context.sources(db,[str(private_note)],destination=shared)
         assert error.value.status_code == 403
         with pytest.raises(HTTPException):
             context.prepare(db,[context.ContextRef(id=private_note,kind="note",revision=1,mode="copy")],destination=shared)
     with pytest.raises(HTTPException):
-        assistant_tools.invoke(task_for(owner,shared),"lumen_notes_read",dict(id=str(private_note)),uuid4())
+        document_invoke(task_for(owner,shared),"lumen_notes_read",dict(id=str(private_note)),uuid4())
 
 
 def test_memory_retrieval_sees_all_allowed_sources_not_other_accounts(monkeypatch,tmp_path):
@@ -87,7 +88,7 @@ def test_current_source_receipts_reject_revoked_ai_consent():
     _,user=account()
     _,owner=account()
     _,note=legacy_content(owner,user)
-    receipt=dict(sources=[str(note)],source_revisions={str(note):1})
+    receipt=dict(name="lumen_notes_read",state="completed",sources=[str(note)],source_revisions={str(note):1})
     with connection(user["id"]) as db:
         assert assistant_tools.checked_sources(db,receipt,user["data_owner"])
     with connection() as db:
@@ -184,10 +185,10 @@ def test_metadata_receipts_recheck_resource_visibility():
         db.execute("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,idempotency_key,request_hash,conversation_id) VALUES(%s,%s,%s,'Shared','Test',%s,'fixture',%s)",(task_id,storage,owner['id'],str(uuid4()),task_id))
     refs={'task:'+str(task_id):True}
     with connection(user['id']) as db:
-        assistant_tools.checked_sources(db,dict(sources=[],source_revisions=refs),user['data_owner'])
+        assistant_tools.checked_sources(db,dict(name="lumen_tasks_list",state="completed",sources=[],source_revisions=refs),user['data_owner'])
     with connection() as db:db.execute('DELETE FROM project_collection_members WHERE project_id=(%s::lumen_data_owner).project_id AND user_id=%s',(storage,user['id']))
     with connection(user['id']) as db:
-        with pytest.raises(HTTPException):assistant_tools.checked_sources(db,dict(sources=[],source_revisions=refs),user['data_owner'])
+        with pytest.raises(HTTPException):assistant_tools.checked_sources(db,dict(name="lumen_tasks_list",state="completed",sources=[],source_revisions=refs),user['data_owner'])
 
 
 def test_memory_review_batch_preserves_other_content_on_read_only_target():
@@ -311,7 +312,7 @@ def test_household_receipts_recheck_linked_file_access():
     with connection(user['id']) as db:
         references = assistant_tools.result_sources(db, task, 'lumen_household_list', {}, result)
         assert set(references) == {'household:' + str(household_id), 'file:' + str(file_id)}
-        receipt = dict(sources=[], source_revisions=references)
+        receipt = dict(name="lumen_household_list",state="completed",sources=[], source_revisions=references)
         assistant_tools.checked_sources(db, receipt, task['data_owner'])
     with connection() as db:
         db.execute('DELETE FROM project_collection_members WHERE project_id=(%s::lumen_data_owner).project_id AND user_id=%s', (shared,user['id']))

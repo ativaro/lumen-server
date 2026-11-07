@@ -28,10 +28,12 @@ def device(db, user, revision=None):
 def request(db, user):
     if user.get('device_kind') == 'mobile':
         from .mobile_devices import lock
-        lock(db,user,'code');lock(db,user,'tasks')
+        lock(db,user,'code')
+        lock(db,user,'tasks')
         principal=device(db,user)
         yield principal
-        lock(db,user,'code');lock(db,user,'tasks')
+        lock(db,user,'code')
+        lock(db,user,'tasks')
         device(db,principal,principal[REVISION])
         return
     if user.get('desktop_app')=='inbox' and user.get('inbox_code'):
@@ -91,8 +93,10 @@ def effects(db, user, plan):
             areas.add('notifications')
         elif kind == 'mail_action':
             areas.add('inbox')
-            if config(node)['action']=='attachments':areas.add('drive')
-            if config(node)['action']=='project':areas.add('projects')
+            if config(node)['action']=='attachments':
+                areas.add('drive')
+            if config(node)['action']=='project':
+                areas.add('projects')
     try:
         for area in sorted(areas):
             db.execute('SELECT lumen_lock_code_area(%s,%s)', (user['device_id'], area))
@@ -258,7 +262,8 @@ def _tool_task(db,identity,*,hold_task=True):
             from .code_block_agents import guard
             candidate=db.execute('SELECT * FROM tasks WHERE id=%s',(identity,)).fetchone()
             run=guard(db,candidate) if candidate and candidate.get('tool_device_id') else None
-            if not run or run['testing'] or candidate['kind']!='assistant':return None
+            if not run or run['testing'] or candidate['kind']!='assistant':
+                return None
             device(db,{'id':run['owner_id'],'device_id':run['value']['device_id']},run['value'][REVISION])
     except InsufficientPrivilege:
         raise HTTPException(403,'Die ursprüngliche Werkzeug- oder Gerätefreigabe ist nicht mehr gültig.') from None
@@ -270,17 +275,8 @@ def _tool_sources(db,task):
     source_access(db,{'device_id':task['tool_device_id']},task['context_ids'],task['attachments'])
     from .context import sources,validate
     sources(db,task['context_ids'],destination=task['data_owner'])
-    from .proposals import accepted_revision
-    refs=[]
-    for original in task['attachments']:
-        ref=original
-        if original['kind']=='note' and original['mode']=='reference':
-            current=sources(db,[original['id']],destination=task['data_owner'])[0]
-            if current['revision']!=original['revision'] and accepted_revision(db,task['id'],current,original['revision']):
-                # Validate the current exact own result without rewriting the
-                # original selected-reference contract stored in this task.
-                ref={**original,'revision':current['revision']}
-        refs.append(ref)
+    from .proposals import source_reference
+    refs=[source_reference(db,task['id'],ref,task['data_owner']) for ref in task['attachments']]
     validate(db,refs,destination=task['data_owner'])
     # A bound assistant uses normal live tools. It must not inherit the pure-plan
     # worker shortcut which has no dynamic reads to validate.

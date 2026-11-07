@@ -144,6 +144,10 @@ async fn execute(input: &[u8]) -> Result<Value, ApiError> {
     .await?;
     let (mut call, operation) = authorize(&database, input).await?;
     let result = match call.name.as_str() {
+        "lumen_notes_read" => crate::note_tool::read(&mut call).await?,
+        "lumen_notes_propose_edit" | "lumen_notes_propose_connections" => {
+            crate::note_tool::propose(&mut call).await?
+        }
         "lumen_reader_marks" => {
             let args: ReaderFile =
                 serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
@@ -267,7 +271,13 @@ pub async fn run() -> std::io::Result<()> {
             Err(_) => json!({"status":503,"detail":"Das Dateiwerkzeug hat zu lange gedauert."}),
         };
     let output = serde_json::to_vec(&reply)?;
-    if output.len() > if marks { 52 * 1024 * 1024 } else { 1024 * 1024 } {
+    if output.len()
+        > if marks {
+            52 * 1024 * 1024
+        } else {
+            2 * 1024 * 1024
+        }
+    {
         return Err(std::io::Error::other("Tool response limit exceeded"));
     }
     std::io::stdout().write_all(&output)

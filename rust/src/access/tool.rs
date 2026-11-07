@@ -40,6 +40,7 @@ impl Database {
                 | "lumen_files_read"
                 | "lumen_files_describe"
                 | "lumen_server_translate"
+                | "lumen_notes_read"
         ) {
             return Err(Error::Scope.into());
         }
@@ -198,6 +199,9 @@ impl Database {
 }
 
 impl ToolCall {
+    pub(crate) fn task_id(&self) -> Option<Uuid> {
+        self.task
+    }
     pub(crate) async fn document_attachment(
         &mut self,
         reference: Option<Value>,
@@ -278,6 +282,9 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         "lumen_files_read" | "lumen_files_describe" => ("artifacts", false, &["tasks"]),
         "lumen_drive_pdf_export" => ("drive", true, &["drive"]),
         "lumen_server_translate" => ("tasks", false, &["translate"]),
+        "lumen_notes_read" | "lumen_notes_propose_edit" | "lumen_notes_propose_connections" => {
+            ("memory", false, &["notes"])
+        }
         "lumen_reader_marks" => ("artifacts", false, &["artifacts"]),
         "lumen_files_search" | "lumen_drive_folders" => ("artifacts", false, &["drive"]),
         "lumen_drive_create_folder" => ("artifacts", false, &["drive", "photos"]),

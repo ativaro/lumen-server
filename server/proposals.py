@@ -110,6 +110,16 @@ def accepted_revision(db, task_id, source, revision):
     ).fetchone() is not None
 
 
+def source_reference(db, task_id, ref, destination):
+    """Validate against an exact own approved successor without rewriting saved references."""
+    if ref['kind'] == 'note' and ref['mode'] == 'reference':
+        from .context import sources
+        current = sources(db, [ref['id']], destination=destination)[0]
+        if current['revision'] != ref['revision'] and accepted_revision(db, task_id, current, ref['revision']):
+            return {**ref, 'revision': current['revision']}
+    return ref
+
+
 @router.get("/tasks/{identity}/proposals")
 def proposals(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
@@ -141,6 +151,7 @@ def propose(identity: UUID, body: Proposal, user=Depends(current_user)):
     access(user, task["data_owner"], True)
     with connection(user["id"]) as db:
         device = _task_write(db, task['id'], user)
+        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ('proposal-task:' + str(identity),))
         from .memory_lifecycle import lock
 
         storage = write_destination(db, user, body.document_id)
@@ -155,7 +166,6 @@ def propose(identity: UUID, body: Proposal, user=Depends(current_user)):
             audience_expanded = True
         for boundary in sorted({str(storage), str(task["data_owner"])}):
             lock(db, boundary)
-        db.execute("SELECT id FROM tasks WHERE id=%s FOR UPDATE", (identity,))
         if (
             db.execute("SELECT count(*) AS n FROM proposals WHERE task_id=%s", (identity,)).fetchone()["n"]
             >= 10

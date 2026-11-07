@@ -132,7 +132,7 @@ def test_web_mobile_desktop_followups_share_sources_and_mobile_grants_remain_liv
     monkeypatch.setattr(native_tools,'enabled',lambda task:True)
     def answer(task,context,check,progress):
         check()
-        assert assistant_tools.invoke(task,'lumen_notes_read',{'id':note['id']},uuid4())['body']=='Synthetic source'
+        assert assistant_tools.execute(task,'lumen_notes_read',{'id':note['id']},uuid4(),check)['body']=='Synthetic source'
         seen.append(context)
         return 'Acknowledged'
     monkeypatch.setattr(native_tools,'run',answer)

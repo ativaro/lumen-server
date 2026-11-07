@@ -54,6 +54,11 @@ def test_code_tool_proposes_exact_note_then_explicit_approval_and_undo(monkeypat
     assert applied.status_code == 200, applied.text
     assert applied.json()['body'] == 'Mehrsprachig\n\n日本語 · عربي'
     assert applied.json()['revision'] == source['revision'] + 1
+    from server.proposals import accepted_revision
+    with connection(user['id']) as db:
+        current=db.execute('SELECT * FROM documents WHERE id=%s',(source['id'],)).fetchone()
+        details=db.execute('SELECT task_id,document_id,document_revision,author_id,applied_by,operation,state,title,body FROM proposals WHERE id=%s',(change['id'],)).fetchone()
+        assert accepted_revision(db,task['id'],current,source['revision']),details
     assert code.get('/api/tasks/' + task['id']).status_code == 200
     assert code.get('/api/tasks/' + task['id'] + '/proposals').json()[0]['state'] == 'applied'
     reverted = code.post(path + '/undo', json={})

@@ -33,16 +33,16 @@ def test_notes_exclude_blocked_and_other_accounts():
     blocked = note(client, user, False)
     foreign = note(other, stranger, True)
     task = task_for(user)
-    rows = tools.invoke(task, "lumen_notes_search", {}, uuid4())
+    rows = document_invoke(task, "lumen_notes_search", {}, uuid4())
     assert [r["id"] for r in rows] == [visible["id"]]
-    assert tools.invoke(task, "lumen_notes_read", {"id": visible["id"]}, uuid4())["body"] == "Bounded note"
+    assert document_invoke(task, "lumen_notes_read", {"id": visible["id"]}, uuid4())["body"] == "Bounded note"
     for identity in (blocked["id"], foreign["id"]):
         with pytest.raises(HTTPException):
-            tools.invoke(task, "lumen_notes_read", {"id": identity}, uuid4())
+            document_invoke(task, "lumen_notes_read", {"id": identity}, uuid4())
     from pydantic import ValidationError
 
     with pytest.raises(ValidationError):
-        tools.invoke(task, "lumen_notes_search", {"workspace": str(uuid4())}, uuid4())
+        document_invoke(task, "lumen_notes_search", {"workspace": str(uuid4())}, uuid4())
 
 
 def test_unavailable_files_are_rejected_and_tool_schemas_are_bounded():
@@ -130,7 +130,7 @@ def test_revoked_device_right_and_note_consent_stop_tools(monkeypatch, tmp_path)
     names = {item["name"] for item in tools.catalogue(task)}
     assert "lumen_notes_read" not in names and "lumen_files_search" not in names
     with pytest.raises(HTTPException):
-        tools.invoke(task, "lumen_notes_search", {}, uuid4())
+        document_invoke(task, "lumen_notes_search", {}, uuid4())
     note = client.post(
         "/api/documents",
         json=dict(
@@ -256,7 +256,7 @@ def test_desktop_mcp_and_server_tools_read_same_note_and_project():
     cases = [("lumen_notes_read", {"id": note["id"]}), ("lumen_project_read", {"project_id": project["id"]})]
     try:
         for name, args in cases:
-            assert mcp.lumen_server_read(name, args)["result"] == tools.invoke(task, name, args, uuid4())
+            assert mcp.lumen_server_read(name, args)["result"] == document_invoke(task, name, args, uuid4())
         client.put("/api/devices/" + device["id"] + "/permissions", json={"capabilities": ["tasks"]}).raise_for_status()
         names = {row["name"] for row in mcp.lumen_server_tools()}
         for name, args in cases:
@@ -264,7 +264,7 @@ def test_desktop_mcp_and_server_tools_read_same_note_and_project():
             with pytest.raises(HTTPException):
                 mcp.lumen_server_read(name, args)
             with pytest.raises(HTTPException):
-                tools.invoke(task, name, args, uuid4())
+                document_invoke(task, name, args, uuid4())
     finally:
         mcp.caller.reset(token)
 

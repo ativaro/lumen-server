@@ -42,6 +42,11 @@ def execute(task, name, arguments, call_id):
             arguments = model.model_validate(arguments).model_dump(mode="json")
         if not receipt or receipt["name"] != name or expected != arguments:
             raise HTTPException(409, "Die Werkzeugquittung passt nicht zum aktiven Auftrag.")
+        if name in ("lumen_notes_propose_edit", "lumen_notes_propose_connections"):
+            from .assistant_tools import principal
+            from .proposals import _task_write, _target_access
+            device = _task_write(db, task["id"], principal(task))
+            _target_access(db, device, {"kind": "note"})
         invocation = dict(task=str(task["id"]), call=str(call_id), generation=task["generation"])
         if mode == "document-read":
             invocation["attachment"] = next((ref for ref in task.get("attachments", []) if ref["kind"] == "file" and str(ref["id"]) == arguments["id"]), None)
@@ -140,7 +145,7 @@ def _run(name, invocation, *, mode="tool"):
             _photo_diagnostics(diagnostics.read(16385), invocation.get("task"))
         output.seek(0)
         # 1,000 marks, two 4,000-character fields, including JSON control-character escaping.
-        limit = 52 * 1024 * 1024 if name == "lumen_reader_marks" else 4 * 1024 * 1024 + 4096 if mode == "compose-pdf" else 1024 * 1024
+        limit = 52 * 1024 * 1024 if name == "lumen_reader_marks" else 4 * 1024 * 1024 + 4096 if mode == "compose-pdf" else 2 * 1024 * 1024 if name in ("lumen_notes_propose_edit", "lumen_notes_propose_connections") else 1024 * 1024
         raw = output.read(limit + 1)
     if len(raw) > limit:
         raise RuntimeError("Native tool response exceeds its bound")
