@@ -8,6 +8,7 @@ from test_mobile_scopes import paired_mobile
 from test_photos import upload, start
 from test_rust_api import auth
 from test_photo_import import source as import_source
+from test_ownership_migrations import legacy_database
 
 pytest_plugins = ("test_rust_api",)
 
@@ -660,6 +661,8 @@ def test_native_discovery_mobile_denies_and_concurrent_rename(monkeypatch, tmp_p
         ("get", "/api/photos/" + photo["id"] + "/variants", None),
         ("get", "/api/photos/" + photo["id"] + "/text", None),
         ("get", "/api/photos/text-recognition", None),
+        ("post", "/api/photos/" + photo["id"] + "/prepare", {"revision": 1}),
+        ("post", "/api/photos/" + photo["id"] + "/process", {"request_id": str(uuid4())}),
         ("get", "/api/photos/locked", None),
         ("get", "/api/photos/locked/assets", None),
         ("get", "/api/photos/locked/assets/" + str(uuid4()) + "/header", None),
@@ -843,3 +846,111 @@ def test_native_ocr_capabilities_match_the_installed_engine(rust_server):
     assert actual.status_code == 200, actual.text
     assert actual.json() == owner.get(path).json()
     assert rust_server.get(path).status_code == 401
+
+
+def test_native_preview_requests_keep_receipts_legacy_retry_and_worker_handoff(rust_server):
+    from concurrent.futures import ThreadPoolExecutor
+    from server.db import connection
+    from server.worker import execute
+    owner, user = account()
+    photo = upload(owner, private_owner(user), "Été 😀.png")
+    path = "/api/photos/" + photo["id"]
+    body = {"request_id": str(uuid4())}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a = pool.submit(lambda: rust_server.post(path + "/process", json=body, headers=auth(owner)))
+        b = pool.submit(lambda: owner.post(path + "/process", json=body))
+        native, legacy = a.result(), b.result()
+    assert native.status_code == legacy.status_code == 200, (native.text, legacy.text)
+    assert native.json() == legacy.json()
+    identity = native.json()["id"]
+    with connection() as db:
+        assert db.execute("SELECT count(*) AS n FROM outbox WHERE task_id=%s", (identity,)).fetchone()["n"] == 1
+    execute(identity)
+    replay = rust_server.post(path + "/process", json=body, headers=auth(owner))
+    assert replay.status_code == 200 and replay.json() == owner.post(path + "/process", json=body).json()
+    assert replay.json()["state"] == "completed"
+    assert rust_server.post(path + "/prepare", json={"revision": 1}, headers=auth(owner)).json() == {"ready": True, "task": None}
+    changed = owner.patch("/api/files/" + photo["id"], json={"name": "Renamed.png", "folder_id": photo["folder_id"], "revision": 1, "trashed": False})
+    assert changed.status_code == 200, changed.text
+    assert rust_server.post(path + "/process", json=body, headers=auth(owner)).status_code == 409
+
+
+def test_native_preview_reads_receipt_created_before_the_actual_cutover(legacy_database, request):
+    from fastapi.testclient import TestClient
+    from server.app import app
+    from server.identity import digest
+    from server.jobs import NewTask, request_fingerprint
+    from server.data_ownership import DataOwner
+    from test_ownership_migrations import seed_legacy
+    db = legacy_database
+    seeded = seed_legacy(db)
+    photo, task, request_id = seeded.files[0], uuid4(), uuid4()
+    token, csrf = str(uuid4()), str(uuid4())
+    name = "Été 😀.png"
+    body = NewTask(data_owner=DataOwner(seeded.owner), kind="photo_process", media_file=photo, prompt="Fotovorschau erstellen: " + name, idempotency_key="photo:" + str(request_id))
+    fingerprint = request_fingerprint(body, legacy_owner=seeded.scopes[0])
+    db.execute("UPDATE files SET name=%s,mime='image/png',folder_id=%s WHERE id=%s", (name, seeded.folders[0], photo))
+    db.execute("INSERT INTO sessions(token_hash,user_id,csrf,expires) VALUES(%s,%s,%s,now()+interval '1 hour')", (digest(token), seeded.owner, csrf))
+    db.execute("INSERT INTO tasks(id,workspace_id,actor_id,title,prompt,kind,idempotency_key,request_hash,conversation_id,media_file,tools_enabled,state) VALUES(%s,%s,%s,%s,%s,'photo_process',%s,%s,%s,%s,false,'completed')", (task, seeded.scopes[0], seeded.owner, body.prompt[:100], body.prompt, body.idempotency_key, fingerprint, task, photo))
+    from test_rust_api import migrate as migrate_all
+    db.close()  # The real operator guard also requires the synthetic seed client to disconnect.
+    migrate_all(ownership_cutover=True)
+    # Start against the current schema only after the isolated historical fixture was preserved.
+    native = request.getfixturevalue("rust_server")
+    owner = TestClient(app)
+    owner.cookies.set("lumen_session", token)
+    owner.headers.update({"Origin": "http://testserver", "X-Lumen-CSRF": csrf})
+    path = "/api/photos/" + str(photo) + "/process"
+    response = native.post(path, json={"request_id": str(request_id)}, headers=auth(owner))
+    assert response.status_code == 200, response.text
+    assert response.json() == owner.post(path, json={"request_id": str(request_id)}).json()
+    assert response.json()["id"] == str(task)
+    from server.db import connection
+    with connection() as current:
+        stored = current.execute("SELECT legacy_receipt_owner,request_hash FROM tasks WHERE id=%s", (task,)).fetchone()
+        assert (stored["legacy_receipt_owner"], stored["request_hash"]) == (seeded.scopes[0], fingerprint)
+
+
+def test_native_prepare_is_revision_bound_reuses_active_work_and_denies_readers(rust_server):
+    from server.db import connection
+    owner, user = account()
+    reader, guest = account()
+    target = shared_library(owner, guest)
+    photo = upload(owner, target)
+    path = "/api/photos/" + photo["id"]
+    assert rust_server.post(path + "/prepare", json={"revision": 2}, headers=auth(owner)).status_code == 409
+    first = rust_server.post(path + "/prepare", json={"revision": 1}, headers=auth(owner))
+    assert first.status_code == 200, first.text
+    assert not first.json()["ready"] and first.json()["task"]["state"] == "queued"
+    assert first.json() == owner.post(path + "/prepare", json={"revision": 1}).json()
+    ongoing = rust_server.post(path + "/process", json={"request_id": str(uuid4())}, headers=auth(owner))
+    assert ongoing.status_code == 200, ongoing.text
+    assert ongoing.json()["id"] == first.json()["task"]["id"]
+    for suffix, body in (("/prepare", {"revision": 1}), ("/process", {"request_id": str(uuid4())})):
+        assert rust_server.post(path + suffix, json=body, headers=auth(reader)).status_code == 403
+    with connection() as db:
+        assert db.execute("SELECT count(*) AS n FROM tasks WHERE media_file=%s", (photo["id"],)).fetchone()["n"] == 1
+    revoke(target, guest)
+    assert rust_server.post(path + "/process", json={"request_id": str(uuid4())}, headers=auth(reader)).status_code == 404
+
+
+def test_native_preview_limits_preserve_replay_and_cancel_frees_capacity(monkeypatch, request):
+    from server.db import connection
+    monkeypatch.setenv("LUMEN_USER_PENDING_TASKS", "2")
+    native = request.getfixturevalue("rust_server")
+    owner, user = account()
+    photos = [upload(owner, private_owner(user), f"Limit-{n}.png") for n in range(3)]
+    bodies = [{"request_id": str(uuid4())} for _ in photos]
+    paths = ["/api/photos/" + photo["id"] + "/process" for photo in photos]
+    created = [native.post(paths[n], json=bodies[n], headers=auth(owner)) for n in range(2)]
+    assert all(response.status_code == 200 for response in created), [response.text for response in created]
+    assert native.post(paths[2], json=bodies[2], headers=auth(owner)).status_code == 429
+    assert owner.post(paths[2], json=bodies[2]).status_code == 429
+    assert native.post(paths[0], json=bodies[0], headers=auth(owner)).json()["id"] == created[0].json()["id"]
+    owner.post("/api/tasks/" + created[0].json()["id"] + "/cancel").raise_for_status()
+    assert native.post(paths[2], json=bodies[2], headers=auth(owner)).status_code == 200
+    no_csrf = auth(owner)
+    del no_csrf["X-Lumen-CSRF"]
+    assert native.post(paths[0], json={"request_id": str(uuid4())}, headers=no_csrf).status_code == 403
+    with connection() as db:
+        assert db.execute("SELECT count(*) AS n FROM tasks WHERE actor_id=%s", (user["id"],)).fetchone()["n"] == 3

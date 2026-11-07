@@ -26,6 +26,7 @@ mod photo_library;
 mod photo_locked;
 mod photo_media;
 mod photo_organize;
+mod photo_submit;
 mod photo_timeline;
 pub mod queue;
 mod task_read;

@@ -37,7 +37,10 @@ fn reader(
         _ => return Err(denied(DENIED)),
     })
 }
-async fn check_reader(request: &mut RequestTransaction, origin: &str) -> Result<(), ApiError> {
+pub(crate) async fn check_reader(
+    request: &mut RequestTransaction,
+    origin: &str,
+) -> Result<(), ApiError> {
     let (kind, device, csrf) = reader(request)?;
     sqlx::query("SELECT lumen_lock_task_result_reader($1,$2,$3,$4,'artifacts')")
         .bind(origin)
