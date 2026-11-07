@@ -58,6 +58,14 @@ pub fn router(database: Database) -> Router {
     Router::new()
         .route("/readyz", get(ready))
         .route(
+            "/api/notes/trash",
+            get(crate::notes::trash).head(not_allowed),
+        )
+        .route(
+            "/api/notes/{identity}/restore",
+            axum::routing::post(crate::notes::restore),
+        )
+        .route(
             "/api/note-drafts/template",
             axum::routing::post(crate::note_capture::draft),
         )

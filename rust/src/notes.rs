@@ -81,6 +81,138 @@ pub(crate) async fn history(
     Ok(Json(result))
 }
 
+pub(crate) async fn trash(
+    State(db): State<Database>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    reject_retired_scope(&uri)?;
+    let mut tx = db
+        .begin(&headers, &Method::GET, Scope::Area("notes"))
+        .await?;
+    let Query(params) =
+        Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid())?;
+    let offset = params
+        .get("offset")
+        .map(|v| v.parse::<i64>())
+        .transpose()
+        .map_err(|_| invalid())?
+        .unwrap_or(0);
+    if !(0..=5000).contains(&offset) {
+        return Err(invalid());
+    }
+    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar(r#"
+        SELECT to_jsonb(d)||jsonb_build_object('can_write',lumen_data_role(d.data_owner) IN ('manager','editor'),
+          'title',coalesce(nullif(d.title,''),v.title,'Gelöschte Notiz'),'body',coalesce(nullif(d.body,''),v.body,''),
+          'restorable',v.title IS NOT NULL)
+        FROM documents d LEFT JOIN LATERAL(SELECT title,body FROM note_versions WHERE document_id=d.id ORDER BY revision DESC LIMIT 1) v ON true
+        WHERE d.kind='note' AND d.deleted ORDER BY d.updated DESC,d.id LIMIT 100 OFFSET $1
+    "#).bind(offset).fetch_all(tx.connection()).await?;
+    tx.commit().await?;
+    let result = tokio::task::spawn_blocking(move || {
+        rows.into_iter()
+            .map(|row| {
+                let mut row = crate::file_read::public(row.0);
+                row["tags"] = json!(crate::note_tags::tags(row["body"].as_str().unwrap_or("")));
+                row
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .map_err(|_| {
+        ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Notizen konnten nicht verarbeitet werden.",
+        )
+    })?;
+    db.begin(&headers, &Method::GET, Scope::Area("notes"))
+        .await?
+        .commit()
+        .await?;
+    Ok(Json(json!(result)))
+}
+
+#[derive(Deserialize)]
+struct Restore {
+    revision: i64,
+    version: Option<i64>,
+}
+pub(crate) async fn restore(
+    State(db): State<Database>,
+    Path(identity): Path<String>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let id = Uuid::parse_str(&identity).map_err(|_| invalid())?;
+    let (headers, value, slot) = browser_input(&db, request).await?;
+    let body: Restore = serde_json::from_value(value).map_err(|_| invalid())?;
+    if body.revision < 1 || body.version.is_some_and(|v| v < 1) {
+        return Err(invalid());
+    }
+    let mut tx = db
+        .begin(&headers, &Method::POST, Scope::Area("notes"))
+        .await?;
+    let owner=sqlx::query("SELECT (data_owner).user_id AS owner,(data_owner).project_id AS project FROM documents WHERE id=$1 AND kind='note'")
+        .bind(id).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Notiz nicht gefunden."))?;
+    let owner = Owner::row(&owner)?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("memory-sync:{}", owner.key()))
+        .execute(tx.connection())
+        .await?;
+    sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner,true)")
+        .bind(owner.sql())
+        .execute(tx.connection())
+        .await
+        .map_err(policy)?;
+    let current:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(d) FROM documents d WHERE id=$1 AND kind='note' AND data_owner=$2::text::lumen_data_owner FOR UPDATE OF d")
+        .bind(id).bind(owner.sql()).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Notiz nicht gefunden."))?;
+    if current.0["revision"] != body.revision {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Die Notiz wurde inzwischen geändert. Bitte neu laden.",
+        ));
+    }
+    if body.version.is_none() && current.0["deleted"] != true {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Diese Notiz ist nicht im Papierkorb.",
+        ));
+    }
+    let selected:SqlJson<Value>=sqlx::query_scalar("SELECT jsonb_build_object('title',title,'body',body,'assets',note_assets) FROM note_versions WHERE document_id=$1 AND ($2::bigint IS NULL OR revision=$2) ORDER BY revision DESC LIMIT 1")
+        .bind(id).bind(body.version).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Für diese Notiz ist keine wiederherstellbare Version vorhanden."))?;
+    if let Some(path) = current.0["note_path"].as_str() {
+        let collision:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM documents WHERE id!=$1 AND data_owner=$2::text::lumen_data_owner AND note_path=$3 AND kind='note' AND NOT deleted)").bind(id).bind(owner.sql()).bind(path).fetch_one(tx.connection()).await?;
+        if collision {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "In der bisherigen Sammlung liegt bereits eine andere Notiz an dieser Stelle. Bitte diese zuerst verschieben.",
+            ));
+        }
+    }
+    let row:SqlJson<Value>=sqlx::query_scalar("UPDATE documents SET title=$1,body=$2,note_assets=$3,deleted=false,revision=revision+1,updated=now() WHERE id=$4 RETURNING to_jsonb(documents)")
+        .bind(selected.0["title"].as_str().unwrap_or("")).bind(selected.0["body"].as_str().unwrap_or("")).bind(SqlJson(&selected.0["assets"])).bind(id).fetch_one(tx.connection()).await.map_err(policy)?;
+    document_event(&mut tx, &owner, "document.changed", &row.0).await?;
+    tx.commit().await?;
+    let result = tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        let mut row = crate::file_read::public(row.0);
+        row["can_write"] = json!(true);
+        row["tags"] = json!(crate::note_tags::tags(row["body"].as_str().unwrap_or("")));
+        row
+    })
+    .await
+    .map_err(|_| {
+        ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Notiz konnte nicht verarbeitet werden.",
+        )
+    })?;
+    db.begin(&headers, &Method::POST, Scope::Area("notes"))
+        .await?
+        .commit()
+        .await?;
+    Ok(Json(result))
+}
+
 pub(crate) async fn paired_input(
     db: &Database,
     request: Request,

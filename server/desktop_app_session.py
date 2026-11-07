@@ -391,20 +391,22 @@ def authorize(request, user):
     ):
         return
     if request.method == "GET":
-        if path in ("/api/note-collections", "/api/note-templates", "/api/knowledge-permissions"):
+        if path in ("/api/note-collections", "/api/note-templates", "/api/knowledge-permissions", "/api/notes/trash"):
             return
         if path == "/api/documents" and request.query_params.get("kind", "note") == "note":
             return
-        if path in ("/api/notes/{identity}/versions", "/api/notes/{identity}/versions/{revision}"):
-            try:
-                identity = UUID(request.path_params["identity"])
-            except (ValueError, KeyError):
-                raise HTTPException(404, "Notiz nicht gefunden.") from None
-            with connection(user["id"]) as db:
-                note = db.execute("SELECT 1 FROM documents WHERE id=%s AND kind='note'", (identity,)).fetchone()
-            if note:
-                return
-            raise HTTPException(404, "Notiz nicht gefunden.")
+    if (request.method == "GET" and path in ("/api/notes/{identity}/versions", "/api/notes/{identity}/versions/{revision}")) or (
+        request.method == "POST" and path == "/api/notes/{identity}/restore"
+    ):
+        try:
+            identity = UUID(request.path_params["identity"])
+        except (ValueError, KeyError):
+            raise HTTPException(404, "Notiz nicht gefunden.") from None
+        with connection(user["id"]) as db:
+            note = db.execute("SELECT 1 FROM documents WHERE id=%s AND kind='note'", (identity,)).fetchone()
+        if note:
+            return
+        raise HTTPException(404, "Notiz nicht gefunden.")
     if (path == "/api/documents/{identity}" and request.method in ("GET", "PATCH", "DELETE")) or (
         path in ("/api/documents/{identity}/export", "/api/documents/{identity}/connections")
         and request.method == "GET"
