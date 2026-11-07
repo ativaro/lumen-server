@@ -141,9 +141,12 @@ pub(crate) async fn store(
     target: &str,
     key: Uuid,
     file: &File,
+    new: bool,
 ) -> Result<(), ApiError> {
-    db.register_upload(target, key).await?;
-    tx.upload_publication_lock(target, key).await?;
+    if new {
+        db.register_upload(target, key).await?;
+        tx.upload_publication_lock(target, key).await?;
+    }
     db.write_upload(target, key, file.try_clone().map_err(|_| DAMAGED)?, false)
         .await
 }
@@ -242,23 +245,6 @@ async fn preview(
     } else {
         None
     };
-    // Batch the committed GC fences; each object keeps its existing device admission and readback.
-    let pending = images
-        .iter()
-        .filter(|v| v.3.as_ref().is_none_or(|old| old["sha256"] != v.2.sha))
-        .map(|v| {
-            let target =
-                v.3.as_ref()
-                    .and_then(|old| old["storage_target"].as_str())
-                    .or(target.as_deref())
-                    .ok_or(DAMAGED)?;
-            Ok((target.to_owned(), v.1))
-        })
-        .collect::<Result<Vec<_>, ApiError>>()?;
-    if !pending.is_empty() {
-        db.register_photo_outputs(&pending).await?;
-        tx.lock_photo_outputs(&pending).await?;
-    }
     let mut identities = Vec::new();
     for (kind, generated, out, old) in images {
         let id = old
@@ -284,13 +270,7 @@ async fn preview(
         } else {
             generated
         };
-        db.write_upload(
-            target,
-            key,
-            out.file.try_clone().map_err(|_| DAMAGED)?,
-            false,
-        )
-        .await?;
+        store(db, tx, target, key, &out.file, !same).await?;
         let filename = if kind == "playback" {
             "playback.mp4".into()
         } else {
@@ -311,13 +291,13 @@ async fn preview(
         } else {
             sqlx::query("INSERT INTO files(id,data_owner,author_id,name,mime,size,sha256,family,storage_target,purpose,saved_from) VALUES($1,$2::text::lumen_data_owner,$3,$4,$9,$5,$6,$1,$7,'photo_preview',$8)").bind(id).bind(owner.sql()).bind(tx.session.id).bind(&filename).bind(out.size).bind(&out.sha).bind(target).bind(source).bind(mime).execute(tx.connection()).await?;
         }
+        if !same {
+            tx.retire_photo_marker(target, key).await?;
+        }
         if kind == "playback" {
             data["playback_id"] = json!(id);
         }
         identities.push(id);
-    }
-    if !pending.is_empty() {
-        tx.retire_photo_outputs(&pending).await?;
     }
     sqlx::query("INSERT INTO photos(file_id,data_owner,thumbnail_id,preview_id,width,height,metadata,processor_version) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,$6,$7,1) ON CONFLICT(file_id) DO UPDATE SET thumbnail_id=excluded.thumbnail_id,preview_id=excluded.preview_id,width=excluded.width,height=excluded.height,metadata=excluded.metadata,processor_version=excluded.processor_version,processed_at=now()").bind(source).bind(owner.sql()).bind(identities[0]).bind(identities[1]).bind(width as i32).bind(height as i32).bind(SqlJson(&data)).execute(tx.connection()).await?;
     crate::drive_edit::event(tx, &owner, "photos.changed", json!({"id":source})).await
@@ -381,7 +361,7 @@ async fn edit(
     tx.upload_quota(&owner, variant.size as u64, crate::file_upload::quota()?)
         .await?;
     let target = tx.upload_target(true).await?;
-    store(db, tx, &target, id, &variant.file).await?;
+    store(db, tx, &target, id, &variant.file, true).await?;
     sqlx::query("INSERT INTO files(id,data_owner,author_id,name,mime,size,sha256,family,storage_target,purpose,saved_from,folder_id) VALUES($1,$2::text::lumen_data_owner,$3,$4,'image/png',$5,$6,$1,$7,'user',$8,$9)").bind(id).bind(owner.sql()).bind(tx.session.id).bind(name).bind(variant.size).bind(&variant.sha).bind(&target).bind(source).bind(folder).execute(tx.connection()).await?;
     tx.retire_photo_marker(&target, id).await?;
     let mut recipe = task["photo_recipe"].as_object().ok_or(DAMAGED)?.clone();
@@ -441,7 +421,7 @@ async fn artifact(
     tx.upload_quota(&owner, out.size as u64, crate::file_upload::quota()?)
         .await?;
     let target = tx.photo_result_target().await?;
-    store(db, tx, &target, id, &out.file).await?;
+    store(db, tx, &target, id, &out.file, true).await?;
     let name = format!(
         "Lumen-Bericht-{task_id}{}.md",
         if generation > 1 {
