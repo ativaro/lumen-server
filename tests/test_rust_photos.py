@@ -157,3 +157,43 @@ def test_batch_bytes_and_authority(rust_server):
             (first["id"], task.json()["id"]),
         )
     assert get(owner, photos).status_code == 403
+
+
+def test_logout_in_the_middle_of_large_thumbnail_batch(rust_server):
+    from server import photo_jobs
+    from server.db import connection
+
+    owner, user = account()
+    ids = []
+    data = b"private thumbnail frame " * 84000
+    for idx in range(8):
+        f = upload(owner, private_owner(user), f"batch-large-{idx}.png")
+        ids.append(f["id"])
+        with connection() as db:
+            photo_jobs.publish(
+                db,
+                {
+                    "id": uuid4(),
+                    "generation": 1,
+                    "media_file": f["id"],
+                    "data_owner": private_owner(user),
+                    "actor_id": user["id"],
+                },
+                {
+                    "metadata": {"width": 16, "height": 12},
+                    "images": {"thumbnail": data, "preview": b"preview"},
+                },
+            )
+    h = auth(owner)
+    with rust_server.stream(
+        "GET", "/api/photos/thumbnails", headers=h, params=[("ids", i) for i in ids]
+    ) as response:
+        response.raise_for_status()
+        chunks = response.iter_bytes(65536)
+        first = next(chunks)
+        assert b"private thumbnail frame" in first
+        owner.post("/api/auth/logout").raise_for_status()
+        received = first + b"".join(chunks)
+        assert b'{"*":401}' in received and len(received) < len(ids) * len(data)
+        assert received.endswith(b"--\r\n")
+    assert rust_server.get("/api/photos/thumbnails", headers=h, params={"ids": ids[0]}).status_code == 401
