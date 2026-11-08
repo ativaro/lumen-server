@@ -24,6 +24,41 @@
  handle @code_stream {
   reverse_proxy lumen-proxy-api:8000
  }
+ @native_contacts_tasks_get {
+  method GET
+  path_regexp native_contacts_tasks_get ^(/api/inbox/contacts(/[^/]+)?|/api/inbox/recipients|/api/inbox/tasks(/[^/]+(/content)?)?|/api/inbox/accounts/[^/]+/contacts)$
+ }
+ handle @native_contacts_tasks_get {
+  reverse_proxy lumen-proxy-api:8090
+ }
+ @native_contacts_tasks_post {
+  method POST
+  path_regexp native_contacts_tasks_post ^(/api/inbox/contacts(/[^/]+/restore)?|/api/inbox/tasks(/[^/]+/automation)?|/api/inbox/accounts/[^/]+/contacts/sync)$
+ }
+ handle @native_contacts_tasks_post {
+  reverse_proxy lumen-proxy-api:8090
+ }
+ @native_contacts_tasks_put {
+  method PUT
+  path_regexp native_contacts_tasks_put ^(/api/inbox/contacts/[^/]+|/api/inbox/tasks/[^/]+)$
+ }
+ handle @native_contacts_tasks_put {
+  reverse_proxy lumen-proxy-api:8090
+ }
+ @native_contacts_tasks_patch {
+  method PATCH
+  path_regexp native_contacts_tasks_patch ^(/api/inbox/tasks/[^/]+)$
+ }
+ handle @native_contacts_tasks_patch {
+  reverse_proxy lumen-proxy-api:8090
+ }
+ @native_contacts_tasks_delete {
+  method DELETE
+  path_regexp native_contacts_tasks_delete ^(/api/inbox/contacts/[^/]+|/api/inbox/accounts/[^/]+/contacts)$
+ }
+ handle @native_contacts_tasks_delete {
+  reverse_proxy lumen-proxy-api:8090
+ }
  @native_calendar {
   path /api/calendar/* /api/inbox/preferences/calendar
  }
