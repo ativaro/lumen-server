@@ -1,0 +1,139 @@
+"""Real native HTTP and isolated subprocess; no provider or personal account is contacted."""
+import json
+import os
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import time
+
+import pytest
+
+from server import engine
+from test_auth import account
+from test_rust_api import auth, rust_server as rust_server
+
+
+@pytest.fixture
+def runtime(request, monkeypatch, tmp_path, engine_sdk):
+    binary = tmp_path / "synthetic-opencode"
+    binary.write_text('''#!/usr/bin/python3
+import base64, json, os, sys, time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+cfg = json.loads(os.environ["OPENCODE_CONFIG_CONTENT"])
+provider = next(iter(cfg.get("provider", {"fixture": {}})))
+root = Path(os.environ["HOME"])
+(root / "pid").write_text(str(os.getpid()))
+(root / "environment.json").write_text(json.dumps(dict(os.environ)))
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def do_GET(self):
+        expected = "Basic " + base64.b64encode(("opencode:" + os.environ["OPENCODE_SERVER_PASSWORD"]).encode()).decode()
+        if self.headers.get("Authorization") != expected:
+            self.send_response(401); self.end_headers(); return
+        if self.path == "/global/health": data = {"healthy": True}
+        elif self.path == "/config/providers":
+            if provider == "slow": time.sleep(1.3)
+            if provider == "malformed": data = {"providers": "not a catalogue"}
+            else: data = {"providers": [
+                {"id": provider, "models": {"one": {"name": "First model", "cost": {"input": 0, "output": 0}}, "paid": {"cost": {"input": 1, "output": 2}}, "old": {"status": "deprecated"}, "notfree": {"cost": {"input": False, "output": False}}}},
+                {"id": "opencode", "models": {"anonymous": {}}},
+                {"id": "other", "models": {"two": {}}}], "default": {provider: "one"}}
+        else: self.send_response(404); self.end_headers(); return
+        content = json.dumps(data).encode()
+        self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(content))); self.end_headers(); self.wfile.write(content)
+HTTPServer(("127.0.0.1", int(sys.argv[sys.argv.index("--port") + 1])), Handler).serve_forever()
+''')
+    binary.chmod(0o700)
+    monkeypatch.setenv("LUMEN_OPENCODE_BIN", str(binary))
+    monkeypatch.setenv("LUMEN_ENGINE_SDK", str(engine_sdk))
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
+    monkeypatch.setenv("LUMEN_ENGINE_SANDBOX", str(Path(engine.__file__).with_name("sandbox.py")))
+    monkeypatch.setenv("LUMEN_ENGINE_PYTHON", os.sys.executable)
+    client = request.getfixturevalue("rust_server")
+    yield client, tmp_path / "data"
+
+
+def configured(provider="fixture"):
+    owner, user = account()
+    engine.store_provider(user["id"], dict(provider=provider, api_key="synthetic-only-key", model=provider + "/one"))
+    return owner, user
+
+
+def test_native_model_list_reads_full_catalogue_and_reaps(runtime):
+    client, root = runtime
+    owner, _ = configured()
+    response = client.get("/api/provider/models", headers=auth(owner))
+    assert response.status_code == 200, response.text
+    assert {m["id"] for m in response.json()} == {"fixture/one", "fixture/paid", "fixture/notfree", "other/two"}
+    assert next(m for m in response.json() if m["id"] == "fixture/one")["free"] is True
+    assert next(m for m in response.json() if m["id"] == "fixture/notfree")["free"] is False
+    assert "synthetic-only-key" not in response.text
+    assert not list(root.rglob("pid")), "Short-lived engine profile leaked"
+
+
+def test_native_preview_filters_provider_and_preserves_saved_connection(runtime):
+    client, _ = runtime
+    owner, user = configured()
+    previous = engine.load_config(user["id"])
+    response = client.post("/api/provider/models", headers=auth(owner), json={"provider": "second", "api_key": "candidate-only"})
+    assert response.status_code == 200, response.text
+    assert {m["provider"] for m in response.json()} == {"second"}
+    assert engine.load_config(user["id"]) == previous
+
+
+def test_native_model_query_is_single_per_user_but_other_users_progress(runtime):
+    client, root = runtime
+    owner, _ = configured("slow")
+    other, _ = configured()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending = pool.submit(client.get, "/api/provider/models", headers=auth(owner))
+        deadline = time.monotonic() + 3
+        paths = []
+        while not paths and time.monotonic() < deadline:
+            paths = list(root.rglob("environment.json"))
+            time.sleep(.02)
+        assert paths
+        captured = json.loads(paths[0].read_text())
+        assert not any(k.startswith("LUMEN_") for k in captured)
+        assert "OPENCODE_SERVER_PASSWORD" in captured
+        cfg = json.loads(captured["OPENCODE_CONFIG_CONTENT"])
+        assert cfg["permission"] == {"*": "deny"}
+        assert client.get("/api/provider/models", headers=auth(owner)).status_code == 429
+        assert client.get("/api/provider/models", headers=auth(other)).status_code == 200
+        assert pending.result(timeout=4).status_code == 200
+    assert not list(root.rglob("pid"))
+
+
+def test_native_bad_catalogue_is_safe_and_does_not_poison_next_attempt(runtime):
+    client, root = runtime
+    owner, user = configured("malformed")
+    response = client.get("/api/provider/models", headers=auth(owner))
+    assert response.status_code == 502, response.text
+    assert "synthetic-only-key" not in response.text
+    engine.store_provider(user["id"], dict(provider="fixture", api_key="replacement", model="fixture/one"))
+    assert client.get("/api/provider/models", headers=auth(owner)).status_code == 200
+    assert not list(root.rglob("pid"))
+
+
+def test_native_model_query_revocation_during_wait_hides_catalogue(runtime):
+    client, root = runtime
+    owner, _ = configured("slow")
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(client.get, "/api/provider/models", headers=auth(owner))
+        deadline = time.monotonic() + 3
+        while not list(root.rglob("pid")) and time.monotonic() < deadline:
+            time.sleep(.02)
+        assert list(root.rglob("pid"))
+        assert owner.post("/api/auth/logout").status_code == 200
+        response = pending.result(timeout=4)
+        assert response.status_code == 401, response.text
+    assert not list(root.rglob("pid"))
+
+
+def test_native_model_query_without_connection_never_starts_engine(runtime):
+    client, root = runtime
+    owner, _ = account()
+    response = client.get("/api/provider/models", headers=auth(owner))
+    assert response.status_code == 200 and response.json() == []
+    assert not list(root.rglob("pid"))
+    assert client.get("/api/provider/models").status_code == 401

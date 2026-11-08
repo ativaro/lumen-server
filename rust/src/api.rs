@@ -59,6 +59,12 @@ pub fn router(database: Database) -> Router {
     Router::new()
         .route("/readyz", get(ready))
         .route(
+            "/api/provider/models",
+            get(crate::provider_models::get)
+                .post(crate::provider_models::preview)
+                .head(not_allowed),
+        )
+        .route(
             "/api/provider",
             get(crate::provider::get)
                 .post(crate::provider::save)

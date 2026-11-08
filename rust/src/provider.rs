@@ -18,7 +18,7 @@ const ORIGIN: ApiError = ApiError(
 const ANONYMOUS: &str = "Der anonyme OpenCode-Zugang ist derzeit deaktiviert. Bitte eine eigene KI-Anbindung mit Schlüssel oder freigegebener Anbieteradresse einrichten.";
 
 #[derive(Deserialize)]
-struct Configuration {
+pub(crate) struct Configuration {
     #[serde(default = "default_provider")]
     provider: String,
     #[serde(default)]
@@ -33,7 +33,7 @@ struct Configuration {
 fn default_provider() -> String {
     "opencode".into()
 }
-fn text<'a>(cfg: &'a Value, key: &str) -> &'a str {
+pub(crate) fn text<'a>(cfg: &'a Value, key: &str) -> &'a str {
     cfg[key].as_str().unwrap_or("")
 }
 fn trim(value: &str) -> &str {
@@ -66,7 +66,7 @@ fn public_image(cfg: &Value) -> Value {
     json!({"provider":text(cfg,"provider"),"base_url":text(cfg,"base_url"),"model":text(cfg,"model"),"has_key":!text(cfg,"api_key").is_empty(),"configured":!text(cfg,"model").is_empty() && !anonymous(cfg)})
 }
 
-async fn browser(
+pub(crate) async fn browser(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,
@@ -126,7 +126,7 @@ pub(crate) async fn origin_allowed(
     Ok(configured || found)
 }
 
-async fn prepare(
+pub(crate) async fn prepare(
     tx: &mut RequestTransaction,
     mut body: Configuration,
     previous: &Value,
@@ -188,6 +188,23 @@ async fn prepare(
     Ok(cfg)
 }
 
+pub(crate) async fn input(
+    db: &Database,
+    request: Request,
+) -> Result<(HeaderMap, Configuration), ApiError> {
+    reject_retired_scope(request.uri())?;
+    let (headers, mut value, slot) =
+        crate::notes::input(db, request, 32 * 1024, Some(Scope::Profile), "tasks").await?;
+    value["clear_key"] = json!(crate::drive_edit::boolean(
+        &value,
+        "clear_key",
+        Some(false)
+    )?);
+    let body = serde_json::from_value(value).map_err(|_| invalid())?;
+    drop(slot);
+    Ok((headers, body))
+}
+
 pub(crate) async fn get(
     State(db): State<Database>,
     uri: Uri,
@@ -206,16 +223,7 @@ pub(crate) async fn save(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(request.uri())?;
-    let (headers, mut value, slot) =
-        crate::notes::input(&db, request, 32 * 1024, Some(Scope::Profile), "tasks").await?;
-    value["clear_key"] = json!(crate::drive_edit::boolean(
-        &value,
-        "clear_key",
-        Some(false)
-    )?);
-    let body: Configuration = serde_json::from_value(value).map_err(|_| invalid())?;
-    drop(slot);
+    let (headers, body) = input(&db, request).await?;
     let mut tx = browser(&db, &headers, &Method::POST).await?;
     let (exists, previous) = config(&mut tx, true).await?;
     let cfg = prepare(&mut tx, body, &previous).await?;
