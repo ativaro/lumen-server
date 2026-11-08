@@ -122,6 +122,13 @@ def test_invalid_windows_do_not_contact_calendar(calendar_account,rust_server):
     assert len(peer['data']['requests'])==before
 
 
+def test_caldav_resource_rejects_multiple_calendar_roots(calendar_account,rust_server):
+    owner,_,account,peer=calendar_account
+    peer['data']['ics']*=2
+    response=rust_server.get('/api/calendar/accounts/'+account['id']+'/events',headers=auth(owner),params={'calendar':'/cal/','start':'2026-10-01','end':'2026-11-01'})
+    assert response.status_code==502,response.text
+
+
 def test_window_near_maximum_year_still_reaches_provider(calendar_account,rust_server):
     owner,_,account,_=calendar_account
     reply=rust_server.get('/api/calendar/accounts/'+account['id']+'/events',headers=auth(owner),params={'calendar':'/cal/','start':'9999-12-01','end':'9999-12-02'})
