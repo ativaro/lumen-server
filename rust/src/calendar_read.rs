@@ -17,24 +17,8 @@ use sqlx::types::Json as SqlJson;
 use uuid::Uuid;
 
 pub(crate) async fn guard(tx: &mut RequestTransaction, id: Uuid) -> Result<(), ApiError> {
-    sqlx::query("SELECT lumen_lock_inbox_task($1)")
-        .bind(crate::task_read::device(tx))
-        .execute(tx.connection())
-        .await
-        .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
-    sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))")
-        .bind(format!("shared-calendar:{id}"))
-        .execute(tx.connection())
-        .await?;
-    let role:Option<String>=sqlx::query_scalar("SELECT CASE WHEN owner_id=lumen_uid() THEN 'owner' ELSE lumen_calendar_role(id) END FROM inbox_calendars WHERE id=$1 AND NOT archived").bind(id).fetch_optional(tx.connection()).await?;
-    match role.as_deref() {
-        Some("owner" | "editor" | "reader") => Ok(()),
-        Some("invited") => Err(ApiError(
-            StatusCode::FORBIDDEN,
-            "Bitte die Kalendereinladung zuerst annehmen.",
-        )),
-        _ => Err(ApiError(StatusCode::NOT_FOUND, "Kalender nicht verfügbar.")),
-    }
+    crate::calendar_shared::guard(tx, id, crate::calendar_shared::Access::Read, false).await?;
+    Ok(())
 }
 
 pub(crate) async fn detail_guard(
@@ -206,7 +190,7 @@ pub(crate) async fn list(
     Ok(Json(json!(values)))
 }
 
-fn public(row: &Value, payload: &Value, actor: Uuid) -> Result<Value, ApiError> {
+pub(crate) fn public(row: &Value, payload: &Value, actor: Uuid) -> Result<Value, ApiError> {
     let mut result = payload
         .as_object()
         .ok_or_else(invalid)?
@@ -255,6 +239,12 @@ fn public(row: &Value, payload: &Value, actor: Uuid) -> Result<Value, ApiError> 
     }
     for key in ["id", "calendar_id", "revision", "created", "updated"] {
         result.insert(key.into(), row[key].clone());
+    }
+    if payload["_trashed"] == true {
+        result.insert("trashed".into(), json!(true));
+    }
+    if payload["_closed"] == true {
+        result.insert("series_closed".into(), json!(true));
     }
     Ok(result.into())
 }

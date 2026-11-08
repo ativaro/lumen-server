@@ -85,6 +85,16 @@ pub(crate) fn expanded(
     end: Date,
     display_zone: &TimeZone,
 ) -> Result<Vec<Value>, ApiError> {
+    expand(spec, start, end, display_zone, None)
+}
+
+fn expand(
+    spec: &Value,
+    start: Date,
+    end: Date,
+    display_zone: &TimeZone,
+    wanted: Option<&std::collections::HashSet<i64>>,
+) -> Result<Vec<Value>, ApiError> {
     let (original, first) = parsed(&spec["start"])?;
     let (original_end, last) = parsed(&spec["end"])?;
     if first.is_some() != last.is_some() || original.year() < 1 || original_end.year() < 1 {
@@ -96,7 +106,18 @@ pub(crate) fn expanded(
     } else {
         TimeZone::get(spec["timezone"].as_str().unwrap_or("UTC")).map_err(|_| invalid())?
     };
-    let (lower, upper) = window(start, end, if all_day { &zone } else { display_zone })?;
+    let (lower, upper) = if wanted.is_some() {
+        (
+            zone.to_ambiguous_timestamp(start.at(0, 0, 0, 0))
+                .earlier()
+                .map_err(|_| range_error())?,
+            zone.to_ambiguous_timestamp(end.at(0, 0, 0, 0))
+                .earlier()
+                .map_err(|_| range_error())?,
+        )
+    } else {
+        window(start, end, if all_day { &zone } else { display_zone })?
+    };
     let base = first.map_or(original, |(ts, _)| zone.to_datetime(ts));
     let finish = last.map_or(original_end, |(ts, _)| zone.to_datetime(ts));
     let mut duration = base.duration_until(finish);
@@ -169,6 +190,7 @@ pub(crate) fn expanded(
             .earlier()
             .is_ok_and(|early| early != ts)
     });
+    let last_wanted = wanted.and_then(|wanted| wanted.iter().max().copied());
     let mut result = Vec::new();
     let mut sequence = 0;
     let mut steps = 0;
@@ -272,7 +294,12 @@ pub(crate) fn expanded(
                     count,
                 )
             };
-            result.push(value);
+            if wanted.is_none_or(|wanted| wanted.contains(&sequence)) {
+                result.push(value);
+            }
+            if last_wanted == Some(sequence) {
+                return Ok(result);
+            }
             if result.len() > 1000 {
                 return Err(ApiError(
                     StatusCode::PAYLOAD_TOO_LARGE,
@@ -285,4 +312,54 @@ pub(crate) fn expanded(
         StatusCode::UNPROCESSABLE_ENTITY,
         "Diese Serie ist für den gewählten Zeitraum zu aufwändig.",
     ))
+}
+
+pub(crate) fn remap(spec: &Value, exceptions: &Value) -> Result<Value, ApiError> {
+    let exceptions = exceptions.as_object().ok_or_else(invalid)?;
+    if exceptions.is_empty() {
+        return Ok(json!({}));
+    }
+    let mut wanted = std::collections::HashMap::new();
+    for change in exceptions.values() {
+        let sequence = change["sequence"]
+            .as_i64()
+            .filter(|n| (1..=100000).contains(n))
+            .ok_or_else(invalid)?;
+        if wanted.insert(sequence, change).is_some() {
+            return Err(invalid());
+        }
+    }
+    let (original, time) = parsed(&spec["start"])?;
+    let zone = TimeZone::get(spec["timezone"].as_str().unwrap_or("UTC")).map_err(|_| invalid())?;
+    let start = time.map_or(original.date(), |(ts, _)| zone.to_datetime(ts).date());
+    let requested = wanted.keys().copied().collect();
+    let values = expand(
+        spec,
+        start,
+        Date::new(9998, 12, 31).map_err(|_| range_error())?,
+        &zone,
+        Some(&requested),
+    )?;
+    let mut mapped = serde_json::Map::new();
+    for value in values {
+        if let Some(change) = value["series_sequence"]
+            .as_i64()
+            .and_then(|n| wanted.get(&n))
+        {
+            mapped.insert(
+                value["occurrence_key"]
+                    .as_str()
+                    .ok_or_else(invalid)?
+                    .to_owned(),
+                (*change).clone(),
+            );
+        }
+    }
+    if mapped.len() != wanted.len() {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Spätere Ausnahmen passen nicht vollständig in die neue Serie. Es wurde nichts geändert.",
+        ));
+    }
+    Ok(mapped.into())
 }

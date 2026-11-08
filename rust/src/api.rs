@@ -648,11 +648,49 @@ pub fn router(database: Database) -> Router {
         )
         .route(
             "/api/calendar/local",
-            get(crate::calendar_read::list).head(not_allowed),
+            get(crate::calendar_read::list)
+                .post(crate::calendar_shared::create)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/calendar/local/{identity}",
+            axum::routing::put(crate::calendar_shared::edit),
+        )
+        .route(
+            "/api/calendar/local/{identity}/shares",
+            get(crate::calendar_shared::shares)
+                .post(crate::calendar_shared::invite)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/calendar/local/{identity}/shares/{grant}",
+            axum::routing::put(crate::calendar_shared::edit_share)
+                .delete(crate::calendar_shared::remove_share),
+        )
+        .route(
+            "/api/calendar/local/{identity}/membership",
+            axum::routing::post(crate::calendar_shared::membership),
         )
         .route(
             "/api/calendar/local/{identity}/events",
-            get(crate::calendar_read::events).head(not_allowed),
+            get(crate::calendar_read::events)
+                .post(crate::calendar_events::create)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/calendar/local/{identity}/events/{event}",
+            get(crate::calendar_events::detail)
+                .put(crate::calendar_events::edit)
+                .delete(crate::calendar_events::remove)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/calendar/local/{identity}/events/{event}/restore",
+            axum::routing::post(crate::calendar_events::restore),
+        )
+        .route(
+            "/api/calendar/local/{identity}/trash",
+            get(crate::calendar_events::trash).head(not_allowed),
         )
         .route(
             "/api/project-collections",
