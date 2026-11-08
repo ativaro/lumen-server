@@ -49,8 +49,28 @@ struct Probe {
     user: Uuid,
     previous: Value,
     cfg: Value,
-    paired: bool,
+    access: Access,
     _active: Active,
+}
+#[derive(Clone, Copy)]
+enum Access {
+    Settings,
+    Paired,
+    Task,
+}
+async fn access(
+    db: &Database,
+    headers: &HeaderMap,
+    scope: Access,
+    method: &Method,
+) -> Result<crate::access::RequestTransaction, ApiError> {
+    match scope {
+        Access::Settings => provider::browser(db, headers, method).await,
+        Access::Paired => Ok(db.begin_device(headers, "tasks").await?),
+        Access::Task => Ok(db
+            .begin(headers, method, crate::access::Scope::Area("tasks"))
+            .await?),
+    }
 }
 struct Models {
     rows: Vec<Value>,
@@ -61,22 +81,19 @@ impl Probe {
         db: Database,
         headers: HeaderMap,
         candidate: Option<provider::Configuration>,
-        paired: bool,
+        scope: Access,
     ) -> Result<Self, ApiError> {
-        let mut tx = if paired {
-            db.begin_device(&headers, "tasks").await?
-        } else {
-            provider::browser(
-                &db,
-                &headers,
-                &if candidate.is_some() {
-                    Method::POST
-                } else {
-                    Method::GET
-                },
-            )
-            .await?
-        };
+        let mut tx = access(
+            &db,
+            &headers,
+            scope,
+            &if candidate.is_some() {
+                Method::POST
+            } else {
+                Method::GET
+            },
+        )
+        .await?;
         let user = tx.session.id;
         let (_, previous) = provider::config(&mut tx, false).await?;
         let cfg = if let Some(body) = candidate {
@@ -92,16 +109,12 @@ impl Probe {
             user,
             previous,
             cfg,
-            paired,
+            access: scope,
             _active: active,
         })
     }
     async fn check(&self) -> Result<(), ApiError> {
-        let mut tx = if self.paired {
-            self.db.begin_device(&self.headers, "tasks").await?
-        } else {
-            provider::browser(&self.db, &self.headers, &Method::GET).await?
-        };
+        let mut tx = access(&self.db, &self.headers, self.access, &Method::GET).await?;
         if tx.session.id != self.user {
             return Err(crate::access::Error::Scope.into());
         }
@@ -262,7 +275,17 @@ pub(crate) async fn get(
 ) -> Result<Json<Value>, ApiError> {
     reject_retired_scope(&uri)?;
     let paired = uri.path().starts_with("/bridge/");
-    let probe = Probe::new(db, headers, None, paired).await?;
+    let probe = Probe::new(
+        db,
+        headers,
+        None,
+        if paired {
+            Access::Paired
+        } else {
+            Access::Settings
+        },
+    )
+    .await?;
     if probe.cfg.as_object().is_none_or(|c| c.is_empty()) || provider::anonymous(&probe.cfg) {
         return Ok(Json(if paired {
             json!({"selected":"","items":[]})
@@ -282,7 +305,7 @@ pub(crate) async fn preview(
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
     let (headers, body) = provider::input(&db, request).await?;
-    let probe = Probe::new(db, headers, Some(body), false).await?;
+    let probe = Probe::new(db, headers, Some(body), Access::Settings).await?;
     if provider::anonymous(&probe.cfg) {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
@@ -306,7 +329,7 @@ pub(crate) async fn setup(
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
     let (headers, body) = provider::input(&db, request).await?;
-    let probe = Probe::new(db, headers, Some(body), false).await?;
+    let probe = Probe::new(db, headers, Some(body), Access::Settings).await?;
     if provider::anonymous(&probe.cfg) {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
@@ -363,4 +386,21 @@ pub(crate) async fn setup(
     provider::store(&mut tx, &cfg, exists).await?;
     tx.commit().await?;
     Ok(Json(json!({"ok":true,"model":chosen,"models":models.rows})))
+}
+
+pub(crate) async fn available(
+    db: &Database,
+    headers: &HeaderMap,
+    model: &str,
+) -> Result<bool, ApiError> {
+    let probe = Probe::new(db.clone(), headers.clone(), None, Access::Task).await?;
+    if probe.cfg.as_object().is_none_or(|c| c.is_empty()) || provider::anonymous(&probe.cfg) {
+        return Ok(false);
+    }
+    Ok(probe
+        .models(false)
+        .await?
+        .rows
+        .iter()
+        .any(|row| row["id"] == model))
 }

@@ -208,3 +208,35 @@ def test_native_mobile_context_rechecks_specific_source_area(rust_server):
     for selected in ({"attachments":[{"kind":"note","id":note["id"],"revision":note["revision"]}]},{"context_ids":[note["id"]]}):
         response=rust_server.post("/api/tasks",headers=auth(mobile),json=body(**selected))
         assert response.status_code==403,response.text
+
+
+def test_native_task_accepts_the_complete_default_wire_payload(rust_server):
+    owner,user=account()
+    request=jobs.TaskRequest(**body()).model_dump(mode="json")
+    response=rust_server.post("/api/tasks",headers=auth(owner),json=request)
+    assert response.status_code==200,response.text
+    assert response.json()["request_hash"]==jobs.request_fingerprint(jobs.NewTask(**request,data_owner=DataOwner(user["id"],None)))
+
+
+def test_native_task_can_be_queued_for_its_own_execution_device(rust_server):
+    owner,user=account()
+    target=owner.post("/api/devices",json={"name":"Execution fixture","capabilities":["desktop","tasks"]}).json()
+    request=body(target=target["id"])
+    response=rust_server.post("/api/tasks",headers=auth(owner),json=request)
+    assert response.status_code==200,response.text
+    task=response.json()
+    assert task["state"]=="waiting_device" and task["target"]==target["id"] and not task["tools_enabled"]
+    assert task["request_hash"]==jobs.request_fingerprint(jobs.NewTask(**request,data_owner=DataOwner(user["id"],None)))
+    with connection() as db:
+        assert db.execute("SELECT count(*) AS n FROM outbox WHERE task_id=%s",(task["id"],)).fetchone()["n"]==0
+    other,_=account()
+    assert rust_server.post("/api/tasks",headers=auth(other),json=body(target=target["id"])).status_code==403
+
+
+def test_native_execution_target_requires_current_desktop_grant(rust_server):
+    owner,_=account()
+    target=owner.post("/api/devices",json={"name":"No execution","capabilities":["tasks"]}).json()
+    assert rust_server.post("/api/tasks",headers=auth(owner),json=body(target=target["id"])).status_code==403
+    target=owner.post("/api/devices",json={"name":"Revoked execution","capabilities":["desktop","tasks"]}).json()
+    assert owner.delete("/api/devices/"+target["id"]).status_code==200
+    assert rust_server.post("/api/tasks",headers=auth(owner),json=body(target=target["id"])).status_code==403

@@ -36,9 +36,29 @@ struct Intent {
     context_ids: Vec<Uuid>,
     #[serde(default)]
     attachments: Vec<crate::task_sources::Source>,
+    #[serde(default = "server")]
+    target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+    #[serde(default)]
+    service_ids: Vec<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    media_file: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    photo_import_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    photo_recipe: Option<Value>,
+    #[serde(default = "automatic")]
+    speech_language: String,
 }
 fn assistant() -> String {
     "assistant".into()
+}
+fn server() -> String {
+    "server".into()
+}
+fn automatic() -> String {
+    "auto".into()
 }
 
 impl Intent {
@@ -57,8 +77,55 @@ impl Intent {
             })
             || self.context_ids.len() > 20
             || self.attachments.len() > 20
+            || self.service_ids.len() > 5
+            || self.target.chars().count() > 80
+            || (self.speech_language != "auto"
+                && (!(2..=3).contains(&self.speech_language.len())
+                    || !self.speech_language.bytes().all(|b| b.is_ascii_lowercase())))
+            || self.model.as_deref().is_some_and(|model| {
+                model.chars().count() > 200
+                    || !model.split_once('/').is_some_and(|(p, m)| {
+                        !p.is_empty()
+                            && p.len() <= 80
+                            && p.bytes()
+                                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+                            && !m.is_empty()
+                            && m.chars().count() <= 160
+                            && !m.chars().any(crate::note_unicode::whitespace)
+                    })
+            })
         {
             return Err(invalid());
+        }
+        if self.media_file.is_some() {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "Audioquelle nur bei Spracherkennung verwenden.",
+            ));
+        }
+        if self.photo_import_id.is_some() {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "Importquelle nur für Fotoimporte verwenden.",
+            ));
+        }
+        if self.photo_recipe.is_some() {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "Bildbearbeitung benötigt ein gültiges Bearbeitungsrezept.",
+            ));
+        }
+        if !self.service_ids.is_empty() && (self.kind != "assistant" || self.target != "server") {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "Dienstaufträge benötigen einen Gesprächsauftrag auf dem Server.",
+            ));
+        }
+        if self.model.is_some() && (self.kind != "assistant" || self.target != "server") {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "Dieses Servermodell ist nicht verfügbar.",
+            ));
         }
         for reference in &mut self.attachments {
             reference.normalize()?;
@@ -67,7 +134,16 @@ impl Intent {
     }
     fn fingerprint(&self, owner: &Owner, legacy: Option<Uuid>) -> Result<String, ApiError> {
         let mut value = serde_json::to_value(self).map_err(|_| invalid())?;
-        value["target"] = json!("server");
+        value
+            .as_object_mut()
+            .ok_or_else(invalid)?
+            .remove("speech_language");
+        if self.service_ids.is_empty() {
+            value
+                .as_object_mut()
+                .ok_or_else(invalid)?
+                .remove("service_ids");
+        }
         if self.attachments.is_empty() {
             value
                 .as_object_mut()
@@ -124,6 +200,20 @@ async fn submit(
 ) -> Result<Uuid, ApiError> {
     let actor = tx.session.id;
     let owner = owner(tx, intent).await?;
+    if intent.target != "server" {
+        sqlx::query("RESET ROLE").execute(tx.connection()).await?;
+        let target:Option<Uuid>=sqlx::query_scalar("SELECT d.id FROM devices d WHERE d.id::text=$1 AND d.user_id=$2 AND NOT d.revoked AND 'desktop'=ANY(d.capabilities) FOR SHARE OF d")
+            .bind(&intent.target).bind(actor).fetch_optional(tx.connection()).await?;
+        sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(tx.connection())
+            .await?;
+        if target.is_none() || owner != Owner(actor, None) {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Zielgerät oder Auftrag gehört nicht zu deinem persönlichen Konto.",
+            ));
+        }
+    }
     for key in [
         format!("task-user:{actor}"),
         format!("task-owner:{}", owner.key()),
@@ -155,13 +245,15 @@ async fn submit(
     crate::translate::limits(tx, &owner).await?;
     crate::task_sources::validate(tx, &intent.attachments, &intent.context_ids, &owner, origin)
         .await?;
+    let services = services(tx, &intent.service_ids, &owner).await?;
     let id = Uuid::new_v4();
     let mut conversation = id;
     let mut persona = intent.persona_choice.clone().unwrap_or_default();
     if let Some(parent) = intent.parent_id {
         let previous=sqlx::query("SELECT actor_id,conversation_id,persona_choice,kind,state FROM tasks WHERE id=$1 AND data_owner=$2::text::lumen_data_owner FOR UPDATE")
             .bind(parent).bind(owner.sql()).fetch_optional(tx.connection()).await?.ok_or(MISSING)?;
-        if intent.kind != "assistant"
+        if intent.target != "server"
+            || intent.kind != "assistant"
             || previous.try_get::<&str, _>("kind")? != "assistant"
             || !matches!(
                 previous.try_get::<&str, _>("state")?,
@@ -190,16 +282,24 @@ async fn submit(
         }
     }
     let hash = intent.fingerprint(&owner, None)?;
-    sqlx::query("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,target,context_ids,idempotency_key,request_hash,parent_id,conversation_id,attachments,service_refs,speech_language,persona_choice,tools_enabled,tool_device_id,photo_background,dismissed) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,$6,'server',$14,$7,$8,$9,$10,$15,'[]','auto',$11,$12,$13,false,false)")
+    sqlx::query("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,target,context_ids,idempotency_key,request_hash,parent_id,conversation_id,attachments,service_refs,speech_language,persona_choice,tools_enabled,tool_device_id,photo_background,dismissed,model) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,$6,$16,$14,$7,$8,$9,$10,$15,$17,$18,$11,$12,$13,false,false,$19)")
         .bind(id).bind(owner.sql()).bind(actor).bind(intent.prompt.chars().take(100).collect::<String>()).bind(&intent.prompt).bind(&intent.kind)
-        .bind(&intent.idempotency_key).bind(hash).bind(intent.parent_id).bind(conversation).bind(persona).bind(intent.kind=="assistant").bind(task_read::device(tx))
+        .bind(&intent.idempotency_key).bind(hash).bind(intent.parent_id).bind(conversation).bind(persona).bind(intent.kind=="assistant" && intent.target=="server").bind(task_read::device(tx))
         .bind(sqlx::types::Json(&intent.context_ids)).bind(sqlx::types::Json(attachments))
+        .bind(&intent.target).bind(sqlx::types::Json(services)).bind(&intent.speech_language).bind(&intent.model)
         .execute(tx.connection()).await?;
     task_read::audio_sources(tx, id).await?;
-    sqlx::query("INSERT INTO outbox(task_id) VALUES($1)")
-        .bind(id)
-        .execute(tx.connection())
-        .await?;
+    if intent.target == "server" {
+        sqlx::query("INSERT INTO outbox(task_id) VALUES($1)")
+            .bind(id)
+            .execute(tx.connection())
+            .await?;
+    } else {
+        sqlx::query("UPDATE tasks SET state='waiting_device' WHERE id=$1")
+            .bind(id)
+            .execute(tx.connection())
+            .await?;
+    }
     crate::drive_edit::event(tx, &owner, "task.created", json!({"id":id})).await?;
     Ok(id)
 }
@@ -222,10 +322,21 @@ pub(crate) async fn create(
     drop(slot);
     let mut tx = begin(&db, &headers).await?;
     if matches!(tx.session.device, Device::Mobile(_))
-        && intent.kind != "assistant"
-        && intent.kind != "text_transform"
+        && ((intent.kind != "assistant" && intent.kind != "text_transform")
+            || intent.target != "server"
+            || !intent.service_ids.is_empty())
     {
         return Err(crate::access::Error::Scope.into());
+    }
+    if let Some(model) = &intent.model {
+        tx.commit().await?;
+        if !crate::provider_models::available(&db, &headers, model).await? {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "Dieses Servermodell ist nicht verfügbar.",
+            ));
+        }
+        tx = begin(&db, &headers).await?;
     }
     let attachments = if intent.attachments.is_empty() {
         json!([])
@@ -269,6 +380,39 @@ pub(crate) async fn create(
     let result = task_api::result(&mut tx, id, db.origin(), task_read::Columns::Full).await?;
     tx.commit().await?;
     Ok(Json(result).into_response())
+}
+
+async fn services(
+    tx: &mut RequestTransaction,
+    ids: &[Uuid],
+    destination: &Owner,
+) -> Result<Value, ApiError> {
+    let mut seen = std::collections::HashSet::new();
+    let mut result = Vec::new();
+    for id in ids.iter().filter(|id| seen.insert(**id)) {
+        let row:Option<(sqlx::types::Json<Value>,String)>=sqlx::query_as("SELECT jsonb_build_object('id',id,'user_id',user_id,'data_owner',lumen_data_key(data_owner),'revision',revision,'origin',origin,'config_cipher',config_cipher),data_owner::text FROM service_access WHERE id=$1 AND user_id=lumen_uid() AND NOT revoked FOR SHARE")
+            .bind(id).fetch_optional(tx.connection()).await?;
+        let (row, owner) = row.ok_or(ApiError(
+            StatusCode::NOT_FOUND,
+            "Dienstzugang nicht gefunden.",
+        ))?;
+        let cfg = crate::service_config::config(&row.0)?;
+        if cfg["kind"] == "remote_mcp" {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Diese Verbindung verwendet Remote-MCP-Werkzeuge.",
+            ));
+        }
+        task_read::audience(tx, &owner, &destination.sql()).await?;
+        if cfg["always_on"] != true {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Serveraufträge benötigen ausdrücklich dauerhaft freigegebene Dienste.",
+            ));
+        }
+        result.push(json!({"id":id,"revision":row.0["revision"]}));
+    }
+    Ok(json!(result))
 }
 
 pub(crate) async fn begin(
