@@ -35,15 +35,16 @@ pub(crate) struct Options {
     inline: Option<String>,
 }
 
-struct Upload {
-    draft: Uuid,
-    id: Uuid,
-    revision: i32,
-    name: String,
-    size: u64,
-    sha: String,
-    inline: bool,
-    mime: Option<&'static str>,
+pub(crate) struct Upload {
+    pub draft: Uuid,
+    pub id: Uuid,
+    pub revision: i32,
+    pub name: String,
+    pub size: u64,
+    pub sha: String,
+    pub inline: bool,
+    pub mime: Option<&'static str>,
+    pub source: Option<Value>,
 }
 
 fn reserve(file: &std::fs::File, size: u64) -> Result<(), ApiError> {
@@ -59,7 +60,7 @@ fn reserve(file: &std::fs::File, size: u64) -> Result<(), ApiError> {
     Ok(())
 }
 
-async fn capacity(
+pub(crate) async fn capacity(
     tx: &mut RequestTransaction,
     target: &str,
     size: u64,
@@ -109,7 +110,10 @@ async fn capacity(
     Ok(())
 }
 
-async fn image(file: &mut tokio::fs::File, size: u64) -> Result<Option<&'static str>, ApiError> {
+pub(crate) async fn image(
+    file: &mut tokio::fs::File,
+    size: u64,
+) -> Result<Option<&'static str>, ApiError> {
     if size > 10 * 1024 * 1024 {
         return Ok(None);
     }
@@ -289,6 +293,7 @@ pub(crate) async fn upload(
                 sha,
                 inline,
                 mime,
+                source: None,
             },
             file,
         )
@@ -297,7 +302,7 @@ pub(crate) async fn upload(
     .await
 }
 
-async fn save(
+pub(crate) async fn save(
     db: &Database,
     headers: &HeaderMap,
     uri: &Uri,
@@ -313,6 +318,7 @@ async fn save(
         sha,
         inline,
         mime,
+        source,
     } = upload;
     let mut tx = inbox_drafts::begin(db, headers, &Method::POST, uri).await?;
     let row = inbox_drafts::active(&mut tx, draft).await?;
@@ -432,6 +438,9 @@ async fn save(
     }
     if inline {
         details["inline_images"][id.to_string()] = json!(true);
+    }
+    if let Some(source) = source {
+        details["attachment_sources"][id.to_string()] = source;
     }
     let changed:SqlJson<Value>=sqlx::query_scalar("UPDATE mail_drafts SET details=$2,revision=revision+1,approved_revision=NULL,expires=now()+interval '24 hours' WHERE id=$1 RETURNING to_jsonb(mail_drafts)").bind(draft).bind(SqlJson(details)).fetch_one(tx.connection()).await?;
     sqlx::query("RESET ROLE").execute(tx.connection()).await?;

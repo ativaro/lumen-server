@@ -470,6 +470,18 @@ pub fn router(database: Database) -> Router {
                 .head(not_allowed),
         )
         .route(
+            "/api/inbox/drive",
+            get(crate::inbox_drive::browse).head(not_allowed),
+        )
+        .route(
+            "/api/inbox/drive/{id}/link",
+            get(crate::inbox_drive::link).head(not_allowed),
+        )
+        .route(
+            "/api/inbox/drafts/{draft}/drive-attachments/{file}",
+            axum::routing::post(crate::inbox_drive::attach),
+        )
+        .route(
             "/api/inbox/drafts/{identity}",
             get(crate::inbox_drafts::read)
                 .put(crate::inbox_draft_write::edit)

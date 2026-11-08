@@ -52,6 +52,7 @@ mod inbox_attachments;
 mod inbox_download;
 mod inbox_draft_write;
 mod inbox_drafts;
+mod inbox_drive;
 mod inbox_identity;
 mod inbox_images;
 mod inbox_messages;

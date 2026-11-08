@@ -188,7 +188,7 @@ pub(crate) async fn web_inventory(
     let request = database
         .begin(&headers, &Method::GET, Scope::Area("drive"))
         .await?;
-    inventory(request, &uri).await.map(Json)
+    inventory(request, &uri, false).await.map(Json)
 }
 
 pub(crate) async fn bridge_inventory(
@@ -198,7 +198,7 @@ pub(crate) async fn bridge_inventory(
 ) -> Result<Json<Value>, ApiError> {
     reject_retired_scope(&uri)?;
     let request = database.begin_device(&headers, "drive").await?;
-    inventory(request, &uri).await.map(Json)
+    inventory(request, &uri, false).await.map(Json)
 }
 
 pub(crate) async fn changes(
@@ -293,7 +293,11 @@ pub(crate) async fn changes(
     ))
 }
 
-async fn inventory(mut request: RequestTransaction, uri: &Uri) -> Result<Value, ApiError> {
+pub(crate) async fn inventory(
+    mut request: RequestTransaction,
+    uri: &Uri,
+    browse: bool,
+) -> Result<Value, ApiError> {
     let Query(params) =
         Query::<HashMap<String, String>>::try_from_uri(uri).map_err(|_| invalid())?;
     let after = params
@@ -310,6 +314,22 @@ async fn inventory(mut request: RequestTransaction, uri: &Uri) -> Result<Value, 
     if !(1..=500).contains(&limit) {
         return Err(invalid());
     }
+    let search = params.get("query").map(String::as_str).unwrap_or("");
+    if search.chars().count() > 200 {
+        return Err(invalid());
+    }
+    let folder = params
+        .get("folder")
+        .map(|v| v.parse::<Uuid>())
+        .transpose()
+        .map_err(|_| invalid())?;
+    let pattern = format!(
+        "%{}%",
+        search
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_")
+    );
     let hide_photos = matches!(request.session.device, Device::Mobile(_))
         && !request.session.capabilities.iter().any(|c| c == "photos");
     let stamp = account_stamp(&mut request).await?;
@@ -321,8 +341,10 @@ async fn inventory(mut request: RequestTransaction, uri: &Uri) -> Result<Value, 
         'shared_with_me',(f.data_owner).user_id<>lumen_uid(),
         'favorite',EXISTS(SELECT 1 FROM file_favorites v WHERE v.family=f.family AND v.user_id=lumen_uid()))
         FROM files f WHERE purpose='user' AND current AND family>$1
-        AND (NOT $2 OR NOT lumen_photo_contains(f.data_owner,f.folder_id)) ORDER BY family LIMIT $3"#)
-        .bind(after.unwrap_or(Uuid::nil())).bind(hide_photos).bind(limit+1).fetch_all(request.connection()).await?;
+        AND (NOT $2 OR NOT lumen_photo_contains(f.data_owner,f.folder_id))
+        AND (NOT $4 OR (NOT trashed AND ($5<>'' OR folder_id IS NOT DISTINCT FROM $6::uuid) AND name ILIKE $7))
+        ORDER BY family LIMIT $3"#)
+        .bind(after.unwrap_or(Uuid::nil())).bind(hide_photos).bind(limit+1).bind(browse).bind(search).bind(folder).bind(pattern).fetch_all(request.connection()).await?;
     let next = if rows.len() > limit as usize {
         rows[limit as usize - 1].0["family"].clone()
     } else {
