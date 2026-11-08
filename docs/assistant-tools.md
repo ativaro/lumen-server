@@ -76,6 +76,11 @@ current session and source grant before returning bytes. Mobile Notes, Drive,
 Photos and artifact grants remain distinct; Code/Audio use their original
 device source permissions.
 
+Task-list metadata and the bounded `lumen_wait` operation use the fixed native
+`task-context` worker command. Actor and destination come from the stored task.
+Waiting releases each short authority transaction before sleeping, checks task
+state, generation, lease and device again, and exits if its parent process dies.
+
 Connected desktops use `lumen_server_tools()` for a compact, permission-filtered
 overview and `lumen_server_tools(names=["lumen_app_diagnose"])` for the complete
 schemas of up to eight selected tools. The overview intentionally omits schemas

@@ -2,7 +2,6 @@
 
 import inspect
 import json
-import time
 from copy import deepcopy
 from datetime import date
 from pathlib import Path
@@ -489,12 +488,7 @@ def lumen_files_versions(task, user, call_id, id: UUID):
 @tool()
 def lumen_tasks_list(task, user, call_id):
     """Show recent task titles, states and timestamps across accessible content. Does not execute, approve or cancel them."""
-    with connection(user["id"]) as db:
-        allowed = audience_storages(db, task["data_owner"])
-        return db.execute(
-            "SELECT id,title,state,kind,created,updated FROM tasks WHERE NOT dismissed AND data_owner=ANY(%s::lumen_data_owner[]) ORDER BY created DESC LIMIT 50",
-            (allowed,),
-        ).fetchall()
+
 
 
 @tool()
@@ -754,20 +748,7 @@ def lumen_system_status(task, user, call_id):
 @tool()
 def lumen_wait(task, user, call_id, seconds: Annotated[float, Field(ge=0, le=30, strict=True, allow_inf_nan=False)]):
     """Wait 0-30 seconds between dependent actions in a requested short sequence. Returns the measured monotonic server wait. Task cancellation, expiry and permission loss stop the wait. This is not a scheduler; model/network latency adds to the physical interval between external actions. No shell or external request."""
-    from .service_tasks import guard
-    from .code_app_access import tool_guard
 
-    started = time.monotonic()
-    while True:
-        with connection(task["actor_id"]) as db:
-            guard(db, task["id"], user, task["generation"], ("running",))
-            tool_guard(db, task["id"], hold_task=False)
-        permitted(task, TOOLS["lumen_wait"], principal(task))
-        elapsed = time.monotonic() - started
-        remaining = seconds - elapsed
-        if remaining <= 0:
-            return dict(requested_seconds=seconds, elapsed_seconds=elapsed)
-        time.sleep(min(0.25, remaining))
 
 
 @tool()

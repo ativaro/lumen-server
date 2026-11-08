@@ -21,6 +21,15 @@ pub(crate) struct ToolCall {
 }
 
 impl Database {
+    pub(crate) async fn task_context(&self, task: Uuid) -> Result<RequestTransaction, ApiError> {
+        let actor: Uuid = sqlx::query_scalar("SELECT actor_id FROM tasks WHERE id=$1")
+            .bind(task)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or(INACTIVE)?;
+        Ok(self.mcp_actor(actor).await?)
+    }
+
     pub(crate) async fn reader_tool(
         &self,
         device: Uuid,

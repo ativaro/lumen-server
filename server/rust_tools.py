@@ -17,6 +17,10 @@ def execute(task, name, arguments, call_id, *, observation_guard=None):
     from .desktop_app_tasks import lock
     from .service_tasks import guard
 
+    if name in ("lumen_wait", "lumen_tasks_list"):
+        return _run(name, dict(parent=os.getpid(), name=name, task=str(task['id']), generation=task['generation'],
+                    device=str(task['tool_device_id']) if task.get('tool_device_id') else None,
+                    arguments=arguments), mode="task-context")
     mode = "note-create" if name == "lumen_notes_create" else "document-read" if name in ("lumen_files_read", "lumen_files_describe", "lumen_project_source_read", "lumen_project_source_describe") else "pdf-export" if name == "lumen_drive_pdf_export" else "tool"
     if not task.get("id"):
         from .assistant_tools import TOOLS
@@ -115,10 +119,12 @@ def _run(name, invocation, *, mode="tool"):
                             raise HTTPException(502,'Die Quellenprüfung hat zu viele Daten geliefert.')
                         raw.extend(part)
                     value=json.loads(raw)
-                    if not isinstance(value,dict):raise ValueError('Invalid proposal response')
+                    if not isinstance(value,dict):
+                        raise ValueError('Invalid proposal response')
                     if response.status_code != 200:
                         detail=value.get('detail')
-                        if not isinstance(detail,str) or len(detail)>500:raise ValueError('Invalid proposal error')
+                        if not isinstance(detail,str) or len(detail)>500:
+                            raise ValueError('Invalid proposal error')
                         raise HTTPException(response.status_code if 400<=response.status_code<=599 else 503,detail)
                     return value
         except (httpx.HTTPError,ValueError):
@@ -176,7 +182,7 @@ def _run(name, invocation, *, mode="tool"):
             stderr=diagnostics if diagnostics is not None else subprocess.DEVNULL,
             env=env,
             check=True,
-            timeout=None if mode == "photo-import" else 420 if mode in ("pdf-export", "compose-pdf") else 275 if mode in ("document-index", "document-read") else 260 if name == "lumen_drive_copy" or mode == "photo-publish" else 20,
+            timeout=40 if mode == "task-context" else None if mode == "photo-import" else 420 if mode in ("pdf-export", "compose-pdf") else 275 if mode in ("document-index", "document-read") else 260 if name == "lumen_drive_copy" or mode == "photo-publish" else 20,
         )
         if diagnostics is not None:
             diagnostics.seek(0)

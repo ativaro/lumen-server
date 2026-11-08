@@ -5466,7 +5466,7 @@
       "private": false,
       "writes": false,
       "external": false,
-      "native": false,
+      "native": true,
       "description": "Show recent task titles, states and timestamps across accessible content. Does not execute, approve or cancel them.",
       "inputSchema": {
         "additionalProperties": false,
@@ -5886,7 +5886,7 @@
       "private": false,
       "writes": false,
       "external": false,
-      "native": false,
+      "native": true,
       "description": "Wait 0-30 seconds between dependent actions in a requested short sequence. Returns the measured monotonic server wait. Task cancellation, expiry and permission loss stop the wait. This is not a scheduler; model/network latency adds to the physical interval between external actions. No shell or external request.",
       "inputSchema": {
         "additionalProperties": false,
