@@ -197,6 +197,23 @@ impl Engine {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_client(url: String) -> Self {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        Self {
+            child: None,
+            root: None,
+            slot: None,
+            url,
+            password: "test-only".into(),
+            client: reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap(),
+        }
+    }
+
     pub(crate) async fn ready(&mut self) -> Result<(), ApiError> {
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
@@ -232,6 +249,30 @@ impl Engine {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+    }
+
+    pub(crate) async fn events(&self) -> Result<Option<reqwest::Response>, ApiError> {
+        let response = self
+            .client
+            .get(format!("{}/event", self.url))
+            .basic_auth("opencode", Some(&self.password))
+            .timeout(Duration::from_secs(190))
+            .send()
+            .await
+            .map_err(|_| FAILED)?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !response.status().is_success()
+            || !response
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.split(';').next() == Some("text/event-stream"))
+        {
+            return Err(FAILED);
+        }
+        Ok(Some(response))
     }
 
     pub(crate) async fn request(

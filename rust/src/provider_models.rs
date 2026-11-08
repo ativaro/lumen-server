@@ -216,22 +216,8 @@ impl Probe {
             let result = async {
                 let provider = provider::text(&cfg,"provider");
                 let model = provider::text(&cfg,"model").strip_prefix(&format!("{provider}/")).ok_or(FAILED)?;
-                self.wait(engine.request(Method::POST,&format!("{path}/prompt_async"),Some(json!({"model":{"providerID":provider,"modelID":model},"parts":[{"type":"text","text":"Reply with only OK."}]})))).await?;
-                let deadline = tokio::time::Instant::now()+Duration::from_secs(45);
-                while tokio::time::Instant::now()<deadline {
-                    let value = tokio::time::timeout_at(deadline,self.wait(engine.request(Method::GET,&format!("{path}/message"),None))).await.map_err(|_|PROBE_TIMEOUT)??;
-                    for message in value.as_array().ok_or(FAILED)?.iter().rev() {
-                        let info = &message["info"];
-                        if info["role"]!="assistant" {continue;}
-                        if info.get("error").is_some_and(|v|!v.is_null() && v!=&json!({}) && v!=&json!(false)) {
-                            return Err(ApiError(StatusCode::BAD_GATEWAY,"Der Anbieter hat die Testanfrage abgelehnt. Prüfe Schlüssel, Modellzugriff und Kontingent. Deine bisherige Verbindung bleibt erhalten."));
-                        }
-                        if info["time"]["completed"].as_f64().is_some_and(|v|v>0.)
-                            && message["parts"].as_array().is_some_and(|parts|parts.iter().any(|p|p["type"]=="text" && p["text"].as_str().is_some_and(|t|!t.trim().is_empty()))) {return Ok(());}
-                    }
-                    self.wait(async {tokio::time::sleep(Duration::from_secs(1)).await; Ok(())}).await?;
-                }
-                Err(PROBE_TIMEOUT)
+                let result=crate::engine_response::response(&engine,&path,json!({"model":{"providerID":provider,"modelID":model},"parts":[{"type":"text","text":"Reply with only OK."}]}),tokio::time::Instant::now()+Duration::from_secs(45),false,self).await;
+                result.map(|_|()).map_err(|e|if e.0==StatusCode::GATEWAY_TIMEOUT {PROBE_TIMEOUT}else{e})
             }.await;
             let _ = tokio::time::timeout(Duration::from_secs(5),engine.request(Method::DELETE,&path,None)).await;
             result
@@ -406,4 +392,13 @@ pub(crate) async fn available(
         .rows
         .iter()
         .any(|row| row["id"] == model))
+}
+
+impl crate::engine_response::Observer for Probe {
+    async fn check(&self) -> Result<(), ApiError> {
+        Probe::check(self).await
+    }
+    async fn text(&self, _text: &str) -> Result<(), ApiError> {
+        Ok(())
+    }
 }
