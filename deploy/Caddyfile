@@ -24,6 +24,27 @@
  handle @code_stream {
   reverse_proxy lumen-proxy-api:8000
  }
+ @native_conversations_get {
+  method GET
+  path_regexp native_conversations_get ^(/api/provider|/api/provider/models|/bridge/models|/api/context/sources|/api/context/folders/[^/]+/sources|/api/conversations|/api/conversations/[^/]+|/bridge/conversations|/api/events|/api/events/stream|/api/mobile/events/stream|/api/tasks|/api/tasks/[^/]+|/api/tasks/[^/]+/(events|history|handoffs)|/bridge/tasks/[^/]+|/bridge/tasks/[^/]+/(history|handoff|approvals)|/bridge/task-receipts/[^/]+)$
+ }
+ handle @native_conversations_get {
+  reverse_proxy lumen-proxy-api:8090
+ }
+ @native_conversations_post {
+  method POST
+  path_regexp native_conversations_post ^(/api/provider|/api/provider/(models|setup)|/api/provider/vision/models|/api/context/(capability|preview)|/api/tasks|/api/tasks/[^/]+/(cancel|pause|dismiss|rerun|disable-automation|handoff)|/bridge/tasks|/bridge/tasks/[^/]+/(claim|lease|paused|complete|cancel)|/bridge/tasks/[^/]+/approvals/[^/]+/[^/]+|/bridge/context-files/[^/]+|/bridge/context/capability|/api/devices/[^/]+/open-artifact)$
+ }
+ handle @native_conversations_post {
+  reverse_proxy lumen-proxy-api:8090
+ }
+ @native_conversations_put {
+  method PUT
+  path_regexp native_conversations_put ^(/api/provider/vision)$
+ }
+ handle @native_conversations_put {
+  reverse_proxy lumen-proxy-api:8090
+ }
  @native_projects path /api/project-collections /api/project-collections/* /api/projects/* /api/observations /api/observations/* /api/source-options /api/sources /api/sources/* /bridge/project-collections /bridge/project-collections/* /bridge/projects /bridge/projects/*
  handle @native_projects {
   request_body {

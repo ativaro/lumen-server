@@ -2,6 +2,8 @@ FROM rust:1.99.1-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e
 WORKDIR /build
 COPY LICENSE ./LICENSE
 COPY rust ./rust
+COPY server/media_models.json server/tool_contract.json server/native_skills.json ./server/
+COPY server/plugins/lumen-continuity.mjs ./server/plugins/lumen-continuity.mjs
 RUN cargo build --release --locked --manifest-path rust/Cargo.toml && \
     mkdir /rust-notices && \
     cp -r "$(rustc --print sysroot)/share/doc/rust/licenses" /rust-notices/ && \

@@ -82,7 +82,8 @@ def test_native_backend_package_resolves_with_private_shared_scratch(tmp_path,mo
 
 
 @pytest.mark.skipif(not __import__('os').getenv('LUMEN_CADDY_TEST_IMAGE'),reason='Explicit pinned gateway image required')
-def test_project_routes_reach_native_gateway(tmp_path):
+@pytest.mark.parametrize("group", ["projects", "conversations"])
+def test_native_routes_reach_gateway(tmp_path, group):
     import asyncio
     import os
     import re
@@ -96,8 +97,10 @@ def test_project_routes_reach_native_gateway(tmp_path):
     from scripts.backend_inventory import registered_entries,assign_ownership
     root=Path(__file__).resolve().parents[1]
     entries=assign_ownership(asyncio.run(registered_entries()),json.loads((root/'tasks/backend-ownership.json').read_text()))
-    routes=[e['id'].split(':',1) for e in entries if e['kind']=='http' and e['group']=='projects']
-    assert len(routes)>=70
+    routes=[e['id'].split(':',1) for e in entries if e['kind']=='http' and e['group']==group]
+    assert len(routes)>=(70 if group=='projects' else 35)
+    if group=='conversations':
+        routes += [('POST','/api/devices/{id}/open-artifact'),('POST','/bridge/tasks'),('GET','/bridge/task-receipts/{id}'),('PUT','/api/provider/vision'),('POST','/api/provider/vision/models')]
     servers=[]
     for label in ('native','python'):
         class Handler(BaseHTTPRequestHandler):
@@ -128,7 +131,7 @@ def test_project_routes_reach_native_gateway(tmp_path):
                 for method,path in routes:
                     path=re.sub(r'\{[^}]+\}',str(uuid4()),path)
                     assert client.request(method,path).text=='native',(method,path)
-                for method,path,expected in [('GET','/api/services/mcp','native'),('POST','/api/services/mcp','python'),('POST','/api/internal/source-proposal','native'),('POST','/api/services/mcp/'+str(uuid4())+'/oauth','native'),('GET','/api/status','python')]:
+                for method,path,expected in [('GET','/api/services/mcp','native'),('POST','/api/services/mcp','python'),('POST','/api/internal/source-proposal','native'),('POST','/api/services/mcp/'+str(uuid4())+'/oauth','native'),('GET','/api/status','python'),('GET','/api/tasks/'+str(uuid4())+'/proposals','python'),('GET','/api/tasks/'+str(uuid4())+'/tools','python')]:
                     assert client.request(method,path).text==expected,(method,path)
     finally:
         subprocess.run(['docker','rm','-f',name],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=False,timeout=15)
