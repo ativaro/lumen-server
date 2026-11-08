@@ -125,6 +125,10 @@ pub fn router(database: Database) -> Router {
             get(crate::mcp_vault::status).head(not_allowed),
         )
         .route(
+            "/api/inbox/accounts/{identity}/messages",
+            get(crate::mail_messages::headers).head(not_allowed),
+        )
+        .route(
             "/api/inbox/accounts/{identity}/folders",
             get(crate::mail_folders::folders).head(not_allowed),
         )

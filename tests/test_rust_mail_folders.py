@@ -1,5 +1,6 @@
 """Actual verified TLS/STARTTLS, original envelopes and live revocation; no personal mailbox."""
 import ipaddress
+import re
 import socket
 import socketserver
 import ssl
@@ -72,6 +73,31 @@ def imap_server(request, monkeypatch, tmp_path):
                         assert b'synthetic-user' in command and SECRET.encode() in command
                         state['logins'] += 1
                         stream.sendall(tag + (b' NO rejected\r\n' if state['reject'] else b' OK login\r\n'))
+                    elif verb in (b'EXAMINE', b'SELECT'):
+                        assert verb == b'EXAMINE'
+                        stream.sendall(b'* FLAGS (\\Seen \\Flagged)\r\n* 40 EXISTS\r\n* OK [UIDVALIDITY 7] stable\r\n'+tag+b' OK [READ-ONLY] selected\r\n')
+                    elif command.upper().startswith(b'UID SEARCH '):
+                        ids=sorted(state.get('messages',{}))
+                        before=re.search(rb'UID 1:(\d+)',command)
+                        if before:
+                            ids=[v for v in ids if v<=int(before[1])]
+                        stream.sendall(b'* SEARCH '+b' '.join(str(v).encode() for v in ids)+b'\r\n'+tag+b' OK searched\r\n')
+                    elif command.upper().startswith(b'UID FETCH '):
+                        state['fetches']=state.get('fetches',0)+1
+                        ids=[int(v) for v in command.split(b' ',3)[2].split(b',')]
+                        if state.get('blocked'):
+                            state['ready'].set()
+                            if not state['release'].wait(4):
+                                return
+                        fields=b'HEADER.FIELDS (SUBJECT FROM TO CC REPLY-TO DATE MESSAGE-ID IN-REPLY-TO REFERENCES)'
+                        for uid in reversed(ids):
+                            if uid not in state.get('messages',{}):
+                                continue
+                            raw=state['messages'][uid]
+                            flags=b'\\Seen' if uid%2 else b'\\Flagged'
+                            actual=999999 if state.get('wrong_uid') else uid
+                            stream.sendall(b'* 1 FETCH (UID '+str(actual).encode()+b' FLAGS ('+flags+b') BODY['+fields+b'] {'+str(len(raw)).encode()+b'}\r\n'+raw+b')\r\n')
+                        stream.sendall(tag+b' OK fetched\r\n')
                     elif verb == b'LIST':
                         state['lists'] += 1
                         if state['delay']:

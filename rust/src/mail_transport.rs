@@ -276,6 +276,17 @@ pub(crate) async fn folders(
     password: &str,
     oauth: bool,
 ) -> Result<Value, ApiError> {
+    credentials(username, password)?;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let client = connect(target).await?;
+        let mut session = login(client, username, password, oauth).await?;
+        list(&mut session).await
+    })
+    .await
+    .map_err(|_| unavailable())?
+}
+
+fn credentials(username: &str, password: &str) -> Result<(), ApiError> {
     if username.is_empty()
         || password.is_empty()
         || username.len() > 1200
@@ -287,49 +298,132 @@ pub(crate) async fn folders(
     {
         return Err(unavailable());
     }
-    tokio::time::timeout(Duration::from_secs(30), async {
-        let client = connect(target).await?;
-        let mut session = login(client, username, password, oauth).await?;
-        let mut stream = session
-            .list(None, Some("\"*\""))
-            .await
-            .map_err(|_| unavailable())?;
-        let mut folders = Vec::new();
-        while let Some(name) = stream.try_next().await.map_err(|_| unavailable())? {
-            if name
-                .attributes()
-                .iter()
-                .any(|a| matches!(a, async_imap::types::NameAttribute::NoSelect))
-            {
-                continue;
-            }
-            // The protocol parser canonicalizes INBOX; retain the server's display spelling.
-            let label = if name.name() == "INBOX" {
-                inbox_case(name.borrow_owner().borrow_owner()).unwrap_or(name.name())
-            } else {
-                name.name()
-            };
-            let raw = label.as_bytes();
-            if raw.is_empty() || raw.len() > 1024 || raw.iter().any(|b| *b < 32 || *b == 127) {
-                return Err(ApiError(
-                    StatusCode::BAD_REQUEST,
-                    "Ungültige Ordnerkennung.",
-                ));
-            }
-            let id = if raw.eq_ignore_ascii_case(b"INBOX") {
-                "INBOX".to_owned()
-            } else {
-                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw)
-            };
+    Ok(())
+}
+
+async fn list<T: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug>(
+    session: &mut async_imap::Session<T>,
+) -> Result<Value, ApiError> {
+    let mut stream = session
+        .list(None, Some("\"*\""))
+        .await
+        .map_err(|_| unavailable())?;
+    let mut folders = Vec::new();
+    while let Some(name) = stream.try_next().await.map_err(|_| unavailable())? {
+        if name
+            .attributes()
+            .iter()
+            .any(|a| matches!(a, async_imap::types::NameAttribute::NoSelect))
+        {
+            continue;
+        }
+        // The protocol parser canonicalizes INBOX; retain the server's display spelling.
+        let label = if name.name() == "INBOX" {
+            inbox_case(name.borrow_owner().borrow_owner()).unwrap_or(name.name())
+        } else {
+            name.name()
+        };
+        let raw = label.as_bytes();
+        if raw.is_empty() || raw.len() > 1024 || raw.iter().any(|b| *b < 32 || *b == 127) {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "Ungültige Ordnerkennung.",
+            ));
+        }
+        let id = if raw.eq_ignore_ascii_case(b"INBOX") {
+            "INBOX".to_owned()
+        } else {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw)
+        };
+        if folders.len() < 200 {
             folders.push(json!({"id":id,"name":display_name(label)}));
-            if folders.len() == 200 {
-                return Ok(json!({"folders":folders,"truncated":true}));
+        }
+    }
+    Ok(json!({"truncated":folders.len()==200,"folders":folders}))
+}
+
+pub(crate) struct HeaderPage {
+    pub folder: String,
+    pub before: Option<u32>,
+    pub search: String,
+    pub include_folders: bool,
+}
+
+fn mailbox_name(identity: &str) -> Result<String, ApiError> {
+    use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+    let invalid = || ApiError(StatusCode::BAD_REQUEST, "Ungültige Ordnerkennung.");
+    if identity.is_empty() || identity.len() > 1400 {
+        return Err(invalid());
+    }
+    let bytes = if identity == "INBOX" {
+        b"INBOX".to_vec()
+    } else {
+        GeneralPurpose::new(
+            &base64::alphabet::STANDARD,
+            GeneralPurposeConfig::new()
+                .with_decode_allow_trailing_bits(true)
+                .with_decode_padding_mode(DecodePaddingMode::Indifferent),
+        )
+        .decode(identity.replace('-', "+").replace('_', "/"))
+        .map_err(|_| invalid())?
+    };
+    if bytes.is_empty() || bytes.len() > 1024 || bytes.iter().any(|b| *b < 32 || *b == 127) {
+        return Err(invalid());
+    }
+    String::from_utf8(bytes).map_err(|_| invalid())
+}
+
+pub(crate) async fn headers(
+    target: &Value,
+    username: &str,
+    password: &str,
+    oauth: bool,
+    page: HeaderPage,
+) -> Result<Value, ApiError> {
+    credentials(username, password)?;
+    let folder = mailbox_name(&page.folder)?;
+    if page.before.is_some_and(|n| n < 2)
+        || page.search.chars().count() > 300
+        || page.search.chars().any(|c| c < ' ')
+    {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Ungültige Nachrichtensuche.",
+        ));
+    }
+    tokio::time::timeout(Duration::from_secs(30),async {
+        let mut session=login(connect(target).await?,username,password,oauth).await?;
+        let listing=if page.include_folders {Some(list(&mut session).await?)} else {None};
+        let mailbox=session.examine(folder).await.map_err(|_|unavailable())?;
+        let validity=mailbox.uid_validity.filter(|v|*v>0).ok_or_else(unavailable)?.to_string();
+        let mut query=page.before.map_or_else(||"ALL".to_owned(),|before|format!("UID 1:{}",before-1));
+        if !page.search.is_empty() {
+            query=format!("CHARSET UTF-8 {query} TEXT \"{}\"",page.search.replace('\\',"\\\\").replace('\"',"\\\""));
+        }
+        let found=session.uid_search(query).await.map_err(|_|unavailable())?;
+        if found.contains(&0) {return Err(unavailable());}
+        let mut ids=found.into_iter().filter(|id|page.before.is_none_or(|before|*id<before)).collect::<Vec<_>>();
+        ids.sort_unstable_by(|a,b|b.cmp(a));
+        let selected=ids.iter().take(30).copied().collect::<Vec<_>>();
+        let mut rows=std::collections::BTreeMap::new();
+        if !selected.is_empty() {
+            let query=selected.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+            let mut fetched=session.uid_fetch(query,"(UID FLAGS BODY.PEEK[HEADER.FIELDS (SUBJECT FROM TO CC REPLY-TO DATE MESSAGE-ID IN-REPLY-TO REFERENCES)]<0.12000>)").await.map_err(|_|unavailable())?;
+            while let Some(row)=fetched.try_next().await.map_err(|_|unavailable())? {
+                let uid=row.uid.filter(|uid|selected.contains(uid)).ok_or_else(unavailable)?;
+                let mut value=crate::mail_headers::parse(row.header().ok_or_else(unavailable)?)?;
+                let flags=row.flags().collect::<Vec<_>>();
+                value["uid"]=json!(uid);value["validity"]=json!(validity);value["folder"]=json!(page.folder);
+                value["unread"]=json!(!flags.contains(&async_imap::types::Flag::Seen));
+                value["favorite"]=json!(flags.contains(&async_imap::types::Flag::Flagged));
+                if rows.insert(uid,value).is_some(){return Err(unavailable());}
             }
         }
-        Ok(json!({"folders":folders,"truncated":false}))
-    })
-    .await
-    .map_err(|_| unavailable())?
+        let messages=selected.iter().filter_map(|id|rows.remove(id)).collect::<Vec<_>>();
+        let mut result=json!({"messages":messages,"validity":validity,"before":if ids.len()>30{selected.last().copied()}else{None}});
+        if let Some(Value::Object(listing))=listing {result.as_object_mut().ok_or_else(unavailable)?.extend(listing);}
+        Ok(result)
+    }).await.map_err(|_|unavailable())?
 }
 
 async fn login<T: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug>(

@@ -164,6 +164,7 @@ pub(crate) fn public_row(SqlJson(mut row): SqlJson<Value>) -> Value {
         "watch_review_at",
         "due",
         "snoozed_until",
+        "followup_at",
         "next_run",
         "next_review_at",
     ] {

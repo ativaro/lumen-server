@@ -29,6 +29,8 @@ mod file_upload;
 pub mod file_write;
 mod inbox_metadata;
 mod mail_folders;
+mod mail_headers;
+mod mail_messages;
 mod mail_oauth;
 mod mail_transport;
 mod mcp_client;

@@ -1,0 +1,84 @@
+//! Header pages retain the same stable per-account mailbox references.
+use crate::{
+    access::Database,
+    api::{ApiError, invalid},
+    mail_folders::{self, Read},
+    mail_transport::HeaderPage,
+};
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+    http::{HeaderMap, Uri},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::types::Json as SqlJson;
+use uuid::Uuid;
+
+#[derive(Deserialize)]
+pub(crate) struct Page {
+    before: Option<u32>,
+    #[serde(default = "inbox")]
+    folder: String,
+    #[serde(default)]
+    search: String,
+    #[serde(default)]
+    include_folders: bool,
+}
+fn inbox() -> String {
+    "INBOX".into()
+}
+
+pub(crate) async fn headers(
+    State(db): State<Database>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(page): Query<Page>,
+) -> Result<Json<Value>, ApiError> {
+    crate::api::reject_retired_scope(&uri)?;
+    let (mut tx, _, mut result) = mail_folders::request(
+        &db,
+        &headers,
+        id,
+        Read::Headers(HeaderPage {
+            folder: page.folder,
+            before: page.before,
+            search: page.search,
+            include_folders: page.include_folders,
+        }),
+    )
+    .await?;
+    let messages = result["messages"].as_array().ok_or_else(invalid)?;
+    let values=messages.iter().map(|value| {
+        let key=format!("{}:{}:{}",value["folder"].as_str().unwrap_or("INBOX"),value["validity"].as_str().unwrap_or_default(),value["uid"]);
+        let metadata=["subject","sender","sent","to","cc","reply_to","message_id","in_reply_to","references","unread"].into_iter().filter_map(|k|value.get(k).map(|v|(k.to_owned(),v.clone()))).collect::<serde_json::Map<_,_>>();
+        json!({"id":Uuid::new_v5(&id,key.as_bytes()),"folder":value["folder"],"validity":value["validity"],"uid":value["uid"],"favorite":value["favorite"],"metadata":metadata})
+    }).collect::<Vec<_>>();
+    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar(r#"WITH incoming AS (
+        SELECT (v->>'id')::uuid id,v->>'folder' folder,(v->>'validity')::bigint validity,(v->>'uid')::bigint uid,v->'metadata' metadata,(v->>'favorite')::boolean favorite FROM jsonb_array_elements($2) v
+    ), saved AS (
+        INSERT INTO inbox_message_states(id,owner_id,account_id,folder,validity,uid,metadata,favorite)
+        SELECT id,lumen_uid(),$1,folder,validity,uid,metadata,favorite FROM incoming
+        ON CONFLICT(account_id,folder,validity,uid) DO UPDATE SET metadata=inbox_message_states.metadata||excluded.metadata,favorite=excluded.favorite,updated=now(),
+        revision=inbox_message_states.revision+CASE WHEN inbox_message_states.metadata<>(inbox_message_states.metadata||excluded.metadata) OR inbox_message_states.favorite<>excluded.favorite THEN 1 ELSE 0 END
+        RETURNING id,account_id,folder,validity,uid,metadata,favorite,snoozed_until,followup_at,wait_for_reply,revision)
+        SELECT metadata||jsonb_build_object('reference_id',id,'account_id',account_id,'folder',folder,'uid',uid,'validity',validity::text,'favorite',favorite,'snoozed_until',snoozed_until,'followup_at',followup_at,'wait_for_reply',wait_for_reply,'reference_revision',revision) FROM saved"#)
+        .bind(id).bind(SqlJson(json!(values))).fetch_all(tx.connection()).await?;
+    let rows = rows
+        .into_iter()
+        .map(crate::drive::public_row)
+        .collect::<Vec<_>>();
+    for message in result["messages"].as_array_mut().ok_or_else(invalid)? {
+        let saved = rows
+            .iter()
+            .find(|r| r["uid"] == message["uid"] && r["validity"] == message["validity"])
+            .ok_or_else(invalid)?;
+        message
+            .as_object_mut()
+            .ok_or_else(invalid)?
+            .extend(saved.as_object().ok_or_else(invalid)?.clone());
+    }
+    tx.commit().await?;
+    Ok(Json(result))
+}

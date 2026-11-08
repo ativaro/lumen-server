@@ -15,7 +15,10 @@ use uuid::Uuid;
 // Leave database capacity for the authority check after network I/O.
 static MAIL_IO: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
-async fn state(tx: &mut RequestTransaction, id: Uuid) -> Result<(Value, Value, Value), ApiError> {
+pub(crate) async fn state(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+) -> Result<(Value, Value, Value), ApiError> {
     sqlx::query("SELECT lumen_lock_inbox_task($1)")
         .bind(crate::task_read::device(tx))
         .execute(tx.connection())
@@ -76,8 +79,24 @@ pub(crate) async fn folders(
     uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
     crate::api::reject_retired_scope(&uri)?;
+    let (tx, _, result) = request(&db, &headers, id, Read::Folders).await?;
+    tx.commit().await?;
+    Ok(Json(result))
+}
+
+pub(crate) enum Read {
+    Folders,
+    Headers(crate::mail_transport::HeaderPage),
+}
+
+pub(crate) async fn request(
+    db: &Database,
+    headers: &HeaderMap,
+    id: Uuid,
+    operation: Read,
+) -> Result<(RequestTransaction, Value, Value), ApiError> {
     let tx = db
-        .begin(&headers, &Method::GET, Scope::Area("inbox"))
+        .begin(headers, &Method::GET, Scope::Area("inbox"))
         .await?;
     let actor = tx.session.id;
     tx.commit().await?;
@@ -91,7 +110,7 @@ pub(crate) async fn folders(
         })?
         .map_err(|_| invalid())?;
     let mut tx = db
-        .begin(&headers, &Method::GET, Scope::Area("inbox"))
+        .begin(headers, &Method::GET, Scope::Area("inbox"))
         .await?;
     let (row, cfg, target) = state(&mut tx, id).await?;
     tx.commit().await?;
@@ -104,7 +123,7 @@ pub(crate) async fn folders(
         cfg["password"].as_str().ok_or_else(invalid)?.to_owned()
     } else {
         let mut tx = db
-            .begin(&headers, &Method::GET, Scope::Area("inbox"))
+            .begin(headers, &Method::GET, Scope::Area("inbox"))
             .await?;
         let (current, _, current_target) = state(&mut tx, id).await?;
         if current["config_cipher"] != row["config_cipher"] || current_target != target {
@@ -117,15 +136,19 @@ pub(crate) async fn folders(
         tx.commit().await?;
         token
     };
-    let result = crate::mail_transport::folders(
-        &target,
-        cfg["username"].as_str().ok_or_else(invalid)?,
-        &password,
-        !provider.is_empty(),
-    )
-    .await?;
+    let username = cfg["username"].as_str().ok_or_else(invalid)?;
+    let result = match operation {
+        Read::Folders => {
+            crate::mail_transport::folders(&target, username, &password, !provider.is_empty())
+                .await?
+        }
+        Read::Headers(page) => {
+            crate::mail_transport::headers(&target, username, &password, !provider.is_empty(), page)
+                .await?
+        }
+    };
     let mut tx = db
-        .begin(&headers, &Method::GET, Scope::Area("inbox"))
+        .begin(headers, &Method::GET, Scope::Area("inbox"))
         .await?;
     let (current, _, current_target) = state(&mut tx, id).await?;
     if current["config_cipher"] != row["config_cipher"] || current_target != target {
@@ -134,6 +157,5 @@ pub(crate) async fn folders(
             "Die Kontoanbindung wurde geändert. Bitte erneut laden.",
         ));
     }
-    tx.commit().await?;
-    Ok(Json(result))
+    Ok((tx, current, result))
 }
