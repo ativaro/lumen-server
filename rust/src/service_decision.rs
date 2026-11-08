@@ -73,31 +73,57 @@ pub(crate) async fn authorize(
         }
     }
     crate::task_control::original(db, tx, task, &row, db.origin(), true).await?;
-    let service = identity(&call["service_id"])?;
-    if row["service_refs"].as_array().is_none_or(|values| {
-        !values
-            .iter()
-            .any(|v| v["id"] == json!(service) && v["revision"] == call["service_revision"])
-    }) {
-        return Err(denied());
-    }
-    let record:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(s)||jsonb_build_object('data_owner',lumen_data_key(data_owner)) FROM service_access s WHERE id=$1 AND user_id=lumen_uid() AND NOT revoked FOR SHARE").bind(service).fetch_optional(tx.connection()).await?;
-    let record = record.ok_or_else(missing)?.0;
-    if record["revision"] != call["service_revision"] {
-        return Err(changed());
-    }
-    let cfg = crate::service_config::config(&record)?;
-    if cfg["kind"] == "remote_mcp" || cfg["always_on"] != true {
-        return Err(denied());
-    }
+    let (_, cfg) = delegated(
+        tx,
+        &row,
+        identity(&call["service_id"])?,
+        call["service_revision"]
+            .as_i64()
+            .and_then(|v| i32::try_from(v).ok())
+            .ok_or_else(changed)?,
+    )
+    .await?;
     crate::task_read::audience(
         tx,
         &crate::photo_publish::owner(call)?.sql(),
         &crate::photo_publish::owner(&row)?.sql(),
     )
     .await?;
-    crate::service_config::approved(tx, cfg["origin"].as_str().ok_or_else(invalid)?).await?;
     Ok(cfg)
+}
+
+pub(crate) async fn delegated(
+    tx: &mut RequestTransaction,
+    task: &Value,
+    service: Uuid,
+    revision: i32,
+) -> Result<(Value, Value), ApiError> {
+    if task["service_refs"].as_array().is_none_or(|values| {
+        !values
+            .iter()
+            .any(|v| v["id"] == json!(service) && v["revision"] == revision)
+    }) {
+        return Err(denied());
+    }
+    let (record, cfg) = crate::service_access::owned(tx, service).await?;
+    if record["revision"] != revision {
+        return Err(changed());
+    }
+    if cfg["always_on"] != true {
+        return Err(denied());
+    }
+    let source = crate::file_upload::Owner(
+        identity(&record["owner_user_id"])?,
+        record["owner_project_id"]
+            .as_str()
+            .map(str::parse::<Uuid>)
+            .transpose()
+            .map_err(|_| invalid())?,
+    );
+    crate::task_read::audience(tx, &source.sql(), &crate::photo_publish::owner(task)?.sql())
+        .await?;
+    crate::service_config::approved(tx, cfg["origin"].as_str().ok_or_else(invalid)?).await?;
+    Ok((record, cfg))
 }
 
 pub(crate) fn public(mut call: Value) -> Value {

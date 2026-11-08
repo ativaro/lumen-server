@@ -1,0 +1,126 @@
+//! Signed worker service requests derive all authority from the current persisted task.
+use crate::{
+    access::{Database, RequestTransaction},
+    api::{ApiError, invalid},
+};
+use axum::{
+    Json,
+    extract::{Request, State},
+    http::StatusCode,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::types::Json as SqlJson;
+use uuid::Uuid;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Input {
+    purpose: String,
+    operation: String,
+    task: Uuid,
+    generation: i32,
+}
+fn ended() -> ApiError {
+    ApiError(
+        StatusCode::CONFLICT,
+        "Der zugehörige Dienstauftrag ist nicht mehr aktiv.",
+    )
+}
+async fn current(db: &Database, input: &Input) -> Result<(RequestTransaction, Value), ApiError> {
+    let mut tx = db.task_context(input.task).await?;
+    let task: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t WHERE id=$1 AND actor_id=lumen_uid() AND generation=$2 AND state='running' AND NOT dismissed AND lease_until>clock_timestamp() FOR SHARE")
+        .bind(input.task).bind(input.generation).fetch_optional(tx.connection()).await?;
+    let task = task.ok_or_else(ended)?.0;
+    if let Some(routine) = task["routine_id"].as_str() {
+        let valid: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM routines WHERE id=$1 AND (enabled OR $2) AND revision=$3 FOR SHARE)")
+            .bind(routine.parse::<Uuid>().map_err(|_| invalid())?).bind(task["manual_run"]==true)
+            .bind(task["routine_revision"].as_i64().and_then(|v| i32::try_from(v).ok()).ok_or_else(ended)?)
+            .fetch_one(tx.connection()).await?;
+        if !valid {
+            return Err(ended());
+        }
+    }
+    if let Some(device) = tx.task_device(input.task).await? {
+        let id = device["id"]
+            .as_str()
+            .and_then(|v| v.parse::<Uuid>().ok())
+            .ok_or_else(invalid)?;
+        sqlx::query("SELECT lumen_lock_code_area($1,'services')")
+            .bind(id)
+            .execute(tx.connection())
+            .await
+            .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
+    }
+    crate::task_control::original(db, &mut tx, input.task, &task, db.origin(), true).await?;
+    Ok((tx, task))
+}
+async fn catalogue(db: &Database, input: &Input) -> Result<Value, ApiError> {
+    let (mut tx, task) = current(db, input).await?;
+    let refs = task["service_refs"]
+        .as_array()
+        .filter(|v| v.len() <= 5)
+        .ok_or_else(invalid)?;
+    let mut catalogue = vec![];
+    for item in refs {
+        let service = item["id"]
+            .as_str()
+            .and_then(|v| v.parse::<Uuid>().ok())
+            .ok_or_else(invalid)?;
+        let revision = item["revision"]
+            .as_i64()
+            .and_then(|v| i32::try_from(v).ok())
+            .ok_or_else(invalid)?;
+        let (row, cfg) =
+            crate::service_decision::delegated(&mut tx, &task, service, revision).await?;
+        let mut metadata = crate::service_access::metadata(&row, &cfg)?;
+        if task["routine_id"].is_string() {
+            metadata["operations"]
+                .as_array_mut()
+                .ok_or_else(invalid)?
+                .retain(|op| op["method"] == "GET");
+        }
+        catalogue.push(metadata);
+    }
+    let calls: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'service_id',service_id,'operation',operation,'body',body,'state',state,'status_code',status_code,'result',left(coalesce(result::text,'null'),12000)) FROM (SELECT id,service_id,operation,body,state,status_code,result,created FROM service_calls WHERE task_id=$1 AND user_id=lumen_uid() ORDER BY created DESC,id DESC LIMIT 7) c ORDER BY created,id")
+        .bind(input.task).fetch_all(tx.connection()).await?;
+    let pending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM service_calls WHERE task_id=$1 AND user_id=lumen_uid() AND state IN ('pending','executing'))")
+        .bind(input.task).fetch_one(tx.connection()).await?;
+    let live: bool = sqlx::query_scalar("SELECT lease_until>clock_timestamp() FROM tasks WHERE id=$1 AND generation=$2 AND state='running'")
+        .bind(input.task).bind(input.generation).fetch_optional(tx.connection()).await?.unwrap_or(false);
+    if !live {
+        return Err(ended());
+    }
+    tx.commit().await?;
+    Ok(
+        json!({"catalogue":catalogue,"pending":pending,"calls":calls.into_iter().map(|v| v.0).collect::<Vec<_>>()}),
+    )
+}
+pub(crate) async fn internal(
+    State(db): State<Database>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let denied = || ApiError(StatusCode::FORBIDDEN, "Ungültiger Dienstauftrag.");
+    let mut values = request.headers().get_all("authorization").iter();
+    let token = values
+        .next()
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .ok_or_else(denied)?;
+    if values.next().is_some() {
+        return Err(denied());
+    }
+    let input: Input =
+        serde_json::from_value(crate::service_config::ticket(token, 60)?).map_err(|_| denied())?;
+    if input.purpose != "service-job" || input.operation != "catalogue" || input.generation < 1 {
+        return Err(denied());
+    }
+    if !axum::body::to_bytes(request.into_body(), 1)
+        .await
+        .map_err(|_| denied())?
+        .is_empty()
+    {
+        return Err(denied());
+    }
+    Ok(Json(catalogue(&db, &input).await?))
+}

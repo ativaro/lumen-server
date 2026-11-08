@@ -160,7 +160,8 @@ def resume(db, call):
 
 
 def run(task, context, check, respond):
-    from .service_access import owned, config, metadata, propose, Call
+    from .service_access import propose, Call
+    from .rust_tools import _run
 
     user = {
         "id": task["actor_id"],
@@ -181,21 +182,12 @@ def run(task, context, check, respond):
         check()
         tools = assistant_tools.catalogue(task) if app_tools else []
         tool_calls = assistant_tools.history(task) if app_tools else []
-        with connection(user["id"]) as db:
-            catalogue = []
-            for ref in task.get("service_refs", []):
-                row = owned(db, UUID(ref["id"]), user)
-                if row["revision"] != ref["revision"] or not config(row)["always_on"]:
-                    raise RuntimeError("Dienstfreigabe inzwischen geändert. Bitte den Auftrag neu freigeben.")
-                item = metadata(row)
-                if task.get("routine_id"):
-                    item["operations"] = [op for op in item["operations"] if op["method"] == "GET"]
-                catalogue.append(item)
-            calls = db.execute(
-                "SELECT id,service_id,operation,body,state,status_code,result FROM service_calls WHERE task_id=%s ORDER BY created,id",
-                (task["id"],),
-            ).fetchall()
-        if any(c["state"] in ("pending", "executing") for c in calls):
+        try:
+            bound = _run('services', dict(operation='catalogue',task=str(task['id']),generation=task['generation']),mode='service-jobs')
+        except HTTPException as error:
+            raise RuntimeError(error.detail) from None
+        catalogue, calls = bound['catalogue'], bound['calls']
+        if bound["pending"]:
             raise WaitingForService()
         instruction = (
             "Return exactly one JSON object. To use an explicitly allowed service: "
@@ -265,7 +257,7 @@ def run(task, context, check, respond):
                 + " Use stable language-independent finding keys and report every current relevant finding. The server suppresses unchanged findings. Return an empty findings list only when nothing needs attention."
             )
         history = json.dumps(
-            [{**c, "result": json.dumps(c["result"], ensure_ascii=False)[:12000]} for c in calls],
+            calls,
             default=str,
             ensure_ascii=False,
         )[-80000:]

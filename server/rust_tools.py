@@ -105,11 +105,11 @@ def _photo_diagnostics(raw, task):
 
 
 def _run(name, invocation, *, mode="tool"):
-    if mode == 'routine-jobs' or mode == 'tool' and name in ('lumen_project_watch_propose','lumen_observation_propose'):
+    if mode in ('routine-jobs', 'service-jobs') or mode == 'tool' and name in ('lumen_project_watch_propose','lumen_observation_propose'):
         from .mcp_gateway import base_url
         from .service_access import service_cipher
         import httpx
-        path, purpose, timeout = ('routine-job', 'routine-job', 275) if mode == 'routine-jobs' else ('source-proposal', 'source-proposal', 40)
+        path, purpose, timeout = ('routine-job', 'routine-job', 275) if mode == 'routine-jobs' else ('service-job', 'service-job', 40) if mode == 'service-jobs' else ('source-proposal', 'source-proposal', 40)
         payload = None
         if mode == 'routine-jobs' and invocation.get('operation') in ('complete', 'fail', 'prepare'):
             invocation = dict(invocation)

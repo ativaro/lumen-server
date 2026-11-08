@@ -23,6 +23,8 @@ def native_presence_routes(monkeypatch, request):
     import httpx
     from fastapi.testclient import TestClient
 
+    from server import rust_tools
+    original_tool = rust_tools._run
     original = TestClient.request
     native = None
     lock = Lock()
@@ -49,6 +51,15 @@ def native_presence_routes(monkeypatch, request):
             if kwargs.get(key) is not None
         })
 
+    def run(name, invocation, *, mode="tool"):
+        nonlocal native
+        if mode == "service-jobs":
+            with lock:
+                if native is None:
+                    native = request.getfixturevalue("rust_server")
+        return original_tool(name, invocation, mode=mode)
+
+    monkeypatch.setattr(rust_tools, "_run", run)
     monkeypatch.setattr(TestClient, "request", route)
 
 

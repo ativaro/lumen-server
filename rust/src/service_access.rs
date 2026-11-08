@@ -102,7 +102,7 @@ pub(crate) async fn list(
     Ok(Json(json!(values)))
 }
 
-fn metadata(row: &Value, cfg: &Value) -> Result<Value, ApiError> {
+pub(crate) fn metadata(row: &Value, cfg: &Value) -> Result<Value, ApiError> {
     Ok(
         json!({"id":row["id"],"title":row["title"],"origin":row["origin"],"revision":row["revision"],"revoked":row["revoked"],"always_on":cfg["always_on"],"unlocked":row["revoked"]!=true && unlocked(row,cfg)?,"operations":cfg["operations"]}),
     )
