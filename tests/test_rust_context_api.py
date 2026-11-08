@@ -244,7 +244,7 @@ def test_native_source_revoke_during_decode_has_no_result(rust_server, reader_pa
         ),
     ],
 )
-def test_existing_context_user_flow_uses_native_endpoints(module_name, case, monkeypatch, tmp_path, request):
+def test_existing_context_user_flow_uses_native_endpoints(module_name, case, monkeypatch, tmp_path, request, isolated_database):
     import importlib
     import inspect
     from fastapi.testclient import TestClient
