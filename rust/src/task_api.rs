@@ -1,0 +1,335 @@
+//! Account conversation views retain the current result-reader and original source fences.
+use crate::{
+    access::{Database, Device, RequestTransaction, Scope},
+    api::{ApiError, invalid, reject_retired_scope},
+    task_read,
+};
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+    http::{HeaderMap, Method, StatusCode, Uri},
+};
+use serde_json::{Value, json};
+use sqlx::types::Json as SqlJson;
+use std::collections::HashMap;
+use uuid::Uuid;
+const MISSING: ApiError = ApiError(StatusCode::NOT_FOUND, "Auftrag nicht gefunden.");
+
+async fn begin(
+    db: &Database,
+    headers: &HeaderMap,
+    uri: &Uri,
+) -> Result<RequestTransaction, ApiError> {
+    reject_retired_scope(uri)?;
+    let mut tx = db.begin(headers, &Method::GET, Scope::Profile).await?;
+    crate::task_access::reader(&mut tx, db.origin(), uri).await?;
+    Ok(tx)
+}
+
+async fn result(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    origin: &str,
+    columns: task_read::Columns,
+) -> Result<Value, ApiError> {
+    let source:SqlJson<Value>=sqlx::query_scalar("SELECT jsonb_build_object('kind',kind,'context_ids',context_ids,'attachments',attachments,'media_file',media_file) FROM tasks WHERE id=$1 FOR SHARE")
+        .bind(id).fetch_optional(tx.connection()).await?.ok_or(MISSING)?;
+    if matches!(tx.session.device, Device::Mobile(_))
+        && matches!(
+            source.0["kind"].as_str(),
+            Some(
+                "photo_process"
+                    | "photo_analyze"
+                    | "photo_edit"
+                    | "photo_ocr"
+                    | "transcription"
+                    | "speech"
+                    | "radio_script"
+                    | "meeting_summary"
+            )
+        )
+        && (columns != task_read::Columns::List
+            || source.0["kind"]
+                .as_str()
+                .is_some_and(|kind| kind.starts_with("photo_")))
+        && !crate::mobile_events::task_sources(tx, &source.0).await?
+    {
+        return Err(ApiError(StatusCode::FORBIDDEN, task_read::DENIED));
+    }
+    let bound = task_read::result_area(tx, id, origin, "tasks").await?;
+    let root:Option<Uuid>=sqlx::query_scalar("SELECT root.id FROM tasks t JOIN tasks root ON root.id=t.conversation_id AND root.data_owner=t.data_owner WHERE t.id=$1")
+        .bind(id).fetch_optional(tx.connection()).await?;
+    if let Some(root) = root.filter(|root| *root != id) {
+        task_read::result_area(tx, root, origin, "tasks").await?;
+    }
+    let mut row = task_read::selected_row(tx, id, bound, columns).await?;
+    if root.is_none() {
+        row["conversation_title"] = Value::Null;
+    }
+    // The task row is held by the result fence; an absent root may not add metadata later.
+    task_read::result_area(tx, id, origin, "tasks").await?;
+    if let Some(references) = row["attachments"].as_array()
+        && let Some(inbox) = references.iter().find(|r| r["kind"] == "inbox")
+    {
+        let scope = &inbox["scope"];
+        let area = scope["area"].as_str().unwrap_or("");
+        let mut query = form_urlencoded::Serializer::new(String::new());
+        query.append_pair("app", "inbox");
+        if matches!(area, "mail" | "drafts") && scope["resource"].is_string() {
+            query.append_pair(
+                if area == "mail" { "mail" } else { "draft" },
+                scope["resource"].as_str().unwrap_or(""),
+            );
+        } else {
+            query.append_pair("area", area);
+        }
+        let public = references
+            .iter()
+            .filter(|r| r["kind"] != "inbox")
+            .cloned()
+            .collect::<Vec<_>>();
+        row["inbox_context"] =
+            json!({"title":inbox["title"],"url":format!("{}/?{}",origin,query.finish())});
+        row["attachments"] = json!(public);
+    }
+    Ok(row)
+}
+
+async fn optional_result(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    origin: &str,
+    columns: task_read::Columns,
+) -> Result<Option<Value>, ApiError> {
+    sqlx::query("SAVEPOINT task_candidate")
+        .execute(tx.connection())
+        .await?;
+    let value = result(tx, id, origin, columns).await;
+    let value = match value {
+        Ok(value) => Some(value),
+        Err(error) if matches!(error.0, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND) => {
+            sqlx::query("ROLLBACK TO SAVEPOINT task_candidate")
+                .execute(tx.connection())
+                .await?;
+            None
+        }
+        Err(error) => return Err(error),
+    };
+    sqlx::query("RELEASE SAVEPOINT task_candidate")
+        .execute(tx.connection())
+        .await?;
+    Ok(value)
+}
+
+pub(crate) async fn details(
+    State(db): State<Database>,
+    Path(id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = begin(&db, &headers, &uri).await?;
+    let id = id.parse().map_err(|_| invalid())?;
+    let row = result(&mut tx, id, db.origin(), task_read::Columns::Full).await?;
+    tx.commit().await?;
+    Ok(Json(row))
+}
+
+pub(crate) async fn list(
+    State(db): State<Database>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = begin(&db, &headers, &uri).await?;
+    let Query(params) =
+        Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid())?;
+    let limit = crate::project_collections::integer(
+        params.get("limit").map(String::as_str).unwrap_or("100"),
+    )?;
+    if !(1..=500).contains(&limit) {
+        return Err(invalid());
+    }
+    let include = crate::drive_edit::boolean(
+        &json!({"include":params.get("include_dismissed").map(String::as_str).unwrap_or("false")}),
+        "include",
+        None,
+    )?;
+    let mobile = matches!(tx.session.device, Device::Mobile(_));
+    let compose = matches!(&tx.session.device,Device::Desktop{app,..} if app=="compose");
+    let mut hidden = vec!["memory_learning"];
+    if mobile && !tx.session.capabilities.iter().any(|a| a == "media") {
+        hidden.extend(["transcription", "speech", "radio_script", "meeting_summary"]);
+    }
+    let mut result = Vec::new();
+    let mut cursor: Option<(bool, String, Uuid)> = None;
+    while result.len() < limit as usize {
+        let (active, created, id) = cursor
+            .as_ref()
+            .map(|(a, c, id)| (*a, c.as_str(), *id))
+            .unwrap_or((false, "1970-01-01T00:00:00Z", Uuid::nil()));
+        let rows:Vec<(Uuid,bool,String)>=sqlx::query_as("SELECT id,state NOT IN ('completed','failed','cancelled','interrupted') AS active,created::text FROM tasks WHERE NOT photo_background AND ($1 OR NOT dismissed) AND NOT kind=ANY($2) AND (NOT $3 OR (actor_id=lumen_uid() AND kind='text_transform' AND target='server' AND NOT tools_enabled)) AND ($4 OR (state NOT IN ('completed','failed','cancelled','interrupted'),created,id)<($5,$6::text::timestamptz,$7)) ORDER BY active DESC,created DESC,id DESC LIMIT $8")
+            .bind(include).bind(&hidden).bind(compose).bind(cursor.is_none()).bind(active).bind(created).bind(id).bind(limit.min(100)).fetch_all(tx.connection()).await?;
+        if rows.is_empty() {
+            break;
+        }
+        for (id, active, created) in rows {
+            cursor = Some((active, created, id));
+            if let Some(row) = optional_result(
+                &mut tx,
+                id,
+                db.origin(),
+                if mobile {
+                    task_read::Columns::List
+                } else {
+                    task_read::Columns::Full
+                },
+            )
+            .await?
+            {
+                result.push(row);
+            }
+            if result.len() == limit as usize {
+                break;
+            }
+        }
+    }
+    task_read::check_reader_area(&mut tx, db.origin(), "tasks").await?;
+    tx.commit().await?;
+    Ok(Json(json!(result)))
+}
+
+pub(crate) async fn conversations(
+    State(db): State<Database>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = begin(&db, &headers, &uri).await?;
+    let Query(params) =
+        Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid())?;
+    let mut after = params
+        .get("before")
+        .map(|s| s.parse::<Uuid>().map_err(|_| invalid()))
+        .transpose()?;
+    let mut items = Vec::new();
+    while items.len() < 6 {
+        let ids:Vec<Uuid>=sqlx::query_scalar("WITH latest AS (SELECT DISTINCT ON(conversation_id) id,conversation_id,data_owner,created FROM tasks WHERE kind='assistant' AND NOT dismissed ORDER BY conversation_id,created DESC,id DESC) SELECT latest.id FROM latest JOIN tasks root ON root.id=latest.conversation_id AND root.data_owner=latest.data_owner WHERE ($1::uuid IS NULL OR (latest.created,latest.id)<(SELECT created,id FROM tasks WHERE id=$1)) ORDER BY latest.created DESC,latest.id DESC LIMIT 6")
+            .bind(after).fetch_all(tx.connection()).await?;
+        if ids.is_empty() {
+            break;
+        }
+        for id in ids {
+            after = Some(id);
+            if let Some(row) =
+                optional_result(&mut tx, id, db.origin(), task_read::Columns::Conversation).await?
+                && row["kind"] == "assistant"
+            {
+                items.push(json!({"id":row["id"],"title":row["conversation_title"],"state":row["state"],"created":row["created"],"conversation_id":row["conversation_id"],"can_write":row["can_write"]}));
+            }
+            if items.len() == 6 {
+                break;
+            }
+        }
+    }
+    task_read::check_reader_area(&mut tx, db.origin(), "tasks").await?;
+    tx.commit().await?;
+    let next = if items.len() > 5 {
+        items[4]["id"].clone()
+    } else {
+        Value::Null
+    };
+    items.truncate(5);
+    Ok(Json(json!({"items":items,"next":next})))
+}
+
+pub(crate) async fn latest(
+    State(db): State<Database>,
+    Path(id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = begin(&db, &headers, &uri).await?;
+    let id: Uuid = id.parse().map_err(|_| invalid())?;
+    let latest:Uuid=sqlx::query_scalar("SELECT id FROM tasks WHERE conversation_id=$1 AND kind='assistant' AND NOT dismissed ORDER BY created DESC,id DESC LIMIT 1")
+        .bind(id).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Gespräch nicht gefunden."))?;
+    let row = result(&mut tx, latest, db.origin(), task_read::Columns::Full).await?;
+    if row["conversation_id"] != id.to_string()
+        || row["kind"] != "assistant"
+        || row["dismissed"] != false
+    {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Gespräch inzwischen geändert. Bitte neu laden.",
+        ));
+    }
+    tx.commit().await?;
+    Ok(Json(row))
+}
+
+const CHAIN: &str = "WITH RECURSIVE chain AS (SELECT id,parent_id,1 AS depth FROM tasks WHERE id=$1 UNION ALL SELECT t.id,t.parent_id,c.depth+1 FROM tasks t JOIN chain c ON t.id=c.parent_id WHERE c.depth<10) SELECT id,parent_id FROM chain ORDER BY id";
+pub(crate) async fn history(
+    State(db): State<Database>,
+    Path(id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = begin(&db, &headers, &uri).await?;
+    let id: Uuid = id.parse().map_err(|_| invalid())?;
+    result(&mut tx, id, db.origin(), task_read::Columns::Full).await?;
+    let identities: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(CHAIN)
+        .bind(id)
+        .fetch_all(tx.connection())
+        .await?;
+    for (id, _) in &identities {
+        task_read::result_area(&mut tx, *id, db.origin(), "tasks").await?;
+    }
+    let current: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(CHAIN)
+        .bind(id)
+        .fetch_all(tx.connection())
+        .await?;
+    if current != identities {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Gesprächsverlauf inzwischen geändert. Bitte neu laden.",
+        ));
+    }
+    let mut rows:Vec<SqlJson<Value>>=sqlx::query_scalar("WITH RECURSIVE chain AS (SELECT id,parent_id,prompt,result,state,history_snapshot,1 AS depth FROM tasks WHERE id=$1 UNION ALL SELECT t.id,t.parent_id,t.prompt,t.result,t.state,t.history_snapshot,c.depth+1 FROM tasks t JOIN chain c ON t.id=c.parent_id WHERE c.depth<10) SELECT to_jsonb(chain)-'depth' FROM chain ORDER BY depth DESC")
+        .bind(id).fetch_all(tx.connection()).await?;
+    let mut values = rows
+        .first()
+        .and_then(|r| r.0["history_snapshot"].as_array())
+        .cloned()
+        .unwrap_or_default();
+    for row in &mut rows {
+        row.0
+            .as_object_mut()
+            .ok_or_else(invalid)?
+            .remove("history_snapshot");
+        values.push(row.0.clone());
+    }
+    values = values.into_iter().rev().take(10).collect::<Vec<_>>();
+    values.reverse();
+    for (id, _) in identities {
+        task_read::result_area(&mut tx, id, db.origin(), "tasks").await?;
+    }
+    tx.commit().await?;
+    Ok(Json(json!(values)))
+}
+
+pub(crate) async fn activity(
+    State(db): State<Database>,
+    Path(id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = begin(&db, &headers, &uri).await?;
+    let id: Uuid = id.parse().map_err(|_| invalid())?;
+    result(&mut tx, id, db.origin(), task_read::Columns::Full).await?;
+    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'kind',kind,'created',created,'payload',payload) FROM events WHERE data_owner=(SELECT data_owner FROM tasks WHERE id=$1) AND payload->>'id'=$1::text AND kind LIKE 'task.%' ORDER BY id DESC LIMIT 30")
+        .bind(id).fetch_all(tx.connection()).await?;
+    result(&mut tx, id, db.origin(), task_read::Columns::Full).await?;
+    tx.commit().await?;
+    Ok(Json(json!(
+        rows.into_iter()
+            .map(|r| crate::file_read::public(r.0))
+            .collect::<Vec<_>>()
+    )))
+}

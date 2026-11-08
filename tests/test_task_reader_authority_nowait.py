@@ -70,7 +70,7 @@ def test_actual_mobile_revoke_returns_busy_before_revoke_gate_is_released(publis
     locked, release, reader_started = Event(), Event(), Event()
     pids = {}
     real_execute = psycopg.Connection.execute
-    query = 'SELECT device_id FROM sessions WHERE revoke_hash=%s FOR UPDATE'
+    query = 'SELECT id FROM users WHERE id=%s FOR UPDATE'
 
     def executing(db, statement, *args, **kwargs):
         cursor = real_execute(db, statement, *args, **kwargs)
@@ -97,7 +97,7 @@ def test_actual_mobile_revoke_returns_busy_before_revoke_gate_is_released(publis
     with ThreadPoolExecutor(max_workers=2) as pool:
         try:
             first = pool.submit(mobile.post, '/api/auth/mobile/revoke', json={'token': token})
-            assert locked.wait(5), 'Actual issued-token route must hold its real Session-U'
+            assert locked.wait(5), 'Actual issued-token route must hold its real Account-U'
             second = pool.submit(reader)
             assert reader_started.wait(5)
             deadline = monotonic() + 1

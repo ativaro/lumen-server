@@ -119,6 +119,8 @@ mod project_tasks;
 mod project_view;
 pub mod queue;
 mod reader_marks;
+mod task_access;
+mod task_api;
 mod task_read;
 mod telemetry;
 pub mod tool;

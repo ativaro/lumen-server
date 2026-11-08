@@ -108,7 +108,10 @@ async fn file(tx: &mut RequestTransaction, id: Uuid) -> Result<Option<Value>, Ap
         .bind(id).fetch_optional(tx.connection()).await?.map(|r|r.0))
 }
 
-async fn task_sources(tx: &mut RequestTransaction, task: &Value) -> Result<bool, ApiError> {
+pub(crate) async fn task_sources(
+    tx: &mut RequestTransaction,
+    task: &Value,
+) -> Result<bool, ApiError> {
     let Some(refs) = task["attachments"].as_array() else {
         return Ok(false);
     };
@@ -133,7 +136,10 @@ async fn task_sources(tx: &mut RequestTransaction, task: &Value) -> Result<bool,
         let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM files WHERE id=$1 AND purpose='user' AND current AND NOT trashed AND mime=ANY($2) AND lumen_photo_contains(data_owner,folder_id))")
             .bind(id).bind(crate::photo_catalog::mimes()).fetch_one(tx.connection()).await?;
         if !valid {
-            return Ok(false);
+            return Err(ApiError(
+                StatusCode::NOT_FOUND,
+                "Dieses Foto ist nicht mehr in Lumen Drive verfügbar.",
+            ));
         }
     }
     for reference in refs {
@@ -159,8 +165,17 @@ async fn task_sources(tx: &mut RequestTransaction, task: &Value) -> Result<bool,
                     };
                     let version:Option<i32>=sqlx::query_scalar("SELECT context_revision FROM tasks WHERE id=$1 AND kind='assistant' AND NOT dismissed AND state='completed'")
                         .bind(id).fetch_optional(tx.connection()).await?;
+                    if version.is_none() {
+                        return Err(ApiError(
+                            StatusCode::NOT_FOUND,
+                            "Der ausgewählte Gesprächsbeitrag ist nicht mehr freigegeben.",
+                        ));
+                    }
                     if version.map(i64::from) != reference["revision"].as_i64() {
-                        return Ok(false);
+                        return Err(ApiError(
+                            StatusCode::CONFLICT,
+                            "Der Gesprächsbeitrag wurde geändert. Bitte erneut auswählen.",
+                        ));
                     }
                 }
             }
@@ -201,7 +216,10 @@ async fn task_sources(tx: &mut RequestTransaction, task: &Value) -> Result<bool,
         if refs.iter().any(|r| {
             r["kind"] == "file" && identity(&r["id"]) == Some(id) && r["revision"] != row["version"]
         }) {
-            return Ok(false);
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Die gewählte Kontextdatei wurde geändert. Bitte erneut auswählen.",
+            ));
         }
         required.insert(file_area(&row));
     }
@@ -253,10 +271,13 @@ async fn resource(tx: &mut RequestTransaction, row: &Value) -> Result<Option<Val
         (s, Some(id)) if s.starts_with("task.") && has(tx, "tasks") => {
             let task:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('kind',kind,'context_ids',context_ids,'attachments',attachments,'media_file',media_file) FROM tasks WHERE id=$1")
                 .bind(id).fetch_optional(tx.connection()).await?;
-            if let Some(task) = task
-                && task_sources(tx, &task.0).await?
-            {
-                Some(if AUDIO.contains(&task.0["kind"].as_str().unwrap_or("")) {
+            if let Some(task) = task {
+                let visible = match task_sources(tx, &task.0).await {
+                    Ok(value) => value,
+                    Err(error) if error.0.is_client_error() => false,
+                    Err(error) => return Err(error),
+                };
+                visible.then_some(if AUDIO.contains(&task.0["kind"].as_str().unwrap_or("")) {
                     "media"
                 } else {
                     "tasks"

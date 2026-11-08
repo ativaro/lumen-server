@@ -45,8 +45,40 @@ pub(crate) async fn public_row(
     id: Uuid,
     bound: bool,
 ) -> Result<Value, ApiError> {
-    let row=sqlx::query_scalar::<_,Json<Value>>("SELECT to_jsonb(t)||jsonb_build_object('routine_name',r.name,'routine_enabled',r.enabled,'current_routine_revision',r.revision,'project_item_id',p.item_id,'project_item_title',i.title,'project_kind',i.kind,'can_write',lumen_data_role(t.data_owner) IN ('manager','editor'),'can_control',NOT $2 AND lumen_data_role(t.data_owner) IN ('manager','editor'),'conversation_title',root.title,'project_context',CASE WHEN pc.task_id IS NULL THEN NULL ELSE jsonb_build_object('id',pc.project_id,'revision',pc.project_revision,'title',pc.metadata->>'title','purpose',coalesce(pc.metadata->>'purpose','conversation')) END) FROM tasks t LEFT JOIN tasks root ON root.id=t.conversation_id AND root.data_owner=t.data_owner LEFT JOIN routines r ON r.id=t.routine_id LEFT JOIN project_runs p ON p.task_id=t.id LEFT JOIN project_items i ON i.id=p.item_id LEFT JOIN project_chat_contexts pc ON pc.task_id=t.id WHERE t.id=$1")
-        .bind(id).bind(bound).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Auftrag nicht gefunden."))?;
+    selected_row(tx, id, bound, Columns::Full).await
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Columns {
+    Full,
+    List,
+    Conversation,
+}
+
+pub(crate) async fn selected_row(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    bound: bool,
+    columns: Columns,
+) -> Result<Value, ApiError> {
+    let fields = match columns {
+        Columns::Full => "to_jsonb(t)",
+        Columns::List => {
+            "jsonb_build_object('id',t.id,'title',t.title,'state',t.state,'kind',t.kind,'revision',t.revision,'conversation_id',t.conversation_id)"
+        }
+        Columns::Conversation => {
+            "jsonb_build_object('id',t.id,'kind',t.kind,'state',t.state,'created',t.created,'conversation_id',t.conversation_id)"
+        }
+    };
+    let query = format!(
+        "SELECT {fields}||jsonb_build_object('routine_name',r.name,'routine_enabled',r.enabled,'current_routine_revision',r.revision,'project_item_id',p.item_id,'project_item_title',i.title,'project_kind',i.kind,'can_write',lumen_data_role(t.data_owner) IN ('manager','editor'),'can_control',NOT $2 AND lumen_data_role(t.data_owner) IN ('manager','editor'),'conversation_title',root.title,'project_context',CASE WHEN pc.task_id IS NULL THEN NULL ELSE jsonb_build_object('id',pc.project_id,'revision',pc.project_revision,'title',pc.metadata->>'title','purpose',coalesce(pc.metadata->>'purpose','conversation')) END) FROM tasks t LEFT JOIN tasks root ON root.id=t.conversation_id AND root.data_owner=t.data_owner LEFT JOIN routines r ON r.id=t.routine_id LEFT JOIN project_runs p ON p.task_id=t.id LEFT JOIN project_items i ON i.id=p.item_id LEFT JOIN project_chat_contexts pc ON pc.task_id=t.id WHERE t.id=$1"
+    );
+    let row = sqlx::query_scalar::<_, Json<Value>>(sqlx::AssertSqlSafe(query))
+        .bind(id)
+        .bind(bound)
+        .fetch_optional(tx.connection())
+        .await?
+        .ok_or(ApiError(StatusCode::NOT_FOUND, "Auftrag nicht gefunden."))?;
     let mut value = crate::file_read::public(row.0);
     if let Some(fields) = value.as_object_mut() {
         fields.remove("legacy_receipt_owner");
@@ -77,12 +109,21 @@ pub(crate) async fn check_reader(
     request: &mut RequestTransaction,
     origin: &str,
 ) -> Result<(), ApiError> {
+    check_reader_area(request, origin, "artifacts").await
+}
+
+pub(crate) async fn check_reader_area(
+    request: &mut RequestTransaction,
+    origin: &str,
+    area: &str,
+) -> Result<(), ApiError> {
     let (kind, device, csrf) = reader(request)?;
-    sqlx::query("SELECT lumen_lock_task_result_reader($1,$2,$3,$4,'artifacts')")
+    sqlx::query("SELECT lumen_lock_task_result_reader($1,$2,$3,$4,$5)")
         .bind(origin)
         .bind(kind)
         .bind(device)
         .bind(csrf)
+        .bind(area)
         .execute(request.connection())
         .await
         .map_err(|e| policy(e, DENIED))?;
@@ -93,22 +134,32 @@ pub(crate) async fn pdf(
     id: Uuid,
     origin: &str,
 ) -> Result<Option<Value>, ApiError> {
+    pdf_area(request, id, origin, "artifacts").await
+}
+
+async fn pdf_area(
+    request: &mut RequestTransaction,
+    id: Uuid,
+    origin: &str,
+    area: &str,
+) -> Result<Option<Value>, ApiError> {
     let (kind, device, csrf) = reader(request)?;
     Ok(sqlx::query_scalar::<_, Option<Json<Value>>>(
-        "SELECT lumen_read_compose_pdf_task($1,$2,$3,$4,$5,'artifacts')",
+        "SELECT lumen_read_compose_pdf_task($1,$2,$3,$4,$5,$6)",
     )
     .bind(id)
     .bind(origin)
     .bind(kind)
     .bind(device)
     .bind(csrf)
+    .bind(area)
     .fetch_one(request.connection())
     .await
     .map_err(|e| policy(e, DENIED))?
     .map(|v| v.0))
 }
 
-fn inbox_context(refs: &Value) -> Result<bool, ApiError> {
+pub(crate) fn inbox_context(refs: &Value) -> Result<bool, ApiError> {
     let invalid = || denied("Der gespeicherte Gesprächskontext ist ungültig.");
     let refs = refs.as_array().ok_or_else(invalid)?;
     if refs
@@ -162,6 +213,20 @@ pub(crate) async fn result(
     id: Uuid,
     origin: &str,
 ) -> Result<bool, ApiError> {
+    result_area(request, id, origin, "artifacts").await
+}
+
+pub(crate) async fn result_area(
+    request: &mut RequestTransaction,
+    id: Uuid,
+    origin: &str,
+    area: &str,
+) -> Result<bool, ApiError> {
+    if area == "tasks"
+        && matches!(&request.session.device, Device::Desktop { app, .. } if app != "compose")
+    {
+        return crate::task_access::bound(request, id, origin).await;
+    }
     let task = sqlx::query(
         "SELECT kind,target,tools_enabled,attachments,conversation_id FROM tasks WHERE id=$1",
     )
@@ -204,12 +269,12 @@ pub(crate) async fn result(
             {
                 return Err(denied("Ungültiges Inbox-Gespräch."));
             }
-            check_reader(request, origin).await?;
+            check_reader_area(request, origin, area).await?;
             return Ok(false);
         }
     }
     // No desktop app except Inbox can enter the generic file routes. Inbox cannot read task artifacts.
-    if matches!(request.session.device, Device::Desktop { .. }) {
+    if matches!(request.session.device, Device::Desktop { .. }) && area != "tasks" {
         return Err(denied(DENIED));
     }
     let code: bool = sqlx::query_scalar("SELECT lumen_lock_code_native_turn($1,false)")
@@ -242,8 +307,8 @@ pub(crate) async fn result(
                 ));
             }
         }
-        check_reader(request, origin).await?;
-        return Ok(false);
+        check_reader_area(request, origin, area).await?;
+        return Ok(area != "artifacts");
     }
     let audio: Option<i32> = sqlx::query_scalar("SELECT lumen_audio_task($1,false)")
         .bind(id)
@@ -257,24 +322,25 @@ pub(crate) async fn result(
         })?;
     if audio.is_some() {
         audio_sources(request, id).await?;
-        check_reader(request, origin).await?;
+        check_reader_area(request, origin, area).await?;
         let kind: String = sqlx::query_scalar("SELECT kind FROM tasks WHERE id=$1")
             .bind(id)
             .fetch_one(request.connection())
             .await?;
         return Ok(kind != "speech");
     }
-    if pdf(request, id, origin).await?.is_some() {
-        check_reader(request, origin).await?;
+    if pdf_area(request, id, origin, area).await?.is_some() {
+        check_reader_area(request, origin, area).await?;
         return Ok(true);
     }
     let (kind, device, csrf) = reader(request)?;
-    sqlx::query_scalar("SELECT lumen_lock_desktop_task_result($1,$2,$3,$4,$5,'artifacts')")
+    sqlx::query_scalar("SELECT lumen_lock_desktop_task_result($1,$2,$3,$4,$5,$6)")
         .bind(id)
         .bind(origin)
         .bind(kind)
         .bind(device)
         .bind(csrf)
+        .bind(area)
         .fetch_one(request.connection())
         .await
         .map_err(|e| policy(e, DENIED))
@@ -295,7 +361,10 @@ async fn audience(
     Ok(())
 }
 
-async fn audio_sources(request: &mut RequestTransaction, id: Uuid) -> Result<(), ApiError> {
+pub(crate) async fn audio_sources(
+    request: &mut RequestTransaction,
+    id: Uuid,
+) -> Result<(), ApiError> {
     let task = sqlx::query(
         "SELECT context_ids,attachments,data_owner::text AS owner FROM tasks WHERE id=$1",
     )

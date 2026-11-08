@@ -109,7 +109,7 @@ pub struct Session {
     pub capabilities: Vec<String>,
 }
 
-/// Profile is only for identity/logout; it is not authorization to read app data.
+/// Profile authenticates only; each caller must separately authorize access to app data.
 #[derive(Clone, Copy)]
 pub enum Scope<'a> {
     Profile,
