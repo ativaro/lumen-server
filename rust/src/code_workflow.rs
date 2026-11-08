@@ -216,8 +216,65 @@ async fn event_source(
                 return Err(changed());
             }
         }
-        // Remote calendar reads require their native source transport as well.
-        Some("calendar") => return Err(changed()),
+        Some("calendar") => {
+            principal.area(tx, "inbox").await?;
+            if proof["kind"] != "calendar" {
+                return Err(changed());
+            }
+            let id = identity(&chosen["calendar_id"])?;
+            let zone = jiff::tz::TimeZone::get(chosen["timezone"].as_str().unwrap_or("UTC"))
+                .map_err(|_| invalid())?;
+            let start = jiff::Timestamp::now()
+                .to_zoned(jiff::tz::TimeZone::UTC)
+                .date()
+                .checked_add(jiff::Span::new().days(-1))
+                .map_err(|_| invalid())?;
+            let end = start
+                .checked_add(jiff::Span::new().days(90))
+                .map_err(|_| invalid())?;
+            let (mut after, mut count, mut sample) = (None, 0, None);
+            loop {
+                let page = crate::calendar_read::read(tx, id, start, end, after, &zone).await?;
+                let items = page["items"].as_array().ok_or_else(changed)?;
+                count += items.len();
+                if count > 1000 {
+                    return Err(changed());
+                }
+                for value in items {
+                    let mut row = value.clone();
+                    row["uid"] = row["id"].clone();
+                    row["path"] = row["external"]["path"]
+                        .as_str()
+                        .map_or_else(|| row["id"].clone(), |s| json!(s));
+                    row["etag"] = row["external"]["etag"]
+                        .as_str()
+                        .map_or_else(|| json!(row["revision"].to_string()), |s| json!(s));
+                    // Event proofs encode database timestamps with Python's datetime spelling.
+                    for key in ["created", "updated"] {
+                        if let Some(value) = row[key].as_str() {
+                            row[key] = json!(value.replacen('T', " ", 1));
+                        }
+                    }
+                    if row["uid"] == chosen["sample"]["uid"]
+                        && row["start"] == chosen["sample"]["start"]
+                        && sample.replace(row).is_some()
+                    {
+                        return Err(changed());
+                    }
+                }
+                if page["next"].is_null() {
+                    break;
+                }
+                let next = identity(&page["next"])?;
+                if after == Some(next) {
+                    return Err(changed());
+                }
+                after = Some(next);
+            }
+            if proof["signature"] != json!(code_content::signature(&sample.ok_or_else(changed)?)) {
+                return Err(changed());
+            }
+        }
         _ => {
             if !proof.is_null() {
                 return Err(changed());
