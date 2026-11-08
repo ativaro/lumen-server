@@ -1,0 +1,286 @@
+//! Existing MCP OAuth envelopes, bounded refresh, no implicit authorization flow.
+use crate::{api::ApiError, mcp_frames, service_config};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use base64::Engine;
+use serde_json::{Value, json};
+use std::time::Duration;
+use uuid::Uuid;
+
+pub(crate) fn denied() -> ApiError {
+    ApiError(
+        StatusCode::CONFLICT,
+        "Bitte die MCP-Verbindung unter Dienstverbindungen erneut anmelden.",
+    )
+}
+pub(crate) async fn lock(id: Uuid) -> tokio::sync::MutexGuard<'static, ()> {
+    // Bound memory while serializing token rotation; no DB transaction remains open during network I/O.
+    static LOCKS: [tokio::sync::Mutex<()>; 64] = [const { tokio::sync::Mutex::const_new(()) }; 64];
+    LOCKS[(id.as_u128() % 64) as usize].lock().await
+}
+fn text(value: &Value) -> Result<&str, ApiError> {
+    value
+        .as_str()
+        .filter(|s| mcp_frames::text(s, 4096))
+        .ok_or_else(denied)
+}
+pub(crate) fn access(cfg: &Value, minimum_seconds: u8) -> Result<Option<String>, ApiError> {
+    let token = text(&cfg["oauth_data"]["tokens"]["access_token"])?;
+    match &cfg["oauth_data"]["expires_at"] {
+        Value::Null => Ok(Some(token.to_owned())),
+        Value::Number(number) => {
+            let expires = number
+                .as_f64()
+                .filter(|v| v.is_finite())
+                .ok_or_else(denied)?;
+            Ok(
+                (expires > jiff::Timestamp::now().as_second() as f64 + f64::from(minimum_seconds))
+                    .then(|| token.to_owned()),
+            )
+        }
+        _ => Err(denied()),
+    }
+}
+
+pub(crate) fn endpoint(cfg: &Value) -> Result<(String, String), ApiError> {
+    let data = &cfg["oauth_data"];
+    let url = if let Some(url) = data["metadata"]["token_endpoint"].as_str() {
+        url.to_owned()
+    } else {
+        let base = data["auth_server_url"]
+            .as_str()
+            .unwrap_or(cfg["origin"].as_str().ok_or_else(denied)?);
+        let mut url = reqwest::Url::parse(base).map_err(|_| denied())?;
+        url.set_path("/token");
+        url.set_query(None);
+        url.set_fragment(None);
+        url.to_string()
+    };
+    let offset = url.find("://").ok_or_else(denied)? + 3;
+    let end = url[offset..]
+        .find(['/', '?', '#'])
+        .map_or(url.len(), |v| offset + v);
+    let origin = url[..end].to_owned();
+    service_config::url(&url, &origin, false)?;
+    Ok((url, origin))
+}
+
+fn request(cfg: &Value) -> Result<(HeaderMap, String), ApiError> {
+    let data = &cfg["oauth_data"];
+    let client = &data["client"];
+    let id = text(&client["client_id"])?;
+    let token = text(&data["tokens"]["refresh_token"])?;
+    let mut pairs = vec![
+        ("grant_type".to_owned(), "refresh_token".to_owned()),
+        ("refresh_token".into(), token.into()),
+        ("client_id".into(), id.into()),
+    ];
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "content-type",
+        HeaderValue::from_static("application/x-www-form-urlencoded"),
+    );
+    headers.insert("accept-encoding", HeaderValue::from_static("identity"));
+    match client["token_endpoint_auth_method"]
+        .as_str()
+        .unwrap_or("none")
+    {
+        "none" => {}
+        "client_secret_post" => pairs.push((
+            "client_secret".into(),
+            text(&client["client_secret"])?.into(),
+        )),
+        "client_secret_basic" => {
+            const COMPONENT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+                .remove(b'-')
+                .remove(b'_')
+                .remove(b'.')
+                .remove(b'~');
+            let secret = text(&client["client_secret"])?;
+            let basic = format!(
+                "{}:{}",
+                percent_encoding::utf8_percent_encode(id, COMPONENT),
+                percent_encoding::utf8_percent_encode(secret, COMPONENT)
+            );
+            let value = format!(
+                "Basic {}",
+                base64::engine::general_purpose::STANDARD.encode(basic)
+            );
+            headers.insert(
+                "authorization",
+                HeaderValue::from_str(&value).map_err(|_| denied())?,
+            );
+        }
+        _ => return Err(denied()),
+    }
+    if data["resource"].is_object() {
+        let mut target = reqwest::Url::parse(text(&cfg["url"])?).map_err(|_| denied())?;
+        target.set_query(None);
+        target.set_fragment(None);
+        let mut resource = target.to_string().trim_end_matches('/').to_owned();
+        if let Some(value) = data["resource"]["resource"].as_str() {
+            let candidate = reqwest::Url::parse(value).map_err(|_| denied())?;
+            let base = candidate.path().trim_end_matches('/');
+            if candidate.origin() == target.origin()
+                && candidate.query().is_none()
+                && candidate.fragment().is_none()
+                && (target.path() == base
+                    || target
+                        .path()
+                        .strip_prefix(base)
+                        .is_some_and(|tail| tail.starts_with('/')))
+            {
+                resource = value.trim_end_matches('/').to_owned();
+            }
+        }
+        pairs.push(("resource".into(), resource));
+    }
+    Ok((
+        headers,
+        form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(pairs)
+            .finish(),
+    ))
+}
+
+fn rotated(cfg: &Value, value: &Value) -> Result<Value, ApiError> {
+    let token = text(&value["access_token"])?;
+    let token_type = match value.get("token_type") {
+        Some(value) => text(value)?,
+        None => "Bearer",
+    };
+    if !token_type.eq_ignore_ascii_case("bearer") {
+        return Err(denied());
+    }
+    let mut data = cfg["oauth_data"].clone();
+    let mut tokens = value
+        .as_object()
+        .ok_or_else(denied)?
+        .iter()
+        .filter(|(key, _)| {
+            [
+                "access_token",
+                "token_type",
+                "expires_in",
+                "refresh_token",
+                "scope",
+            ]
+            .contains(&key.as_str())
+        })
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect::<serde_json::Map<_, _>>();
+    tokens.insert("access_token".into(), json!(token));
+    tokens.insert("token_type".into(), json!("Bearer"));
+    for field in ["refresh_token", "scope"] {
+        if tokens.get(field).is_none_or(Value::is_null) {
+            if let Some(old) = data["tokens"].get(field) {
+                tokens.insert(field.into(), old.clone());
+            }
+        } else if !tokens[field].is_string() {
+            return Err(denied());
+        }
+    }
+    data["expires_at"] = match value.get("expires_in") {
+        None | Some(Value::Null) => Value::Null,
+        Some(number) => {
+            let seconds = number.as_i64().filter(|v| *v >= 0).ok_or_else(denied)?;
+            json!(
+                jiff::Timestamp::now()
+                    .as_second()
+                    .checked_add(seconds)
+                    .ok_or_else(denied)?
+            )
+        }
+    };
+    data["tokens"] = Value::Object(tokens);
+    Ok(data)
+}
+
+pub(crate) async fn refresh(cfg: &Value) -> Result<Value, ApiError> {
+    let (url, origin) = endpoint(cfg)?;
+    let (url, addresses) = service_config::target(&url, &origin, false).await?;
+    let (headers, body) = request(cfg)?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .retry(reqwest::retry::never())
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(20))
+        .resolve_to_addrs(url.host_str().ok_or_else(denied)?, &addresses)
+        .build()
+        .map_err(|_| denied())?;
+    let mut response = client
+        .post(url)
+        .headers(headers)
+        .body(body)
+        .send()
+        .await
+        .map_err(|_| denied())?;
+    if response.status() != StatusCode::OK
+        || response
+            .headers()
+            .get_all("content-encoding")
+            .iter()
+            .count()
+            > 1
+        || response
+            .headers()
+            .get("content-encoding")
+            .is_some_and(|v| v != "identity")
+    {
+        return Err(denied());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| denied())? {
+        if bytes.len() + chunk.len() > mcp_frames::LIMIT {
+            return Err(denied());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    rotated(cfg, &mcp_frames::json(&bytes).map_err(|_| denied())?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn refresh_body_and_rotation_keep_existing_envelope_contract() {
+        let cfg = json!({"url":"https://api.example/mcp?secret=hidden","origin":"https://api.example","oauth_data":{"client":{"client_id":"client +id","client_secret":"secret:/value","token_endpoint_auth_method":"client_secret_basic"},"resource":{"resource":"https://api.example"},"tokens":{"access_token":"old","refresh_token":"refresh","scope":"read"},"metadata":{"token_endpoint":"https://auth.example/token"}}});
+        let (headers, body) = request(&cfg).unwrap_or_else(|_| panic!("request"));
+        let pairs: std::collections::HashMap<_, _> = form_urlencoded::parse(body.as_bytes())
+            .into_owned()
+            .collect();
+        assert_eq!(pairs["resource"], "https://api.example");
+        assert!(!pairs.contains_key("client_secret"));
+        let encoded = headers["authorization"]
+            .to_str()
+            .unwrap()
+            .strip_prefix("Basic ")
+            .unwrap();
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .unwrap(),
+            b"client%20%2Bid:secret%3A%2Fvalue"
+        );
+        let refreshed = rotated(
+            &cfg,
+            &json!({"access_token":"new","token_type":"bearer","expires_in":3600}),
+        )
+        .unwrap_or_else(|_| panic!("rotated"));
+        assert_eq!(refreshed["tokens"]["refresh_token"], "refresh");
+        assert_eq!(refreshed["tokens"]["scope"], "read");
+        assert_eq!(refreshed["client"], cfg["oauth_data"]["client"]);
+        assert!(
+            access(&json!({"oauth_data":refreshed}), 30)
+                .unwrap_or_default()
+                .is_some()
+        );
+        assert!(
+            rotated(
+                &cfg,
+                &json!({"access_token":"bad\r\ninjection","token_type":"Bearer"})
+            )
+            .is_err()
+        );
+    }
+}

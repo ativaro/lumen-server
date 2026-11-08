@@ -1,6 +1,6 @@
 //! Selected read-only project tools use the same credential relay as ordinary MCP calls.
 use crate::{
-    access::{Database, Scope},
+    access::{Database, RequestTransaction, Scope},
     api::{ApiError, invalid},
     mcp_client::Client,
     mcp_grants as grants,
@@ -35,13 +35,13 @@ struct Watch {
     nonce: Option<Uuid>,
     selected: Mutex<Option<String>>,
 }
-async fn state(
+async fn checked(
     db: &Database,
     principal: &Principal,
     project: Uuid,
     id: Uuid,
     revision: Option<i64>,
-) -> Result<(Value, Value), ApiError> {
+) -> Result<(RequestTransaction, Value, Value), ApiError> {
     let mut tx = match principal {
         Principal::Session(headers) => {
             db.begin(headers, &Method::GET, Scope::Area("services"))
@@ -85,8 +85,63 @@ async fn state(
         ));
     }
     service_config::approved(&mut tx, row["origin"].as_str().ok_or_else(invalid)?).await?;
+    Ok((tx, row, cfg))
+}
+
+async fn state(
+    db: &Database,
+    principal: &Principal,
+    project: Uuid,
+    id: Uuid,
+    revision: Option<i64>,
+) -> Result<(Value, Value), ApiError> {
+    let (tx, row, cfg) = checked(db, principal, project, id, revision).await?;
     tx.commit().await?;
     Ok((row, cfg))
+}
+
+async fn oauth_token(
+    db: &Database,
+    principal: &Principal,
+    project: Uuid,
+    id: Uuid,
+    revision: i64,
+) -> Result<String, ApiError> {
+    let _rotation = crate::mcp_oauth_tokens::lock(id).await;
+    let (mut tx, row, cfg) = checked(db, principal, project, id, Some(revision)).await?;
+    if let Some(token) = crate::mcp_oauth_tokens::access(&cfg, 30)? {
+        tx.commit().await?;
+        return Ok(token);
+    }
+    let (_, origin) = crate::mcp_oauth_tokens::endpoint(&cfg)?;
+    service_config::approved(&mut tx, &origin).await?;
+    tx.commit().await?;
+    let authority = Arc::new(Watch {
+        db: db.clone(),
+        principal: principal.clone(),
+        project,
+        id,
+        revision,
+        nonce: None,
+        selected: Mutex::new(None),
+    });
+    let mut watch = crate::mcp_transport::Watch::new(authority);
+    let data = watch.wait(crate::mcp_oauth_tokens::refresh(&cfg)).await?;
+    let (mut tx, current, mut cfg) = checked(db, principal, project, id, Some(revision)).await?;
+    service_config::approved(&mut tx, &origin).await?;
+    if current["config_cipher"] != row["config_cipher"] {
+        return Err(grants::ended());
+    }
+    cfg["oauth_data"] = data;
+    let token =
+        crate::mcp_oauth_tokens::access(&cfg, 0)?.ok_or_else(crate::mcp_oauth_tokens::denied)?;
+    let changed=sqlx::query("UPDATE service_access SET config_cipher=$2 WHERE id=$1 AND config_cipher=$3 AND revision=$4 AND NOT revoked")
+        .bind(id).bind(service_config::encrypt(&cfg)?).bind(row["config_cipher"].as_str().ok_or_else(invalid)?).bind(revision as i32).execute(tx.connection()).await?.rows_affected();
+    if changed != 1 {
+        return Err(grants::ended());
+    }
+    tx.commit().await?;
+    Ok(token)
 }
 impl Authority for Watch {
     fn check(&self) -> BoxFuture<'_, Result<(), ApiError>> {
@@ -160,15 +215,7 @@ async fn observe(
             )
         } else {
             if cfg["oauth"] == true {
-                let token = cfg["oauth_data"]["tokens"]["access_token"]
-                    .as_str()
-                    .ok_or_else(grants::ended)?;
-                if cfg["oauth_data"]["expires_at"]
-                    .as_f64()
-                    .is_some_and(|v| v <= jiff::Timestamp::now().as_second() as f64 + 30.0)
-                {
-                    return Err(grants::ended());
-                }
+                let token = oauth_token(db, principal, project, id, revision).await?;
                 values.insert(
                     "authorization",
                     HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| invalid())?,

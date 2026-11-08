@@ -4,6 +4,7 @@ import json
 import socket
 import ssl
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from uuid import uuid4
@@ -15,7 +16,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID, ExtendedKeyUsageOID
 
 from test_auth import account
-from server import service_access
+from server import service_access, mcp_oauth
 from test_project_collections import create
 from test_rust_api import rust_server as rust_server, auth
 
@@ -38,13 +39,26 @@ def peer(request, monkeypatch, tmp_path):
     key_file.chmod(0o600)
     monkeypatch.setenv('SSL_CERT_FILE', str(ca_file))
     monkeypatch.setenv('LUMEN_SERVICE_KEY_FILE', str(tmp_path/'service-key'))
-    state = {'methods': [], 'mode': request.param, 'reflect': False}
+    state = {'methods': [], 'mode': request.param, 'reflect': False, 'refreshes': 0, 'reject_refresh': False}
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.1'
         def log_message(self, *_args):
             pass
         def do_POST(self):
+            if self.path == '/token':
+                from urllib.parse import parse_qs
+                body = parse_qs(self.rfile.read(int(self.headers['Content-Length'])).decode())
+                assert body['grant_type'] == ['refresh_token'] and body['refresh_token'] == ['synthetic-refresh']
+                assert body['client_id'] == ['synthetic-client']
+                state['refreshes'] += 1
+                payload = json.dumps({'error': 'invalid_grant', 'secret': 'synthetic-refresh'} if state['reject_refresh'] else {'access_token': 'synthetic-mcp-secret', 'expires_in': 3600}).encode()
+                self.send_response(400 if state['reject_refresh'] else 200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
             assert self.headers.get('Authorization') == 'Bearer synthetic-mcp-secret'
             value = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             method = value['method']
@@ -164,3 +178,31 @@ def test_signed_native_observation_executes_only_validated_read_tool(peer, rust_
     assert peer['methods'].count('tools/call') == before + 2
     response = rust_server.post('/api/internal/project-watch-mcp', headers={'Authorization': 'Bearer invalid'})
     assert response.status_code == 403
+
+
+def test_native_oauth_refresh_is_single_atomic_and_preserves_prior_scope(peer, rust_server):
+    owner, user, project, service = configured(peer)
+    updated = owner.post('/api/services/mcp', json=dict(id=service['id'], revision=service['revision'], title='Synthetic OAuth', oauth=True, headers={}, allow_tools=True))
+    assert updated.status_code == 200, updated.text
+    service = updated.json()
+    store = mcp_oauth.Storage(service['id'], user, service['revision'])
+    data = dict(tokens={'access_token': 'expired', 'token_type': 'Bearer', 'refresh_token': 'synthetic-refresh', 'scope': 'read'}, expires_at=time.time()-1,
+                client={'client_id': 'synthetic-client', 'token_endpoint_auth_method': 'none'},
+                metadata={'token_endpoint': peer['origin']+'/token'}, resource={'resource': peer['origin']})
+    store.write(data)
+    path = f"/api/projects/{project['id']}/watch/mcp/{service['id']}/tools"
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: rust_server.get(path, headers=auth(owner), timeout=10), range(2)))
+    assert [value.status_code for value in results] == [200, 200], [value.text for value in results]
+    assert peer['refreshes'] == 1
+    stored = store.read()
+    assert stored['tokens']['access_token'] == 'synthetic-mcp-secret'
+    assert stored['tokens']['refresh_token'] == 'synthetic-refresh' and stored['tokens']['scope'] == 'read'
+    assert stored['expires_at'] > time.time()+3000
+    peer['reject_refresh'] = True
+    store.write(data)
+    response = rust_server.get(path, headers=auth(owner), timeout=10)
+    assert response.status_code == 409, response.text
+    assert 'synthetic-refresh' not in response.text
+    assert store.read() == data

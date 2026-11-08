@@ -40,13 +40,13 @@ fn invalid() -> ApiError {
     error(StatusCode::BAD_REQUEST)
 }
 
-struct Watch {
+pub(crate) struct Watch {
     authority: Arc<dyn Authority>,
     deadline: Instant,
     next_check: Instant,
 }
 impl Watch {
-    fn new(authority: Arc<dyn Authority>) -> Self {
+    pub(crate) fn new(authority: Arc<dyn Authority>) -> Self {
         Self {
             authority,
             deadline: Instant::now() + Duration::from_secs(120),
@@ -73,7 +73,7 @@ impl Watch {
         }
         Ok(())
     }
-    async fn wait<T>(
+    pub(crate) async fn wait<T>(
         &mut self,
         future: impl std::future::Future<Output = Result<T, ApiError>>,
     ) -> Result<T, ApiError> {
