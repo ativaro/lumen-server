@@ -59,6 +59,18 @@ pub fn router(database: Database) -> Router {
     Router::new()
         .route("/readyz", get(ready))
         .route(
+            "/api/services",
+            get(crate::service_access::list).head(not_allowed),
+        )
+        .route(
+            "/api/services/{id}/unlock",
+            axum::routing::post(crate::service_access::unlock),
+        )
+        .route(
+            "/api/services/{id}",
+            axum::routing::delete(crate::service_access::revoke),
+        )
+        .route(
             "/api/notifications/{id}/reply",
             axum::routing::post(crate::notification_actions::reply),
         )

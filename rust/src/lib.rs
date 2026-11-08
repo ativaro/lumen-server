@@ -215,6 +215,7 @@ mod notification_delivery;
 mod notification_preferences;
 mod notification_sources;
 mod notifications;
+mod passwords;
 mod project_reminders;
 mod routines;
 
@@ -223,6 +224,7 @@ mod project_file_updates;
 mod project_findings;
 mod project_watch;
 mod project_watch_sources;
+mod service_access;
 mod service_config;
 
 mod project_question;
