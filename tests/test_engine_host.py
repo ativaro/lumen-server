@@ -93,7 +93,7 @@ def test_native_engine_host_builds_exact_private_profile_and_reaps(runtime, monk
 
 
 def test_native_engine_host_rejects_unbound_parent_before_process_start(runtime, monkeypatch):
-    process, value, root = host(runtime, monkeypatch, parent=1)
+    process, value, root = host(runtime, monkeypatch, parent=-1)
     process.wait(timeout=2)
     assert "error" in value and not list(root.rglob("environment.json"))
 
