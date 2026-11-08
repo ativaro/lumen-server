@@ -198,6 +198,7 @@ async fn scope(
 }
 
 pub(crate) async fn execute(
+    db: &crate::access::Database,
     call: &mut ToolCall,
     operation: Option<Uuid>,
     origin: &str,
@@ -221,7 +222,7 @@ pub(crate) async fn execute(
                 )
             });
             let mut value =
-                crate::project_watch::propose_personal(call, id, args.configuration).await?;
+                crate::project_watch::propose_personal(db, call, id, args.configuration).await?;
             value["review_url"] = json!(format!("/?app=home&observe_proposal={operation}"));
             Ok(value)
         }
@@ -287,7 +288,8 @@ pub(crate) async fn execute(
                 serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
             scope(call, Some(args.project_id), true, origin).await?;
             let mut value =
-                crate::project_watch::proposal(call, args.project_id, args.configuration).await?;
+                crate::project_watch::proposal(db, call, args.project_id, args.configuration)
+                    .await?;
             value["review_url"] = json!(format!(
                 "/?app=projects&project={}&watch_proposal={}",
                 args.project_id,

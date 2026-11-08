@@ -59,6 +59,10 @@ pub fn router(database: Database) -> Router {
     Router::new()
         .route("/readyz", get(ready))
         .route(
+            "/api/internal/source-proposal",
+            axum::routing::post(crate::tool::proposal),
+        )
+        .route(
             "/api/services/mcp/oauth/callback",
             get(crate::mcp_oauth::callback).head(not_allowed),
         )

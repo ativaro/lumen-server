@@ -148,13 +148,30 @@ struct ExternalSnapshots {
     values: std::collections::HashMap<String, crate::mcp_watch::Capture>,
     mail: std::collections::HashMap<String, crate::mail_watch::Capture>,
 }
+static EXTERNAL_READS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 impl ExternalSnapshots {
     async fn read(
         db: &Database,
-        headers: &HeaderMap,
+        principal: crate::mail_folders::Principal<'_>,
         project: Option<Uuid>,
         config: &WatchConfig,
     ) -> Result<Self, ApiError> {
+        // Keep connections available for permission checks while previews hold read locks.
+        let _slot = if config.enabled
+            && config
+                .source_ids
+                .iter()
+                .any(|v| matches!(v["kind"].as_str(), Some("inbox" | "mcp")))
+        {
+            Some(EXTERNAL_READS.try_acquire().map_err(|_| {
+                ApiError(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "Andere Quellen werden gerade geprüft. Bitte kurz erneut versuchen.",
+                )
+            })?)
+        } else {
+            None
+        };
         let mut values = std::collections::HashMap::new();
         let mut mail = std::collections::HashMap::new();
         if config.enabled {
@@ -165,11 +182,28 @@ impl ExternalSnapshots {
                 if values.contains_key(&selection.to_string()) {
                     return Err(invalid());
                 }
-                values.insert(
-                    selection.to_string(),
-                    crate::mcp_watch::capture(db, headers, project.ok_or_else(invalid)?, selection)
-                        .await?,
-                );
+                let captured = match principal {
+                    crate::mail_folders::Principal::Project(headers, _) => {
+                        crate::mcp_watch::capture(
+                            db,
+                            headers,
+                            project.ok_or_else(invalid)?,
+                            selection,
+                        )
+                        .await?
+                    }
+                    crate::mail_folders::Principal::Observation(actor, _) => {
+                        crate::mcp_watch::capture_actor(
+                            db,
+                            actor,
+                            project.ok_or_else(invalid)?,
+                            selection,
+                        )
+                        .await?
+                    }
+                    _ => return Err(invalid()),
+                };
+                values.insert(selection.to_string(), captured);
             }
         }
         if config.enabled {
@@ -177,10 +211,6 @@ impl ExternalSnapshots {
                 if mail.contains_key(&selection.to_string()) {
                     return Err(invalid());
                 }
-                let principal = match project {
-                    Some(project) => crate::mail_folders::Principal::Project(headers, project),
-                    None => crate::mail_folders::Principal::Personal(headers),
-                };
                 mail.insert(
                     selection.to_string(),
                     crate::mail_watch::capture(db, principal, selection, None, true, true).await?,
@@ -682,6 +712,7 @@ fn parse_config(mut value: Value) -> Result<WatchConfig, ApiError> {
 }
 
 pub(crate) async fn proposal(
+    db: &Database,
     call: &mut crate::access::ToolCall,
     project: Uuid,
     value: Value,
@@ -714,13 +745,17 @@ pub(crate) async fn proposal(
             }
         }
     }
-    preview(&mut call.request, project, config).await
+    let principal =
+        crate::mail_folders::Principal::Observation(call.request.session.id, Some(project));
+    preview(db, &mut call.request, project, config, principal).await
 }
 
 async fn preview(
+    db: &Database,
     tx: &mut RequestTransaction,
     project: Uuid,
     mut config: WatchConfig,
+    principal: crate::mail_folders::Principal<'_>,
 ) -> Result<Value, ApiError> {
     // Preview holds read locks; the originating desktop worker already guards this project.
     let row = project_collections::current(tx, project).await?;
@@ -737,7 +772,19 @@ async fn preview(
             "Mitdenken wurde inzwischen geändert. Bitte neu lesen.",
         ));
     }
-    let selected = selected_sources(tx, Some(project), &config, false, None, None).await?;
+    selected_sources(tx, Some(project), &config, true, None, None).await?;
+    let remote = tokio::time::timeout(
+        std::time::Duration::from_secs(35),
+        ExternalSnapshots::read(db, principal, Some(project), &config),
+    )
+    .await
+    .map_err(|_| {
+        ApiError(
+            StatusCode::GATEWAY_TIMEOUT,
+            "Die Quellen antworten nicht rechtzeitig.",
+        )
+    })??;
+    let selected = selected_sources(tx, Some(project), &config, false, Some(&remote), None).await?;
     config.source_ids = selected.ids;
     let sources = selected
         .sources
@@ -834,9 +881,11 @@ pub(crate) async fn read_proposal(
         crate::task_read::text(&mut tx, task, db.origin()).await?;
     }
     let result = preview(
+        &db,
         &mut tx,
         project,
         parse_config(saved.0["configuration"].clone())?,
+        crate::mail_folders::Principal::Project(&headers, project),
     )
     .await?;
     if result["snapshot"] != saved.0["snapshot"] {
@@ -1124,7 +1173,7 @@ pub(crate) async fn configure(
     let revision = project_collections::item_revision(&body.revision)?;
     crate::telemetry::owned_request(async move {
         let _slot=slot;
-        let mcp=tokio::time::timeout(std::time::Duration::from_secs(35),ExternalSnapshots::read(&db,&headers,Some(project),&body)).await.map_err(|_|ApiError(StatusCode::GATEWAY_TIMEOUT,"Die Quellen antworten nicht rechtzeitig."))??;
+        let mcp=tokio::time::timeout(std::time::Duration::from_secs(35),ExternalSnapshots::read(&db,crate::mail_folders::Principal::Project(&headers,project),Some(project),&body)).await.map_err(|_|ApiError(StatusCode::GATEWAY_TIMEOUT,"Die Quellen antworten nicht rechtzeitig."))??;
         let mut tx=project_collections::begin(&db,&headers,&method,&uri).await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))").bind(format!("watch:{}:{project}",tx.session.id)).execute(tx.connection()).await?;
         let row:Option<(Uuid,i32)>=sqlx::query_as("SELECT id,revision FROM routines WHERE project_id=$1 AND user_id=lumen_uid() AND watch_project FOR UPDATE").bind(project).fetch_optional(tx.connection()).await?;
@@ -1307,10 +1356,12 @@ fn personal_config(mut value: Value) -> Result<(String, WatchConfig), ApiError> 
 }
 
 async fn personal_preview(
+    db: &Database,
     tx: &mut RequestTransaction,
     id: Uuid,
     title: String,
     mut config: WatchConfig,
+    principal: crate::mail_folders::Principal<'_>,
 ) -> Result<Value, ApiError> {
     if !config.enabled {
         return Err(invalid());
@@ -1322,7 +1373,19 @@ async fn personal_preview(
             "Das Thema wurde inzwischen geändert.",
         ));
     }
-    let selected = selected_sources(tx, None, &config, false, None, None).await?;
+    selected_sources(tx, None, &config, true, None, None).await?;
+    let remote = tokio::time::timeout(
+        std::time::Duration::from_secs(35),
+        ExternalSnapshots::read(db, principal, None, &config),
+    )
+    .await
+    .map_err(|_| {
+        ApiError(
+            StatusCode::GATEWAY_TIMEOUT,
+            "Die Quellen antworten nicht rechtzeitig.",
+        )
+    })??;
+    let selected = selected_sources(tx, None, &config, false, Some(&remote), None).await?;
     config.source_ids = selected.ids;
     let mut value = serde_json::to_value(config).map_err(|_| invalid())?;
     let fields = value.as_object_mut().ok_or_else(invalid)?;
@@ -1340,12 +1403,14 @@ async fn personal_preview(
 }
 
 pub(crate) async fn propose_personal(
+    db: &Database,
     call: &mut crate::access::ToolCall,
     id: Uuid,
     value: Value,
 ) -> Result<Value, ApiError> {
     let (title, config) = personal_config(value)?;
-    personal_preview(&mut call.request, id, title, config).await
+    let principal = crate::mail_folders::Principal::Observation(call.request.session.id, None);
+    personal_preview(db, &mut call.request, id, title, config, principal).await
 }
 
 pub(crate) async fn personal_proposal(
@@ -1364,7 +1429,15 @@ pub(crate) async fn personal_proposal(
         .and_then(|s| s.parse().ok())
         .ok_or_else(invalid)?;
     let (title, config) = personal_config(saved.0["configuration"].clone())?;
-    let value = personal_preview(&mut tx, id, title, config).await?;
+    let value = personal_preview(
+        &db,
+        &mut tx,
+        id,
+        title,
+        config,
+        crate::mail_folders::Principal::Personal(&headers),
+    )
+    .await?;
     if value["snapshot"] != saved.0["snapshot"] {
         return Err(ApiError(
             StatusCode::CONFLICT,
@@ -1386,7 +1459,7 @@ pub(crate) async fn configure_personal(
     let (title, config) = personal_config(value)?;
     crate::telemetry::owned_request(async move {
         let _slot=slot;
-        let remote=tokio::time::timeout(std::time::Duration::from_secs(35),ExternalSnapshots::read(&db,&headers,None,&config)).await.map_err(|_|ApiError(StatusCode::GATEWAY_TIMEOUT,"Die Quellen antworten nicht rechtzeitig."))??;
+        let remote=tokio::time::timeout(std::time::Duration::from_secs(35),ExternalSnapshots::read(&db,crate::mail_folders::Principal::Personal(&headers),None,&config)).await.map_err(|_|ApiError(StatusCode::GATEWAY_TIMEOUT,"Die Quellen antworten nicht rechtzeitig."))??;
         let mut tx=personal_session(&db,&headers,&method).await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))").bind(format!("observation:{id}")).execute(tx.connection()).await?;
         let revision:Option<i32>=sqlx::query_scalar("SELECT revision FROM routines WHERE id=$1 AND user_id=lumen_uid() AND watch_project AND project_id IS NULL FOR UPDATE").bind(id).fetch_optional(tx.connection()).await?;

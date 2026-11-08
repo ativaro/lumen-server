@@ -275,6 +275,70 @@ def test_signed_native_observation_executes_only_validated_read_tool(peer, rust_
     assert response.status_code == 403
 
 
+@pytest.mark.usefixtures('vault_storage')
+def test_native_watch_proposal_uses_live_vault_grant(peer,rust_server,monkeypatch):
+    from server import assistant_tools
+    from rust_tool_fixture import running
+    from test_projects import save
+    owner,user,identity=vault_connection(peer,rust_server,monkeypatch)
+    project=create(owner)['id']
+    selected=owner.put('/api/services/mcp/'+identity+'/projects',json={'revision':1,'project_ids':[project],'allow_tools':True})
+    selected.raise_for_status()
+    renewal=rust_server.post('/api/services/mcp/'+identity+'/renew',headers=auth(owner)).json()
+    approved=rust_server.post('/api/services/mcp/requests/'+renewal['id']+'/approve',headers=auth(owner),json={'origin':peer['origin'],'url':peer['origin']+'/mcp','token_secret':'synthetic-mcp-secret'})
+    approved.raise_for_status()
+    root=owner.get('/api/projects/'+project).json()['project']
+    root=save(owner,project,root,goal='Notice selected service changes.').json()
+    task=running(owner,user);call=uuid4()
+    args={'project_id':project,'configuration':{'revision':0,'project_revision':root['revision'],'enabled':True,'prompt':'Notice real changes.','source_ids':[{'kind':'mcp','connection_id':identity,'tool':'read_state','arguments':{'limit':2}}]}}
+    value=assistant_tools.execute(task,'lumen_project_watch_propose',args,call,lambda:None)
+    assert value.get('active') is False,value
+    assert len(value['snapshot']['external'])==1
+    path=f'/api/projects/{project}/watch/proposals/{call}'
+    reviewed=rust_server.get(path,headers=auth(owner))
+    assert reviewed.status_code==200,reviewed.text
+    assert reviewed.json()['snapshot']==value['snapshot']
+    assert peer['methods'].count('tools/call')==2
+    assert rust_server.post('/api/internal/source-proposal').status_code==403
+    with connection() as db:
+        assert db.execute('SELECT count(*) n FROM routines WHERE project_id=%s',(project,)).fetchone()['n']==0
+    rust_server.delete('/api/services/mcp/'+identity+'/grant',headers=auth(owner)).raise_for_status()
+    assert rust_server.get(path,headers=auth(owner)).status_code in (403,409)
+    assert peer['methods'].count('tools/call')==2
+
+
+def test_source_proposals_bound_concurrency_and_reject_other_tools(peer,rust_server):
+    from concurrent.futures import ThreadPoolExecutor
+    from rust_tool_fixture import running,receipt
+    from test_projects import save
+    owner,user,project,service=configured(peer)
+    root=owner.get('/api/projects/'+project['id']).json()['project']
+    root=save(owner,project['id'],root,goal='Read actual selected state.').json()
+    args={'project_id':project['id'],'configuration':{'revision':0,'project_revision':root['revision'],'enabled':True,'prompt':'Notice change','source_ids':[{'kind':'mcp','connection_id':service['id'],'tool':'read_state','arguments':{'limit':2}}]}}
+    def ticket(name='lumen_project_watch_propose',arguments=args):
+        task=running(owner,user);identity=receipt(task,name,arguments)
+        value={'purpose':'source-proposal','task':str(task['id']),'call':str(identity),'generation':1}
+        return {'Authorization':'Bearer '+service_access.service_cipher().encrypt(json.dumps(value).encode()).decode()}
+    path='/api/internal/source-proposal'
+    blocked=ticket('lumen_project_create',{'title':'Must not run'})
+    assert rust_server.post(path,headers=blocked).status_code==403
+    peer['block_call']=True
+    headers=[ticket() for _ in range(3)]
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        pending=[executor.submit(rust_server.post,path,headers=header,timeout=10) for header in headers[:2]]
+        try:
+            deadline=time.monotonic()+3
+            while peer['methods'].count('tools/call')<2:
+                assert time.monotonic()<deadline
+                time.sleep(.01)
+            response=rust_server.post(path,headers=headers[2])
+            assert response.status_code==429,response.text
+        finally:
+            peer['call_release'].set()
+        assert [p.result(timeout=5).status_code for p in pending]==[200,200]
+    assert peer['methods'].count('tools/call')==2
+
+
 def test_native_oauth_refresh_is_single_atomic_and_preserves_prior_scope(peer, rust_server):
     owner, user, project, service = configured(peer)
     updated = owner.post('/api/services/mcp', json=dict(id=service['id'], revision=service['revision'], title='Synthetic OAuth', oauth=True, headers={}, allow_tools=True))

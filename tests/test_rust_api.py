@@ -19,7 +19,7 @@ from test_drive_sharing import create, grant, endpoint
 
 
 @pytest.fixture
-def rust_server(tmp_path, request):
+def rust_server(tmp_path, request,monkeypatch):
     url = rust_test_database_url()
     migrate()
     root = Path(__file__).resolve().parents[1]
@@ -57,6 +57,7 @@ def rust_server(tmp_path, request):
         client.rust_pid = lambda: process.pid
         try:
             wait_ready()
+            monkeypatch.setenv('LUMEN_VAULT_CONNECTOR_URL',str(client.base_url).rstrip('/'))
             yield client
         finally:
             process.send_signal(getattr(request, 'param', signal.SIGTERM))

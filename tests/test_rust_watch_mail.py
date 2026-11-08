@@ -90,6 +90,43 @@ def test_native_mail_activation_uses_live_sources_and_permissions(imap_server,ru
         assert db.execute('SELECT revision FROM routines WHERE id=%s',(identity,)).fetchone()['revision']==personal['revision']
 
 
+@pytest.mark.parametrize('personal',[False,True])
+def test_native_mail_proposal_reads_sources_before_review(imap_server,rust_server,monkeypatch,tmp_path,personal):
+    from test_projects import save
+    from test_rust_mail_body import mixed,leaf
+    from rust_tool_fixture import running
+    from server import assistant_tools
+    from server.db import connection
+    from uuid import uuid4
+    mixed(imap_server)
+    owner,user,cfg,_=mailbox(imap_server,monkeypatch,tmp_path)
+    selected={'kind':'inbox','account_id':cfg['id'],'folder':'INBOX'}
+    config={'revision':0,'enabled':True,'prompt':'Notice important mail changes.','source_ids':[selected],'quiet_start':0,'quiet_end':0}
+    task=running(owner,user)
+    if personal:
+        config['title']='Mail watch'
+        name='lumen_observation_propose';args={'configuration':config}
+    else:
+        project=collection(owner)['id']
+        root=owner.get('/api/projects/'+project).json()['project']
+        root=save(owner,project,root,goal='Notice changes in selected mail.').json()
+        config['project_revision']=root['revision']
+        name='lumen_project_watch_propose';args={'project_id':project,'configuration':config}
+    call=uuid4()
+    result=assistant_tools.execute(task,name,args,call,lambda:None)
+    assert result.get('active') is False,result
+    assert result['snapshot']['external'][0]['entries']
+    path='/api/observations/proposals/'+str(call) if personal else '/api/projects/'+project+'/watch/proposals/'+str(call)
+    reviewed=rust_server.get(path,headers=auth(owner))
+    assert reviewed.status_code==200,reviewed.text
+    assert reviewed.json()['snapshot']==result['snapshot']
+    with connection() as db:
+        assert db.execute('SELECT count(*) n FROM routines WHERE user_id=%s',(user['id'],)).fetchone()['n']==0
+    imap_server['body_parts']={'1':b'The selected message changed.'}
+    imap_server['bodystructure']=leaf('text/plain',imap_server['body_parts']['1'])
+    assert rust_server.get(path,headers=auth(owner)).status_code==409
+
+
 def test_snapshot_detects_changed_content_without_flag_noise(imap_server,rust_server,monkeypatch,tmp_path):
     import json
     from server import service_access

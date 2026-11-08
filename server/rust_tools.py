@@ -101,6 +101,28 @@ def _photo_diagnostics(raw, task):
 
 
 def _run(name, invocation, *, mode="tool"):
+    if mode == 'tool' and name in ('lumen_project_watch_propose','lumen_observation_propose'):
+        from .mcp_gateway import base_url
+        from .service_access import service_cipher
+        import httpx
+        ticket=service_cipher().encrypt(json.dumps(dict(purpose='source-proposal',**invocation)).encode()).decode()
+        try:
+            with httpx.Client(timeout=40,trust_env=False,follow_redirects=False) as client:
+                with client.stream('POST',base_url()+'/api/internal/source-proposal',headers={'Authorization':'Bearer '+ticket}) as response:
+                    raw=bytearray()
+                    for part in response.iter_bytes():
+                        if len(raw)+len(part)>1024*1024:
+                            raise HTTPException(502,'Die Quellenprüfung hat zu viele Daten geliefert.')
+                        raw.extend(part)
+                    value=json.loads(raw)
+                    if not isinstance(value,dict):raise ValueError('Invalid proposal response')
+                    if response.status_code != 200:
+                        detail=value.get('detail')
+                        if not isinstance(detail,str) or len(detail)>500:raise ValueError('Invalid proposal error')
+                        raise HTTPException(response.status_code if 400<=response.status_code<=599 else 503,detail)
+                    return value
+        except (httpx.HTTPError,ValueError):
+            raise HTTPException(503,'Die native Quellenprüfung ist vorübergehend nicht erreichbar.') from None
     binary = Path(os.environ.get("LUMEN_RUST_TOOL_BINARY", "/usr/local/bin/lumen-backend"))
     if not binary.is_absolute():
         raise RuntimeError("The native tool executable must be an absolute operator path")

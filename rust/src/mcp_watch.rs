@@ -285,11 +285,28 @@ pub(crate) async fn capture(
     project: Uuid,
     selection: &Value,
 ) -> Result<Capture, ApiError> {
+    capture_as(db, Principal::Session(headers.clone()), project, selection).await
+}
+
+pub(crate) async fn capture_actor(
+    db: &Database,
+    actor: Uuid,
+    project: Uuid,
+    selection: &Value,
+) -> Result<Capture, ApiError> {
+    capture_as(db, Principal::Actor(actor), project, selection).await
+}
+
+async fn capture_as(
+    db: &Database,
+    principal: Principal,
+    project: Uuid,
+    selection: &Value,
+) -> Result<Capture, ApiError> {
     let id = selection["connection_id"]
         .as_str()
         .and_then(|v| v.parse().ok())
         .ok_or_else(invalid)?;
-    let principal = Principal::Session(headers.clone());
     let (row, cfg) = state(db, &principal, project, id, None).await?;
     let revision = row["revision"].as_i64().ok_or_else(invalid)?;
     let nonce = if cfg["vault_ref"].is_object() {

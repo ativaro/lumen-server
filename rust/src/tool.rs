@@ -148,7 +148,28 @@ async fn execute(input: &[u8]) -> Result<Value, ApiError> {
         &std::env::var("LUMEN_ORIGIN").map_err(|_| invalid())?,
     )
     .await?;
-    let (mut call, operation) = authorize(&database, input).await?;
+    let result = execute_with(&database, input, false).await;
+    database.close().await;
+    result
+}
+
+async fn execute_with(
+    database: &Database,
+    input: &[u8],
+    proposals_only: bool,
+) -> Result<Value, ApiError> {
+    let (mut call, operation) = authorize(database, input).await?;
+    if proposals_only
+        && !matches!(
+            call.name.as_str(),
+            "lumen_project_watch_propose" | "lumen_observation_propose"
+        )
+    {
+        return Err(ApiError(
+            axum::http::StatusCode::FORBIDDEN,
+            "Dieser Aufruf ist kein Beobachtungsvorschlag.",
+        ));
+    }
     let result = match call.name.as_str() {
         "lumen_project_task_update"
         | "lumen_project_task_remind"
@@ -171,7 +192,7 @@ async fn execute(input: &[u8]) -> Result<Value, ApiError> {
         | "lumen_project_tasks"
         | "lumen_project_task_read"
         | "lumen_project_task_create" => {
-            crate::project_tool::execute(&mut call, operation, database.origin()).await?
+            crate::project_tool::execute(database, &mut call, operation, database.origin()).await?
         }
         "lumen_notes_read" => crate::note_tool::read(&mut call).await?,
         "lumen_notes_search" => crate::note_tool::search(&mut call).await?,
@@ -281,13 +302,51 @@ async fn execute(input: &[u8]) -> Result<Value, ApiError> {
             let (row, _) = call.file(args.id, database.origin()).await?;
             user_file(&row)?;
             let _slot = database.upload_slot()?;
-            crate::file_copy::copy_file(&database,&mut call.request,args.id,&json!({"operation_id":operation.ok_or_else(invalid)?,"revision":args.revision,"name":args.name,"folder_id":args.folder_id})).await?
+            crate::file_copy::copy_file(database,&mut call.request,args.id,&json!({"operation_id":operation.ok_or_else(invalid)?,"revision":args.revision,"name":args.name,"folder_id":args.folder_id})).await?
         }
         _ => return Err(invalid()),
     };
     call.finish().await?;
-    database.close().await;
     Ok(result)
+}
+
+pub(crate) async fn proposal(
+    axum::extract::State(database): axum::extract::State<Database>,
+    headers: axum::http::HeaderMap,
+) -> Result<axum::Json<Value>, ApiError> {
+    let denied = || {
+        ApiError(
+            axum::http::StatusCode::FORBIDDEN,
+            "Ungültiger Beobachtungsauftrag.",
+        )
+    };
+    let mut all = headers.get_all("authorization").iter();
+    let token = all
+        .next()
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .ok_or_else(denied)?;
+    if all.next().is_some() {
+        return Err(denied());
+    }
+    let mut value = crate::service_config::ticket(token, 60)?;
+    if value["purpose"] != "source-proposal" {
+        return Err(denied());
+    }
+    value.as_object_mut().ok_or_else(denied)?.remove("purpose");
+    let input = serde_json::to_vec(&value).map_err(|_| denied())?;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(38),
+        execute_with(&database, &input, true),
+    )
+    .await
+    .map_err(|_| {
+        ApiError(
+            axum::http::StatusCode::GATEWAY_TIMEOUT,
+            "Die Quellen antworten nicht rechtzeitig.",
+        )
+    })?
+    .map(axum::Json)
 }
 
 pub async fn run() -> std::io::Result<()> {
