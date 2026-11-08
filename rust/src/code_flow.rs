@@ -72,7 +72,11 @@ pub(crate) async fn start(
         ));
     }
     let steps=plan["nodes"].as_array().ok_or_else(invalid)?.iter().map(|_|json!({"state":"pending","input":"","output":"","error":"","task_id":null,"attempt":0})).collect::<Vec<_>>();
-    let mut value = json!({"plan":plan,"initial":input,"text":input,"pdf":false,"steps":steps});
+    let mut value = if plan["version"] == 3 {
+        crate::code_v3::initial(&plan, input)?
+    } else {
+        json!({"plan":plan,"initial":input,"text":input,"pdf":false,"steps":steps})
+    };
     if let Some((device, revision)) = proof.device {
         value["device_id"] = json!(device);
         value["desktop_code_revision"] = json!(revision);
@@ -136,7 +140,7 @@ async fn original(tx: &mut RequestTransaction, run: &Value) -> Result<(), ApiErr
     }
     Ok(())
 }
-async fn save(tx: &mut RequestTransaction, mut run: Value) -> Result<Value, ApiError> {
+pub(crate) async fn save(tx: &mut RequestTransaction, mut run: Value) -> Result<Value, ApiError> {
     let id = run["id"]
         .as_str()
         .and_then(|s| s.parse::<Uuid>().ok())
@@ -199,6 +203,9 @@ pub(crate) async fn advance(
             "Automationen werden gerade gewartet.",
         ));
     }
+    if run["value"]["plan"]["version"] == 3 {
+        return crate::code_v3::advance(db, tx, run, proof, action, prepared.map(|(_, v)| v)).await;
+    }
     let cursor = run["cursor"].as_u64().ok_or_else(invalid)? as usize;
     let node = run["value"]["plan"]["nodes"]
         .get(cursor)
@@ -206,22 +213,7 @@ pub(crate) async fn advance(
         .ok_or_else(invalid)?;
     if action == "cancel" {
         if !run["value"]["steps"][cursor]["task_id"].is_null() {
-            let task = child(tx, &run, &node).await?;
-            let id = task["id"]
-                .as_str()
-                .and_then(|v| v.parse::<Uuid>().ok())
-                .ok_or_else(invalid)?;
-            let changed:Option<Uuid>=sqlx::query_scalar("UPDATE tasks SET state='cancelled',revision=revision+1,updated=now() WHERE id=$1 AND state NOT IN ('completed','cancelled','failed','interrupted') RETURNING id").bind(id).fetch_optional(tx.connection()).await?;
-            if changed.is_some() {
-                let owner = crate::file_upload::Owner(tx.session.id, None);
-                crate::drive_edit::event(
-                    tx,
-                    &owner,
-                    "task.changed",
-                    json!({"id":id,"state":"cancelled"}),
-                )
-                .await?;
-            }
+            cancel_child(tx, &run, &node).await?;
         }
         run["state"] = json!("cancelled");
         return save(tx, run).await;
@@ -326,7 +318,7 @@ pub(crate) async fn advance(
             .execute(tx.connection())
             .await?;
         let output = match perform(db, tx, &mut run, &node, prepared.map(|(_, v)| v)).await {
-            Ok(output) => {
+            Ok((output, _)) => {
                 sqlx::query("RELEASE SAVEPOINT code_step")
                     .execute(tx.connection())
                     .await?;
@@ -365,7 +357,12 @@ fn token(run: &Value, node: &Value) -> Result<Uuid, ApiError> {
         .ok_or_else(invalid)?;
     Ok(Uuid::new_v5(
         &id,
-        node["id"].as_str().ok_or_else(invalid)?.as_bytes(),
+        if run["value"]["plan"]["version"] == 3 {
+            crate::code_tree::effect_key(node, &run["value"]["context"])?
+        } else {
+            node["id"].as_str().ok_or_else(invalid)?.to_owned()
+        }
+        .as_bytes(),
     ))
 }
 async fn audience(
@@ -406,17 +403,18 @@ async fn audience(
     Ok(())
 }
 
-async fn perform(
+pub(crate) async fn perform(
     db: &Database,
     tx: &mut RequestTransaction,
     run: &mut Value,
     node: &Value,
     prepared: Option<Result<Value, ApiError>>,
-) -> Result<String, ApiError> {
+) -> Result<(String, Value), ApiError> {
     let text = run["value"]["text"]
         .as_str()
         .ok_or_else(invalid)?
         .to_owned();
+    let mut effect = Value::Null;
     let output = match node["kind"].as_str().ok_or_else(invalid)? {
         "read_file" => {
             let value = prepared.ok_or_else(invalid)??;
@@ -541,6 +539,7 @@ async fn perform(
                 file,
             )
             .await?;
+            effect = json!({"kind":"save_file","id":token});
             format!("Datei gespeichert: {token}")
         }
         "save_note" => {
@@ -557,6 +556,7 @@ async fn perform(
                 true,
             )?;
             let (row, _) = crate::document_write::create_in(tx, body).await?;
+            effect = json!({"kind":"save_note","id":row["id"]});
             format!(
                 "Notiz gespeichert: {}",
                 row["id"].as_str().ok_or_else(invalid)?
@@ -593,6 +593,7 @@ async fn perform(
                 .bind(project)
                 .execute(tx.connection())
                 .await?;
+            effect = json!({"kind":"create_task","id":token,"project_id":project});
             format!("Aufgabe erstellt: {token}")
         }
         "notify" => {
@@ -600,7 +601,7 @@ async fn perform(
                 .as_str()
                 .and_then(|s| s.parse::<Uuid>().ok())
                 .ok_or_else(invalid)?;
-            let token = Uuid::new_v5(&id, node["id"].as_str().ok_or_else(invalid)?.as_bytes());
+            let token = token(run, node)?;
             let key = format!("code-notify:{token}");
             let body = text.chars().take(2000).collect::<String>();
             let prefs = notification_delivery::settings(tx).await?;
@@ -618,14 +619,19 @@ async fn perform(
                 &prefs,
             )
             .await?;
+            effect = json!({"kind":"notify","id":token});
             "Benachrichtigung gespeichert.".into()
         }
         _ => return Err(invalid()),
     };
-    Ok(output)
+    Ok((output, effect))
 }
 
-async fn child(tx: &mut RequestTransaction, run: &Value, node: &Value) -> Result<Value, ApiError> {
+pub(crate) async fn child(
+    tx: &mut RequestTransaction,
+    run: &Value,
+    node: &Value,
+) -> Result<Value, ApiError> {
     let cursor = run["cursor"].as_u64().ok_or_else(invalid)? as usize;
     let id = run["value"]["steps"][cursor]["task_id"]
         .as_str()
@@ -645,7 +651,11 @@ async fn child(tx: &mut RequestTransaction, run: &Value, node: &Value) -> Result
     let key = format!(
         "block:{}:{}:{}",
         run["id"].as_str().ok_or_else(invalid)?,
-        node["id"].as_str().ok_or_else(invalid)?,
+        if run["value"]["plan"]["version"] == 3 {
+            crate::code_tree::effect_key(node, &run["value"]["context"])?
+        } else {
+            node["id"].as_str().ok_or_else(invalid)?.into()
+        },
         run["value"]["steps"][cursor]["attempt"]
             .as_i64()
             .ok_or_else(invalid)?
@@ -664,4 +674,28 @@ async fn child(tx: &mut RequestTransaction, run: &Value, node: &Value) -> Result
         ));
     }
     Ok(task)
+}
+
+pub(crate) async fn cancel_child(
+    tx: &mut RequestTransaction,
+    run: &Value,
+    node: &Value,
+) -> Result<(), ApiError> {
+    let task = child(tx, run, node).await?;
+    let id = task["id"]
+        .as_str()
+        .and_then(|v| v.parse::<Uuid>().ok())
+        .ok_or_else(invalid)?;
+    let changed:Option<Uuid>=sqlx::query_scalar("UPDATE tasks SET state='cancelled',revision=revision+1,updated=now() WHERE id=$1 AND state NOT IN ('completed','cancelled','failed','interrupted') RETURNING id").bind(id).fetch_optional(tx.connection()).await?;
+    if changed.is_some() {
+        let owner = crate::file_upload::Owner(tx.session.id, None);
+        crate::drive_edit::event(
+            tx,
+            &owner,
+            "task.changed",
+            json!({"id":id,"state":"cancelled"}),
+        )
+        .await?;
+    }
+    Ok(())
 }

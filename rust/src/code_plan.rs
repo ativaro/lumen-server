@@ -15,12 +15,13 @@ pub(crate) fn parse(raw: &str) -> Result<Value, ApiError> {
     }
     let plan: Value = serde_json::from_str(raw).map_err(|_| invalid())?;
     let object = plan.as_object().ok_or_else(invalid)?;
-    if object.len() != 2 || plan["version"] != 2 {
+    let typed = plan["version"] == 3;
+    if object.len() != 2 || !matches!(plan["version"].as_i64(), Some(2 | 3)) {
         return Err(invalid());
     }
     let nodes = plan["nodes"]
         .as_array()
-        .filter(|v| (2..=14).contains(&v.len()))
+        .filter(|v| (2..=if typed { 60 } else { 14 }).contains(&v.len()))
         .ok_or_else(invalid)?;
     let mut ids = HashSet::new();
     let mut read = false;
@@ -40,11 +41,30 @@ pub(crate) fn parse(raw: &str) -> Result<Value, ApiError> {
                 | "save_note"
                 | "create_task"
                 | "notify"
-        ) || (index == 0) != (kind == "manual")
+        ) && !(typed
+            && matches!(
+                kind,
+                "condition"
+                    | "choose"
+                    | "ai_check"
+                    | "for_each"
+                    | "end_each"
+                    | "delay"
+                    | "filter_text"
+                    | "project_note"
+                    | "mail_action"
+                    | "agent"
+                    | "tool"
+            ))
+            || (index == 0) != (kind == "manual")
         {
             return Err(invalid());
         }
-        for (key, limit) in [("id", 32), ("title", 160), ("config", 4096)] {
+        for (key, limit) in [
+            ("id", 32),
+            ("title", 160),
+            ("config", if typed { 12000 } else { 4096 }),
+        ] {
             let value = node[key].as_str().ok_or_else(invalid)?;
             if value.chars().count() > limit
                 || value.contains('\0')
@@ -63,12 +83,25 @@ pub(crate) fn parse(raw: &str) -> Result<Value, ApiError> {
             return Err(invalid());
         }
         read |= kind == "read_file";
-        if kind == "if_pdf" && (!read || !nodes[index + 1..].iter().any(|v| v["kind"] == "notify"))
+        if !typed
+            && kind == "if_pdf"
+            && (!read || !nodes[index + 1..].iter().any(|v| v["kind"] == "notify"))
         {
             return Err(invalid());
         }
     }
-    if crate::file_upload::python_json(&plan).chars().count() > 30000 {
+    if typed {
+        crate::code_tree::validate(nodes)?;
+        if serde_json::to_vec(&plan).map_err(|_| invalid())?.len() > 30000 {
+            return Err(invalid());
+        }
+    }
+    if !typed
+        && crate::file_upload::python_ascii(&crate::file_upload::python_json(&plan))
+            .chars()
+            .count()
+            > 30000
+    {
         return Err(invalid());
     }
     Ok(plan)
@@ -89,52 +122,13 @@ pub(crate) async fn labels(
     for node in plan["nodes"].as_array().ok_or_else(invalid)? {
         let text = node["config"].as_str().ok_or_else(invalid)?;
         let label = match node["kind"].as_str().ok_or_else(invalid)? {
-            "read_file" => {
-                let value = config(node)?;
-                if value.as_object().is_none_or(|v| {
-                    v.keys()
-                        .any(|k| !["id", "kind", "revision", "mode"].contains(&k.as_str()))
-                }) {
-                    return Err(invalid());
-                }
-                let kind = value["kind"]
-                    .as_str()
-                    .filter(|v| matches!(*v, "file" | "note"))
-                    .ok_or_else(invalid)?;
-                if value
-                    .get("mode")
-                    .is_some_and(|v| v != "copy" && v != "reference")
-                {
-                    return Err(invalid());
-                }
-                let revision = value["revision"]
-                    .as_i64()
-                    .filter(|v| *v > 0)
-                    .ok_or_else(invalid)?;
-                let id = value["id"]
-                    .as_str()
-                    .and_then(|s| s.parse::<Uuid>().ok())
-                    .ok_or_else(invalid)?;
-                principal.source(tx, kind, id).await?;
-                let row = crate::project_source::check(
-                    tx,
-                    None,
-                    &crate::project_source::Source {
-                        id,
-                        kind: kind.into(),
-                        revision: json!(revision),
-                    },
-                    revision,
-                )
-                .await?;
-                format!(
-                    "{} · v{revision}",
-                    row[if kind == "file" { "name" } else { "title" }]
-                        .as_str()
-                        .ok_or_else(invalid)?
-                )
+            "manual" if plan["version"] == 3 && config(node)?["kind"] == "file" => {
+                source_label(tx, &config(node)?["ref"], principal, true).await?
             }
-            "ai" if text.trim().is_empty() => return Err(invalid()),
+            "read_file" => {
+                source_label(tx, &config(node)?, principal, plan["version"] == 3).await?
+            }
+            "ai" | "ai_check" | "agent" if text.trim().is_empty() => return Err(invalid()),
             "create_task" => {
                 let value = config(node)?;
                 if value.as_object().is_none_or(|v| v.len() != 2) {
@@ -196,6 +190,55 @@ pub(crate) async fn labels(
     Ok(labels)
 }
 
+async fn source_label(
+    tx: &mut RequestTransaction,
+    value: &Value,
+    principal: Principal,
+    typed: bool,
+) -> Result<String, ApiError> {
+    if value.as_object().is_none_or(|v| {
+        v.keys()
+            .any(|k| !["id", "kind", "revision", "mode"].contains(&k.as_str()))
+    }) {
+        return Err(invalid());
+    }
+    let kind = value["kind"]
+        .as_str()
+        .filter(|v| matches!(*v, "file" | "note") || typed && *v == "conversation")
+        .ok_or_else(invalid)?;
+    if value
+        .get("mode")
+        .is_some_and(|v| v != "copy" && v != "reference")
+    {
+        return Err(invalid());
+    }
+    let revision = value["revision"]
+        .as_i64()
+        .filter(|v| *v > 0)
+        .ok_or_else(invalid)?;
+    let id = value["id"]
+        .as_str()
+        .and_then(|v| v.parse::<Uuid>().ok())
+        .ok_or_else(invalid)?;
+    principal.source(tx, kind, id).await?;
+    let row = crate::project_source::check(
+        tx,
+        None,
+        &crate::project_source::Source {
+            id,
+            kind: kind.into(),
+            revision: json!(revision),
+        },
+        revision,
+    )
+    .await?;
+    Ok(format!(
+        "{} · v{revision}",
+        row[if kind == "file" { "name" } else { "title" }]
+            .as_str()
+            .ok_or_else(invalid)?
+    ))
+}
 #[cfg(test)]
 mod tests {
     use super::*;

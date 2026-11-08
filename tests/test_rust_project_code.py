@@ -295,3 +295,157 @@ def test_native_project_ai_step_keeps_device_and_worker_authority(rust_server,ki
     from fastapi import HTTPException
     with pytest.raises(HTTPException) as denied,connection(user['id']) as db:task_guard(db,child)
     assert denied.value.status_code==403
+
+
+@pytest.mark.parametrize('matches',[False,True])
+def test_native_typed_project_flow_conditions_and_notification(reader,matches):
+    import json
+    from test_code_block_v3 import plan,node
+    rust=reader[0];owner,user=account();project=collection(owner)['id'];item=task(owner,project)
+    definition=plan({'kind':'text','text':'Straße'},node('condition',{'field':'text','op':'contains','value':'STRASSE' if matches else 'absent'}),node('notify'))
+    entry=owner.post('/api/code-library',json={'kind':'automation','title':'Typed flow','definition':{'flow':json.dumps(definition)}})
+    entry.raise_for_status();entry=entry.json()
+    item=edit(owner,project,item,code_entry_id=entry['id'],code_revision=entry['revision']).json()
+    path=f'/api/project-collections/{project}/tasks/{item["id"]}/action'
+    body={'revision':item['revision'],'request_id':str(uuid4())}
+    r=rust.post(path,headers=auth(owner),json=body)
+    assert r.status_code==200,r.text
+    run=r.json()['run'];assert run['value']['initial']==''
+    assert owner.post(path,json=body).json()['run']['id']==run['id']
+    for _ in range(3 if matches else 2):
+        r=rust.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'next'})
+        assert r.status_code==200,r.text
+        run=r.json()['run'];assert run['state']!='failed',[s['error'] for s in run['value']['steps'] if s['error']]
+    assert run['state']=='completed'
+    assert run['value']['context']['condition']==matches
+    assert rust.get(path,headers=auth(owner)).json()==owner.get(path).json()
+    with connection(user['id']) as db:
+        notices=db.execute("SELECT body FROM notifications WHERE source_key LIKE 'code-notify:%%'").fetchall()
+        assert len(notices)==int(matches)
+        if matches:assert notices[0]['body']=='Straße'
+
+
+def test_native_typed_loop_keeps_distinct_receipts_and_checkpoints(rust_server):
+    import json
+    from test_code_block_v3 import plan,node
+    owner,user=account();project=collection(owner)['id'];item=task(owner,project)
+    approval=node('approval');save=node('save_note','Loop item');end=node('end_each')
+    loop=node('for_each',{'nodes':[approval['id'],save['id']],'end':end['id']});end['config']=loop['id']
+    definition=plan({'kind':'text','text':'Alpha\nBeta'},loop,approval,save,end,node('delay','0'),node('notify'))
+    r=owner.post('/api/code-library',json={'kind':'automation','title':'Loop','definition':{'flow':json.dumps(definition)}});r.raise_for_status();entry=r.json()
+    item=edit(owner,project,item,code_entry_id=entry['id'],code_revision=entry['revision']).json()
+    path=f'/api/project-collections/{project}/tasks/{item["id"]}/action'
+    r=rust_server.post(path,headers=auth(owner),json={'revision':item['revision'],'request_id':str(uuid4())});assert r.status_code==200,r.text
+    run=r.json()['run'];approvals=0
+    for _ in range(20):
+        command='approve' if run['state']=='waiting_approval' else 'next'
+        approvals+=command=='approve'
+        r=rust_server.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':command})
+        assert r.status_code==200,r.text
+        run=r.json()['run'];assert run['state']!='failed',[s['error'] for s in run['value']['steps'] if s['error']]
+        if run['state']=='completed':break
+    assert run['state']=='completed' and approvals==2
+    assert run['value']['text']=='Alpha\nBeta'
+    with connection(user['id']) as db:
+        notes=db.execute("SELECT body FROM documents WHERE title='Loop item' ORDER BY body").fetchall()
+        assert [v['body'] for v in notes]==['Alpha','Beta']
+        assert db.execute("SELECT count(*) n FROM notifications WHERE kind='decision' AND NOT resolved").fetchone()['n']==0
+    history=run['value']['loops'][loop['id']]['history']
+    assert len(history)==2
+    assert history[0]['steps'][1]['effect']['id']!=history[1]['steps'][1]['effect']['id']
+
+
+def test_native_typed_ai_result_is_validated_before_conditions(rust_server):
+    import json
+    from test_code_block_v3 import plan,node
+    owner,user=account();project=collection(owner)['id'];item=task(owner,project)
+    definition=plan({'kind':'text','text':'Original'},node('ai_check','Check the provided facts.'),node('condition',{'field':'matched','op':'equals','value':True}),node('notify'))
+    entry=owner.post('/api/code-library',json={'kind':'automation','title':'AI check','definition':{'flow':json.dumps(definition)}}).json()
+    item=edit(owner,project,item,code_entry_id=entry['id'],code_revision=entry['revision']).json()
+    path=f'/api/project-collections/{project}/tasks/{item["id"]}/action'
+    r=rust_server.post(path,headers=auth(owner),json={'revision':item['revision'],'request_id':str(uuid4())});assert r.status_code==200,r.text
+    run=r.json()['run']
+    def advance(action='next'):
+        nonlocal run
+        r=rust_server.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':action});assert r.status_code==200,r.text
+        run=r.json()['run'];return run
+    advance();advance();child=run['value']['steps'][1]['task_id'];assert child
+    with connection(user['id']) as db:db.execute("UPDATE tasks SET state='completed',result=%s WHERE id=%s",('{"text":"bad","matched":"yes"}',child))
+    assert advance()['state']=='failed'
+    advance('resume');advance();new=run['value']['steps'][1]['task_id'];assert new!=child
+    with connection(user['id']) as db:db.execute("UPDATE tasks SET state='completed',result=%s WHERE id=%s",('```json\n{"text":"Checked","matched":true}\n```',new))
+    advance();advance();assert advance()['state']=='completed'
+    with connection(user['id']) as db:assert db.execute("SELECT body FROM notifications WHERE source_key LIKE 'code-notify:%%'").fetchone()['body']=='Checked'
+
+
+def test_native_typed_run_stops_at_execution_budget(rust_server):
+    import json
+    from test_code_block_v3 import plan,node
+    owner,user=account();project=collection(owner)['id'];item=task(owner,project)
+    entry=owner.post('/api/code-library',json={'kind':'automation','title':'Bounded run','definition':{'flow':json.dumps(plan({'kind':'text','text':'Do not run'},node('notify')))}}).json()
+    item=edit(owner,project,item,code_entry_id=entry['id'],code_revision=entry['revision']).json()
+    path=f'/api/project-collections/{project}/tasks/{item["id"]}/action'
+    r=rust_server.post(path,headers=auth(owner),json={'revision':item['revision'],'request_id':str(uuid4())});assert r.status_code==200,r.text
+    run=r.json()['run']
+    with connection(user['id']) as db:db.execute("UPDATE code_block_runs SET value=jsonb_set(value,'{executions}','1000') WHERE id=%s",(run['id'],))
+    r=rust_server.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'next'})
+    assert r.status_code==200,r.text
+    assert r.json()['run']['state']=='failed'
+    assert '1.000' in r.json()['run']['value']['steps'][0]['error']
+    with connection(user['id']) as db:
+        assert db.execute('SELECT count(*) n FROM tasks').fetchone()['n']==0
+        assert db.execute("SELECT count(*) n FROM notifications WHERE source_key LIKE 'code-notify:%%'").fetchone()['n']==0
+
+
+def test_native_typed_branch_executes_only_selected_path(rust_server):
+    import json
+    from test_code_block_v3 import plan,node
+    owner,user=account();project=collection(owner)['id'];item=task(owner,project)
+    yes=node('save_note','Selected');no=node('save_note','Other case');fallback=node('save_note','Otherwise')
+    choice=node('choose',{'cases':[{'when':{'field':'text','op':'contains','value':'Alpha'},'nodes':[yes['id']]},{'when':{'field':'text','op':'contains','value':'Beta'},'nodes':[no['id']]}],'otherwise':[fallback['id']]})
+    definition=plan({'kind':'text','text':'Alpha'},choice,yes,no,fallback,node('notify'))
+    entry=owner.post('/api/code-library',json={'kind':'automation','title':'Choose','definition':{'flow':json.dumps(definition)}}).json()
+    item=edit(owner,project,item,code_entry_id=entry['id'],code_revision=entry['revision']).json()
+    path=f'/api/project-collections/{project}/tasks/{item["id"]}/action'
+    r=rust_server.post(path,headers=auth(owner),json={'revision':item['revision'],'request_id':str(uuid4())});assert r.status_code==200,r.text
+    run=r.json()['run']
+    for _ in range(4):
+        r=rust_server.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'next'});assert r.status_code==200,r.text
+        run=r.json()['run'];assert run['state']!='failed',[s['error'] for s in run['value']['steps'] if s['error']]
+    assert run['state']=='completed' and run['value']['context']['branch']=='Text enthält Alpha'
+    assert run['value']['steps'][3]['state']==run['value']['steps'][4]['state']=='skipped'
+    with connection(user['id']) as db:assert [r['title'] for r in db.execute('SELECT title FROM documents').fetchall()]==['Selected']
+
+
+@pytest.mark.parametrize('revoke',[False,True])
+def test_native_typed_file_source_is_rechecked_before_output(reader,revoke):
+    import json
+    from test_code_block_v3 import plan,node
+    rust=reader[0];owner,user=account();project=collection(owner)['id'];item=task(owner,project)
+    file=owner.post('/api/files',files={'file':('source.txt',b'Typed source 578','text/plain')}).json()
+    reference={'id':file['id'],'kind':'file','revision':file['version'],'mode':'reference'}
+    definition=plan({'kind':'file','ref':reference},node('save_note','Source output'),node('notify'))
+    entry=owner.post('/api/code-library',json={'kind':'automation','title':'Read selected file','definition':{'flow':json.dumps(definition)}}).json()
+    item=edit(owner,project,item,code_entry_id=entry['id'],code_revision=entry['revision']).json()
+    path=f'/api/project-collections/{project}/tasks/{item["id"]}/action'
+    preview=rust.get(path+'/preview',headers=auth(owner));assert preview.status_code==200,preview.text
+    assert preview.json()==owner.get(path+'/preview').json()
+    r=rust.post(path,headers=auth(owner),json={'revision':item['revision'],'request_id':str(uuid4())});assert r.status_code==200,r.text
+    run=r.json()['run']
+    r=rust.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'next'});assert r.status_code==200,r.text
+    run=r.json()['run'];assert run['state']!='failed',run['value']['steps'][0]['error']
+    assert run['value']['context']['text']=='Typed source 578'
+    assert run['value']['context']['filename']=='source.txt'
+    assert run['value']['context']['source_ref']==reference
+    if revoke:
+        owner.patch('/api/files/'+file['id'],json={**{k:file[k] for k in ('name','revision','folder_id')},'trashed':True}).raise_for_status()
+        r=rust.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'next'})
+        assert r.status_code in (403,404,409),r.text
+        assert rust.get(path,headers=auth(owner)).json()['run']['value']['redacted'] is True
+        with connection(user['id']) as db:assert db.execute("SELECT count(*) n FROM documents WHERE title='Source output'").fetchone()['n']==0
+    else:
+        for _ in range(2):
+            r=rust.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'next'});assert r.status_code==200,r.text
+            run=r.json()['run']
+        assert run['state']=='completed'
+        with connection(user['id']) as db:assert db.execute("SELECT body FROM documents WHERE title='Source output'").fetchone()['body']=='Typed source 578'

@@ -186,7 +186,20 @@ pub(crate) async fn preview(
         .is_some_and(|s| !s.is_empty())
     {
         let preview = crate::code_flow::preview(&mut tx, &code, &proof).await?;
-        let value = json!({"title":code["title"],"kind":code["kind"],"labels":preview["labels"],"input":format!("{}\n\n{}",todo["title"].as_str().ok_or_else(invalid)?,todo["notes"].as_str().ok_or_else(invalid)?)});
+        let typed =
+            serde_json::from_str::<Value>(code["definition"]["flow"].as_str().ok_or_else(invalid)?)
+                .map_err(|_| invalid())?["version"]
+                == 3;
+        let input = if typed {
+            String::new()
+        } else {
+            format!(
+                "{}\n\n{}",
+                todo["title"].as_str().ok_or_else(invalid)?,
+                todo["notes"].as_str().ok_or_else(invalid)?
+            )
+        };
+        let value = json!({"title":code["title"],"kind":code["kind"],"labels":preview["labels"],"input":input});
         tx.commit().await?;
         return Ok(Json(value));
     }
@@ -253,7 +266,18 @@ pub(crate) async fn start(
             todo["notes"].as_str().ok_or_else(invalid)?
         );
         let key = format!("pt:{id}:{}", body.request_id);
-        let run = crate::code_flow::start(&mut tx, &code, &proof, &input, &key).await?;
+        let typed =
+            serde_json::from_str::<Value>(code["definition"]["flow"].as_str().ok_or_else(invalid)?)
+                .map_err(|_| invalid())?["version"]
+                == 3;
+        let run = crate::code_flow::start(
+            &mut tx,
+            &code,
+            &proof,
+            if typed { "" } else { &input },
+            &key,
+        )
+        .await?;
         remember(
             &mut tx,
             project,
@@ -377,43 +401,98 @@ pub(crate) async fn advance(
     .await?;
     let body: Advance = serde_json::from_value(value).map_err(|_| invalid())?;
     crate::telemetry::owned_request(async move {
-    let mut tx = project_collections::begin(&db, &headers, &method, &uri).await?;
-    let (collection, todo, _, mut proof) = entry(&mut tx, project, id, body.action != "cancel").await?;
-    if body.action != "cancel"
-        && (collection["archived"] == true
-            || collection["role"] == "reader"
-            || todo["archived"] == true)
-    {
-        return Err(ApiError(
-            StatusCode::FORBIDDEN,
-            "Diese Projektaufgabe darf keinen Ablauf fortsetzen.",
-        ));
-    }
-    let mut run=flow(&mut tx,id,proof.entry).await?;
-    let mut prepared=None;
-    if body.action=="next" && run["state"]=="running" && run["value"]["plan"]["nodes"][run["cursor"].as_u64().ok_or_else(invalid)? as usize]["kind"]=="read_file" {
-        if run["revision"]!=body.revision {return Err(ApiError(StatusCode::CONFLICT,"Durchlauf inzwischen geändert. Bitte neu laden."));}
-        crate::code_plan::labels(&mut tx,&run["value"]["plan"],&proof).await?;
-        let cursor=run["cursor"].as_u64().ok_or_else(invalid)? as usize;
-        let reference=crate::code_plan::config(&run["value"]["plan"]["nodes"][cursor])?;
-        let source=crate::project_source::Source {id:reference["id"].as_str().and_then(|v|v.parse().ok()).ok_or_else(invalid)?,kind:reference["kind"].as_str().ok_or_else(invalid)?.into(),revision:reference["revision"].clone()};
-        let read=crate::project_source::content(&db,tx,(&headers,&method,&uri),None,&source,false).await;
-        let value=match read {
-            Ok((done,value))=>{done.commit().await?;Ok(value)},
-            Err(crate::document_source::Error::Access(error))=>Err(error),
-            Err(crate::document_source::Error::Decoder(code))=>Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY,crate::document_read::detail(code))),
+        let mut tx = project_collections::begin(&db, &headers, &method, &uri).await?;
+        let (collection, todo, _, mut proof) =
+            entry(&mut tx, project, id, body.action != "cancel").await?;
+        if body.action != "cancel"
+            && (collection["archived"] == true
+                || collection["role"] == "reader"
+                || todo["archived"] == true)
+        {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Diese Projektaufgabe darf keinen Ablauf fortsetzen.",
+            ));
+        }
+        let mut run = flow(&mut tx, id, proof.entry).await?;
+        let mut prepared = None;
+        let reference = if body.action == "next" && run["state"] == "running" {
+            let node = &run["value"]["plan"]["nodes"]
+                [run["cursor"].as_u64().ok_or_else(invalid)? as usize];
+            if node["kind"] == "read_file" {
+                Some(crate::code_plan::config(node)?)
+            } else if node["kind"] == "manual" && run["value"]["plan"]["version"] == 3 {
+                let source = crate::code_plan::config(node)?;
+                (source["kind"] == "file" && source.get("blocks").is_none())
+                    .then(|| source["ref"].clone())
+            } else {
+                None
+            }
+        } else {
+            None
         };
-        prepared=Some((run["id"].as_str().and_then(|v|v.parse().ok()).ok_or_else(invalid)?,value));
-        tx=project_collections::begin(&db,&headers,&method,&uri).await?;
-        let (_,_,_,current)=entry(&mut tx,project,id,true).await?;
-        proof=current;
-        run=flow(&mut tx,id,proof.entry).await?;
-    }
-    let run =
-        crate::code_flow::advance(&db, &mut tx, run, &proof, body.revision, &body.action,prepared).await?;
-    tx.commit().await?;
-    Ok(Json(json!({"kind":"flow","run":run})))
-    }).await
+        if let Some(reference) = reference {
+            if run["revision"] != body.revision {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "Durchlauf inzwischen geändert. Bitte neu laden.",
+                ));
+            }
+            crate::code_plan::labels(&mut tx, &run["value"]["plan"], &proof).await?;
+            let source = crate::project_source::Source {
+                id: reference["id"]
+                    .as_str()
+                    .and_then(|v| v.parse().ok())
+                    .ok_or_else(invalid)?,
+                kind: reference["kind"].as_str().ok_or_else(invalid)?.into(),
+                revision: reference["revision"].clone(),
+            };
+            let read = crate::project_source::content(
+                &db,
+                tx,
+                (&headers, &method, &uri),
+                None,
+                &source,
+                false,
+            )
+            .await;
+            let value = match read {
+                Ok((done, value)) => {
+                    done.commit().await?;
+                    Ok(value)
+                }
+                Err(crate::document_source::Error::Access(error)) => Err(error),
+                Err(crate::document_source::Error::Decoder(code)) => Err(ApiError(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    crate::document_read::detail(code),
+                )),
+            };
+            prepared = Some((
+                run["id"]
+                    .as_str()
+                    .and_then(|v| v.parse().ok())
+                    .ok_or_else(invalid)?,
+                value,
+            ));
+            tx = project_collections::begin(&db, &headers, &method, &uri).await?;
+            let (_, _, _, current) = entry(&mut tx, project, id, true).await?;
+            proof = current;
+            run = flow(&mut tx, id, proof.entry).await?;
+        }
+        let run = crate::code_flow::advance(
+            &db,
+            &mut tx,
+            run,
+            &proof,
+            body.revision,
+            &body.action,
+            prepared,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(Json(json!({"kind":"flow","run":run})))
+    })
+    .await
 }
 
 async fn flow(tx: &mut RequestTransaction, item: Uuid, entry: Uuid) -> Result<Value, ApiError> {
