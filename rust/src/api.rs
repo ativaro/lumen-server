@@ -59,6 +59,22 @@ pub fn router(database: Database) -> Router {
     Router::new()
         .route("/readyz", get(ready))
         .route(
+            "/api/context/capability",
+            axum::routing::post(crate::context_api::read),
+        )
+        .route(
+            "/api/context/preview",
+            axum::routing::post(crate::context_api::read),
+        )
+        .route(
+            "/api/context/sources",
+            get(crate::context_api::list).head(not_allowed),
+        )
+        .route(
+            "/api/context/folders/{id}/sources",
+            get(crate::context_api::folder).head(not_allowed),
+        )
+        .route(
             "/bridge/models",
             get(crate::provider_models::get).head(not_allowed),
         )

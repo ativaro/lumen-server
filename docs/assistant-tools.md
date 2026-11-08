@@ -68,6 +68,14 @@ writing the existing encrypted row. Failure or revocation leaves that row intact
 Document image questions use the common native response/session path and retain
 the source reader's before/after authority checks.
 
+Context selection uses native `/api/context/sources`, `/capability`, `/preview`
+and `/folders/{id}/sources` handlers. Lists page metadata without reading each
+file; explicit previews retain their 60,000-character pages and source revision.
+Document extraction releases its database transaction, then reacquires the
+current session and source grant before returning bytes. Mobile Notes, Drive,
+Photos and artifact grants remain distinct; Code/Audio use their original
+device source permissions.
+
 Connected desktops use `lumen_server_tools()` for a compact, permission-filtered
 overview and `lumen_server_tools(names=["lumen_app_diagnose"])` for the complete
 schemas of up to eight selected tools. The overview intentionally omits schemas
