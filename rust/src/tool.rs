@@ -10,6 +10,18 @@ use uuid::Uuid;
 
 const INPUT_LIMIT: usize = 1024 * 1024;
 
+fn output_limit(name: &str) -> usize {
+    if name == "lumen_reader_marks" {
+        52 * 1024 * 1024
+    } else if name == "lumen_inbox_contacts" {
+        16 * 1024 * 1024 + 4096
+    } else if name.starts_with("lumen_calendar") || name.starts_with("lumen_inbox_calendar") {
+        8 * 1024 * 1024 + 4096
+    } else {
+        2 * 1024 * 1024
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Task {
@@ -146,7 +158,7 @@ pub(crate) async fn authorize(
     })
 }
 
-async fn execute(input: &[u8]) -> Result<Value, ApiError> {
+async fn execute(input: &[u8]) -> Result<(Value, usize), ApiError> {
     if input.len() > INPUT_LIMIT {
         return Err(invalid());
     }
@@ -164,8 +176,9 @@ async fn execute_with(
     database: &Database,
     input: &[u8],
     proposals_only: bool,
-) -> Result<Value, ApiError> {
+) -> Result<(Value, usize), ApiError> {
     let (mut call, operation) = authorize(database, input).await?;
+    let limit = output_limit(&call.name);
     if proposals_only
         && !matches!(
             call.name.as_str(),
@@ -184,10 +197,13 @@ async fn execute_with(
             operation.ok_or_else(invalid)?,
             input,
         )
-        .await;
+        .await
+        .map(|value| (value, limit));
     }
     if call.name == "lumen_inbox_read" {
-        return crate::inbox_task_tool::source(database, call, input).await;
+        return crate::inbox_task_tool::source(database, call, input)
+            .await
+            .map(|value| (value, limit));
     }
     let result = match call.name.as_str() {
         "lumen_inbox_tasks" => crate::inbox_task_tool::list(database, &mut call).await?,
@@ -389,7 +405,7 @@ async fn execute_with(
         _ => return Err(invalid()),
     };
     call.finish().await?;
-    Ok(result)
+    Ok((result, limit))
 }
 
 pub(crate) async fn proposal(
@@ -428,7 +444,7 @@ pub(crate) async fn proposal(
             "Die Quellen antworten nicht rechtzeitig.",
         )
     })?
-    .map(axum::Json)
+    .map(|(value, _)| axum::Json(value))
 }
 
 pub async fn run() -> std::io::Result<()> {
@@ -436,21 +452,17 @@ pub async fn run() -> std::io::Result<()> {
     std::io::stdin()
         .take(INPUT_LIMIT as u64 + 1)
         .read_to_end(&mut input)?;
-    let marks = matches!(serde_json::from_slice::<Invocation>(&input),Ok(Invocation::Reader(r)) if r.name=="lumen_reader_marks");
-    let reply =
+    let (reply, limit) =
         match tokio::time::timeout(std::time::Duration::from_secs(250), execute(&input)).await {
-            Ok(Ok(result)) => json!({"result":result}),
-            Ok(Err(error)) => json!({"status":error.0.as_u16(),"detail":error.1}),
-            Err(_) => json!({"status":503,"detail":"Das Dateiwerkzeug hat zu lange gedauert."}),
+            Ok(Ok((result, limit))) => (json!({"result":result}), limit),
+            Ok(Err(error)) => (json!({"status":error.0.as_u16(),"detail":error.1}), 4096),
+            Err(_) => (
+                json!({"status":503,"detail":"Das Dateiwerkzeug hat zu lange gedauert."}),
+                4096,
+            ),
         };
     let output = serde_json::to_vec(&reply)?;
-    if output.len()
-        > if marks {
-            52 * 1024 * 1024
-        } else {
-            2 * 1024 * 1024
-        }
-    {
+    if output.len() > limit {
         return Err(std::io::Error::other("Tool response limit exceeded"));
     }
     std::io::stdout().write_all(&output)

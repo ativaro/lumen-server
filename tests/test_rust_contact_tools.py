@@ -83,6 +83,24 @@ def test_contact_tool_returns_large_complete_page(drive_tools):
     assert len(json.dumps(rows, ensure_ascii=False).encode()) > 1024 * 1024
 
 
+def test_contact_tool_returns_the_maximum_complete_page(drive_tools, record_testsuite_property):
+    import time
+
+    owner, user = account()
+    body = {**person(), "note": "\x01" * 12000}
+    assert owner.post("/api/inbox/contacts", json=body).status_code == 200
+    with connection(user["id"]) as db:
+        db.execute("INSERT INTO inbox_contacts(id,owner_id,payload) SELECT gen_random_uuid(),owner_id,payload FROM inbox_contacts CROSS JOIN generate_series(1,200) WHERE id=%s", (body["id"],))
+    task = running(owner, user)
+    started = time.monotonic()
+    first = invoke(task, "lumen_inbox_contacts", {})
+    record_testsuite_property("maximum_contact_page_seconds", time.monotonic() - started)
+    assert len(first["items"]) == 200 and first["next"]
+    assert all(row["note"] == body["note"] for row in first["items"])
+    last = invoke(task, "lumen_inbox_contacts", {"after": first["next"]})
+    assert len(last["items"]) == 1 and last["next"] is None
+
+
 def test_native_contacts_reject_shared_audience_and_cancelled_task(drive_tools):
     from server.rust_tools import _run
     from test_project_collections import shared_project
