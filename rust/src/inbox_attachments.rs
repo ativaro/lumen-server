@@ -16,6 +16,70 @@ use uuid::Uuid;
 
 const MISSING: ApiError = ApiError(StatusCode::NOT_FOUND, "Anhang nicht gefunden.");
 
+pub(crate) async fn selected(
+    tx: &mut RequestTransaction,
+    draft: &Value,
+) -> Result<Vec<Value>, ApiError> {
+    let details = &draft["details"];
+    let ids = details["attachments"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .map(|v| crate::drive_edit::id(v, "id")?.ok_or_else(invalid))
+        .collect::<Result<Vec<_>, ApiError>>()?;
+    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(a) FROM inbox_draft_attachments a WHERE draft_id=$1 AND id=ANY($2) AND ready AND NOT removed FOR SHARE")
+        .bind(crate::drive_edit::id(draft,"id")?.ok_or_else(invalid)?).bind(&ids).fetch_all(tx.connection()).await?;
+    if rows.len() != ids.len() {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Ein geprüfter Anhang ist nicht mehr verfügbar. Entwurf neu laden.",
+        ));
+    }
+    let mut rows = rows
+        .into_iter()
+        .map(|v| Ok((crate::drive_edit::id(&v.0, "id")?.ok_or_else(invalid)?, v.0)))
+        .collect::<Result<std::collections::BTreeMap<Uuid, Value>, ApiError>>()?;
+    let images = details["body_html"]
+        .as_str()
+        .map(crate::mail_document::document)
+        .transpose()?
+        .map(|d| d.images)
+        .unwrap_or_default();
+    if images.iter().any(|v| !rows.contains_key(v)) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Ein Bild im Text ist nicht mehr angehängt.",
+        ));
+    }
+    ids.iter()
+        .map(|id| {
+            let mut row = rows.remove(id).ok_or_else(invalid)?;
+            if images.contains(id) {
+                let mime = details["image_types"][id.to_string()]
+                    .as_str()
+                    .filter(|s| {
+                        matches!(*s, "image/png" | "image/jpeg" | "image/gif" | "image/webp")
+                    })
+                    .ok_or(ApiError(
+                        StatusCode::CONFLICT,
+                        "Bildanhang konnte nicht geprüft werden.",
+                    ))?;
+                row["inline_type"] = json!(mime);
+            }
+            if details["calendar"]["attachment"] == id.to_string() {
+                let method = details["calendar"]["method"]
+                    .as_str()
+                    .filter(|v| matches!(*v, "REQUEST" | "REPLY" | "CANCEL"))
+                    .ok_or_else(invalid)?;
+                row["content_type"] =
+                    json!(format!("text/calendar; charset=utf-8; method={method}"));
+            }
+            Ok(row)
+        })
+        .collect()
+}
+
 pub(crate) async fn snapshot(
     tx: &mut RequestTransaction,
     draft: Uuid,

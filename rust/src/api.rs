@@ -515,6 +515,10 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::inbox_drafts::transition),
         )
         .route(
+            "/api/inbox/drafts/{id}/approve",
+            axum::routing::post(crate::inbox_send::approve),
+        )
+        .route(
             "/api/inbox/accounts/{identity}/messages",
             get(crate::mail_messages::headers).head(not_allowed),
         )

@@ -61,6 +61,7 @@ mod inbox_metadata;
 mod inbox_oauth;
 mod inbox_oauth_confirm;
 mod inbox_search;
+mod inbox_send;
 mod inbox_sync;
 pub mod inbox_sync_job;
 mod knowledge_permissions;
