@@ -107,15 +107,6 @@ async fn oauth_token(
     id: Uuid,
     revision: i64,
 ) -> Result<String, ApiError> {
-    let _rotation = crate::mcp_oauth_tokens::lock(id).await;
-    let (mut tx, row, cfg) = checked(db, principal, project, id, Some(revision)).await?;
-    if let Some(token) = crate::mcp_oauth_tokens::access(&cfg, 30)? {
-        tx.commit().await?;
-        return Ok(token);
-    }
-    let (_, origin) = crate::mcp_oauth_tokens::endpoint(&cfg)?;
-    service_config::approved(&mut tx, &origin).await?;
-    tx.commit().await?;
     let authority = Arc::new(Watch {
         db: db.clone(),
         principal: principal.clone(),
@@ -125,23 +116,12 @@ async fn oauth_token(
         nonce: None,
         selected: Mutex::new(None),
     });
-    let mut watch = crate::mcp_transport::Watch::new(authority);
-    let data = watch.wait(crate::mcp_oauth_tokens::refresh(&cfg)).await?;
-    let (mut tx, current, mut cfg) = checked(db, principal, project, id, Some(revision)).await?;
-    service_config::approved(&mut tx, &origin).await?;
-    if current["config_cipher"] != row["config_cipher"] {
-        return Err(grants::ended());
-    }
-    cfg["oauth_data"] = data;
-    let token =
-        crate::mcp_oauth_tokens::access(&cfg, 0)?.ok_or_else(crate::mcp_oauth_tokens::denied)?;
-    let changed=sqlx::query("UPDATE service_access SET config_cipher=$2 WHERE id=$1 AND config_cipher=$3 AND revision=$4 AND NOT revoked")
-        .bind(id).bind(service_config::encrypt(&cfg)?).bind(row["config_cipher"].as_str().ok_or_else(invalid)?).bind(revision as i32).execute(tx.connection()).await?.rows_affected();
-    if changed != 1 {
-        return Err(grants::ended());
-    }
-    tx.commit().await?;
-    Ok(token)
+    crate::mcp_oauth_tokens::ensure(
+        id,
+        || checked(db, principal, project, id, Some(revision)),
+        authority,
+    )
+    .await
 }
 impl Authority for Watch {
     fn check(&self) -> BoxFuture<'_, Result<(), ApiError>> {
@@ -182,7 +162,8 @@ impl Authority for Watch {
         })
     }
     fn accept(&self, _: Value) -> BoxFuture<'_, Result<(), ApiError>> {
-        self.check()
+        // Transport polling covers progress frames; observe rechecks before publishing the result.
+        Box::pin(async { Ok(()) })
     }
     fn finish(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {})

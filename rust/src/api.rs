@@ -59,6 +59,22 @@ pub fn router(database: Database) -> Router {
     Router::new()
         .route("/readyz", get(ready))
         .route(
+            "/api/internal/remote-mcp/{id}",
+            get(crate::mcp_tasks::remote_proxy)
+                .post(crate::mcp_tasks::remote_proxy)
+                .delete(crate::mcp_tasks::remote_proxy)
+                .head(crate::mcp_tasks::remote_proxy)
+                .layer(axum::extract::DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/api/internal/vault-mcp/{id}",
+            get(crate::mcp_tasks::vault_proxy)
+                .post(crate::mcp_tasks::vault_proxy)
+                .delete(crate::mcp_tasks::vault_proxy)
+                .head(crate::mcp_tasks::vault_proxy)
+                .layer(axum::extract::DefaultBodyLimit::disable()),
+        )
+        .route(
             "/api/internal/project-watch-mcp",
             axum::routing::post(crate::mcp_watch::internal),
         )

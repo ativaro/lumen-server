@@ -105,6 +105,12 @@ pub(crate) fn config(cipher: Option<&str>) -> Result<Value, ApiError> {
     serde_json::from_slice(&plain).map_err(|_| UNAVAILABLE)
 }
 
+pub(crate) fn encrypt_config(raw: &[u8]) -> Result<String, ApiError> {
+    let key =
+        base64::engine::general_purpose::URL_SAFE.encode(Sha256::digest(secret()?.as_bytes()));
+    Ok(fernet::Fernet::new(&key).ok_or(UNAVAILABLE)?.encrypt(raw))
+}
+
 fn open_dir(path: impl rustix::path::Arg) -> Result<OwnedFd, ApiError> {
     open(
         path,

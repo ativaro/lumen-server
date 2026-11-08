@@ -195,7 +195,9 @@ pub(crate) async fn live(db: &Database, id: Uuid, revision: i64) -> Result<Arc<G
         return Err(ended());
     }
     let result = async {
-        let mut tx = db.grant_session(&grant.session_hash, grant.user).await?;
+        let mut tx = db.grant_session(&grant.session_hash, grant.user).await.map_err(|error| {
+            if error==crate::access::Error::Database {ApiError::from(error)} else {ended()}
+        })?;
         let (row, cfg) = service(&mut tx, id, false).await?;
         if row["revision"] != grant.revision || cfg["enabled"] != true || cfg["allow_tools"] != true
         {

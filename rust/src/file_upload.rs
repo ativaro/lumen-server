@@ -405,22 +405,32 @@ pub(crate) fn fingerprint_fields(
     python_digest(&text)
 }
 pub(crate) fn python_json(value: &Value) -> String {
+    python_encode(value, false)
+}
+
+pub(crate) fn python_compact(value: &Value) -> String {
+    python_encode(value, true)
+}
+
+fn python_encode(value: &Value, compact: bool) -> String {
+    let comma = if compact { "," } else { ", " };
+    let colon = if compact { ":" } else { ": " };
     match value {
         Value::Object(fields) => format!(
             "{{{}}}",
             fields
                 .iter()
-                .map(|(k, v)| format!("{}: {}", json!(k), python_json(v)))
+                .map(|(k, v)| format!("{}{colon}{}", json!(k), python_encode(v, compact)))
                 .collect::<Vec<_>>()
-                .join(", ")
+                .join(comma)
         ),
         Value::Array(values) => format!(
             "[{}]",
             values
                 .iter()
-                .map(python_json)
+                .map(|v| python_encode(v, compact))
                 .collect::<Vec<_>>()
-                .join(", ")
+                .join(comma)
         ),
         Value::Number(n) if n.is_f64() => {
             let text = format!("{:?}", n.as_f64().expect("finite JSON number"));
@@ -437,7 +447,7 @@ pub(crate) fn python_json(value: &Value) -> String {
     }
 }
 
-pub(crate) fn python_digest(text: &str) -> String {
+pub(crate) fn python_ascii(text: &str) -> String {
     let mut ascii = String::new();
     for c in text.chars() {
         if c <= '~' {
@@ -448,7 +458,11 @@ pub(crate) fn python_digest(text: &str) -> String {
             }
         }
     }
-    Sha256::digest(ascii.as_bytes())
+    ascii
+}
+
+pub(crate) fn python_digest(text: &str) -> String {
+    Sha256::digest(python_ascii(text).as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()

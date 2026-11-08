@@ -17,6 +17,48 @@ pub(crate) async fn lock(id: Uuid) -> tokio::sync::MutexGuard<'static, ()> {
     static LOCKS: [tokio::sync::Mutex<()>; 64] = [const { tokio::sync::Mutex::const_new(()) }; 64];
     LOCKS[(id.as_u128() % 64) as usize].lock().await
 }
+
+pub(crate) async fn ensure<F, Fut>(
+    id: Uuid,
+    current: F,
+    authority: std::sync::Arc<dyn crate::mcp_transport::Authority>,
+) -> Result<String, ApiError>
+where
+    F: Fn() -> Fut + Send + Sync,
+    Fut: std::future::Future<
+            Output = Result<(crate::access::RequestTransaction, Value, Value), ApiError>,
+        > + Send,
+{
+    let _rotation = lock(id).await;
+    let (mut tx, row, cfg) = current().await?;
+    if cfg["oauth"] != true || cfg["vault_ref"].is_object() {
+        return Err(denied());
+    }
+    if let Some(token) = access(&cfg, 30)? {
+        tx.commit().await?;
+        return Ok(token);
+    }
+    let (_, origin) = endpoint(&cfg)?;
+    service_config::approved(&mut tx, &origin).await?;
+    tx.commit().await?;
+    let data = crate::mcp_transport::Watch::new(authority)
+        .wait(refresh(&cfg))
+        .await?;
+    let (mut tx, updated, mut cfg) = current().await?;
+    service_config::approved(&mut tx, &origin).await?;
+    if updated["config_cipher"] != row["config_cipher"] {
+        return Err(denied());
+    }
+    cfg["oauth_data"] = data;
+    let token = access(&cfg, 0)?.ok_or_else(denied)?;
+    let changed=sqlx::query("UPDATE service_access SET config_cipher=$2 WHERE id=$1 AND config_cipher=$3 AND revision=$4 AND NOT revoked")
+        .bind(id).bind(service_config::encrypt(&cfg)?).bind(row["config_cipher"].as_str().ok_or_else(denied)?).bind(row["revision"].as_i64().and_then(|v|i32::try_from(v).ok()).ok_or_else(denied)?).execute(tx.connection()).await?.rows_affected();
+    if changed != 1 {
+        return Err(denied());
+    }
+    tx.commit().await?;
+    Ok(token)
+}
 fn text(value: &Value) -> Result<&str, ApiError> {
     value
         .as_str()

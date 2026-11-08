@@ -124,7 +124,7 @@ const ALLOWED: [&str; 7] = [
     "mcp-method",
     "mcp-name",
 ];
-const RESERVED: [&str; 16] = [
+const RESERVED: [&str; 15] = [
     "host",
     "connection",
     "content-length",
@@ -140,7 +140,6 @@ const RESERVED: [&str; 16] = [
     "content-encoding",
     "accept-encoding",
     "expect",
-    "cookie",
 ];
 
 fn single<'a>(
@@ -604,7 +603,15 @@ mod tests {
         let mut credential = credential;
         credential
             .headers
-            .insert("cookie", HeaderValue::from_static("no"));
+            .insert("cookie", HeaderValue::from_static("configured=secret"));
+        assert_eq!(
+            headers(&HeaderMap::new(), &credential, &state)
+                .unwrap_or_else(|_| panic!("configured cookie"))["cookie"],
+            "configured=secret"
+        );
+        credential
+            .headers
+            .insert("origin", HeaderValue::from_static("no"));
         assert!(headers(&HeaderMap::new(), &credential, &state).is_err());
     }
     #[tokio::test]
