@@ -113,8 +113,9 @@ async fn entry(
             && let Some(nodes) = plan["nodes"].as_array()
         {
             for node in nodes {
-                if matches!(node["kind"].as_str(), Some("create_task" | "project_note"))
-                    && let Ok(config) = crate::code_plan::config(node)
+                if let Ok(config) = crate::code_plan::config(node)
+                    && (matches!(node["kind"].as_str(), Some("create_task" | "project_note"))
+                        || node["kind"] == "manual" && config["kind"] == "project")
                     && let Some(id) = config["project_id"]
                         .as_str()
                         .and_then(|v| v.parse::<Uuid>().ok())
@@ -438,7 +439,11 @@ pub(crate) async fn advance(
                     "Durchlauf inzwischen geändert. Bitte neu laden.",
                 ));
             }
-            crate::code_plan::labels(&mut tx, &run["value"]["plan"], &proof).await?;
+            if run["value"]["plan"]["version"] == 3 {
+                crate::code_v3::guard(&mut tx, &run, &proof).await?;
+            } else {
+                crate::code_plan::labels(&mut tx, &run["value"]["plan"], &proof).await?;
+            }
             let source = crate::project_source::Source {
                 id: reference["id"]
                     .as_str()

@@ -81,6 +81,9 @@ pub(crate) async fn start(
         value["device_id"] = json!(device);
         value["desktop_code_revision"] = json!(revision);
     }
+    if value["plan"]["version"] == 3 {
+        crate::code_v3::capture(tx, &mut value).await?;
+    }
     let run:SqlJson<Value>=sqlx::query_scalar("INSERT INTO code_block_runs(id,owner_id,entry_id,entry_revision,idempotency_key,testing,value) VALUES($1,$2,$3,$4,$5,false,$6) RETURNING to_jsonb(code_block_runs)").bind(Uuid::new_v4()).bind(tx.session.id).bind(proof.entry).bind(proof.revision).bind(key).bind(SqlJson(value)).fetch_one(tx.connection()).await?;
     Ok(crate::drive::public_row(run))
 }
@@ -93,7 +96,13 @@ pub(crate) async fn public(
     sqlx::query("SAVEPOINT code_result_sources")
         .execute(tx.connection())
         .await?;
-    let result = crate::code_plan::labels(tx, &run["value"]["plan"], proof).await;
+    let result = if run["value"]["plan"]["version"] == 3 {
+        crate::code_v3::guard(tx, &run, proof)
+            .await
+            .map(|_| Vec::new())
+    } else {
+        crate::code_plan::labels(tx, &run["value"]["plan"], proof).await
+    };
     match result {
         Ok(_) => {
             sqlx::query("RELEASE SAVEPOINT code_result_sources")
@@ -371,10 +380,33 @@ async fn audience(
     project: Uuid,
 ) -> Result<(), ApiError> {
     for node in plan["nodes"].as_array().ok_or_else(invalid)? {
-        if node["kind"] != "read_file" {
-            continue;
+        if node["kind"] == "manual" && plan["version"] == 3 {
+            let source = crate::code_plan::config(node)?;
+            if source["kind"] == "project" {
+                let source = source["project_id"]
+                    .as_str()
+                    .and_then(|v| v.parse::<Uuid>().ok())
+                    .ok_or_else(invalid)?;
+                let allowed:bool=sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM (SELECT user_id FROM project_collection_members WHERE project_id=$1 UNION SELECT owner_id FROM project_collections WHERE id=$1) dest WHERE NOT EXISTS(SELECT 1 FROM (SELECT user_id FROM project_collection_members WHERE project_id=$2 UNION SELECT owner_id FROM project_collections WHERE id=$2) source WHERE source.user_id=dest.user_id))").bind(project).bind(source).fetch_one(tx.connection()).await?;
+                if !allowed {
+                    return Err(ApiError(
+                        StatusCode::FORBIDDEN,
+                        "Eine Quelle ist nicht für alle Projektmitglieder freigegeben.",
+                    ));
+                }
+            }
         }
-        let source = crate::code_plan::config(node)?;
+        let source = if node["kind"] == "read_file" {
+            crate::code_plan::config(node)?
+        } else if node["kind"] == "manual" && plan["version"] == 3 {
+            let source = crate::code_plan::config(node)?;
+            if source["kind"] != "file" {
+                continue;
+            }
+            source["ref"].clone()
+        } else {
+            continue;
+        };
         let id = source["id"]
             .as_str()
             .and_then(|v| v.parse::<Uuid>().ok())
@@ -385,6 +417,9 @@ async fn audience(
             }
             Some("note") => {
                 "SELECT NOT EXISTS(SELECT 1 FROM (SELECT user_id FROM project_collection_members WHERE project_id=$2 UNION SELECT owner_id FROM project_collections WHERE id=$2) recipient WHERE NOT EXISTS(SELECT 1 FROM lumen_data_members(f.data_owner) m WHERE m.user_id=recipient.user_id)) FROM documents f WHERE f.id=$1 AND NOT f.deleted FOR SHARE"
+            }
+            Some("conversation") => {
+                "SELECT NOT EXISTS(SELECT 1 FROM (SELECT user_id FROM project_collection_members WHERE project_id=$2 UNION SELECT owner_id FROM project_collections WHERE id=$2) recipient WHERE NOT EXISTS(SELECT 1 FROM lumen_data_members(f.data_owner) m WHERE m.user_id=recipient.user_id)) FROM tasks f WHERE f.id=$1 AND f.state='completed' AND NOT f.dismissed FOR SHARE"
             }
             _ => return Err(invalid()),
         };
@@ -541,6 +576,42 @@ pub(crate) async fn perform(
             .await?;
             effect = json!({"kind":"save_file","id":token});
             format!("Datei gespeichert: {token}")
+        }
+        "project_note" => {
+            let config = crate::code_plan::config(node)?;
+            let project = config["project_id"]
+                .as_str()
+                .and_then(|v| v.parse::<Uuid>().ok())
+                .ok_or_else(invalid)?;
+            audience(tx, &run["value"]["plan"], project).await?;
+            let current = crate::project_collections::current(tx, project).await?;
+            let token = token(run, node)?;
+            let notes = format!(
+                "{}\n\n[Lumen Automation {token}]\n{text}",
+                current["notes"].as_str().ok_or_else(invalid)?
+            );
+            if notes.chars().count() > 10000 {
+                return Err(ApiError(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "Die Projektnotiz wäre größer als 10.000 Zeichen.",
+                ));
+            }
+            let revision = run["value"]["project_revisions"]
+                .get(project.to_string())
+                .unwrap_or(&config["revision"])
+                .as_i64()
+                .ok_or_else(invalid)?;
+            crate::project_edit::apply(
+                tx,
+                project,
+                revision,
+                current["title"].as_str().ok_or_else(invalid)?,
+                &notes,
+                false,
+            )
+            .await?;
+            effect = json!({"kind":"project_note","id":token,"project_id":project});
+            "Projektnotiz ergänzt.".into()
         }
         "save_note" => {
             let token = token(run, node)?;

@@ -122,6 +122,10 @@ pub(crate) async fn labels(
     for node in plan["nodes"].as_array().ok_or_else(invalid)? {
         let text = node["config"].as_str().ok_or_else(invalid)?;
         let label = match node["kind"].as_str().ok_or_else(invalid)? {
+            "manual" if plan["version"] == 3 && config(node)?["kind"] == "project" => {
+                project_label(tx, &config(node)?, principal, false).await?
+            }
+            "project_note" => project_label(tx, &config(node)?, principal, true).await?,
             "manual" if plan["version"] == 3 && config(node)?["kind"] == "file" => {
                 source_label(tx, &config(node)?["ref"], principal, true).await?
             }
@@ -150,11 +154,15 @@ pub(crate) async fn labels(
                     return Err(invalid());
                 }
                 let title:Option<String>=sqlx::query_scalar("SELECT title FROM project_items WHERE project_id=$1 AND id=$2 AND kind='initiative' AND NOT archived").bind(project).bind(parent).fetch_optional(tx.connection()).await?;
-                format!(
-                    "{} · {}",
-                    p["title"].as_str().ok_or_else(invalid)?,
-                    title.ok_or_else(invalid)?
-                )
+                if plan["version"] == 3 {
+                    p["title"].as_str().ok_or_else(invalid)?.to_owned()
+                } else {
+                    format!(
+                        "{} · {}",
+                        p["title"].as_str().ok_or_else(invalid)?,
+                        title.ok_or_else(invalid)?
+                    )
+                }
             }
             "save_file" => {
                 if text.contains(['/', '\\'])
@@ -190,6 +198,33 @@ pub(crate) async fn labels(
     Ok(labels)
 }
 
+async fn project_label(
+    tx: &mut RequestTransaction,
+    value: &Value,
+    principal: Principal,
+    write: bool,
+) -> Result<String, ApiError> {
+    let id = value["project_id"]
+        .as_str()
+        .and_then(|v| v.parse::<Uuid>().ok())
+        .ok_or_else(invalid)?;
+    let revision = value["revision"]
+        .as_i64()
+        .filter(|v| *v > 0)
+        .ok_or_else(invalid)?;
+    principal.area(tx, "projects").await?;
+    let row = crate::project_collections::current(tx, id).await?;
+    if row["archived"] == true || row["revision"] != revision {
+        return Err(crate::code_content::changed());
+    }
+    if write && !matches!(row["role"].as_str(), Some("manager" | "editor")) {
+        return Err(crate::code_content::changed());
+    }
+    Ok(format!(
+        "{} · v{revision}",
+        row["title"].as_str().ok_or_else(invalid)?
+    ))
+}
 async fn source_label(
     tx: &mut RequestTransaction,
     value: &Value,

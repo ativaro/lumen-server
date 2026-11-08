@@ -111,11 +111,23 @@ async fn folder(
     }
     Ok(Some((folder, row)))
 }
-async fn project_state(tx: &mut RequestTransaction, id: Uuid) -> Result<String, ApiError> {
+pub(crate) async fn project_snapshot(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+) -> Result<Value, ApiError> {
     let rows:Vec<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',i.id,'kind',i.kind,'done',i.done,'task_id',CASE WHEN i.kind!='manual' THEN r.id ELSE NULL END,'state',CASE WHEN i.kind='manual' THEN CASE WHEN i.done THEN 'completed' ELSE 'open' END ELSE coalesce(r.state,'open') END) FROM project_items i LEFT JOIN LATERAL (SELECT id,state FROM lumen_project_run_states(i.project_id) WHERE item_id=i.id) r ON true WHERE i.project_id=$1 AND i.kind NOT IN ('project','initiative') AND NOT i.archived ORDER BY i.id").bind(id).fetch_all(tx.connection()).await?;
-    Ok(code_content::signature(&Value::Array(
-        rows.into_iter().map(|r| r.0).collect(),
-    )))
+    let rows = rows.into_iter().map(|r| r.0).collect::<Vec<_>>();
+    let completed = !rows.is_empty() && rows.iter().all(|v| v["state"] == "completed");
+    let rows = Value::Array(rows);
+    Ok(
+        json!({"status":if completed {"completed"}else{"open"},"signature":code_content::signature(&rows),"rows":rows}),
+    )
+}
+async fn project_state(tx: &mut RequestTransaction, id: Uuid) -> Result<String, ApiError> {
+    project_snapshot(tx, id).await?["signature"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(invalid)
 }
 
 async fn event_source(

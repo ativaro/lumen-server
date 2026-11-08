@@ -449,3 +449,81 @@ def test_native_typed_file_source_is_rechecked_before_output(reader,revoke):
             run=r.json()['run']
         assert run['state']=='completed'
         with connection(user['id']) as db:assert db.execute("SELECT body FROM documents WHERE title='Source output'").fetchone()['body']=='Typed source 578'
+
+
+@pytest.mark.parametrize('change_source',[False,True])
+def test_native_typed_project_source_tracks_own_writes_and_rejects_external_change(rust_server,change_source):
+    import json
+    from test_code_block_v3 import plan,node
+    from test_projects import create
+    owner,user=account();project=collection(owner)['id'];item=task(owner,project)
+    source=owner.post('/api/project-collections',json={'id':str(uuid4()),'title':'Selected project','notes':'Actual project source 842'}).json()
+    parent=create(owner,source['id'],source['id'],'Generated next steps')
+    source=owner.get('/api/project-collections/'+source['id']).json()['project']
+    definition=plan({'kind':'project','project_id':source['id'],'revision':source['revision']},node('create_task',{'project_id':source['id'],'parent_id':parent['id']}),node('notify'))
+    entry=owner.post('/api/code-library',json={'kind':'automation','title':'Project input','definition':{'flow':json.dumps(definition)}}).json()
+    item=edit(owner,project,item,code_entry_id=entry['id'],code_revision=entry['revision']).json()
+    path=f'/api/project-collections/{project}/tasks/{item["id"]}/action'
+    preview=rust_server.get(path+'/preview',headers=auth(owner));assert preview.status_code==200,preview.text
+    assert preview.json()==owner.get(path+'/preview').json()
+    r=rust_server.post(path,headers=auth(owner),json={'revision':item['revision'],'request_id':str(uuid4())});assert r.status_code==200,r.text
+    run=r.json()['run']
+    def advance():
+        nonlocal run
+        response=rust_server.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'next'})
+        if response.status_code==200:run=response.json()['run']
+        return response
+    assert advance().status_code==200
+    assert run['value']['context']['text']=='Selected project\n\nActual project source 842'
+    if change_source:
+        owner.put('/api/project-collections/'+source['id'],json={'revision':source['revision'],'title':source['title'],'notes':'Changed after start'}).raise_for_status()
+        r=advance();assert r.status_code in (403,409),r.text
+        assert rust_server.get(path,headers=auth(owner)).json()['run']['value']['redacted'] is True
+    else:
+        assert advance().status_code==200
+        assert advance().status_code==200 and run['state']=='completed'
+        with connection(user['id']) as db:
+            assert db.execute("SELECT notes FROM project_items WHERE project_id=%s AND title='Synthetic'",(source['id'],)).fetchone()['notes']=='Selected project\n\nActual project source 842'
+        assert rust_server.get(path,headers=auth(owner)).json()['run']['value'].get('redacted') is not True
+
+
+@pytest.mark.parametrize('shared_target',[False,True])
+@pytest.mark.parametrize('source_kind',['project','file','conversation'])
+def test_native_typed_project_note_preserves_audience_and_writes_once(reader,shared_target,source_kind):
+    rust_server=reader[0]
+    import json
+    from test_code_block_v3 import plan,node
+    owner,user=account();_,member=account();project=collection(owner)['id'];item=task(owner,project)
+    source=owner.post('/api/project-collections',json={'id':str(uuid4()),'title':'Private source','notes':'Private project details'}).json()
+    target=owner.post('/api/project-collections',json={'id':str(uuid4()),'title':'Destination','notes':'Before'}).json()
+    if shared_target:
+        with connection() as db:db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'reader')",(target['id'],member['id']))
+    selected={'kind':'project','project_id':source['id'],'revision':source['revision']}
+    if source_kind=='file':
+        source_file=owner.post('/api/files',files={'file':('private.txt',b'Private project details','text/plain')}).json()
+        selected={'kind':'file','ref':{'id':source_file['id'],'kind':'file','revision':source_file['version']}}
+    elif source_kind=='conversation':
+        task_id=str(uuid4())
+        with connection() as db:
+            row=db.execute("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,result,kind,state,idempotency_key,request_hash,conversation_id) VALUES(%s,%s,%s,'Prior answer','Question','Private project details','assistant','completed',%s,'fixture',%s) RETURNING context_revision",(task_id,user['data_owner'],user['id'],task_id,task_id)).fetchone()
+        selected={'kind':'file','ref':{'id':task_id,'kind':'conversation','revision':row['context_revision']}}
+    definition=plan(selected,node('project_note',{'project_id':target['id'],'revision':target['revision']}),node('notify'))
+    entry=owner.post('/api/code-library',json={'kind':'automation','title':'Project note','definition':{'flow':json.dumps(definition)}}).json()
+    item=edit(owner,project,item,code_entry_id=entry['id'],code_revision=entry['revision']).json()
+    path=f'/api/project-collections/{project}/tasks/{item["id"]}/action'
+    r=rust_server.post(path,headers=auth(owner),json={'revision':item['revision'],'request_id':str(uuid4())});assert r.status_code==200,r.text
+    run=r.json()['run']
+    for _ in range(2):
+        r=rust_server.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'next'});assert r.status_code==200,r.text
+        run=r.json()['run']
+    notes=owner.get('/api/project-collections/'+target['id']).json()['project']['notes']
+    if shared_target:
+        assert run['state']=='failed' and 'Projektmitglieder' in run['value']['steps'][1]['error']
+        assert notes=='Before'
+    else:
+        assert run['state']=='running',run['value']['steps'][1]['error']
+        assert notes.count('[Lumen Automation ')==1 and 'Private project details' in notes
+        r=rust_server.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'next'});assert r.status_code==200,r.text
+        run=r.json()['run'];assert run['state']=='completed'
+        r=rust_server.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'next'});assert r.status_code==200,r.text
+        assert owner.get('/api/project-collections/'+target['id']).json()['project']['notes']==notes
