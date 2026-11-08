@@ -34,7 +34,7 @@ def verified(path, expected):
         return hashlib.file_digest(source, 'sha256').hexdigest() == expected
 
 
-def install(home, *, run, download, report, check=lambda: None):
+def install(home, *, run, download, report, check=lambda: None, staging=None):
     """No user data touched. Failed/cancelled setup never publishes a partial env."""
     if not supported():
         raise ValueError('Bedeutungssuche benötigt Linux x86_64, AVX2 und Python 3.14. Textsuche bleibt verfügbar.')
@@ -60,7 +60,7 @@ def install(home, *, run, download, report, check=lambda: None):
         try:
             if not ready:
                 report('Getrennte Suchumgebung einrichten …')
-                stage = Path(tempfile.mkdtemp(prefix='.env-', dir=home))
+                stage = Path(tempfile.mkdtemp(prefix='.env-', dir=staging or home))
                 run([sys.executable, '-m', 'venv', str(stage)])
                 run([str(stage / 'bin/python'), '-m', 'pip', '--isolated', '--disable-pip-version-check',
                      'install', '--no-cache-dir', '--only-binary=:all:', '--require-hashes',
@@ -85,6 +85,10 @@ def install(home, *, run, download, report, check=lambda: None):
                 shutil.copyfile(ASSETS / name, home / name)
             if stage:
                 (stage / '.lumen-version').write_text(version)
+                if staging is not None:
+                    published = home / ('.env-' + uuid4().hex)
+                    os.replace(stage, published)
+                    stage = published
                 link = home / ('.activate-' + uuid4().hex)
                 try:
                     link.symlink_to(stage.name, target_is_directory=True)

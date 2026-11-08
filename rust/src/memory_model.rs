@@ -20,8 +20,8 @@ fn available(home: &Path) -> bool {
         .iter()
         .all(|p| home.join(p).is_file())
 }
-fn home(data: &Path) -> Option<PathBuf> {
-    let home = if let Some(path) = std::env::var_os("LUMEN_MEMORY_HOME") {
+pub(crate) fn location(data: &Path) -> PathBuf {
+    if let Some(path) = std::env::var_os("LUMEN_MEMORY_HOME") {
         PathBuf::from(path)
     } else if available(&data.join("memory-search")) {
         data.join("memory-search")
@@ -29,10 +29,23 @@ fn home(data: &Path) -> Option<PathBuf> {
         PathBuf::from("/opt/lumen-memory")
     } else {
         data.join("memory-search")
-    };
+    }
+}
+fn home(data: &Path) -> Option<PathBuf> {
+    let home = location(data);
     available(&home)
         .then(|| std::fs::canonicalize(home).ok())
         .flatten()
+}
+pub(crate) async fn loaded(data: &Path) -> bool {
+    tokio::time::timeout(
+        Duration::from_millis(250),
+        exchange(data, json!({"op":"status"})),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .is_some_and(|value| value["loaded"] == true)
 }
 async fn directory(path: &Path) -> Result<(), ()> {
     tokio::fs::create_dir_all(path).await.map_err(|_| ())?;

@@ -22,6 +22,23 @@ def add(owner, title, body, **extra):
     return result.json()
 
 
+def test_native_general_search_is_human_only_and_matches_current_visible_rows(rust_server):
+    owner,_=account()
+    stranger,_=account()
+    current=owner.post('/api/documents',json=dict(title='Cobalt human',body='Private draft',ai_allowed=False)).json()
+    stranger.post('/api/documents',json=dict(title='Cobalt foreign',body='Foreign')).raise_for_status()
+    expected=owner.get('/api/search',params=dict(q='Cobalt')).json()
+    result=rust_server.get('/api/search',params=dict(q='Cobalt'),headers=auth(owner))
+    assert result.status_code==200,result.text
+    assert result.json()==expected and result.json()[0]['id']==current['id']
+    assert rust_server.get('/api/search',params=dict(q='x'),headers=auth(owner)).status_code==422
+    from test_mobile_scopes import paired_mobile
+    from test_mobile_context_picker import grants
+    mobile_owner,_,mobile,device=paired_mobile()
+    grants(mobile_owner,device,['tasks','notes','memory_sync','drive'])
+    assert rust_server.get('/api/search',params=dict(q='Cobalt'),headers=auth(mobile)).status_code==403
+
+
 def test_native_memory_tool_keeps_visibility_order_and_body(drive_tools):
     owner, user = account()
     stranger, _ = account()

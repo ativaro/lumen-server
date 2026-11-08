@@ -19,23 +19,7 @@ const FAILED: ApiError = ApiError(
     "PDF-Verarbeitung oder sichere Isolation nicht verfügbar. Es wurde kein Original geändert.",
 );
 
-struct Group(Option<rustix::process::Pid>);
-impl Group {
-    fn stop(&mut self) -> Result<(), ApiError> {
-        let Some(pid) = self.0.take() else {
-            return Ok(());
-        };
-        match rustix::process::kill_process_group(pid, rustix::process::Signal::KILL) {
-            Ok(()) | Err(rustix::io::Errno::SRCH) => Ok(()),
-            Err(_) => Err(FAILED),
-        }
-    }
-}
-impl Drop for Group {
-    fn drop(&mut self) {
-        let _ = self.stop();
-    }
-}
+use crate::process_group::Group;
 
 fn open(path: &Path) -> Result<File, ApiError> {
     let fd = rustix::fs::open(
@@ -243,7 +227,7 @@ pub async fn process(root: &Path, request: &Value) -> Result<Output, ApiError> {
         .map_err(|_| FAILED)?
         .map_err(|_| FAILED)?;
     // A terminated leader is not proof that its OCR descendants have exited.
-    group.stop()?;
+    group.stop().map_err(|_| FAILED)?;
     if !status.success() {
         return Err(FAILED);
     }

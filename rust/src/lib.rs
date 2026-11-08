@@ -85,6 +85,7 @@ mod memory_proposals;
 mod memory_rank;
 mod memory_retrieval;
 mod memory_sources;
+mod memory_support;
 mod memory_sync;
 mod memory_tool;
 mod mobile_events;
@@ -193,3 +194,5 @@ mod context_api;
 
 pub mod paired_tasks;
 pub mod task_context;
+
+mod process_group;

@@ -97,6 +97,10 @@ pub fn router(database: Database) -> Router {
             get(crate::memory_retrieval::search).head(not_allowed),
         )
         .route(
+            "/api/search",
+            get(crate::memory_retrieval::general).head(not_allowed),
+        )
+        .route(
             "/api/knowledge-permissions",
             get(crate::knowledge_permissions::listing)
                 .put(crate::knowledge_permissions::save)
@@ -115,6 +119,14 @@ pub fn router(database: Database) -> Router {
         .route(
             "/bridge/persona",
             get(crate::persona::bridge).head(not_allowed),
+        )
+        .route(
+            "/api/memory/search-status",
+            get(crate::memory_support::status).head(not_allowed),
+        )
+        .route(
+            "/api/memory/search-setup",
+            axum::routing::post(crate::memory_support::setup),
         )
         .route(
             "/api/tasks/{id}/proposals",

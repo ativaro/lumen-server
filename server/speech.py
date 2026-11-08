@@ -13,7 +13,6 @@ import subprocess
 import sys
 import tempfile
 import time
-from urllib.request import urlopen
 import wave
 from fastapi import APIRouter, Depends, HTTPException, Request
 from .auth import current_user, admin_user
@@ -66,33 +65,13 @@ def setup(user=Depends(admin_user)):
 
 
 def install_model(path, url, expected_size, expected_hash, check):
-    """Fixed caller-owned URL/digest only. Stream large assets within API memory limits."""
-    fd, temporary = tempfile.mkstemp(prefix=".download-", dir=path.parent)
+    from .model_download import download
     try:
-        digest = hashlib.sha256()
-        size = 0
-        started = time.monotonic()
-        with os.fdopen(fd, "wb") as destination, urlopen(url, timeout=30) as source:
-            while block := source.read(1024 * 1024):
-                size += len(block)
-                if size > expected_size or time.monotonic() - started > 600:
-                    raise ValueError("Model download limit")
-                digest.update(block)
-                destination.write(block)
-            destination.flush()
-            os.fsync(destination.fileno())
-        if size != expected_size or digest.hexdigest() != expected_hash:
-            raise ValueError("Model checksum mismatch")
-        check()
-        os.replace(temporary, path)
+        download(path,url,expected_size,expected_hash,check)
     except HTTPException:
         raise
     except Exception:
-        raise HTTPException(
-            502, "Das Sprachmodell konnte nicht sicher installiert werden. Bitte erneut versuchen."
-        ) from None
-    finally:
-        Path(temporary).unlink(missing_ok=True)
+        raise HTTPException(502, "Das Sprachmodell konnte nicht sicher installiert werden. Bitte erneut versuchen.") from None
 
 
 def admin_user_check(user):
