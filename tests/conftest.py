@@ -12,6 +12,40 @@ os.environ.setdefault("LUMEN_SECRET_KEY", settings["LUMEN_SECRET_KEY"])
 os.environ["LUMEN_ORIGIN"] = "http://testserver"
 os.environ["LUMEN_COOKIE_SECURE"] = "false"
 
+# The server fixtures must import after the isolated test environment is selected.
+from test_rust_api import rust_server as rust_server  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def native_routine_routes(monkeypatch, request):
+    """Existing consumer scenarios use the same native owner as the release proxy."""
+    from threading import Lock
+    import httpx
+    from fastapi.testclient import TestClient
+
+    original = TestClient.request
+    native = None
+    lock = Lock()
+
+    def route(client, method, url, **kwargs):
+        nonlocal native
+        path = str(url).partition("?")[0]
+        if path not in ("/api/routines", "/api/automation-budget") and not path.startswith("/api/routines/"):
+            return original(client, method, url, **kwargs)
+        with lock:
+            if native is None:
+                native = request.getfixturevalue("rust_server")
+        headers = httpx.Headers(client.headers)
+        if cookie := client.cookies.get("lumen_session"):
+            headers["Cookie"] = "lumen_session=" + cookie
+        headers.update(kwargs.get("headers") or {})
+        return native.request(method, str(url), headers=headers, **{
+            key: kwargs[key] for key in ("params", "content", "data", "files", "json")
+            if kwargs.get(key) is not None
+        })
+
+    monkeypatch.setattr(TestClient, "request", route)
+
 
 @pytest.fixture
 def engine_sdk(monkeypatch, tmp_path):

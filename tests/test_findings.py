@@ -2,6 +2,7 @@ from uuid import uuid4
 from datetime import datetime, timezone, timedelta
 import json
 import pytest
+from rust_tool_fixture import native_routines as native_routines, drive_tools as drive_tools
 from test_auth import account
 from server.db import connection
 from server.findings import parse, record

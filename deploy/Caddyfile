@@ -24,6 +24,10 @@
  handle @code_stream {
   reverse_proxy lumen-proxy-api:8000
  }
+ @native_routines path /api/routines /api/routines/* /api/automation-budget
+ handle @native_routines {
+  reverse_proxy lumen-proxy-api:8090
+ }
  @native_mobile_push path /api/mobile/push
  handle @native_mobile_push {
   reverse_proxy lumen-proxy-api:8090

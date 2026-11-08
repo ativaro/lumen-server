@@ -186,18 +186,6 @@ def test_native_routine_writes_require_csrf_and_current_login(rust_server):
     "test_preview_has_no_effect_and_edit_invalidates_old_revision",
     "test_dst_duplicate_slot_two_schedulers_and_pause_before_execution",
 ])
-def test_existing_routine_contracts_through_native_controls(rust_server, monkeypatch, scenario):
-    import httpx
-    from starlette.testclient import TestClient
+def test_existing_routine_contracts_through_native_controls(rust_server, scenario):
     import test_routine_recovery
-    original = TestClient.request
-    def route(client, method, url, **kwargs):
-        if not str(url).startswith("/api/routines"):
-            return original(client, method, url, **kwargs)
-        headers = httpx.Headers(client.headers)
-        if cookie := client.cookies.get("lumen_session"):
-            headers["Cookie"] = "lumen_session=" + cookie
-        headers.update(kwargs.get("headers") or {})
-        return rust_server.request(method, url, headers=headers, **{k: v for k, v in kwargs.items() if k in ("json", "params", "data", "content")})
-    monkeypatch.setattr(TestClient, "request", route)
     getattr(test_routine_recovery, scenario)(None)

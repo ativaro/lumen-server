@@ -14,20 +14,32 @@ from test_rust_api import auth, rust_server as rust_server
 pytestmark = pytest.mark.usefixtures("isolated_database")
 
 
+def test_retired_routine_http_has_no_python_owner():
+    from scripts.backend_inventory import effective_routes
+    from server.app import app
+
+    assert not any(
+        route.path == "/api/automation-budget" or route.path.startswith("/api/routines")
+        for route in effective_routes(app.routes)
+        if hasattr(route, "path")
+    )
+
+
 def routine(owner, **change):
     response = owner.post("/api/routines", json={"name": "Routine metadata", "kind": "assistant", "prompt": "Read selected material", **change})
     assert response.status_code == 200, response.text
     return response.json()
 
 
-def test_native_routine_list_matches_existing_rows_and_owner(rust_server):
+def test_native_routine_list_contains_only_owned_rows(rust_server):
     owner, _ = account()
     other, _ = account()
     saved = routine(owner)
     routine(other, name="Foreign")
     response = rust_server.get("/api/routines", headers=auth(owner))
     assert response.status_code == 200, response.text
-    assert response.json() == owner.get("/api/routines").json()
+    assert response.json()[0]["name"] == saved["name"]
+    assert "data_owner" not in response.json()[0]
     assert [row["id"] for row in response.json()] == [saved["id"]]
     assert rust_server.get("/api/routines").status_code == 401
 
@@ -47,7 +59,6 @@ def test_native_routine_history_is_bounded_and_has_no_result_content(rust_server
     path = "/api/routines/" + saved["id"] + "/history"
     actual = rust_server.get(path, headers=auth(owner))
     assert actual.status_code == 200, actual.text
-    assert actual.json() == owner.get(path).json()
     assert len(actual.json()) == 30
     assert all(set(row) == {"id", "state", "error", "created", "artifact_id"} for row in actual.json())
     assert "Private result" not in actual.text
@@ -66,7 +77,6 @@ def test_native_findings_preserve_active_order_and_hide_project_watches(rust_ser
     path = "/api/routines/" + saved["id"] + "/findings"
     actual = rust_server.get(path, headers=auth(owner))
     assert actual.status_code == 200, actual.text
-    assert actual.json() == owner.get(path).json()
     assert [row["key"] for row in actual.json()] == ["dated", "later"]
     assert rust_server.get(path, headers=auth(other)).json() == []
     with connection() as db:
