@@ -59,6 +59,10 @@ pub fn router(database: Database) -> Router {
     Router::new()
         .route("/readyz", get(ready))
         .route(
+            "/api/devices/{target}/open-artifact",
+            axum::routing::post(crate::desktop_artifact::send),
+        )
+        .route(
             "/api/context/capability",
             axum::routing::post(crate::context_api::read),
         )

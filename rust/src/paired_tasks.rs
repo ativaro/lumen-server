@@ -21,6 +21,7 @@ enum Method {
     Task,
     Cancel,
     Complete,
+    OpenArtifact,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -50,7 +51,11 @@ async fn execute(db: &Database, mut input: Input) -> Result<Value, ApiError> {
         HeaderValue::from_str(&format!("Bearer {}", input.bearer)).map_err(|_| invalid())?,
     );
     headers.insert("content-type", HeaderValue::from_static("application/json"));
+    if matches!(input.method, Method::OpenArtifact) {
+        return crate::desktop_artifact::paired(db, &headers, input.arguments).await;
+    }
     let response = match input.method {
+        Method::OpenArtifact => unreachable!(),
         Method::Submit | Method::Complete => {
             let (path, id) = if matches!(input.method, Method::Submit) {
                 ("/bridge/tasks".to_owned(), String::new())

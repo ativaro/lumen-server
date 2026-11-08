@@ -115,3 +115,27 @@ def invoke_project_read(task, arguments, call_id):
 
 def invoke_project_source(task, arguments, call_id):
     return invoke_project_tool(task, 'lumen_project_source_read', arguments, call_id)
+
+
+@pytest.fixture(autouse=True)
+def native_artifact_route(monkeypatch, request):
+    """Keep existing consumer scenarios on the installed native opening endpoint."""
+    import re
+    from fastapi.testclient import TestClient
+
+    original = TestClient.request
+    native = None
+
+    def route(self, method, url, **kwargs):
+        nonlocal native
+        if method.upper() != 'POST' or not re.fullmatch(r'/api/devices/[0-9a-f-]+/open-artifact', str(url)):
+            return original(self, method, url, **kwargs)
+        if native is None:
+            native = request.getfixturevalue('rust_server')
+        headers = dict(self.headers)
+        if self.cookies.get('lumen_session'):
+            headers['Cookie'] = 'lumen_session=' + self.cookies.get('lumen_session')
+        headers.update(kwargs.get('headers') or {})
+        return native.post(str(url), headers=headers, json=kwargs.get('json'))
+
+    monkeypatch.setattr(TestClient, 'request', route)

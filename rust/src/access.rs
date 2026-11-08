@@ -576,7 +576,45 @@ impl Database {
         request_csrf: Option<&str>,
         scope: Scope<'_>,
     ) -> Result<RequestTransaction, Error> {
-        let mut tx = self.transaction().await?;
+        self.session_transaction(self.transaction().await?, hash, request_csrf, scope)
+            .await
+    }
+
+    /// Reauthenticate on an existing transaction without waiting for another pool slot/user lock.
+    pub(crate) async fn refresh_browser(
+        &self,
+        request: RequestTransaction,
+        headers: &HeaderMap,
+    ) -> Result<RequestTransaction, Error> {
+        if single_header(headers, "origin") != Some(self.origin.as_str()) {
+            return Err(Error::Origin);
+        }
+        let actor = request.session.id;
+        let hash = session_hash(headers)?;
+        let automation_origin = request.automation_origin;
+        let mut checked = self
+            .session_transaction(
+                request.transaction,
+                &hash,
+                Some(single_header(headers, "x-lumen-csrf").unwrap_or("")),
+                Scope::Profile,
+            )
+            .await?;
+        if checked.session.id != actor {
+            return Err(Error::Scope);
+        }
+        checked.automation_origin = automation_origin;
+        Ok(checked)
+    }
+
+    async fn session_transaction(
+        &self,
+        mut tx: Transaction<'static, Postgres>,
+        hash: &str,
+        request_csrf: Option<&str>,
+        scope: Scope<'_>,
+    ) -> Result<RequestTransaction, Error> {
+        sqlx::query("RESET ROLE").execute(&mut *tx).await?;
         let row = sqlx::query("SELECT u.id,u.name,u.email,u.admin,s.csrf,s.device_id FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires>clock_timestamp() AND u.active FOR SHARE OF u,s")
             .bind(hash).fetch_optional(&mut *tx).await?.ok_or(Error::Login)?;
         let csrf: String = row.try_get("csrf")?;

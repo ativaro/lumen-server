@@ -326,13 +326,7 @@ def lumen_server_routine_enable(routine_id: str, revision: int, enabled: bool) -
 @server.tool()
 def lumen_server_open_artifact(file_id: str) -> dict:
     """Ask this paired desktop to open one server artifact. The desktop shows a local confirmation; no command or local path can be supplied."""
-    from .devices import require
-    from .desktop_actions import OpenArtifact, send
-
-    user = caller.get()
-    require(user, "desktop")
-    require(user, "artifacts")
-    return jsonable_encoder(send(user["device_id"], OpenArtifact(file_id=file_id), user))
+    return _native_task("open_artifact", dict(file_id=str(UUID(file_id))))
 
 
 origin = os.getenv("LUMEN_ORIGIN", "https://localhost:18443")

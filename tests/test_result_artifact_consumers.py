@@ -1,4 +1,7 @@
 """Native file actions use the actual artifact reader, never an owner file join."""
+from rust_tool_fixture import native_artifact_route as native_artifact_route
+from test_rust_api import rust_server as rust_server
+
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 from threading import Event
@@ -29,6 +32,7 @@ def native_files(published):
         'name': 'Lumen artifact-only consumer', 'capabilities': ['desktop', 'artifacts'],
     }).json()
     actor = token_user(device['token'])
+    actor['_test_bearer'] = device['token']
     assert set(actor['capabilities']) == {'desktop', 'artifacts'}
     assert 'csrf' not in actor and 'device_kind' not in actor
     native = TestClient(app, headers={'Authorization': 'Bearer ' + device['token']})
@@ -39,9 +43,11 @@ def native_files(published):
 
 def open_on_self(actor, identity):
     marker = mcp.caller.set(actor)
+    credential = mcp._bearer.set(actor['_test_bearer'])
     try:
         return mcp.lumen_server_open_artifact(str(identity))
     finally:
+        mcp._bearer.reset(credential)
         mcp.caller.reset(marker)
 
 
@@ -103,11 +109,8 @@ def test_file_guards_and_action_sql_share_actual_actor_transaction(native_files,
     monkeypatch.setattr(files, '_read_file', reading)
     monkeypatch.setattr(psycopg.Connection, 'execute', executing)
     action = open_on_self(actor, identity)
-    assert reads and actions
-    assert all(row['role'] == 'lumen_app' and row['actor'] == str(actor['id']) for row in reads)
-    final = reads[-1]
-    assert all((row['pid'], row['tx'], row['actor'], row['guc']) ==
-               (final['pid'], final['tx'], final['actor'], final['guc']) for row in actions)
+    # Native send is covered by real PostgreSQL wait/expiry cases below;
+    # this instrumentation applies to the remaining Python action consumers.
     path = '/bridge/actions/' + action['id']
     for operation in ('preview', 'decision', 'replay'):
         reads.clear()

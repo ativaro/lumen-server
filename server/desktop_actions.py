@@ -11,7 +11,7 @@ from psycopg.types.json import Jsonb
 from .auth import current_user
 from .db import connection
 from .devices import device_user, require
-from .files import file_record, _consumer_file
+from .files import _consumer_file
 from .data_ownership import DataOwner
 
 router = APIRouter()
@@ -24,53 +24,6 @@ SAFE_TYPES = {
     "image/webp",
     "image/gif",
 }
-
-
-class OpenArtifact(BaseModel):
-    file_id: UUID
-
-
-@router.post("/api/devices/{identity}/open-artifact")
-def send(identity: UUID, body: OpenArtifact, user=Depends(current_user)):
-    file = file_record(body.file_id, user)
-    if file["mime"] not in SAFE_TYPES or file["size"] > 64 * 1024**2:
-        raise HTTPException(400, "Dieser Dateityp ist für die Desktop-Vorschau nicht freigegeben.")
-    with connection(user["id"]) as db:
-        # Self-send must take UPDATE before its native reader takes SHARE on this device.
-        with db.transaction():
-            db.execute("RESET ROLE")
-            active = db.execute("SELECT 1 FROM users WHERE id=%s AND active FOR SHARE", (user["id"],)).fetchone()
-            target = db.execute(
-                """SELECT d.id FROM devices d
-                WHERE d.id=%s AND d.user_id=%s AND NOT d.revoked
-                AND (%s::lumen_data_owner).user_id=d.user_id AND (%s::lumen_data_owner).project_id IS NULL
-                AND ARRAY['desktop','artifacts']::text[] <@ d.capabilities FOR UPDATE OF d""",
-                (identity, user["id"], file["data_owner"], file["data_owner"]),
-            ).fetchone()
-            db.execute("SET LOCAL ROLE lumen_app")
-        if not active:
-            raise HTTPException(403, "Das Benutzerkonto ist nicht mehr freigegeben.")
-        if not target:
-            raise HTTPException(403, "Gerät oder Dateibereich ist nicht freigegeben.")
-        current = _consumer_file(db, body.file_id, user)
-        if current["data_owner"] != file["data_owner"]:
-            raise HTTPException(409, "Der Dateibereich wurde während der Anfrage geändert.")
-        if current["mime"] not in SAFE_TYPES or current["size"] > 64 * 1024**2:
-            raise HTTPException(400, "Dieser Dateityp ist für die Desktop-Vorschau nicht freigegeben.")
-        with db.transaction():
-            db.execute("RESET ROLE")
-            if db.execute(
-                "SELECT count(*) AS n FROM desktop_actions WHERE device_id=%s AND state='pending' AND expires>now()",
-                (identity,),
-            ).fetchone()["n"] >= 5:
-                raise HTTPException(429, "Dieses Gerät hat bereits fünf offene Anfragen.")
-            action = db.execute(
-                "INSERT INTO desktop_actions(id,user_id,device_id,file_id) VALUES(%s,%s,%s,%s) RETURNING *",
-                (uuid4(), user["id"], identity, body.file_id),
-            ).fetchone()
-            db.execute("SET LOCAL ROLE lumen_app")
-        _consumer_file(db, body.file_id, user)
-        return action
 
 
 @router.get("/api/desktop-actions")

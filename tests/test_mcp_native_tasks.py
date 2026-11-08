@@ -97,3 +97,23 @@ def test_paired_mcp_native_completion_fences_and_replay(isolated_database):
         denied = native.post('/mcp/', json={'jsonrpc': '2.0', 'id': 4, 'method': 'tools/call',
             'params': {'name': 'lumen_server_complete', 'arguments': request}})
         assert denied.status_code == 200 and denied.json()['result']['isError']
+
+
+def test_paired_mcp_open_artifact_is_only_a_bounded_local_request(isolated_database):
+    owner, user = account()
+    device = pair(owner)
+    file = owner.post('/api/files', files={'file': ('example.txt', b'Ordinary file', 'text/plain')}).json()
+    with client(device) as native:
+        for _ in range(5):
+            action = rpc(native, 'lumen_server_open_artifact', {'file_id': file['id']})
+            assert action['state'] == 'pending' and action['device_id'] == device['id']
+        full = native.post('/mcp/', json={'jsonrpc': '2.0', 'id': 9, 'method': 'tools/call',
+            'params': {'name': 'lumen_server_open_artifact', 'arguments': {'file_id': file['id']}}})
+        assert full.status_code == 200 and full.json()['result']['isError']
+        owner.put('/api/devices/' + device['id'] + '/permissions', json={'capabilities': ['tasks']}).raise_for_status()
+        denied = native.post('/mcp/', json={'jsonrpc': '2.0', 'id': 10, 'method': 'tools/call',
+            'params': {'name': 'lumen_server_open_artifact', 'arguments': {'file_id': file['id']}}})
+        assert denied.status_code == 200 and denied.json()['result']['isError']
+    with connection() as db:
+        rows = db.execute('SELECT state FROM desktop_actions WHERE device_id=%s', (device['id'],)).fetchall()
+    assert len(rows) == 5 and all(r['state'] == 'pending' for r in rows)

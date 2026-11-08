@@ -164,6 +164,7 @@ mod project_question;
 
 mod conversation_context;
 mod conversation_read;
+mod desktop_artifact;
 mod project_tool;
 mod proposal_decision;
 mod proposal_sources;

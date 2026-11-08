@@ -101,6 +101,13 @@ a paired client without a running task. They can call its read-only
 subset with `lumen_server_read`. Mutating requests use the durable assistant task
 path and its activity history; MCP cannot impersonate another user or select another account.
 
+`lumen_server_open_artifact` and the HTTP file-opening request share the native
+single-file handler. It checks the original result reader, personal ownership,
+preview format and target-device permissions. It queues at most five pending
+requests and never opens an application itself. Browser authority is reacquired
+after waiting for the target and checked again before commit on the same database
+transaction; the old Python send implementation has been removed.
+
 ## Scope and execution
 
 - Actor and storage access come from the queued task, never from model parameters.

@@ -1,4 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
+from rust_tool_fixture import native_artifact_route as native_artifact_route
+from test_rust_api import rust_server as rust_server
+
 from uuid import uuid4
 from fastapi.testclient import TestClient
 from server.app import app
