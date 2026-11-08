@@ -205,7 +205,7 @@ def _run(name, invocation, *, mode="tool"):
             _photo_diagnostics(diagnostics.read(16385), invocation.get("task"))
         output.seek(0)
         # 1,000 marks, two 4,000-character fields, including JSON control-character escaping.
-        limit = 4 * 1024 * 1024 if mode in ('memory-learning', 'inbox-send') else 8 * 1024 * 1024 if mode == 'learning-session' else 2 * 1024 * 1024 if mode == "paired-tasks" else 52 * 1024 * 1024 if name == "lumen_reader_marks" else 4 * 1024 * 1024 + 4096 if mode == "compose-pdf" else 2 * 1024 * 1024 if name in ("lumen_notes_propose_edit", "lumen_notes_propose_connections") else 1024 * 1024
+        limit = 8 * 1024 * 1024 + 4096 if calendar_call else 4 * 1024 * 1024 if mode in ('memory-learning', 'inbox-send') else 8 * 1024 * 1024 if mode == 'learning-session' else 2 * 1024 * 1024 if mode == "paired-tasks" else 52 * 1024 * 1024 if name == "lumen_reader_marks" else 4 * 1024 * 1024 + 4096 if mode == "compose-pdf" else 2 * 1024 * 1024 if name in ("lumen_notes_propose_edit", "lumen_notes_propose_connections") else 1024 * 1024
         raw = output.read(limit + 1)
     if len(raw) > limit:
         raise RuntimeError("Native tool response exceeds its bound")

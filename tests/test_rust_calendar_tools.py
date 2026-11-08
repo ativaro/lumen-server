@@ -118,3 +118,32 @@ def test_native_connected_tools_use_real_provider_and_leave_effect_pending(calen
         assert not peer["writes"]
     finally:
         mcp.caller.reset(context)
+
+
+def test_native_calendar_tool_returns_complete_large_page(drive_tools):
+    import json
+    import time
+
+    owner, user = account()
+    calendar = owner.post(
+        "/api/calendar/local", json={"id": str(uuid4()), "title": "Large calendar page"}
+    ).json()["id"]
+    event = {**event_body(), "description": "🌿 detail " * 1000}
+    assert owner.post("/api/calendar/local/" + calendar + "/events", json=event).status_code == 200
+    with connection(user["id"]) as db:
+        db.execute(
+            """INSERT INTO inbox_calendar_events(id,calendar_id,creator_id,payload,starts_at,ends_at)
+                      SELECT gen_random_uuid(),calendar_id,creator_id,payload,starts_at,ends_at
+                      FROM inbox_calendar_events CROSS JOIN generate_series(1,119) WHERE id=%s""",
+            (event["id"],),
+        )
+    started = time.monotonic()
+    page = invoke(
+        running(owner, user),
+        "lumen_inbox_calendar_events",
+        {"calendar_id": calendar, "start": "2026-10-01", "end": "2026-11-01"},
+    )
+    assert len(page["items"]) == 120 and page["next"] is None
+    assert all(row["description"] == event["description"] for row in page["items"])
+    assert len(json.dumps(page, ensure_ascii=False).encode()) > 1024 * 1024
+    assert time.monotonic() - started < 2

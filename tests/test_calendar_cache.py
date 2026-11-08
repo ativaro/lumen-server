@@ -120,7 +120,7 @@ def test_uncertain_caldav_rights_allow_a_checked_proposal_without_claiming_owner
     assert result.status_code == 200 and result.json()["state"] == "pending", result.text
 
 
-def test_technical_cache_is_bounded_and_a_failure_cannot_serve_stale_data(
+def test_technical_cache_keeps_twelve_recent_ranges(
     monkeypatch, tmp_path, isolated_database
 ):
     client, user, identity, calendar, state = source(monkeypatch, tmp_path)
