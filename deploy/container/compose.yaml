@@ -25,10 +25,13 @@ x-app: &app
     LUMEN_DRIVE_STAGE_RESERVE_BYTES: ${LUMEN_DRIVE_STAGE_RESERVE_BYTES:-10737418240}
     LUMEN_DRIVE_STAGE_RESERVE_PERCENT: ${LUMEN_DRIVE_STAGE_RESERVE_PERCENT:-10}
     LUMEN_REST_URL: http://rest:8000
+    LUMEN_COMPOSE_SCRATCH: /compose-scratch
+    LUMEN_VAULT_CONNECTOR_URL: http://127.0.0.1:8090
     LUMEN_PROVIDER_ORIGINS: ${LUMEN_PROVIDER_ORIGINS:-https://ollama.com}
   volumes:
     - {type: bind, source: '${LUMEN_INSTALL_ROOT:?}/app', target: /data, bind: {create_host_path: false}}
     - {type: bind, source: '${LUMEN_INSTALL_ROOT:?}/keys', target: /service-keys, bind: {create_host_path: false}}
+    - {type: volume, source: compose-scratch, target: /compose-scratch}
   depends_on:
     db: {condition: service_healthy}
   read_only: true
@@ -102,14 +105,27 @@ services:
       interval: 10s
       timeout: 4s
       retries: 12
+  native-backend:
+    <<: *app
+    network_mode: service:api
+    depends_on:
+      api: {condition: service_healthy}
+    environment:
+      <<: *env
+      LUMEN_RUST_LISTEN: 0.0.0.0:8090
+    command: [/usr/local/bin/lumen-backend, api]
+    mem_limit: ${LUMEN_NATIVE_MEMORY:-1g}
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; r=urllib.request.urlopen('http://127.0.0.1:8090/readyz',timeout=2); assert r.status==204"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
   worker:
     <<: *app
     network_mode: service:api
     depends_on:
       code-runtime: {condition: service_healthy}
-    environment:
-      <<: *env
-      LUMEN_VAULT_CONNECTOR_URL: http://api:8000
+      native-backend: {condition: service_healthy}
     mem_limit: ${LUMEN_WORKER_MEMORY:-2g}
     command: [python, -c, "import asyncio; from server.worker import main; asyncio.run(main())"]
     healthcheck:
@@ -143,6 +159,7 @@ services:
       outside: {}
     depends_on:
       api: {condition: service_healthy}
+      native-backend: {condition: service_healthy}
     security_opt: [no-new-privileges:true]
 networks:
   private:
@@ -156,3 +173,10 @@ networks:
     internal: true
     ipam:
       config: [{subnet: "${LUMEN_PROXY_SUBNET:?}"}]
+volumes:
+  compose-scratch:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=1g,uid=10001,gid=10001,mode=0700,nosuid,nodev,noexec

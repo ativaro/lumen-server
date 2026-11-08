@@ -5,25 +5,24 @@ Container-Images. Es enthält keinen Quellcode-Build. Benötigt werden ein lokal
 Linux-x86_64-Docker-Host mit Docker Compose (Volume-Subpfade und gemeinsame Container-Netzwerkumgebung) und eine POSIX-Shell. Dieses erste
 Paket unterstützt reguläre UID-Zuordnungen; Rootless Docker und ARM sind nicht
 qualifiziert. Die KI-Sandbox benötigt einen passenden Linux-Kernel (Landlock ABI6+),
-die gebündelte Bedeutungssuche AVX2. Die Code-Ausführung verwendet reguläre getrennte Container mit RuntimeDefault.
-Ein vertrauenswürdiger Controller darf über den lokalen Docker-Socket ausschließlich
-feste Projektvorlagen starten. Dieser Socket verleiht Host-Verwaltungsrechte und
-gehört nur in diesen Controller, niemals in API, OpenCode oder Apps. Der Launcher
-ermittelt dafür die lokale Socket-Gruppe; keine manuelle Rechteöffnung nötig.
-OpenCode erhält nur die Arbeitsfassung und das aktuelle private Gesprächsprofil.
-Builds, Tests und App-Server laufen getrennt davon, im Planmodus mit schreibgeschützten
-Projektdateien. Weder Projekte noch Controller erhalten DB-/Anbieter-/Serverhauptschlüssel.
-Der interne Controller-Schlüssel liegt unter app/code-runtime, Projektdateien unter
-app/code-projects. Beide gehören zur App-Datensicherung. Es werden weder verschachtelte
-Container noch Bubblewrap, Unconfined-Profile oder Host-Sysctl-Ausnahmen benötigt.
+die gebündelte Bedeutungssuche AVX2. Der feste Code-Dienst startet OpenCode als
+isolierten Prozess. Projektdateien und das eigene Gesprächsprofil sind im Planmodus
+schreibgeschützt. Builds, Tests und App-Server verwenden ein ausdrücklich eingerichtetes
+externes Ausführungsziel; ohne Ziel bleiben Dateiwerkzeuge, Chat, Git-Prüfung und Export
+nutzbar. Es werden keine Projektcontainer gestartet und kein Docker-Socket freigegeben.
+Der interne Dienstschlüssel liegt unter app/code-runtime, Projektdateien unter
+app/code-projects. Beide gehören zur App-Datensicherung. Details stehen in
+[Code-Ausführung](../code-execution.md).
 Prozessprotokolle rotieren im Projekt-Datenordner (standardmäßig16MiB je
 Ausführungscontainer, siebenTage für beendete Protokolle); sie füllen keine
 Systemdisk und werden nicht im Controller verdoppelt. LOG_BYTES/RETENTION_DAYS
 werden mit LUMEN_CODE_ vorangestellt konfiguriert. Große Diffs werden abschnittsweise
 gelesen oder vollständig als Patch heruntergeladen; Git lässt sich abbrechen.
 
-Die Betreiberwerte LUMEN_CODE_MEMORY_BYTES, LUMEN_CODE_CPUS und LUMEN_CODE_PIDS
-bestimmen die Kapazität pro Ausführungscontainer. Sie sind keine Datei-/Projektgrößenlimits.
+Der native Backend-Dienst nutzt dasselbe geprüfte API-Image und dieselben
+Datenfreigaben. Er ist nur über das interne Netz erreichbar. Der gemeinsame,
+auf 1 GiB begrenzte temporäre Speicher liegt im RAM und enthält keine Originale.
+LUMEN_NATIVE_MEMORY begrenzt den Dienstspeicher; standardmäßig gilt 1 GiB.
 
 Das vollständige API-Image belegt entpackt rund 5,7 GiB, einschließlich der
 vorhandenen Medien- und KI-Laufzeiten. Zusätzlichen Platz für Docker, Updates und

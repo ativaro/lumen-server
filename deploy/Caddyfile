@@ -24,6 +24,38 @@
  handle @code_stream {
   reverse_proxy lumen-proxy-api:8000
  }
+ @native_projects path /api/project-collections /api/project-collections/* /api/projects/* /api/observations /api/observations/* /api/source-options /api/sources /api/sources/* /bridge/project-collections /bridge/project-collections/* /bridge/projects /bridge/projects/*
+ handle @native_projects {
+  request_body {
+   max_size 130MB
+  }
+  reverse_proxy lumen-proxy-api:8090
+ }
+ @native_sources_get {
+  method GET
+  path /api/inbox/accounts /api/inbox/accounts/*/folders /api/inbox/accounts/*/messages /api/inbox/accounts/*/messages/* /api/inbox/message-actions/* /api/calendar/local /api/calendar/local/*/events /api/calendar/accounts/*/calendars /api/calendar/accounts/*/events /api/calendar/view/*/events /api/services/mcp /api/services/mcp/oauth/callback /api/services/mcp/*/oauth /api/vault/assistant/requests /api/vault/assistant/requests/*
+ }
+ handle @native_sources_get {
+  reverse_proxy lumen-proxy-api:8090
+ }
+ @native_sources_post {
+  method POST
+  path /api/services/mcp/*/oauth /api/services/mcp/*/renew /api/services/mcp/requests/*/approve /api/inbox/messages/actions /api/internal/project-watch-mcp /api/internal/source-proposal
+ }
+ handle @native_sources_post {
+  reverse_proxy lumen-proxy-api:8090
+ }
+ @native_grant_delete {
+  method DELETE
+  path /api/services/mcp/*/grant
+ }
+ handle @native_grant_delete {
+  reverse_proxy lumen-proxy-api:8090
+ }
+ @native_mcp path /api/internal/remote-mcp/* /api/internal/vault-mcp/*
+ handle @native_mcp {
+  reverse_proxy lumen-proxy-api:8090
+ }
  @backend path /api/* /bridge/* /mcp* /backup/*
  handle @backend {
   request_body {
