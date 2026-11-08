@@ -2,8 +2,6 @@
 
 from datetime import datetime, timedelta, timezone
 from contextlib import nullcontext
-import time
-from psycopg.errors import InsufficientPrivilege
 from email.utils import getaddresses
 from typing import Literal
 from uuid import UUID, uuid4
@@ -15,9 +13,8 @@ from psycopg.types.json import Jsonb
 
 from .auth import current_user
 from .db import connection
-from .inbox import credentials, email_address, owned, target, task_lock
+from .inbox import email_address, owned, task_lock
 from .inbox_messages import reference
-from . import mail_transport
 
 router = APIRouter(prefix="/api/inbox")
 DETAIL_FIELDS = ("cc", "bcc", "source_id", "in_reply_to", "references", "sender_name")
@@ -331,92 +328,11 @@ def cancel(identity: UUID, body: Revision, user=Depends(current_user)):
 
 
 def dispatch(identity, user, expected):
-    with connection(user["id"]) as db:
-        task_lock(db, user)
-        item = record(db, identity)
-        if item["revision"] != expected or item["state"] not in ("queued", "scheduled"):
-            raise HTTPException(409, "Dieser Entwurf wurde inzwischen geändert oder bereits freigegeben.")
-        if item["approved_revision"] != expected or item["scheduled_at"] > datetime.now(timezone.utc):
-            raise HTTPException(409, "Der geplante Versand ist noch nicht fällig.")
-        if not item['details'].get('recipients_valid', True) or not item["recipients"] or not item["subject"].strip() or not (item["body"].strip() or item["details"].get("forwarded")):
-            raise HTTPException(422, "Empfänger, Betreff und Nachricht vor dem Senden ergänzen.")
-        account = owned(db, item["account_id"], user)
-        from .calendar_invitations import check_draft
-        try:
-            check_draft(db,item,user)
-        except HTTPException as error:
-            if error.status_code not in (403,404,409):
-                raise
-            db.execute("UPDATE mail_drafts SET state='pending',approved_revision=NULL,scheduled_at=NULL,detail='Termin oder Freigabe geändert. Einladung im Kalender neu vorbereiten.',revision=revision+1 WHERE id=%s",(identity,))
-            return public(record(db,identity))
-        if item["account_revision"] != account["revision"] or not device_valid(db, item):
-            db.execute(
-                """UPDATE mail_drafts SET state='pending',approved_revision=NULL,scheduled_at=NULL,
-                          detail='Mailkonto oder Gerätefreigabe geändert. Versand bitte erneut prüfen.',revision=revision+1 WHERE id=%s""",
-                (identity,),
-            )
-            return public(record(db, identity))
-        from .inbox_attachments import selected
+    from .rust_tools import _run
+    import os
 
-        item["_attachments"] = selected(db, item)
-        cfg, destination = credentials(account), target(account["smtp_target"], "smtp")
-        db.execute(
-            "UPDATE mail_drafts SET state='sending',started=now(),revision=revision+1 WHERE id=%s",
-            (identity,),
-        )
-    state, detail = "uncertain", "Versand unklar. Im Postfach prüfen; kein automatischer erneuter Versand."
-    try:
-        with connection(user["id"]) as db:
-            task_lock(db, user)
-            current = owned(db, item["account_id"], user)
-            try:
-                check_draft(db,item,user)
-            except HTTPException:
-                raise mail_transport.DeliveryRefused('Termin oder Freigabe geändert. Einladung im Kalender neu vorbereiten.') from None
-            if current["revision"] != account["revision"]:
-                raise ValueError("Account changed after confirmation")
-            target(account["smtp_target"], "smtp")
-            heartbeat = [0.0]
-
-            def progress():
-                if time.monotonic() - heartbeat[0] < 15:
-                    return
-                heartbeat[0] = time.monotonic()
-                with connection(user["id"]) as beat:
-                    beat.execute(
-                        "UPDATE mail_drafts SET started=now() WHERE id=%s AND state='sending'", (identity,)
-                    )
-
-            mail_transport.send(
-                destination, cfg, {**item, **item["details"], "_progress": progress}, account["address"]
-            )
-        state, detail = "accepted", ""
-    except mail_transport.DeliveryRefused as failure:
-        state, detail = "pending", str(failure)
-    except Exception:
-        pass  # SMTP may have accepted DATA before the connection failed; never replay.
-    with connection(user["id"]) as db:
-        db.execute(
-            """UPDATE mail_drafts SET state=%s,detail=%s,
-                    approved_revision=CASE WHEN %s='pending' THEN NULL ELSE approved_revision END,
-                    scheduled_at=CASE WHEN %s='pending' THEN NULL ELSE scheduled_at END WHERE id=%s""",
-            (state, detail, state, state, identity),
-        )
-        return public(record(db, identity))
-
-
-def device_valid(db, item):
-    if not item["approved_device"]:
-        return True
-    try:
-        with db.transaction():
-            db.execute(
-                "SELECT lumen_inbox_analysis_device(%s,%s)",
-                (item["approved_device"], item["approved_device_revision"]),
-            )
-        return True
-    except InsufficientPrivilege:
-        return False
+    return _run("inbox-send", dict(parent=os.getpid(), actor=str(user["id"]),
+                                  id=str(identity), revision=expected), mode="inbox-send")
 
 
 @router.post("/drafts/{identity}/approve")

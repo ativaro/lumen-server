@@ -179,3 +179,18 @@ def test_native_dispatch_rechecks_approval_before_smtp(
         ), outcome
         assert dispatch(user, value)["status"] == 409
     assert not smtp_server.get("messages") and not smtp_server["logins"]
+
+
+def test_existing_background_job_uses_native_delivery_once(
+    inbox_target, smtp_server, imap_server, request, monkeypatch, tmp_path
+):
+    from server.inbox_processing import process
+
+    owner, user, body, value, native = prepare(imap_server, smtp_server, request, monkeypatch, tmp_path)
+    value = approve(owner, user, value, native)
+    process()
+    process()
+    assert len(smtp_server["messages"]) == 1
+    with connection(user["id"]) as db:
+        row = db.execute("SELECT state,revision FROM mail_drafts WHERE id=%s", (value["id"],)).fetchone()
+    assert row["state"] == "accepted" and row["revision"] == value["revision"] + 1

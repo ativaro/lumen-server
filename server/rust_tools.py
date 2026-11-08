@@ -195,14 +195,14 @@ def _run(name, invocation, *, mode="tool"):
             stderr=diagnostics if diagnostics is not None else subprocess.DEVNULL,
             env=env,
             check=True,
-            timeout=75 if mode == "inbox-sync" else 40 if mode in ("task-context", "paired-tasks") else None if mode == "photo-import" else 420 if mode in ("pdf-export", "compose-pdf") else 275 if mode in ("document-index", "document-read") else 260 if name == "lumen_drive_copy" or mode == "photo-publish" else 20,
+            timeout=660 if mode == "inbox-send" else 75 if mode == "inbox-sync" else 40 if mode in ("task-context", "paired-tasks") else None if mode == "photo-import" else 420 if mode in ("pdf-export", "compose-pdf") else 275 if mode in ("document-index", "document-read") else 260 if name == "lumen_drive_copy" or mode == "photo-publish" else 20,
         )
         if diagnostics is not None:
             diagnostics.seek(0)
             _photo_diagnostics(diagnostics.read(16385), invocation.get("task"))
         output.seek(0)
         # 1,000 marks, two 4,000-character fields, including JSON control-character escaping.
-        limit = 4 * 1024 * 1024 if mode == 'memory-learning' else 8 * 1024 * 1024 if mode == 'learning-session' else 2 * 1024 * 1024 if mode == "paired-tasks" else 52 * 1024 * 1024 if name == "lumen_reader_marks" else 4 * 1024 * 1024 + 4096 if mode == "compose-pdf" else 2 * 1024 * 1024 if name in ("lumen_notes_propose_edit", "lumen_notes_propose_connections") else 1024 * 1024
+        limit = 4 * 1024 * 1024 if mode in ('memory-learning', 'inbox-send') else 8 * 1024 * 1024 if mode == 'learning-session' else 2 * 1024 * 1024 if mode == "paired-tasks" else 52 * 1024 * 1024 if name == "lumen_reader_marks" else 4 * 1024 * 1024 + 4096 if mode == "compose-pdf" else 2 * 1024 * 1024 if name in ("lumen_notes_propose_edit", "lumen_notes_propose_connections") else 1024 * 1024
         raw = output.read(limit + 1)
     if len(raw) > limit:
         raise RuntimeError("Native tool response exceeds its bound")
