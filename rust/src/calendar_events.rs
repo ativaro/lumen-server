@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
 use uuid::Uuid;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Recurrence {
     interval: i64,
@@ -38,12 +38,11 @@ impl Default for Recurrence {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Event {
-    #[serde(skip_serializing)]
     pub(crate) id: Uuid,
-    #[serde(default = "one", skip_serializing)]
+    #[serde(default = "one")]
     pub(crate) revision: i32,
     title: String,
     start: Value,
@@ -81,6 +80,13 @@ struct Moment {
     day: Date,
     all_day: bool,
     json: Value,
+}
+
+pub(crate) fn json_time(stamp: Timestamp, offset: Offset) -> String {
+    let value = crate::calendar_recurrence::iso(stamp, offset);
+    value
+        .strip_suffix("+00:00")
+        .map_or_else(|| value.clone(), |base| format!("{base}Z"))
 }
 fn moment(value: &Value, zone: &TimeZone, local: bool) -> Result<Moment, ApiError> {
     let input = crate::note_capture::local_time(value)?;
@@ -128,12 +134,28 @@ fn moment(value: &Value, zone: &TimeZone, local: bool) -> Result<Moment, ApiErro
         json: if all_day {
             json!(day.to_string())
         } else {
-            json!(crate::calendar_recurrence::iso(stamp, offset))
+            json!(json_time(stamp, offset))
         },
     })
 }
 
 impl Event {
+    pub(crate) fn from_payload(payload: &Value, id: Uuid, revision: i32) -> Result<Self, ApiError> {
+        let mut value = payload
+            .as_object()
+            .ok_or_else(invalid)?
+            .iter()
+            .filter(|(key, _)| !key.starts_with('_'))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect::<serde_json::Map<_, _>>();
+        value.insert("id".into(), json!(id));
+        value.insert("revision".into(), json!(revision));
+        serde_json::from_value(value.into()).map_err(|_| invalid())
+    }
+    pub(crate) fn normalized(self) -> Result<Self, ApiError> {
+        let (id, revision, payload, _, _) = self.payload()?;
+        Self::from_payload(&payload, id, revision)
+    }
     pub(crate) fn payload(mut self) -> Result<(Uuid, i32, Value, String, String), ApiError> {
         if self.revision < 1
             || self.title.chars().count() > 200
@@ -207,7 +229,10 @@ impl Event {
         self.title = self.title.trim().to_owned();
         self.start = start.json;
         self.end = end.json;
-        let payload = serde_json::to_value(&self).map_err(|_| invalid())?;
+        let mut payload = serde_json::to_value(&self).map_err(|_| invalid())?;
+        let object = payload.as_object_mut().ok_or_else(invalid)?;
+        object.remove("id");
+        object.remove("revision");
         Ok((
             self.id,
             self.revision,
@@ -223,7 +248,7 @@ const CHANGED: ApiError = ApiError(
     "Termin inzwischen geändert. Bitte neu laden.",
 );
 const MISSING: ApiError = ApiError(StatusCode::NOT_FOUND, "Termin nicht gefunden.");
-async fn row(
+pub(crate) async fn row(
     tx: &mut RequestTransaction,
     calendar: Uuid,
     id: Uuid,
@@ -459,7 +484,9 @@ pub(crate) async fn trash(
         if row["payload"]["_trashed"] == true {
             items.push(public(&row, tx.session.id)?);
         } else if let Some(exceptions) = row["payload"]["_exceptions"].as_object() {
-            for (key, value) in exceptions {
+            let mut entries = exceptions.iter().collect::<Vec<_>>();
+            entries.sort_by(|(a, _), (b, _)| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+            for (key, value) in entries {
                 if value["cancelled"] == true {
                     let event = &value["event"];
                     items.push(json!({"id":row["id"],"calendar_id":calendar,"revision":row["revision"],"occurrence_key":key,"title":event.get("title").unwrap_or(&row["payload"]["title"]),"start":event.get("start").unwrap_or(&json!(key)),"end":event["end"],"repeat":"none"}));

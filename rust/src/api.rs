@@ -689,6 +689,14 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::calendar_events::restore),
         )
         .route(
+            "/api/calendar/local/{identity}/events/{event}/occurrence",
+            axum::routing::patch(crate::calendar_series::edit),
+        )
+        .route(
+            "/api/calendar/local/{identity}/events/{event}/undo",
+            axum::routing::post(crate::calendar_series::undo),
+        )
+        .route(
             "/api/calendar/local/{identity}/trash",
             get(crate::calendar_events::trash).head(not_allowed),
         )

@@ -84,6 +84,7 @@ def test_native_calendar_write_validation_and_csrf(rust_server):
 
 
 @pytest.mark.parametrize("times", [
+    {"start": "2026-10-29T14:00:00Z", "end": "2026-10-29T15:00:00Z"},
     {"start": "2026-10-29T15:00:00+01:00", "end": "2026-10-29T16:00:00+01:00"},
     {"start": "2026-10-29T15:00:00", "end": "2026-10-29T16:00:00", "local_time": True, "timezone": "Europe/Zurich"},
     {"start": "2026-10-29", "end": "2026-10-30"},
