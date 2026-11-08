@@ -646,12 +646,6 @@ def lumen_project_resources(task, user, call_id, kind: Literal["file", "note", "
     """Find accessible material, conversations or tasks for project references. Returns IDs and titles, never contents or credentials. Does not change app context. Paginate with next_offset; project_task means an existing planned project task."""
 
 
-def project_task_scope(task,project_id):
-    from .project_chat import bound
-    scope=bound(task)
-    if scope and str(scope['project_id'])!=str(project_id):
-        raise HTTPException(403,'Ein anderes Projekt gehört nicht zu diesem Gespräch.')
-
 
 @tool('projects', private=True, native=True)
 def lumen_project_watch_read(task, user, call_id, project_id: UUID):
@@ -720,12 +714,9 @@ def lumen_project_task_archive(task,user,call_id,project_id:UUID,item_id:UUID,re
     """Move the requested to-do to recoverable trash, or restore it. Keeps text and linked original Code action. Does not delete Code, cancel its runs or mark it done."""
 
 
-@tool('projects',private=True,writes=True)
+@tool('projects',private=True,writes=True, native=True)
 def lumen_project_task_action(task,user,call_id,project_id:UUID,item_id:UUID,revision:Annotated[int,Field(ge=1)]):
     """Start an explicitly requested, already-linked Code tool/automation revision. The normal Code engine and confirmations apply. Does not complete the to-do. Returns immediately; finish the answer instead of polling a child LLM while holding its worker."""
-    project_task_scope(task,project_id)
-    from .project_tasks import Start,start
-    return start(project_id,item_id,Start(revision=revision,request_id=call_id),user)
 
 
 @tool('projects',private=True, native=True)
@@ -733,12 +724,9 @@ def lumen_project_task_actions(task,user,call_id,project_id:UUID,offset:Offset=0
     """Discover actual accessible Code tools/automations to link to a to-do. Returns IDs and revisions; paginate with next. Does not link, grant access, create or execute anything."""
 
 
-@tool('projects',private=True)
+@tool('projects',private=True, native=True)
 def lumen_project_task_result(task,user,call_id,project_id:UUID,item_id:UUID):
     """Read the user's currently linked Code run and current status. Keeps source/device checks. A completed run does not complete the to-do. Do not repeatedly poll while the child needs this model worker."""
-    project_task_scope(task,project_id)
-    from .project_tasks import result
-    return result(project_id,item_id,user)
 
 
 @tool()

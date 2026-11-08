@@ -174,6 +174,8 @@ async fn execute_with(
         "lumen_project_task_update"
         | "lumen_project_task_remind"
         | "lumen_project_task_archive"
+        | "lumen_project_task_action"
+        | "lumen_project_task_result"
         | "lumen_project_task_actions"
         | "lumen_project_watch_read"
         | "lumen_project_watch_propose"

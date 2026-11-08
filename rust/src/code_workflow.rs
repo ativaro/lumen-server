@@ -427,7 +427,9 @@ async fn event_source(
         if !proof.is_null() {
             return Err(changed());
         }
-    } else if !proof.is_null() && current["proof"] != *proof {
+    } else if current["proof"] != *proof
+        && !(source["trigger"]["kind"] == "service" && proof.is_null())
+    {
         return Err(changed());
     }
     Ok(())

@@ -472,17 +472,13 @@ def lumen_server_project_task_actions(project_id:str,offset:int=0)->dict:
 @server.tool()
 def lumen_server_project_task_start(project_id:str,item_id:str,revision:int,idempotency_key:str)->dict:
     """Start the explicitly requested linked Code revision through its ordinary engine and confirmations. Reuse UUID idempotency_key; return immediately, never wait/poll a child LLM while holding its worker. Does not check off the to-do."""
-    from .project_tasks import start,Start
-    from .project_collections import paired
-    return jsonable_encoder(start(UUID(project_id),UUID(item_id),Start(revision=revision,request_id=UUID(idempotency_key)),paired(caller.get())))
+    return _project_call('lumen_project_task_action',dict(project_id=str(UUID(project_id)),item_id=str(UUID(item_id)),revision=revision),UUID(idempotency_key))
 
 
 @server.tool()
 def lumen_server_project_task_result(project_id:str,item_id:str)->dict:
     """Read the owner's currently linked Code run under current source/device rights. Completion is separate from the task checkbox."""
-    from .project_tasks import result
-    from .project_collections import paired
-    return jsonable_encoder(result(UUID(project_id),UUID(item_id),paired(caller.get())))
+    return _project_call('lumen_project_task_result',dict(project_id=str(UUID(project_id)),item_id=str(UUID(item_id))))
 
 
 @server.tool()

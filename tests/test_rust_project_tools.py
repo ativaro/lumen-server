@@ -194,3 +194,52 @@ def test_task_mutation_tools_preserve_fields_reminders_and_archive(drive_tools):
         mcp.caller.reset(marker)
     with connection() as db:
         assert db.execute('SELECT count(*) AS n FROM tasks WHERE actor_id=%s',(user['id'],)).fetchone()['n']==1
+
+
+def test_project_action_and_result_tools_use_native_receipts(drive_tools):
+    from test_projects import collection
+    from test_project_checklist import edit
+    owner,user=account();context=running(owner,user)
+    project=collection(owner)['id'];item=task(owner,project)
+    entry=owner.post('/api/code-library',json={'kind':'tool','title':'Linked tool','definition':{'prompt':'Use the linked task input.'}}).json()
+    item=edit(owner,project,item,notes='Actual checkbox context',code_entry_id=entry['id'],code_revision=entry['revision']).json()
+    arguments={'project_id':project,'item_id':item['id'],'revision':item['revision']}
+    call=receipt(context,'lumen_project_task_action',arguments)
+    result=direct(drive_tools,context,call);assert 'result' in result,result
+    run=result['result']['run'];assert run['state']=='queued' and 'Actual checkbox context' in run['prompt']
+    assert direct(drive_tools,context,call)==result
+    assert all(assistant_tools.TOOLS[name]['native'] for name in ('lumen_project_task_action','lumen_project_task_result'))
+    with connection() as db:
+        assert db.execute('SELECT count(*) n FROM outbox WHERE task_id=%s',(run['id'],)).fetchone()['n']==1
+        db.execute("UPDATE tasks SET state='completed',result='Actual result' WHERE id=%s",(run['id'],))
+    read=invoke(context,'lumen_project_task_result',{'project_id':project,'item_id':item['id']})
+    assert read['run']['result']=='Actual result'
+    assert owner.get(f'/api/project-collections/{project}/tasks/{item["id"]}').json()['done'] is False
+
+
+def test_paired_project_code_calls_keep_explicit_replay_and_grants(drive_tools):
+    from uuid import uuid4
+    from fastapi import HTTPException
+    import pytest
+    from test_projects import collection
+    from test_project_checklist import edit
+    from server import mcp
+    from server.devices import token_user
+    owner,user=account();project=collection(owner)['id'];item=task(owner,project)
+    tool=owner.post('/api/code-library',json={'kind':'tool','title':'Paired tool','definition':{'prompt':'Read the explicitly selected input.'}}).json()
+    item=edit(owner,project,item,code_entry_id=tool['id'],code_revision=tool['revision']).json()
+    native,device=paired(owner,['projects','code','tasks'])
+    marker=mcp.caller.set(token_user(native.headers['Authorization'].split(' ',1)[1]))
+    operation=str(uuid4())
+    try:
+        result=mcp.lumen_server_project_task_start(project,item['id'],item['revision'],operation)
+        assert result['kind']=='task'
+        assert mcp.lumen_server_project_task_start(project,item['id'],item['revision'],operation)==result
+        assert mcp.lumen_server_project_task_result(project,item['id'])['run']['id']==result['run']['id']
+        with connection() as db:
+            assert db.execute('SELECT count(*) n FROM outbox WHERE task_id=%s',(result['run']['id'],)).fetchone()['n']==1
+            db.execute("UPDATE devices SET capabilities=ARRAY['projects','tasks'] WHERE id=%s",(device['id'],))
+        with pytest.raises(HTTPException) as revoked:
+            mcp.lumen_server_project_task_result(project,item['id'])
+        assert revoked.value.status_code==403
+    finally:mcp.caller.reset(marker)

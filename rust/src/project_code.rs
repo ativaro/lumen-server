@@ -314,6 +314,33 @@ pub(crate) async fn start(
             }
         }
     }
+    let result = publish(
+        &db,
+        &mut tx,
+        &body,
+        (project_row, todo, code, proof),
+        remote.as_ref(),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(result))
+}
+async fn publish(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    body: &Start,
+    loaded: (Value, Value, Value, CodeTask),
+    remote: Option<&Value>,
+) -> Result<Value, ApiError> {
+    let (project_row, todo, code, proof) = loaded;
+    let project = project_row["id"]
+        .as_str()
+        .and_then(|v| v.parse::<Uuid>().ok())
+        .ok_or_else(invalid)?;
+    let id = todo["id"]
+        .as_str()
+        .and_then(|v| v.parse::<Uuid>().ok())
+        .ok_or_else(invalid)?;
     if code["kind"] == "automation"
         && code["definition"]["flow"]
             .as_str()
@@ -331,16 +358,16 @@ pub(crate) async fn start(
                 .map_err(|_| invalid())?["version"]
                 == 3;
         let run = crate::code_flow::start(
-            &mut tx,
+            tx,
             &code,
             &proof,
             if typed { "" } else { &input },
             &key,
-            remote.as_ref(),
+            remote,
         )
         .await?;
         remember(
-            &mut tx,
+            tx,
             project,
             id,
             proof.entry,
@@ -351,8 +378,7 @@ pub(crate) async fn start(
                 .ok_or_else(invalid)?,
         )
         .await?;
-        tx.commit().await?;
-        return Ok(Json(json!({"kind":"flow","run":run})));
+        return Ok(json!({"kind":"flow","run":run}));
     }
     if code["kind"] != "tool" {
         return Err(invalid());
@@ -376,7 +402,7 @@ pub(crate) async fn start(
         Uuid::new_v5(&id, body.request_id.to_string().as_bytes())
     );
     let task = crate::project_runs::queue(
-        &mut tx,
+        tx,
         &prompt,
         &[],
         &json!([]),
@@ -390,7 +416,7 @@ pub(crate) async fn start(
         .bind(proof.entry)
         .execute(tx.connection())
         .await?;
-    remember(&mut tx, project, id, proof.entry, "task", task).await?;
+    remember(tx, project, id, proof.entry, "task", task).await?;
     let run: SqlJson<Value> = sqlx::query_scalar(
         "SELECT to_jsonb(t)-'legacy_receipt_owner'-'photo_background' FROM tasks t WHERE id=$1",
     )
@@ -398,8 +424,7 @@ pub(crate) async fn start(
     .fetch_one(tx.connection())
     .await?;
     let result = json!({"kind":"task","run":crate::file_read::public(run.0)});
-    tx.commit().await?;
-    Ok(Json(result))
+    Ok(result)
 }
 pub(crate) async fn result(
     State(db): State<Database>,
@@ -409,7 +434,17 @@ pub(crate) async fn result(
 ) -> Result<Json<Value>, ApiError> {
     crate::api::reject_retired_scope(&uri)?;
     let mut tx = project_collections::begin(&db, &headers, &Method::GET, &uri).await?;
-    let (_, _, _, proof) = entry(&mut tx, project, id, false).await?;
+    let result = result_value(&db, &mut tx, project, id).await?;
+    tx.commit().await?;
+    Ok(Json(result))
+}
+pub(crate) async fn result_value(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    project: Uuid,
+    id: Uuid,
+) -> Result<Value, ApiError> {
+    let (_, _, _, proof) = entry(tx, project, id, false).await?;
     let saved:Option<(Uuid,String)>=sqlx::query_as("SELECT run_id,kind FROM project_task_actions WHERE item_id=$1 AND user_id=lumen_uid() AND entry_id=$2").bind(id).bind(proof.entry).fetch_optional(tx.connection()).await?;
     let (task, kind) = saved.ok_or(ApiError(
         StatusCode::NOT_FOUND,
@@ -424,19 +459,100 @@ pub(crate) async fn result(
         .fetch_optional(tx.connection())
         .await?
         .ok_or(ApiError(StatusCode::NOT_FOUND, "Durchlauf nicht gefunden."))?;
-        let run = crate::code_flow::public(&mut tx, run.0, &proof).await?;
-        tx.commit().await?;
-        return Ok(Json(json!({"kind":"flow","run":run})));
+        let run = crate::code_flow::public(tx, run.0, &proof).await?;
+        return Ok(json!({"kind":"flow","run":run}));
     }
-    proof.check(&mut tx, task).await?;
+    proof.check(tx, task).await?;
     let bound = if matches!(tx.session.device, Device::Desktop { .. }) {
         false
     } else {
-        crate::task_read::text(&mut tx, task, db.origin()).await?
+        crate::task_read::text(tx, task, db.origin()).await?
     };
-    let run = crate::task_read::public_row(&mut tx, task, bound).await?;
-    tx.commit().await?;
-    Ok(Json(json!({"kind":"task","run":run})))
+    let run = crate::task_read::public_row(tx, task, bound).await?;
+    Ok(json!({"kind":"task","run":run}))
+}
+
+pub(crate) async fn start_value(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    project: Uuid,
+    id: Uuid,
+    revision: i64,
+    operation: Uuid,
+) -> Result<Value, ApiError> {
+    if !(1..=i64::from(i32::MAX)).contains(&revision) {
+        return Err(invalid());
+    }
+    if !tx.project_code_access().await? {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Diese Gerätefähigkeit ist nicht freigegeben.",
+        ));
+    }
+    project_collections::current(tx, project).await?;
+    let code:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(c) FROM code_library c JOIN project_items i ON i.code_entry_id=c.id AND i.code_revision=c.revision WHERE i.project_id=$1 AND i.id=$2 AND i.kind='manual' AND NOT i.archived AND NOT c.archived").bind(project).bind(id).fetch_optional(tx.connection()).await?.ok_or_else(changed)?;
+    let old: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM code_block_runs WHERE entry_id=$1 AND idempotency_key=$2)",
+    )
+    .bind(
+        code.0["id"]
+            .as_str()
+            .and_then(|v| v.parse::<Uuid>().ok())
+            .ok_or_else(invalid)?,
+    )
+    .bind(format!("pt:{id}:{operation}"))
+    .fetch_one(tx.connection())
+    .await?;
+    let mut remote = None;
+    if !old
+        && code.0["kind"] == "automation"
+        && code.0["definition"]["flow"]
+            .as_str()
+            .is_some_and(|v| !v.is_empty())
+    {
+        let plan =
+            crate::code_plan::parse(code.0["definition"]["flow"].as_str().ok_or_else(invalid)?)?;
+        if plan["version"] == 3 {
+            let source = crate::code_plan::config(&plan["nodes"][0])?;
+            if matches!(
+                source["trigger"]["kind"].as_str(),
+                Some("message" | "calendar" | "service")
+            ) {
+                let principal = crate::code_content::Principal {
+                    device: crate::task_read::device(tx),
+                    bound: matches!(
+                        tx.session.device,
+                        Device::Desktop { .. } | Device::Mobile(_)
+                    ),
+                };
+                let binding = crate::code_workflow::event_binding(tx, &source, principal).await?;
+                let mut value =
+                    crate::code_workflow::event_snapshot(db, tx, &source, &Value::Null, principal)
+                        .await?;
+                value["binding"] = binding;
+                remote = Some(value);
+            }
+        }
+    }
+    let loaded = entry(tx, project, id, true).await?;
+    if loaded.1["revision"] != revision
+        || loaded.1["archived"] == true
+        || loaded.2["id"] != code.0["id"]
+        || loaded.2["revision"] != code.0["revision"]
+    {
+        return Err(changed());
+    }
+    publish(
+        db,
+        tx,
+        &Start {
+            revision,
+            request_id: operation,
+        },
+        loaded,
+        remote.as_ref(),
+    )
+    .await
 }
 
 #[derive(Deserialize)]

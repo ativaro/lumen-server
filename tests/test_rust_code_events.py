@@ -68,6 +68,12 @@ def test_calendar_event_proof_accepts_current_example_and_rejects_change(event_a
     assert value==json.loads(json.dumps(original[0],default=str))
     response=rust_server.head(url,headers=headers)
     assert response.status_code==204,response.status_code
+    with connection(user['id']) as db:
+        db.execute("UPDATE code_block_runs SET value=jsonb_set(value,'{remote_proof}','null') WHERE id=%s",(run['id'],))
+    assert rust_server.head(url,headers=headers).status_code==409
+    with connection(user['id']) as db:
+        from psycopg.types.json import Jsonb
+        db.execute("UPDATE code_block_runs SET value=jsonb_set(value,'{remote_proof}',%s) WHERE id=%s",(Jsonb(run['value']['remote_proof']),run['id']))
     changed=owner.delete(path+'/'+event['id'],params={'revision':event['revision']}) if change=='delete' else owner.put(path+'/'+event['id'],json={**body,'revision':event['revision'],'description':'The source appointment changed.'})
     changed.raise_for_status()
     assert rust_server.head(url,headers=headers).status_code==409

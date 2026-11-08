@@ -481,6 +481,34 @@ pub(crate) async fn execute(
                 .collect::<Vec<_>>();
             Ok(json!({"items":items,"next_offset":next}))
         }
+        "lumen_project_task_action" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Action {
+                project_id: Uuid,
+                item_id: Uuid,
+                revision: i64,
+            }
+            let args: Action =
+                serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+            scope(call, Some(args.project_id), true, origin).await?;
+            crate::project_code::start_value(
+                db,
+                &mut call.request,
+                args.project_id,
+                args.item_id,
+                args.revision,
+                operation.ok_or_else(invalid)?,
+            )
+            .await
+        }
+        "lumen_project_task_result" => {
+            let args: ReadTask =
+                serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+            scope(call, Some(args.project_id), true, origin).await?;
+            crate::project_code::result_value(db, &mut call.request, args.project_id, args.item_id)
+                .await
+        }
         "lumen_project_task_read" => {
             let args: ReadTask =
                 serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;

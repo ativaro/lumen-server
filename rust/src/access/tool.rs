@@ -33,6 +33,7 @@ impl Database {
             matches!(
                 name.as_str(),
                 "lumen_project_task_update"
+                    | "lumen_project_task_action"
                     | "lumen_project_task_remind"
                     | "lumen_project_task_archive"
                     | "lumen_project_create"
@@ -57,6 +58,7 @@ impl Database {
                     | "lumen_notes_read"
                     | "lumen_notes_search"
                     | "lumen_project_read"
+                    | "lumen_project_task_result"
                     | "lumen_project_task_actions"
                     | "lumen_project_watch_read"
                     | "lumen_project_resources"
@@ -96,6 +98,8 @@ impl Database {
                 "lumen_project_task_update"
                     | "lumen_project_task_remind"
                     | "lumen_project_task_archive"
+                    | "lumen_project_task_action"
+                    | "lumen_project_task_result"
                     | "lumen_project_task_actions"
                     | "lumen_project_watch_read"
                     | "lumen_project_read"
@@ -352,6 +356,8 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         "lumen_project_task_update"
         | "lumen_project_task_remind"
         | "lumen_project_task_archive"
+        | "lumen_project_task_action"
+        | "lumen_project_task_result"
         | "lumen_project_task_actions"
         | "lumen_project_watch_read"
         | "lumen_project_watch_propose"
