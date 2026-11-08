@@ -1,17 +1,17 @@
 //! Revision-bound explicit context; copies retain evidence, references defer content reading.
 use crate::{
-    access::{Device, RequestTransaction},
+    access::{Database, Device, RequestTransaction},
     api::{ApiError, invalid},
     file_upload::Owner,
     task_read,
 };
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
 use uuid::Uuid;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct Source {
     pub id: Uuid,
     pub kind: String,
@@ -48,7 +48,7 @@ async fn area(tx: &mut RequestTransaction, area: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-pub(crate) async fn prepare(
+async fn scalars(
     tx: &mut RequestTransaction,
     refs: &[Source],
     ids: &[Uuid],
@@ -169,4 +169,192 @@ pub(crate) async fn prepare(
         result.push(value);
     }
     Ok(json!(result))
+}
+
+async fn file_row(
+    tx: &mut RequestTransaction,
+    source: &Source,
+    destination: &Owner,
+    origin: &str,
+) -> Result<Value, ApiError> {
+    crate::file_read::authorize(tx, source.id, false).await?;
+    let binding = crate::file_read::binding(tx, source.id).await?;
+    let (row, _) = crate::file_read::file(tx, source.id, binding, origin).await?;
+    if row["trashed"] != false {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "Die Kontextdatei ist nicht mehr freigegeben.",
+        ));
+    }
+    if row["version"] != source.revision {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Die Dateiversion stimmt nicht überein.",
+        ));
+    }
+    // Explicit object shares are sufficient for a personal answer, but not a shared project result.
+    if !(row["purpose"] == "user" && destination.1.is_none() && destination.0 == tx.session.id) {
+        let owner: String = sqlx::query_scalar("SELECT data_owner::text FROM files WHERE id=$1")
+            .bind(source.id)
+            .fetch_one(tx.connection())
+            .await?;
+        task_read::audience(tx, &owner, &destination.sql()).await?;
+    }
+    sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended((data_owner).user_id::text||coalesce('/'||(data_owner).project_id::text,''),0)) FROM files WHERE id=$1")
+        .bind(source.id).execute(tx.connection()).await?;
+    let current = crate::file_read::file(tx, source.id, binding, origin)
+        .await?
+        .0;
+    if [
+        "version",
+        "sha256",
+        "size",
+        "data_owner",
+        "purpose",
+        "trashed",
+    ]
+    .iter()
+    .any(|k| row[*k] != current[*k])
+    {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Die Kontextdatei wurde während des Lesens geändert oder entzogen.",
+        ));
+    }
+    Ok(current)
+}
+
+pub(crate) async fn validate(
+    tx: &mut RequestTransaction,
+    refs: &[Source],
+    ids: &[Uuid],
+    destination: &Owner,
+    origin: &str,
+) -> Result<(), ApiError> {
+    scalars(tx, &[], ids, destination, origin).await?;
+    for source in refs {
+        if source.kind == "file" {
+            file_row(tx, source, destination, origin).await?;
+        } else {
+            let reference = Source {
+                mode: "reference".into(),
+                ..source.clone()
+            };
+            scalars(
+                tx,
+                std::slice::from_ref(&reference),
+                &[],
+                destination,
+                origin,
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn prepare(
+    db: &Database,
+    mut tx: RequestTransaction,
+    headers: &HeaderMap,
+    refs: &[Source],
+    destination: &Owner,
+) -> Result<(RequestTransaction, Value), crate::document_source::Error> {
+    use crate::document_source::{self, Error};
+    let mut items = Vec::new();
+    let mut total = 0;
+    for source in refs {
+        let value = if source.kind != "file" {
+            scalars(
+                &mut tx,
+                std::slice::from_ref(source),
+                &[],
+                destination,
+                db.origin(),
+            )
+            .await?[0]
+                .clone()
+        } else {
+            let row = file_row(&mut tx, source, destination, db.origin()).await?;
+            let mut value = serde_json::to_value(source).map_err(|_| invalid())?;
+            value["title"] = row["name"].clone();
+            if source.mode == "copy" {
+                let reading = document_source::capability(&row);
+                let prepared = if reading.supported {
+                    crate::document_index::prepared(&mut tx, &row, reading.format, 0).await?
+                } else {
+                    None
+                };
+                let (cached, resume) = document_source::cached(&row, reading.format, 0, None);
+                let mut result = if let Some(value) = prepared.or(cached) {
+                    Ok(value)
+                } else if reading.supported || reading.format == "wav" {
+                    let location = tx.file_storage(source.id).await?;
+                    tx.commit().await?;
+                    let result =
+                        document_source::extract(db, location, &row, &reading, 0, None, resume)
+                            .await;
+                    tx = crate::task_create::begin(db, headers).await?;
+                    result
+                } else {
+                    Ok(
+                        json!({"text":"","next_offset":null,"truncated":false,"blocks":[],"coverage":{"content_read":false}}),
+                    )
+                };
+                if !reading.supported {
+                    if let Err(Error::Decoder(code)) = result {
+                        result = Ok(
+                            json!({"text":"","next_offset":null,"truncated":false,"blocks":[],"coverage":{"content_read":false},"inspection_error":code}),
+                        );
+                    }
+                    if let Ok(value) = &mut result {
+                        let display = format!(
+                            "{{\"name\": {}, \"mime\": {}, \"size\": {}, \"version\": {}, \"sha256\": {}}}",
+                            row["name"], row["mime"], row["size"], row["version"], row["sha256"]
+                        );
+                        value["text"] = json!(format!(
+                            "Verified file metadata only; contents have not been read or transcribed. Do not infer speech, topic or purpose from the filename. {}\n{}",
+                            display,
+                            value["text"].as_str().ok_or_else(invalid)?
+                        ));
+                    }
+                }
+                let current = file_row(&mut tx, source, destination, db.origin()).await?;
+                if ["sha256", "size", "data_owner", "purpose"]
+                    .iter()
+                    .any(|key| row[*key] != current[*key])
+                    || document_source::capability(&current).format != reading.format
+                {
+                    return Err(ApiError(
+                        StatusCode::CONFLICT,
+                        "Die Kontextdatei wurde während des Lesens geändert oder entzogen.",
+                    )
+                    .into());
+                }
+                let parsed = document_source::result(&current, result?, reading.format, 0)?;
+                if parsed["truncated"] == true || !parsed["next_offset"].is_null() {
+                    return Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY,"Diese Quelle wird abschnittsweise gelesen. Bitte als Verweis hinzufügen, damit weitere Abschnitte erreichbar bleiben.").into());
+                }
+                value["text"] = parsed["text"].clone();
+                value["evidence"] = parsed["evidence"].clone();
+                if !reading.supported {
+                    value["evidence"]["metadata_only"] = json!(true);
+                }
+            }
+            value
+        };
+        total += value["text"]
+            .as_str()
+            .map(|s| s.chars().count())
+            .unwrap_or(0);
+        if total > 60000 {
+            return Err(ApiError(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Die gewählten Inhalte überschreiten 60.000 Zeichen.",
+            )
+            .into());
+        }
+        items.push(value);
+    }
+    Ok((tx, json!(items)))
 }

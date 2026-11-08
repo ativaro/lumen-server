@@ -9,6 +9,7 @@ use axum::{
     Json,
     extract::{Request, State},
     http::{Method, StatusCode},
+    response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -119,6 +120,7 @@ async fn submit(
     tx: &mut RequestTransaction,
     intent: &Intent,
     origin: &str,
+    attachments: &Value,
 ) -> Result<Uuid, ApiError> {
     let actor = tx.session.id;
     let owner = owner(tx, intent).await?;
@@ -151,17 +153,8 @@ async fn submit(
         return Ok(id);
     }
     crate::translate::limits(tx, &owner).await?;
-    let attachments = tokio::time::timeout(
-        std::time::Duration::from_secs(14),
-        crate::task_sources::prepare(tx, &intent.attachments, &intent.context_ids, &owner, origin),
-    )
-    .await
-    .map_err(|_| {
-        ApiError(
-            StatusCode::GATEWAY_TIMEOUT,
-            "Das Lesen dieser Auswahl dauert zu lange. Bitte weniger Quellen auswählen.",
-        )
-    })??;
+    crate::task_sources::validate(tx, &intent.attachments, &intent.context_ids, &owner, origin)
+        .await?;
     let id = Uuid::new_v4();
     let mut conversation = id;
     let mut persona = intent.persona_choice.clone().unwrap_or_default();
@@ -214,7 +207,7 @@ async fn submit(
 pub(crate) async fn create(
     State(db): State<Database>,
     request: Request,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Response, ApiError> {
     reject_retired_scope(request.uri())?;
     let (headers, value, slot) = crate::notes::input(
         &db,
@@ -227,21 +220,67 @@ pub(crate) async fn create(
     let mut intent: Intent = serde_json::from_value(value).map_err(|_| invalid())?;
     intent.validate()?;
     drop(slot);
-    let mut tx = db
-        .begin(&headers, &Method::POST, Scope::Area("tasks"))
-        .await?;
-    if matches!(tx.session.device, Device::Desktop { .. }) {
-        return Err(crate::access::Error::Scope.into());
-    }
+    let mut tx = begin(&db, &headers).await?;
     if matches!(tx.session.device, Device::Mobile(_))
         && intent.kind != "assistant"
         && intent.kind != "text_transform"
     {
         return Err(crate::access::Error::Scope.into());
     }
-    task_read::check_reader_area(&mut tx, db.origin(), "tasks").await?;
-    let id = submit(&mut tx, &intent, db.origin()).await?;
+    let attachments = if intent.attachments.is_empty() {
+        json!([])
+    } else {
+        let destination = owner(&mut tx, &intent).await?;
+        sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner,true)")
+            .bind(destination.sql())
+            .execute(tx.connection())
+            .await
+            .map_err(|e| {
+                task_read::policy(e, "Dieser Inhalt ist nicht zum Bearbeiten freigegeben.")
+            })?;
+        if let Some(id) = replay(&mut tx, &intent, &destination).await? {
+            let value =
+                task_api::result(&mut tx, id, db.origin(), task_read::Columns::Full).await?;
+            tx.commit().await?;
+            return Ok(Json(value).into_response());
+        }
+        crate::translate::limits(&mut tx, &destination).await?;
+        let (prepared_tx, attachments) = match tokio::time::timeout(
+            std::time::Duration::from_secs(14),
+            crate::task_sources::prepare(&db, tx, &headers, &intent.attachments, &destination),
+        )
+        .await
+        {
+            Ok(Ok(value)) => value,
+            Ok(Err(error)) => return crate::project_source::decoder(error),
+            Err(_) => {
+                return Err(ApiError(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    "Das Lesen dieser Auswahl dauert zu lange. Bitte weniger Quellen auswählen.",
+                ));
+            }
+        };
+        // Snapshotting is read-only; release its locks before entering the common writer order.
+        prepared_tx.commit().await?;
+        tx = begin(&db, &headers).await?;
+        attachments
+    };
+    let id = submit(&mut tx, &intent, db.origin(), &attachments).await?;
     let result = task_api::result(&mut tx, id, db.origin(), task_read::Columns::Full).await?;
     tx.commit().await?;
-    Ok(Json(result))
+    Ok(Json(result).into_response())
+}
+
+pub(crate) async fn begin(
+    db: &Database,
+    headers: &axum::http::HeaderMap,
+) -> Result<RequestTransaction, ApiError> {
+    let mut tx = db
+        .begin(headers, &Method::POST, Scope::Area("tasks"))
+        .await?;
+    if matches!(tx.session.device, Device::Desktop { .. }) {
+        return Err(crate::access::Error::Scope.into());
+    }
+    task_read::check_reader_area(&mut tx, db.origin(), "tasks").await?;
+    Ok(tx)
 }

@@ -96,15 +96,17 @@ def test_native_task_admission_requires_auth_csrf_and_current_device(rust_server
     assert rust_server.post("/api/tasks", headers=auth(desktop), json=body()).status_code == 403
 
 
-def test_native_competing_followups_do_not_upgrade_shared_locks_out_of_order(rust_server):
+@pytest.mark.parametrize("attach",[False,True])
+def test_native_competing_followups_do_not_upgrade_shared_locks_out_of_order(rust_server,attach):
     owner, user = account()
     first = owner.post("/api/tasks", json=body()).json()
     with connection() as db:
-        db.execute("UPDATE tasks SET state='completed',result='Done' WHERE id=%s", (first["id"],))
+        revision=db.execute("UPDATE tasks SET state='completed',result='Done' WHERE id=%s RETURNING context_revision", (first["id"],)).fetchone()["context_revision"]
+    attached={"attachments":[{"kind":"conversation","id":first["id"],"revision":revision}]} if attach else {}
     with ThreadPoolExecutor(max_workers=2) as pool:
         with connection() as blocker:
             blocker.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("task-user:" + str(user["id"]),))
-            pending = [pool.submit(rust_server.post,"/api/tasks",headers=auth(owner),json=body(parent_id=first["id"]),timeout=6) for _ in range(2)]
+            pending = [pool.submit(rust_server.post,"/api/tasks",headers=auth(owner),json=body(parent_id=first["id"],**attached),timeout=6) for _ in range(2)]
             deadline = time.monotonic()+3
             while True:
                 with connection() as db:
@@ -189,7 +191,8 @@ def test_native_copy_budget_applies_to_sum_but_references_stay_light(rust_server
         note=owner.post("/api/documents",json={"kind":"note","title":title,"body":"a"*40000,"ai_allowed":True}).json()
         refs.append({"kind":"note","id":note["id"],"revision":note["revision"],"mode":"copy"})
     assert rust_server.post("/api/tasks",headers=auth(owner),json=body(attachments=refs)).status_code==413
-    for ref in refs:ref["mode"]="reference"
+    for ref in refs:
+        ref["mode"]="reference"
     response=rust_server.post("/api/tasks",headers=auth(owner),json=body(attachments=refs))
     assert response.status_code==200,response.text
     assert all("text" not in r for r in response.json()["attachments"])
