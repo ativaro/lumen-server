@@ -101,13 +101,10 @@ pub(crate) async fn create(
 pub(crate) async fn approve(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
-    request: Request,
+    uri: Uri,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let (headers, value, _slot) =
-        crate::notes::input(&db, request, 1024, Some(Scope::Area("tasks")), "tasks").await?;
-    if value != json!({}) {
-        return Err(invalid());
-    }
+    crate::api::reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::POST, Scope::Area("tasks"))
         .await?;
@@ -157,13 +154,10 @@ pub(crate) async fn revoke(
 pub(crate) async fn undo(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
-    request: Request,
+    uri: Uri,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let (headers, value, _slot) =
-        crate::notes::input(&db, request, 1024, Some(Scope::Area("tasks")), "tasks").await?;
-    if value != json!({}) {
-        return Err(invalid());
-    }
+    crate::api::reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::POST, Scope::Area("tasks"))
         .await?;
