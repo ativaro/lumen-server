@@ -1,0 +1,144 @@
+//! Explicit source-part copies preserve the current mailbox and draft bindings.
+use crate::{
+    access::Database,
+    api::{ApiError, invalid},
+    inbox_attachment_upload::{self as uploads, Upload},
+    inbox_drafts,
+};
+use axum::{
+    Json,
+    extract::{Path, State},
+    http::{HeaderMap, Method, StatusCode, Uri},
+};
+use serde::Deserialize;
+use serde_json::Value;
+use uuid::Uuid;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Part {
+    operation_id: Uuid,
+    source_id: Uuid,
+    revision: i32,
+}
+
+pub(crate) async fn forward_part(
+    State(db): State<Database>,
+    Path((draft, part)): Path<(Uuid, usize)>,
+    headers: HeaderMap,
+    uri: Uri,
+    Json(body): Json<Part>,
+) -> Result<Json<Value>, ApiError> {
+    if body.revision < 1 {
+        return Err(invalid());
+    }
+    if part >= 1000 {
+        return Err(ApiError(StatusCode::NOT_FOUND, "Anhang nicht gefunden."));
+    }
+    let id = Uuid::new_v5(
+        &draft,
+        format!("{}:{}:{part}", body.operation_id, body.source_id).as_bytes(),
+    );
+    let mut tx = inbox_drafts::begin(&db, &headers, &Method::POST, &uri).await?;
+    let current = inbox_drafts::active(&mut tx, draft).await?;
+    if current["details"]["source_id"] != body.source_id.to_string() {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Der Anhang gehört nicht zur Originalmail dieses Entwurfs.",
+        ));
+    }
+    let source = crate::inbox_messages::reference(&mut tx, body.source_id, false).await?;
+    if current["state"] != "pending" {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Der Entwurf ist nicht mehr offen.",
+        ));
+    }
+    let old:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM inbox_draft_attachments WHERE id=$1 AND draft_id=$2 AND ready AND NOT removed)")
+        .bind(id).bind(draft).fetch_one(tx.connection()).await?;
+    if old {
+        let result = inbox_drafts::public(current, true)?;
+        tx.commit().await?;
+        return Ok(Json(result));
+    }
+    if current["revision"] != body.revision {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Entwurf inzwischen geändert. Bitte neu laden.",
+        ));
+    }
+    tx.commit().await?;
+    let slot = db.upload_slot()?;
+    crate::telemetry::owned_request(async move {
+        let _slot = slot;
+        let temporary = tokio::task::spawn_blocking(tempfile::tempfile)
+            .await
+            .map_err(|_| invalid())?
+            .map_err(crate::file_write::io_error)?;
+        let output = temporary.try_clone().map_err(crate::file_write::io_error)?;
+        let account = crate::drive_edit::id(&source, "account_id")?.ok_or_else(invalid)?;
+        let uid = source["uid"]
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or_else(invalid)?;
+        let validity = source["validity"]
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or_else(invalid)?;
+        let (mut tx, _, value) = crate::mail_folders::request(
+            &db,
+            &headers,
+            account,
+            crate::mail_folders::Read::Attachment(crate::mail_transport::AttachmentPage {
+                message: crate::mail_transport::MessagePage {
+                    folder: source["folder"].as_str().ok_or_else(invalid)?.into(),
+                    uid,
+                    validity,
+                },
+                part,
+                output: crate::mail_transport::AttachmentOutput::File(output),
+                limit: crate::file_upload::quota()?,
+            }),
+        )
+        .await?;
+        let current = crate::inbox_messages::reference(&mut tx, body.source_id, false).await?;
+        if ["account_id", "folder", "uid", "validity"]
+            .iter()
+            .any(|k| current[*k] != source[*k])
+        {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Die Mail wurde inzwischen verschoben. Bitte neu laden.",
+            ));
+        }
+        sqlx::query("SET LOCAL idle_in_transaction_session_timeout='250s'")
+            .execute(tx.connection())
+            .await?;
+        let size = value["size"].as_u64().ok_or_else(invalid)?;
+        let target = tx.app_data_target().await?;
+        uploads::capacity(&mut tx, &target, size, false).await?;
+        let mut file = tokio::fs::File::from_std(temporary);
+        let mime = uploads::image(&mut file, size).await?;
+        let result = uploads::save(
+            &db,
+            &headers,
+            &uri,
+            Upload {
+                draft,
+                id,
+                revision: body.revision,
+                name: crate::file_upload::filename(value["name"].as_str().ok_or_else(invalid)?)?,
+                size,
+                sha: value["sha256"].as_str().ok_or_else(invalid)?.into(),
+                mime,
+                inline: false,
+                source: None,
+            },
+            file,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(result)
+    })
+    .await
+}

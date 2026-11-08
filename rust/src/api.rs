@@ -482,6 +482,10 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::inbox_drive::attach),
         )
         .route(
+            "/api/inbox/drafts/{draft}/source-attachments/{part}",
+            axum::routing::post(crate::inbox_incoming::forward_part),
+        )
+        .route(
             "/api/inbox/drafts/{identity}",
             get(crate::inbox_drafts::read)
                 .put(crate::inbox_draft_write::edit)

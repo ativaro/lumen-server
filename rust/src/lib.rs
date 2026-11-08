@@ -55,6 +55,7 @@ mod inbox_drafts;
 mod inbox_drive;
 mod inbox_identity;
 mod inbox_images;
+mod inbox_incoming;
 mod inbox_messages;
 mod inbox_metadata;
 mod inbox_oauth;

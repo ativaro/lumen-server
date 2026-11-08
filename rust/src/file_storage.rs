@@ -202,6 +202,15 @@ pub(crate) fn local_target(
         )
         .map_err(|_| UNAVAILABLE)?;
         if dedicated {
+            if create {
+                use std::os::unix::fs::DirBuilderExt;
+                // Match the existing storage policy before comparing the two devices.
+                std::fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(&data)
+                    .map_err(|_| UNAVAILABLE)?;
+            }
             let local = open_dir(&data)?;
             if rustix::fs::fstat(&local).map_err(|_| UNAVAILABLE)?.st_dev
                 == rustix::fs::fstat(&child).map_err(|_| UNAVAILABLE)?.st_dev
