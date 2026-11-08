@@ -222,3 +222,76 @@ def test_independent_project_flows_do_not_upgrade_source_locks_together(rust_ser
         return rust_server.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'next'})
     with ThreadPoolExecutor(max_workers=2) as pool:responses=list(pool.map(advance,flows))
     assert all(r.status_code==200 and r.json()['run']['state']=='completed' for r in responses),[(r.status_code,r.text) for r in responses]
+
+
+def test_native_project_ai_step_waits_retries_and_cancels_exact_child(rust_server):
+    from test_code_blocks import make
+    owner,user=account();project=collection(owner)['id'];item=task(owner,project)
+    entry=make(owner,[('manual',''),('ai','Use only the supplied text.'),('notify','')])
+    item=edit(owner,project,item,notes='Explicit input 472',code_entry_id=entry['id'],code_revision=entry['revision']).json()
+    path=f'/api/project-collections/{project}/tasks/{item["id"]}/action'
+    def start():
+        r=rust_server.post(path,headers=auth(owner),json={'revision':item['revision'],'request_id':str(uuid4())})
+        assert r.status_code==200,r.text
+        return r.json()['run']
+    run=start()
+    def advance(action='next'):
+        nonlocal run
+        r=rust_server.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':action})
+        assert r.status_code==200,r.text
+        run=r.json()['run'];return run
+    advance();advance();child=run['value']['steps'][1]['task_id']
+    assert child and run['state']=='running'
+    previous=run;assert advance()==previous
+    with connection(user['id']) as db:
+        job=db.execute('SELECT * FROM tasks WHERE id=%s',(child,)).fetchone()
+        assert job['kind']=='text_transform' and not job['tools_enabled']
+        assert not job['context_ids'] and not job['attachments'] and 'Explicit input 472' in job['prompt']
+        assert db.execute('SELECT count(*) n FROM outbox WHERE task_id=%s',(child,)).fetchone()['n']==1
+        db.execute("UPDATE tasks SET state='failed' WHERE id=%s",(child,))
+    assert advance()['state']=='failed'
+    advance('resume');advance();retry=run['value']['steps'][1]['task_id']
+    assert retry!=child
+    with connection(user['id']) as db:db.execute("UPDATE tasks SET state='completed',result='Native step result.' WHERE id=%s",(retry,))
+    advance();assert run['value']['text']=='Native step result.'
+    assert advance()['state']=='completed'
+    run=start();advance();advance();child=run['value']['steps'][1]['task_id']
+    assert advance('cancel')['state']=='cancelled'
+    with connection(user['id']) as db:assert db.execute('SELECT state FROM tasks WHERE id=%s',(child,)).fetchone()['state']=='cancelled'
+
+
+@pytest.mark.parametrize('kind',['desktop','mobile'])
+def test_native_project_ai_step_keeps_device_and_worker_authority(rust_server,kind):
+    from test_code_blocks import make
+    if kind=='desktop':
+        from test_desktop_code_delegation import environment
+        from test_desktop_app_scopes import app_client
+        owner,user,device,native,_,_=environment(('projects','code','tasks','notifications'))
+        client=app_client(native,user,device,'projects');device_id=device['id']
+    else:
+        from test_mobile_scopes import paired_mobile
+        owner,user,client,device_id=paired_mobile()
+        access='/api/devices/'+device_id+'/data-access';grant=owner.get(access).json()
+        owner.put(access,json={'areas':['projects','code','tasks','notifications'],'revision':grant['revision']}).raise_for_status()
+    project=collection(owner)['id'];item=task(owner,project)
+    entry=make(owner,[('manual',''),('ai','Process supplied input.'),('notify','')])
+    item=edit(owner,project,item,code_entry_id=entry['id'],code_revision=entry['revision']).json()
+    path=f'/api/project-collections/{project}/tasks/{item["id"]}/action'
+    r=rust_server.post(path,headers=auth(client),json={'revision':item['revision'],'request_id':str(uuid4())})
+    assert r.status_code==200,r.text
+    run=r.json()['run']
+    for _ in range(2):
+        r=rust_server.post(path+'/advance',headers=auth(client),json={'revision':run['revision'],'action':'next'})
+        assert r.status_code==200,r.text
+        run=r.json()['run']
+    child=run['value']['steps'][1]['task_id'];assert child
+    from server.code_app_access import task_guard
+    with connection(user['id']) as db:
+        assert task_guard(db,child) is True
+        assert str(db.execute('SELECT tool_device_id FROM tasks WHERE id=%s',(child,)).fetchone()['tool_device_id'])==device_id
+    access='/api/devices/'+device_id+'/data-access';grant=owner.get(access).json()
+    owner.put(access,json={'areas':['projects','tasks','notifications'],'revision':grant['revision']}).raise_for_status()
+    assert rust_server.post(path+'/advance',headers=auth(client),json={'revision':run['revision'],'action':'next'}).status_code in (401,403)
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as denied,connection(user['id']) as db:task_guard(db,child)
+    assert denied.value.status_code==403

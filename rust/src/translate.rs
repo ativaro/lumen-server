@@ -128,8 +128,6 @@ pub(crate) async fn limits(tx: &mut RequestTransaction, owner: &Owner) -> Result
 
 async fn submit(tx: &mut RequestTransaction, body: Body, origin: &str) -> Result<Value, ApiError> {
     let prompt = body.prompt()?;
-    let actor = tx.session.id;
-    let owner = Owner(actor, None);
     if let Device::Mobile(device) = tx.session.device {
         if !["translate", "tasks"]
             .iter()
@@ -149,60 +147,12 @@ async fn submit(tx: &mut RequestTransaction, body: Body, origin: &str) -> Result
                 .map_err(|e| task_read::policy(e, task_read::DENIED))?;
         }
     }
-    for key in [
-        format!("task-user:{actor}"),
-        format!("task-owner:{}", owner.key()),
-    ] {
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-            .bind(key)
-            .execute(tx.connection())
-            .await?;
-    }
-    sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner,true)")
-        .bind(owner.sql())
-        .execute(tx.connection())
-        .await
-        .map_err(|e| task_read::policy(e, task_read::DENIED))?;
-    let mut request = json!({"prompt":prompt,"kind":"text_transform","target":"server","context_ids":[],"idempotency_key":body.idempotency_key,"data_owner":[actor,null]});
-    let fingerprint = file_upload::python_digest(&file_upload::python_json(&request));
-    let replay: Option<SqlJson<Value>> = sqlx::query_scalar(
-        "SELECT to_jsonb(t) FROM tasks t WHERE actor_id=$1 AND idempotency_key=$2",
-    )
-    .bind(actor)
-    .bind(&body.idempotency_key)
-    .fetch_optional(tx.connection())
-    .await?;
-    if let Some(SqlJson(old)) = replay {
-        let mut matches = old["request_hash"] == fingerprint;
-        if !matches
-            && !old["legacy_receipt_owner"].is_null()
-            && old["data_owner"] == json!({"user_id":actor,"project_id":null})
-        {
-            request
-                .as_object_mut()
-                .ok_or_else(invalid)?
-                .remove("data_owner");
-            request["workspace_id"] = old["legacy_receipt_owner"].clone();
-            matches = old["request_hash"]
-                == file_upload::python_digest(&file_upload::python_json(&request));
-        }
-        if !matches {
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                "Auftrags-ID wurde bereits anders verwendet.",
-            ));
-        }
-        let id = crate::drive_edit::id(&old, "id")?.ok_or_else(invalid)?;
-        return response(tx, id, origin).await;
-    }
-    limits(tx, &owner).await?;
-    let id = Uuid::new_v4();
-    sqlx::query("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,target,context_ids,idempotency_key,request_hash,parent_id,conversation_id,attachments,service_refs,speech_language,persona_choice,tools_enabled,tool_device_id,photo_background,dismissed) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,'text_transform','server','[]',$6,$7,NULL,$1,'[]','[]','auto','',false,$8,false,false)")
-        .bind(id).bind(owner.sql()).bind(actor).bind(prompt.chars().take(100).collect::<String>()).bind(&prompt).bind(&body.idempotency_key).bind(&fingerprint).bind(task_read::device(tx)).execute(tx.connection()).await?;
-    if let Device::Desktop {
-        id: device,
-        ref app,
-    } = tx.session.device
+    let (id, created) = enqueue(tx, &prompt, &prompt, &body.idempotency_key).await?;
+    if created
+        && let Device::Desktop {
+            id: device,
+            ref app,
+        } = tx.session.device
     {
         if app != "compose" {
             return Err(invalid());
@@ -217,11 +167,6 @@ async fn submit(tx: &mut RequestTransaction, body: Body, origin: &str) -> Result
             .await
             .map_err(|e| task_read::policy(e, task_read::DENIED))?;
     }
-    sqlx::query("INSERT INTO outbox(task_id) VALUES($1)")
-        .bind(id)
-        .execute(tx.connection())
-        .await?;
-    crate::drive_edit::event(tx, &owner, "task.created", json!({"id":id})).await?;
     response(tx, id, origin).await
 }
 
@@ -299,4 +244,72 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     writeln!(std::io::stdout(), "{reply}")?;
     Ok(())
+}
+
+/// Reuse admission and receipt hashes while storing the caller's full, bounded prompt.
+pub(crate) async fn enqueue(
+    tx: &mut RequestTransaction,
+    request_prompt: &str,
+    stored_prompt: &str,
+    key: &str,
+) -> Result<(Uuid, bool), ApiError> {
+    let actor = tx.session.id;
+    let owner = Owner(actor, None);
+    let prompt = request_prompt;
+    for key in [
+        format!("task-user:{actor}"),
+        format!("task-owner:{}", owner.key()),
+    ] {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(key)
+            .execute(tx.connection())
+            .await?;
+    }
+    sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner,true)")
+        .bind(owner.sql())
+        .execute(tx.connection())
+        .await
+        .map_err(|e| task_read::policy(e, task_read::DENIED))?;
+    let mut request = json!({"prompt":prompt,"kind":"text_transform","target":"server","context_ids":[],"idempotency_key":key,"data_owner":[actor,null]});
+    let fingerprint = file_upload::python_digest(&file_upload::python_json(&request));
+    let replay: Option<SqlJson<Value>> = sqlx::query_scalar(
+        "SELECT to_jsonb(t) FROM tasks t WHERE actor_id=$1 AND idempotency_key=$2",
+    )
+    .bind(actor)
+    .bind(key)
+    .fetch_optional(tx.connection())
+    .await?;
+    if let Some(SqlJson(old)) = replay {
+        let mut matches = old["request_hash"] == fingerprint;
+        if !matches
+            && !old["legacy_receipt_owner"].is_null()
+            && old["data_owner"] == json!({"user_id":actor,"project_id":null})
+        {
+            request
+                .as_object_mut()
+                .ok_or_else(invalid)?
+                .remove("data_owner");
+            request["workspace_id"] = old["legacy_receipt_owner"].clone();
+            matches = old["request_hash"]
+                == file_upload::python_digest(&file_upload::python_json(&request));
+        }
+        if !matches {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Auftrags-ID wurde bereits anders verwendet.",
+            ));
+        }
+        let id = crate::drive_edit::id(&old, "id")?.ok_or_else(invalid)?;
+        return Ok((id, false));
+    }
+    limits(tx, &owner).await?;
+    let id = Uuid::new_v4();
+    sqlx::query("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,target,context_ids,idempotency_key,request_hash,parent_id,conversation_id,attachments,service_refs,speech_language,persona_choice,tools_enabled,tool_device_id,photo_background,dismissed) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,'text_transform','server','[]',$6,$7,NULL,$1,'[]','[]','auto','',false,$8,false,false)")
+        .bind(id).bind(owner.sql()).bind(actor).bind(prompt.chars().take(100).collect::<String>()).bind(stored_prompt).bind(key).bind(&fingerprint).bind(task_read::device(tx)).execute(tx.connection()).await?;
+    sqlx::query("INSERT INTO outbox(task_id) VALUES($1)")
+        .bind(id)
+        .execute(tx.connection())
+        .await?;
+    crate::drive_edit::event(tx, &owner, "task.created", json!({"id":id})).await?;
+    Ok((id, true))
 }
