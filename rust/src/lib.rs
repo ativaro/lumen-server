@@ -60,6 +60,7 @@ mod file_upload;
 pub mod file_write;
 mod inbox_accounts;
 mod inbox_contacts;
+mod inbox_contact_provider;
 mod inbox_attachment_upload;
 mod inbox_attachments;
 mod inbox_download;

@@ -13,7 +13,7 @@ use sqlx::types::Json as SqlJson;
 use uuid::Uuid;
 
 // Leave database capacity for the authority check after network I/O.
-static MAIL_IO: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+pub(crate) static PROVIDER_IO: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
 pub(crate) async fn account(
     tx: &mut RequestTransaction,
@@ -180,7 +180,7 @@ pub(crate) async fn request_as(
     let tx = principal.begin(db).await?;
     let actor = tx.session.id;
     tx.commit().await?;
-    let _slot = tokio::time::timeout(std::time::Duration::from_secs(5), MAIL_IO.acquire())
+    let _slot = tokio::time::timeout(std::time::Duration::from_secs(5), PROVIDER_IO.acquire())
         .await
         .map_err(|_| {
             ApiError(

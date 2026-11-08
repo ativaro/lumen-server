@@ -11,7 +11,6 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
-static IO: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 pub(crate) async fn slot() -> Result<tokio::sync::SemaphorePermit<'static>, ApiError> {
     let busy = || {
         ApiError(
@@ -19,10 +18,13 @@ pub(crate) async fn slot() -> Result<tokio::sync::SemaphorePermit<'static>, ApiE
             "Die Kalender sind gerade ausgelastet.",
         )
     };
-    tokio::time::timeout(std::time::Duration::from_secs(5), IO.acquire())
-        .await
-        .map_err(|_| busy())?
-        .map_err(|_| busy())
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        crate::mail_folders::PROVIDER_IO.acquire(),
+    )
+    .await
+    .map_err(|_| busy())?
+    .map_err(|_| busy())
 }
 pub(crate) async fn state(
     tx: &mut RequestTransaction,

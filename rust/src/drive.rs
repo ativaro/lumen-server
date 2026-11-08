@@ -157,6 +157,7 @@ pub(crate) fn public_row(SqlJson(mut row): SqlJson<Value>) -> Value {
         "created",
         "checked_at",
         "updated",
+        "synced",
         "processed_at",
         "analyzed_at",
         "expires",

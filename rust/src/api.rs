@@ -525,6 +525,16 @@ pub fn router(database: Database) -> Router {
             get(crate::inbox_recipients::discovered).head(not_allowed),
         )
         .route(
+            "/api/inbox/accounts/{id}/contacts",
+            get(crate::inbox_contact_provider::status)
+                .delete(crate::inbox_contact_provider::disconnect)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/inbox/accounts/{id}/contacts/sync",
+            axum::routing::post(crate::inbox_contact_provider::sync),
+        )
+        .route(
             "/api/inbox/destinations",
             get(crate::inbox_handoffs::destinations).head(not_allowed),
         )
