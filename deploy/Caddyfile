@@ -26,28 +26,35 @@
  }
  @native_inbox_get {
   method GET
-  path_regexp native_inbox_get ^(/api/inbox/accounts|/api/inbox/accounts/[^/]+/folders|/api/inbox/accounts/[^/]+/messages|/api/inbox/accounts/[^/]+/messages/[^/]+|/api/inbox/accounts/[^/]+/messages/[^/]+/attachments/[^/]+|/api/inbox/accounts/[^/]+/search|/api/inbox/accounts/[^/]+/settings|/api/inbox/accounts/[^/]+/sync|/api/inbox/oauth/callback/[^/]+|/api/inbox/oauth/flows/[^/]+|/api/inbox/oauth/launch/[^/]+|/api/inbox/oauth/providers|/api/inbox/oauth/ready|/api/inbox/oauth/returned|/api/inbox/targets|/api/inbox/organized|/api/inbox/labels|/api/inbox/messages/[^/]+|/api/inbox/messages/[^/]+/reference|/api/inbox/messages/[^/]+/thread|/api/inbox/messages/[^/]+/images/[^/]+)$
+  path_regexp native_inbox_get ^(/api/inbox/accounts|/api/inbox/accounts/[^/]+/folders|/api/inbox/accounts/[^/]+/messages|/api/inbox/accounts/[^/]+/messages/[^/]+|/api/inbox/accounts/[^/]+/messages/[^/]+/attachments/[^/]+|/api/inbox/accounts/[^/]+/search|/api/inbox/accounts/[^/]+/settings|/api/inbox/accounts/[^/]+/sync|/api/inbox/destinations|/api/inbox/drafts|/api/inbox/drafts/[^/]+|/api/inbox/drafts/[^/]+/attachments/[^/]+|/api/inbox/drive|/api/inbox/drive/[^/]+/link|/api/inbox/labels|/api/inbox/message-actions/[^/]+|/api/inbox/messages/[^/]+|/api/inbox/messages/[^/]+/compose|/api/inbox/messages/[^/]+/images/[^/]+|/api/inbox/messages/[^/]+/reference|/api/inbox/messages/[^/]+/thread|/api/inbox/oauth/callback/[^/]+|/api/inbox/oauth/flows/[^/]+|/api/inbox/oauth/launch/[^/]+|/api/inbox/oauth/providers|/api/inbox/oauth/ready|/api/inbox/oauth/returned|/api/inbox/organized|/api/inbox/preferences|/api/inbox/projects|/api/inbox/rule-templates|/api/inbox/rules|/api/inbox/rules/[^/]+|/api/inbox/targets|/api/inbox/task-templates)$
  }
  handle @native_inbox_get {
   reverse_proxy lumen-proxy-api:8090
  }
  @native_inbox_post {
   method POST
-  path_regexp native_inbox_post ^(/api/inbox/accounts|/api/inbox/accounts/[^/]+/check|/api/inbox/accounts/[^/]+/sync|/api/inbox/oauth/flows/[^/]+/cancel|/api/inbox/oauth/flows/[^/]+/confirm|/api/inbox/oauth/[^/]+/start)$
+  path_regexp native_inbox_post ^(/api/inbox/accounts|/api/inbox/accounts/[^/]+/check|/api/inbox/accounts/[^/]+/sync|/api/inbox/drafts|/api/inbox/drafts/[^/]+/approve|/api/inbox/drafts/[^/]+/attachments/[^/]+|/api/inbox/drafts/[^/]+/cancel|/api/inbox/drafts/[^/]+/decline|/api/inbox/drafts/[^/]+/drive-attachments/[^/]+|/api/inbox/drafts/[^/]+/restore|/api/inbox/drafts/[^/]+/source-attachments/[^/]+|/api/inbox/messages/actions|/api/inbox/messages/[^/]+/attachments/[^/]+/copy|/api/inbox/messages/[^/]+/handoff|/api/inbox/oauth/flows/[^/]+/cancel|/api/inbox/oauth/flows/[^/]+/confirm|/api/inbox/oauth/[^/]+/start|/api/inbox/rules|/api/inbox/task-automations)$
  }
  handle @native_inbox_post {
   reverse_proxy lumen-proxy-api:8090
  }
+ @native_inbox_put {
+  method PUT
+  path_regexp native_inbox_put ^(/api/inbox/drafts/[^/]+|/api/inbox/preferences)$
+ }
+ handle @native_inbox_put {
+  reverse_proxy lumen-proxy-api:8090
+ }
  @native_inbox_patch {
   method PATCH
-  path_regexp native_inbox_patch ^(/api/inbox/accounts/[^/]+/settings)$
+  path_regexp native_inbox_patch ^(/api/inbox/accounts/[^/]+/settings|/api/inbox/messages/[^/]+)$
  }
  handle @native_inbox_patch {
   reverse_proxy lumen-proxy-api:8090
  }
  @native_inbox_delete {
   method DELETE
-  path_regexp native_inbox_delete ^(/api/inbox/accounts/[^/]+)$
+  path_regexp native_inbox_delete ^(/api/inbox/accounts/[^/]+|/api/inbox/drafts/[^/]+/attachments/[^/]+)$
  }
  handle @native_inbox_delete {
   reverse_proxy lumen-proxy-api:8090
