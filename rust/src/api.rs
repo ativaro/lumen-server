@@ -58,6 +58,11 @@ impl IntoResponse for Error {
 pub fn router(database: Database) -> Router {
     Router::new()
         .route("/readyz", get(ready))
+        .route("/api/events", get(crate::events::list).head(not_allowed))
+        .route(
+            "/api/events/stream",
+            get(crate::events::stream).head(not_allowed),
+        )
         .route(
             "/api/project-collections/{project}/tasks/{id}/action/advance",
             axum::routing::post(crate::project_code::advance),

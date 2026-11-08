@@ -247,10 +247,15 @@ async fn create_request(
 }
 
 pub(crate) fn offset(value: Option<&String>) -> Result<i64, ApiError> {
-    let value = value
-        .map(String::as_str)
-        .unwrap_or("0")
-        .trim_matches(crate::note_unicode::whitespace);
+    let offset = integer(value.map(String::as_str).unwrap_or("0"))?;
+    (0..=5000)
+        .contains(&offset)
+        .then_some(offset)
+        .ok_or_else(invalid)
+}
+
+pub(crate) fn integer(value: &str) -> Result<i64, ApiError> {
+    let value = value.trim_matches(crate::note_unicode::whitespace);
     let integer = if let Some((integer, fraction)) = value.split_once('.') {
         if fraction.is_empty() || !fraction.bytes().all(|v| v == b'0') {
             return Err(invalid());
@@ -275,14 +280,10 @@ pub(crate) fn offset(value: Option<&String>) -> Result<i64, ApiError> {
     {
         return Err(invalid());
     }
-    let offset = integer
+    integer
         .replace('_', "")
         .parse::<i64>()
-        .map_err(|_| invalid())?;
-    (0..=5000)
-        .contains(&offset)
-        .then_some(offset)
-        .ok_or_else(invalid)
+        .map_err(|_| invalid())
 }
 
 pub(crate) async fn list(

@@ -34,6 +34,7 @@ mod drive_edit;
 mod drive_listing;
 mod drive_share;
 mod drive_upload;
+mod events;
 mod file_content;
 mod file_copy;
 mod file_read;
