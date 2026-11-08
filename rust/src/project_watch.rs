@@ -222,7 +222,7 @@ async fn selected_sources(
     } else if config.prompt.as_ref().is_none_or(|s| s.trim().is_empty()) {
         return Err(invalid());
     }
-    let notes: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',title,'body',body,'revision',revision,'kind','note') FROM documents WHERE id=ANY($1) AND kind='note' AND NOT deleted AND ai_allowed ORDER BY id").bind(&selected).fetch_all(tx.connection()).await?;
+    let notes: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',title,'body',left(body,60001),'revision',revision,'kind','note') FROM documents WHERE id=ANY($1) AND kind='note' AND NOT deleted AND ai_allowed ORDER BY id").bind(&selected).fetch_all(tx.connection()).await?;
     let files: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',f.id,'anchor_id',a.id,'family',f.family,'title',f.name,'revision',f.version,'sha256',f.sha256,'kind','file') FROM files a JOIN files f ON f.family=a.family AND f.data_owner=a.data_owner WHERE a.id=ANY($1) AND a.purpose='user' AND NOT a.trashed AND f.current AND f.purpose='user' AND NOT f.trashed ORDER BY a.id").bind(&selected).fetch_all(tx.connection()).await?;
     let archived = rows
         .iter()

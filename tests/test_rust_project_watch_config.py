@@ -193,3 +193,14 @@ def test_paused_watch_accepts_the_declared_multi_source_payload_budget(rust_serv
     assert response.json()['source_ids']==sources
     with connection() as db:
         assert db.execute('SELECT count(*) AS n FROM tasks WHERE actor_id=%s',(user['id'],)).fetchone()['n']==0
+
+
+def test_oversized_note_cannot_fit_by_truncation_or_create_an_observation(rust_server):
+    owner,user,project,root,note,task=setup()
+    with connection() as db:
+        db.execute("UPDATE documents SET body=repeat('x',1000000),revision=revision+1 WHERE id=%s",(note['id'],))
+    body={'revision':0,'project_revision':root['revision'],'enabled':True,'source_ids':[note['id']]}
+    response=rust_server.put('/api/projects/'+project+'/watch',headers=auth(owner),json=body)
+    assert response.status_code==409,response.text
+    with connection() as db:
+        assert db.execute('SELECT count(*) AS n FROM routines WHERE project_id=%s',(project,)).fetchone()['n']==0
