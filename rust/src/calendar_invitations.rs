@@ -550,7 +550,7 @@ pub(crate) async fn import(
         }
         payload["_responses"][person] = meta;
         let row:SqlJson<Value>=sqlx::query_scalar("UPDATE inbox_calendar_events SET payload=$2,revision=revision+1,updated=now() WHERE id=$1 RETURNING to_jsonb(inbox_calendar_events)").bind(body.id).bind(SqlJson(payload)).fetch_one(tx.connection()).await?;
-        let value = events::public(&row.0, tx.session.id)?;
+        let value = events::public(&crate::drive::public_row(row), tx.session.id)?;
         tx.commit().await?;
         return Ok(Json(value));
     }
@@ -594,7 +594,7 @@ pub(crate) async fn import(
     }
     payload["_invitation"] = meta;
     let row:SqlJson<Value>=sqlx::query_scalar("UPDATE inbox_calendar_events SET payload=$2 WHERE id=$1 RETURNING to_jsonb(inbox_calendar_events)").bind(body.id).bind(SqlJson(payload)).fetch_one(tx.connection()).await?;
-    let value = events::public(&row.0, tx.session.id)?;
+    let value = events::public(&crate::drive::public_row(row), tx.session.id)?;
     tx.commit().await?;
     Ok(Json(value))
 }

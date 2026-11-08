@@ -157,10 +157,19 @@ def test_native_import_preview_changes_cancel_and_original_guard(rust_server):
     assert first.status_code == 200, first.text
     assert first.json()["revision"] == 1
     assert rust_server.post(path, headers=headers, json={"id": identity, "ics": raw}).json() == first.json()
+    from server.db import connection
+
+    with connection() as db:
+        db.execute(
+            "UPDATE inbox_calendar_events SET created='2026-10-30T08:00:00.12Z' WHERE id=%s",
+            (identity,),
+        )
     changed = document(sequence=4, title="New title")
     assert rust_server.post(path, headers=headers, json={"id": identity, "ics": changed}).status_code == 409
     updated = rust_server.post(path, headers=headers, json={"id": identity, "ics": changed, "revision": 1})
     assert updated.status_code == 200 and updated.json()["title"] == "New title", updated.text
+    assert updated.json()["created"] == "2026-10-30T08:00:00.120000+00:00"
+    assert rust_server.post(path, headers=headers, json={"id": identity, "ics": changed}).json() == updated.json()
     cancel = document(method="CANCEL", sequence=5)
     assert (
         rust_server.post(path, headers=headers, json={"id": identity, "ics": cancel, "revision": 2}).json()[
