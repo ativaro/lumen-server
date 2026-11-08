@@ -8,6 +8,7 @@ import (
 	"hash/crc32"
 	"image"
 	"image/color"
+	"image/gif"
 	"image/jpeg"
 	"image/png"
 	"os"
@@ -16,6 +17,43 @@ import (
 
 	"github.com/disintegration/imaging"
 )
+
+func TestVerifyImageReadsOnlyBoundedRasterData(t *testing.T) {
+	for _, format := range []string{"png", "jpeg", "gif"} {
+		var data bytes.Buffer
+		img := image.NewNRGBA(image.Rect(0, 0, 4, 3))
+		var err error
+		switch format {
+		case "png":
+			err = png.Encode(&data, img)
+		case "jpeg":
+			err = jpeg.Encode(&data, img, nil)
+		case "gif":
+			err = gif.Encode(&data, img, nil)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		metadata, err := verifyImage(bytes.NewReader(data.Bytes()))
+		if err != nil || metadata.Width != 4 || metadata.Height != 3 || metadata.Format != format {
+			t.Fatalf("valid %s rejected: %v", format, err)
+		}
+		if _, err := verifyImage(bytes.NewReader(data.Bytes()[:data.Len()/2])); err == nil {
+			t.Fatalf("truncated %s accepted", format)
+		}
+	}
+	var valid bytes.Buffer
+	png.Encode(&valid, image.NewNRGBA(image.Rect(0, 0, 1, 1)))
+	large := append([]byte(nil), valid.Bytes()...)
+	binary.BigEndian.PutUint32(large[16:20], 100000)
+	binary.BigEndian.PutUint32(large[20:24], 100000)
+	binary.BigEndian.PutUint32(large[29:33], crc32.ChecksumIEEE(large[12:29]))
+	for _, data := range [][]byte{nil, []byte("not an image"), large, make([]byte, 10*1024*1024+1)} {
+		if _, err := verifyImage(bytes.NewReader(data)); err == nil {
+			t.Fatal("unbounded or invalid image accepted")
+		}
+	}
+}
 
 func TestEditUsesDedicatedWorkingRasterAndEnhancedKeepsItsOwnOutput(t *testing.T) {
 	dir := t.TempDir()

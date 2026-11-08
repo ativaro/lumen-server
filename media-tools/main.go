@@ -19,6 +19,7 @@ import (
 
 	"github.com/disintegration/imaging"
 	"github.com/rwcarlsen/goexif/exif"
+	_ "golang.org/x/image/webp"
 )
 
 type Metadata struct {
@@ -437,7 +438,42 @@ func writeJPEG(destination string, img image.Image) error {
 	return os.Rename(f.Name(), destination)
 }
 
+func verifyImage(source io.ReadSeeker) (Metadata, error) {
+	var metadata Metadata
+	size, err := source.Seek(0, io.SeekEnd)
+	if err != nil || size <= 0 || size > 10*1024*1024 {
+		return metadata, errors.New("invalid_image")
+	}
+	if _, err = source.Seek(0, io.SeekStart); err != nil {
+		return metadata, errors.New("invalid_image")
+	}
+	config, format, err := image.DecodeConfig(io.LimitReader(source, size))
+	if err != nil || (format != "png" && format != "jpeg" && format != "gif" && format != "webp") || config.Width <= 0 || config.Height <= 0 || int64(config.Width)*int64(config.Height) > 40000000 {
+		return metadata, errors.New("invalid_image")
+	}
+	if _, err = source.Seek(0, io.SeekStart); err != nil {
+		return metadata, errors.New("invalid_image")
+	}
+	decoded, actual, err := image.Decode(io.LimitReader(source, size))
+	if err != nil || actual != format || decoded.Bounds().Dx() <= 0 || decoded.Bounds().Dy() <= 0 || decoded.Bounds().Dx() > config.Width || decoded.Bounds().Dy() > config.Height {
+		return metadata, errors.New("invalid_image")
+	}
+	metadata.Width, metadata.Height, metadata.Format = config.Width, config.Height, format
+	return metadata, nil
+}
+
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "verify-image" {
+		metadata, err := verifyImage(os.Stdin)
+		if err != nil {
+			json.NewEncoder(os.Stdout).Encode(map[string]string{"error": "invalid_image"})
+			os.Exit(1)
+		}
+		if json.NewEncoder(os.Stdout).Encode(metadata) != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) != 3 {
 		os.Exit(2)
 	}
