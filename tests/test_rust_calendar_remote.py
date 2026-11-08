@@ -119,3 +119,91 @@ def test_code_caldav_event_proof_reads_original_and_rejects_change(calendar_acco
     assert response.status_code==204,response.status_code
     peer['data']['ics']=peer['data']['ics'].replace('Expanded occurrence','Changed appointment')
     assert rust_server.head(path,headers=headers).status_code==409
+
+
+def test_external_calendar_view_reuses_existing_cache_and_stable_references(calendar_account,rust_server):
+    owner,user,account,peer=calendar_account
+    owner.post('/api/calendar/accounts/'+account['id']+'/sync').raise_for_status()
+    selected=next(row for row in owner.get('/api/calendar/overview').json() if row.get('account_id')==account['id'])
+    path='/api/calendar/view/'+selected['id']+'/events'
+    query={'start':'2026-10-01','end':'2026-11-01','timezone':'UTC'}
+    owner.get(path,params=query).raise_for_status()
+    expected=owner.get(path,params=query);expected.raise_for_status()
+    with connection(user['id']) as db:
+        original_cache=db.execute('SELECT sha256,config_cipher FROM calendar_external_ranges WHERE collection_id=%s',(selected['id'],)).fetchone()
+    before=len(peer['data']['requests'])
+    actual=rust_server.get(path,headers=auth(owner),params=query)
+    assert actual.status_code==200,actual.text
+    assert actual.json()==expected.json()
+    assert actual.json()['cached'] is True
+    assert len(peer['data']['requests'])==before
+    fresh=rust_server.get(path,headers=auth(owner),params={**query,'fresh':'true'})
+    assert fresh.status_code==200,fresh.text
+    assert fresh.json()['items']==expected.json()['items']
+    assert fresh.json()['cached'] is False
+    assert len(peer['data']['requests'])>before
+    check=owner.get(path,params=query);check.raise_for_status()
+    assert check.json()['items']==fresh.json()['items'] and check.json()['cached'] is True
+    with connection(user['id']) as db:
+        saved_cache=db.execute('SELECT sha256,config_cipher FROM calendar_external_ranges WHERE collection_id=%s',(selected['id'],)).fetchone()
+        assert saved_cache==original_cache
+    with connection(user['id']) as db:
+        refs=db.execute('SELECT id,source_path,occurrence FROM calendar_external_refs WHERE collection_id=%s',(selected['id'],)).fetchall()
+    assert len(refs)==1 and str(refs[0]['id'])==fresh.json()['items'][0]['id']
+    stranger,_=new_account()
+    assert rust_server.get(path,headers=auth(stranger),params=query).status_code==404
+
+
+def test_native_calendar_cache_is_readable_by_the_existing_reader(calendar_account,rust_server):
+    owner,user,account,peer=calendar_account
+    owner.post('/api/calendar/accounts/'+account['id']+'/sync').raise_for_status()
+    selected=next(row for row in owner.get('/api/calendar/overview').json() if row.get('account_id')==account['id'])
+    path='/api/calendar/view/'+selected['id']+'/events'
+    query={'start':'2026-10-01','end':'2026-11-01','timezone':'UTC'}
+    response=rust_server.get(path,headers=auth(owner),params=query)
+    assert response.status_code==200,response.text
+    assert response.json()['cached'] is False
+    before=len(peer['data']['requests'])
+    existing=owner.get(path,params=query);existing.raise_for_status()
+    assert existing.json()['items']==response.json()['items']
+    assert existing.json()['cached'] is True
+    assert len(peer['data']['requests'])==before
+    with connection(user['id']) as db:
+        cache=db.execute('SELECT bytes FROM calendar_external_ranges WHERE collection_id=%s',(selected['id'],)).fetchone()
+        assert cache['bytes']>0
+
+
+def test_calendar_view_does_not_publish_stale_rights(calendar_account,rust_server):
+    from concurrent.futures import ThreadPoolExecutor
+    owner,_,account,peer=calendar_account
+    owner.post('/api/calendar/accounts/'+account['id']+'/sync').raise_for_status()
+    selected=next(row for row in owner.get('/api/calendar/overview').json() if row.get('account_id')==account['id'])
+    peer['data']['ics']=peer['data']['ics'].replace('RECURRENCE-ID:20261006T100000Z\r\n','')
+    peer['data']['blocked']=True
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        pending=executor.submit(rust_server.get,'/api/calendar/view/'+selected['id']+'/events',headers=auth(owner),params={'start':'2026-10-01','end':'2026-11-01','fresh':'true'})
+        assert peer['data']['ready'].wait(2)
+        with connection() as db:
+            db.execute('UPDATE calendar_external_collections SET writable=false,rights_known=true WHERE id=%s',(selected['id'],))
+        peer['data']['release'].set()
+        response=pending.result(timeout=3)
+    assert response.status_code==409,response.text
+
+
+def test_concurrent_calendar_reads_do_not_invent_content_revisions(calendar_account,rust_server):
+    from concurrent.futures import ThreadPoolExecutor
+    owner,user,account,_=calendar_account
+    owner.post('/api/calendar/accounts/'+account['id']+'/sync').raise_for_status()
+    selected=next(row for row in owner.get('/api/calendar/overview').json() if row.get('account_id')==account['id'])
+    with connection(user['id']) as db:
+        before=db.execute('SELECT content_revision FROM calendar_external_collections WHERE id=%s',(selected['id'],)).fetchone()['content_revision']
+    path='/api/calendar/view/'+selected['id']+'/events'
+    query={'start':'2026-10-01','end':'2026-11-01','fresh':'true'}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending=[pool.submit(rust_server.get,path,headers=auth(owner),params=query) for _ in range(2)]
+        results=[p.result(timeout=4) for p in pending]
+    assert any(r.status_code==200 for r in results)
+    assert all(r.status_code in (200,429) for r in results),[(r.status_code,r.text) for r in results]
+    with connection(user['id']) as db:
+        after=db.execute('SELECT content_revision FROM calendar_external_collections WHERE id=%s',(selected['id'],)).fetchone()['content_revision']
+    assert after==before+1

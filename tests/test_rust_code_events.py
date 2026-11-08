@@ -40,6 +40,9 @@ def test_calendar_event_proof_accepts_current_example_and_rejects_change(event_a
     event=owner.post(path,json=body);event.raise_for_status();event=event.json()
     view=owner.get('/api/calendar/view/'+cal['id']+'/events',params={'start':stamp.date().isoformat(),'end':(stamp+timedelta(days=2)).date().isoformat(),'timezone':zone})
     view.raise_for_status()
+    native_view=rust_server.get('/api/calendar/view/'+cal['id']+'/events',headers=auth(owner),params={'start':stamp.date().isoformat(),'end':(stamp+timedelta(days=2)).date().isoformat(),'timezone':zone})
+    assert native_view.status_code==200,native_view.text
+    assert native_view.json()==view.json()
     sample=view.json()['items'][0]
     source={'kind':'calendar','trigger':{'kind':'calendar','calendar_id':cal['id'],'event':'upcoming','minutes':0,'timezone':zone,'sample':{'uid':sample['id'],'start':sample['start']}}}
     item=entry(owner,plan(source,node('agent','Use the current appointment.')))

@@ -303,6 +303,10 @@ pub fn router(database: Database) -> Router {
             get(crate::calendar_remote::events).head(not_allowed),
         )
         .route(
+            "/api/calendar/view/{id}/events",
+            get(crate::calendar_view::events).head(not_allowed),
+        )
+        .route(
             "/api/sources",
             get(crate::mounted_sources::list)
                 .post(crate::mounted_sources::attach)

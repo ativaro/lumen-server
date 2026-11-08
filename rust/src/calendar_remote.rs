@@ -13,7 +13,10 @@ use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
 use uuid::Uuid;
 static IO: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
-async fn state(tx: &mut RequestTransaction, id: Uuid) -> Result<(Value, Value, Value), ApiError> {
+pub(crate) async fn state(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+) -> Result<(Value, Value, Value), ApiError> {
     sqlx::query("SELECT lumen_lock_inbox_task($1)")
         .bind(crate::task_read::device(tx))
         .execute(tx.connection())
