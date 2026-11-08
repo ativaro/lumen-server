@@ -236,6 +236,16 @@ pub(crate) async fn save(
             "Bitte ein Modell auswählen oder die einfache Einrichtung verwenden.",
         ));
     }
+    store(&mut tx, &cfg, exists).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"ok":true})))
+}
+
+pub(crate) async fn store(
+    tx: &mut RequestTransaction,
+    cfg: &Value,
+    exists: bool,
+) -> Result<(), ApiError> {
     let cipher =
         crate::file_storage::encrypt_config(&serde_json::to_vec(&cfg).map_err(|_| invalid())?)?;
     let user = tx.session.id;
@@ -259,6 +269,5 @@ pub(crate) async fn save(
             "Die KI-Anbindung wurde inzwischen geändert. Bitte neu laden.",
         ));
     }
-    tx.commit().await?;
-    Ok(Json(json!({"ok":true})))
+    Ok(())
 }

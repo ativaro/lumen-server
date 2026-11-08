@@ -31,6 +31,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("Authorization") != expected:
             self.send_response(401); self.end_headers(); return
         if self.path == "/global/health": data = {"healthy": True}
+        elif self.path.endswith("/message"):
+            info = {"role": "assistant", "time": {"completed": 1}}
+            if provider == "reject": info["error"] = {"message": "private upstream rejection"}
+            data = [{"info": info, "parts": [{"type": "text", "text": "OK"}]}]
         elif self.path == "/config/providers":
             if provider == "slow": time.sleep(1.3)
             if provider == "malformed": data = {"providers": "not a catalogue"}
@@ -41,6 +45,18 @@ class Handler(BaseHTTPRequestHandler):
         else: self.send_response(404); self.end_headers(); return
         content = json.dumps(data).encode()
         self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(content))); self.end_headers(); self.wfile.write(content)
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+        if self.path == "/session":
+            assert body["permission"] == [{"permission": "*", "pattern": "*", "action": "deny"}]
+            data = {"id": "ses_fixture"}
+        else:
+            assert body["parts"] == [{"type": "text", "text": "Reply with only OK."}]
+            data = None
+        content = json.dumps(data).encode()
+        self.send_response(200); self.send_header("Content-Length", str(len(content))); self.end_headers(); self.wfile.write(content)
+    def do_DELETE(self):
+        self.send_response(204); self.end_headers()
 HTTPServer(("127.0.0.1", int(sys.argv[sys.argv.index("--port") + 1])), Handler).serve_forever()
 ''')
     binary.chmod(0o700)
@@ -137,3 +153,47 @@ def test_native_model_query_without_connection_never_starts_engine(runtime):
     assert response.status_code == 200 and response.json() == []
     assert not list(root.rglob("pid"))
     assert client.get("/api/provider/models").status_code == 401
+
+
+def test_native_setup_chooses_preferred_model_and_saves_after_success(runtime):
+    client, root = runtime
+    owner, user = configured()
+    response = client.post("/api/provider/setup", headers=auth(owner), json={"provider": "second", "api_key": "candidate-only"})
+    assert response.status_code == 200, response.text
+    assert response.json()["model"] == {"id": "second/one", "name": "First model", "provider": "second", "free": True}
+    stored = engine.load_config(user["id"])
+    assert stored["provider"] == "second" and stored["model"] == "second/one"
+    assert stored["model_name"] == "First model" and stored["verified_at"]
+    assert "candidate-only" not in response.text
+    assert not list(root.rglob("pid"))
+
+
+@pytest.mark.parametrize("provider,model,status", [("reject", "one", 502), ("fixture", "missing", 400), ("opencode", "", 400)])
+def test_native_setup_failure_keeps_previous_connection(runtime, provider, model, status):
+    client, root = runtime
+    owner, user = configured()
+    previous = engine.load_config(user["id"])
+    body = {"provider": provider, "model": model, "api_key": "" if provider == "opencode" else "candidate-only"}
+    response = client.post("/api/provider/setup", headers=auth(owner), json=body)
+    assert response.status_code == status, response.text
+    assert "private upstream rejection" not in response.text
+    assert "candidate-only" not in response.text
+    assert engine.load_config(user["id"]) == previous
+    assert not list(root.rglob("pid"))
+
+
+def test_native_setup_does_not_overwrite_a_concurrent_saved_change(runtime):
+    client, root = runtime
+    owner, user = configured()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(client.post, "/api/provider/setup", headers=auth(owner), json={"provider":"slow", "api_key":"candidate-only"})
+        deadline = time.monotonic() + 3
+        while not list(root.rglob("pid")) and time.monotonic() < deadline:
+            time.sleep(.02)
+        assert list(root.rglob("pid"))
+        newest = dict(provider="newest", api_key="preserve-this", model="newest/one")
+        engine.store_provider(user["id"], newest)
+        response = pending.result(timeout=4)
+        assert response.status_code == 409, response.text
+    assert engine.load_config(user["id"]) == newest
+    assert not list(root.rglob("pid"))

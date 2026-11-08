@@ -47,6 +47,10 @@ struct Probe {
     cfg: Value,
     _active: Active,
 }
+struct Models {
+    rows: Vec<Value>,
+    preferred: Option<String>,
+}
 impl Probe {
     async fn new(
         db: Database,
@@ -120,7 +124,7 @@ impl Probe {
             }
         }
     }
-    async fn models(&self, preview: bool) -> Result<Value, ApiError> {
+    async fn models(&self, preview: bool) -> Result<Models, ApiError> {
         if !provider::text(&self.cfg, "base_url").is_empty() {
             let cfg = &self.cfg;
             return self.wait(async {
@@ -137,7 +141,7 @@ impl Probe {
                 let data: Value = serde_json::from_slice(&bytes).map_err(|_|FAILED)?;
                 let rows = data["data"].as_array().ok_or(FAILED)?.iter().filter_map(|r|r["id"].as_str()).filter(|id|!id.is_empty()&&id.chars().count()<180)
                     .map(|id| json!({"id":format!("{}/{id}",provider::text(cfg,"provider")),"name":id,"provider":cfg["provider"],"free":false})).collect::<Vec<_>>();
-                Ok(json!(rows))
+                Ok(Models {rows,preferred:None})
             }).await;
         }
         self.check().await?;
@@ -151,9 +155,13 @@ impl Probe {
         };
         engine.close().await;
         self.check().await?;
-        let result = catalogue(&result?)?;
-        Ok(json!(
-            result
+        let data = result?;
+        let preferred = data["default"][provider::text(&self.cfg, "provider")]
+            .as_str()
+            .map(|id| format!("{}/{id}", provider::text(&self.cfg, "provider")));
+        let result = catalogue(&data)?;
+        Ok(Models {
+            rows: result
                 .into_iter()
                 .filter(|r| {
                     if preview {
@@ -164,8 +172,46 @@ impl Probe {
                                 && !provider::anonymous(&self.cfg)
                     }
                 })
-                .collect::<Vec<_>>()
-        ))
+                .collect::<Vec<_>>(),
+            preferred,
+        })
+    }
+
+    async fn verify(&self, chosen: &Value) -> Result<(), ApiError> {
+        self.check().await?;
+        let mut cfg = self.cfg.clone();
+        cfg["model"] = chosen["id"].clone();
+        let mut engine = Engine::spawn(self.user, &cfg)?;
+        let result = async {
+            self.wait(engine.ready()).await?;
+            let created = self.wait(engine.request(Method::POST,"/session",Some(json!({"title":"Lumen connection check","permission":[{"permission":"*","pattern":"*","action":"deny"}]})))).await?;
+            let id = created["id"].as_str().filter(|v|!v.is_empty()&&v.len()<=512).ok_or(FAILED)?;
+            let path = format!("/session/{}",percent_encoding::utf8_percent_encode(id,percent_encoding::NON_ALPHANUMERIC));
+            let result = async {
+                let provider = provider::text(&cfg,"provider");
+                let model = provider::text(&cfg,"model").strip_prefix(&format!("{provider}/")).ok_or(FAILED)?;
+                self.wait(engine.request(Method::POST,&format!("{path}/prompt_async"),Some(json!({"model":{"providerID":provider,"modelID":model},"parts":[{"type":"text","text":"Reply with only OK."}]})))).await?;
+                let deadline = tokio::time::Instant::now()+Duration::from_secs(45);
+                while tokio::time::Instant::now()<deadline {
+                    let value = self.wait(engine.request(Method::GET,&format!("{path}/message"),None)).await?;
+                    for message in value.as_array().ok_or(FAILED)?.iter().rev() {
+                        let info = &message["info"];
+                        if info["role"]!="assistant" {continue;}
+                        if info.get("error").is_some_and(|v|!v.is_null() && v!=&json!({}) && v!=&json!(false)) {
+                            return Err(ApiError(StatusCode::BAD_GATEWAY,"Der Anbieter hat die Testanfrage abgelehnt. Prüfe Schlüssel, Modellzugriff und Kontingent. Deine bisherige Verbindung bleibt erhalten."));
+                        }
+                        if info["time"]["completed"].as_f64().is_some_and(|v|v>0.)
+                            && message["parts"].as_array().is_some_and(|parts|parts.iter().any(|p|p["type"]=="text" && p["text"].as_str().is_some_and(|t|!t.trim().is_empty()))) {return Ok(());}
+                    }
+                    self.wait(async {tokio::time::sleep(Duration::from_secs(1)).await; Ok(())}).await?;
+                }
+                Err(ApiError(StatusCode::BAD_GATEWAY,"Das Modell antwortet nicht rechtzeitig. Versuche es erneut oder wähle unter Erweitert ein anderes Modell."))
+            }.await;
+            let _ = tokio::time::timeout(Duration::from_secs(5),engine.request(Method::DELETE,&path,None)).await;
+            result
+        }.await;
+        engine.close().await;
+        result
     }
 }
 
@@ -204,7 +250,7 @@ pub(crate) async fn get(
     if probe.cfg.as_object().is_none_or(|c| c.is_empty()) || provider::anonymous(&probe.cfg) {
         return Ok(Json(json!([])));
     }
-    Ok(Json(probe.models(false).await?))
+    Ok(Json(json!(probe.models(false).await?.rows)))
 }
 pub(crate) async fn preview(
     State(db): State<Database>,
@@ -227,5 +273,69 @@ pub(crate) async fn preview(
             "Bitte den API-Schlüssel deines Anbieters einfügen.",
         ));
     }
-    Ok(Json(probe.models(true).await?))
+    Ok(Json(json!(probe.models(true).await?.rows)))
+}
+
+pub(crate) async fn setup(
+    State(db): State<Database>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let (headers, body) = provider::input(&db, request).await?;
+    let probe = Probe::new(db, headers, Some(body)).await?;
+    if provider::anonymous(&probe.cfg) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Der anonyme OpenCode-Zugang ist derzeit deaktiviert. Bitte eine eigene KI-Anbindung mit Schlüssel oder freigegebener Anbieteradresse einrichten.",
+        ));
+    }
+    if provider::text(&probe.cfg, "provider") != "opencode"
+        && provider::text(&probe.cfg, "api_key").is_empty()
+        && provider::text(&probe.cfg, "base_url").is_empty()
+    {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Bitte den API-Schlüssel deines Anbieters einfügen.",
+        ));
+    }
+    let models = if !provider::text(&probe.cfg, "base_url").is_empty()
+        && !provider::text(&probe.cfg, "model").is_empty()
+    {
+        Models {
+            rows: vec![
+                json!({"id":probe.cfg["model"],"name":provider::text(&probe.cfg,"model").strip_prefix(&format!("{}/",provider::text(&probe.cfg,"provider"))).unwrap_or(""),"provider":probe.cfg["provider"],"free":false}),
+            ],
+            preferred: None,
+        }
+    } else {
+        probe.models(true).await?
+    };
+    let chosen = if !provider::text(&probe.cfg, "model").is_empty() {
+        models
+            .rows
+            .iter()
+            .find(|m| m["id"] == probe.cfg["model"])
+            .ok_or(ApiError(
+                StatusCode::BAD_REQUEST,
+                "Dieses Modell ist für den ausgewählten Zugang nicht verfügbar.",
+            ))?
+    } else {
+        models.rows.iter().find(|m|m["id"].as_str()==models.preferred.as_deref()).or(models.rows.first()).ok_or(ApiError(StatusCode::BAD_GATEWAY,"Für diesen Anbieter ist gerade kein passendes Modell verfügbar. Wähle einen anderen Anbieter oder ein Modell unter Erweitert."))?
+    };
+    probe.verify(chosen).await?;
+    probe.check().await?;
+    let mut tx = provider::browser(&probe.db, &probe.headers, &Method::POST).await?;
+    let (exists, previous) = provider::config(&mut tx, true).await?;
+    if previous != probe.previous {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Die KI-Anbindung wurde inzwischen geändert. Bitte neu laden.",
+        ));
+    }
+    let mut cfg = probe.cfg.clone();
+    cfg["model"] = chosen["id"].clone();
+    cfg["model_name"] = chosen["name"].clone();
+    cfg["verified_at"] = json!(jiff::Timestamp::now().to_string());
+    provider::store(&mut tx, &cfg, exists).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"ok":true,"model":chosen,"models":models.rows})))
 }
