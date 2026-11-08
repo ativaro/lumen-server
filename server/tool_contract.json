@@ -5330,7 +5330,7 @@
       "private": false,
       "writes": true,
       "external": false,
-      "native": false,
+      "native": true,
       "description": "Save a PAUSED assistant routine with approved note sources. User enables it in Routines after review. No automatic activation; never claim an active reminder.",
       "inputSchema": {
         "additionalProperties": false,
@@ -5382,7 +5382,7 @@
       "private": false,
       "writes": false,
       "external": false,
-      "native": false,
+      "native": true,
       "description": "Preview a cron schedule in an explicit timezone, including quiet hours. Does not save, enable or execute the routine.",
       "inputSchema": {
         "additionalProperties": false,

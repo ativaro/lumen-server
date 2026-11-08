@@ -223,6 +223,7 @@ async fn save_value(
     id: Option<Uuid>,
     body: Routine,
     revision: Option<i64>,
+    creation: Option<Uuid>,
 ) -> Result<Value, ApiError> {
     let owner = if let Some(id) = id {
         let (old, owner) = writable(tx, id).await?;
@@ -244,6 +245,37 @@ async fn save_value(
     };
     let refs = sources(tx, &body, &owner).await?;
     let user = tx.session.id;
+    if let Some(creation) = creation.filter(|_| id.is_none()) {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(format!("routine-create:{creation}"))
+            .execute(tx.connection())
+            .await?;
+        let previous: Option<SqlJson<Value>> = sqlx::query_scalar(
+            "SELECT to_jsonb(r) FROM routines r WHERE id=$1 AND user_id=lumen_uid() FOR SHARE",
+        )
+        .bind(creation)
+        .fetch_optional(tx.connection())
+        .await?;
+        if let Some(previous) = previous {
+            let mut expected = body.value()?;
+            expected
+                .as_object_mut()
+                .ok_or_else(invalid)?
+                .remove("service_ids");
+            expected["service_refs"] = refs;
+            if expected
+                .as_object()
+                .ok_or_else(invalid)?
+                .iter()
+                .any(|(key, value)| previous.0[key] != *value)
+            {
+                return Err(changed());
+            }
+            let mut row = public(previous.0);
+            row["can_write"] = json!(true);
+            return Ok(row);
+        }
+    }
     let (sql, id) = if let Some(id) = id {
         (
             "UPDATE routines SET name=$4,kind=$5,prompt=$6,trigger=$7,interval_minutes=$8,cron=$9,timezone=$10,quiet_start=$11,quiet_end=$12,source_ids=$13,service_refs=$14,revision=revision+1,enabled=false WHERE id=$1 AND lumen_uid()=$2 AND data_owner=$3::text::lumen_data_owner RETURNING to_jsonb(routines)",
@@ -252,7 +284,7 @@ async fn save_value(
     } else {
         (
             "INSERT INTO routines(id,user_id,data_owner,name,kind,prompt,trigger,interval_minutes,cron,timezone,quiet_start,quiet_end,source_ids,service_refs) VALUES($1,$2,$3::text::lumen_data_owner,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING to_jsonb(routines)",
-            Uuid::new_v4(),
+            creation.unwrap_or_else(Uuid::new_v4),
         )
     };
     let row: SqlJson<Value> = sqlx::query_scalar(sql)
@@ -304,7 +336,7 @@ async fn save(db: Database, request: Request, id: Option<Uuid>) -> Result<Json<V
         .await
         .map_err(|_| invalid())??;
     let mut tx = db.begin(&headers, &method, Scope::Area("tasks")).await?;
-    let value = save_value(&mut tx, id, body, revision).await?;
+    let value = save_value(&mut tx, id, body, revision, None).await?;
     tx.commit().await?;
     Ok(Json(value))
 }
@@ -339,9 +371,14 @@ pub(crate) async fn preview(
         .await
         .map_err(|_| invalid())??;
     let mut tx = db.begin(&headers, &method, Scope::Area("tasks")).await?;
+    let value = preview_value(&mut tx, body).await?;
+    tx.commit().await?;
+    Ok(Json(value))
+}
+async fn preview_value(tx: &mut RequestTransaction, body: Routine) -> Result<Value, ApiError> {
     let owner = crate::file_upload::Owner(tx.session.id, None).sql();
-    let refs = sources(&mut tx, &body, &owner).await?;
-    let budget = crate::project_watch::budget(&mut tx).await?;
+    let refs = sources(tx, &body, &owner).await?;
+    let budget = crate::project_watch::budget(tx).await?;
     let row = body.value()?;
     let mut now = Timestamp::now();
     let mut dates = vec![];
@@ -350,10 +387,9 @@ pub(crate) async fn preview(
         now = crate::routine_clock::quiet(&row, now)?.unwrap_or(now);
         dates.push(crate::calendar_recurrence::iso(now, jiff::tz::Offset::UTC));
     }
-    tx.commit().await?;
-    Ok(Json(
+    Ok(
         json!({"next_runs":dates,"kind":body.kind,"writes":false,"service_refs":refs,"daily_budget":if body.kind=="assistant"{budget["limit"].clone()}else{Value::Null},"max_parallel":1,"location":"server"}),
-    ))
+    )
 }
 
 #[derive(Deserialize)]
@@ -372,11 +408,20 @@ pub(crate) async fn enable(
     let (headers, value, _slot) =
         crate::notes::input(&db, request, 4096, Some(Scope::Area("tasks")), "tasks").await?;
     let body: Enabled = serde_json::from_value(value).map_err(|_| invalid())?;
+    let mut tx = db.begin(&headers, &method, Scope::Area("tasks")).await?;
+    let value = enable_value(&mut tx, id, body).await?;
+    tx.commit().await?;
+    Ok(Json(value))
+}
+async fn enable_value(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    body: Enabled,
+) -> Result<Value, ApiError> {
     if body.revision < 1 {
         return Err(invalid());
     }
-    let mut tx = db.begin(&headers, &method, Scope::Area("tasks")).await?;
-    let (row, owner) = writable(&mut tx, id).await?;
+    let (row, owner) = writable(tx, id).await?;
     if !row["project_item_id"].is_null() || row["watch_project"] == true {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
@@ -410,7 +455,7 @@ pub(crate) async fn enable(
             service_ids,
             ..Routine::default()
         };
-        if sources(&mut tx, &cfg, &owner).await? != row["service_refs"] {
+        if sources(tx, &cfg, &owner).await? != row["service_refs"] {
             return Err(ApiError(
                 StatusCode::CONFLICT,
                 "Dienstfreigabe geändert. Bitte die Routine bearbeiten und erneut prüfen.",
@@ -426,8 +471,7 @@ pub(crate) async fn enable(
     }
     sqlx::query("UPDATE routines SET enabled=$2,next_run=$3::text::timestamptz,project_error='',revision=revision+1,last_event=(SELECT COALESCE(max(id),0) FROM events) WHERE id=$1")
         .bind(id).bind(body.enabled).bind(next.map(|v|v.to_string())).execute(tx.connection()).await?;
-    tx.commit().await?;
-    Ok(Json(json!({"ok":true})))
+    Ok(json!({"ok":true}))
 }
 
 pub(crate) async fn delete(
@@ -567,6 +611,84 @@ pub(crate) async fn tool(db: &Database, call: &mut ToolCall) -> Result<Value, Ap
         return Ok(json!({"runs": runs, "findings": findings}));
     }
     history_value(&mut call.request, id, owners).await
+}
+
+pub(crate) async fn control_tool(
+    db: &Database,
+    call: &mut ToolCall,
+    operation: Option<Uuid>,
+) -> Result<Value, ApiError> {
+    call.workflow(db).await?;
+    let mut value = call.arguments.clone();
+    if call.name == "lumen_server_routine_enable" {
+        let id = value
+            .as_object_mut()
+            .and_then(|v| v.remove("id"))
+            .and_then(|v| v.as_str().and_then(|s| s.parse::<Uuid>().ok()))
+            .ok_or_else(invalid)?;
+        let body = serde_json::from_value(value).map_err(|_| invalid())?;
+        return enable_value(&mut call.request, id, body).await;
+    }
+    let mut identity = None;
+    let mut revision = None;
+    if call.name == "lumen_server_routine_edit" {
+        identity = Some(
+            value
+                .as_object_mut()
+                .and_then(|v| v.remove("id"))
+                .and_then(|v| v.as_str().and_then(|s| s.parse::<Uuid>().ok()))
+                .ok_or_else(invalid)?,
+        );
+        revision = Some(
+            value
+                .as_object_mut()
+                .and_then(|v| v.remove("revision"))
+                .and_then(|v| v.as_i64())
+                .filter(|v| *v >= 1)
+                .ok_or_else(invalid)?,
+        );
+    }
+    if matches!(
+        call.name.as_str(),
+        "lumen_routine_preview" | "lumen_routine_prepare"
+    ) {
+        crate::code_source::fields(
+            &value,
+            if call.name == "lumen_routine_prepare" {
+                &["name", "prompt", "cron", "timezone", "source_ids"]
+            } else {
+                &["name", "prompt", "cron", "timezone"]
+            },
+        )?;
+        value["kind"] = json!("assistant");
+        value["trigger"] = json!("schedule");
+    }
+    let body = tokio::task::spawn_blocking(move || Routine::parse(value, Timestamp::now()))
+        .await
+        .map_err(|_| invalid())??;
+    if call.name == "lumen_routine_prepare" {
+        sources(&mut call.request, &body, &call.destination).await?;
+    }
+    if matches!(
+        call.name.as_str(),
+        "lumen_routine_preview" | "lumen_server_routine_preview"
+    ) {
+        return preview_value(&mut call.request, body).await;
+    }
+    let creation = if identity.is_none() {
+        Some(Uuid::new_v5(
+            &Uuid::NAMESPACE_URL,
+            format!(
+                "lumen:routine:{}:{}",
+                call.request.session.id,
+                operation.ok_or_else(invalid)?
+            )
+            .as_bytes(),
+        ))
+    } else {
+        None
+    };
+    save_value(&mut call.request, identity, body, revision, creation).await
 }
 
 pub(crate) async fn read_budget(

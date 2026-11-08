@@ -1,0 +1,86 @@
+"""Routines use one native core across the app, task tools and paired MCP."""
+from uuid import uuid4
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+from fastapi import HTTPException
+
+from rust_tool_fixture import drive_tools as drive_tools, invoke, receipt, running
+from server import assistant_tools, mcp, rust_tools
+from server.db import connection
+from server.devices import token_user
+from test_auth import account
+
+pytestmark = pytest.mark.usefixtures("isolated_database", "drive_tools")
+
+
+def test_native_routine_tools_keep_preparation_paused_and_idempotent():
+    assert all(assistant_tools.TOOLS[name]["native"] for name in ("lumen_routine_preview", "lumen_routine_prepare"))
+    owner, user = account()
+    task = running(owner, user)
+    args = {"name": "A considered reminder", "cron": "0 9 * * *"}
+    preview = invoke(task, "lumen_routine_preview", args)
+    assert preview["writes"] is False and len(preview["next_runs"]) == 3
+    call = receipt(task, "lumen_routine_prepare", args)
+    first = assistant_tools.invoke(task, "lumen_routine_prepare", args, call)
+    again = assistant_tools.invoke(task, "lumen_routine_prepare", args, call)
+    assert first["id"] == again["id"] and not again["enabled"]
+    with connection(user["id"]) as db:
+        assert db.execute("SELECT count(*) AS n FROM routines").fetchone()["n"] == 1
+
+
+def test_native_routine_mcp_uses_the_same_revision_controls():
+    owner, user = account()
+    device = owner.post("/api/devices", json={"name": "Routine MCP", "capabilities": ["tasks"]}).json()
+    marker = mcp.caller.set(token_user(device["token"]))
+    try:
+        preview = mcp.lumen_server_routine_preview("MCP")
+        assert preview["writes"] is False
+        saved = mcp.lumen_server_routine_create("MCP")
+        assert not saved["enabled"]
+        edited = mcp.lumen_server_routine_edit(saved["id"], 1, "Edited")
+        assert edited["revision"] == 2
+        with pytest.raises(HTTPException) as stale:
+            mcp.lumen_server_routine_enable(saved["id"], 1, True)
+        assert stale.value.status_code == 409
+        assert mcp.lumen_server_routine_enable(saved["id"], 2, True) == {"ok": True}
+        assert mcp.lumen_server_routines()[0]["enabled"]
+        with connection() as db:
+            db.execute("UPDATE devices SET capabilities=ARRAY[]::text[] WHERE id=%s", (device["id"],))
+        with pytest.raises(HTTPException) as denied:
+            rust_tools._run("lumen_server_routine_create", {"device": device["id"], "name": "lumen_server_routine_create", "operation_id": str(uuid4()), "arguments": {"name": "Denied"}})
+        assert denied.value.status_code == 403
+    finally:
+        mcp.caller.reset(marker)
+
+
+def test_native_routine_prepare_does_not_disclose_private_sources_to_a_shared_task():
+    from test_account_sync import share
+    owner, user = account()
+    _, member = account()
+    source = owner.post("/api/documents", json={"kind": "note", "title": "Private", "body": "Private evidence", "ai_allowed": True}).json()
+    task = running(owner, user, destination=share(user, member))
+    with pytest.raises(HTTPException) as denied:
+        invoke(task, "lumen_routine_prepare", {"name": "No disclosure", "source_ids": [source["id"]]})
+    assert denied.value.status_code == 403
+    with connection(user["id"]) as db:
+        assert not db.execute("SELECT 1 FROM routines").fetchone()
+
+
+def test_native_mcp_create_replay_is_one_row_and_rechecks_sources():
+    owner, user = account()
+    source = owner.post("/api/documents", json={"kind": "note", "title": "Source", "body": "Allowed", "ai_allowed": True}).json()
+    device = owner.post("/api/devices", json={"name": "Routine MCP", "capabilities": ["tasks", "notes"]}).json()
+    name = "lumen_server_routine_create"
+    request = {"device": device["id"], "name": name, "operation_id": str(uuid4()), "arguments": {"name": "Once", "source_ids": [source["id"]]}}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: rust_tools._run(name, request), range(2)))
+    first = results[0]
+    assert results[1]["id"] == first["id"]
+    assert rust_tools._run(name, request)["id"] == first["id"]
+    with connection(user["id"]) as db:
+        assert db.execute("SELECT count(*) AS n FROM routines").fetchone()["n"] == 1
+        db.execute("UPDATE documents SET ai_allowed=false WHERE id=%s", (source["id"],))
+    with pytest.raises(HTTPException) as denied:
+        rust_tools._run(name, request)
+    assert denied.value.status_code == 403

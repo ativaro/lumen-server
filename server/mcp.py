@@ -159,6 +159,17 @@ def lumen_server_propose_change(
     )
 
 
+def _routine_call(name, arguments, *, write=False):
+    from .devices import require
+    from .rust_tools import _run
+    user = caller.get()
+    require(user, 'tasks')
+    value = dict(device=str(user['device_id']), name=name, arguments=arguments)
+    if write:
+        value['operation_id'] = str(uuid4())
+    return _run(name, value)
+
+
 @server.tool()
 def lumen_server_routine_preview(
     name: str,
@@ -174,29 +185,9 @@ def lumen_server_routine_preview(
     quiet_end: int = 7,
 ) -> dict:
     """Preview a routine without creating tasks, writes or notifications."""
-    from .devices import require
-    from .routines import Routine, preview
-
-    user = caller.get()
-    require(user, "tasks")
-    return jsonable_encoder(
-        preview(
-            Routine(
-                        name=name,
-                prompt=prompt,
-                kind=kind,
-                trigger=trigger,
-                interval_minutes=interval_minutes,
-                cron=cron,
-                timezone=timezone,
-                source_ids=source_ids or [],
-                service_ids=service_ids or [],
-                quiet_start=quiet_start,
-                quiet_end=quiet_end,
-            ),
-            user,
-        )
-    )
+    return _routine_call('lumen_server_routine_preview', dict(name=name, prompt=prompt, kind=kind, trigger=trigger, interval_minutes=interval_minutes,
+        cron=cron, timezone=timezone, source_ids=source_ids or [], service_ids=service_ids or [],
+        quiet_start=quiet_start, quiet_end=quiet_end))
 
 
 @server.tool()
@@ -216,31 +207,9 @@ def lumen_server_routine_edit(
     quiet_end: int = 7,
 ) -> dict:
     """Replace the specified routine revision and pause it for review. Only private, readable sources are accepted."""
-    from .devices import require
-    from .routines import Revision, edit
-
-    user = caller.get()
-    require(user, "tasks")
-    return jsonable_encoder(
-        edit(
-            UUID(routine_id),
-            Revision(
-                        revision=revision,
-                name=name,
-                prompt=prompt,
-                kind=kind,
-                trigger=trigger,
-                interval_minutes=interval_minutes,
-                cron=cron,
-                timezone=timezone,
-                source_ids=source_ids or [],
-                service_ids=service_ids or [],
-                quiet_start=quiet_start,
-                quiet_end=quiet_end,
-            ),
-            user,
-        )
-    )
+    return _routine_call('lumen_server_routine_edit', dict(name=name, prompt=prompt, kind=kind, trigger=trigger, interval_minutes=interval_minutes,
+        cron=cron, timezone=timezone, source_ids=source_ids or [], service_ids=service_ids or [],
+        quiet_start=quiet_start, quiet_end=quiet_end, id=str(UUID(routine_id)), revision=revision), write=True)
 
 
 @server.tool()
@@ -282,44 +251,15 @@ def lumen_server_routine_create(
     quiet_end: int = 7,
 ) -> dict:
     """Create a paused read-only routine. Inspect its schedule, then explicitly enable it."""
-    from .devices import require
-    from .routines import Routine, create
-
-    user = caller.get()
-    require(user, "tasks")
-    if service_ids:
-        require(user, "services")
-    return jsonable_encoder(
-        create(
-            Routine(
-                        name=name,
-                prompt=prompt,
-                kind=kind,
-                trigger=trigger,
-                interval_minutes=interval_minutes,
-                cron=cron,
-                timezone=timezone,
-                source_ids=source_ids or [],
-                service_ids=service_ids or [],
-                quiet_start=quiet_start,
-                quiet_end=quiet_end,
-            ),
-            user,
-        )
-    )
+    return _routine_call('lumen_server_routine_create', dict(name=name, prompt=prompt, kind=kind, trigger=trigger, interval_minutes=interval_minutes,
+        cron=cron, timezone=timezone, source_ids=source_ids or [], service_ids=service_ids or [],
+        quiet_start=quiet_start, quiet_end=quiet_end), write=True)
 
 
 @server.tool()
 def lumen_server_routine_enable(routine_id: str, revision: int, enabled: bool) -> dict:
     """Enable or pause your routine only at the revision you inspected."""
-    from .devices import require
-    from .routines import Enabled, enable, routines
-
-    user = caller.get()
-    require(user, "tasks")
-    if not any(str(r["id"]) == routine_id for r in routines(user=user)):
-        raise HTTPException(404, "Routine nicht gefunden.")
-    return enable(UUID(routine_id), Enabled(enabled=enabled, revision=revision), user)
+    return _routine_call('lumen_server_routine_enable', dict(id=str(UUID(routine_id)), revision=revision, enabled=enabled), write=True)
 
 
 @server.tool()

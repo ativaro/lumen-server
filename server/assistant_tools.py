@@ -728,19 +728,6 @@ def lumen_routine_preview(
     timezone: Query = "Europe/Zurich",
 ):
     """Preview a cron schedule in an explicit timezone, including quiet hours. Does not save, enable or execute the routine."""
-    from .routines import Routine, preview
-
-    return preview(
-        Routine(
-            name=name,
-            prompt=prompt,
-            kind="assistant",
-            trigger="schedule",
-            cron=cron,
-            timezone=timezone,
-        ),
-        user,
-    )
 
 
 @tool()
@@ -755,20 +742,6 @@ def lumen_routine_prepare(
     source_ids: Annotated[list[UUID], Field(max_length=20)] = [],
 ):
     """Save a PAUSED assistant routine with approved note sources. User enables it in Routines after review. No automatic activation; never claim an active reminder."""
-    from .routines import Routine, create
-
-    return create(
-        Routine(
-            name=name,
-            prompt=prompt,
-            kind="assistant",
-            trigger="schedule",
-            cron=cron,
-            timezone=timezone,
-            source_ids=source_ids,
-        ),
-        user,
-    )
 
 
 @tool()

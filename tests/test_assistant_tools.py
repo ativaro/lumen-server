@@ -1,4 +1,4 @@
-from rust_tool_fixture import document_invoke
+from rust_tool_fixture import document_invoke, drive_tools as drive_tools
 from uuid import uuid4
 import pytest
 from fastapi import HTTPException
@@ -167,10 +167,11 @@ def test_revoked_device_right_and_note_consent_stop_tools(monkeypatch, tmp_path)
     assert count == 1
 
 
+@pytest.mark.usefixtures("drive_tools")
 def test_drafts_are_paused_and_private_tools_do_not_enter_shared_projects():
     client, user = account()
     task = task_for(user)
-    routine = tools.invoke(
+    routine = document_invoke(
         task,
         "lumen_routine_prepare",
         dict(name="Morning", prompt="Summarize notes", cron="0 9 * * *", timezone="Europe/Zurich"),

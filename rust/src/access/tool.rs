@@ -42,6 +42,10 @@ impl Database {
             matches!(
                 name.as_str(),
                 "lumen_notification_send"
+                    | "lumen_routine_prepare"
+                    | "lumen_server_routine_create"
+                    | "lumen_server_routine_edit"
+                    | "lumen_server_routine_enable"
                     | "lumen_notification_state"
                     | "lumen_notification_remind"
                     | "lumen_project_task_update"
@@ -66,6 +70,8 @@ impl Database {
             matches!(
                 name.as_str(),
                 "lumen_routines_list"
+                    | "lumen_routine_preview"
+                    | "lumen_server_routine_preview"
                     | "lumen_routine_history"
                     | "lumen_server_routines"
                     | "lumen_server_routine_history"
@@ -433,6 +439,12 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         | "lumen_notification_state"
         | "lumen_notification_remind" => ("notifications", true, &["notifications"]),
         "lumen_tasks_list"
+        | "lumen_routine_preview"
+        | "lumen_routine_prepare"
+        | "lumen_server_routine_preview"
+        | "lumen_server_routine_create"
+        | "lumen_server_routine_edit"
+        | "lumen_server_routine_enable"
         | "lumen_routines_list"
         | "lumen_routine_history"
         | "lumen_server_routines"

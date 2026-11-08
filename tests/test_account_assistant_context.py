@@ -1,6 +1,6 @@
 """Account-wide retrieval retains RLS, AI consent and the output audience."""
-from uuid import UUID, uuid4
-from rust_tool_fixture import document_invoke
+from uuid import uuid4
+from rust_tool_fixture import document_invoke, drive_tools as drive_tools
 import pytest
 from fastapi import HTTPException
 from test_auth import account
@@ -81,7 +81,8 @@ def test_memory_retrieval_sees_all_allowed_sources_not_other_accounts(monkeypatc
     client.put("/api/memory/preferences",json={**prefs,"enabled":False}).raise_for_status()
     with connection(user["id"]) as db:
         assert memory_retrieval.memories(db,"",browse=True)==[]
-        with pytest.raises(HTTPException):context.sources(db,[str(memory)])
+        with pytest.raises(HTTPException):
+            context.sources(db,[str(memory)])
 
 
 def test_current_source_receipts_reject_revoked_ai_consent():
@@ -94,7 +95,8 @@ def test_current_source_receipts_reject_revoked_ai_consent():
     with connection() as db:
         db.execute("UPDATE documents SET ai_override=false,revision=revision+1 WHERE id=%s",(note,))
     with connection(user["id"]) as db:
-        with pytest.raises(HTTPException):assistant_tools.checked_sources(db,receipt,user["data_owner"])
+        with pytest.raises(HTTPException):
+            assistant_tools.checked_sources(db,receipt,user["data_owner"])
 
 
 def test_public_context_and_tool_catalogue_have_no_workspace_contract():
@@ -118,14 +120,17 @@ def test_proposal_mutates_actual_note_and_rechecks_write_access():
     body=dict(document_id=str(note),document_revision=1,title='Reviewed edit',body='New content',manual_review=True)
     path='/api/tasks/'+task['id']+'/proposals'
     assert client.post(path,json=body).status_code==403
-    with connection() as db:db.execute("UPDATE project_collection_members SET role='editor' WHERE project_id=(%s::lumen_data_owner).project_id AND user_id=%s",(storage,user['id']))
+    with connection() as db:
+        db.execute("UPDATE project_collection_members SET role='editor' WHERE project_id=(%s::lumen_data_owner).project_id AND user_id=%s",(storage,user['id']))
     proposal=client.post(path,json=body)
     assert proposal.status_code==200,proposal.text
     assert 'workspace_id' not in proposal.json()
     approval='/api/proposals/'+proposal.json()['id']+'/approve'
-    with connection() as db:db.execute("UPDATE project_collection_members SET role='reader' WHERE project_id=(%s::lumen_data_owner).project_id AND user_id=%s",(storage,user['id']))
+    with connection() as db:
+        db.execute("UPDATE project_collection_members SET role='reader' WHERE project_id=(%s::lumen_data_owner).project_id AND user_id=%s",(storage,user['id']))
     assert client.post(approval).status_code==403
-    with connection() as db:db.execute("UPDATE project_collection_members SET role='editor' WHERE project_id=(%s::lumen_data_owner).project_id AND user_id=%s",(storage,user['id']))
+    with connection() as db:
+        db.execute("UPDATE project_collection_members SET role='editor' WHERE project_id=(%s::lumen_data_owner).project_id AND user_id=%s",(storage,user['id']))
     result=client.post(approval)
     assert result.status_code==200,result.text
     assert result.json()['body']=='New content'
@@ -154,7 +159,8 @@ def test_routine_sources_and_edit_are_bound_to_resource_not_global_selection():
         assert db.execute('SELECT data_owner FROM routines WHERE id=%s',(routine['id'],)).fetchone()['data_owner']==user['data_owner']
     changed=client.put('/api/routines/'+routine['id'],json={**body,'name':'Reviewed','revision':routine['revision']})
     assert changed.status_code==200,changed.text
-    with connection() as db:db.execute('DELETE FROM project_collection_members WHERE project_id=(%s::lumen_data_owner).project_id AND user_id=%s',(storage,user['id']))
+    with connection() as db:
+        db.execute('DELETE FROM project_collection_members WHERE project_id=(%s::lumen_data_owner).project_id AND user_id=%s',(storage,user['id']))
     assert client.post('/api/routines/preview',json=body).status_code==403
 
 
@@ -166,7 +172,8 @@ def test_collection_consent_resolves_selected_document_and_never_falls_back():
     route='/api/knowledge-permissions?document_id='+str(note)
     assert client.get(route).status_code==200
     assert client.put(route,json=body).status_code==403
-    with connection() as db:db.execute("UPDATE project_collection_members SET role='manager' WHERE project_id=(%s::lumen_data_owner).project_id AND user_id=%s",(storage,user['id']))
+    with connection() as db:
+        db.execute("UPDATE project_collection_members SET role='manager' WHERE project_id=(%s::lumen_data_owner).project_id AND user_id=%s",(storage,user['id']))
     saved=client.put(route,json=body)
     assert saved.status_code==200,saved.text
     with connection() as db:
@@ -186,9 +193,11 @@ def test_metadata_receipts_recheck_resource_visibility():
     refs={'task:'+str(task_id):True}
     with connection(user['id']) as db:
         assistant_tools.checked_sources(db,dict(name="lumen_tasks_list",state="completed",sources=[],source_revisions=refs),user['data_owner'])
-    with connection() as db:db.execute('DELETE FROM project_collection_members WHERE project_id=(%s::lumen_data_owner).project_id AND user_id=%s',(storage,user['id']))
+    with connection() as db:
+        db.execute('DELETE FROM project_collection_members WHERE project_id=(%s::lumen_data_owner).project_id AND user_id=%s',(storage,user['id']))
     with connection(user['id']) as db:
-        with pytest.raises(HTTPException):assistant_tools.checked_sources(db,dict(name="lumen_tasks_list",state="completed",sources=[],source_revisions=refs),user['data_owner'])
+        with pytest.raises(HTTPException):
+            assistant_tools.checked_sources(db,dict(name="lumen_tasks_list",state="completed",sources=[],source_revisions=refs),user['data_owner'])
 
 
 def test_memory_review_batch_preserves_other_content_on_read_only_target():
@@ -196,7 +205,8 @@ def test_memory_review_batch_preserves_other_content_on_read_only_target():
     _,owner=account()
     shared,readonly=legacy_content(owner,user,kind='memory')
     own,editable=legacy_content(user,kind='memory')
-    with connection() as db:db.execute('UPDATE documents SET confirmed=false WHERE id=ANY(%s)',([readonly,editable],))
+    with connection() as db:
+        db.execute('UPDATE documents SET confirmed=false WHERE id=ANY(%s)',([readonly,editable],))
     review=client.get('/api/memory/review').json()
     assert [row['id'] for row in review['items']]==[str(editable)]
     result=client.post('/api/memory/permissions',json=dict(confirmed=True,items=[dict(id=str(i),revision=1) for i in (editable,readonly)]))
@@ -271,6 +281,7 @@ def test_automatic_learning_never_publishes_private_correction(monkeypatch):
     assert client.get('/api/memory/learning-status').json()['state'] == 'completed'
 
 
+@pytest.mark.usefixtures("drive_tools")
 def test_shared_search_filters_private_candidates_before_pagination():
     _, user = account()
     _, reader = account()
@@ -295,8 +306,8 @@ def test_shared_search_filters_private_candidates_before_pagination():
         assert memory_retrieval.notes(db, '', browse=True, offset=2, destination=shared) == []
         assert [row['id'] for row in memory_retrieval.memories(db, '', browse=True, destination=shared)] == [shared_memory]
     task = task_for(user, shared)
-    assert [row['id'] for row in assistant_tools.invoke(task, 'lumen_tasks_list', {}, uuid4())] == [str(shared_task)]
-    assert [row['id'] for row in assistant_tools.invoke(task, 'lumen_routines_list', {}, uuid4())] == [str(shared_routine)]
+    assert [row['id'] for row in document_invoke(task, 'lumen_routines_list', {}, uuid4())] == [str(shared_routine)]
+    assert [row['id'] for row in assistant_tools.invoke(task, 'lumen_tasks_list', {}, uuid4()) if row['id'] != str(task['id'])] == [str(shared_task)]
 
 
 def test_household_receipts_recheck_linked_file_access():
