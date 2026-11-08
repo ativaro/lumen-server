@@ -111,6 +111,10 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::native_context::capability),
         )
         .route(
+            "/bridge/tasks/{id}/approvals",
+            get(crate::task_approvals::list).head(not_allowed),
+        )
+        .route(
             "/bridge/tasks/{id}/handoff",
             get(crate::task_device::preview),
         )
