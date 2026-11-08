@@ -725,6 +725,18 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::calendar_proposals::propose_local),
         )
         .route(
+            "/api/calendar/invitations/preview",
+            axum::routing::post(crate::calendar_invitations::preview),
+        )
+        .route(
+            "/api/calendar/local/{identity}/invitations",
+            axum::routing::post(crate::calendar_invitations::import),
+        )
+        .route(
+            "/api/calendar/local/{identity}/events/{event}/invitation",
+            axum::routing::post(crate::calendar_invitations::draft),
+        )
+        .route(
             "/api/calendar/local/{identity}/events/{event}/proposals",
             axum::routing::post(crate::calendar_proposals::propose_change),
         )
@@ -917,6 +929,10 @@ pub fn router(database: Database) -> Router {
         .route(
             "/api/calendar/view/{id}/events",
             get(crate::calendar_view::events).head(not_allowed),
+        )
+        .route(
+            "/api/calendar/view/{id}/proposals",
+            axum::routing::post(crate::calendar_proposals::propose_collection),
         )
         .route(
             "/api/calendar/view/{id}/events/{event}",

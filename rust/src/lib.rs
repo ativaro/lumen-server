@@ -4,6 +4,8 @@ mod calendar_accounts;
 mod calendar_dav;
 mod calendar_events;
 mod calendar_ical;
+mod calendar_invitation_document;
+mod calendar_invitations;
 mod calendar_oauth;
 mod calendar_proposals;
 mod calendar_provider;

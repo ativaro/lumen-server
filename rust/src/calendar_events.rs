@@ -156,9 +156,15 @@ impl Event {
         let (id, revision, payload, _, _) = self.payload()?;
         Self::from_payload(&payload, id, revision)
     }
-    pub(crate) fn payload(mut self) -> Result<(Uuid, i32, Value, String, String), ApiError> {
+    pub(crate) fn payload(self) -> Result<(Uuid, i32, Value, String, String), ApiError> {
+        self.payload_with_title_limit(200)
+    }
+    pub(crate) fn payload_with_title_limit(
+        mut self,
+        title_limit: usize,
+    ) -> Result<(Uuid, i32, Value, String, String), ApiError> {
         if self.revision < 1
-            || self.title.chars().count() > 200
+            || self.title.chars().count() > title_limit
             || self.title.trim().is_empty()
             || self.description.chars().count() > 12000
             || self.location.chars().count() > 500

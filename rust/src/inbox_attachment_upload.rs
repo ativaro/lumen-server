@@ -47,7 +47,7 @@ pub(crate) struct Upload {
     pub source: Option<Value>,
 }
 
-fn reserve(file: &std::fs::File, size: u64) -> Result<(), ApiError> {
+pub(crate) fn reserve(file: &std::fs::File, size: u64) -> Result<(), ApiError> {
     let stat = rustix::fs::fstatvfs(file).map_err(|_| SPACE)?;
     if stat
         .f_bavail

@@ -323,6 +323,62 @@ pub(crate) async fn propose_local(
     tx.commit().await?;
     Ok(Json(result))
 }
+
+pub(crate) async fn propose_collection(
+    State(db): State<Database>,
+    Path(calendar): Path<Uuid>,
+    headers: HeaderMap,
+    uri: Uri,
+    Json(mut input): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let fields = input.as_object_mut().ok_or_else(invalid)?;
+    let path = fields.remove("path").unwrap_or(json!(""));
+    let etag = fields.remove("etag").unwrap_or(json!(""));
+    let event: Event = serde_json::from_value(input).map_err(|_| invalid())?;
+    let (id, _, mut values, _, _) = event.payload_with_title_limit(500)?;
+    if values["repeat"] != "none"
+        || values["reminder_minutes"] != 0
+        || values["attendees"]
+            .as_array()
+            .is_some_and(|v| !v.is_empty())
+    {
+        return Err(ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Serien, Einladungen und Anbietererinnerungen im ursprünglichen Kalender bearbeiten.",
+        ));
+    }
+    let mut tx = shared::begin(&db, &headers, &Method::POST, &uri).await?;
+    let selected = crate::calendar_view::collection(&mut tx, calendar)
+        .await?
+        .ok_or(ApiError(
+            StatusCode::NOT_FOUND,
+            "Externer Kalender nicht verfügbar.",
+        ))?;
+    if selected["writable"] != true {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Dieser Kalender ist nur zum Ansehen freigegeben.",
+        ));
+    }
+    tx.commit().await?;
+    let fields = values.as_object_mut().ok_or_else(invalid)?;
+    for key in [
+        "repeat",
+        "recurrence",
+        "timezone",
+        "reminder_minutes",
+        "attendees",
+    ] {
+        fields.remove(key);
+    }
+    fields.insert("id".into(), json!(id));
+    fields.insert("account_id".into(), selected["account_id"].clone());
+    fields.insert("calendar".into(), selected["path"].clone());
+    fields.insert("path".into(), path);
+    fields.insert("etag".into(), etag);
+    let body = serde_json::from_value(values).map_err(|_| invalid())?;
+    propose_external(State(db), headers, uri, Json(body)).await
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Change {

@@ -113,3 +113,26 @@ def test_native_dav_conditional_conflict_is_final(calendar_account, rust_server)
     assert response.status_code == 200 and response.json()["state"] == "conflict", response.text
     assert rust_server.post(path, headers=auth(owner)).status_code == 409
     assert len(peer["writes"]) == 1
+
+
+def test_native_collection_proposal_checks_current_rights_and_preserves_fields(calendar_account, rust_server):
+    from test_calendar_sharing import event_body
+    from test_auth import account
+
+    owner, _, saved, peer = calendar_account
+    synced = rust_server.post("/api/calendar/accounts/" + saved["id"] + "/sync", headers=auth(owner))
+    assert synced.status_code == 200, synced.text
+    collection = next(
+        v
+        for v in rust_server.get("/api/calendar/overview", headers=auth(owner)).json()
+        if v.get("account_id") == saved["id"]
+    )
+    url = "/api/calendar/view/" + collection["id"] + "/proposals"
+    body = {**event_body(), "title": "New provider event " + "a" * 220}
+    prepared = rust_server.post(url, headers=auth(owner), json=body)
+    assert prepared.status_code == 200, prepared.text
+    assert prepared.json()["after"]["title"] == body["title"]
+    assert not peer["writes"]
+    assert rust_server.post(url, headers=auth(owner), json={**body, "repeat": "daily"}).status_code == 422
+    foreign, _ = account()
+    assert rust_server.post(url, headers=auth(foreign), json=body).status_code == 404
