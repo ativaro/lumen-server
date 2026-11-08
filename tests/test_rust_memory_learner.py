@@ -99,3 +99,21 @@ def test_native_store_does_not_leave_partial_proposals(drive_tools, failure):
         backend(task, 'store', dict(proof=prepared['proof'], items=items))
     assert refused.value.status_code == (422 if failure == 'evidence' else 409)
     assert owner.get('/api/tasks/' + str(task['id']) + '/proposals').json() == []
+
+
+def test_learning_rechecks_sources_of_the_previous_answer(drive_tools):
+    from psycopg.types.json import Jsonb
+    owner, user = account()
+    enable(owner)
+    note = owner.post('/api/documents', json=dict(title='Advice',body='Original advice',ai_allowed=True)).json()
+    previous = completed(owner,user,'Read this advice')
+    task = completed(owner,user,'That worked. Thank you.')
+    with connection(user['id']) as db:
+        db.execute('UPDATE tasks SET context_sources=%s WHERE id=%s',(Jsonb([dict(id=note['id'],revision=1)]),previous['id']))
+        db.execute('UPDATE tasks SET parent_id=%s,conversation_id=%s WHERE id=%s',(previous['id'],previous['id'],task['id']))
+    prepared = backend(task,'prepare',{})
+    assert prepared['proof']['previous']['id'] == str(previous['id'])
+    owner.patch('/api/documents/'+note['id'],json=dict(revision=1,title='Advice',body='Changed advice',ai_allowed=True)).raise_for_status()
+    with pytest.raises(HTTPException) as changed:
+        backend(task,'check',prepared['proof'])
+    assert changed.value.status_code == 409

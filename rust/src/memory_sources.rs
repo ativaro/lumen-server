@@ -1,8 +1,9 @@
 //! Source receipts expose current metadata, never retained copies of the text.
 use crate::{
-    access::{Database, Device, Scope},
+    access::{Database, Device, RequestTransaction, Scope},
     api::{ApiError, invalid, reject_retired_scope},
 };
+
 use axum::{
     Json,
     extract::{Path, State},
@@ -12,6 +13,209 @@ use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
+
+async fn device_area(
+    tx: &mut RequestTransaction,
+    device: Option<&Value>,
+    area: &str,
+) -> Result<bool, ApiError> {
+    let Some(device) = device else {
+        return Ok(true);
+    };
+    if !device["capabilities"]
+        .as_array()
+        .is_some_and(|caps| caps.iter().any(|value| value == area))
+    {
+        return Ok(false);
+    }
+    let sql = if device["kind"] == "mobile" {
+        "SELECT lumen_lock_mobile($1,$2)"
+    } else {
+        "SELECT lumen_lock_desktop_device($1,$2)"
+    };
+    sqlx::query(sql)
+        .bind(
+            device["id"]
+                .as_str()
+                .ok_or_else(invalid)?
+                .parse::<Uuid>()
+                .map_err(|_| invalid())?,
+        )
+        .bind(area)
+        .execute(tx.connection())
+        .await
+        .map_err(|error| {
+            crate::task_read::policy(error, "Die Quellenfreigabe des Geräts wurde geändert.")
+        })?;
+    Ok(true)
+}
+
+pub(crate) async fn recall(tx: &mut RequestTransaction, task: &Value) -> Result<Value, ApiError> {
+    use crate::memory_retrieval::{Kind, Selection, Shape};
+    if task["kind"] != "assistant" || !task["watch_snapshot"].is_null() {
+        return Err(invalid());
+    }
+    let destination = crate::photo_publish::owner(task)?;
+    let owners: Vec<String> = sqlx::query_scalar("WITH source AS (SELECT lumen_data_destinations() AS owner) SELECT owner::text FROM source WHERE NOT EXISTS(SELECT 1 FROM lumen_data_members($1::text::lumen_data_owner) recipient WHERE NOT EXISTS(SELECT 1 FROM lumen_data_members(source.owner) allowed WHERE allowed.user_id=recipient.user_id))")
+        .bind(destination.sql()).fetch_all(tx.connection()).await?;
+    let device = tx
+        .task_device(
+            task["id"]
+                .as_str()
+                .ok_or_else(invalid)?
+                .parse()
+                .map_err(|_| invalid())?,
+        )
+        .await?;
+    let mut rows = Vec::new();
+    for (kind, area, limit) in [(Kind::Memory, "memory", 6), (Kind::Note, "notes", 4)] {
+        if !device_area(tx, device.as_ref(), area).await? {
+            continue;
+        }
+        let matches = crate::memory_retrieval::query(
+            tx,
+            kind,
+            Some(&owners),
+            Selection {
+                query: task["prompt"].as_str().ok_or_else(invalid)?,
+                offset: 0,
+                limit,
+                category: None,
+                shape: Shape::Prompt,
+            },
+        )
+        .await?;
+        rows.extend(matches.rows.into_iter().map(|mut row| {
+            if let Some(excerpt) = row["excerpt"].as_str() {
+                row["excerpt"] = json!(excerpt.chars().take(1900).collect::<String>());
+            }
+            row
+        }));
+    }
+    Ok(json!(rows))
+}
+
+pub(crate) async fn record(
+    tx: &mut RequestTransaction,
+    task: &Value,
+    references: Value,
+) -> Result<Value, ApiError> {
+    references_map(&references)?;
+    let task_id: Uuid = task["id"]
+        .as_str()
+        .ok_or_else(invalid)?
+        .parse()
+        .map_err(|_| invalid())?;
+    sqlx::query(
+        "UPDATE tasks SET context_sources=$1 WHERE id=$2 AND generation=$3 AND state='running'",
+    )
+    .bind(SqlJson(&references))
+    .bind(task_id)
+    .bind(task["generation"].as_i64().ok_or_else(invalid)? as i32)
+    .execute(tx.connection())
+    .await?;
+    let device = tx.task_device(task_id).await?;
+    check(
+        tx,
+        &crate::photo_publish::owner(task)?,
+        task_id,
+        &references,
+        device.as_ref(),
+    )
+    .await?;
+    Ok(json!({"ok":true}))
+}
+
+fn references_map(references: &Value) -> Result<BTreeMap<Uuid, i64>, ApiError> {
+    let items = references
+        .as_array()
+        .filter(|items| items.len() <= 100)
+        .ok_or_else(invalid)?;
+    let mut result = BTreeMap::new();
+    for item in items {
+        if item.as_object().is_none_or(|row| row.len() != 2) {
+            return Err(invalid());
+        }
+        let id = item["id"]
+            .as_str()
+            .ok_or_else(invalid)?
+            .parse()
+            .map_err(|_| invalid())?;
+        let revision = item["revision"]
+            .as_i64()
+            .filter(|value| *value > 0 && *value <= i64::from(i32::MAX))
+            .ok_or_else(invalid)?;
+        if result.insert(id, revision).is_some() {
+            return Err(invalid());
+        }
+    }
+    Ok(result)
+}
+
+async fn check(
+    tx: &mut RequestTransaction,
+    destination: &crate::file_upload::Owner,
+    task: Uuid,
+    references: &Value,
+    device: Option<&Value>,
+) -> Result<(), ApiError> {
+    let refs = references_map(references)?;
+    let ids: Vec<_> = refs.keys().copied().collect();
+    let mut checked = BTreeSet::new();
+    for row in crate::proposal_sources::documents(tx, &ids, destination).await? {
+        let area = if row["kind"] == "memory" {
+            "memory"
+        } else {
+            "notes"
+        };
+        if checked.insert(area) && !device_area(tx, device, area).await? {
+            return Err(crate::access::Error::DeviceCapability.into());
+        }
+        let id: Uuid = row["id"]
+            .as_str()
+            .ok_or_else(invalid)?
+            .parse()
+            .map_err(|_| invalid())?;
+        crate::proposal_sources::revision(tx, task, &row, refs[&id]).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn validate(
+    tx: &mut RequestTransaction,
+    task: &Value,
+    ids: Value,
+) -> Result<Value, ApiError> {
+    let ids: Vec<Uuid> = serde_json::from_value(ids).map_err(|_| invalid())?;
+    if ids.len() > 20 {
+        return Err(invalid());
+    }
+    let destination = crate::photo_publish::owner(task)?;
+    let device = tx
+        .task_device(
+            task["id"]
+                .as_str()
+                .ok_or_else(invalid)?
+                .parse()
+                .map_err(|_| invalid())?,
+        )
+        .await?;
+    let rows: Vec<(Uuid, SqlJson<Value>, SqlJson<Value>)> = sqlx::query_as(
+        "SELECT id,to_jsonb(data_owner),context_sources FROM tasks WHERE id=ANY($1) FOR SHARE",
+    )
+    .bind(&ids)
+    .fetch_all(tx.connection())
+    .await?;
+    if rows.len() != ids.iter().collect::<BTreeSet<_>>().len() {
+        return Err(crate::access::Error::Scope.into());
+    }
+    for (id, owner, references) in rows {
+        let owner = crate::photo_publish::owner(&json!({"data_owner":owner.0}))?;
+        crate::task_read::audience(tx, &owner.sql(), &destination.sql()).await?;
+        check(tx, &destination, id, &references.0, device.as_ref()).await?;
+    }
+    Ok(json!({"ok":true}))
+}
 
 pub(crate) async fn listing(
     State(db): State<Database>,

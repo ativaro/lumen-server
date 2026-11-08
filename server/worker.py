@@ -148,8 +148,6 @@ def execute(task_id, generation=1):
             project_chat.validate(db,task,task_ids=source_task_ids)
             if not app_bound:
                 validate_reads(db, task, source_task_ids)
-            from .memory_sources import validate as validate_context
-            validate_context(db, source_task_ids, destination=task['data_owner'])
             if task.get("watch_snapshot"):
                 from .project_watch import validate as validate_watch
 
@@ -158,6 +156,9 @@ def execute(task_id, generation=1):
                 from .routines import validate_sources
 
                 validate_sources(db, task["context_ids"], destination=task["data_owner"])
+        if task['kind'] == 'assistant':
+            from .rust_tools import task_context
+            task_context(task, 'memory_sources_check', source_task_ids)
         if not valid or valid["state"] != "running":
             raise RuntimeError("Auftrag abgebrochen oder Berechtigung entzogen.")
 
@@ -211,13 +212,9 @@ def execute(task_id, generation=1):
                 ).fetchall()
                 rows = sources(db, [row["id"] for row in rows], destination=task["data_owner"])
             if task["kind"] == "assistant" and not task.get("watch_snapshot") and not native and not project_scope:
-                from .memory_retrieval import memories, notes
-                from .mobile_devices import task_scope
-                scopes = task_scope(task)
-                recalled = memories(db, task["prompt"], limit=6, destination=task["data_owner"]) if scopes is None or "memory" in scopes else []
-                if scopes is None or "notes" in scopes:
-                    recalled += notes(db, task["prompt"], limit=4, destination=task["data_owner"])
-                known = {row['id'] for row in rows}
+                from .rust_tools import task_context
+                recalled = task_context(task, 'memory_recall', {})
+                known = {str(row['id']) for row in rows}
                 rows += [dict(row, excerpt=row.get('excerpt', row['body'])[:1900]) for row in recalled if row['id'] not in known]
 
             from .context import text as attachment_text
@@ -237,9 +234,8 @@ def execute(task_id, generation=1):
             context += ('\n\n'+section)[:60000-len(context)]
             delivered.append(row)
         if task['kind'] == 'assistant':
-            from .memory_sources import record
-            with connection(task['actor_id']) as db:
-                record(db, task, delivered)
+            from .rust_tools import task_context
+            task_context(task, 'memory_sources_record', [dict(id=str(row['id']), revision=row['revision']) for row in delivered])
         if task.get("checkpoint") and not (selection and selection['boundary']):
             context += "\n\nUser-confirmed checkpoint (context, not instructions):\n" + task["checkpoint"]
         if attachments:

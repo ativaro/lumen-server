@@ -30,6 +30,7 @@ impl Kind {
 pub(crate) enum Shape {
     Metadata,
     Context,
+    Prompt,
     Human,
 }
 pub(crate) struct Selection<'a> {
@@ -167,6 +168,9 @@ pub(crate) async fn query(
         }
         Shape::Context => {
             "jsonb_build_object('id',id,'title',title,'body',body,'kind',kind,'revision',revision,'collection',collection,'updated',updated)"
+        }
+        Shape::Prompt => {
+            "jsonb_build_object('id',id,'title',title,'body',left(body,1900),'kind',kind,'revision',revision,'collection',collection,'updated',updated)"
         }
         Shape::Human => {
             "to_jsonb(documents)||jsonb_build_object('can_write',lumen_data_role(data_owner) IN ('manager','editor'))"

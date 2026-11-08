@@ -7,6 +7,56 @@ from psycopg.types.json import Jsonb
 from server.db import connection
 from test_auth import account
 from test_rust_api import auth, rust_server as rust_server
+from rust_tool_fixture import drive_tools as drive_tools, running
+
+
+def test_native_worker_recall_receipts_are_bounded_current_and_private(drive_tools):
+    from fastapi import HTTPException
+    from server.rust_tools import task_context
+    owner, user = account()
+    other, _ = account()
+    note = owner.post('/api/documents', json=dict(title='Cobalt train', body='Cobalt '*2000, ai_allowed=True)).json()
+    other.post('/api/documents', json=dict(title='Cobalt private', body='FOREIGN', ai_allowed=True)).raise_for_status()
+    task = running(owner, user)
+    with connection(user['id']) as db:
+        db.execute('UPDATE tasks SET prompt=%s WHERE id=%s', ('Cobalt train',task['id']))
+    rows = task_context(task, 'memory_recall', {})
+    assert [row['id'] for row in rows] == [note['id']]
+    assert len(rows[0]['body']) == 1900
+    assert not {'data_owner','owner_user_id','owner_project_id'} & rows[0].keys()
+    refs = [dict(id=note['id'], revision=1)]
+    assert task_context(task, 'memory_sources_record', refs) == {'ok':True}
+    assert task_context(task, 'memory_sources_check', [str(task['id'])]) == {'ok':True}
+    owner.patch('/api/documents/'+note['id'], json=dict(revision=1,title='Cobalt train',body='New',ai_allowed=True)).raise_for_status()
+    with pytest.raises(HTTPException) as changed:
+        task_context(task, 'memory_sources_check', [str(task['id'])])
+    assert changed.value.status_code == 409
+    with pytest.raises(HTTPException):
+        task_context(task, 'memory_sources_record', refs)
+    with connection(user['id']) as db:
+        assert db.execute('SELECT context_sources FROM tasks WHERE id=%s',(task['id'],)).fetchone()['context_sources'] == refs
+
+
+def test_native_recall_and_receipts_follow_current_mobile_grants(drive_tools):
+    from fastapi import HTTPException
+    from server.rust_tools import task_context
+    from test_mobile_scopes import paired_mobile
+    from test_mobile_context_picker import grants
+    owner, user, mobile, device = paired_mobile()
+    note = owner.post('/api/documents', json=dict(title='Cobalt',body='Cobalt note',ai_allowed=True)).json()
+    memory = owner.post('/api/documents', json=dict(title='Cobalt memory',body='Cobalt preference',kind='memory',confirmed=True)).json()
+    grants(owner,device,['tasks','notes'])
+    task = running(mobile,user,device)
+    with connection(user['id']) as db:
+        db.execute('UPDATE tasks SET prompt=%s WHERE id=%s',('Cobalt',task['id']))
+    assert [row['id'] for row in task_context(task,'memory_recall',{})] == [note['id']]
+    grants(owner,device,['tasks','notes','memory'])
+    assert {row['id'] for row in task_context(task,'memory_recall',{})} == {note['id'],memory['id']}
+    task_context(task,'memory_sources_record',[dict(id=memory['id'],revision=1)])
+    grants(owner,device,['tasks','notes'])
+    with pytest.raises(HTTPException) as denied:
+        task_context(task,'memory_sources_check',[str(task['id'])])
+    assert denied.value.status_code == 403
 
 
 def test_native_collection_consent_inheritance_revoke_and_revision(rust_server):

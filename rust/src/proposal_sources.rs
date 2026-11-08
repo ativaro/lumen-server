@@ -52,7 +52,7 @@ async fn area(
     Ok(())
 }
 
-async fn documents(
+pub(crate) async fn documents(
     tx: &mut RequestTransaction,
     ids: &[Uuid],
     destination: &Owner,
@@ -83,7 +83,7 @@ async fn documents(
     Ok(result)
 }
 
-async fn revision(
+pub(crate) async fn revision(
     tx: &mut RequestTransaction,
     task: Uuid,
     row: &Value,

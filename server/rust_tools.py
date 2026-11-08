@@ -13,14 +13,18 @@ from fastapi import HTTPException
 
 from .db import connection
 
+def task_context(task, name, arguments):
+    return _run(name, dict(parent=os.getpid(), name=name, task=str(task['id']), generation=task['generation'],
+                device=str(task['tool_device_id']) if task.get('tool_device_id') else None,
+                arguments=arguments), mode='task-context')
+
+
 def execute(task, name, arguments, call_id, *, observation_guard=None):
     from .desktop_app_tasks import lock
     from .service_tasks import guard
 
     if task.get("id") and name in ("lumen_wait", "lumen_tasks_list", "lumen_conversation_read"):
-        return _run(name, dict(parent=os.getpid(), name=name, task=str(task['id']), generation=task['generation'],
-                    device=str(task['tool_device_id']) if task.get('tool_device_id') else None,
-                    arguments=arguments), mode="task-context")
+        return task_context(task, name, arguments)
     mode = "note-create" if name == "lumen_notes_create" else "document-read" if name in ("lumen_files_read", "lumen_files_describe", "lumen_project_source_read", "lumen_project_source_describe") else "pdf-export" if name == "lumen_drive_pdf_export" else "tool"
     if not task.get("id"):
         from .assistant_tools import TOOLS

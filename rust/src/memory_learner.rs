@@ -223,6 +223,9 @@ async fn prepare(db: &Database, input: &Input) -> Result<Value, ApiError> {
             .transpose()?,
         prompt_digest: hash(prompt),
     };
+    if let Some(previous) = &proof.previous {
+        crate::memory_sources::validate(&mut tx, &task, json!([previous.id])).await?;
+    }
     let result = json!({"proof":proof,"candidates":candidates(&rows),"context":context});
     tx.commit().await?;
     Ok(result)
@@ -274,6 +277,7 @@ async fn verify(tx: &mut RequestTransaction, task: &Value, proof: &Proof) -> Res
         if text.is_none_or(|text| hash(&text) != previous.digest) {
             return Err(changed());
         }
+        crate::memory_sources::validate(tx, task, json!([previous.id])).await?;
     }
     Ok(())
 }

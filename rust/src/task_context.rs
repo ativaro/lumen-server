@@ -53,6 +53,26 @@ async fn execute(db: &Database, input: Input) -> Result<Value, ApiError> {
     if input.generation < 1 {
         return Err(invalid());
     }
+    if matches!(
+        input.name.as_str(),
+        "memory_recall" | "memory_sources_record" | "memory_sources_check"
+    ) {
+        let (mut tx, task) = current(db, &input, true).await?;
+        let result = match input.name.as_str() {
+            "memory_recall" if input.arguments == json!({}) => {
+                crate::memory_sources::recall(&mut tx, &task).await?
+            }
+            "memory_sources_record" => {
+                crate::memory_sources::record(&mut tx, &task, input.arguments).await?
+            }
+            "memory_sources_check" => {
+                crate::memory_sources::validate(&mut tx, &task, input.arguments).await?
+            }
+            _ => return Err(invalid()),
+        };
+        tx.commit().await?;
+        return Ok(result);
+    }
     if input.name == "lumen_conversation_read" {
         let (mut tx, task) = current(db, &input, false).await?;
         let result = crate::conversation_read::execute(db, &mut tx, &task, input.arguments).await?;

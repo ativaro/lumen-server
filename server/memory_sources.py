@@ -1,18 +1,10 @@
 """Revision-bound context receipts without retained copies of source text."""
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException
-from psycopg.types.json import Jsonb
 from .auth import current_user
 from .db import connection
 
 router = APIRouter(prefix='/api')
-
-
-def record(db, task, rows):
-    refs = {str(row['id']): row['revision'] for row in rows}
-    db.execute('UPDATE tasks SET context_sources=%s WHERE id=%s AND generation=%s AND state=\'running\'',
-               (Jsonb([dict(id=identity, revision=revision) for identity, revision in refs.items()]),
-                task['id'], task['generation']))
 
 
 def validate(db, task_ids, *, destination=None):
