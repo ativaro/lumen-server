@@ -291,6 +291,10 @@ pub fn router(database: Database) -> Router {
             get(crate::project_watch_sources::options).head(not_allowed),
         )
         .route(
+            "/api/internal/project-watch-mail",
+            axum::routing::post(crate::mail_watch::internal),
+        )
+        .route(
             "/api/sources",
             get(crate::mounted_sources::list)
                 .post(crate::mounted_sources::attach)

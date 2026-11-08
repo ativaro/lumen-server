@@ -59,7 +59,7 @@ pub(crate) async fn headers(
     Ok(Json(result))
 }
 
-async fn remember(
+pub(crate) async fn remember(
     tx: &mut RequestTransaction,
     id: Uuid,
     messages: &mut [Value],

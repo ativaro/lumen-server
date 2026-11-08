@@ -51,8 +51,17 @@ def test_selected_mcp_read_changes_and_revocation(monkeypatch, peer, rust_server
         return json.dumps(dict(summary='Abweichung',findings=[dict(key=source['anchor_id']+':status',title='Abweichung',detail='Sollwert prüfen.',next_step='Quelle ansehen.',evidence=[dict(kind='mcp',id=source['id'],revision=source['revision'],quote='abweichend')])]))
     monkeypatch.setattr('server.worker.respond',controlled_watch_model(answer, attention='Der aktuelle Zustand weicht vom Sollwert ab.'))
     task=due(routine)[0];execute(task['id']);assert client.get('/api/tasks/'+str(task['id'])).json()['state']=='completed'
-    assert client.get('/api/projects/'+project+'/suggestions').json()[0]['evidence'][0]['kind']=='mcp'
+    path='/api/projects/'+project+'/suggestions'
+    expected=client.get(path).json()
+    assert expected[0]['evidence'][0]['kind']=='mcp'
+    before=len(calls)
+    native=rust_server.get(path,headers=auth(client))
+    assert native.status_code==200,native.text
+    assert native.json()==expected
+    assert len(calls)==before
+
     client.delete('/api/services/'+saved['id']).raise_for_status()
+    assert rust_server.get(path,headers=auth(client)).json()==[]
     before=len(calls);due(routine)
     assert not client.get('/api/projects/'+project+'/watch').json()['routine']['enabled']
     assert len(calls)==before and all(name.startswith('inspect_') for name in calls)

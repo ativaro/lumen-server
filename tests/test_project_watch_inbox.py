@@ -6,6 +6,8 @@ from test_inbox import setup
 from test_projects import collection, save
 from test_project_watch import controlled_watch_model, due
 from test_rust_api import rust_server as rust_server, auth
+from test_rust_mail_folders import imap_server as imap_server, mailbox
+from test_rust_mail_body import leaf
 
 
 def test_desktop_source_picker_delegates_reads_with_current_device_rights(isolated_database,monkeypatch,tmp_path,rust_server):
@@ -64,31 +66,35 @@ def test_mobile_project_picker_retains_inbox_permissions(isolated_database,rust_
         assert rust_server.get(path,headers=auth(mobile),params={'kind':kind}).status_code==403
 
 
-def fixture(monkeypatch,tmp_path):
+def fixture(monkeypatch,tmp_path,imap_server,rust_server):
     monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
-    client,user,account=setup(monkeypatch,tmp_path)
+    client,user,account,_=mailbox(imap_server,monkeypatch,tmp_path)
+    monkeypatch.setenv('LUMEN_VAULT_CONNECTOR_URL',str(rust_server.base_url).rstrip('/'))
     project=collection(client)['id']
     root=client.get('/api/projects/'+project).json()['project']
     root=save(client,project,root,goal='Friständerungen rechtzeitig erkennen.').json()
     messages=[dict(uid=1,validity='7',folder='INBOX',subject='Frist',sender='test@example.test',
                    message_id='<one@example.test>',body='Die Frist ist der 20. November.',truncated=False,unread=True)]
-    calls=[]
-    def read(target,cfg,before=None,uid=None,validity=None,attachment=None,folder='INBOX',listing=False,**kwargs):
-        calls.append(dict(uid=uid,folder=folder))
-        selected = [m for m in messages if m['folder'] == folder]
-        if uid is not None:return dict(next(m for m in selected if m['uid']==uid))
-        return dict(messages=[{k:v for k,v in m.items() if k not in ('body','truncated')} for m in reversed(selected)],validity='7',before=None)
-    monkeypatch.setattr(mail_transport,'inbox',read)
+    calls=imap_server.setdefault('calls',[])
+    def read(folder):
+        result={}
+        for row in messages:
+            if row['folder']!=folder:continue
+            body=row['body'].encode()
+            header=('Subject: '+row['subject']+'\r\nFrom: '+row['sender']+'\r\nMessage-ID: '+row['message_id']+'\r\n\r\n').encode()
+            result[row['uid']]={'header':header,'parts':{'1':body},'structure':leaf('text/plain',body)}
+        return result
+    imap_server['read_mail']=read
     monkeypatch.setattr(mail_transport,'send',lambda *a,**k: (_ for _ in ()).throw(AssertionError('Unexpected SMTP write')))
     selection=dict(kind='inbox',account_id=account['id'],folder='INBOX')
-    response=client.put('/api/projects/'+project+'/watch',json=dict(revision=0,project_revision=root['revision'],
+    response=rust_server.put('/api/projects/'+project+'/watch',headers=auth(client),json=dict(revision=0,project_revision=root['revision'],
         enabled=True,source_ids=[selection],quiet_start=0,quiet_end=0))
     assert response.status_code==200,response.text
     return client,user,account,project,messages,calls,response.json()
 
 
-def test_inbox_change_same_content_and_revocation(isolated_database,monkeypatch,tmp_path):
-    client,user,account,project,messages,calls,routine=fixture(monkeypatch,tmp_path)
+def test_inbox_change_same_content_and_revocation(isolated_database,monkeypatch,tmp_path,imap_server,rust_server):
+    client,user,account,project,messages,calls,routine=fixture(monkeypatch,tmp_path,imap_server,rust_server)
     monkeypatch.setattr('server.worker.respond',controlled_watch_model(lambda *a:json.dumps(dict(summary='Kein Handlungsbedarf',findings=[])), attention='Neue Frist.'))
     task=due(routine)[0];execute(task['id'])
     assert client.get('/api/tasks/'+str(task['id'])).json()['state']=='completed'
@@ -117,8 +123,8 @@ def test_inbox_change_same_content_and_revocation(isolated_database,monkeypatch,
     assert all(row['folder']=='INBOX' for row in calls)
 
 
-def test_inbox_revoked_while_model_runs_cannot_publish(isolated_database,monkeypatch,tmp_path):
-    client,user,account,project,messages,calls,routine=fixture(monkeypatch,tmp_path)
+def test_inbox_revoked_while_model_runs_cannot_publish(isolated_database,monkeypatch,tmp_path,imap_server,rust_server):
+    client,user,account,project,messages,calls,routine=fixture(monkeypatch,tmp_path,imap_server,rust_server)
     def answer(task,context,check,progress):
         assert '20. November' in context
         client.delete('/api/inbox/accounts/'+account['id']).raise_for_status()
@@ -130,16 +136,16 @@ def test_inbox_revoked_while_model_runs_cannot_publish(isolated_database,monkeyp
     assert client.get('/api/projects/'+project+'/suggestions').json()==[]
 
 
-def test_mail_calendar_followups_keep_one_task_and_clear_cancelled_finding(isolated_database,monkeypatch,tmp_path):
+def test_mail_calendar_followups_keep_one_task_and_clear_cancelled_finding(isolated_database,monkeypatch,tmp_path,imap_server,rust_server):
     from uuid import uuid4
     from test_calendar_sharing import event_body
     from server.db import connection
-    client,user,account,project,messages,calls,routine=fixture(monkeypatch,tmp_path)
+    client,user,account,project,messages,calls,routine=fixture(monkeypatch,tmp_path,imap_server,rust_server)
     calendar=client.post('/api/calendar/local',json=dict(id=str(uuid4()),title='Gemeinsamer Vorgang')).json()
     url='/api/calendar/local/'+calendar['id']
     event=client.post(url+'/events',json={**event_body(),'title':'Abstimmung bestätigt'}).json()
     root=client.get('/api/projects/'+project).json()['project']
-    routine=client.put('/api/projects/'+project+'/watch',json=dict(revision=routine['revision'],project_revision=root['revision'],enabled=True,
+    routine=rust_server.put('/api/projects/'+project+'/watch',headers=auth(client),json=dict(revision=routine['revision'],project_revision=root['revision'],enabled=True,
         source_ids=routine['source_ids']+[dict(kind='calendar',calendar_id=calendar['id'],start='2026-10-01',end='2026-11-01')],quiet_start=0,quiet_end=0)).json()
     keys=[]
     def answer(task,context,check,progress):
@@ -156,10 +162,10 @@ def test_mail_calendar_followups_keep_one_task_and_clear_cancelled_finding(isola
                 dict(kind='calendar',id=calendar_source['id'],revision=calendar_source['revision'],quote='Abstimmung bestätigt')])]))
     monkeypatch.setattr('server.worker.respond',controlled_watch_model(answer, attention='Eine Auswahl betrifft dieselbe Abstimmung.'))
     execute(due(routine)[0]['id'])
-    finding=client.get('/api/projects/'+project+'/suggestions').json()[0]
+    finding=rust_server.get('/api/projects/'+project+'/suggestions',headers=auth(client)).json()[0]
     path='/api/projects/'+project+'/suggestions/'+str(routine['id'])+'/task'
     def transfer(row):
-        response=client.post(path,json=dict(key=row['key'],revision=row['revision'],title=row['title'],notes=row['next_step']))
+        response=rust_server.post(path,headers=auth(client),json=dict(key=row['key'],revision=row['revision'],title=row['title'],notes=row['next_step']))
         response.raise_for_status();return response.json()
     first=transfer(finding);assert first['created']
     payload=event_body();payload.update({k:event[k] for k in payload});payload['description']='Am Folgetag erneut bestätigt.'
@@ -187,8 +193,8 @@ def test_mail_calendar_followups_keep_one_task_and_clear_cancelled_finding(isola
     assert client.get('/api/projects/'+project+'/suggestions').json()==[]
 
 
-def test_similar_mail_subjects_keep_distinct_source_bound_findings(isolated_database, monkeypatch, tmp_path):
-    client, user, account, project, messages, calls, routine = fixture(monkeypatch, tmp_path)
+def test_similar_mail_subjects_keep_distinct_source_bound_findings(isolated_database, monkeypatch, tmp_path, imap_server, rust_server):
+    client, user, account, project, messages, calls, routine = fixture(monkeypatch,tmp_path,imap_server,rust_server)
     messages.append(dict(messages[0], uid=2, message_id='<independent@example.test>', body='Ein anderer Vertrag: Frist am 30. November.'))
     def answer(task, context, check, progress):
         check()

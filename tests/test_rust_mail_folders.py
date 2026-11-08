@@ -53,6 +53,7 @@ def imap_server(request, monkeypatch, tmp_path):
         def handle(self):
             try:
                 stream = self.request
+                selected_folder = 'INBOX'
                 if request.param == 'ssl':
                     stream = contexts[int(state['wrong_certificate'])].wrap_socket(stream, server_side=True)
                 reader = stream.makefile('rb')
@@ -75,9 +76,11 @@ def imap_server(request, monkeypatch, tmp_path):
                         stream.sendall(tag + (b' NO rejected\r\n' if state['reject'] else b' OK login\r\n'))
                     elif verb in (b'EXAMINE', b'SELECT'):
                         assert verb == b'EXAMINE'
+                        selected_folder=command.split(b' ',1)[1].decode().strip(chr(34))
                         stream.sendall(b'* FLAGS (\\Seen \\Flagged)\r\n* 40 EXISTS\r\n* OK [UIDVALIDITY 7] stable\r\n'+tag+b' OK [READ-ONLY] selected\r\n')
                     elif command.upper().startswith(b'UID SEARCH '):
-                        ids=sorted(state.get('messages',{}))
+                        messages=state['read_mail'](selected_folder) if 'read_mail' in state else {uid:{'header':raw,'structure':state.get('bodystructure'),'parts':state.get('body_parts',{})} for uid,raw in state.get('messages',{}).items()}
+                        ids=sorted(messages)
                         before=re.search(rb'UID 1:(\d+)',command)
                         if before:
                             ids=[v for v in ids if v<=int(before[1])]
@@ -90,20 +93,22 @@ def imap_server(request, monkeypatch, tmp_path):
                             if not state['release'].wait(4):
                                 return
                         fields=b'HEADER.FIELDS (SUBJECT FROM TO CC REPLY-TO DATE MESSAGE-ID IN-REPLY-TO REFERENCES)'
+                        messages=state['read_mail'](selected_folder) if 'read_mail' in state else {uid:{'header':raw,'structure':state.get('bodystructure'),'parts':state.get('body_parts',{})} for uid,raw in state.get('messages',{}).items()}
                         for uid in reversed(ids):
-                            if uid not in state.get('messages',{}):
+                            state.setdefault('calls',[]).append({'uid':uid,'folder':selected_folder})
+                            if uid not in messages:
                                 continue
                             flags=b'\\Seen' if uid%2 else b'\\Flagged'
                             actual=999999 if state.get('wrong_uid') else uid
                             payload=b'* 1 FETCH (UID '+str(actual).encode()+b' FLAGS ('+flags+b')'
                             if b'HEADER.FIELDS' in command:
-                                raw=state['messages'][uid]
+                                raw=messages[uid]['header']
                                 payload+=b' BODY['+fields+b'] {'+str(len(raw)).encode()+b'}\r\n'+raw
                             if b'BODYSTRUCTURE' in command:
-                                payload+=b' BODYSTRUCTURE '+state['bodystructure']
+                                payload+=b' BODYSTRUCTURE '+messages[uid]['structure']
                             for section,offset,amount in re.findall(rb'BODY.PEEK\[([0-9.]+)\]<([0-9]+)\.([0-9]+)>',command):
                                 state.setdefault('parts_read',[]).append(section.decode())
-                                raw=state['body_parts'][section.decode()][int(offset):int(offset)+int(amount)]
+                                raw=messages[uid]['parts'][section.decode()][int(offset):int(offset)+int(amount)]
                                 payload+=b' BODY['+section+b']<'+offset+b'> {'+str(len(raw)).encode()+b'}\r\n'+raw
                             stream.sendall(payload+b')\r\n')
                         stream.sendall(tag+b' OK fetched\r\n')

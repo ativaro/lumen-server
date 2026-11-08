@@ -99,12 +99,15 @@ pub(crate) async fn request(
     request_as(db, Principal::Inbox(headers), id, operation).await
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum Principal<'a> {
     Inbox(&'a HeaderMap),
     Project(&'a HeaderMap, Uuid),
+    Personal(&'a HeaderMap),
+    Observation(Uuid, Option<Uuid>),
 }
 impl Principal<'_> {
-    async fn begin(&self, db: &Database) -> Result<RequestTransaction, ApiError> {
+    pub(crate) async fn begin(&self, db: &Database) -> Result<RequestTransaction, ApiError> {
         match self {
             Self::Inbox(headers) => Ok(db
                 .begin(headers, &Method::GET, Scope::Area("inbox"))
@@ -114,6 +117,17 @@ impl Principal<'_> {
                     .begin(headers, &Method::GET, Scope::Area("projects"))
                     .await?;
                 crate::project_watch_sources::guard(&mut tx, *project, "inbox").await?;
+                Ok(tx)
+            }
+            Self::Personal(headers) => {
+                let tx = crate::project_watch::personal_session(db, headers, &Method::GET).await?;
+                Ok(tx)
+            }
+            Self::Observation(actor, project) => {
+                let mut tx = db.mcp_actor(*actor).await?;
+                if let Some(project) = project {
+                    crate::project_watch_sources::guard(&mut tx, *project, "inbox").await?;
+                }
                 Ok(tx)
             }
         }

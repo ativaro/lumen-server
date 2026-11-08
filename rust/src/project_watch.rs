@@ -143,18 +143,20 @@ struct Selection {
     sources: Vec<Value>,
 }
 
-struct McpSnapshots {
+struct ExternalSnapshots {
     db: Database,
     values: std::collections::HashMap<String, crate::mcp_watch::Capture>,
+    mail: std::collections::HashMap<String, crate::mail_watch::Capture>,
 }
-impl McpSnapshots {
+impl ExternalSnapshots {
     async fn read(
         db: &Database,
         headers: &HeaderMap,
-        project: Uuid,
+        project: Option<Uuid>,
         config: &WatchConfig,
     ) -> Result<Self, ApiError> {
         let mut values = std::collections::HashMap::new();
+        let mut mail = std::collections::HashMap::new();
         if config.enabled {
             if config.source_ids.len() > 20 {
                 return Err(invalid());
@@ -165,13 +167,30 @@ impl McpSnapshots {
                 }
                 values.insert(
                     selection.to_string(),
-                    crate::mcp_watch::capture(db, headers, project, selection).await?,
+                    crate::mcp_watch::capture(db, headers, project.ok_or_else(invalid)?, selection)
+                        .await?,
+                );
+            }
+        }
+        if config.enabled {
+            for selection in config.source_ids.iter().filter(|v| v["kind"] == "inbox") {
+                if mail.contains_key(&selection.to_string()) {
+                    return Err(invalid());
+                }
+                let principal = match project {
+                    Some(project) => crate::mail_folders::Principal::Project(headers, project),
+                    None => crate::mail_folders::Principal::Personal(headers),
+                };
+                mail.insert(
+                    selection.to_string(),
+                    crate::mail_watch::capture(db, principal, selection, None, true, true).await?,
                 );
             }
         }
         Ok(Self {
             db: db.clone(),
             values,
+            mail,
         })
     }
 }
@@ -181,7 +200,8 @@ async fn selected_sources(
     project: Option<Uuid>,
     config: &WatchConfig,
     control_only: bool,
-    mcp: Option<&McpSnapshots>,
+    mcp: Option<&ExternalSnapshots>,
+    expected: Option<&Value>,
 ) -> Result<Selection, ApiError> {
     let missing = || {
         ApiError(
@@ -420,6 +440,50 @@ async fn selected_sources(
                 );
                 external.push(json!({"id":key,"task_id":id,"revision":revision,"sha256":sha256}));
             }
+            Some("mcp" | "inbox") if !control_only && expected.is_some() => {
+                let identity = Uuid::new_v5(
+                    &Uuid::NAMESPACE_URL,
+                    format!(
+                        "lumen:project-watch:{}",
+                        crate::file_upload::python_ascii(&crate::file_upload::python_compact(
+                            selection
+                        ))
+                    )
+                    .as_bytes(),
+                );
+                let saved = expected
+                    .and_then(|v| v["external"].as_array())
+                    .and_then(|rows| rows.iter().find(|row| row["id"] == json!(identity)))
+                    .ok_or_else(missing)?;
+                if selection["kind"] == "inbox" {
+                    let id = selection["account_id"]
+                        .as_str()
+                        .and_then(|s| s.parse().ok())
+                        .ok_or_else(invalid)?;
+                    let (row, _, _) = crate::mail_folders::state(tx, id).await?;
+                    if row["revision"] != saved["account_revision"] {
+                        return Err(missing());
+                    }
+                } else {
+                    let id = selection["connection_id"]
+                        .as_str()
+                        .and_then(|s| s.parse().ok())
+                        .ok_or_else(invalid)?;
+                    let (row, cfg) = mcp_current(tx, project.ok_or_else(invalid)?, id).await?;
+                    if row["revision"] != saved["connection_revision"] {
+                        return Err(missing());
+                    }
+                    if cfg["vault_ref"].is_object() {
+                        crate::mcp_grants::live(
+                            &mcp.ok_or_else(missing)?.db,
+                            id,
+                            row["revision"].as_i64().ok_or_else(invalid)?,
+                        )
+                        .await?;
+                    }
+                }
+                external.push(saved.clone());
+            }
             Some("mcp") if !control_only => {
                 let project = project.ok_or_else(invalid)?;
                 let captured = mcp
@@ -465,6 +529,21 @@ async fn selected_sources(
                     json!({"id":identity,"connection_revision":row["revision"],"sha256":digest}),
                 );
                 sources.push(json!({"id":identity,"kind":"mcp","anchor_id":identity,"connection_id":id,"title":captured.value["title"],"revision":i64::from_str_radix(&digest[..12],16).map_err(|_|invalid())?+1,"body":body}));
+            }
+            Some("inbox") if !control_only => {
+                let captured = mcp
+                    .and_then(|v| v.mail.get(&selection.to_string()))
+                    .ok_or_else(missing)?;
+                let id = selection["account_id"]
+                    .as_str()
+                    .and_then(|s| s.parse().ok())
+                    .ok_or_else(invalid)?;
+                let (row, _, _) = crate::mail_folders::state(tx, id).await?;
+                if row["revision"] != captured.snapshot["account_revision"] {
+                    return Err(missing());
+                }
+                external.push(captured.snapshot.clone());
+                sources.extend(captured.sources.clone());
             }
             Some("inbox" | "mcp") if control_only => {
                 control_external(tx, project, selection).await?;
@@ -658,7 +737,7 @@ async fn preview(
             "Mitdenken wurde inzwischen geändert. Bitte neu lesen.",
         ));
     }
-    let selected = selected_sources(tx, Some(project), &config, false, None).await?;
+    let selected = selected_sources(tx, Some(project), &config, false, None, None).await?;
     config.source_ids = selected.ids;
     let sources = selected
         .sources
@@ -671,6 +750,7 @@ async fn preview(
 }
 
 pub(crate) async fn validate_snapshot(
+    db: &Database,
     tx: &mut RequestTransaction,
     project: Uuid,
     routine: &Value,
@@ -692,9 +772,21 @@ pub(crate) async fn validate_snapshot(
         "source_ids":routine["source_ids"],"prompt":routine["prompt"],
         "timezone":"UTC","quiet_start":0,"quiet_end":0
     }))?;
-    if selected_sources(tx, Some(project), &config, false, None)
-        .await?
-        .snapshot
+    let remote = ExternalSnapshots {
+        db: db.clone(),
+        values: Default::default(),
+        mail: Default::default(),
+    };
+    if selected_sources(
+        tx,
+        Some(project),
+        &config,
+        false,
+        Some(&remote),
+        Some(expected),
+    )
+    .await?
+    .snapshot
         != *expected
     {
         return Err(ApiError(
@@ -972,7 +1064,7 @@ pub(crate) async fn control(
                 .contains(&key.as_str())
             });
         config["project_revision"] = json!(root);
-        selected_sources(tx, project, &parse_config(config)?, true, None).await?;
+        selected_sources(tx, project, &parse_config(config)?, true, None, None).await?;
     }
     let saved:SqlJson<Value>=sqlx::query_scalar("UPDATE routines SET enabled=$2,next_review_at=$3::text::timestamptz,next_run=CASE WHEN $3::text IS NULL THEN next_run ELSE least(next_run,$3::text::timestamptz) END,revision=revision+1 WHERE id=$1 RETURNING to_jsonb(routines)").bind(id).bind(review.is_some()).bind(review.map(utc)).fetch_one(tx.connection()).await?;
     if review.is_some() {
@@ -1032,13 +1124,13 @@ pub(crate) async fn configure(
     let revision = project_collections::item_revision(&body.revision)?;
     crate::telemetry::owned_request(async move {
         let _slot=slot;
-        let mcp=tokio::time::timeout(std::time::Duration::from_secs(35),McpSnapshots::read(&db,&headers,project,&body)).await.map_err(|_|ApiError(StatusCode::GATEWAY_TIMEOUT,"Die MCP-Quellen antworten nicht rechtzeitig."))??;
+        let mcp=tokio::time::timeout(std::time::Duration::from_secs(35),ExternalSnapshots::read(&db,&headers,Some(project),&body)).await.map_err(|_|ApiError(StatusCode::GATEWAY_TIMEOUT,"Die Quellen antworten nicht rechtzeitig."))??;
         let mut tx=project_collections::begin(&db,&headers,&method,&uri).await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))").bind(format!("watch:{}:{project}",tx.session.id)).execute(tx.connection()).await?;
         let row:Option<(Uuid,i32)>=sqlx::query_as("SELECT id,revision FROM routines WHERE project_id=$1 AND user_id=lumen_uid() AND watch_project FOR UPDATE").bind(project).fetch_optional(tx.connection()).await?;
         project_collections::writable(&mut tx,project).await?;
         if i64::from(row.map(|(_,r)|r).unwrap_or(0))!=revision {return Err(ApiError(StatusCode::CONFLICT,"Mitdenken wurde inzwischen geändert. Bitte neu lesen."));}
-        let selected=if body.enabled {json!(selected_sources(&mut tx,Some(project),&body,false,Some(&mcp)).await?.ids)} else {json!(body.source_ids)};
+        let selected=if body.enabled {json!(selected_sources(&mut tx,Some(project),&body,false,Some(&mcp),None).await?.ids)} else {json!(body.source_ids)};
         let id=if let Some((id,_))=row {id}else{
             let id=Uuid::new_v4();
             sqlx::query("INSERT INTO routines(id,user_id,data_owner,project_id,name,kind,prompt,trigger,interval_minutes,cron,timezone,watch_project) VALUES($1,$2,$3::text::lumen_data_owner,$4,'Lumen Mitdenken','assistant','Prüfe die Auswirkungen auf das Projektziel.','document.changed',15,'0 9 * * *',$5,true)").bind(id).bind(tx.session.id).bind(crate::file_upload::Owner(tx.session.id,None).sql()).bind(project).bind(&body.timezone).execute(tx.connection()).await?;
@@ -1230,7 +1322,7 @@ async fn personal_preview(
             "Das Thema wurde inzwischen geändert.",
         ));
     }
-    let selected = selected_sources(tx, None, &config, false, None).await?;
+    let selected = selected_sources(tx, None, &config, false, None, None).await?;
     config.source_ids = selected.ids;
     let mut value = serde_json::to_value(config).map_err(|_| invalid())?;
     let fields = value.as_object_mut().ok_or_else(invalid)?;
@@ -1294,11 +1386,12 @@ pub(crate) async fn configure_personal(
     let (title, config) = personal_config(value)?;
     crate::telemetry::owned_request(async move {
         let _slot=slot;
+        let remote=tokio::time::timeout(std::time::Duration::from_secs(35),ExternalSnapshots::read(&db,&headers,None,&config)).await.map_err(|_|ApiError(StatusCode::GATEWAY_TIMEOUT,"Die Quellen antworten nicht rechtzeitig."))??;
         let mut tx=personal_session(&db,&headers,&method).await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))").bind(format!("observation:{id}")).execute(tx.connection()).await?;
         let revision:Option<i32>=sqlx::query_scalar("SELECT revision FROM routines WHERE id=$1 AND user_id=lumen_uid() AND watch_project AND project_id IS NULL FOR UPDATE").bind(id).fetch_optional(tx.connection()).await?;
         if config.revision.as_i64()!=Some(i64::from(revision.unwrap_or(0))) {return Err(ApiError(StatusCode::CONFLICT,"Das Thema wurde inzwischen geändert. Bitte neu laden."))}
-        let sources=if config.enabled {selected_sources(&mut tx,None,&config,false,None).await?.ids} else {config.source_ids};
+        let sources=if config.enabled {selected_sources(&mut tx,None,&config,false,Some(&remote),None).await?.ids} else {config.source_ids};
         if revision.is_none() {
             let saved:Option<Uuid>=sqlx::query_scalar("INSERT INTO routines(id,user_id,data_owner,name,kind,prompt,trigger,interval_minutes,cron,timezone,watch_project) VALUES($1,$2,$3::text::lumen_data_owner,$4,'assistant',$5,'document.changed',15,'0 9 * * *',$6,true) ON CONFLICT(id) DO NOTHING RETURNING id")
                 .bind(id).bind(tx.session.id).bind(crate::file_upload::Owner(tx.session.id,None).sql()).bind(title.trim()).bind(config.prompt.as_deref().ok_or_else(invalid)?.trim()).bind(&config.timezone).fetch_optional(tx.connection()).await?;
@@ -1310,7 +1403,7 @@ pub(crate) async fn configure_personal(
     }).await
 }
 
-async fn personal_session(
+pub(crate) async fn personal_session(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,

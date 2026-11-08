@@ -79,19 +79,6 @@ def authorize(db, user, selection, expected=None):
     return revision
 
 
-def message_source(selection, value):
-    if value.get('truncated'):
-        raise RuntimeError('Die Nachricht überschreitet das Lesebudget der Beobachtung.')
-    body = json.dumps({key: value.get(key, '') for key in ('subject', 'sender', 'sent', 'body')},
-                      ensure_ascii=False, sort_keys=True)
-    digest = hashlib.sha256(body.encode()).hexdigest()
-    record = dict(id=str(value['reference_id']), uid=value['uid'], validity=str(value['validity']),
-                  sha256=digest, revision=int(digest[:12], 16) + 1)
-    source = dict(id=record['id'], kind='inbox', anchor_id=identity(selection),
-                  title=value.get('subject', ''), revision=record['revision'], body=body)
-    return record, source
-
-
 def calendar_entry(item):
     entry = {key: item.get(key) for key in ('id', 'title', 'start', 'end', 'description', 'location')}
     # Participation changes matter; display order and transport sequence numbers do not.
@@ -136,9 +123,31 @@ def capture(db, user, selection, *, project_id=None, expected=None, previous=Non
                       connection_id=str(selection.connection_id), title=value['title'],
                       revision=int(digest[:12],16)+1, body=value['text'])
         return snapshot, [source] if content else []
-    revision = authorize(db, user, selection, expected)
+    authorize(db, user, selection, expected)
     if expected is not None and not refresh and not content:
         return expected, []
+    if isinstance(selection, MailFolder):
+        import httpx
+        from .mcp_gateway import base_url
+        from .service_access import service_cipher
+        value = dict(purpose='project-watch-mail', user_id=str(user['id']),
+                     project_id=str(project_id) if project_id else None,
+                     selection=selection.model_dump(mode='json'), expected=expected,
+                     refresh=refresh, content=content)
+        ticket = service_cipher().encrypt(json.dumps(value).encode()).decode()
+        try:
+            response = httpx.post(base_url()+'/api/internal/project-watch-mail',
+                                  headers={'Authorization':'Bearer '+ticket}, timeout=40,
+                                  trust_env=False, follow_redirects=False)
+            if response.status_code >= 400:
+                status = response.status_code if response.status_code in (400,403,404,409,413,422) else 503
+                raise HTTPException(status, 'Die ausgewählte Mailquelle ist nicht verfügbar oder nicht mehr freigegeben.')
+            if len(response.content)>4*1024*1024:
+                raise ValueError('Mail source exceeds response budget')
+            result=response.json()
+            return result['snapshot'], result['sources']
+        except (httpx.HTTPError, ValueError, KeyError):
+            raise HTTPException(503, 'Die ausgewählte Mailquelle ist vorübergehend nicht erreichbar.') from None
     if isinstance(selection, CalendarWindow):
         from .calendar_shared import read_events
         page = read_events(db, selection.calendar_id, selection.start, selection.end, None, user)
@@ -158,24 +167,4 @@ def capture(db, user, selection, *, project_id=None, expected=None, previous=Non
                       revision=int(digest[:12], 16) + 1,
                       body=body + ('\nNicht mehr im gewählten Zeitraum vorhanden: ' + ', '.join(absent) if absent else ''))
         return snapshot, [source] if content else []
-    from .inbox import read_mail
-    if refresh:
-        page = read_mail(selection.account_id, user, folder=selection.folder)
-        chosen = page['messages'][:5]
-    elif expected is not None:
-        chosen = expected['entries']
-    else:
-        raise RuntimeError('Der beobachtete Nachrichtenstand fehlt.')
-    records, sources = [], []
-    for item in chosen:
-        value = read_mail(selection.account_id, user, uid=item['uid'], validity=item['validity'], folder=selection.folder)
-        if value['uid'] != item['uid'] or str(value['validity']) != str(item['validity']) or value['folder'] != selection.folder:
-            raise HTTPException(409, 'Die beobachtete Nachrichtenquelle wurde geändert.')
-        record, source = message_source(selection, value)
-        records.append(record)
-        if content:
-            sources.append(source)
-    snapshot = dict(id=identity(selection), account_revision=revision, entries=records)
-    if expected is not None and not refresh and snapshot != expected:
-        raise RuntimeError('Die beobachteten Nachrichten wurden inzwischen geändert.')
-    return snapshot, sources
+    raise HTTPException(422, 'Unbekannte Beobachtungsquelle.')

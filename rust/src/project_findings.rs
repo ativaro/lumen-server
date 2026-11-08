@@ -58,9 +58,14 @@ pub(crate) async fn list(
     }) {
         return Ok(Json(json!([])));
     }
-    if let Err(error) =
-        project_watch::validate_snapshot(&mut tx, project, &routine, &first.0["watch_snapshot"])
-            .await
+    if let Err(error) = project_watch::validate_snapshot(
+        &db,
+        &mut tx,
+        project,
+        &routine,
+        &first.0["watch_snapshot"],
+    )
+    .await
     {
         if error.0.is_client_error() {
             return Ok(Json(json!([])));
@@ -95,6 +100,7 @@ struct Action {
 }
 
 async fn current(
+    db: &Database,
     tx: &mut RequestTransaction,
     project: Uuid,
     routine: &Value,
@@ -118,7 +124,7 @@ async fn current(
             "Vorschlag inzwischen geändert. Bitte neu laden.",
         ))?
         .0;
-    project_watch::validate_snapshot(tx, project, routine, &row["watch_snapshot"])
+    project_watch::validate_snapshot(db, tx, project, routine, &row["watch_snapshot"])
         .await
         .map_err(|error| {
             if error.0.is_client_error() {
@@ -190,7 +196,7 @@ pub(crate) async fn act(
                 if archived {return Err(ApiError(StatusCode::CONFLICT,"Die übernommene Aufgabe liegt im Papierkorb. Bitte dort wiederherstellen."))}
                 json!({"id":id,"created":false})
             } else {
-                let finding=current(&mut tx,project,&routine,identity,&body).await?;
+                let finding=current(&db,&mut tx,project,&routine,identity,&body).await?;
                 let occupied:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project_items WHERE id=$1)").bind(id).fetch_one(tx.connection()).await?;
                 if occupied {return Err(ApiError(StatusCode::CONFLICT,"Diese Eintrags-ID ist bereits vergeben."))}
                 crate::project_items::insert(&mut tx,project,&crate::project_items::Create{id,parent_id:project,kind:"manual".into(),title:title.ok_or_else(invalid)?}).await?;
@@ -200,7 +206,7 @@ pub(crate) async fn act(
                 json!({"id":id,"created":true})
             }
         } else {
-            current(&mut tx,project,&routine,identity,&body).await?;
+            current(&db,&mut tx,project,&routine,identity,&body).await?;
             let later=body.feedback.as_deref()==Some("later");
             let feedback=if later {"open"} else {body.feedback.as_deref().ok_or_else(invalid)?};
             let row:SqlJson<Value>=sqlx::query_scalar("UPDATE routine_findings SET feedback=$3,snoozed_until=CASE WHEN $4 THEN clock_timestamp()+interval '1 hour' ELSE NULL END,revision=revision+1 WHERE routine_id=$1 AND key=$2 RETURNING jsonb_build_object('key',key,'feedback',feedback,'snoozed_until',snoozed_until,'revision',revision)").bind(identity).bind(&body.key).bind(feedback).bind(later).fetch_one(tx.connection()).await?;
