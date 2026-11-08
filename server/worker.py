@@ -23,7 +23,8 @@ _dispatch_queue = procrastinate.App(connector=procrastinate.SyncPsycopgConnector
 _wake_photo_scheduler = None
 
 
-@queue.task(name="lumen.watch.capture")
+@queue.task(name="lumen.watch.capture", retry=procrastinate.RetryStrategy(
+    max_attempts=3, wait=2, retry_exceptions=(HTTPException,)))
 def capture_watch(routine_id, revision, occurrence=None):
     from .project_watch import probe
     return probe(routine_id, revision, occurrence)
@@ -761,7 +762,10 @@ async def dispatch():
         try:
             from .routines import tick
 
-            await asyncio.to_thread(tick)
+            try:
+                await asyncio.to_thread(tick)
+            except HTTPException as error:
+                logging.getLogger('lumen.worker').warning('routine_clock_unavailable status=%s', error.status_code)
             from .device_schedules import tick as device_tick
 
             await asyncio.to_thread(device_tick)

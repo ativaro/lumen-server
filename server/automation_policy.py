@@ -61,15 +61,6 @@ def for_review(budget, routine, now):
     return budget
 
 
-def defer(db, routine, budget, now):
-    from .routines import quiet_until
-    resume = budget['resumes_at']
-    review = routine.get('next_review_at')
-    if review and review > now:
-        resume = min(resume, review)
-    db.execute('UPDATE routines SET next_run=%s WHERE id=%s', (quiet_until(routine,resume) or resume,routine['id']))
-
-
 class FeedbackLoop(ValueError):
     pass
 
@@ -115,14 +106,6 @@ def bind_task(db, identity, path):
                (Jsonb({'automation_origin':path}),identity))
 
 
-def pause(db, routine, reason):
-    db.execute("""UPDATE routines SET enabled=false,revision=revision+1,next_review_at=NULL,project_error=%s
-        WHERE id=%s AND enabled AND revision=%s""",(reason,routine['id'],routine['revision']))
-
-
-REVIEW_LOOP_REASON = 'Mehrere kurzfristige Wiedervorlagen ohne Fortschritt. Dieses Thema wurde pausiert. Prüfe den Auftrag und aktiviere es bei Bedarf erneut.'
-
-
 def record_progress(db, task, evaluation, preparations):
     import json
     from psycopg.types.json import Jsonb
@@ -134,29 +117,12 @@ def record_progress(db, task, evaluation, preparations):
                (Jsonb({'watch_progress':fingerprint}),task['id']))
 
 
-def repeated_review(db, routine, snapshot, now):
-    rows = db.execute("""SELECT state,watch_review_at,watch_snapshot,engine_trace->>'watch_progress' AS progress
-        FROM tasks WHERE routine_id=%s AND routine_revision=%s AND created>%s
-        ORDER BY created DESC,id DESC LIMIT 6""",
-        (routine['id'],routine['revision'],now-timedelta(minutes=15))).fetchall()
-    signatures = []
-    for row in rows:
-        if (row['state']!='completed' or not row['watch_review_at'] or row['watch_snapshot']!=snapshot
-                or not row['progress']):
-            break
-        signatures.append(row['progress'])
-    return ((len(signatures)>=3 and signatures[:3]==[signatures[0]]*3)
-            or (len(signatures)==6 and signatures==signatures[:2]*3))
-
-
 BURST_REASON = 'Mehrere automatische Starts in kurzer Zeit. Weitere Änderungen werden nach einer kurzen Pause geprüft.'
 
 
-def burst_resume(db, identity, now, *, code=False):
+def burst_resume(db, identity, now):
     # Independent events are not proof of a loop. Delay only this topic, retaining its cursor.
-    statement = ("""SELECT created FROM code_block_runs WHERE entry_id=%s AND NOT testing
+    statement = """SELECT created FROM code_block_runs WHERE entry_id=%s AND NOT testing
         AND value->'event'->>'background'='true' AND created>%s ORDER BY created DESC OFFSET 5 LIMIT 1"""
-        if code else """SELECT created FROM tasks WHERE routine_id=%s AND NOT manual_run
-        AND created>%s ORDER BY created DESC OFFSET 5 LIMIT 1""")
     row = db.execute(statement,(identity,now-timedelta(minutes=5))).fetchone()
     return row['created']+timedelta(minutes=5) if row else None

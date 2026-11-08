@@ -123,3 +123,24 @@ def test_native_collection_permissions_are_not_available_to_mobile(rust_server):
     assert rust_server.get('/api/knowledge-permissions', headers=auth(mobile)).status_code == 403
     assert rust_server.put('/api/knowledge-permissions', headers=auth(mobile),
                            json=dict(collection='Notes', allowed=True, revision=0)).status_code == 403
+
+
+def test_automatic_recall_skips_busy_note_but_explicit_receipt_remains_strict(drive_tools):
+    from time import monotonic
+    from fastapi import HTTPException
+    from server.rust_tools import task_context
+    owner, user = account()
+    note = owner.post('/api/documents', json=dict(title='Cobalt train', body='Cobalt train source', ai_allowed=True)).json()
+    task = running(owner, user)
+    with connection() as db:
+        db.execute('UPDATE tasks SET prompt=%s WHERE id=%s', ('Cobalt train', task['id']))
+    with connection() as held:
+        held.execute('SELECT id FROM documents WHERE id=%s FOR UPDATE', (note['id'],))
+        started = monotonic()
+        assert task_context(task, 'memory_recall', {}) == []
+        assert monotonic() - started < 1
+        assert task_context(task, 'memory_sources_record', []) == {'ok': True}
+        with pytest.raises(HTTPException) as busy:
+            task_context(task, 'memory_sources_record', [dict(id=note['id'], revision=1)])
+        assert busy.value.status_code == 503
+    assert [r['id'] for r in task_context(task, 'memory_recall', {})] == [note['id']]

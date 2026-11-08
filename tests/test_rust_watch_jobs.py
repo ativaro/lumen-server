@@ -336,3 +336,19 @@ def test_publication_locks_project_before_routine_like_project_editors(probe):
             # The editor must still obtain the routine row; an inverse order would deadlock.
             db.execute("SELECT id FROM routines WHERE id=%s FOR UPDATE NOWAIT", (row["id"],))
         assert pending.result(timeout=5)
+
+
+@pytest.mark.parametrize("role", [None, "reader"])
+def test_revoked_project_membership_pauses_without_reading_sources(probe, role):
+    from test_auth import account
+    _, user, project, _, _, row = setup_watch(owner=account()[0])
+    with connection() as db:
+        if role is None:
+            db.execute("DELETE FROM project_collection_members WHERE project_id=%s AND user_id=%s", (project, user["id"]))
+        else:
+            db.execute("UPDATE project_collection_members SET role=%s WHERE project_id=%s AND user_id=%s", (role, project, user["id"]))
+    assert probe(row) is None
+    with connection() as db:
+        current = db.execute("SELECT enabled,revision FROM routines WHERE id=%s", (row["id"],)).fetchone()
+        assert not current["enabled"] and current["revision"] == row["revision"] + 1
+        assert not db.execute("SELECT id FROM tasks WHERE routine_id=%s", (row["id"],)).fetchone()

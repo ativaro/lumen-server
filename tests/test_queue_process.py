@@ -1,11 +1,14 @@
 """Real Procrastinate process: SIGKILL, restart, duplicate delivery and periodic dispatch."""
 
+from rust_tool_fixture import native_routines as native_routines, drive_tools as drive_tools
+from test_rust_api import rust_server as rust_server
 import os
 from pathlib import Path
 import subprocess
 import sys
 import time
 from uuid import uuid4
+from threading import Event
 from test_auth import account
 from server.db import connection
 
@@ -19,7 +22,7 @@ def wait_for(check, seconds=15):
     raise AssertionError("Worker did not reach its durable checkpoint")
 
 
-def test_real_queue_crash_restart_periodic_and_duplicate(isolated_database, tmp_path, monkeypatch):
+def test_real_queue_crash_restart_periodic_and_duplicate(isolated_database, tmp_path, monkeypatch, request):
     monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")  # The child deliberately mocks worker.respond.
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
     monkeypatch.setenv("LUMEN_JOB_CONCURRENCY", "2")  # This contract exercises concurrent users.
@@ -48,6 +51,7 @@ asyncio.run(worker.main())
             stderr=subprocess.DEVNULL,
         )
 
+    request.getfixturevalue("rust_server")
     worker = start()
     try:
         wait_for(marker.exists)
@@ -133,7 +137,7 @@ asyncio.run(worker.main())
             worker.wait(timeout=5)
 
 
-def test_presence_load_keeps_interactive_queue_responsive(isolated_database, tmp_path, monkeypatch):
+def test_presence_load_keeps_interactive_queue_responsive(isolated_database, tmp_path, monkeypatch, request):
     """Real queue/process, deterministic model time; fixed source delay, no live provider."""
     import json, statistics, hashlib
     from datetime import datetime, timedelta, timezone
@@ -157,15 +161,8 @@ def test_presence_load_keeps_interactive_queue_responsive(isolated_database, tmp
     marker=tmp_path/'model-starts.jsonl';slow=tmp_path/'slow-source'
     code='''import asyncio,json,sys,time
 from pathlib import Path
-from server import worker,project_watch
-marker,slow,identity=Path(sys.argv[1]),Path(sys.argv[2]),sys.argv[3]
-original=project_watch.capture
-def capture(*a,**kw):
- if kw.get('goal')=='slow controlled source' and not slow.exists():
-  slow.write_text(str(time.monotonic()))
-  time.sleep(5)
- return original(*a,**kw)
-project_watch.capture=capture
+from server import worker
+marker=Path(sys.argv[1])
 def respond(task,*args):
  with marker.open('a') as f:f.write(json.dumps({'task_id':str(task['id']),'time':time.monotonic(),'background':bool(task.get('watch_snapshot'))})+'\\n')
  time.sleep(.05)
@@ -173,12 +170,27 @@ def respond(task,*args):
 worker.respond=respond
 asyncio.run(worker.main())
 '''
-    # The delayed source uses the same real capture boundary, not a sleeping chat worker.
-    with connection() as db:
-        db.execute("UPDATE routines SET prompt='slow controlled source' WHERE id=%s",(goals[0]['id'],))
+    request.getfixturevalue("rust_server")
     log=(tmp_path/'worker.log').open('w')
     process=subprocess.Popen([sys.executable,'-c',code,str(marker),str(slow),goals[0]['id']],cwd=Path(__file__).parents[1],env=os.environ.copy(),stdout=log,stderr=log)
     samples={};duplicate_ticks=0
+    from concurrent.futures import ThreadPoolExecutor
+    source_pool=ThreadPoolExecutor(max_workers=1)
+    source_ready=Event()
+    def slow_source():
+        with connection() as held:
+            held.execute('SELECT id FROM documents WHERE id=%s FOR UPDATE',(note['id'],))
+            source_ready.set()
+            deadline=time.monotonic()+15
+            while True:
+                with connection() as probe:
+                    blocked=probe.execute('SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE %s=ANY(pg_blocking_pids(pid))) AS yes',(held.info.backend_pid,)).fetchone()['yes']
+                if blocked:
+                    break
+                assert time.monotonic()<deadline,'Native source reader did not reach the row lock'
+                time.sleep(.02)
+            slow.write_text(str(time.monotonic()))
+            time.sleep(5)
     browser_runner=os.getenv('LUMEN_PRESENCE_UI_RUNNER')
     browser_process=None;api_server=None;api_thread=None;mount=None;browser_results={}
     if browser_runner:
@@ -225,7 +237,7 @@ asyncio.run(worker.main())
                 row=next((r for r in rows if r['task_id']==task['id']),None)
                 if row:break
                 time.sleep(.02)
-            assert row, 'Interactive job did not reach model entry'
+            assert row, ('Interactive job did not reach model entry', {k:v for k,v in client.get('/api/tasks/'+task['id']).json().items() if k in ('state','error')}, (tmp_path/'worker.log').read_text()[-2000:])
             result.append(max(0,(row['time']-created)*1000))
             wait_for(lambda:client.get('/api/tasks/'+task['id']).json()['state'] in ('completed','failed','interrupted'),20)
             final=client.get('/api/tasks/'+task['id']).json()
@@ -239,11 +251,14 @@ asyncio.run(worker.main())
         finish_browser('quiet')
         with connection() as db:
             db.execute('UPDATE routines SET next_run=now() WHERE id=ANY(%s::uuid[])',([g['id'] for g in goals[:5]],))
+        delayed=source_pool.submit(slow_source)
+        assert source_ready.wait(5)
         routines.tick()
         wait_for(slow.exists,15)
         start_browser('loaded')
         samples['loaded']=measure(30,True)
         finish_browser('loaded')
+        delayed.result(timeout=10)
         while duplicate_ticks<100:
             with connection() as db:
                 db.execute('UPDATE routines SET next_run=now() WHERE id=ANY(%s::uuid[])',([g['id'] for g in goals[:5]],))
@@ -276,6 +291,7 @@ asyncio.run(worker.main())
         try:process.wait(timeout=15)
         except subprocess.TimeoutExpired:process.kill();process.wait(timeout=5)
         log.close()
+        source_pool.shutdown(wait=True)
 
 
 def test_observation_worker_restart_after_preparation_delivers_once(isolated_database, tmp_path, monkeypatch):

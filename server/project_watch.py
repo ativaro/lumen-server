@@ -22,7 +22,6 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from . import project_watch_external as external
 
 router = APIRouter()
-MAX_EVALUATION_ATTEMPTS = 3
 
 
 def future_review(value):
@@ -543,143 +542,12 @@ def configure(project_id: UUID, body: Watch, user=Depends(current_user)):
         return public(saved, budget_status(db, user['id']))
 
 
-def source_event(db, routine):
-    ids = external.local_ids(routine['source_ids'])
-    return db.execute(
-        """SELECT COALESCE(max(e.id),0) AS n FROM events e WHERE
-        (e.project_id=%s AND e.kind='project.changed')
-        OR (e.kind='document.changed' AND e.payload->>'id'=ANY(%s::text[]))
-        OR (e.kind LIKE 'file.%%' AND EXISTS(SELECT 1 FROM files f WHERE f.id=ANY(%s::uuid[])
-            AND (e.payload->>'family'=f.family::text OR e.payload->>'id'=f.id::text)))""",
-        (routine["project_id"], ids, ids),
-    ).fetchone()["n"]
-
-
-def schedule_probe(db, routine):
-    from procrastinate.exceptions import AlreadyEnqueued
-    from .worker import _dispatch_queue
-    try:
-        with db.transaction():
-            _dispatch_queue.configure_task('lumen.watch.capture', connection=db, queue='watch-sources',
-                lock='watch:'+str(routine['id']), queueing_lock='watch:'+str(routine['id'])+':'+str(routine['revision'])
-            ).defer(routine_id=str(routine['id']), revision=routine['revision'])
-    except AlreadyEnqueued:
-        pass
-
-
-def dispatch(db, routine, now):
-    if external.selections(routine['source_ids']):
-        schedule_probe(db, routine)
-        return
-    latest = source_event(db, routine)
-    if latest <= routine['last_event'] and not review_due(routine, now):
-        previous = last_evaluation(db, routine)
-        if not previous or previous['state'] not in ('failed', 'interrupted'):
-            return
-    try:
-        with connection(routine['user_id']) as scoped:
-            snapshot, _, sources = capture(scoped, routine['project_id'], routine['source_ids'], content=False, goal=routine['prompt'])
-    except (RuntimeError, HTTPException):
-        unavailable(db, routine)
-        return
-    enqueue_evaluation(db, routine, snapshot, sources, latest, now)
-
-
-def review_due(routine, now):
-    value = routine.get('next_review_at')
-    return value if value and value <= now else None
-
-
-def unavailable(db, routine):
-    db.execute("UPDATE routines SET enabled=false,revision=revision+1,project_error=%s WHERE id=%s",
-               ('Thema oder Quellen nicht mehr verfügbar. Auswahl prüfen und erneut aktivieren.', routine['id']))
-
-
 def probe(routine_id, revision, occurrence=None):
     from .rust_tools import _run
     value = dict(operation='probe', id=str(routine_id), revision=revision)
     if occurrence is not None:
         value['occurrence'] = occurrence
     return _run('routines', value, mode='routine-jobs')['task_id']
-
-
-def enqueue_evaluation(db, routine, snapshot, sources, latest, now=None):
-    destination = personal_owner({'id':routine['user_id']})
-    has_external = bool(external.selections(routine['source_ids']))
-    previous = last_evaluation(db, routine)
-    review = review_due(routine, now or datetime.now(timezone.utc))
-    if previous and previous['state'] == 'completed' and previous['watch_snapshot'] == snapshot and not review:
-        db.execute("UPDATE routines SET last_event=%s WHERE id=%s", (latest, routine['id']))
-        return
-    now = now or datetime.now(timezone.utc)
-    # Only a new source event can inherit a causal chain. A scheduled review is a new cause.
-    parent = policy.event_origin(db,latest) if previous and latest > routine["last_event"] else []
-    try:
-        origin = policy.next_origin(parent,routine["user_id"],routine["id"])
-    except policy.FeedbackLoop as error:
-        policy.pause(db,routine,str(error))
-        return
-    if review and policy.repeated_review(db,routine,snapshot,now):
-        policy.pause(db,routine,policy.REVIEW_LOOP_REASON)
-        return
-    resume = policy.burst_resume(db,routine["id"],now)
-    if resume:
-        from .routines import quiet_until
-        db.execute("UPDATE routines SET next_run=%s,project_error=%s WHERE id=%s",
-                   (quiet_until(routine,resume) or resume,policy.BURST_REASON,routine['id']))
-        return
-    budget = policy.for_review(budget_status(db,routine["user_id"],lock=True),routine,now)
-    if not budget["remaining"]:
-        policy.defer(db,routine,budget,now)
-        return
-    task_id = uuid4()
-    import hashlib
-    version = hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()[:32] if has_external else str(latest)
-    occurrence = f"watch:{routine['id']}:{routine['revision']}:{version}"
-    if review:
-        occurrence += ':review:' + review.isoformat()
-    elif previous and previous['state'] in ('failed', 'interrupted') and previous['watch_snapshot'] == snapshot:
-        base, separator, attempt = previous['idempotency_key'].partition(':retry:')
-        attempt = int(attempt) if separator else 1
-        if attempt >= MAX_EVALUATION_ATTEMPTS:
-            db.execute('UPDATE routines SET project_error=%s,last_event=%s WHERE id=%s',
-                       ('Prüfung nach drei Versuchen nicht abgeschlossen. Lumen prüft bei einer Quellenänderung oder nach erneutem Aktivieren weiter.', latest, routine['id']))
-            return
-        occurrence = base + ':retry:' + str(attempt + 1)
-        review = previous['watch_review_at']
-    inserted = db.execute(
-        """INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,idempotency_key,request_hash,
-        routine_id,routine_revision,context_ids,conversation_id,watch_snapshot,watch_review_at,tools_enabled)
-        VALUES(%s,%s,%s,'Lumen Mitdenken',%s,'assistant',%s,%s,%s,%s,%s,%s,%s,%s,%s)
-        ON CONFLICT(actor_id,idempotency_key) DO NOTHING RETURNING id""",
-        (
-            task_id,
-            destination,
-            routine["user_id"],
-            routine["prompt"],
-            occurrence,
-            occurrence,
-            routine["id"],
-            routine["revision"],
-            Jsonb([str(s["id"]) for s in sources if s["kind"] == "note"]),
-            task_id,
-            Jsonb(snapshot),
-            review,
-            bool((routine.get('preparation') or {}).get('mail_drafts') or (routine.get('preparation') or {}).get('note_collection') is not None),
-        ),
-    ).fetchone()
-    if inserted:
-        policy.bind_task(db,task_id,origin)
-        db.execute("INSERT INTO outbox(task_id) VALUES(%s)", (task_id,))
-        if review:
-            db.execute('UPDATE routines SET next_review_at=NULL WHERE id=%s AND next_review_at=%s', (routine['id'], review))
-    db.execute("UPDATE routines SET last_event=%s,project_error='' WHERE id=%s", (latest, routine["id"]))
-
-
-def last_evaluation(db, routine):
-    return db.execute('''SELECT state,watch_snapshot,watch_review_at,idempotency_key FROM tasks
-        WHERE routine_id=%s AND routine_revision=%s ORDER BY created DESC,id DESC LIMIT 1''',
-        (routine['id'], routine['revision'])).fetchone()
 
 
 class Evidence(BaseModel):

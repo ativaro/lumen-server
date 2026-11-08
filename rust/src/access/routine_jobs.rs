@@ -49,6 +49,27 @@ pub(crate) struct RoutineSchedule {
 }
 
 impl RequestTransaction {
+    pub(crate) async fn pause_revoked_project_routine(
+        &mut self,
+        id: Uuid,
+        revision: i32,
+    ) -> Result<bool, Error> {
+        if self.session.device != Device::Worker {
+            return Err(Error::Scope);
+        }
+        let actor = self.session.id;
+        // Revocation hides the routine from RLS; the worker may only disable its own exact revision.
+        sqlx::query("RESET ROLE").execute(self.connection()).await?;
+        let result = sqlx::query("UPDATE routines r SET enabled=false,revision=revision+1,next_review_at=NULL,project_error='Thema oder Quellen nicht mehr verfügbar. Auswahl prüfen und erneut aktivieren.' WHERE r.id=$1 AND r.revision=$2 AND r.user_id=$3 AND r.enabled AND r.project_id IS NOT NULL AND (r.watch_project OR r.project_item_id IS NOT NULL) AND NOT EXISTS(SELECT 1 FROM project_collections p LEFT JOIN project_collection_members m ON m.project_id=p.id AND m.user_id=$3 WHERE p.id=r.project_id AND (p.owner_id=$3 OR m.role IN ('manager','editor')))")
+            .bind(id).bind(revision).bind(actor).execute(self.connection()).await;
+        let restored = sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(self.connection())
+            .await;
+        let result = result?;
+        restored?;
+        Ok(result.rows_affected() > 0)
+    }
+
     pub(crate) async fn enqueue_routine_capture(
         &mut self,
         id: Uuid,

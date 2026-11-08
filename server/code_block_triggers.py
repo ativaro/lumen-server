@@ -248,7 +248,7 @@ def dispatch(db,item,row,user,now):
     if kind=='folder':sources.folder_binding(db,source)
     if db.execute("SELECT 1 FROM code_block_runs WHERE entry_id=%s AND state NOT IN ('completed','cancelled')",(item['id'],)).fetchone():return
     if kind != 'clock':
-        resume = policy.burst_resume(db,item['id'],now,code=True)
+        resume = policy.burst_resume(db,item['id'],now)
         if resume:
             db.execute('UPDATE code_block_triggers SET next_run=%s,error=%s WHERE entry_id=%s',
                        (resume,policy.BURST_REASON,item['id']))

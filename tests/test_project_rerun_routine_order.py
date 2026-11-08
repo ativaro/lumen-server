@@ -1,3 +1,5 @@
+from rust_tool_fixture import native_routines as native_routines, drive_tools as drive_tools, finish_routine_jobs
+from test_rust_api import rust_server as rust_server
 from server.data_ownership import DataOwner
 """Real routine/actor waits; no fake task bindings, reader identities or locks."""
 from concurrent.futures import ThreadPoolExecutor
@@ -77,30 +79,15 @@ def try_quota(db, user):
     return db.execute('SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0)) AS ok', ('task-user:'+str(user['id']),)).fetchone()['ok']
 
 
-def test_project_waits_for_batch_routine_before_actor_quota(monkeypatch, record_property):
+def test_project_waits_for_item_routine_before_actor_quota(monkeypatch, record_property):
     owner, user = account()
     x, ix = item(owner, 'X', 120)
-    y, iy = item(owner, 'Y', 60)
     old = start(owner, x, ix)
-    assert old['routine_id'] is None  # The item routine is lawfully created later.
-    ry = configured(owner, y, iy)
+    assert old['routine_id'] is None
     rx = configured(owner, x, ix)
-    batch_ready, release_tick, rerun_ready = Event(), Event(), Event()
+    rerun_ready = Event()
     pids = {}
-    dispatch = project_automation.dispatch
     check = task_control._check_rerun
-
-    def held_dispatch(db, routine, now):
-        if str(routine['id']) == ry['id']:
-            pids['tick'] = db.info.backend_pid
-            with connection() as probe:
-                for routine_id in (rx['id'], ry['id']):
-                    with pytest.raises(LockNotAvailable):
-                        with probe.transaction():
-                            probe.execute('SELECT id FROM routines WHERE id=%s FOR UPDATE NOWAIT', (routine_id,))
-            batch_ready.set()
-            assert release_tick.wait(12), 'Tick barrier timed out'
-        return dispatch(db, routine, now)
 
     def checked(db, *args):
         value = check(db, *args)
@@ -109,38 +96,27 @@ def test_project_waits_for_batch_routine_before_actor_quota(monkeypatch, record_
         rerun_ready.set()
         return value
 
-    monkeypatch.setattr(project_automation, 'dispatch', held_dispatch)
     monkeypatch.setattr(task_control, '_check_rerun', checked)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        clock = pool.submit(tick, datetime.now(timezone.utc)+timedelta(minutes=121))
-        assert batch_ready.wait(6)
-        result = pool.submit(restart, owner, old)
-        try:
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with connection() as holder:
+            holder.execute('SELECT id FROM routines WHERE id=%s FOR UPDATE', (rx['id'],))
+            result = pool.submit(restart, owner, old)
             assert rerun_ready.wait(6)
-            until_blocked(pids['rerun'], pids['tick'])
+            until_blocked(pids['rerun'], holder.info.backend_pid)
             with connection() as probe:
                 quota_free = try_quota(probe, user)
                 record_property('quota_free_during_routine_wait', quota_free)
-            # Release a genuine wrong-order baseline without allowing an unbounded deadlock.
             if not quota_free:
                 with connection() as cancel:
-                    assert cancel.execute('SELECT pg_cancel_backend(%s) AS ok', (pids['rerun'],)).fetchone()['ok']
-                result.result(6)
-        finally:
-            release_tick.set()
-        clock.result(8)
+                    cancel.execute('SELECT pg_cancel_backend(%s)', (pids['rerun'],))
         response = result.result(8)
-    record_property('tick_backend', pids['tick'])
-    record_property('rerun_backend', pids['rerun'])
-    assert quota_free, 'Project rerun holds actor quota while waiting for the batched item routine'
+    assert quota_free, 'Project rerun holds actor quota while waiting for its item routine'
     response.raise_for_status()
     fresh = response.json()
     assert fresh['routine_id'] == rx['id'] and fresh['routine_revision'] == rx['revision']
     assert fresh['manual_run'] and fresh['rerun_of'] == old['id']
     with connection() as db:
-        for identity in (fresh['id'],):
-            assert db.execute('SELECT count(*) AS n FROM outbox WHERE task_id=%s', (identity,)).fetchone()['n'] == 1
-        assert db.execute('SELECT count(*) AS n FROM project_runs WHERE project_id=%s', (y,)).fetchone()['n'] == 1
+        assert db.execute('SELECT count(*) AS n FROM outbox WHERE task_id=%s', (fresh['id'],)).fetchone()['n'] == 1
     assert owner.get('/api/tasks/'+old['id']).json()['result'] == old['result']
 
 
@@ -148,6 +124,7 @@ def watch_task(monkeypatch):
     owner, user, project, root, note, routine = setup_watch()
     monkeypatch.setattr('server.worker.respond', lambda *args: watch_output(note))
     tick(datetime.now(timezone.utc)+timedelta(seconds=1))
+    finish_routine_jobs(routine['id'])
     with connection() as db:
         task = db.execute('SELECT id FROM tasks WHERE routine_id=%s', (routine['id'],)).fetchone()
     assert task

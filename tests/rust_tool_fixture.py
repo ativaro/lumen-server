@@ -29,6 +29,47 @@ def drive_tools(monkeypatch):
     return target
 
 
+@pytest.fixture(autouse=True)
+def native_routines(isolated_database, drive_tools, monkeypatch, request):
+    import sys
+    from threading import Lock
+    from server import rust_tools
+    monkeypatch.setenv("LUMEN_READER_PYTHON", str(Path(sys.prefix) / "bin/python"))
+    monkeypatch.setenv("LUMEN_READER_WORKER", str(Path(__file__).resolve().parents[1] / "server/resource_portion_worker.py"))
+    for name in ("peer", "imap_server"):
+        if name in request.fixturenames:
+            request.getfixturevalue(name)
+    from server.worker import _dispatch_queue
+    with connection() as db:
+        if not db.execute("SELECT to_regclass('procrastinate_jobs') present").fetchone()["present"]:
+            db.execute(_dispatch_queue.schema_manager.get_schema())
+    original = rust_tools._run
+    lock = Lock()
+    started = False
+    def run(name, invocation, *, mode="tool"):
+        nonlocal started
+        if mode == "routine-jobs" or name in ("lumen_project_watch_propose", "lumen_observation_propose"):
+            with lock:
+                if not started:
+                    request.getfixturevalue("rust_server")
+                    started = True
+        return original(name, invocation, mode=mode)
+    monkeypatch.setattr(rust_tools, "_run", run)
+
+
+def finish_routine_jobs(routine_id=None):
+    """Run stored source jobs through their registered callback in the isolated test database."""
+    from server.worker import capture_watch
+    with connection() as db:
+        rows = db.execute("SELECT id,args FROM procrastinate_jobs WHERE task_name='lumen.watch.capture' AND status='todo' AND (%s::text IS NULL OR args->>'routine_id'=%s) ORDER BY id", (str(routine_id) if routine_id else None, str(routine_id) if routine_id else None)).fetchall()
+    results = []
+    for row in rows:
+        results.append(capture_watch(**row['args']))
+        with connection() as db:
+            db.execute("UPDATE procrastinate_jobs SET status='succeeded' WHERE id=%s", (row['id'],))
+    return results
+
+
 def running(client, user, device=None, destination=None):
     response = client.post(
         "/api/tasks", json=dict(prompt="Synthetic file tool contract", idempotency_key=str(uuid4()))

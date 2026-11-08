@@ -1,3 +1,4 @@
+from rust_tool_fixture import native_routines as native_routines, drive_tools as drive_tools
 import json
 import pytest
 from datetime import datetime, timedelta, timezone
@@ -44,16 +45,12 @@ def setup_watch(owner=None):
 
 
 def due(routine):
-    from unittest.mock import patch
-    from server.project_watch import probe
+    from rust_tool_fixture import finish_routine_jobs
     now = datetime.now(timezone.utc)
     with connection() as db:
         db.execute("UPDATE routines SET next_run=%s WHERE id=%s", (now - timedelta(seconds=1), routine["id"]))
-    pending=[]
-    with patch('server.project_watch.schedule_probe',side_effect=lambda db,row:pending.append((str(row['id']),row['revision']))):
-        tick(now)
-    for identity,revision in pending:
-        probe(identity,revision)
+    tick(now)
+    finish_routine_jobs(routine['id'])
     with connection() as db:
         return db.execute(
             "SELECT * FROM tasks WHERE routine_id=%s ORDER BY created DESC", (routine["id"],)

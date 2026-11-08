@@ -1,8 +1,12 @@
 """Real PostgreSQL interleavings over the public Code, task and clock paths."""
+from rust_tool_fixture import native_routines as native_routines, drive_tools as drive_tools
+from test_rust_api import rust_server as rust_server
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime,timedelta,timezone
 from threading import Event
 from threading import Barrier,get_ident
+from time import monotonic, sleep
+from psycopg import sql
 from uuid import uuid4
 import pytest
 from psycopg.types.json import Jsonb
@@ -77,7 +81,39 @@ def test_real_scheduler_start_wins_before_archive_or_rebind(monkeypatch,rebind):
     with connection() as db:
         db.execute('UPDATE routines SET enabled=true,next_run=%s,code_plan=%s WHERE id=%s',(now-timedelta(minutes=1),Jsonb({'fixture':True}),clock['id']))
     change=payload(entry,definition={'routine_id':replacement['id']}) if rebind else payload(entry,archived=True)
-    _,response=interleave(monkeypatch,routines,'next_time',lambda:routines.tick(now),lambda:client.put(base,json=change))
+    routines.tick(now-timedelta(days=1))
+    # A real insert barrier holds the native clock after it has locked the library and routine.
+    with connection() as db:
+        db.execute(sql.SQL("CREATE FUNCTION test_clock_gate() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN IF NEW.routine_id={} THEN PERFORM pg_advisory_xact_lock(96249101); END IF; RETURN NEW; END $f$").format(sql.Literal(clock['id'])))
+        db.execute('CREATE TRIGGER test_clock_gate BEFORE INSERT ON tasks FOR EACH ROW EXECUTE FUNCTION test_clock_gate()')
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            with connection() as holder:
+                holder.execute('SELECT pg_advisory_xact_lock(96249101)')
+                started=pool.submit(routines.tick,now)
+                deadline=monotonic()+6
+                while True:
+                    with connection() as probe:
+                        waiting=probe.execute("SELECT pid FROM pg_locks WHERE locktype='advisory' AND objid=96249101 AND NOT granted").fetchone()
+                    if waiting:
+                        break
+                    assert monotonic()<deadline,'Native clock did not reach the insert barrier'
+                    sleep(.02)
+                changed=pool.submit(client.put,base,json=change)
+                deadline=monotonic()+6
+                while True:
+                    with connection() as probe:
+                        blocked=probe.execute('SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE %s=ANY(pg_blocking_pids(pid))) AS yes',(waiting['pid'],)).fetchone()['yes']
+                    if blocked:
+                        break
+                    assert monotonic()<deadline,'Code edit did not wait for the native clock'
+                    sleep(.02)
+            assert started.result(timeout=8)==1
+            response=changed.result(timeout=8)
+    finally:
+        with connection() as db:
+            db.execute('DROP TRIGGER test_clock_gate ON tasks')
+            db.execute('DROP FUNCTION test_clock_gate()')
     assert response.status_code==409,response.text
     current=client.get(base).json();assert not current['archived']
     assert current['definition']==entry['definition']

@@ -110,7 +110,8 @@ def enable(identity: UUID, body: Enabled, user=Depends(current_user)):
             raise HTTPException(409, "Routine inzwischen geändert. Bitte neu laden.")
         if body.enabled:
             entries=db.execute("SELECT archived FROM code_library WHERE definition->>'routine_id'=%s ORDER BY id FOR UPDATE",(str(identity),)).fetchall()
-            if any(e['archived'] for e in entries):raise HTTPException(409,'Der Code-Eintrag liegt im Papierkorb. Zuerst wiederherstellen.')
+            if any(e['archived'] for e in entries):
+                raise HTTPException(409,'Der Code-Eintrag liegt im Papierkorb. Zuerst wiederherstellen.')
             validate_sources(db, r["source_ids"], destination=r["data_owner"])
         if body.enabled and r["kind"] == "household_check":
             from .household import check_device
@@ -125,7 +126,8 @@ def enable(identity: UUID, body: Enabled, user=Depends(current_user)):
                     409, "Dienstfreigabe geändert. Bitte die Routine bearbeiten und erneut prüfen."
                 )
         next_run = next_time(r, datetime.now(timezone.utc))
-        if body.enabled and (r.get('code_plan') or {}).get('clock',{}).get('kind')=='once' and next_run is None:raise HTTPException(422,'Bitte eine zukünftige Startzeit wählen.')
+        if body.enabled and (r.get('code_plan') or {}).get('clock',{}).get('kind')=='once' and next_run is None:
+            raise HTTPException(422,'Bitte eine zukünftige Startzeit wählen.')
         db.execute(
             "UPDATE routines SET enabled=%s,next_run=%s,project_error='',revision=revision+1,last_event=(SELECT COALESCE(max(id),0) FROM events) WHERE id=%s",
             (body.enabled, next_run, identity),
@@ -163,7 +165,8 @@ def edit(identity: UUID, body: Revision, user=Depends(current_user)):
         old = db.execute("SELECT data_owner,code_plan FROM routines WHERE id=%s FOR UPDATE", (identity,)).fetchone()
         if not old:
             raise HTTPException(404, "Routine nicht gefunden.")
-        if old.get('code_plan'):raise HTTPException(409,'Diesen Ablauf unter Code & Automation bearbeiten.')
+        if old.get('code_plan'):
+            raise HTTPException(409,'Diesen Ablauf unter Code & Automation bearbeiten.')
         storage = old["data_owner"]
         access(user, storage, True)
         check_private_sources(body.kind, storage, user["id"])
@@ -285,107 +288,11 @@ def quiet_until(r, now):
 
 
 def tick(now=None):
-    now = now or datetime.now(timezone.utc)
-    with connection() as db:
-        if not db.execute("SELECT pg_try_advisory_xact_lock(86249003) AS ok").fetchone()["ok"]:
-            return
-        rows = db.execute(
-            """SELECT r.* FROM routines r JOIN users u ON u.id=r.user_id
-            WHERE r.enabled AND u.active AND lumen_data_actor_role(r.data_owner,r.user_id) IN ('manager','editor') AND r.next_run<=%s ORDER BY r.next_run FOR UPDATE OF r SKIP LOCKED LIMIT 20""",
-            (now,),
-        ).fetchall()
-        from .project_automation import _CollectionBusy, _ProjectAdvisoryBusy
-
-        for r in rows:
-            entries=db.execute("SELECT archived FROM code_library WHERE owner_id=%s AND definition->>'routine_id'=%s ORDER BY id FOR UPDATE",(r['user_id'],str(r['id']))).fetchall()
-            if any(e['archived'] for e in entries):
-                db.execute('UPDATE routines SET enabled=false,revision=revision+1 WHERE id=%s',(r['id'],));continue
-            # A busy collection must restore the due time and newly acquired project lock together.
-            try:
-                with db.transaction():
-                    db.execute("UPDATE routines SET next_run=%s WHERE id=%s", (next_time(r, now), r["id"]))
-                    wake = quiet_until(r, now)
-                    if wake:
-                        db.execute("UPDATE routines SET next_run=%s WHERE id=%s", (wake, r["id"]))
-                        continue
-                    if db.execute(
-                        "SELECT 1 FROM tasks WHERE routine_id=%s AND state IN ('queued','running')", (r["id"],)
-                    ).fetchone():
-                        continue
-                    if r["project_item_id"]:
-                        from .project_automation import dispatch
-
-                        budget = budget_status(db, r['user_id'], lock=True)
-                        if budget['remaining']:
-                            dispatch(db, r, now)
-                        else:
-                            policy.defer(db, r, budget, now)
-                        continue
-                    if r["watch_project"]:
-                        from .project_watch import dispatch
-
-                        dispatch(db, r, now)
-                        continue
-                    latest = db.execute(
-                        "SELECT COALESCE(max(e.id),0) AS n FROM events e WHERE lumen_data_actor_role(e.data_owner,%s) IS NOT NULL AND e.kind=%s",
-                        (r["user_id"], r["trigger"]),
-                    ).fetchone()["n"]
-                    if r["trigger"] not in ("interval", "schedule") and latest <= r["last_event"]:
-                        continue
-                    if r["trigger"] in ("document.changed","file.created"):
-                        resume = policy.burst_resume(db,r["id"],now)
-                        if resume:
-                            db.execute("UPDATE routines SET next_run=%s,project_error=%s WHERE id=%s",
-                                       (quiet_until(r,resume) or resume,policy.BURST_REASON,r["id"]))
-                            continue
-                    parent = policy.event_origin(db, latest) if r["trigger"] in ("document.changed","file.created") else []
-                    try:
-                        origin = policy.next_origin(parent, r["user_id"], r["id"])
-                    except policy.FeedbackLoop as error:
-                        policy.pause(db,r,str(error))
-                        continue
-                    if r["kind"] == "assistant":
-                        budget = budget_status(db, r["user_id"], lock=True)
-                        if not budget["remaining"]:
-                            policy.defer(db,r,budget,now)
-                            continue
-                    db.execute("UPDATE routines SET last_event=%s,project_error=CASE WHEN project_error=%s THEN '' ELSE project_error END WHERE id=%s", (latest,policy.BURST_REASON,r["id"]))
-                    task_id = uuid4()
-                    # One wall-clock occurrence during a repeated DST hour; overdue runs coalesce.
-                    slot = r["next_run"].astimezone(ZoneInfo(r["timezone"])).strftime("%Y-%m-%dT%H:%M")
-                    occurrence = (
-                        str(r["id"]) + ":" + (str(latest) if r["trigger"] not in ("interval", "schedule") else slot)
-                    )
-                    inserted = db.execute(
-                        """INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,idempotency_key,request_hash,routine_id,routine_revision,context_ids,conversation_id,service_refs)
-              VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(actor_id,idempotency_key) DO NOTHING RETURNING id""",
-                        (
-                            task_id,
-                            r["data_owner"],
-                            r["user_id"],
-                            r["name"],
-                            r["prompt"] or r["name"],
-                            r["kind"],
-                            occurrence,
-                            occurrence,
-                            r["id"],
-                            r["revision"],
-                            Jsonb(r["source_ids"]),
-                            task_id,
-                            Jsonb(r["service_refs"]),
-                        ),
-                    )
-                    if inserted.fetchone():
-                        policy.bind_task(db, task_id, origin)
-                        if r.get('code_plan'):
-                            db.execute("UPDATE code_library SET last_task=%s,last_used=now() WHERE owner_id=%s AND kind='automation' AND NOT archived AND definition->>'routine_id'=%s",(task_id,r['user_id'],str(r['id'])))
-                        db.execute("INSERT INTO outbox(task_id) VALUES (%s)", (task_id,))
-            except _ProjectAdvisoryBusy:
-                db.execute(
-                    "UPDATE routines SET next_run=%s WHERE id=%s", (now + timedelta(seconds=15), r["id"])
-                )
-            except _CollectionBusy:
-                continue
+    from .rust_tools import _run
+    arguments = {'operation': 'tick'}
+    if now is not None:
+        arguments['now'] = now.isoformat()
+    return _run('routines', arguments, mode='routine-jobs')['queued']
 
 
 def validate_sources(db, identities, *, destination=None):

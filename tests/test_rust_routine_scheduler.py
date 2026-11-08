@@ -16,6 +16,7 @@ from test_rust_api import rust_server as rust_server
 from test_project_watch import setup_watch
 from test_project_automation import setup, schedule
 from test_projects import collection, save
+from rust_tool_fixture import finish_routine_jobs as finish_sources
 
 
 @pytest.fixture
@@ -34,11 +35,7 @@ def clock(source_runtime, probe):
         if not db.execute("SELECT to_regclass('procrastinate_jobs') present").fetchone()["present"]:
             db.execute(_dispatch_queue.schema_manager.get_schema())
 
-    def tick(now=None):
-        arguments = {"operation": "tick"}
-        if now is not None:
-            arguments["now"] = now.isoformat()
-        return _run("routines", arguments, mode="routine-jobs")["queued"]
+    from server.routines import tick
 
     return tick
 
@@ -50,16 +47,6 @@ def jobs():
         ).fetchall()
 
 
-def finish_sources():
-    results = []
-    for job in jobs():
-        args = job["args"]
-        from server.worker import capture_watch
-
-        results.append(capture_watch(**args))
-        with connection() as db:
-            db.execute("UPDATE procrastinate_jobs SET status='succeeded' WHERE id=%s", (job["id"],))
-    return results
 
 
 def ready(client, **changes):

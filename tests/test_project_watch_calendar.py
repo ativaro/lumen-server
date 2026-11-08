@@ -1,7 +1,11 @@
+from rust_tool_fixture import native_routines as native_routines
+from rust_tool_fixture import drive_tools as drive_tools
+from test_rust_api import rust_server as rust_server
 import json
 from uuid import uuid4
 
 from server.worker import execute
+from server.db import connection
 from test_auth import account
 from test_calendar_sharing import event_body
 from test_projects import collection, save
@@ -84,16 +88,7 @@ def test_duplicate_calendar_intervals_are_not_ambiguous():
 
 
 def test_temporary_calendar_outage_keeps_the_watch_and_recovers(isolated_database, monkeypatch):
-    from fastapi import HTTPException
-    from server import calendar_shared
     client, project, url, event, routine = fixture()
-    unavailable = False
-    real_read = calendar_shared.read_events
-    def calendar(*args, **kwargs):
-        if unavailable:
-            raise HTTPException(503, 'Transient calendar test failure')
-        return real_read(*args, **kwargs)
-    monkeypatch.setattr(calendar_shared, 'read_events', calendar)
     contexts = []
     def answer(task, context, check, progress):
         check()
@@ -102,12 +97,16 @@ def test_temporary_calendar_outage_keeps_the_watch_and_recovers(isolated_databas
     monkeypatch.setattr('server.worker.respond', controlled_watch_model(answer, attention=None))
     initial = due(routine)[0]
     execute(initial['id'])
-    unavailable = True
-    assert [t['id'] for t in due(routine)] == [initial['id']]
+    with connection() as db:
+        db.execute('REVOKE SELECT ON inbox_calendar_events FROM lumen_app')
+    try:
+        assert [t['id'] for t in due(routine)] == [initial['id']]
+    finally:
+        with connection() as db:
+            db.execute('GRANT SELECT ON inbox_calendar_events TO lumen_app')
     watch = client.get('/api/projects/'+project+'/watch').json()['routine']
     assert watch['enabled'] and 'vorübergehend' in watch['project_error']
     assert len(contexts) == 1
-    unavailable = False
     updated = {key:event[key] for key in event_body()}
     updated.update(title='Termin nach Wiederherstellung', revision=event['revision'])
     client.put(url+'/events/'+event['id'],json=updated).raise_for_status()

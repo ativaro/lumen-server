@@ -1,4 +1,5 @@
 """Project observations use the actual native TLS transport and worker gateway."""
+from rust_tool_fixture import native_routines as native_routines
 import json
 from uuid import uuid4
 

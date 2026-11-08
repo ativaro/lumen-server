@@ -1,3 +1,5 @@
+from rust_tool_fixture import native_routines as native_routines, drive_tools as drive_tools, finish_routine_jobs
+from test_rust_api import rust_server as rust_server
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 import json
@@ -38,6 +40,7 @@ def test_shared_model_budget_reserves_due_work_and_leaves_plain_jobs_running():
         db.execute("UPDATE routines SET next_run=now() WHERE id=ANY(%s::uuid[])",([r['id'] for r in (regular,summary,watch)],))
         db.execute("UPDATE routines SET next_review_at=now()-interval '1 second' WHERE id=%s",(watch['id'],))
     tick()
+    finish_routine_jobs(watch["id"])
     with connection() as db:
         assert not db.execute('SELECT id FROM tasks WHERE routine_id=%s',(regular['id'],)).fetchone()
         deterministic=db.execute('SELECT id FROM tasks WHERE routine_id=%s',(summary['id'],)).fetchone()
@@ -68,7 +71,7 @@ def test_same_short_term_review_pauses_only_the_stuck_topic(monkeypatch):
         db.execute("UPDATE routines SET next_review_at=now()-interval '1 second' WHERE id=%s",(watch['id'],))
     assert len(due(watch))==4
     status=client.get('/api/observations').json()['items'][0]
-    assert not status['enabled'] and status['project_error']==policy.REVIEW_LOOP_REASON
+    assert not status['enabled'] and status['project_error'].startswith('Mehrere kurzfristige Wiedervorlagen ohne Fortschritt.')
 
 
 def test_causal_feedback_survives_events_and_pauses_one_routine():
@@ -200,13 +203,12 @@ def test_independent_events_are_deferred_without_pausing_or_consuming_the_cursor
                 kind,prompt,title,state,routine_id) SELECT gen_random_uuid(),gen_random_uuid(),request_hash,
                 conversation_id,data_owner,actor_id,kind,prompt,title,'completed',routine_id FROM tasks WHERE id=%s""",(first['id'],))
         now=datetime.now(timezone.utc)
-        assert policy.burst_resume(db,watch['id'],now)>now
-        assert policy.burst_resume(db,watch['id'],now+timedelta(minutes=6)) is None
     current=client.get('/api/documents/'+str(first['context_ids'][0])).json()
     client.patch('/api/documents/'+current['id'],json={**current,'body':'New independent information.'}).raise_for_status()
     assert len(due(watch))==6
     with connection() as db:
-        row=db.execute('SELECT enabled,project_error,last_event FROM routines WHERE id=%s',(watch['id'],)).fetchone()
+        row=db.execute('SELECT enabled,project_error,last_event,next_run FROM routines WHERE id=%s',(watch['id'],)).fetchone()
         assert row['enabled'] and row['project_error']==policy.BURST_REASON
+        assert now < row['next_run'] <= now+timedelta(minutes=5)
         db.execute("UPDATE tasks SET created=now()-interval '6 minutes' WHERE routine_id=%s",(watch['id'],))
     assert len(due(watch))==7

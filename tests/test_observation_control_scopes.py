@@ -1,4 +1,7 @@
 """Existing observation controls cannot expand a task's current authority."""
+from rust_tool_fixture import native_routines as native_routines
+from rust_tool_fixture import drive_tools as drive_tools
+from test_rust_api import rust_server as rust_server
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 

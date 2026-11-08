@@ -203,7 +203,13 @@ pub(crate) async fn query(
             "to_jsonb(documents)||jsonb_build_object('can_write',lumen_data_role(data_owner) IN ('manager','editor'))"
         }
     };
-    let rows:Vec<(Uuid,SqlJson<Value>,Option<String>)>=sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT id,{fields},CASE WHEN id=ANY($5) THEN body ELSE NULL END FROM documents WHERE {FILTER} AND id=ANY($4)")))
+    // Optional recall must not select a busy source that would later block its strict receipt.
+    let locking = if matches!(selection.shape, Shape::Prompt) {
+        " FOR SHARE SKIP LOCKED"
+    } else {
+        ""
+    };
+    let rows:Vec<(Uuid,SqlJson<Value>,Option<String>)>=sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT id,{fields},CASE WHEN id=ANY($5) THEN body ELSE NULL END FROM documents WHERE {FILTER} AND id=ANY($4){locking}")))
         .bind(kind.name()).bind(solutions).bind(owners).bind(&ids).bind(&snippets).fetch_all(tx.connection()).await?;
     if kind == Kind::Memory && crate::memory_preferences::load(tx).await? != preferences {
         return Ok(Matches {

@@ -122,6 +122,14 @@ async fn probe(
     let _publication = PUBLICATIONS.lock().await;
     let _gate = db.routine_gate().await?;
     let mut tx = db.mcp_actor(actor).await?;
+    if capture
+        .as_ref()
+        .is_err_and(|error| matches!(error.0, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND))
+        && tx.pause_revoked_project_routine(id, revision).await?
+    {
+        tx.commit().await?;
+        return Ok(None);
+    }
     // Editors lock the project/source first, then the routine. Preserve that order at publication.
     if let Ok((snapshot, _)) = &capture {
         let project = seed["project_id"]
@@ -370,42 +378,61 @@ async fn project_probe(
         return Ok(None);
     }
     let mut tx = db.mcp_actor(policy::id(seed, "user_id")?).await?;
-    let acquired: bool =
-        sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1,0))")
-            .bind(format!("project:{project}"))
-            .fetch_one(tx.connection())
-            .await?;
-    if !acquired {
-        drop(tx);
-        project_defer(db, seed, Timestamp::now() + SignedDuration::from_secs(15)).await?;
-        return Ok(None);
-    }
-    if let Err(error) =
-        sqlx::query("SELECT id FROM project_collections WHERE id=$1 FOR UPDATE NOWAIT")
-            .bind(project)
-            .execute(tx.connection())
-            .await
-    {
-        if busy(&error) {
-            drop(tx);
-            project_defer(db, seed, occurrence).await?;
-            return Ok(None);
-        }
-        return Err(error.into());
-    }
-    let access = crate::project_collections::writable(&mut tx, project).await?;
-    if access["archived"] == true {
-        return Ok(None);
-    }
     let verification = match captured {
+        Err(error) => Err(error),
         Ok(prepared) => {
-            match crate::project_runs::verify_background(&mut tx, seed, &prepared).await {
-                Ok(()) => Ok(prepared),
+            let acquired: bool =
+                sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1,0))")
+                    .bind(format!("project:{project}"))
+                    .fetch_one(tx.connection())
+                    .await?;
+            if !acquired {
+                drop(tx);
+                project_defer(db, seed, Timestamp::now() + SignedDuration::from_secs(15)).await?;
+                return Ok(None);
+            }
+            if let Err(error) =
+                sqlx::query("SELECT id FROM project_collections WHERE id=$1 FOR UPDATE NOWAIT")
+                    .bind(project)
+                    .execute(tx.connection())
+                    .await
+            {
+                if busy(&error) {
+                    drop(tx);
+                    project_defer(db, seed, occurrence).await?;
+                    return Ok(None);
+                }
+                return Err(error.into());
+            }
+            match crate::project_collections::writable(&mut tx, project).await {
                 Err(error) => Err(error),
+                Ok(access) if access["archived"] == true => Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "Eintrag oder Vorhaben ist archiviert.",
+                )),
+                Ok(_) => {
+                    match crate::project_runs::verify_background(&mut tx, seed, &prepared).await {
+                        Ok(()) => Ok(prepared),
+                        Err(error) => Err(error),
+                    }
+                }
             }
         }
-        Err(error) => Err(error),
     };
+    if verification
+        .as_ref()
+        .is_err_and(|error| matches!(error.0, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND))
+        && tx
+            .pause_revoked_project_routine(
+                id,
+                i32::try_from(seed["revision"].as_i64().ok_or_else(invalid)?)
+                    .map_err(|_| invalid())?,
+            )
+            .await?
+    {
+        tx.commit().await?;
+        return Ok(None);
+    }
     let row:Option<Json<Value>>=sqlx::query_scalar("SELECT to_jsonb(r) FROM routines r WHERE r.id=$1 AND r.revision=$2 AND r.enabled AND r.user_id=$3 AND r.project_item_id IS NOT NULL FOR UPDATE")
         .bind(id).bind(seed["revision"].as_i64().ok_or_else(invalid)?).bind(tx.session.id).fetch_optional(tx.connection()).await?;
     let Some(row) = row.map(|v| v.0) else {
@@ -441,8 +468,28 @@ async fn project_probe(
         tx.commit().await?;
         return Ok(None);
     }
-    let task =
-        crate::project_runs::publish_background(db, &mut tx, &row, prepared, occurrence).await?;
+    sqlx::query("SAVEPOINT project_publish")
+        .execute(tx.connection())
+        .await?;
+    let task = match crate::project_runs::publish_background(
+        db, &mut tx, &row, prepared, occurrence,
+    )
+    .await
+    {
+        Ok(task) => task,
+        Err(error) if !error.0.is_server_error() => {
+            sqlx::query("ROLLBACK TO SAVEPOINT project_publish")
+                .execute(tx.connection())
+                .await?;
+            policy::pause(&mut tx, &row, error.1).await?;
+            tx.commit().await?;
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
+    sqlx::query("RELEASE SAVEPOINT project_publish")
+        .execute(tx.connection())
+        .await?;
     let origin = policy::origin(&[], tx.session.id, id).map_err(|_| invalid())?;
     policy::bind(&mut tx, task, &origin).await?;
     sqlx::query("UPDATE routines SET project_error='' WHERE id=$1")

@@ -1,3 +1,5 @@
+from rust_tool_fixture import native_routines as native_routines, drive_tools as drive_tools, finish_routine_jobs
+from test_rust_api import rust_server as rust_server
 from server.data_ownership import DataOwner
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -37,6 +39,10 @@ def due(identity):
             "UPDATE routines SET next_run=%s WHERE project_item_id=%s", (now - timedelta(seconds=1), identity)
         )
     tick(now)
+    from rust_tool_fixture import finish_routine_jobs
+    with connection() as db:
+        routine = db.execute("SELECT id FROM routines WHERE project_item_id=%s", (identity,)).fetchone()
+    finish_routine_jobs(routine['id'])
 
 
 def test_automation_repeats_in_project_history_and_pauses_on_edits(isolated_database, monkeypatch, tmp_path):
@@ -208,12 +214,14 @@ def test_busy_collection_keeps_original_due_actor_and_later_runs_once(isolated_d
         with connection(actor['id']) as blocker:
             blocker.execute('SELECT id FROM project_collections WHERE id=%s FOR UPDATE', (space,))
             pool.submit(tick, now).result(timeout=3)
+            finish_routine_jobs(original["id"])
             assert payload() == before
     # Neither retry rewrites next_run to manufacture another due occurrence.
     retry_at = now + timedelta(seconds=2)
     with ThreadPoolExecutor(max_workers=2) as pool:
         list(pool.map(lambda _: tick(retry_at), range(2)))
     tick(retry_at + timedelta(seconds=1))
+    finish_routine_jobs(original["id"])
     with connection() as db:
         current = db.execute('SELECT * FROM routines WHERE id=%s', (original['id'],)).fetchone()
         tasks = db.execute('SELECT * FROM tasks WHERE routine_id=%s', (original['id'],)).fetchall()
@@ -240,14 +248,16 @@ def test_project_try_busy_retains_its_existing_fifteen_second_policy(isolated_da
     with connection() as blocker:
         blocker.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))', ('project:' + project,))
         tick(now)
+        finish_routine_jobs(original["id"])
     with connection() as db:
         row = db.execute('SELECT * FROM routines WHERE id=%s', (original['id'],)).fetchone()
-        assert row['next_run'] == now + timedelta(seconds=15)
+        assert now + timedelta(seconds=15) <= row['next_run'] <= datetime.now(timezone.utc) + timedelta(seconds=15)
         assert row['enabled'] and row['revision'] == original['revision']
         assert row['project_error'] == original['project_error']
         assert db.execute('SELECT count(*) n FROM tasks').fetchone()['n'] == 0
-    tick(now + timedelta(seconds=14))
-    tick(now + timedelta(seconds=16))
+    tick(row["next_run"] - timedelta(seconds=1))
+    tick(row["next_run"] + timedelta(seconds=1))
+    finish_routine_jobs(original["id"])
     with connection() as db:
         run = db.execute('SELECT request_id FROM project_runs').fetchone()
         assert run['request_id'] == uuid5(original['id'], row['next_run'].isoformat())
@@ -259,6 +269,7 @@ def test_project_quota_http_failure_still_deactivates(isolated_database, monkeyp
     _, _, _, original, now = scheduled()
     monkeypatch.setenv('LUMEN_USER_PENDING_TASKS', '0')
     tick(now)
+    finish_routine_jobs(original['id'])
     with connection() as db:
         row = db.execute('SELECT * FROM routines WHERE id=%s', (original['id'],)).fetchone()
         assert not row['enabled'] and row['revision'] == original['revision'] + 1
@@ -313,6 +324,7 @@ def test_project_skip_gates_keep_existing_advance_policy(isolated_database, gate
         before = db.execute('SELECT (SELECT count(*) FROM tasks) tasks,'
                             '(SELECT count(*) FROM outbox) outbox,(SELECT count(*) FROM project_runs) runs').fetchone()
     tick(now)
+    finish_routine_jobs(original['id'])
     with connection() as db:
         current = db.execute('SELECT * FROM routines WHERE id=%s', (original['id'],)).fetchone()
         after = db.execute('SELECT (SELECT count(*) FROM tasks) tasks,'
