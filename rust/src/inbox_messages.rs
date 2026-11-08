@@ -1,0 +1,287 @@
+//! Private cached mail metadata remains useful without disclosing any login material.
+use crate::{
+    access::{Database, RequestTransaction, Scope},
+    api::{ApiError, invalid},
+};
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+    http::{HeaderMap, Method, StatusCode, Uri},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::types::Json as SqlJson;
+use uuid::Uuid;
+
+pub(crate) async fn account(tx: &mut RequestTransaction, id: Uuid) -> Result<(), ApiError> {
+    sqlx::query("SELECT lumen_lock_inbox_task($1)")
+        .bind(crate::task_read::device(tx))
+        .execute(tx.connection())
+        .await
+        .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
+    let exists:Option<Uuid>=sqlx::query_scalar("SELECT id FROM mail_accounts WHERE id=$1 AND user_id=lumen_uid() AND NOT revoked FOR SHARE").bind(id).fetch_optional(tx.connection()).await?;
+    exists.ok_or(ApiError(StatusCode::NOT_FOUND, "Mailkonto nicht gefunden."))?;
+    Ok(())
+}
+pub(crate) async fn reference(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    write: bool,
+) -> Result<Value, ApiError> {
+    let selected: Option<Uuid> =
+        sqlx::query_scalar("SELECT account_id FROM inbox_message_states WHERE id=$1")
+            .bind(id)
+            .fetch_optional(tx.connection())
+            .await?;
+    account(
+        tx,
+        selected.ok_or(ApiError(
+            StatusCode::NOT_FOUND,
+            "Originalnachricht nicht gefunden.",
+        ))?,
+    )
+    .await?;
+    let query = if write {
+        "SELECT to_jsonb(m) FROM inbox_message_states m WHERE id=$1 FOR UPDATE"
+    } else {
+        "SELECT to_jsonb(m) FROM inbox_message_states m WHERE id=$1 FOR SHARE"
+    };
+    let row: SqlJson<Value> = sqlx::query_scalar(query)
+        .bind(id)
+        .fetch_optional(tx.connection())
+        .await?
+        .ok_or(ApiError(
+            StatusCode::NOT_FOUND,
+            "Originalnachricht nicht gefunden.",
+        ))?;
+    crate::inbox_sync::valid_reference(tx, id).await?;
+    Ok(row.0)
+}
+pub(crate) fn metadata(row: Value) -> Result<Value, ApiError> {
+    let row = crate::drive::public_row(SqlJson(row));
+    let mut result = row["metadata"].as_object().ok_or_else(invalid)?.clone();
+    for (key, source) in [
+        ("reference_id", "id"),
+        ("account_id", "account_id"),
+        ("folder", "folder"),
+        ("uid", "uid"),
+        ("favorite", "favorite"),
+        ("snoozed_until", "snoozed_until"),
+        ("followup_at", "followup_at"),
+        ("wait_for_reply", "wait_for_reply"),
+        ("reference_revision", "revision"),
+    ] {
+        result.insert(key.into(), row[source].clone());
+    }
+    result.insert(
+        "validity".into(),
+        json!(row["validity"].as_i64().ok_or_else(invalid)?.to_string()),
+    );
+    Ok(Value::Object(result))
+}
+async fn begin(
+    db: &Database,
+    headers: &HeaderMap,
+    uri: &Uri,
+) -> Result<RequestTransaction, ApiError> {
+    crate::api::reject_retired_scope(uri)?;
+    Ok(db
+        .begin(headers, &Method::GET, Scope::Area("inbox"))
+        .await?)
+}
+pub(crate) async fn read_reference(
+    State(db): State<Database>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = begin(&db, &headers, &uri).await?;
+    let result = metadata(reference(&mut tx, id, false).await?)?;
+    tx.commit().await?;
+    Ok(Json(result))
+}
+pub(crate) async fn read(
+    State(db): State<Database>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = begin(&db, &headers, &uri).await?;
+    let selected = reference(&mut tx, id, false).await?;
+    tx.commit().await?;
+    let account = selected["account_id"]
+        .as_str()
+        .and_then(|v| v.parse::<Uuid>().ok())
+        .ok_or_else(invalid)?;
+    let page = crate::mail_transport::MessagePage {
+        folder: selected["folder"].as_str().ok_or_else(invalid)?.to_owned(),
+        uid: selected["uid"]
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or_else(invalid)?,
+        validity: selected["validity"]
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or_else(invalid)?,
+    };
+    let (mut tx, _, mut result) = crate::mail_folders::request(
+        &db,
+        &headers,
+        account,
+        crate::mail_folders::Read::Message(page),
+    )
+    .await?;
+    crate::mail_messages::remember(&mut tx, account, std::slice::from_mut(&mut result)).await?;
+    tx.commit().await?;
+    Ok(Json(result))
+}
+#[derive(Deserialize)]
+pub(crate) struct Organization {
+    view: String,
+    after: Option<Uuid>,
+    label: Option<String>,
+}
+pub(crate) async fn organized(
+    State(db): State<Database>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(query): Query<Organization>,
+) -> Result<Json<Value>, ApiError> {
+    if !matches!(
+        query.view.as_str(),
+        "favorites" | "later" | "waiting" | "label"
+    ) {
+        return Err(invalid());
+    }
+    if query
+        .label
+        .as_ref()
+        .is_some_and(|s| s.chars().count() > 100)
+        || (query.view == "label" && query.label.as_ref().is_none_or(|s| s.is_empty()))
+    {
+        return Err(invalid());
+    }
+    let mut tx = begin(&db, &headers, &uri).await?;
+    sqlx::query("SELECT lumen_lock_inbox_task($1)")
+        .bind(crate::task_read::device(&tx))
+        .execute(tx.connection())
+        .await
+        .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
+    let mut rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(m) FROM inbox_message_states m JOIN mail_accounts a ON a.id=m.account_id WHERE NOT a.revoked AND CASE $2::text WHEN 'favorites' THEN m.favorite WHEN 'later' THEN m.snoozed_until IS NOT NULL WHEN 'waiting' THEN m.wait_for_reply WHEN 'label' THEN coalesce(m.metadata->'labels','[]'::jsonb) ? $3::text ELSE false END AND ($1::uuid IS NULL OR m.id>$1) ORDER BY m.id LIMIT 201")
+        .bind(query.after).bind(query.view).bind(query.label).fetch_all(tx.connection()).await?;
+    let next = if rows.len() > 200 {
+        Some(rows[199].0["id"].clone())
+    } else {
+        None
+    };
+    rows.truncate(200);
+    let items = rows
+        .into_iter()
+        .map(|v| metadata(v.0))
+        .collect::<Result<Vec<_>, _>>()?;
+    tx.commit().await?;
+    Ok(Json(json!({"items":items,"next":next})))
+}
+#[derive(Deserialize)]
+pub(crate) struct Labels {
+    account: Option<Uuid>,
+}
+pub(crate) async fn labels(
+    State(db): State<Database>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(query): Query<Labels>,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = begin(&db, &headers, &uri).await?;
+    sqlx::query("SELECT lumen_lock_inbox_task($1)")
+        .bind(crate::task_read::device(&tx))
+        .execute(tx.connection())
+        .await
+        .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
+    if let Some(id) = query.account {
+        account(&mut tx, id).await?;
+    }
+    let mut rows:Vec<(String,i64)>=sqlx::query_as("SELECT label,count(*) FROM inbox_message_states m JOIN mail_accounts a ON a.id=m.account_id CROSS JOIN LATERAL jsonb_array_elements_text(m.metadata->'labels') label WHERE NOT a.revoked AND ($1::uuid IS NULL OR m.account_id=$1) GROUP BY label ORDER BY label LIMIT 201").bind(query.account).fetch_all(tx.connection()).await?;
+    let limited = rows.len() > 200;
+    rows.truncate(200);
+    tx.commit().await?;
+    Ok(Json(
+        json!({"items":rows.into_iter().map(|(name,count)|json!({"name":name,"count":count})).collect::<Vec<_>>(),"limited":limited}),
+    ))
+}
+
+fn sent_time(value: &Value) -> i128 {
+    let Some(raw) = value.as_str() else { return 0 };
+    if let Ok(time) = raw.parse::<jiff::Timestamp>() {
+        return time.as_nanosecond();
+    }
+    if let Ok(time) = raw.parse::<jiff::civil::DateTime>()
+        && let Ok(zone) = jiff::tz::TimeZone::try_system()
+        && let Ok(time) = zone.to_timestamp(time)
+    {
+        return time.as_nanosecond();
+    }
+    mail_parser::DateTime::parse_rfc822(raw)
+        .map(|time| i128::from(time.to_timestamp()) * 1_000_000_000)
+        .unwrap_or(0)
+}
+pub(crate) async fn thread(
+    State(db): State<Database>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = begin(&db, &headers, &uri).await?;
+    let selected = reference(&mut tx, id, false).await?;
+    let account = selected["account_id"]
+        .as_str()
+        .and_then(|v| v.parse::<Uuid>().ok())
+        .ok_or_else(invalid)?;
+    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar(r#"
+          WITH RECURSIVE snapshots AS MATERIALIZED (
+            SELECT account_id,folder,validity,checked_at,uids || '{}'::jsonb AS uids
+            FROM inbox_sync_folders WHERE account_id=$1
+          ), source AS MATERIALIZED (
+            SELECT m.id,m.metadata||jsonb_build_object('reference_id',m.id,'account_id',m.account_id,
+              'folder',m.folder,'uid',m.uid,'validity',m.validity::text,'reference_revision',m.revision) AS item,
+              ARRAY(SELECT r[1] FROM regexp_matches(concat_ws(' ',m.metadata->>'message_id',m.metadata->>'in_reply_to',m.metadata->>'references'),
+                '(<[^<>[:space:]]+@[^<>[:space:]]+>)','g') r)||ARRAY['source:'||m.id::text] AS links
+            FROM inbox_message_states m LEFT JOIN snapshots snap ON snap.account_id=m.account_id AND snap.folder=m.folder
+            LEFT JOIN inbox_sync_state sync ON sync.account_id=m.account_id
+            WHERE m.account_id=$1 AND (
+              m.updated>coalesce(snap.checked_at,'infinity'::timestamptz)
+              OR (((snap.validity IS NULL AND snap.checked_at IS NULL) OR snap.validity=m.validity)
+              AND (snap.uids IS NULL OR snap.uids ? m.uid::text))
+            ) AND (sync.discovered IS NULL OR sync.folders_truncated OR snap.folder IS NOT NULL)
+            UNION ALL
+            SELECT d.id,jsonb_build_object('reference_id',d.id,'draft_id',d.id,'account_id',d.account_id,
+              'subject',d.subject,'sender',a.address,'to',(SELECT string_agg(value,', ') FROM jsonb_array_elements_text(d.recipients)),'sent',coalesce(d.started,d.created)::text,
+              'state',d.state,'message_id','<'||d.id::text||'@lumen.invalid>'),
+              ARRAY(SELECT r[1] FROM regexp_matches(concat_ws(' ',d.details->>'in_reply_to',d.details->>'references'),
+                '(<[^<>[:space:]]+@[^<>[:space:]]+>)','g') r)||ARRAY['<'||d.id::text||'@lumen.invalid>','source:'||(d.details->>'source_id')]
+            FROM mail_drafts d JOIN mail_accounts a ON a.id=d.account_id
+            WHERE d.account_id=$1 AND d.state IN ('accepted','uncertain')
+          ), linked AS (
+            SELECT id,links FROM source WHERE id=$2
+            UNION
+            SELECT s.id,s.links FROM source s JOIN linked l ON s.links&&l.links
+          )
+          SELECT item FROM (
+          SELECT DISTINCT ON(coalesce(nullif(s.item->>'message_id',''),s.id::text)) s.id,s.item
+          FROM source s JOIN linked l ON l.id=s.id
+          ORDER BY coalesce(nullif(s.item->>'message_id',''),s.id::text),(s.id=$2) DESC,(s.item ? 'draft_id'),s.id
+          ) unique_messages ORDER BY (id=$2) DESC,id LIMIT 101
+        "#).bind(account).bind(id).fetch_all(tx.connection()).await?;
+    let truncated = rows.len() > 100;
+    let mut items = rows.into_iter().take(100).map(|v| v.0).collect::<Vec<_>>();
+    items.sort_by(|a, b| {
+        sent_time(&a["sent"])
+            .cmp(&sent_time(&b["sent"]))
+            .then_with(|| a["reference_id"].as_str().cmp(&b["reference_id"].as_str()))
+    });
+    let sync = crate::inbox_sync::public(&mut tx, account).await?;
+    tx.commit().await?;
+    Ok(Json(
+        json!({"items":items,"truncated":truncated,"coverage":if sync["complete"]==true {"complete"} else {"known_headers"}}),
+    ))
+}

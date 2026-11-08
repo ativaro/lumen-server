@@ -424,6 +424,26 @@ pub fn router(database: Database) -> Router {
             get(crate::mcp_vault::status).head(not_allowed),
         )
         .route(
+            "/api/inbox/messages/{id}/thread",
+            get(crate::inbox_messages::thread).head(not_allowed),
+        )
+        .route(
+            "/api/inbox/messages/{id}/reference",
+            get(crate::inbox_messages::read_reference).head(not_allowed),
+        )
+        .route(
+            "/api/inbox/messages/{id}",
+            get(crate::inbox_messages::read).head(not_allowed),
+        )
+        .route(
+            "/api/inbox/organized",
+            get(crate::inbox_messages::organized).head(not_allowed),
+        )
+        .route(
+            "/api/inbox/labels",
+            get(crate::inbox_messages::labels).head(not_allowed),
+        )
+        .route(
             "/api/inbox/messages/actions",
             axum::routing::post(crate::mail_actions::action),
         )

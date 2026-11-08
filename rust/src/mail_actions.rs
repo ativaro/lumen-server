@@ -69,26 +69,13 @@ fn fingerprint(body: &Action) -> Result<String, ApiError> {
         .collect())
 }
 pub(crate) async fn reference(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
-    let row: SqlJson<Value> =
-        sqlx::query_scalar("SELECT to_jsonb(m) FROM inbox_message_states m WHERE id=$1")
-            .bind(id)
-            .fetch_optional(tx.connection())
-            .await?
-            .ok_or(ApiError(
-                StatusCode::NOT_FOUND,
-                "Originalnachricht nicht gefunden.",
-            ))?;
-    let account = row.0["account_id"]
+    let row = crate::inbox_messages::reference(tx, id, true).await?;
+    let account = row["account_id"]
         .as_str()
         .and_then(|v| v.parse::<Uuid>().ok())
         .ok_or_else(invalid)?;
     crate::mail_folders::state(tx, account).await?;
-    let current: SqlJson<Value> =
-        sqlx::query_scalar("SELECT to_jsonb(m) FROM inbox_message_states m WHERE id=$1 FOR UPDATE")
-            .bind(id)
-            .fetch_one(tx.connection())
-            .await?;
-    Ok(current.0)
+    Ok(row)
 }
 pub(crate) async fn cached(
     tx: &mut RequestTransaction,

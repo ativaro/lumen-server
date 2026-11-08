@@ -36,10 +36,34 @@ async fn account(
     }
     Ok(tx)
 }
-async fn public(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
+pub(crate) async fn public(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
     let value: SqlJson<Value> = sqlx::query_scalar("SELECT jsonb_build_object('revision',coalesce(s.revision,0),'folders_total',coalesce(jsonb_array_length(s.folders),0),'folders_done',c.n,'complete',coalesce(s.discovered IS NOT NULL AND c.n=jsonb_array_length(s.folders) AND NOT s.folders_truncated AND s.last_error='',false),'limited',coalesce(s.folders_truncated,false),'error',coalesce(s.last_error,''),'updated',s.discovered,'requested',coalesce(s.requested,false)) FROM (SELECT $1::uuid id) a LEFT JOIN inbox_sync_state s ON s.account_id=a.id CROSS JOIN LATERAL (SELECT count(*) n FROM inbox_sync_folders f WHERE f.account_id=s.account_id AND f.complete AND EXISTS(SELECT 1 FROM jsonb_array_elements(s.folders) v WHERE v->>'id'=f.folder)) c")
         .bind(id).fetch_one(tx.connection()).await?;
     Ok(crate::drive::public_row(value))
+}
+
+pub(crate) async fn valid_reference(tx: &mut RequestTransaction, id: Uuid) -> Result<(), ApiError> {
+    let state:(bool,bool,bool)=sqlx::query_as("SELECT EXISTS(SELECT 1 FROM inbox_sync_state s WHERE s.account_id=m.account_id AND s.discovered IS NOT NULL AND NOT s.folders_truncated AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(s.folders) f WHERE f->>'id'=m.folder)),EXISTS(SELECT 1 FROM inbox_sync_folders s WHERE s.account_id=m.account_id AND s.folder=m.folder AND (s.validity IS NOT NULL OR s.checked_at IS NOT NULL) AND NOT coalesce(m.updated>s.checked_at,false) AND s.validity IS DISTINCT FROM m.validity),EXISTS(SELECT 1 FROM inbox_sync_folders s WHERE s.account_id=m.account_id AND s.folder=m.folder AND (s.validity IS NOT NULL OR s.checked_at IS NOT NULL) AND NOT coalesce(m.updated>s.checked_at,false) AND s.uids IS NOT NULL AND NOT(s.uids ? m.uid::text)) FROM inbox_message_states m WHERE id=$1")
+        .bind(id).fetch_one(tx.connection()).await?;
+    if state.0 {
+        return Err(ApiError(
+            axum::http::StatusCode::NOT_FOUND,
+            "Dieser Mailordner ist nicht mehr vorhanden.",
+        ));
+    }
+    if state.1 {
+        return Err(ApiError(
+            axum::http::StatusCode::CONFLICT,
+            "Der Mailordner wurde erneuert. Bitte die Nachrichtenliste aktualisieren.",
+        ));
+    }
+    if state.2 {
+        return Err(ApiError(
+            axum::http::StatusCode::NOT_FOUND,
+            "Diese Nachricht ist nicht mehr im Postfach vorhanden.",
+        ));
+    }
+    Ok(())
 }
 #[derive(Deserialize)]
 pub(crate) struct Page {

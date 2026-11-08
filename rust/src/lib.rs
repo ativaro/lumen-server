@@ -48,6 +48,7 @@ mod file_upload;
 pub mod file_write;
 mod inbox_accounts;
 mod inbox_identity;
+mod inbox_messages;
 mod inbox_metadata;
 mod inbox_oauth;
 mod inbox_oauth_confirm;
