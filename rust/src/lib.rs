@@ -225,6 +225,7 @@ mod project_findings;
 mod project_watch;
 mod project_watch_sources;
 mod service_access;
+mod service_calls;
 mod service_config;
 
 mod project_question;

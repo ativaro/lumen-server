@@ -73,6 +73,22 @@ pub fn router(database: Database) -> Router {
             axum::routing::delete(crate::service_access::revoke),
         )
         .route(
+            "/api/services/{id}/calls",
+            axum::routing::post(crate::service_calls::propose),
+        )
+        .route(
+            "/api/services/calls",
+            get(crate::service_calls::list).head(not_allowed),
+        )
+        .route(
+            "/api/services/calls/{id}/approve",
+            axum::routing::post(crate::service_calls::approve),
+        )
+        .route(
+            "/api/services/calls/{id}/decline",
+            axum::routing::post(crate::service_calls::decline),
+        )
+        .route(
             "/api/notifications/{id}/reply",
             axum::routing::post(crate::notification_actions::reply),
         )

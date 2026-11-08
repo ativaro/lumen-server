@@ -53,7 +53,7 @@ async fn receiver(db: &Database, headers: &HeaderMap) -> Result<RequestTransacti
 async fn call(tx: &mut RequestTransaction, task: Uuid, id: Uuid) -> Result<Value, ApiError> {
     Ok(sqlx::query_scalar::<_,SqlJson<Value>>("SELECT to_jsonb(c)||jsonb_build_object('valid',expires>clock_timestamp()) FROM service_calls c WHERE id=$1 AND task_id=$2 AND user_id=lumen_uid() FOR UPDATE").bind(id).bind(task).fetch_optional(tx.connection()).await?.ok_or_else(missing)?.0)
 }
-async fn authorize(
+pub(crate) async fn authorize(
     db: &Database,
     tx: &mut RequestTransaction,
     task: Uuid,
@@ -100,7 +100,7 @@ async fn authorize(
     Ok(cfg)
 }
 
-fn public(mut call: Value) -> Value {
+pub(crate) fn public(mut call: Value) -> Value {
     call.as_object_mut()
         .expect("stored service call")
         .remove("valid");
@@ -150,13 +150,16 @@ pub(crate) async fn reply(
             Ok((status,value))=>(if (200..300).contains(&status){"completed"}else if read {"failed"}else{"uncertain"},Some(i32::from(status)),value),
             Err(_)=>(if read {"failed"}else{"uncertain"},None,Value::Null),
         };
-        let result=db.settle_service_call(actor,id,task,state,status,value).await?;
+        let result=db.settle_service_call(actor,id,Some(task),state,status,value).await?;
         receiver(&db,&headers).await?.commit().await?;
         Ok(Json(public(result)))
     }).await
 }
 
 pub(crate) async fn resume(tx: &mut RequestTransaction, call: &Value) -> Result<(), ApiError> {
+    if call["task_id"].is_null() {
+        return Ok(());
+    }
     let task = identity(&call["task_id"])?;
     let updated:Option<SqlJson<Value>>=sqlx::query_scalar("UPDATE tasks SET state='queued',generation=generation+1,revision=revision+1,lease_until=NULL,updated=now() WHERE id=$1 AND actor_id=lumen_uid() AND state='waiting_approval' AND generation=$2 RETURNING to_jsonb(tasks)").bind(task).bind(call["task_generation"].as_i64().and_then(|v|i32::try_from(v).ok()).ok_or_else(changed)?).fetch_optional(tx.connection()).await?;
     if let Some(SqlJson(row)) = updated {
@@ -175,7 +178,7 @@ pub(crate) async fn resume(tx: &mut RequestTransaction, call: &Value) -> Result<
     Ok(())
 }
 
-fn secrets(cfg: &Value) -> Result<Vec<String>, ApiError> {
+pub(crate) fn secrets(cfg: &Value) -> Result<Vec<String>, ApiError> {
     let token = cfg["token_secret"].as_str().ok_or_else(invalid)?;
     let id = cfg["token_id"].as_str().ok_or_else(invalid)?;
     let combined = format!("{id}:{token}");
@@ -222,7 +225,7 @@ fn redact(text: &str, secrets: &[String]) -> String {
     }
     result
 }
-fn clean(value: Value, secrets: &[String]) -> Value {
+pub(crate) fn clean(value: Value, secrets: &[String]) -> Value {
     match value {
         Value::String(s) => json!(redact(&s, secrets)),
         Value::Array(items) => Value::Array(items.into_iter().map(|v| clean(v, secrets)).collect()),
@@ -235,7 +238,7 @@ fn clean(value: Value, secrets: &[String]) -> Value {
         other => other,
     }
 }
-async fn send(cfg: &Value, call: &Value) -> Result<(u16, Value), ApiError> {
+pub(crate) async fn send(cfg: &Value, call: &Value) -> Result<(u16, Value), ApiError> {
     let op = cfg["operations"]
         .as_array()
         .and_then(|ops| ops.iter().find(|op| op["id"] == call["operation"]))
