@@ -24,6 +24,15 @@
  handle @code_stream {
   reverse_proxy lumen-proxy-api:8000
  }
+ @native_calendar {
+  path /api/calendar/* /api/inbox/preferences/calendar
+ }
+ handle @native_calendar {
+  request_body {
+   max_size 2MB
+  }
+  reverse_proxy lumen-proxy-api:8090
+ }
  @native_inbox_get {
   method GET
   path_regexp native_inbox_get ^(/api/inbox/accounts|/api/inbox/accounts/[^/]+/folders|/api/inbox/accounts/[^/]+/messages|/api/inbox/accounts/[^/]+/messages/[^/]+|/api/inbox/accounts/[^/]+/messages/[^/]+/attachments/[^/]+|/api/inbox/accounts/[^/]+/search|/api/inbox/accounts/[^/]+/settings|/api/inbox/accounts/[^/]+/sync|/api/inbox/destinations|/api/inbox/drafts|/api/inbox/drafts/[^/]+|/api/inbox/drafts/[^/]+/attachments/[^/]+|/api/inbox/drive|/api/inbox/drive/[^/]+/link|/api/inbox/labels|/api/inbox/message-actions/[^/]+|/api/inbox/messages/[^/]+|/api/inbox/messages/[^/]+/compose|/api/inbox/messages/[^/]+/images/[^/]+|/api/inbox/messages/[^/]+/reference|/api/inbox/messages/[^/]+/thread|/api/inbox/oauth/callback/[^/]+|/api/inbox/oauth/flows/[^/]+|/api/inbox/oauth/launch/[^/]+|/api/inbox/oauth/providers|/api/inbox/oauth/ready|/api/inbox/oauth/returned|/api/inbox/organized|/api/inbox/preferences|/api/inbox/projects|/api/inbox/rule-templates|/api/inbox/rules|/api/inbox/rules/[^/]+|/api/inbox/targets|/api/inbox/task-templates)$
