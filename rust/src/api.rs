@@ -114,7 +114,12 @@ pub fn router(database: Database) -> Router {
             "/api/tasks/{id}/events",
             get(crate::task_api::activity).head(not_allowed),
         )
-        .route("/api/tasks", get(crate::task_api::list).head(not_allowed))
+        .route(
+            "/api/tasks",
+            get(crate::task_api::list)
+                .post(crate::task_create::create)
+                .head(not_allowed),
+        )
         .route(
             "/api/tasks/{id}",
             get(crate::task_api::details).head(not_allowed),
