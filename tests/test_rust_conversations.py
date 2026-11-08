@@ -283,3 +283,38 @@ def test_native_mobile_keeps_changed_source_conflict(rust_server):
     expected = mobile.get("/api/tasks/" + job["id"])
     assert expected.status_code == 409, expected.text
     same(rust_server, mobile, "/api/tasks/" + job["id"])
+
+
+def test_native_bearer_conversation_read_receipt_and_revocation(rust_server):
+    from fastapi.testclient import TestClient
+    from server.app import app
+
+    owner, user = account()
+    foreign, other = account()
+    device = owner.post("/api/devices", json=dict(name="Synthetic reader")).json()
+    other_device = foreign.post("/api/devices", json=dict(name="Synthetic foreign reader")).json()
+    native = TestClient(app, headers={"Authorization": "Bearer " + device["token"]})
+    outsider = TestClient(app, headers={"Authorization": "Bearer " + other_device["token"]})
+    key = str(uuid4())
+    submitted = native.post("/bridge/tasks", json=dict(prompt="Synthetic bearer read", idempotency_key=key))
+    assert submitted.status_code == 200, submitted.text
+    job = submitted.json()
+    paths = [
+        "/bridge/conversations",
+        "/bridge/tasks/" + job["id"],
+        "/bridge/tasks/" + job["id"] + "/history",
+        "/bridge/task-receipts/" + key,
+        "/bridge/task-receipts/" + str(uuid4()),
+    ]
+    for client in [native, outsider]:
+        for path in paths:
+            expected = client.get(path)
+            actual = rust_server.get(path, headers=dict(client.headers))
+            assert actual.status_code == expected.status_code, (path, actual.text, expected.text)
+            if expected.status_code == 200:
+                assert actual.json() == expected.json(), path
+    assert rust_server.get(paths[0], headers=auth(owner)).status_code == 401
+    assert rust_server.get("/api/tasks/" + job["id"], headers=dict(native.headers)).status_code == 401
+    with connection() as db:
+        db.execute("UPDATE devices SET revoked=true WHERE id=%s", (device["id"],))
+    assert rust_server.get(paths[0], headers=dict(native.headers)).status_code == 401

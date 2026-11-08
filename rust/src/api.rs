@@ -59,6 +59,22 @@ pub fn router(database: Database) -> Router {
     Router::new()
         .route("/readyz", get(ready))
         .route(
+            "/bridge/conversations",
+            get(crate::task_api::conversations).head(not_allowed),
+        )
+        .route(
+            "/bridge/tasks/{id}",
+            get(crate::task_api::details).head(not_allowed),
+        )
+        .route(
+            "/bridge/tasks/{id}/history",
+            get(crate::task_api::history).head(not_allowed),
+        )
+        .route(
+            "/bridge/task-receipts/{id}",
+            get(crate::task_api::receipt).head(not_allowed),
+        )
+        .route(
             "/api/tasks/{id}/events",
             get(crate::task_api::activity).head(not_allowed),
         )

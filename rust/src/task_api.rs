@@ -21,7 +21,11 @@ async fn begin(
     uri: &Uri,
 ) -> Result<RequestTransaction, ApiError> {
     reject_retired_scope(uri)?;
-    let mut tx = db.begin(headers, &Method::GET, Scope::Profile).await?;
+    let mut tx = if uri.path().starts_with("/bridge/") {
+        db.begin_device(headers, "tasks").await?
+    } else {
+        db.begin(headers, &Method::GET, Scope::Profile).await?
+    };
     crate::task_access::reader(&mut tx, db.origin(), uri).await?;
     Ok(tx)
 }
@@ -68,6 +72,15 @@ async fn result(
     }
     // The task row is held by the result fence; an absent root may not add metadata later.
     task_read::result_area(tx, id, origin, "tasks").await?;
+    Ok(public(row, origin))
+}
+
+fn public(mut row: Value, origin: &str) -> Value {
+    row = crate::file_read::public(row);
+    if let Some(fields) = row.as_object_mut() {
+        fields.remove("legacy_receipt_owner");
+        fields.remove("photo_background");
+    }
     if let Some(references) = row["attachments"].as_array()
         && let Some(inbox) = references.iter().find(|r| r["kind"] == "inbox")
     {
@@ -92,7 +105,7 @@ async fn result(
             json!({"title":inbox["title"],"url":format!("{}/?{}",origin,query.finish())});
         row["attachments"] = json!(public);
     }
-    Ok(row)
+    row
 }
 
 async fn optional_result(
@@ -332,4 +345,31 @@ pub(crate) async fn activity(
             .map(|r| crate::file_read::public(r.0))
             .collect::<Vec<_>>()
     )))
+}
+
+pub(crate) async fn receipt(
+    State(db): State<Database>,
+    Path(key): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = begin(&db, &headers, &uri).await?;
+    let key: Uuid = key.parse().map_err(|_| invalid())?;
+    let id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM tasks WHERE actor_id=lumen_uid() AND idempotency_key=$1",
+    )
+    .bind(key.to_string())
+    .fetch_optional(tx.connection())
+    .await?;
+    let Some(id) = id else {
+        tx.commit().await?;
+        return Ok(Json(Value::Null));
+    };
+    task_read::result_area(&mut tx, id, db.origin(), "tasks").await?;
+    let row:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t WHERE id=$1 AND actor_id=lumen_uid() AND idempotency_key=$2")
+        .bind(id).bind(key.to_string()).fetch_optional(tx.connection()).await?;
+    let value = row.map(|r| public(r.0, db.origin())).unwrap_or(Value::Null);
+    task_read::result_area(&mut tx, id, db.origin(), "tasks").await?;
+    tx.commit().await?;
+    Ok(Json(value))
 }
