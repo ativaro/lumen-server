@@ -36,6 +36,7 @@ async fn reader(tx: &mut RequestTransaction, origin: &str, action: &str) -> Resu
 }
 
 async fn inbox(
+    db: &Database,
     tx: &mut RequestTransaction,
     task: &Value,
     executing: bool,
@@ -85,7 +86,83 @@ async fn inbox(
         .execute(tx.connection())
         .await
         .map_err(|e| task_read::policy(e, task_read::DENIED))?;
+    if executing {
+        inbox_source(db, tx, &reference["scope"]).await?;
+    }
     Ok(true)
+}
+
+async fn inbox_source(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    scope: &Value,
+) -> Result<(), ApiError> {
+    let area = scope["area"].as_str().ok_or_else(denied)?;
+    if scope["resource"].is_null() {
+        return if area == "drafts" {
+            Err(invalid())
+        } else {
+            Ok(())
+        };
+    }
+    let id = uuid(&scope["resource"])?;
+    if area == "mail" {
+        return message_reference(tx, id).await;
+    }
+    if area == "calendar" {
+        return crate::calendar_read::detail_guard(
+            db,
+            tx,
+            uuid(&scope["calendar"])?,
+            id,
+            scope["occurrence"].as_str(),
+        )
+        .await;
+    }
+    if area == "rules" {
+        let definition: Option<SqlJson<Value>> = sqlx::query_scalar(
+            "SELECT definition FROM code_library WHERE id=$1 AND kind='automation' FOR SHARE",
+        )
+        .bind(id)
+        .fetch_optional(tx.connection())
+        .await?;
+        let valid = definition
+            .and_then(|d| {
+                d.0["flow"]
+                    .as_str()
+                    .and_then(|s| crate::code_plan::parse(s).ok())
+            })
+            .and_then(|p| crate::code_plan::config(&p["nodes"][0]).ok())
+            .is_some_and(|s| matches!(s["trigger"]["kind"].as_str(), Some("message" | "calendar")));
+        return if valid {
+            Ok(())
+        } else {
+            Err(ApiError(
+                StatusCode::NOT_FOUND,
+                "Diese Automation ist keine Inbox-Regel.",
+            ))
+        };
+    }
+    let query = match area {
+        "drafts" => {
+            "SELECT d.id FROM mail_drafts d JOIN mail_accounts a ON a.id=d.account_id WHERE d.id=$1 AND a.user_id=lumen_uid() AND NOT a.revoked FOR SHARE OF d,a"
+        }
+        "tasks" => "SELECT id FROM inbox_tasks WHERE id=$1 FOR SHARE",
+        "contacts" => "SELECT id FROM inbox_contacts WHERE id=$1 FOR SHARE",
+        "accounts" => {
+            "SELECT id FROM mail_accounts WHERE id=$1 AND user_id=lumen_uid() AND NOT revoked FOR SHARE"
+        }
+        "preferences" => return Ok(()),
+        _ => return Err(denied()),
+    };
+    let exists: Option<Uuid> = sqlx::query_scalar(query)
+        .bind(id)
+        .fetch_optional(tx.connection())
+        .await?;
+    exists.map(|_| ()).ok_or(ApiError(
+        StatusCode::NOT_FOUND,
+        "Dieser Inbox-Inhalt ist nicht mehr verfügbar.",
+    ))
 }
 
 async fn original(
@@ -96,7 +173,7 @@ async fn original(
     origin: &str,
     executing: bool,
 ) -> Result<(), ApiError> {
-    if inbox(tx, task, executing).await? || inbox_analysis(tx, task, executing).await? {
+    if inbox(db, tx, task, executing).await? || inbox_analysis(tx, task, executing).await? {
         return Ok(());
     }
     let code: bool = sqlx::query_scalar("SELECT lumen_lock_code_native_turn($1,$2)")
@@ -341,8 +418,8 @@ async fn message_reference(tx: &mut RequestTransaction, id: Uuid) -> Result<(), 
         .execute(tx.connection())
         .await
         .map_err(|e| task_read::policy(e, task_read::DENIED))?;
-    let available:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM inbox_message_states m JOIN mail_accounts a ON a.id=m.account_id WHERE m.id=$1 AND a.user_id=lumen_uid() AND NOT a.revoked)").bind(id).fetch_one(tx.connection()).await?;
-    if !available {
+    let available:Option<Uuid>=sqlx::query_scalar("SELECT m.id FROM inbox_message_states m JOIN mail_accounts a ON a.id=m.account_id WHERE m.id=$1 AND a.user_id=lumen_uid() AND NOT a.revoked FOR SHARE OF m,a").bind(id).fetch_optional(tx.connection()).await?;
+    if available.is_none() {
         return Err(ApiError(
             StatusCode::NOT_FOUND,
             "Originalnachricht nicht gefunden.",

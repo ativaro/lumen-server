@@ -37,6 +37,104 @@ pub(crate) async fn guard(tx: &mut RequestTransaction, id: Uuid) -> Result<(), A
     }
 }
 
+pub(crate) async fn detail_guard(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    calendar: Uuid,
+    id: Uuid,
+    occurrence: Option<&str>,
+) -> Result<(), ApiError> {
+    use jiff::{Timestamp, tz::Offset};
+    let missing = || {
+        ApiError(
+            StatusCode::NOT_FOUND,
+            "Dieses Vorkommen ist nicht mehr verfügbar.",
+        )
+    };
+    let external: Option<String> = sqlx::query_scalar(
+        "SELECT day::text FROM calendar_external_refs WHERE id=$1 AND collection_id=$2",
+    )
+    .bind(id)
+    .bind(calendar)
+    .fetch_optional(tx.connection())
+    .await?;
+    if let Some(day) = external {
+        let date = day.parse::<Date>().map_err(|_| invalid())?;
+        let page = crate::calendar_view::read(
+            db,
+            crate::mail_folders::Principal::Observation(tx.session.id, None),
+            calendar,
+            crate::calendar_view::Window {
+                start: date
+                    .checked_sub(jiff::Span::new().days(1))
+                    .map_err(|_| invalid())?
+                    .to_string(),
+                end: date
+                    .checked_add(jiff::Span::new().days(2))
+                    .map_err(|_| invalid())?
+                    .to_string(),
+                after: None,
+                timezone: "UTC".into(),
+                fresh: Some("true".into()),
+            },
+        )
+        .await?;
+        // The native reader updates its own reference cache; hold authority after that write.
+        crate::calendar_view::collection(tx, calendar)
+            .await?
+            .ok_or_else(missing)?;
+        return if page["items"].as_array().is_some_and(|rows| {
+            rows.iter().any(|row| {
+                row["id"] == json!(id)
+                    && occurrence
+                        .is_none_or(|key| row.get("occurrence_key").unwrap_or(&row["start"]) == key)
+            })
+        }) {
+            Ok(())
+        } else {
+            Err(missing())
+        };
+    }
+    guard(tx, calendar).await?;
+    let row:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(e) FROM inbox_calendar_events e WHERE id=$1 AND calendar_id=$2 AND NOT coalesce((payload->>'_trashed')::boolean,false) FOR SHARE")
+        .bind(id).bind(calendar).fetch_optional(tx.connection()).await?;
+    let row = row.ok_or_else(missing)?.0;
+    let Some(key) = occurrence else { return Ok(()) };
+    let (key, mut day) = if key.len() == 10 {
+        let date = key.parse::<Date>().map_err(|_| invalid())?;
+        (date.to_string(), date)
+    } else {
+        let stamp = key.parse::<Timestamp>().map_err(|_| invalid())?;
+        (
+            calendar_recurrence::iso(stamp, Offset::UTC),
+            TimeZone::UTC.to_datetime(stamp).date(),
+        )
+    };
+    if let Some(start) = row["payload"]["_exceptions"][&key]["event"]["start"].as_str() {
+        day = start
+            .get(..10)
+            .ok_or_else(invalid)?
+            .parse()
+            .map_err(|_| invalid())?;
+    }
+    let start = day
+        .checked_sub(jiff::Span::new().days(1))
+        .map_err(|_| invalid())?;
+    let end = day
+        .checked_add(jiff::Span::new().days(2))
+        .map_err(|_| invalid())?;
+    let zone = TimeZone::get(row["payload"]["timezone"].as_str().unwrap_or("UTC"))
+        .map_err(|_| invalid())?;
+    if occurrences(&row, tx.session.id, start, end, &zone)?
+        .iter()
+        .any(|item| item.get("occurrence_key").unwrap_or(&item["start"]) == &key)
+    {
+        Ok(())
+    } else {
+        Err(missing())
+    }
+}
+
 pub(crate) async fn calendars(
     tx: &mut RequestTransaction,
     include_archived: bool,
