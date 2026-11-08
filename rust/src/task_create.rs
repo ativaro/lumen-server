@@ -335,8 +335,19 @@ async fn submit(
     origin: &str,
     attachments: &Value,
 ) -> Result<Uuid, ApiError> {
-    let actor = tx.session.id;
     let owner = owner(tx, intent, origin).await?;
+    submit_to(tx, intent, origin, attachments, owner, false).await
+}
+
+async fn submit_to(
+    tx: &mut RequestTransaction,
+    intent: &Intent,
+    origin: &str,
+    attachments: &Value,
+    owner: Owner,
+    retained: bool,
+) -> Result<Uuid, ApiError> {
+    let actor = tx.session.id;
     if intent.target != "server" {
         sqlx::query("RESET ROLE").execute(tx.connection()).await?;
         let target:Option<Uuid>=sqlx::query_scalar("SELECT d.id FROM devices d WHERE d.id::text=$1 AND d.user_id=$2 AND NOT d.revoked AND 'desktop'=ANY(d.capabilities) FOR SHARE OF d")
@@ -389,8 +400,13 @@ async fn submit(
         }
     }
     crate::translate::limits(tx, &owner).await?;
-    crate::task_sources::validate(tx, &intent.attachments, &intent.context_ids, &owner, origin)
-        .await?;
+    let sources = intent
+        .attachments
+        .iter()
+        .filter(|source| !retained || source.mode != "copy")
+        .cloned()
+        .collect::<Vec<_>>();
+    crate::task_sources::validate(tx, &sources, &intent.context_ids, &owner, origin).await?;
     if matches!(intent.kind.as_str(), "radio_script" | "meeting_summary") {
         let invalid: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM documents WHERE id=ANY($1) AND kind!='note')",
@@ -501,6 +517,73 @@ async fn submit(
     }
     crate::drive_edit::event(tx, &owner, "task.created", json!({"id":id})).await?;
     Ok(id)
+}
+
+pub(crate) async fn repeat(
+    tx: &mut RequestTransaction,
+    saved: &Value,
+    snapshots: &Value,
+    key: &str,
+    origin: &str,
+) -> Result<Uuid, ApiError> {
+    let mut value = serde_json::Map::new();
+    for key in [
+        "prompt",
+        "kind",
+        "persona_choice",
+        "context_ids",
+        "target",
+        "model",
+        "media_file",
+        "photo_import_id",
+        "photo_recipe",
+        "speech_language",
+    ] {
+        if let Some(item) = saved.get(key).filter(|v| !v.is_null()) {
+            value.insert(key.into(), item.clone());
+        }
+    }
+    value.insert("attachments".into(), snapshots.clone());
+    value.insert(
+        "service_ids".into(),
+        json!(
+            saved["service_refs"]
+                .as_array()
+                .ok_or_else(invalid)?
+                .iter()
+                .map(|r| r["id"].clone())
+                .collect::<Vec<_>>()
+        ),
+    );
+    value.insert("idempotency_key".into(), json!(key));
+    let mut intent: Intent = serde_json::from_value(value.into()).map_err(|_| invalid())?;
+    intent.validate()?;
+    let owner = Owner(
+        saved["data_owner"]["user_id"]
+            .as_str()
+            .and_then(|v| v.parse().ok())
+            .ok_or_else(invalid)?,
+        saved["data_owner"]["project_id"]
+            .as_str()
+            .map(str::parse)
+            .transpose()
+            .map_err(|_| invalid())?,
+    );
+    if (intent.photo() || intent.kind == "photo_import" || intent.kind == "transcription")
+        && self::owner(tx, &intent, origin).await? != owner
+    {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Die Medienquelle wurde inzwischen neu zugeordnet.",
+        ));
+    }
+    if services(tx, &intent.service_ids, &owner).await? != saved["service_refs"] {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Dienstfreigabe geändert. Bitte die Quellen erneut prüfen.",
+        ));
+    }
+    submit_to(tx, &intent, origin, snapshots, owner, true).await
 }
 
 pub(crate) async fn create(

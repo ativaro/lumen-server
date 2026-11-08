@@ -126,6 +126,7 @@ mod task_api;
 mod task_control;
 mod task_create;
 mod task_read;
+mod task_rerun;
 mod task_sources;
 mod telemetry;
 pub mod tool;

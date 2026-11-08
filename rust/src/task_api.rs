@@ -286,13 +286,23 @@ pub(crate) async fn history(
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = begin(&db, &headers, &uri).await?;
     let id: Uuid = id.parse().map_err(|_| invalid())?;
-    result(&mut tx, id, db.origin(), task_read::Columns::Full).await?;
+    let values = history_values(&mut tx, id, db.origin()).await?;
+    tx.commit().await?;
+    Ok(Json(json!(values)))
+}
+
+pub(crate) async fn history_values(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    origin: &str,
+) -> Result<Vec<Value>, ApiError> {
+    result(tx, id, origin, task_read::Columns::Full).await?;
     let identities: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(CHAIN)
         .bind(id)
         .fetch_all(tx.connection())
         .await?;
     for (id, _) in &identities {
-        task_read::result_area(&mut tx, *id, db.origin(), "tasks").await?;
+        task_read::result_area(tx, *id, origin, "tasks").await?;
     }
     let current: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(CHAIN)
         .bind(id)
@@ -321,10 +331,9 @@ pub(crate) async fn history(
     values = values.into_iter().rev().take(10).collect::<Vec<_>>();
     values.reverse();
     for (id, _) in identities {
-        task_read::result_area(&mut tx, id, db.origin(), "tasks").await?;
+        task_read::result_area(tx, id, origin, "tasks").await?;
     }
-    tx.commit().await?;
-    Ok(Json(json!(values)))
+    Ok(values)
 }
 
 pub(crate) async fn activity(

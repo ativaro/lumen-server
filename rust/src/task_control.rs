@@ -165,7 +165,7 @@ async fn inbox_source(
     ))
 }
 
-async fn original(
+pub(crate) async fn original(
     db: &Database,
     tx: &mut RequestTransaction,
     id: Uuid,

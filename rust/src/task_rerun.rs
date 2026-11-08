@@ -1,0 +1,235 @@
+//! A retry creates a new task; original answers and immutable source copies stay intact.
+use crate::{
+    access::{Database, RequestTransaction},
+    api::{ApiError, invalid},
+    file_upload::Owner,
+    task_read,
+};
+use axum::{
+    Json,
+    extract::{Path, Request, State},
+    http::StatusCode,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::types::Json as SqlJson;
+use uuid::Uuid;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Input {
+    revision: i64,
+    request_id: Uuid,
+}
+fn conflict() -> ApiError {
+    ApiError(
+        StatusCode::CONFLICT,
+        "Zuerst den laufenden Auftrag stoppen und den aktuellen Stand laden.",
+    )
+}
+async fn current(tx: &mut RequestTransaction, id: Uuid, locked: bool) -> Result<Value, ApiError> {
+    let query = if locked {
+        "SELECT to_jsonb(t) FROM tasks t WHERE id=$1 FOR UPDATE"
+    } else {
+        "SELECT to_jsonb(t) FROM tasks t WHERE id=$1"
+    };
+    Ok(sqlx::query_scalar::<_, SqlJson<Value>>(query)
+        .bind(id)
+        .fetch_optional(tx.connection())
+        .await?
+        .ok_or(ApiError(StatusCode::NOT_FOUND, "Auftrag nicht gefunden."))?
+        .0)
+}
+
+pub(crate) async fn rerun(
+    State(db): State<Database>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    crate::api::reject_retired_scope(request.uri())?;
+    let id = id.parse::<Uuid>().map_err(|_| invalid())?;
+    let (headers, value, _slot) = crate::notes::input(
+        &db,
+        request,
+        16 * 1024,
+        Some(crate::access::Scope::Area("tasks")),
+        "tasks",
+    )
+    .await?;
+    let input: Input = serde_json::from_value(value).map_err(|_| invalid())?;
+    if input.revision < 1 {
+        return Err(invalid());
+    }
+    let mut tx = crate::task_create::begin(&db, &headers).await?;
+    let mut before = current(&mut tx, id, false).await?;
+    if let Some(model) = before["model"].as_str().map(str::to_owned) {
+        tx.commit().await?;
+        if !crate::provider_models::available(&db, &headers, &model).await? {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "Dieses Servermodell ist nicht verfügbar.",
+            ));
+        }
+        tx = crate::task_create::begin(&db, &headers).await?;
+        let checked = current(&mut tx, id, false).await?;
+        if before["model"] != checked["model"] {
+            return Err(conflict());
+        }
+        before = checked;
+    }
+    let key = format!("rerun:{id}:{}", input.request_id);
+    let owner = Owner(
+        before["data_owner"]["user_id"]
+            .as_str()
+            .and_then(|v| v.parse().ok())
+            .ok_or_else(invalid)?,
+        before["data_owner"]["project_id"]
+            .as_str()
+            .map(str::parse)
+            .transpose()
+            .map_err(|_| invalid())?,
+    );
+    for key in [
+        format!("task-user:{}", tx.session.id),
+        format!("task-space:{}", owner.key()),
+        format!("task-owner:{}", owner.key()),
+    ] {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(key)
+            .execute(tx.connection())
+            .await?;
+    }
+    sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner,true)")
+        .bind(owner.sql())
+        .execute(tx.connection())
+        .await
+        .map_err(|e| task_read::policy(e, task_read::DENIED))?;
+    let old = current(&mut tx, id, true).await?;
+    if old["data_owner"] != before["data_owner"] {
+        return Err(conflict());
+    }
+    crate::task_api::result(&mut tx, id, db.origin(), task_read::Columns::Full).await?;
+    crate::task_control::original(&db, &mut tx, id, &old, db.origin(), false).await?;
+    if old["actor_id"] != json!(tx.session.id) {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Nur eigene Aufträge können erneut ausgeführt werden.",
+        ));
+    }
+    if let Some(replay) = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM tasks WHERE actor_id=lumen_uid() AND rerun_of=$1 AND idempotency_key=$2",
+    )
+    .bind(id)
+    .bind(&key)
+    .fetch_optional(tx.connection())
+    .await?
+    {
+        let result =
+            crate::task_api::result(&mut tx, replay, db.origin(), task_read::Columns::Full).await?;
+        tx.commit().await?;
+        return Ok(Json(result));
+    }
+    if old["kind"] == "compose_pdf" {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "PDF-Aufträge in Lumen Compose mit der gewünschten Bearbeitung erneut anlegen.",
+        ));
+    }
+    if sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM code_native_turns WHERE task_id=$1)",
+    )
+    .bind(id)
+    .fetch_one(tx.connection())
+    .await?
+    {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Coding-Aufträge in Lumen Code mit dem aktuellen Dateistand erneut starten.",
+        ));
+    }
+    let project: Option<Uuid> =
+        sqlx::query_scalar("SELECT item_id FROM project_runs WHERE task_id=$1")
+            .bind(id)
+            .fetch_optional(tx.connection())
+            .await?;
+    if project.is_some() {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Die Projektaufgabe benötigt die aktuellen Projektquellen.",
+        ));
+    }
+    if old["revision"] != input.revision
+        || !(matches!(
+            old["state"].as_str(),
+            Some("completed" | "failed" | "cancelled" | "interrupted")
+        ) || old["state"] == "paused" && old["routine_id"].is_null())
+    {
+        return Err(conflict());
+    }
+    if sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM tasks WHERE rerun_of=$1 AND state NOT IN ('completed','failed','cancelled','interrupted'))").bind(id).fetch_one(tx.connection()).await? { return Err(conflict()); }
+    let mut selected = old.clone();
+    let routine = if let Some(routine) = old["routine_id"]
+        .as_str()
+        .and_then(|v| v.parse::<Uuid>().ok())
+    {
+        let row: SqlJson<Value> =
+            sqlx::query_scalar("SELECT to_jsonb(r) FROM routines r WHERE id=$1 FOR SHARE NOWAIT")
+                .bind(routine)
+                .fetch_optional(tx.connection())
+                .await?
+                .ok_or(ApiError(
+                    StatusCode::NOT_FOUND,
+                    "Die Automation ist nicht mehr verfügbar.",
+                ))?;
+        if row.0["watch_project"] == true {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Bitte Mitdenken im Projekt erneut aktivieren. Dabei werden die aktuellen Quellen geprüft.",
+            ));
+        }
+        if sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM tasks WHERE routine_id=$1 AND state NOT IN ('completed','failed','cancelled','interrupted'))").bind(routine).fetch_one(tx.connection()).await? { return Err(conflict()); }
+        selected["kind"] = row.0["kind"].clone();
+        selected["prompt"] = if row.0["prompt"].as_str().is_some_and(|s| !s.is_empty()) {
+            row.0["prompt"].clone()
+        } else {
+            row.0["name"].clone()
+        };
+        selected["context_ids"] = row.0["source_ids"].clone();
+        selected["attachments"] = json!([]);
+        selected["service_refs"] = row.0["service_refs"].clone();
+        Some(row.0)
+    } else {
+        None
+    };
+    crate::task_control::original(&db, &mut tx, id, &old, db.origin(), true).await?;
+    let mut history = crate::task_api::history_values(&mut tx, id, db.origin()).await?;
+    history.pop();
+    let fresh = crate::task_create::repeat(
+        &mut tx,
+        &selected,
+        &selected["attachments"],
+        &key,
+        db.origin(),
+    )
+    .await?;
+    let title = routine
+        .as_ref()
+        .map_or(&old["title"], |r| &r["name"])
+        .as_str()
+        .ok_or_else(invalid)?;
+    sqlx::query("UPDATE tasks SET rerun_of=$1,title=$2,checkpoint=$3,history_snapshot=$4,routine_id=$5,routine_revision=$6,manual_run=$7 WHERE id=$8")
+        .bind(id).bind(title).bind(old["checkpoint"].as_str().ok_or_else(invalid)?).bind(SqlJson(json!(history)))
+        .bind(routine.as_ref().and_then(|r|r["id"].as_str()).and_then(|v|v.parse::<Uuid>().ok()))
+        .bind(routine.as_ref().and_then(|r|r["revision"].as_i64()).map(|v|v as i32)).bind(routine.is_some()).bind(fresh).execute(tx.connection()).await?;
+    crate::drive_edit::event(
+        &mut tx,
+        &owner,
+        "task.rerun",
+        json!({"id":fresh,"previous":id}),
+    )
+    .await?;
+    let result =
+        crate::task_api::result(&mut tx, fresh, db.origin(), task_read::Columns::Full).await?;
+    tx.commit().await?;
+    Ok(Json(result))
+}
