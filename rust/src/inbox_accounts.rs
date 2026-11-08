@@ -278,3 +278,140 @@ pub(crate) async fn targets(
             .collect::<Vec<_>>()
     )))
 }
+
+async fn connection_state(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    write: bool,
+) -> Result<(Value, Value, Vec<Value>), ApiError> {
+    let (row, cfg) = crate::mail_folders::account(tx, id, write).await?;
+    let ids = [
+        row["imap_target"]
+            .as_str()
+            .and_then(|v| v.parse::<Uuid>().ok())
+            .ok_or_else(invalid)?,
+        row["smtp_target"]
+            .as_str()
+            .and_then(|v| v.parse::<Uuid>().ok())
+            .ok_or_else(invalid)?,
+    ];
+    sqlx::query("RESET ROLE").execute(tx.connection()).await?;
+    let targets: Vec<SqlJson<Value>> = sqlx::query_scalar(
+        "SELECT to_jsonb(t) FROM mail_targets t WHERE id=ANY($1) ORDER BY protocol FOR SHARE",
+    )
+    .bind(ids.as_slice())
+    .fetch_all(tx.connection())
+    .await?;
+    sqlx::query("SET LOCAL ROLE lumen_app")
+        .execute(tx.connection())
+        .await?;
+    if targets.len() != 2 {
+        return Err(invalid());
+    }
+    Ok((row, cfg, targets.into_iter().map(|v| v.0).collect()))
+}
+async fn probe(
+    db: &Database,
+    headers: &HeaderMap,
+    uri: &Uri,
+    id: Uuid,
+    row: &Value,
+    cfg: &Value,
+    target: &Value,
+) -> bool {
+    let result = async {
+        if target["revoked"] == true {
+            return Err(invalid());
+        }
+        let protocol = target["protocol"].as_str().ok_or_else(invalid)?;
+        let provider = cfg["auth_provider"].as_str().unwrap_or("");
+        let password = if provider.is_empty() {
+            cfg["password"].as_str().ok_or_else(invalid)?.to_owned()
+        } else {
+            let mut tx = begin(db, headers, &Method::POST, uri).await?;
+            let (current, _, targets) = connection_state(&mut tx, id, false).await?;
+            if current["config_cipher"] != row["config_cipher"] || !targets.contains(target) {
+                return Err(invalid());
+            }
+            let token = crate::mail_oauth::access_token(&mut tx, id, provider, target).await?;
+            tx.commit().await?;
+            token
+        };
+        let username = cfg["username"].as_str().ok_or_else(invalid)?;
+        match protocol {
+            "imap" => {
+                crate::mail_transport::folders(target, username, &password, !provider.is_empty())
+                    .await
+                    .map(|_| ())
+            }
+            "smtp" => {
+                crate::mail_smtp::verify(target, username, &password, !provider.is_empty()).await
+            }
+            _ => Err(invalid()),
+        }
+    }
+    .await;
+    result.is_ok()
+}
+pub(crate) async fn check(
+    State(db): State<Database>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Result<Json<Value>, ApiError> {
+    static CHECKS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let slot = CHECKS.try_acquire().map_err(|_| {
+        ApiError(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Eine Verbindungsprüfung läuft bereits. Bitte erneut versuchen.",
+        )
+    })?;
+    let mut tx = begin(&db, &headers, &Method::POST, &uri).await?;
+    let (row, cfg, targets) = connection_state(&mut tx, id, false).await?;
+    tx.commit().await?;
+    let imap = targets
+        .iter()
+        .find(|v| v["protocol"] == "imap")
+        .ok_or_else(invalid)?;
+    let smtp = targets
+        .iter()
+        .find(|v| v["protocol"] == "smtp")
+        .ok_or_else(invalid)?;
+    let network = async {
+        tokio::join!(
+            probe(&db, &headers, &uri, id, &row, &cfg, imap),
+            probe(&db, &headers, &uri, id, &row, &cfg, smtp)
+        )
+    };
+    tokio::pin!(network);
+    let (imap, smtp) = loop {
+        tokio::select! {
+            result=&mut network=>break result,
+            _=tokio::time::sleep(std::time::Duration::from_millis(200))=>{
+                let mut tx=begin(&db,&headers,&Method::POST,&uri).await?;
+                let (current,_,current_targets)=connection_state(&mut tx,id,false).await?;
+                if current["config_cipher"]!=row["config_cipher"] || current["revision"]!=row["revision"] || current_targets!=targets {return Err(ApiError(StatusCode::CONFLICT,"Konto inzwischen geändert. Bitte erneut prüfen."));}
+                tx.commit().await?;
+            }
+        }
+    };
+    let mut tx = begin(&db, &headers, &Method::POST, &uri).await?;
+    let (current, _, current_targets) = connection_state(&mut tx, id, true).await?;
+    if current["config_cipher"] != row["config_cipher"]
+        || current["revision"] != row["revision"]
+        || current_targets != targets
+    {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Konto inzwischen geändert. Bitte erneut prüfen.",
+        ));
+    }
+    sqlx::query("UPDATE mail_accounts SET checked_at=now(),connection_error=$2 WHERE id=$1")
+        .bind(id)
+        .bind(!(imap && smtp))
+        .execute(tx.connection())
+        .await?;
+    tx.commit().await?;
+    drop(slot);
+    Ok(Json(json!({"imap":imap,"smtp":smtp})))
+}

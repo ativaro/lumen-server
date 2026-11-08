@@ -190,6 +190,23 @@ pub(crate) async fn provider_json(
     Ok(value)
 }
 
+pub(crate) fn destination(
+    provider: &str,
+    subject: &str,
+    protocol: &str,
+) -> Result<(&'static str, i32, &'static str), ApiError> {
+    match (provider, protocol) {
+        ("google", "imap") => Ok(("imap.gmail.com", 993, "ssl")),
+        ("google", "smtp") => Ok(("smtp.gmail.com", 465, "ssl")),
+        ("microsoft", "imap") => Ok(("outlook.office365.com", 993, "ssl")),
+        ("microsoft", "smtp") if subject.starts_with("9188040d-6c67-4c5b-b112-36a304b66dad:") => {
+            Ok(("smtp-mail.outlook.com", 587, "starttls"))
+        }
+        ("microsoft", "smtp") => Ok(("smtp.office365.com", 587, "starttls")),
+        _ => Err(invalid()),
+    }
+}
+
 pub(crate) async fn access_token(
     tx: &mut RequestTransaction,
     account: Uuid,
@@ -223,16 +240,16 @@ where
                 "Gespeicherten Anbieterzugang mit dem Serverschlüssel wiederherstellen.",
             )
         })?;
-    let (host, port, tls) = match provider {
-        "google" => ("imap.gmail.com", 993, "ssl"),
-        "microsoft" => ("outlook.office365.com", 993, "ssl"),
-        _ => return Err(invalid()),
-    };
+    let protocol = target["protocol"].as_str().ok_or_else(invalid)?;
+    let (host, port, tls) = destination(
+        provider,
+        cfg["subject"].as_str().ok_or_else(invalid)?,
+        protocol,
+    )?;
     if target["host"] != host
         || target["port"] != port
         || target["tls"] != tls
         || target["revoked"] == true
-        || target["protocol"] != "imap"
     {
         return Err(ApiError(
             StatusCode::FORBIDDEN,

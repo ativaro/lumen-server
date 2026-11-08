@@ -484,6 +484,10 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::inbox_oauth::cancel),
         )
         .route(
+            "/api/inbox/accounts/{identity}/check",
+            axum::routing::post(crate::inbox_accounts::check),
+        )
+        .route(
             "/api/inbox/accounts/{identity}/settings",
             get(crate::inbox_accounts::settings)
                 .patch(crate::inbox_accounts::edit)

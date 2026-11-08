@@ -192,6 +192,22 @@ async fn connect(
             .map_err(|_| unavailable())?;
         socket = client.into_inner().inner;
     }
+    let socket = secure(socket, host).await?;
+    let mut client = async_imap::Client::new(Bounded::new(socket));
+    if !starttls {
+        client
+            .read_response()
+            .await
+            .map_err(|_| unavailable())?
+            .ok_or_else(unavailable)?;
+    }
+    Ok(client)
+}
+
+pub(crate) async fn secure(
+    socket: TcpStream,
+    host: &str,
+) -> Result<TlsStream<TcpStream>, ApiError> {
     let mut roots = rustls::RootCertStore::empty();
     for cert in rustls_native_certs::load_native_certs().certs {
         roots.add(cert).map_err(|_| unavailable())?;
@@ -215,15 +231,7 @@ async fn connect(
     .await
     .map_err(|_| unavailable())?
     .map_err(|_| unavailable())?;
-    let mut client = async_imap::Client::new(Bounded::new(socket));
-    if !starttls {
-        client
-            .read_response()
-            .await
-            .map_err(|_| unavailable())?
-            .ok_or_else(unavailable)?;
-    }
-    Ok(client)
+    Ok(socket)
 }
 
 struct OAuth<'a> {
@@ -313,7 +321,7 @@ pub(crate) async fn folders(
     .map_err(|_| unavailable())?
 }
 
-fn credentials(username: &str, password: &str) -> Result<(), ApiError> {
+pub(crate) fn credentials(username: &str, password: &str) -> Result<(), ApiError> {
     if username.is_empty()
         || password.is_empty()
         || username.len() > 1200

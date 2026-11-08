@@ -46,16 +46,7 @@ async fn destination(
     subject: &str,
     protocol: &str,
 ) -> Result<Uuid, ApiError> {
-    let (host, port, tls) = match (provider, protocol) {
-        ("google", "imap") => ("imap.gmail.com", 993, "ssl"),
-        ("google", "smtp") => ("smtp.gmail.com", 465, "ssl"),
-        ("microsoft", "imap") => ("outlook.office365.com", 993, "ssl"),
-        ("microsoft", "smtp") if subject.starts_with("9188040d-6c67-4c5b-b112-36a304b66dad:") => {
-            ("smtp-mail.outlook.com", 587, "starttls")
-        }
-        ("microsoft", "smtp") => ("smtp.office365.com", 587, "starttls"),
-        _ => return Err(invalid()),
-    };
+    let (host, port, tls) = crate::mail_oauth::destination(provider, subject, protocol)?;
     sqlx::query("RESET ROLE").execute(tx.connection()).await?;
     sqlx::query("INSERT INTO mail_targets(id,host,port,protocol,tls) VALUES($1,$2,$3,$4,$5) ON CONFLICT(host,port,protocol,tls) DO NOTHING")
         .bind(Uuid::new_v4()).bind(host).bind(port).bind(protocol).bind(tls).execute(tx.connection()).await?;

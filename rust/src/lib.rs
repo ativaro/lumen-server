@@ -62,6 +62,7 @@ mod mail_headers;
 mod mail_html;
 mod mail_messages;
 mod mail_oauth;
+mod mail_smtp;
 mod mail_transport;
 mod mail_watch;
 mod mcp_client;
