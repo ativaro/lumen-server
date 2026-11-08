@@ -135,21 +135,7 @@ pub(crate) fn limit(name: &str, default: i64) -> Result<i64, ApiError> {
     })
 }
 
-async fn submit(tx: &mut RequestTransaction, request: Submission<'_>) -> Result<Uuid, ApiError> {
-    let Submission {
-        job,
-        owner,
-        photo,
-        name,
-        key,
-        origin,
-        background,
-        recipe,
-        ..
-    } = request;
-    if background && !matches!(tx.session.device, Device::Worker) {
-        return Err(Error::Scope.into());
-    }
+fn ready(job: PhotoJob, recipe: Option<&Value>, background: bool) -> Result<(), ApiError> {
     if job == PhotoJob::Analyze && !background && !photo_catalog::models_ready(false) {
         return Err(ApiError(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -170,6 +156,69 @@ async fn submit(tx: &mut RequestTransaction, request: Submission<'_>) -> Result<
             "Die lokalen Bildbearbeitungsmodelle sind noch nicht eingerichtet.",
         ));
     }
+    if job == PhotoJob::Ocr && !photo_catalog::ocr_ready() {
+        return Err(ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Die lokale Texterkennung ist noch nicht eingerichtet.",
+        ));
+    }
+    if job != PhotoJob::Import && !photo_catalog::processor_ready() {
+        return Err(ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Die lokale Bildverarbeitung fehlt im Server-Image.",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn task_source(
+    tx: &mut RequestTransaction,
+    kind: &str,
+    id: Uuid,
+    recipe: Option<&Value>,
+    origin: &str,
+) -> Result<Owner, ApiError> {
+    let job = match kind {
+        "photo_process" => PhotoJob::Preview,
+        "photo_analyze" => PhotoJob::Analyze,
+        "photo_edit" => PhotoJob::Edit,
+        "photo_ocr" => PhotoJob::Ocr,
+        _ => return Err(invalid()),
+    };
+    if let Device::Mobile(device) = tx.session.device {
+        sqlx::query("SELECT lumen_lock_mobile($1,'photos')")
+            .bind(device)
+            .execute(tx.connection())
+            .await
+            .map_err(|e| task_read::policy(e, task_read::DENIED))?;
+    }
+    let row = source(tx, id, origin).await?;
+    if job != PhotoJob::Preview && row.try_get::<&str, _>("mime")?.starts_with("video/") {
+        return Err(ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Diese Aktion benötigt ein Standbild. Videos können in Photos abgespielt werden.",
+        ));
+    }
+    ready(job, recipe, false)?;
+    Owner::row(&row)
+}
+
+async fn submit(tx: &mut RequestTransaction, request: Submission<'_>) -> Result<Uuid, ApiError> {
+    let Submission {
+        job,
+        owner,
+        photo,
+        name,
+        key,
+        origin,
+        background,
+        recipe,
+        ..
+    } = request;
+    if background && !matches!(tx.session.device, Device::Worker) {
+        return Err(Error::Scope.into());
+    }
+    ready(job, recipe, background)?;
     let prompt = request
         .prompt
         .map(str::to_owned)
@@ -193,18 +242,6 @@ async fn submit(tx: &mut RequestTransaction, request: Submission<'_>) -> Result<
         if !manager {
             return Err(WRITE);
         }
-    }
-    if job == PhotoJob::Ocr && !photo_catalog::ocr_ready() {
-        return Err(ApiError(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Die lokale Texterkennung ist noch nicht eingerichtet.",
-        ));
-    }
-    if job != PhotoJob::Import && !photo_catalog::processor_ready() {
-        return Err(ApiError(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Die lokale Bildverarbeitung fehlt im Server-Image.",
-        ));
     }
     if let Some(id) = replay(tx, &request).await? {
         return Ok(id);

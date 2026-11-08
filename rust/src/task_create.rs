@@ -62,12 +62,25 @@ fn automatic() -> String {
 }
 
 impl Intent {
+    fn photo(&self) -> bool {
+        matches!(
+            self.kind.as_str(),
+            "photo_process" | "photo_analyze" | "photo_edit" | "photo_ocr"
+        )
+    }
     fn validate(&mut self) -> Result<(), ApiError> {
         if !(1..=20000).contains(&self.prompt.chars().count())
             || !(1..=128).contains(&self.idempotency_key.chars().count())
             || !matches!(
                 self.kind.as_str(),
-                "assistant" | "summary" | "backup_check" | "text_transform"
+                "assistant"
+                    | "summary"
+                    | "backup_check"
+                    | "text_transform"
+                    | "photo_process"
+                    | "photo_analyze"
+                    | "photo_edit"
+                    | "photo_ocr"
             )
             || self.persona_choice.as_deref().is_some_and(|s| {
                 !matches!(
@@ -97,7 +110,21 @@ impl Intent {
         {
             return Err(invalid());
         }
-        if self.media_file.is_some() {
+        if self.photo()
+            && (self.media_file.is_none()
+                || self.target != "server"
+                || !self.context_ids.is_empty()
+                || !self.attachments.is_empty()
+                || !self.service_ids.is_empty()
+                || self.parent_id.is_some()
+                || self.model.is_some())
+        {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "Fotovorschauen benötigen genau eine ausgewählte Drive-Datei.",
+            ));
+        }
+        if self.media_file.is_some() && !self.photo() {
             return Err(ApiError(
                 StatusCode::BAD_REQUEST,
                 "Audioquelle nur bei Spracherkennung verwenden.",
@@ -109,11 +136,14 @@ impl Intent {
                 "Importquelle nur für Fotoimporte verwenden.",
             ));
         }
-        if self.photo_recipe.is_some() {
+        if self.photo_recipe.is_some() != (self.kind == "photo_edit") {
             return Err(ApiError(
                 StatusCode::BAD_REQUEST,
                 "Bildbearbeitung benötigt ein gültiges Bearbeitungsrezept.",
             ));
+        }
+        if let Some(recipe) = &self.photo_recipe {
+            self.photo_recipe = Some(crate::photo_recipe::stored(recipe)?);
         }
         if !self.service_ids.is_empty() && (self.kind != "assistant" || self.target != "server") {
             return Err(ApiError(
@@ -160,7 +190,21 @@ impl Intent {
     }
 }
 
-async fn owner(tx: &mut RequestTransaction, intent: &Intent) -> Result<Owner, ApiError> {
+async fn owner(
+    tx: &mut RequestTransaction,
+    intent: &Intent,
+    origin: &str,
+) -> Result<Owner, ApiError> {
+    if intent.photo() {
+        return crate::photo_submit::task_source(
+            tx,
+            &intent.kind,
+            intent.media_file.ok_or_else(invalid)?,
+            intent.photo_recipe.as_ref(),
+            origin,
+        )
+        .await;
+    }
     let Some(id) = intent.parent_id else {
         return Ok(Owner(tx.session.id, None));
     };
@@ -199,7 +243,7 @@ async fn submit(
     attachments: &Value,
 ) -> Result<Uuid, ApiError> {
     let actor = tx.session.id;
-    let owner = owner(tx, intent).await?;
+    let owner = owner(tx, intent, origin).await?;
     if intent.target != "server" {
         sqlx::query("RESET ROLE").execute(tx.connection()).await?;
         let target:Option<Uuid>=sqlx::query_scalar("SELECT d.id FROM devices d WHERE d.id::text=$1 AND d.user_id=$2 AND NOT d.revoked AND 'desktop'=ANY(d.capabilities) FOR SHARE OF d")
@@ -282,11 +326,12 @@ async fn submit(
         }
     }
     let hash = intent.fingerprint(&owner, None)?;
-    sqlx::query("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,target,context_ids,idempotency_key,request_hash,parent_id,conversation_id,attachments,service_refs,speech_language,persona_choice,tools_enabled,tool_device_id,photo_background,dismissed,model) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,$6,$16,$14,$7,$8,$9,$10,$15,$17,$18,$11,$12,$13,false,false,$19)")
+    sqlx::query("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,target,context_ids,idempotency_key,request_hash,parent_id,conversation_id,attachments,service_refs,speech_language,persona_choice,tools_enabled,tool_device_id,photo_background,dismissed,model,media_file,photo_recipe) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,$6,$16,$14,$7,$8,$9,$10,$15,$17,$18,$11,$12,$13,false,false,$19,$20,$21)")
         .bind(id).bind(owner.sql()).bind(actor).bind(intent.prompt.chars().take(100).collect::<String>()).bind(&intent.prompt).bind(&intent.kind)
         .bind(&intent.idempotency_key).bind(hash).bind(intent.parent_id).bind(conversation).bind(persona).bind(intent.kind=="assistant" && intent.target=="server").bind(task_read::device(tx))
         .bind(sqlx::types::Json(&intent.context_ids)).bind(sqlx::types::Json(attachments))
         .bind(&intent.target).bind(sqlx::types::Json(services)).bind(&intent.speech_language).bind(&intent.model)
+        .bind(intent.media_file).bind(intent.photo_recipe.as_ref().map(sqlx::types::Json))
         .execute(tx.connection()).await?;
     task_read::audio_sources(tx, id).await?;
     if intent.target == "server" {
@@ -322,7 +367,7 @@ pub(crate) async fn create(
     drop(slot);
     let mut tx = begin(&db, &headers).await?;
     if matches!(tx.session.device, Device::Mobile(_))
-        && ((intent.kind != "assistant" && intent.kind != "text_transform")
+        && ((intent.kind != "assistant" && intent.kind != "text_transform" && !intent.photo())
             || intent.target != "server"
             || !intent.service_ids.is_empty())
     {
@@ -341,7 +386,7 @@ pub(crate) async fn create(
     let attachments = if intent.attachments.is_empty() {
         json!([])
     } else {
-        let destination = owner(&mut tx, &intent).await?;
+        let destination = owner(&mut tx, &intent, db.origin()).await?;
         sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner,true)")
             .bind(destination.sql())
             .execute(tx.connection())
