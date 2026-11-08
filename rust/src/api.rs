@@ -59,6 +59,34 @@ pub fn router(database: Database) -> Router {
     Router::new()
         .route("/readyz", get(ready))
         .route(
+            "/api/knowledge-permissions",
+            get(crate::knowledge_permissions::listing)
+                .put(crate::knowledge_permissions::save)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/tasks/{id}/sources",
+            get(crate::memory_sources::listing).head(not_allowed),
+        )
+        .route(
+            "/api/memory/preferences",
+            get(crate::memory_preferences::read)
+                .put(crate::memory_preferences::update)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/memory/review",
+            get(crate::memory_preferences::review).head(not_allowed),
+        )
+        .route(
+            "/api/memory/learning-status",
+            get(crate::memory_preferences::learning_status).head(not_allowed),
+        )
+        .route(
+            "/api/memory/permissions",
+            axum::routing::post(crate::memory_preferences::permissions),
+        )
+        .route(
             "/api/devices/{target}/open-artifact",
             axum::routing::post(crate::desktop_artifact::send),
         )

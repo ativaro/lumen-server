@@ -1,4 +1,5 @@
 from uuid import uuid4
+import pytest
 from test_auth import account
 from fastapi.testclient import TestClient
 from server.app import app
@@ -115,6 +116,7 @@ def test_automatic_edits_only_after_success_and_with_current_generation():
     from server.assistant_tools import invoke
     from server.db import connection
     from server.proposals import finish
+    from rust_tool_fixture import receipt
 
     owner, user = account()
     route = "/api/knowledge-permissions"
@@ -133,7 +135,20 @@ def test_automatic_edits_only_after_success_and_with_current_generation():
             (task["id"],),
         ).fetchone()
     args = dict(id=doc["id"], revision=doc["revision"], title="Changed", body="New")
-    result = invoke(task, "lumen_notes_propose_edit", args, str(uuid4()))
+    def propose(arguments):
+        # Each synthetic tool call needs the same live lease and receipt as a real worker.
+        with connection() as db:
+            prior = db.execute('SELECT state,lease_until FROM tasks WHERE id=%s', (task['id'],)).fetchone()
+            db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '2 minutes' WHERE id=%s", (task['id'],))
+        try:
+            return invoke(task, 'lumen_notes_propose_edit', arguments,
+                          receipt(task, 'lumen_notes_propose_edit', arguments))
+        finally:
+            with connection() as db:
+                db.execute('UPDATE tasks SET state=%s,lease_until=%s WHERE id=%s',
+                           (prior['state'], prior['lease_until'], task['id']))
+
+    result = propose(args)
     assert result["state"] == "pending"
     finish(task)
     assert owner.get("/api/documents/" + doc["id"]).json()["body"] == "Keep"
@@ -152,12 +167,7 @@ def test_automatic_edits_only_after_success_and_with_current_generation():
     assert changed["body"] == "New"
     finish(task)
     assert owner.get("/api/documents/" + doc["id"]).json()["revision"] == changed["revision"]
-    invoke(
-        task,
-        "lumen_notes_propose_edit",
-        dict(args, revision=changed["revision"], body="Pending"),
-        str(uuid4()),
-    )
+    propose(dict(args, revision=changed["revision"], body="Pending"))
     owner.put(
         route, json=dict(collection="Work", allowed=True, edit_notes=False, revision=1)
     ).raise_for_status()
@@ -169,12 +179,7 @@ def test_automatic_edits_only_after_success_and_with_current_generation():
         route, json=dict(collection="Work", allowed=True, edit_notes=True, revision=2)
     ).raise_for_status()
     fresh = owner.get("/api/documents/" + doc["id"]).json()
-    invoke(
-        task,
-        "lumen_notes_propose_edit",
-        dict(args, revision=fresh["revision"], body="Stale worker"),
-        str(uuid4()),
-    )
+    propose(dict(args, revision=fresh["revision"], body="Stale worker"))
     with connection() as db:
         db.execute("UPDATE tasks SET generation=generation+1 WHERE id=%s", (task["id"],))
     finish(task)
@@ -225,5 +230,4 @@ def test_worker_keeps_read_sources_valid_until_answer_then_applies(monkeypatch, 
     assert changes[0]["state"] == "applied" and changes[0]["applied_automatically"]
 
 
-import pytest
 pytestmark = pytest.mark.usefixtures("isolated_database")
