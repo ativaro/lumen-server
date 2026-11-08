@@ -44,6 +44,7 @@ futures-util = "=0.3.34"
 log = { version = "=0.4.35", features = ["max_level_off"] }
 jsonschema = { version = "=0.60.2", default-features = false }
 mail-parser = { version = "=1.0.1", features = ["full_encoding"] }
+html5ever = "=0.39.0"
 
 [lints.rust]
 unsafe_code = "forbid"

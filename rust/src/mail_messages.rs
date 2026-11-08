@@ -1,6 +1,6 @@
 //! Header pages retain the same stable per-account mailbox references.
 use crate::{
-    access::Database,
+    access::{Database, RequestTransaction},
     api::{ApiError, invalid},
     mail_folders::{self, Read},
     mail_transport::HeaderPage,
@@ -49,10 +49,24 @@ pub(crate) async fn headers(
         }),
     )
     .await?;
-    let messages = result["messages"].as_array().ok_or_else(invalid)?;
+    remember(
+        &mut tx,
+        id,
+        result["messages"].as_array_mut().ok_or_else(invalid)?,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(result))
+}
+
+async fn remember(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    messages: &mut [Value],
+) -> Result<(), ApiError> {
     let values=messages.iter().map(|value| {
         let key=format!("{}:{}:{}",value["folder"].as_str().unwrap_or("INBOX"),value["validity"].as_str().unwrap_or_default(),value["uid"]);
-        let metadata=["subject","sender","sent","to","cc","reply_to","message_id","in_reply_to","references","unread"].into_iter().filter_map(|k|value.get(k).map(|v|(k.to_owned(),v.clone()))).collect::<serde_json::Map<_,_>>();
+        let metadata=["subject","sender","sent","to","cc","reply_to","message_id","in_reply_to","references","unread","external_images"].into_iter().filter_map(|k|value.get(k).map(|v|(k.to_owned(),v.clone()))).collect::<serde_json::Map<_,_>>();
         json!({"id":Uuid::new_v5(&id,key.as_bytes()),"folder":value["folder"],"validity":value["validity"],"uid":value["uid"],"favorite":value["favorite"],"metadata":metadata})
     }).collect::<Vec<_>>();
     let rows:Vec<SqlJson<Value>>=sqlx::query_scalar(r#"WITH incoming AS (
@@ -69,7 +83,7 @@ pub(crate) async fn headers(
         .into_iter()
         .map(crate::drive::public_row)
         .collect::<Vec<_>>();
-    for message in result["messages"].as_array_mut().ok_or_else(invalid)? {
+    for message in messages {
         let saved = rows
             .iter()
             .find(|r| r["uid"] == message["uid"] && r["validity"] == message["validity"])
@@ -79,6 +93,35 @@ pub(crate) async fn headers(
             .ok_or_else(invalid)?
             .extend(saved.as_object().ok_or_else(invalid)?.clone());
     }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+pub(crate) struct MessageQuery {
+    validity: u32,
+    #[serde(default = "inbox")]
+    folder: String,
+}
+pub(crate) async fn body(
+    State(db): State<Database>,
+    Path((id, uid)): Path<(Uuid, u32)>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(page): Query<MessageQuery>,
+) -> Result<Json<Value>, ApiError> {
+    crate::api::reject_retired_scope(&uri)?;
+    let (mut tx, _, mut result) = mail_folders::request(
+        &db,
+        &headers,
+        id,
+        Read::Message(crate::mail_transport::MessagePage {
+            folder: page.folder,
+            uid,
+            validity: page.validity,
+        }),
+    )
+    .await?;
+    remember(&mut tx, id, std::slice::from_mut(&mut result)).await?;
     tx.commit().await?;
     Ok(Json(result))
 }

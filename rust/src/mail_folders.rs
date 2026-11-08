@@ -87,6 +87,7 @@ pub(crate) async fn folders(
 pub(crate) enum Read {
     Folders,
     Headers(crate::mail_transport::HeaderPage),
+    Message(crate::mail_transport::MessagePage),
 }
 
 pub(crate) async fn request(
@@ -144,6 +145,10 @@ pub(crate) async fn request(
         }
         Read::Headers(page) => {
             crate::mail_transport::headers(&target, username, &password, !provider.is_empty(), page)
+                .await?
+        }
+        Read::Message(page) => {
+            crate::mail_transport::message(&target, username, &password, !provider.is_empty(), page)
                 .await?
         }
     };

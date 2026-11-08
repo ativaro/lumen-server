@@ -29,6 +29,9 @@ struct Bounded<T> {
     remaining: usize,
     line: Vec<u8>,
     literal: usize,
+    nesting: usize,
+    quoted: bool,
+    escaped: bool,
 }
 impl<T> std::fmt::Debug for Bounded<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -42,6 +45,9 @@ impl<T> Bounded<T> {
             remaining: 8 * 1024 * 1024,
             line: Vec::new(),
             literal: 0,
+            nesting: 0,
+            quoted: false,
+            escaped: false,
         }
     }
     fn inspect(&mut self, bytes: &[u8]) -> io::Result<()> {
@@ -51,6 +57,22 @@ impl<T> Bounded<T> {
                 continue;
             }
             self.line.push(byte);
+            if self.escaped {
+                self.escaped = false;
+            } else if self.quoted && byte == b'\\' {
+                self.escaped = true;
+            } else if byte == b'"' {
+                self.quoted = !self.quoted;
+            } else if !self.quoted {
+                if byte == b'(' {
+                    self.nesting += 1;
+                    if self.nesting > 128 {
+                        return Err(io::Error::other("IMAP nesting exceeds budget"));
+                    }
+                } else if byte == b')' {
+                    self.nesting = self.nesting.saturating_sub(1);
+                }
+            }
             if self.line.len() > 1024 * 1024 {
                 return Err(io::Error::other("IMAP line exceeds budget"));
             }
@@ -72,6 +94,11 @@ impl<T> Bounded<T> {
                     }
                 }
                 self.line.clear();
+                if self.literal == 0 {
+                    self.nesting = 0;
+                    self.quoted = false;
+                    self.escaped = false;
+                }
             }
         }
         Ok(())
@@ -347,6 +374,63 @@ pub(crate) struct HeaderPage {
     pub before: Option<u32>,
     pub search: String,
     pub include_folders: bool,
+}
+
+pub(crate) struct MessagePage {
+    pub folder: String,
+    pub uid: u32,
+    pub validity: u32,
+}
+
+pub(crate) async fn message(
+    target: &Value,
+    username: &str,
+    password: &str,
+    oauth: bool,
+    page: MessagePage,
+) -> Result<Value, ApiError> {
+    credentials(username, password)?;
+    let folder = mailbox_name(&page.folder)?;
+    if page.uid == 0 || page.validity == 0 {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Ungültige Nachrichtenkennung.",
+        ));
+    }
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let mut session=login(connect(target).await?,username,password,oauth).await?;
+        let mailbox=session.examine(folder).await.map_err(|_|unavailable())?;
+        if mailbox.uid_validity!=Some(page.validity) {return Err(ApiError(StatusCode::CONFLICT,"Der Mailordner hat sich geändert. Bitte erneut laden."));}
+        let (mut value,parts)={
+            let mut response=session.uid_fetch(page.uid.to_string(),"(UID FLAGS BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS (SUBJECT FROM TO CC REPLY-TO DATE MESSAGE-ID IN-REPLY-TO REFERENCES)]<0.12000>)").await.map_err(|_|unavailable())?;
+            let row=response.try_next().await.map_err(|_|unavailable())?.ok_or(ApiError(StatusCode::NOT_FOUND,"Diese Nachricht ist nicht mehr vorhanden."))?;
+            if row.uid!=Some(page.uid){return Err(unavailable());}
+            let mut value=crate::mail_headers::parse(row.header().ok_or_else(unavailable)?)?;
+            let flags=row.flags().collect::<Vec<_>>();
+            value["unread"]=json!(!flags.contains(&async_imap::types::Flag::Seen));
+            value["favorite"]=json!(flags.contains(&async_imap::types::Flag::Flagged));
+            let parts=crate::mail_body::parts(row.bodystructure().ok_or_else(unavailable)?)?;
+            if response.try_next().await.map_err(|_|unavailable())?.is_some(){return Err(unavailable());}
+            (value,parts)
+        };
+        let requested=crate::mail_body::selected(&parts);
+        let mut bodies=Vec::new();
+        if !requested.is_empty(){
+            let query=format!("(UID {})",requested.iter().map(|p|format!("BODY.PEEK[{}]<0.{}>",crate::mail_body::section(p),p.size.min(crate::mail_body::TEXT_LIMIT))).collect::<Vec<_>>().join(" "));
+            let mut response=session.uid_fetch(page.uid.to_string(),query).await.map_err(|_|unavailable())?;
+            let row=response.try_next().await.map_err(|_|unavailable())?.ok_or(ApiError(StatusCode::NOT_FOUND,"Diese Nachricht ist nicht mehr vorhanden."))?;
+            if row.uid!=Some(page.uid){return Err(unavailable());}
+            for part in requested{
+                let key=async_imap::imap_proto::SectionPath::Part(part.section.clone(),None);
+                let raw=row.section(&key).filter(|raw|raw.len()<=part.size.min(crate::mail_body::TEXT_LIMIT)).ok_or_else(unavailable)?;
+                bodies.push(raw.to_vec());
+            }
+            if response.try_next().await.map_err(|_|unavailable())?.is_some(){return Err(unavailable());}
+        }
+        value.as_object_mut().ok_or_else(unavailable)?.extend(crate::mail_body::render(&parts,&bodies)?.as_object().ok_or_else(unavailable)?.clone());
+        value["uid"]=json!(page.uid);value["validity"]=json!(page.validity.to_string());value["folder"]=json!(page.folder);
+        Ok(value)
+    }).await.map_err(|_|unavailable())?
 }
 
 fn mailbox_name(identity: &str) -> Result<String, ApiError> {

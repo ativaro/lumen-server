@@ -93,10 +93,19 @@ def imap_server(request, monkeypatch, tmp_path):
                         for uid in reversed(ids):
                             if uid not in state.get('messages',{}):
                                 continue
-                            raw=state['messages'][uid]
                             flags=b'\\Seen' if uid%2 else b'\\Flagged'
                             actual=999999 if state.get('wrong_uid') else uid
-                            stream.sendall(b'* 1 FETCH (UID '+str(actual).encode()+b' FLAGS ('+flags+b') BODY['+fields+b'] {'+str(len(raw)).encode()+b'}\r\n'+raw+b')\r\n')
+                            payload=b'* 1 FETCH (UID '+str(actual).encode()+b' FLAGS ('+flags+b')'
+                            if b'HEADER.FIELDS' in command:
+                                raw=state['messages'][uid]
+                                payload+=b' BODY['+fields+b'] {'+str(len(raw)).encode()+b'}\r\n'+raw
+                            if b'BODYSTRUCTURE' in command:
+                                payload+=b' BODYSTRUCTURE '+state['bodystructure']
+                            for section,offset,amount in re.findall(rb'BODY.PEEK\[([0-9.]+)\]<([0-9]+)\.([0-9]+)>',command):
+                                state.setdefault('parts_read',[]).append(section.decode())
+                                raw=state['body_parts'][section.decode()][int(offset):int(offset)+int(amount)]
+                                payload+=b' BODY['+section+b']<'+offset+b'> {'+str(len(raw)).encode()+b'}\r\n'+raw
+                            stream.sendall(payload+b')\r\n')
                         stream.sendall(tag+b' OK fetched\r\n')
                     elif verb == b'LIST':
                         state['lists'] += 1
