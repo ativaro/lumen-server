@@ -11,6 +11,7 @@ COPY LICENSE ./LICENSE
 COPY rust ./rust
 COPY server/media_models.json ./server/media_models.json
 COPY server/tool_contract.json ./server/tool_contract.json
+COPY server/native_skills.json ./server/native_skills.json
 COPY server/plugins/lumen-continuity.mjs ./server/plugins/lumen-continuity.mjs
 RUN cargo build --release --locked --manifest-path rust/Cargo.toml && \
     mkdir /rust-notices && \
@@ -34,6 +35,7 @@ RUN python -c 'from pathlib import Path; rows=[r for r in Path("/tmp/requirement
 COPY server/__init__.py server/resource_portion_worker.py server/document_reader.py \
     server/office_text.py server/sandbox.py server/photo_decode.py \
     server/photo_formats.py server/photo_exec.py /app/server/
+COPY server/skills /app/server/skills
 COPY licenses/python/pillow /usr/share/lumen/licenses/python/pillow
 COPY licenses/python/pypdfium2 /usr/share/lumen/licenses/python/pypdfium2
 COPY --from=photos-build /lumen-media /usr/local/bin/lumen-media

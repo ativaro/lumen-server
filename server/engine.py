@@ -30,7 +30,7 @@ _processes = {}
 _pending = {}
 _setup_users = set()
 ENGINE_SDK = Path("/usr/local/lib/lumen-engine-sdk")
-NATIVE_SKILLS = ("lumen-memory", "lumen-audio", "lumen-service-access", "lumen-project-tasks", "lumen-documents", "lumen-inbox", "lumen-browser")
+NATIVE_SKILLS = tuple(json.loads(Path(__file__).with_name("native_skills.json").read_text())["normal"])
 ANONYMOUS_OPENCODE_DISABLED = (
     'Der anonyme OpenCode-Zugang ist derzeit deaktiviert. '
     'Bitte eine eigene KI-Anbindung mit Schlüssel oder freigegebener Anbieteradresse einrichten.'

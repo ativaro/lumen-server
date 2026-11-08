@@ -34,6 +34,7 @@ mod drive_edit;
 mod drive_listing;
 mod drive_share;
 mod drive_upload;
+pub mod engine_host;
 mod engine_process;
 pub mod engine_response;
 mod events;

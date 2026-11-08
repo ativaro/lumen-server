@@ -1,0 +1,14 @@
+{
+  "normal": [
+    "lumen-memory",
+    "lumen-audio",
+    "lumen-service-access",
+    "lumen-project-tasks",
+    "lumen-documents",
+    "lumen-inbox",
+    "lumen-browser"
+  ],
+  "learning": [
+    "lumen-memory-learning"
+  ]
+}
