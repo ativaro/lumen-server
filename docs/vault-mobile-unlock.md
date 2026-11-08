@@ -16,7 +16,7 @@ Das iPhone benötigt `vault_sync` und für Push zusätzlich `notifications`. Akt
 
 ## Prüfung
 
-`npm run test:vault`, `npm run build`; API-Tests `test_vault_remote_unlock.py`, `test_mobile_push.py` plus bestehende Vault-/Gerätefälle. Reproduzierbare Browserabnahme: `npm --prefix web exec -- vite --config tests/vault-remote.vite.ts`, danach `web/tests/vault-remote.browser.js` über Playwright CLI ausführen (`ARTIFACT_ROOT` durch den lokalen Ausgabepfad ersetzen). Sie verwendet echte Vault-/RSA-Bausteine und synthetisches Netz/Keychain, keinen echten Face-ID-Sensor. iOS-SDK-/Simulatorprüfung und reale APNs-Zustellung sind getrennte Abnahmeschritte.
+`npm run test:vault`, `npm run build`; API-Tests `test_vault_remote_unlock.py`, `test_rust_mobile_push.py` plus bestehende Vault-/Gerätefälle. Reproduzierbare Browserabnahme: `npm --prefix web exec -- vite --config tests/vault-remote.vite.ts`, danach `web/tests/vault-remote.browser.js` über Playwright CLI ausführen (`ARTIFACT_ROOT` durch den lokalen Ausgabepfad ersetzen). Sie verwendet echte Vault-/RSA-Bausteine und synthetisches Netz/Keychain, keinen echten Face-ID-Sensor. iOS-SDK-/Simulatorprüfung und reale APNs-Zustellung sind getrennte Abnahmeschritte.
 
 Apple-Primärquellen: [APNs-Verbindung und Signiertoken](https://developer.apple.com/documentation/usernotifications/establishing-a-token-based-connection-to-apns), [Push-Anfragen](https://developer.apple.com/documentation/usernotifications/sending-notification-requests-to-apns), [APNs-Registrierung](https://developer.apple.com/documentation/usernotifications/registering-your-app-with-apns).
 
@@ -40,13 +40,16 @@ oder eingerichtete Geräteentsperrung und die konkrete einmalige Aktionsfreigabe
 getrennte Schritte. Unmittelbar vor Schlüsselzugriff und Ausführung wird der
 aktuelle Antrag erneut geprüft. Ablehnen ist auch bei blockiertem Ziel möglich.
 
-Neue Werkzeuganfragen senden nach Datenbank-Commit ausschließlich ihre UUID an
-einen begrenzten API-Listener. Ein Advisory-Leader verhindert doppelte lokale
-Zusteller. Nur der API-Container besitzt den APNs-Schlüssel; Worker erhalten ihn
+Neue Werkzeug- und Entsperranfragen wecken nach Datenbank-Commit den nativen
+API-Sender. Er fasst Wecksignale zusammen und liest fällige Anfragen in begrenzten
+Seiten aus der Datenbank. Ein Advisory-Leader verhindert doppelte lokale
+Zusteller. Nur der native API-Dienst erhält den APNs-Schlüssel; Worker erhalten ihn
 nicht. Der mobile Push enthält einen generischen Hinweis und
 `lumen_vault_use_request`, niemals Dienstnamen oder Secrets. Er genehmigt nichts.
 Abgelaufene, entzogene oder veraltete Anfragen werden vor Zustellung erneut geprüft.
-Hinweise können bei Neustart oder voller Warteschlange ausfallen; die authentifizierte
-Vordergrundabfrage bleibt maßgeblich. Nach Freigabe kann Lumen das tatsächliche
+Nach einem Neustart liest der Sender noch gültige Anfragen erneut; ein Hinweis
+kann mehrfach ankommen. Ein beendeter oder abgelaufener Antrag wird dadurch nicht
+erneut freigegeben. Die authentifizierte Vordergrundabfrage bleibt maßgeblich.
+Nach Freigabe kann Lumen das tatsächliche
 Ergebnis mit dem Statuswerkzeug lesen; eine allgemeine automatische Fortsetzung
 alter Aufträge wird damit nicht behauptet.

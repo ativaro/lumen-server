@@ -23,9 +23,33 @@ async fn database_delivery_contract() {
     let (mut transport, mut captured, server) = crate::push_provider::testing_transport(
         status,
         "{}",
-        (case == "new_revision").then(|| gate.clone()),
+        matches!(
+            case.as_str(),
+            "new_revision" | "digest_new_revision" | "cancelled"
+        )
+        .then(|| gate.clone()),
     )
     .await;
+    if case == "cancelled" {
+        {
+            let sending = notify(&db, &mut transport, user, id);
+            tokio::pin!(sending);
+            tokio::select! { request=captured.recv()=>assert!(request.is_some()), result=&mut sending=>panic!("Sender ended before cancellation: {}",result.is_ok()) }
+        }
+        let mut tx = db.mcp_actor(user).await.unwrap();
+        let pending: bool =
+            sqlx::query_scalar("SELECT push_pending FROM notifications WHERE id=$1 FOR UPDATE")
+                .bind(id)
+                .fetch_one(tx.connection())
+                .await
+                .unwrap();
+        assert!(pending);
+        tx.commit().await.unwrap();
+        gate.notify_one();
+        server.abort();
+        db.close().await;
+        return;
+    }
     if case == "disconnect_race" {
         use sqlx::Connection;
         let mut connection = sqlx::PgConnection::connect(&env::var("LUMEN_DATABASE_URL").unwrap())
@@ -65,7 +89,7 @@ async fn database_delivery_contract() {
         db.close().await;
         return;
     }
-    if case == "new_revision" {
+    if matches!(case.as_str(), "new_revision" | "digest_new_revision") {
         let sending = notify(&db, &mut transport, user, id);
         tokio::pin!(sending);
         tokio::select! {
@@ -81,7 +105,7 @@ async fn database_delivery_contract() {
         notify(&db, &mut transport, user, id).await.ok().unwrap();
         let sent = matches!(
             case.as_str(),
-            "accepted" | "digest" | "invalid" | "deferred"
+            "accepted" | "digest" | "invalid" | "deferred" | "old_reminder"
         );
         if sent {
             let (headers, _, body) = captured.try_recv().unwrap();
@@ -106,7 +130,10 @@ async fn database_delivery_contract() {
         .fetch_one(tx.connection())
         .await
         .unwrap();
-    assert_eq!(pending, !matches!(case.as_str(), "accepted" | "digest"));
+    assert_eq!(
+        pending,
+        !matches!(case.as_str(), "accepted" | "digest" | "old_reminder")
+    );
     let cipher: Option<String> =
         sqlx::query_scalar("SELECT token_cipher FROM mobile_push_tokens WHERE device_id=$1")
             .bind(device)
@@ -114,13 +141,13 @@ async fn database_delivery_contract() {
             .await
             .unwrap();
     assert_eq!(cipher.is_none(), case == "invalid");
-    if case == "digest" {
+    if case.starts_with("digest") {
         let total: i64 =
             sqlx::query_scalar("SELECT count(*) FROM notifications WHERE push_pending")
                 .fetch_one(tx.connection())
                 .await
                 .unwrap();
-        assert_eq!(total, 0);
+        assert_eq!(total, if case == "digest_new_revision" { 1 } else { 0 });
     }
     tx.commit().await.unwrap();
     notify(&db, &mut transport, user, id).await.ok().unwrap();
@@ -290,6 +317,12 @@ async fn leader_contract() {
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    sqlx::query(
+        "SELECT pg_notify('lumen_push',repeat('x',256)||g::text) FROM generate_series(1,1000) g",
+    )
+    .execute(&mut a)
+    .await
+    .unwrap();
     stop.send(()).unwrap();
     tokio::time::timeout(Duration::from_secs(3), task)
         .await
@@ -309,5 +342,24 @@ async fn leader_contract() {
     drop(b);
     p1.close().await;
     p2.close().await;
+    db.close().await;
+}
+
+#[tokio::test]
+#[ignore = "Requires the existing isolated PostgreSQL runner"]
+async fn pending_cursor_contract() {
+    let db = Database::connect(
+        &env::var("LUMEN_DATABASE_URL").unwrap(),
+        "http://testserver",
+    )
+    .await
+    .unwrap();
+    let first = db.push_candidates(0).await.unwrap();
+    assert_eq!(first.len(), 20);
+    let next = db.push_candidates(first.last().unwrap().0).await.unwrap();
+    assert_eq!(next.len(), 1);
+    assert!(next[0].0 > first.last().unwrap().0);
+    assert!(db.push_candidates(next[0].0).await.unwrap().is_empty());
+    assert_eq!(db.push_candidates(0).await.unwrap().len(), 20);
     db.close().await;
 }

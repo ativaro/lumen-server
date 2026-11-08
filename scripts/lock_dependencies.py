@@ -11,7 +11,7 @@ roots = [
     "uvicorn[standard]",
     "psycopg[binary,pool]",
     "argon2-cffi",
-    "httpx[http2]",
+    "httpx",
     "cryptography",
     "python-multipart",
     "mcp",

@@ -10,7 +10,7 @@ use std::{
     collections::HashMap,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::oneshot;
+use tokio::sync::{Notify, oneshot};
 use uuid::Uuid;
 
 async fn current_notice(tx: &mut RequestTransaction, id: i64) -> Result<Option<Value>, ApiError> {
@@ -264,27 +264,28 @@ async fn lead(
     listener
         .listen_all(["lumen_vault_use", "lumen_vault_unlock", "lumen_push"])
         .await?;
-    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-        .fetch_one(&mut *listener)
-        .await?;
-    loop {
-        let current: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-            .fetch_one(&mut *listener)
-            .await?;
-        if current != pid {
-            return Ok(());
+    // Coalesce arbitrary database hints into one permit; a lost listener cancels the sender.
+    let hints = Notify::new();
+    let listen = async {
+        loop {
+            match listener.try_recv().await? {
+                Some(_) => hints.notify_one(),
+                None => return Ok::<(), ApiError>(()),
+            }
         }
-        if crate::push_provider::load().is_none() {
-            sender.transport = Transport::default();
-            return Ok(());
+    };
+    let send = async {
+        loop {
+            if crate::push_provider::load().is_none() {
+                sender.transport = Transport::default();
+                return Ok::<(), ApiError>(());
+            }
+            sender.poll(db).await?;
+            let _ = tokio::time::timeout(Duration::from_secs(15), hints.notified()).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        sender.poll(db).await?;
-        match tokio::time::timeout(Duration::from_secs(15), listener.try_recv()).await {
-            Ok(Ok(Some(_))) | Err(_) => {}
-            Ok(Ok(None)) => return Ok(()),
-            Ok(Err(error)) => return Err(error.into()),
-        }
-    }
+    };
+    tokio::select! { result=listen=>result,result=send=>result }
 }
 
 /// The API owns this task and drains its dedicated leader connection before closing its pool.

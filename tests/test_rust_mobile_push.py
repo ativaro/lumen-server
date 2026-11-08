@@ -122,6 +122,7 @@ def test_registration_keeps_existing_cipher_and_session_contract(push_api):
         "enabled": False,
         "revision": 2,
     }
+    assert api.put(PATH, headers=auth(phone), json={"token": TOKEN, "revision": 1}).status_code == 409
     assert api.delete(PATH, headers=auth(phone)).json()["revision"] == 3
 
 
@@ -135,6 +136,9 @@ def test_registration_keeps_existing_cipher_and_session_contract(push_api):
         {"token": TOKEN, "revision": True},
         {"token": TOKEN, "revision": "0"},
         {"token": TOKEN, "revision": -1},
+        {"token": TOKEN, "revision": 0.5},
+        {"token": TOKEN, "revision": None},
+        {"token": TOKEN, "revision": 2**64},
         {"token": TOKEN, "revision": 0, "environment": "production"},
     ],
 )
@@ -157,6 +161,60 @@ def test_key_permissions_are_checked_again_on_each_request(push_api):
     assert api.put(PATH, headers=auth(phone), json={"token": TOKEN, "revision": 0}).status_code == 409
     path.chmod(0o600)
     assert api.put(PATH, headers=auth(phone), json={"token": TOKEN, "revision": 0}).status_code == 200
+
+
+@pytest.mark.parametrize("case", ["invalid", "large", "curve", "directory", "fifo", "missing", "symlink"])
+def test_native_provider_rechecks_protected_key_shape(push_api, case):
+    api, path = push_api
+    _, user = account()
+    phone = mobile(user)
+    if case == "invalid":
+        path.write_bytes(b"not a private key")
+    elif case == "large":
+        path.write_bytes(b"x" * 16385)
+    elif case == "curve":
+        path.write_bytes(
+            ec.generate_private_key(ec.SECP384R1()).private_bytes(
+                serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+            )
+        )
+    elif case == "symlink":
+        target = path.with_name("protected.p8")
+        target.write_bytes(path.read_bytes())
+        target.chmod(0o600)
+        path.unlink()
+        path.symlink_to(target)
+    else:
+        path.unlink()
+        if case == "directory":
+            path.mkdir(mode=0o700)
+        elif case == "fifo":
+            os.mkfifo(path, 0o600)
+    assert api.get(PATH, headers=auth(phone)).json()["available"] is (case == "symlink")
+    assert api.put(PATH, headers=auth(phone), json={"token": TOKEN, "revision": 0}).status_code == (
+        200 if case == "symlink" else 409
+    )
+
+
+@pytest.mark.parametrize(
+    "suffix,value",
+    [
+        ("TEAM_ID", "short"),
+        ("KEY_ID", "A12345678\n"),
+        ("TOPIC", "x"),
+        ("ENVIRONMENT", "staging"),
+        ("KEY_FILE", "relative.p8"),
+    ],
+)
+def test_invalid_native_provider_settings_never_enable_delivery(
+    isolated_database, push_settings, request, monkeypatch, suffix, value
+):
+    monkeypatch.setenv("LUMEN_APNS_" + suffix, value)
+    api = request.getfixturevalue("rust_server")
+    _, user = account()
+    phone = mobile(user)
+    assert api.get(PATH, headers=auth(phone)).json()["available"] is False
+    assert api.put(PATH, headers=auth(phone), json={"token": TOKEN, "revision": 0}).status_code == 409
 
 
 def test_existing_bigint_revision_is_preserved_without_data_changes(push_api):
@@ -277,6 +335,10 @@ def test_push_writes_require_same_origin_and_csrf(push_api, header):
         "default",
         "new_revision",
         "disconnect_race",
+        "old_reminder",
+        "future_reminder",
+        "digest_new_revision",
+        "cancelled",
     ],
 )
 def test_native_sender_with_real_database_and_local_http2(push_api, case):
@@ -293,7 +355,7 @@ def test_native_sender_with_real_database_and_local_http2(push_api, case):
             (
                 user["id"],
                 user["data_owner"],
-                "digest" if case == "digest" else "immediate",
+                "digest" if case.startswith("digest") else "immediate",
                 case == "default",
             ),
         ).fetchone()["id"]
@@ -315,7 +377,12 @@ def test_native_sender_with_real_database_and_local_http2(push_api, case):
                 "UPDATE sessions SET expires=now()-interval '1 second' WHERE token_hash=%s",
                 (digest(phone.cookies["lumen_session"]),),
             )
-        elif case == "digest":
+        elif case in ("old_reminder", "future_reminder"):
+            db.execute(
+                "UPDATE notifications SET kind='reminder',created=now()-interval '3 days',visible_after=now()-interval '3 days',push_after=now()+%s::interval WHERE id=%s",
+                ("-1 second" if case == "old_reminder" else "3 days", notice),
+            )
+        elif case.startswith("digest"):
             db.execute(
                 "INSERT INTO notifications(user_id,data_owner,title,body,kind,push_pending,push_after,push_mode) SELECT user_id,data_owner,'Private second subject','Private second message',kind,true,push_after,push_mode FROM notifications WHERE id=%s",
                 (notice,),
@@ -352,6 +419,16 @@ def run_native(name, **values):
     assert result.returncode == 0, result.stdout + result.stderr
     assert "1 passed" in result.stdout
     return result.stdout
+
+
+def test_native_pending_cursor_reaches_later_notifications_without_success(push_api):
+    _, user = account()
+    with connection() as db:
+        db.execute(
+            "INSERT INTO notifications(user_id,data_owner,title,body,kind,push_pending,push_after) SELECT %s,%s,'Pending','Pending','result',true,now()-interval '1 second' FROM generate_series(1,21)",
+            (user["id"], user["data_owner"]),
+        )
+    run_native("pending_cursor_contract")
 
 
 @pytest.mark.parametrize(

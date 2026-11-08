@@ -2,10 +2,13 @@
 import base64
 import hashlib
 import json
+import os
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
 import pytest
+import psycopg
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 from fastapi.testclient import TestClient
@@ -57,6 +60,44 @@ def envelope(row, key):
     label = json.dumps(['lumen-vault-remote-v1', row['id'], row['user_id'], row['version_id'], row['public_key'], row['nonce']], separators=(',', ':')).encode()
     cipher = key.public_key().encrypt(b'synthetic client-only key bundle', padding.OAEP(mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=label))
     return base64.b64encode(cipher).decode(), label
+
+
+def test_unlock_wakes_native_sender_only_after_commit(vault, monkeypatch):
+    from server import vault_remote_unlock
+    owner,user,_,version,key=vault
+    original=vault_remote_unlock.connection
+    with psycopg.connect(os.environ['LUMEN_DATABASE_URL'],autocommit=True) as listener:
+        listener.execute('LISTEN lumen_vault_unlock')
+
+        @contextmanager
+        def before_commit(user_id=None):
+            with original(user_id) as db:
+                yield db
+                assert list(listener.notifies(timeout=0.05)) == []
+
+        with monkeypatch.context() as patch:
+            patch.setattr(vault_remote_unlock,'connection',before_commit)
+            row=make(vault)
+        assert [note.payload for note in listener.notifies(timeout=0.2,stop_after=1)] == [row['id']]
+        body={'id':row['id'],'version_id':version,'public_key':encoded(key.public_key())}
+        assert owner.post(PATH,json=body).status_code==409
+        assert list(listener.notifies(timeout=0.05)) == []
+
+        @contextmanager
+        def rollback(user_id=None):
+            with original(user_id) as db:
+                yield db
+                raise RuntimeError('synthetic rollback')
+
+        body['id']=str(uuid4())
+        with monkeypatch.context() as patch:
+            patch.setattr(vault_remote_unlock,'connection',rollback)
+            response=owner.post(PATH,json=body)
+            assert response.status_code==500
+            assert 'synthetic rollback' not in response.text
+        assert list(listener.notifies(timeout=0.05)) == []
+        with connection(user['id']) as db:
+            assert db.execute('SELECT id FROM vault_unlock_requests WHERE id=%s',(body['id'],)).fetchone() is None
 
 
 def test_real_rsa_roundtrip_status_has_no_ciphertext_and_consumes_once(vault):

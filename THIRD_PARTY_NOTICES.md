@@ -50,14 +50,11 @@ licenses or rights in your own document outputs.
 | defusedxml | 0.7.1 | Python Software Foundation License |
 | fastapi | 0.142.2 | MIT |
 | h11 | 0.16.0 | MIT License |
-| h2 | 4.4.1 | MIT |
-| hpack | 4.2.0 | MIT |
 | httpcore | 1.0.9 | BSD-3-Clause |
 | httpcore2 | 2.13.1 | BSD-3-Clause |
 | httptools | 0.8.0 | MIT |
 | httpx | 0.28.1 | BSD License |
 | httpx2 | 2.13.1 | BSD-3-Clause |
-| hyperframe | 6.1.0 | MIT License |
 | icalendar | 7.3.0 | BSD-2-Clause |
 | imapclient | 4.1.0 | BSD-3-Clause |
 | idna | 3.20 | BSD-3-Clause |

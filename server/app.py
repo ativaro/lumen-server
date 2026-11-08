@@ -22,7 +22,6 @@ from .browsers import router as browsers_router
 from .auth import router as auth_router
 from .mobile_login import router as mobile_login_router
 from .mobile_renewal import router as mobile_renewal_router
-from .mobile_push import router as mobile_push_router, use_request_hints
 from .desktop_app_session import router as desktop_app_session_router, bridge as desktop_app_session_bridge
 from .content import router as content_router
 from .photo_library import router as photo_library_router
@@ -145,7 +144,7 @@ async def lifespan(app):
     prepare()
     from .drive_uploads import reconcile
     await asyncio.to_thread(reconcile)
-    async with use_request_hints(), transport.router.lifespan_context(transport):
+    async with transport.router.lifespan_context(transport):
         yield
 
 
@@ -238,7 +237,6 @@ app.include_router(installation_router)
 app.include_router(auth_router)
 app.include_router(mobile_renewal_router)
 app.include_router(mobile_login_router)
-app.include_router(mobile_push_router)
 
 
 app.include_router(content_router)

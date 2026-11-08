@@ -24,6 +24,10 @@
  handle @code_stream {
   reverse_proxy lumen-proxy-api:8000
  }
+ @native_mobile_push path /api/mobile/push
+ handle @native_mobile_push {
+  reverse_proxy lumen-proxy-api:8090
+ }
  @native_contacts_tasks_get {
   method GET
   path_regexp native_contacts_tasks_get ^(/api/inbox/contacts(/[^/]+)?|/api/inbox/recipients|/api/inbox/tasks(/[^/]+(/content)?)?|/api/inbox/accounts/[^/]+/contacts)$

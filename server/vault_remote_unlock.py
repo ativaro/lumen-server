@@ -9,7 +9,7 @@ from uuid import UUID
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from .auth import current_user
@@ -116,7 +116,7 @@ def load(db, identity, proof=None):
 
 
 @router.post('')
-def create(body: UnlockRequest, request: Request, background: BackgroundTasks, user=Depends(current_user)):
+def create(body: UnlockRequest, request: Request, user=Depends(current_user)):
     validate_key(body.public_key)
     with connection(user['id']) as db:
         lock(db, user)
@@ -142,9 +142,7 @@ def create(body: UnlockRequest, request: Request, background: BackgroundTasks, u
         if not row:
             raise HTTPException(409, 'Diese Entsperrkennung wurde bereits verwendet.')
         result = public(row)
-    from .mobile_push import notify
-
-    background.add_task(notify, user['id'], body.id)
+        db.execute("SELECT pg_notify('lumen_vault_unlock',%s)", (str(body.id),))
     return result
 
 
