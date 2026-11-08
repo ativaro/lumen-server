@@ -8,6 +8,8 @@ import time
 
 import test_inbox_tasks as cases
 import test_inbox_task_automation as automations
+import test_inbox_task_companions as contexts
+from rust_tool_fixture import drive_tools as drive_tools
 from server.db import connection
 from server import storage
 from test_auth import account
@@ -174,3 +176,19 @@ def test_native_concurrent_edits_preserve_single_revision(native_tasks):
     winner = next(r.json() for r in results if r.status_code == 200)
     assert winner["revision"] == 2
     assert owner.get(path + "/content").json()["body"] == winner["title"]
+
+
+def test_native_task_sources_follow_completion_and_current_permissions(native_tasks, inbox_target):
+    contexts.test_live_task_content_reloads_and_preserves_permissions(inbox_target)
+
+
+def test_native_task_due_context_matches_tool_filters(native_tasks, inbox_target, drive_tools):
+    contexts.test_due_and_search_are_server_filters(inbox_target, drive_tools)
+
+
+def test_native_empty_task_context_does_not_start_model_or_notify(native_tasks, inbox_target):
+    contexts.test_empty_tasks_never_start_model_or_send_notification(inbox_target)
+
+
+def test_native_full_task_page_never_loads_object_bodies(native_tasks, inbox_target, monkeypatch):
+    contexts.test_full_task_list_stays_bounded_and_does_not_read_bodies(inbox_target, monkeypatch)

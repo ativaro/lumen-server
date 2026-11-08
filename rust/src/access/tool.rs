@@ -319,13 +319,11 @@ impl ToolCall {
     pub(crate) async fn workflow(&mut self, db: &Database) -> Result<(), ApiError> {
         if let Some(id) = self.task {
             let task: Json<Value> =
-                sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t WHERE id=$1")
+                sqlx::query_scalar("SELECT jsonb_build_object('id',id,'rerun_of',rerun_of,'idempotency_key',idempotency_key,'tool_device_id',tool_device_id,'watched',watch_snapshot IS NOT NULL AND watch_snapshot<>'null'::jsonb AND watch_snapshot<>'{}'::jsonb) FROM tasks WHERE id=$1")
                     .bind(id)
                     .fetch_one(self.request.connection())
                     .await?;
-            if !task.0["watch_snapshot"].is_null()
-                && task.0["watch_snapshot"] != serde_json::json!({})
-            {
+            if task.0["watched"] == true {
                 return Err(Error::Scope.into());
             }
             let project: Option<bool> = sqlx::query_scalar("SELECT coalesce(metadata->>'purpose'='research',false) FROM project_chat_contexts WHERE task_id=$1")
