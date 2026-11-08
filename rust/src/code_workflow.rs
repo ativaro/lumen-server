@@ -221,7 +221,10 @@ async fn event_source(
             if proof["kind"] != "calendar" {
                 return Err(changed());
             }
-            let id = identity(&chosen["calendar_id"])?;
+            let id = chosen["calendar_id"]
+                .as_str()
+                .map(|_| identity(&chosen["calendar_id"]))
+                .transpose()?;
             let zone = jiff::tz::TimeZone::get(chosen["timezone"].as_str().unwrap_or("UTC"))
                 .map_err(|_| invalid())?;
             let start = jiff::Timestamp::now()
@@ -232,9 +235,38 @@ async fn event_source(
             let end = start
                 .checked_add(jiff::Span::new().days(90))
                 .map_err(|_| invalid())?;
+            let mut remote = if id.is_none() {
+                Some(
+                    crate::calendar_remote::read(
+                        db,
+                        crate::mail_folders::Principal::Observation(tx.session.id, None),
+                        identity(&chosen["account_id"])?,
+                        Some(crate::calendar_remote::Window {
+                            calendar: chosen["calendar"].as_str().ok_or_else(invalid)?.to_owned(),
+                            start: start.to_string(),
+                            end: end.to_string(),
+                        }),
+                    )
+                    .await?,
+                )
+            } else {
+                None
+            };
             let (mut after, mut count, mut sample) = (None, 0, None);
             loop {
-                let page = crate::calendar_read::read(tx, id, start, end, after, &zone).await?;
+                let page = if let Some(items) = remote.take() {
+                    json!({"items":items,"next":null})
+                } else {
+                    crate::calendar_read::read(
+                        tx,
+                        id.ok_or_else(invalid)?,
+                        start,
+                        end,
+                        after,
+                        &zone,
+                    )
+                    .await?
+                };
                 let items = page["items"].as_array().ok_or_else(changed)?;
                 count += items.len();
                 if count > 1000 {
@@ -242,17 +274,19 @@ async fn event_source(
                 }
                 for value in items {
                     let mut row = value.clone();
-                    row["uid"] = row["id"].clone();
-                    row["path"] = row["external"]["path"]
-                        .as_str()
-                        .map_or_else(|| row["id"].clone(), |s| json!(s));
-                    row["etag"] = row["external"]["etag"]
-                        .as_str()
-                        .map_or_else(|| json!(row["revision"].to_string()), |s| json!(s));
-                    // Event proofs encode database timestamps with Python's datetime spelling.
-                    for key in ["created", "updated"] {
-                        if let Some(value) = row[key].as_str() {
-                            row[key] = json!(value.replacen('T', " ", 1));
+                    if id.is_some() {
+                        row["uid"] = row["id"].clone();
+                        row["path"] = row["external"]["path"]
+                            .as_str()
+                            .map_or_else(|| row["id"].clone(), |s| json!(s));
+                        row["etag"] = row["external"]["etag"]
+                            .as_str()
+                            .map_or_else(|| json!(row["revision"].to_string()), |s| json!(s));
+                        // Event proofs encode database timestamps with Python's datetime spelling.
+                        for key in ["created", "updated"] {
+                            if let Some(value) = row[key].as_str() {
+                                row[key] = json!(value.replacen('T', " ", 1));
+                            }
                         }
                     }
                     if row["uid"] == chosen["sample"]["uid"]

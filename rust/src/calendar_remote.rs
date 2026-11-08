@@ -1,12 +1,12 @@
 //! Permission transactions end before provider I/O; an advisory guard serializes reads.
 use crate::{
-    access::{Database, RequestTransaction, Scope},
+    access::{Database, RequestTransaction},
     api::{ApiError, invalid},
 };
 use axum::{
     Json,
     extract::{Path, Query, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, StatusCode, Uri},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -60,13 +60,13 @@ async fn state(tx: &mut RequestTransaction, id: Uuid) -> Result<(Value, Value, V
 }
 #[derive(Deserialize)]
 pub(crate) struct Window {
-    calendar: String,
-    start: String,
-    end: String,
+    pub calendar: String,
+    pub start: String,
+    pub end: String,
 }
-async fn read(
+pub(crate) async fn read(
     db: &Database,
-    headers: &HeaderMap,
+    principal: crate::mail_folders::Principal<'_>,
     id: Uuid,
     window: Option<Window>,
 ) -> Result<Value, ApiError> {
@@ -94,9 +94,7 @@ async fn read(
             Ok((w.calendar, start, end))
         })
         .transpose()?;
-    let tx = db
-        .begin(headers, &Method::GET, Scope::Area("inbox"))
-        .await?;
+    let tx = principal.begin(db).await?;
     let actor = tx.session.id;
     tx.commit().await?;
     let _slot = tokio::time::timeout(std::time::Duration::from_secs(5), IO.acquire())
@@ -108,9 +106,7 @@ async fn read(
             )
         })?
         .map_err(|_| invalid())?;
-    let mut current = db
-        .begin(headers, &Method::GET, Scope::Area("inbox"))
-        .await?;
+    let mut current = principal.begin(db).await?;
     let (row, cfg, target) = state(&mut current, id).await?;
     current.commit().await?;
     let _guard = db
@@ -137,9 +133,7 @@ async fn read(
             "Der Kalender antwortet nicht rechtzeitig.",
         )
     })??;
-    let mut tx = db
-        .begin(headers, &Method::GET, Scope::Area("inbox"))
-        .await?;
+    let mut tx = principal.begin(db).await?;
     let (current, _, current_target) = state(&mut tx, id).await?;
     if current["revision"] != row["revision"]
         || current["config_cipher"] != row["config_cipher"]
@@ -160,7 +154,14 @@ pub(crate) async fn calendars(
     uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
     crate::api::reject_retired_scope(&uri)?;
-    read(&db, &headers, id, None).await.map(Json)
+    read(
+        &db,
+        crate::mail_folders::Principal::Inbox(&headers),
+        id,
+        None,
+    )
+    .await
+    .map(Json)
 }
 pub(crate) async fn events(
     State(db): State<Database>,
@@ -170,5 +171,12 @@ pub(crate) async fn events(
     Query(window): Query<Window>,
 ) -> Result<Json<Value>, ApiError> {
     crate::api::reject_retired_scope(&uri)?;
-    read(&db, &headers, id, Some(window)).await.map(Json)
+    read(
+        &db,
+        crate::mail_folders::Principal::Inbox(&headers),
+        id,
+        Some(window),
+    )
+    .await
+    .map(Json)
 }

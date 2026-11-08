@@ -91,3 +91,31 @@ def test_window_near_maximum_year_still_reaches_provider(calendar_account,rust_s
     owner,_,account,_=calendar_account
     reply=rust_server.get('/api/calendar/accounts/'+account['id']+'/events',headers=auth(owner),params={'calendar':'/cal/','start':'9999-12-01','end':'9999-12-02'})
     assert reply.status_code==200,reply.text
+
+
+def test_code_caldav_event_proof_reads_original_and_rejects_change(calendar_account,rust_server):
+    import json
+    from server import service_access
+    from test_code_block_v3 import node,plan
+    from test_code_runtime_v3 import entry,start,advance
+    owner,user,account,peer=calendar_account
+    origin='https://192.0.2.71'
+    with connection() as db:
+        db.execute("INSERT INTO service_origins(origin,approved_by,purpose) VALUES(%s,%s,'service')",(origin,user['id']))
+    service=owner.post('/api/services/mcp',json={'id':str(uuid4()),'revision':0,'title':'Code calendar gate','url':origin+'/mcp','headers':{},'allow_tools':True})
+    service.raise_for_status();service=service.json()
+    source={'kind':'calendar','trigger':{'kind':'calendar','account_id':account['id'],'calendar':'/cal/','event':'upcoming','minutes':0,'sample':{'uid':'fixture','start':'2026-10-06T10:00:00+00:00'}}}
+    item=entry(owner,plan(source,node('agent','Use the actual appointment.')))
+    url,run,_=start(owner,item,False)
+    run=advance(owner,url,run);run=advance(owner,url,run)
+    identity=run['value']['steps'][1]['task_id']
+    with connection(user['id']) as db:
+        task=db.execute("UPDATE tasks SET state='running',generation=1,lease_until=now()+interval '2 minutes' WHERE id=%s RETURNING *",(identity,)).fetchone()
+        from server.remote_mcp import authority
+        authority(db,task)
+    ticket=service_access.service_cipher().encrypt(json.dumps({'purpose':'remote-mcp','user_id':str(user['id']),'task_id':identity,'generation':1,'connection_id':service['id'],'revision':service['revision']}).encode()).decode()
+    headers={'Authorization':'Bearer '+ticket};path='/api/internal/remote-mcp/'+service['id']
+    response=rust_server.head(path,headers=headers)
+    assert response.status_code==204,response.status_code
+    peer['data']['ics']=peer['data']['ics'].replace('Expanded occurrence','Changed appointment')
+    assert rust_server.head(path,headers=headers).status_code==409
