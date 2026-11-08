@@ -65,7 +65,11 @@ impl Database {
         } else {
             matches!(
                 name.as_str(),
-                "lumen_notifications_list"
+                "lumen_routines_list"
+                    | "lumen_routine_history"
+                    | "lumen_server_routines"
+                    | "lumen_server_routine_history"
+                    | "lumen_notifications_list"
                     | "lumen_tasks_list"
                     | "lumen_inbox_read"
                     | "lumen_inbox_contacts"
@@ -428,7 +432,11 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         | "lumen_notifications_list"
         | "lumen_notification_state"
         | "lumen_notification_remind" => ("notifications", true, &["notifications"]),
-        "lumen_tasks_list" => ("tasks", false, &["tasks"]),
+        "lumen_tasks_list"
+        | "lumen_routines_list"
+        | "lumen_routine_history"
+        | "lumen_server_routines"
+        | "lumen_server_routine_history" => ("tasks", false, &["tasks"]),
         "lumen_observations_list"
         | "lumen_observation_read"
         | "lumen_observation_propose"

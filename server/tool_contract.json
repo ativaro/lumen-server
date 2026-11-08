@@ -5307,7 +5307,7 @@
       "private": false,
       "writes": false,
       "external": false,
-      "native": false,
+      "native": true,
       "description": "Read recent run states of a routine across accessible content, without executing it or reading historical private results.",
       "inputSchema": {
         "additionalProperties": false,
@@ -5424,7 +5424,7 @@
       "private": false,
       "writes": false,
       "external": false,
-      "native": false,
+      "native": true,
       "description": "List routine schedules, enablement and next run across accessible content. No implicit execution or activation.",
       "inputSchema": {
         "additionalProperties": false,

@@ -59,6 +59,18 @@ pub fn router(database: Database) -> Router {
     Router::new()
         .route("/readyz", get(ready))
         .route(
+            "/api/routines",
+            get(crate::routines::list).head(not_allowed),
+        )
+        .route(
+            "/api/routines/{id}/history",
+            get(crate::routines::history).head(not_allowed),
+        )
+        .route(
+            "/api/routines/{id}/findings",
+            get(crate::routines::findings).head(not_allowed),
+        )
+        .route(
             "/api/services",
             get(crate::service_access::list)
                 .post(crate::service_access::save)

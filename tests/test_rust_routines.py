@@ -1,0 +1,161 @@
+"""Native routine metadata keeps read/write authority and exposes no task results."""
+from uuid import uuid4
+
+import pytest
+from fastapi import HTTPException
+
+from rust_tool_fixture import drive_tools as drive_tools, invoke, running
+from server import assistant_tools, mcp, rust_tools
+from server.db import connection
+from server.devices import token_user
+from test_auth import account
+from test_rust_api import auth, rust_server as rust_server
+
+pytestmark = pytest.mark.usefixtures("isolated_database")
+
+
+def routine(owner, **change):
+    response = owner.post("/api/routines", json={"name": "Routine metadata", "kind": "assistant", "prompt": "Read selected material", **change})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_native_routine_list_matches_existing_rows_and_owner(rust_server):
+    owner, _ = account()
+    other, _ = account()
+    saved = routine(owner)
+    routine(other, name="Foreign")
+    response = rust_server.get("/api/routines", headers=auth(owner))
+    assert response.status_code == 200, response.text
+    assert response.json() == owner.get("/api/routines").json()
+    assert [row["id"] for row in response.json()] == [saved["id"]]
+    assert rust_server.get("/api/routines").status_code == 401
+
+
+def test_native_routine_history_is_bounded_and_has_no_result_content(rust_server):
+    owner, user = account()
+    other, _ = account()
+    saved = routine(owner)
+    with connection(user["id"]) as db:
+        db.execute("""INSERT INTO tasks(id,conversation_id,data_owner,actor_id,prompt,title,
+            idempotency_key,request_hash,state,routine_id,result,created)
+            SELECT id,id,%s,%s,'Synthetic','Run',
+            gen_random_uuid()::text,'test','completed',%s,'Private result',
+            now()-n*interval '1 minute'
+            FROM (SELECT n,gen_random_uuid() AS id FROM generate_series(1,35) n) rows""",
+                   (user["data_owner"], user["id"], saved["id"]))
+    path = "/api/routines/" + saved["id"] + "/history"
+    actual = rust_server.get(path, headers=auth(owner))
+    assert actual.status_code == 200, actual.text
+    assert actual.json() == owner.get(path).json()
+    assert len(actual.json()) == 30
+    assert all(set(row) == {"id", "state", "error", "created", "artifact_id"} for row in actual.json())
+    assert "Private result" not in actual.text
+    assert rust_server.get(path, headers=auth(other)).status_code == 404
+    assert rust_server.get("/api/routines/" + str(uuid4()) + "/history", headers=auth(owner)).status_code == 404
+
+
+def test_native_findings_preserve_active_order_and_hide_project_watches(rust_server):
+    owner, user = account()
+    other, _ = account()
+    saved = routine(owner)
+    with connection(user["id"]) as db:
+        for key, active, due in [("dated", True, "2027-01-01Z"), ("later", True, None), ("old", False, None)]:
+            db.execute("INSERT INTO routine_findings(routine_id,data_owner,key,title,detail,active,due) VALUES(%s,%s,%s,%s,'Evidence',%s,%s)",
+                       (saved["id"], user["data_owner"], key, key, active, due))
+    path = "/api/routines/" + saved["id"] + "/findings"
+    actual = rust_server.get(path, headers=auth(owner))
+    assert actual.status_code == 200, actual.text
+    assert actual.json() == owner.get(path).json()
+    assert [row["key"] for row in actual.json()] == ["dated", "later"]
+    assert rust_server.get(path, headers=auth(other)).json() == []
+    with connection() as db:
+        db.execute("UPDATE routines SET watch_project=true WHERE id=%s", (saved["id"],))
+    assert rust_server.get(path, headers=auth(owner)).json() == []
+    assert rust_server.get("/api/routines", headers=auth(owner)).json() == []
+
+
+def test_native_routine_reads_require_current_task_permission(rust_server):
+    from test_mobile_scopes import paired_mobile
+    owner, _, mobile, device_id = paired_mobile()
+    saved = routine(owner)
+    access_path = "/api/devices/" + device_id + "/data-access"
+    revision = owner.get(access_path).json()["revision"]
+    owner.put(access_path, json={"areas": ["tasks"], "revision": revision}).raise_for_status()
+    headers = auth(mobile)
+    paths = ["/api/routines", "/api/routines/" + saved["id"] + "/history", "/api/routines/" + saved["id"] + "/findings"]
+    for path in paths:
+        assert rust_server.get(path, headers=headers).status_code == 200
+        assert rust_server.head(path, headers=headers).status_code == 405
+        assert rust_server.get(path + "?workspace=removed", headers=auth(owner)).status_code == 410
+    revision = owner.get(access_path).json()["revision"]
+    owner.put(access_path, json={"areas": ["notes"], "revision": revision}).raise_for_status()
+    for path in paths:
+        assert rust_server.get(path, headers=headers).status_code == 403
+
+
+@pytest.mark.usefixtures("drive_tools")
+def test_native_routine_tools_are_read_only_and_bounded():
+    owner, user = account()
+    saved = routine(owner)
+    task = running(owner, user)
+    for name in ["lumen_routines_list", "lumen_routine_history"]:
+        assert assistant_tools.TOOLS[name]["native"]
+    listed = invoke(task, "lumen_routines_list", {})
+    assert [row["id"] for row in listed] == [saved["id"]]
+    assert set(listed[0]) == {"id", "name", "kind", "trigger", "enabled", "next_run", "revision"}
+    assert invoke(task, "lumen_routine_history", {"id": saved["id"]}) == []
+    with connection(user["id"]) as db:
+        assert not db.execute("SELECT enabled FROM routines WHERE id=%s", (saved["id"],)).fetchone()["enabled"]
+        assert db.execute("SELECT count(*) AS n FROM tasks").fetchone()["n"] == 1
+
+
+@pytest.mark.usefixtures("drive_tools")
+def test_native_routine_tools_cannot_leak_private_routines_into_shared_tasks():
+    from test_account_sync import share
+    owner, user = account()
+    _, member = account()
+    saved = routine(owner)
+    project = share(user, member)
+    task = running(owner, user, destination=project)
+    assert invoke(task, "lumen_routines_list", {}) == []
+    with pytest.raises(HTTPException) as denied:
+        invoke(task, "lumen_routine_history", {"id": saved["id"]})
+    assert denied.value.status_code in (403, 404)
+
+
+@pytest.mark.usefixtures("drive_tools")
+def test_native_mcp_routine_reads_match_http_and_recheck_device(rust_server):
+    owner, user = account()
+    other, _ = account()
+    saved = routine(owner)
+    foreign = routine(other)
+    device = owner.post("/api/devices", json={"name": "Routine MCP", "capabilities": ["tasks"]}).json()
+    marker = mcp.caller.set(token_user(device["token"]))
+    try:
+        assert mcp.lumen_server_routines() == rust_server.get("/api/routines", headers=auth(owner)).json()
+        assert mcp.lumen_server_routine_history(saved["id"]) == {"runs": [], "findings": []}
+        with pytest.raises(HTTPException) as denied:
+            mcp.lumen_server_routine_history(foreign["id"])
+        assert denied.value.status_code == 404
+        with connection() as db:
+            db.execute("UPDATE devices SET capabilities=ARRAY[]::text[] WHERE id=%s", (device["id"],))
+        for name, args in [("lumen_server_routines", {}), ("lumen_server_routine_history", {"id": saved["id"]})]:
+            with pytest.raises(HTTPException) as revoked:
+                rust_tools._run(name, {"device": device["id"], "name": name, "arguments": args})
+            assert revoked.value.status_code == 403
+    finally:
+        mcp.caller.reset(marker)
+
+
+@pytest.mark.usefixtures("drive_tools")
+def test_native_routine_tool_list_stops_at_one_hundred():
+    owner, user = account()
+    saved = routine(owner)
+    with connection(user["id"]) as db:
+        db.execute("""INSERT INTO routines(id,user_id,data_owner,name,kind,prompt,trigger,interval_minutes,cron,timezone)
+            SELECT gen_random_uuid(),user_id,data_owner,'Extra '||n,kind,prompt,trigger,interval_minutes,cron,timezone
+            FROM routines CROSS JOIN generate_series(1,105) n WHERE id=%s""", (saved["id"],))
+    task = running(owner, user)
+    result = invoke(task, "lumen_routines_list", {})
+    assert len(result) == 100 and result[0]["id"] == saved["id"]

@@ -247,25 +247,24 @@ def lumen_server_routine_edit(
 def lumen_server_routine_history(routine_id: str) -> dict:
     """Read recent runs and current findings of a private routine."""
     from .devices import require
-    from .routines import routines, history, findings
+    from .rust_tools import _run
 
     user = caller.get()
     require(user, "tasks")
-    identity = UUID(routine_id)
-    if not any(r["id"] == identity for r in routines(user=user)):
-        raise HTTPException(404, "Routine nicht gefunden.")
-    return jsonable_encoder({"runs": history(identity, user), "findings": findings(identity, user)})
+    name = 'lumen_server_routine_history'
+    return _run(name, dict(device=str(user['device_id']), name=name, arguments={'id': str(UUID(routine_id))}))
 
 
 @server.tool()
 def lumen_server_routines() -> list:
     """List your private server routines and revisions."""
     from .devices import require
-    from .routines import routines
+    from .rust_tools import _run
 
     user = caller.get()
     require(user, "tasks")
-    return jsonable_encoder(routines(user=user))
+    name = 'lumen_server_routines'
+    return _run(name, dict(device=str(user['device_id']), name=name, arguments={}))
 
 
 @server.tool()

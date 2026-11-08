@@ -206,6 +206,10 @@ async fn execute_with(
             .map(|value| (value, limit));
     }
     let result = match call.name.as_str() {
+        "lumen_routines_list"
+        | "lumen_routine_history"
+        | "lumen_server_routines"
+        | "lumen_server_routine_history" => crate::routines::tool(database, &mut call).await?,
         "lumen_notification_send"
         | "lumen_notifications_list"
         | "lumen_notification_state"

@@ -12,7 +12,6 @@ from fastapi.encoders import jsonable_encoder
 from pydantic import ConfigDict, Field, create_model
 from .auth import current_user
 from .content import access
-from .context import audience_storages
 from .db import connection
 from .app_diagnostics import App as DiagnosticApp
 from .vault_http import STEP_SCHEMA
@@ -564,12 +563,6 @@ def lumen_project_task_result(task,user,call_id,project_id:UUID,item_id:UUID):
 @tool()
 def lumen_routines_list(task, user, call_id):
     """List routine schedules, enablement and next run across accessible content. No implicit execution or activation."""
-    with connection(user["id"]) as db:
-        allowed = audience_storages(db, task["data_owner"])
-        return db.execute(
-            "SELECT id,name,kind,trigger,enabled,next_run,revision FROM routines WHERE data_owner=ANY(%s::lumen_data_owner[]) ORDER BY created LIMIT 100",
-            (allowed,),
-        ).fetchall()
 
 
 @tool()
@@ -781,14 +774,6 @@ def lumen_routine_prepare(
 @tool()
 def lumen_routine_history(task, user, call_id, id: UUID):
     """Read recent run states of a routine across accessible content, without executing it or reading historical private results."""
-    from .routines import history
-
-    with connection(user["id"]) as db:
-        if not db.execute(
-            "SELECT 1 FROM routines WHERE id=%s", (id,)
-        ).fetchone():
-            raise HTTPException(404, "Routine nicht gefunden.")
-    return history(id, user)
 
 
 def target_device(user, id):
