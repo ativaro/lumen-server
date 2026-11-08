@@ -391,7 +391,12 @@ pub(crate) async fn available(
     headers: &HeaderMap,
     model: &str,
 ) -> Result<bool, ApiError> {
-    let probe = Probe::new(db.clone(), headers.clone(), None, Access::Task).await?;
+    let access = if headers.contains_key(axum::http::header::AUTHORIZATION) {
+        Access::Paired
+    } else {
+        Access::Task
+    };
+    let probe = Probe::new(db.clone(), headers.clone(), None, access).await?;
     if probe.cfg.as_object().is_none_or(|c| c.is_empty()) || provider::anonymous(&probe.cfg) {
         return Ok(false);
     }

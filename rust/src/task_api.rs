@@ -374,11 +374,23 @@ pub(crate) async fn receipt(
         tx.commit().await?;
         return Ok(Json(Value::Null));
     };
-    task_read::result_area(&mut tx, id, db.origin(), "tasks").await?;
-    let row:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t WHERE id=$1 AND actor_id=lumen_uid() AND idempotency_key=$2")
-        .bind(id).bind(key.to_string()).fetch_optional(tx.connection()).await?;
-    let value = row.map(|r| public(r.0, db.origin())).unwrap_or(Value::Null);
-    task_read::result_area(&mut tx, id, db.origin(), "tasks").await?;
+    let value = receipt_result(&mut tx, id, db.origin()).await?;
     tx.commit().await?;
     Ok(Json(value))
+}
+
+pub(crate) async fn receipt_result(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    origin: &str,
+) -> Result<Value, ApiError> {
+    task_read::result_area(tx, id, origin, "tasks").await?;
+    let row: SqlJson<Value> =
+        sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t WHERE id=$1 AND actor_id=lumen_uid()")
+            .bind(id)
+            .fetch_optional(tx.connection())
+            .await?
+            .ok_or(MISSING)?;
+    task_read::result_area(tx, id, origin, "tasks").await?;
+    Ok(public(row.0, origin))
 }

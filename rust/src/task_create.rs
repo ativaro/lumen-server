@@ -597,12 +597,26 @@ pub(crate) async fn create(
     request: Request,
 ) -> Result<Response, ApiError> {
     reject_retired_scope(request.uri())?;
-    let (headers, value, slot) =
-        crate::notes::input(&db, request, 256 * 1024, Some(Scope::Profile), "tasks").await?;
+    let paired = request.uri().path().starts_with("/bridge/");
+    let (headers, value, slot) = crate::notes::input(
+        &db,
+        request,
+        256 * 1024,
+        (!paired).then_some(Scope::Profile),
+        "tasks",
+    )
+    .await?;
     let mut intent: Intent = serde_json::from_value(value).map_err(|_| invalid())?;
     intent.validate()?;
     drop(slot);
-    let mut tx = admission(&db, &headers).await?;
+    if paired && (intent.target != "server" || intent.attachments.iter().any(|r| r.mode == "copy"))
+    {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Geräte senden ausschließlich Serveraufträge mit Quellenverweisen.",
+        ));
+    }
+    let mut tx = request_admission(&db, &headers, paired).await?;
     if matches!(tx.session.device, Device::Mobile(_))
         && ((intent.kind != "assistant"
             && intent.kind != "text_transform"
@@ -622,7 +636,7 @@ pub(crate) async fn create(
                 "Dieses Servermodell ist nicht verfügbar.",
             ));
         }
-        tx = admission(&db, &headers).await?;
+        tx = request_admission(&db, &headers, paired).await?;
     }
     let project = project_inputs(&mut tx, &intent, db.origin()).await?;
     let attachments = if project.is_some() {
@@ -639,8 +653,11 @@ pub(crate) async fn create(
                 task_read::policy(e, "Dieser Inhalt ist nicht zum Bearbeiten freigegeben.")
             })?;
         if let Some(id) = replay(&mut tx, &intent, &destination).await? {
-            let value =
-                task_api::result(&mut tx, id, db.origin(), task_read::Columns::Full).await?;
+            let value = if paired {
+                task_api::receipt_result(&mut tx, id, db.origin()).await?
+            } else {
+                task_api::result(&mut tx, id, db.origin(), task_read::Columns::Full).await?
+            };
             tx.commit().await?;
             return Ok(Json(value).into_response());
         }
@@ -662,11 +679,15 @@ pub(crate) async fn create(
         };
         // Snapshotting is read-only; release its locks before entering the common writer order.
         prepared_tx.commit().await?;
-        tx = admission(&db, &headers).await?;
+        tx = request_admission(&db, &headers, paired).await?;
         attachments
     };
     let id = submit(&mut tx, &intent, db.origin(), &attachments).await?;
-    let result = task_api::result(&mut tx, id, db.origin(), task_read::Columns::Full).await?;
+    let result = if paired {
+        task_api::receipt_result(&mut tx, id, db.origin()).await?
+    } else {
+        task_api::result(&mut tx, id, db.origin(), task_read::Columns::Full).await?
+    };
     tx.commit().await?;
     Ok(Json(result).into_response())
 }
@@ -762,4 +783,17 @@ pub(crate) async fn admission(
         tx.commit().await?;
         begin(db, headers).await
     }
+}
+
+async fn request_admission(
+    db: &Database,
+    headers: &axum::http::HeaderMap,
+    paired: bool,
+) -> Result<RequestTransaction, ApiError> {
+    if !paired {
+        return admission(db, headers).await;
+    }
+    let mut tx = db.begin_device(headers, "tasks").await?;
+    task_read::check_reader_area(&mut tx, db.origin(), "tasks").await?;
+    Ok(tx)
 }

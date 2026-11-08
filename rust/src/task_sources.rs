@@ -177,7 +177,13 @@ async fn file_row(
     destination: &Owner,
     origin: &str,
 ) -> Result<Value, ApiError> {
-    crate::file_read::authorize(tx, source.id, false).await?;
+    if matches!(tx.session.device, Device::Paired(_)) {
+        if source.mode != "reference" || !tx.session.capabilities.iter().any(|c| c == "artifacts") {
+            return Err(crate::access::Error::Scope.into());
+        }
+    } else {
+        crate::file_read::authorize(tx, source.id, false).await?;
+    }
     source_file(tx, source, destination, origin).await
 }
 

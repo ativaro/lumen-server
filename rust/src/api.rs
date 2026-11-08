@@ -99,6 +99,18 @@ pub fn router(database: Database) -> Router {
             get(crate::task_handoff::history),
         )
         .route(
+            "/bridge/tasks",
+            axum::routing::post(crate::task_create::create),
+        )
+        .route(
+            "/bridge/context-files/{id}",
+            axum::routing::post(crate::native_context::create),
+        )
+        .route(
+            "/bridge/context/capability",
+            axum::routing::post(crate::native_context::capability),
+        )
+        .route(
             "/bridge/tasks/{id}/handoff",
             get(crate::task_device::preview),
         )
