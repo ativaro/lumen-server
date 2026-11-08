@@ -3,7 +3,6 @@
 import asyncio
 from contextlib import contextmanager
 import threading
-from uuid import UUID
 import hashlib
 import json
 import logging
@@ -20,13 +19,13 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from .auth import current_user, admin_user
 from .db import connection
 from .files import file_record, open_content
-from .speech_model import MODEL_URL, MODEL_HASH, MODEL_SIZE, VERSION
+from .speech_model import MODEL_URL, MODEL_HASH, MODEL_SIZE, MODEL_FILENAME, VERSION
 
 router = APIRouter(prefix="/api/speech")
 
 
 def model_path():
-    return Path(os.getenv("LUMEN_DATA", ".runtime/data")).resolve() / "speech-models" / "small-q5_1.bin"
+    return Path(os.getenv("LUMEN_DATA", ".runtime/data")).resolve() / "speech-models" / MODEL_FILENAME
 
 
 def binary():

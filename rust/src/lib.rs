@@ -68,6 +68,7 @@ mod mcp_tasks;
 mod mcp_transport;
 mod mcp_vault;
 mod mcp_watch;
+mod media_catalog;
 mod memory_cache;
 mod memory_model;
 mod memory_rank;

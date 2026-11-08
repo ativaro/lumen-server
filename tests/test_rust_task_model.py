@@ -1,4 +1,5 @@
 """Per-task model choice uses the current native catalogue without inference."""
+import pytest
 from server import jobs
 from server.data_ownership import DataOwner
 from test_rust_api import auth, rust_server as rust_server
@@ -6,10 +7,11 @@ from test_rust_provider_models import runtime as runtime, configured
 from test_rust_task_create import body
 
 
-def test_native_task_model_is_selected_explicitly_and_fingerprinted(runtime):
+@pytest.mark.parametrize("kind", ["assistant", "radio_script", "meeting_summary"])
+def test_native_task_model_is_selected_explicitly_and_fingerprinted(runtime,kind):
     client,_=runtime
     owner,user=configured()
-    request=body(model="other/two")
+    request=body(model="other/two",kind=kind)
     response=client.post("/api/tasks",headers=auth(owner),json=request)
     assert response.status_code==200,response.text
     assert response.json()["model"]=="other/two"

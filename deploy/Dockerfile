@@ -33,11 +33,11 @@ RUN go test ./... && CGO_ENABLED=0 go build -trimpath -ldflags=-s -o /lumen-medi
 
 FROM python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56 AS speech-build
 RUN apt-get update && apt-get install -y --no-install-recommends cmake g++ make && rm -rf /var/lib/apt/lists/*
-COPY deploy/fetch_speech.py server/speech_model.py /tmp/
+COPY deploy/fetch_speech.py server/speech_model.py server/media_models.json /tmp/
 RUN python /tmp/fetch_speech.py && cmake -S /build/whisper.cpp-1.9.4 -B /build/out -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_CURL=OFF -DGGML_NATIVE=OFF -DGGML_VULKAN=OFF -DGGML_OPENMP=OFF && cmake --build /build/out --target whisper-cli -j 4
 
 FROM speech-build AS voice-build
-COPY deploy/fetch_voice.py server/voice_model.py /tmp/
+COPY deploy/fetch_voice.py server/voice_model.py server/media_models.json /tmp/
 RUN python /tmp/fetch_voice.py && cmake -S /build/llama.cpp-b11433 -B /build/voice -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_APP=OFF -DLLAMA_OPENSSL=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF && cmake --build /build/voice --target llama-tts -j 4
 
 FROM speech-build AS photo-ai-build

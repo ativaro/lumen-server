@@ -62,6 +62,12 @@ fn automatic() -> String {
 }
 
 impl Intent {
+    fn audio(&self) -> bool {
+        matches!(
+            self.kind.as_str(),
+            "transcription" | "speech" | "radio_script" | "meeting_summary"
+        )
+    }
     fn photo(&self) -> bool {
         matches!(
             self.kind.as_str(),
@@ -82,6 +88,11 @@ impl Intent {
                     | "photo_edit"
                     | "photo_ocr"
                     | "photo_import"
+                    | "household_check"
+                    | "transcription"
+                    | "speech"
+                    | "radio_script"
+                    | "meeting_summary"
             )
             || self.persona_choice.as_deref().is_some_and(|s| {
                 !matches!(
@@ -125,10 +136,53 @@ impl Intent {
                 "Fotovorschauen benötigen genau eine ausgewählte Drive-Datei.",
             ));
         }
-        if self.media_file.is_some() && !self.photo() {
+        if self.media_file.is_some() && !self.photo() && self.kind != "transcription" {
             return Err(ApiError(
                 StatusCode::BAD_REQUEST,
                 "Audioquelle nur bei Spracherkennung verwenden.",
+            ));
+        }
+        if self.kind == "household_check"
+            && (!self.context_ids.is_empty()
+                || !self.attachments.is_empty()
+                || !self.service_ids.is_empty()
+                || self.target != "server")
+        {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "Fristenchecks verwenden nur deine Haushaltseinträge.",
+            ));
+        }
+        if self.audio() && self.target != "server" {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "Medienaufträge werden auf dem Server verarbeitet.",
+            ));
+        }
+        if self.kind == "transcription"
+            && (self.media_file.is_none()
+                || !self.context_ids.is_empty()
+                || !self.attachments.is_empty()
+                || !self.service_ids.is_empty())
+        {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "Spracherkennung benötigt genau eine ausgewählte Server-Aufnahme.",
+            ));
+        }
+        if self.kind == "speech"
+            && (!self.context_ids.is_empty()
+                || !self.attachments.is_empty()
+                || self.media_file.is_some()
+                || !self.service_ids.is_empty()
+                || self.parent_id.is_some()
+                || !crate::media_catalog::language(&self.speech_language)
+                || self.prompt.trim().is_empty()
+                || self.prompt.chars().count() > 18000)
+        {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "Vertonung benötigt einen ausgewählten Text und eine unterstützte Sprache.",
             ));
         }
         if self.kind == "photo_import"
@@ -167,7 +221,12 @@ impl Intent {
                 "Dienstaufträge benötigen einen Gesprächsauftrag auf dem Server.",
             ));
         }
-        if self.model.is_some() && (self.kind != "assistant" || self.target != "server") {
+        if self.model.is_some()
+            && (!matches!(
+                self.kind.as_str(),
+                "assistant" | "radio_script" | "meeting_summary"
+            ) || self.target != "server")
+        {
             return Err(ApiError(
                 StatusCode::BAD_REQUEST,
                 "Dieses Servermodell ist nicht verfügbar.",
@@ -180,10 +239,12 @@ impl Intent {
     }
     fn fingerprint(&self, owner: &Owner, legacy: Option<Uuid>) -> Result<String, ApiError> {
         let mut value = serde_json::to_value(self).map_err(|_| invalid())?;
-        value
-            .as_object_mut()
-            .ok_or_else(invalid)?
-            .remove("speech_language");
+        if !matches!(self.kind.as_str(), "transcription" | "speech") {
+            value
+                .as_object_mut()
+                .ok_or_else(invalid)?
+                .remove("speech_language");
+        }
         if self.service_ids.is_empty() {
             value
                 .as_object_mut()
@@ -224,6 +285,18 @@ async fn owner(
             origin,
         )
         .await;
+    }
+    if intent.kind == "transcription" {
+        let id = intent.media_file.ok_or_else(invalid)?;
+        crate::file_read::authorize(tx, id, false).await?;
+        let binding = crate::file_read::binding(tx, id).await?;
+        let (row, _) = crate::file_read::file(tx, id, binding, origin).await?;
+        if row["trashed"] == true {
+            return Err(ApiError(StatusCode::NOT_FOUND, "Datei nicht gefunden."));
+        }
+        let owner = sqlx::query("SELECT (data_owner).user_id AS owner,(data_owner).project_id AS project FROM files WHERE id=$1")
+            .bind(id).fetch_one(tx.connection()).await?;
+        return Owner::row(&owner);
     }
     let Some(id) = intent.parent_id else {
         return Ok(Owner(tx.session.id, None));
@@ -318,6 +391,57 @@ async fn submit(
     crate::translate::limits(tx, &owner).await?;
     crate::task_sources::validate(tx, &intent.attachments, &intent.context_ids, &owner, origin)
         .await?;
+    if matches!(intent.kind.as_str(), "radio_script" | "meeting_summary") {
+        let invalid: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM documents WHERE id=ANY($1) AND kind!='note')",
+        )
+        .bind(&intent.context_ids)
+        .fetch_one(tx.connection())
+        .await?;
+        if invalid {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Diese Quelle ist keine für Lumen freigegebene Notiz.",
+            ));
+        }
+    }
+    if intent.kind == "transcription" {
+        let row: sqlx::types::Json<Value> =
+            sqlx::query_scalar("SELECT to_jsonb(f) FROM files f WHERE id=$1 FOR SHARE")
+                .bind(intent.media_file)
+                .fetch_one(tx.connection())
+                .await?;
+        if row.0["data_owner"] != json!({"user_id":owner.0,"project_id":owner.1})
+            || row.0["trashed"] == true
+        {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Die Aufnahme wurde inzwischen geändert oder entzogen.",
+            ));
+        }
+        if !matches!(
+            row.0["mime"].as_str(),
+            Some("audio/wav" | "audio/x-wav" | "audio/wave")
+        ) || row.0["size"].as_u64().is_none_or(|n| n > 32 * 1024 * 1024)
+        {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "Bitte eine WAV-Aufnahme mit höchstens 32 MB wählen.",
+            ));
+        }
+        if !crate::media_catalog::speech_ready() {
+            return Err(ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Die lokale Spracherkennung ist noch nicht eingerichtet.",
+            ));
+        }
+    }
+    if intent.kind == "speech" && !crate::media_catalog::voice_ready() {
+        return Err(ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Die lokale Sprachausgabe ist noch nicht bereit.",
+        ));
+    }
     let services = services(tx, &intent.service_ids, &owner).await?;
     let id = Uuid::new_v4();
     let mut conversation = id;
@@ -397,7 +521,10 @@ pub(crate) async fn create(
     drop(slot);
     let mut tx = begin(&db, &headers).await?;
     if matches!(tx.session.device, Device::Mobile(_))
-        && ((intent.kind != "assistant" && intent.kind != "text_transform" && !intent.photo())
+        && ((intent.kind != "assistant"
+            && intent.kind != "text_transform"
+            && !intent.photo()
+            && !intent.audio())
             || intent.target != "server"
             || !intent.service_ids.is_empty())
     {
