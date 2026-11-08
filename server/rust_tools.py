@@ -74,7 +74,8 @@ def execute(task, name, arguments, call_id, *, observation_guard=None):
 
 def observation_snapshot(task, call_id, name="lumen_notes_create"):
     invocation = dict(task=str(task["id"]), call=str(call_id), generation=task["generation"])
-    if name == "lumen_inbox_draft": invocation["capture"] = True
+    if name == "lumen_inbox_draft":
+        invocation["capture"] = True
     result = _run(name, invocation, mode="inbox-draft" if name == "lumen_inbox_draft" else "note-watch")
     if not isinstance(result, str) or len(result) != 64 or any(c not in "0123456789abcdef" for c in result):
         raise RuntimeError("Invalid observation snapshot")
