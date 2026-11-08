@@ -701,6 +701,14 @@ pub fn router(database: Database) -> Router {
             get(crate::calendar_events::trash).head(not_allowed),
         )
         .route(
+            "/api/calendar/search",
+            axum::routing::post(crate::calendar_search::search),
+        )
+        .route(
+            "/api/calendar/availability",
+            axum::routing::post(crate::calendar_search::availability),
+        )
+        .route(
             "/api/project-collections",
             get(crate::project_collections::list)
                 .post(crate::project_collections::create)

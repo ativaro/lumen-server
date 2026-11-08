@@ -8,6 +8,7 @@ mod calendar_provider;
 mod calendar_read;
 mod calendar_recurrence;
 mod calendar_remote;
+mod calendar_search;
 mod calendar_series;
 mod calendar_shared;
 mod calendar_timezone;
