@@ -401,6 +401,14 @@ pub(crate) async fn advance(
     )
     .await?;
     let body: Advance = serde_json::from_value(value).map_err(|_| invalid())?;
+    if body.revision < 1
+        || !matches!(
+            body.action.as_str(),
+            "next" | "pause" | "resume" | "approve" | "cancel"
+        )
+    {
+        return Err(invalid());
+    }
     crate::telemetry::owned_request(async move {
         let mut tx = project_collections::begin(&db, &headers, &method, &uri).await?;
         let (collection, todo, _, mut proof) =

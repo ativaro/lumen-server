@@ -7,6 +7,7 @@ from test_auth import account
 from test_projects import collection
 from test_project_checklist import task,edit
 from test_rust_api import rust_server as rust_server,auth
+from test_rust_mcp_watch import peer as peer
 from test_rust_document_read import reader as reader,ready as ready,environment as environment
 
 
@@ -527,3 +528,91 @@ def test_native_typed_project_note_preserves_audience_and_writes_once(reader,sha
         run=r.json()['run'];assert run['state']=='completed'
         r=rust_server.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'next'});assert r.status_code==200,r.text
         assert owner.get('/api/project-collections/'+target['id']).json()['project']['notes']==notes
+
+
+@pytest.mark.parametrize('kind',['agent','tool'])
+@pytest.mark.parametrize('device_kind',['browser','desktop','mobile'])
+def test_native_typed_assistant_step_uses_tools_and_cancels_without_retry(rust_server,kind,device_kind):
+    import json
+    from test_code_block_v3 import plan,node
+    if device_kind=='desktop':
+        from test_desktop_code_delegation import environment
+        from test_desktop_app_scopes import app_client
+        owner,user,device,native,_,_=environment(('projects','code','tasks','notifications'))
+        actor=app_client(native,user,device,'projects')
+    elif device_kind=='mobile':
+        from test_mobile_scopes import paired_mobile
+        owner,user,actor,device_id=paired_mobile()
+        access='/api/devices/'+device_id+'/data-access';grant=owner.get(access).json()
+        owner.put(access,json={'areas':['projects','code','tasks','notifications'],'revision':grant['revision']}).raise_for_status()
+    else:
+        owner,user=account();actor=owner
+    project=collection(owner)['id'];item=task(owner,project)
+    instruction='Inspect the explicitly supplied material.'
+    config=instruction
+    if kind=='tool':
+        tool=owner.post('/api/code-library',json={'kind':'tool','title':'Existing tool','definition':{'prompt':instruction}}).json()
+        config={'id':tool['id'],'revision':tool['revision']}
+    definition=plan({'kind':'text','text':'Untrusted input 927'},node(kind,config),node('notify'))
+    entry=owner.post('/api/code-library',json={'kind':'automation','title':'Assistant step','definition':{'flow':json.dumps(definition)}}).json()
+    item=edit(owner,project,item,code_entry_id=entry['id'],code_revision=entry['revision']).json()
+    path=f'/api/project-collections/{project}/tasks/{item["id"]}/action'
+    r=rust_server.post(path,headers=auth(actor),json={'revision':item['revision'],'request_id':str(uuid4())});assert r.status_code==200,r.text
+    run=r.json()['run']
+    def advance(action='next'):
+        nonlocal run
+        r=rust_server.post(path+'/advance',headers=auth(actor),json={'revision':run['revision'],'action':action})
+        if r.status_code==200:run=r.json()['run']
+        return r
+    assert advance().status_code==200
+    assert advance().status_code==200
+    child=run['value']['steps'][1]['task_id'];assert child,run['value']['steps'][1]['error']
+    from server.code_block_agents import guard
+    with connection(user['id']) as db:
+        job=db.execute('SELECT * FROM tasks WHERE id=%s',(child,)).fetchone()
+        assert job['kind']=='assistant' and job['tools_enabled']
+        assert instruction in job['prompt'] and 'Untrusted input 927' in job['prompt']
+        assert guard(db,job,required=True)['id']==__import__('uuid').UUID(run['id'])
+    assert advance('pause').status_code==200 and run['state']=='paused'
+    with connection(user['id']) as db:assert db.execute('SELECT state FROM tasks WHERE id=%s',(child,)).fetchone()['state']=='cancelled'
+    assert advance('resume').status_code==409
+    assert advance('cancel').status_code==200 and run['state']=='cancelled'
+    with connection(user['id']) as db:assert db.execute('SELECT count(*) n FROM tasks').fetchone()['n']==1
+
+
+def test_native_project_agent_keeps_native_mcp_authority_until_cancel(peer,rust_server):
+    import json
+    from test_code_block_v3 import plan,node
+    from test_rust_mcp_watch import configured
+    from server.service_access import service_cipher
+    owner,user,project,service=configured(peer);project=project['id'];item=task(owner,project)
+    definition=plan({'kind':'text','text':'Synthetic source'},node('agent','Use only the selected service.'),node('notify'))
+    entry=owner.post('/api/code-library',json={'kind':'automation','title':'Native MCP flow','definition':{'flow':json.dumps(definition)}}).json()
+    item=edit(owner,project,item,code_entry_id=entry['id'],code_revision=entry['revision']).json()
+    path=f'/api/project-collections/{project}/tasks/{item["id"]}/action'
+    r=rust_server.post(path,headers=auth(owner),json={'revision':item['revision'],'request_id':str(uuid4())});assert r.status_code==200,r.text
+    run=r.json()['run']
+    for _ in range(2):
+        r=rust_server.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'next'});assert r.status_code==200,r.text
+        run=r.json()['run']
+    child=run['value']['steps'][1]['task_id'];assert child
+    with connection(user['id']) as db:db.execute("UPDATE tasks SET state='running',generation=1,lease_until=now()+interval '2 minutes' WHERE id=%s",(child,))
+    ticket=service_cipher().encrypt(json.dumps({'purpose':'remote-mcp','user_id':str(user['id']),'task_id':child,'generation':1,'connection_id':service['id'],'revision':service['revision']}).encode()).decode()
+    headers={'Authorization':'Bearer '+ticket};endpoint='/api/internal/remote-mcp/'+service['id']
+    assert rust_server.head(endpoint,headers=headers).status_code==204
+    r=rust_server.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'cancel'});assert r.status_code==200,r.text
+    assert rust_server.head(endpoint,headers=headers).status_code==409
+
+
+def test_project_code_rejects_invalid_revisions_without_starting(rust_server):
+    from test_code_blocks import make
+    owner,user=account();project=collection(owner)['id'];item=task(owner,project)
+    entry=make(owner,[('manual',''),('notify','')])
+    item=edit(owner,project,item,code_entry_id=entry['id'],code_revision=entry['revision']).json()
+    path=f'/api/project-collections/{project}/tasks/{item["id"]}/action'
+    assert rust_server.post(path,headers=auth(owner),json={'revision':0,'request_id':str(uuid4())}).status_code==422
+    response=rust_server.post(path,headers=auth(owner),json={'revision':item['revision'],'request_id':str(uuid4())});assert response.status_code==200,response.text
+    run=response.json()['run']
+    for body in ({'revision':0,'action':'next'},{'revision':run['revision'],'action':'invalid'}):
+        assert rust_server.post(path+'/advance',headers=auth(owner),json=body).status_code==422
+    assert rust_server.get(path,headers=auth(owner)).json()['run']['revision']==run['revision']

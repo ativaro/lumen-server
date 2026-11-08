@@ -731,11 +731,17 @@ pub(crate) async fn child(
             .as_i64()
             .ok_or_else(invalid)?
     );
+    let assistant = matches!(node["kind"].as_str(), Some("agent" | "tool"));
     if task["actor_id"] != run["owner_id"]
         || task["actor_id"] != tx.session.id.to_string()
         || task["idempotency_key"] != key
-        || task["kind"] != "text_transform"
-        || task["tools_enabled"] != false
+        || task["kind"]
+            != if assistant {
+                "assistant"
+            } else {
+                "text_transform"
+            }
+        || task["tools_enabled"] != assistant
         || !run["value"]["device_id"].is_null()
             && task["tool_device_id"] != run["value"]["device_id"]
     {

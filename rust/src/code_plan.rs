@@ -132,6 +132,14 @@ pub(crate) async fn labels(
             "read_file" => {
                 source_label(tx, &config(node)?, principal, plan["version"] == 3).await?
             }
+            "tool" => {
+                let row = tool(tx, &config(node)?).await?;
+                format!(
+                    "{} · v{}",
+                    row["title"].as_str().ok_or_else(invalid)?,
+                    row["revision"]
+                )
+            }
             "ai" | "ai_check" | "agent" if text.trim().is_empty() => return Err(invalid()),
             "create_task" => {
                 let value = config(node)?;
@@ -198,6 +206,28 @@ pub(crate) async fn labels(
     Ok(labels)
 }
 
+pub(crate) async fn tool(
+    tx: &mut RequestTransaction,
+    reference: &Value,
+) -> Result<Value, ApiError> {
+    if reference.as_object().is_none_or(|v| v.len() != 2) {
+        return Err(invalid());
+    }
+    let id = reference["id"]
+        .as_str()
+        .and_then(|v| v.parse::<Uuid>().ok())
+        .ok_or_else(invalid)?;
+    let revision = reference["revision"]
+        .as_i64()
+        .filter(|v| *v > 0)
+        .ok_or_else(invalid)?;
+    let row:Option<sqlx::types::Json<Value>>=sqlx::query_scalar("SELECT to_jsonb(c) FROM code_library c WHERE id=$1 AND kind='tool' AND NOT archived FOR SHARE").bind(id).fetch_optional(tx.connection()).await?;
+    let row = row.ok_or_else(crate::code_content::changed)?.0;
+    if row["revision"] != revision {
+        return Err(crate::code_content::changed());
+    }
+    Ok(row)
+}
 async fn project_label(
     tx: &mut RequestTransaction,
     value: &Value,
