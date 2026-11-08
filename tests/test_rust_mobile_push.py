@@ -253,6 +253,7 @@ def test_push_writes_require_same_origin_and_csrf(push_api, header):
         "session",
         "default",
         "new_revision",
+        "disconnect_race",
     ],
 )
 def test_native_sender_with_real_database_and_local_http2(push_api, case):
@@ -327,10 +328,29 @@ def run_native(name, **values):
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "1 passed" in result.stdout
+    return result.stdout
 
 
-@pytest.mark.parametrize("kind", ["use", "unlock", "both"])
-@pytest.mark.parametrize("case", ["valid", "expired", "version", "capability"])
+@pytest.mark.parametrize(
+    "kind,case",
+    [
+        (kind, case)
+        for kind in ("use", "unlock", "both")
+        for case in (
+            "valid",
+            "expired",
+            "version",
+            "capability",
+            "revoked",
+            "revision",
+            "session",
+            "optout",
+            "declined",
+            "inactive",
+        )
+    ]
+    + [("use", case) for case in ("hidden", "origin", "kind")],
+)
 def test_native_vault_hints_are_bounded_and_recheck_authority(
     push_api, vault_storage, private_key, monkeypatch, kind, case
 ):
@@ -355,6 +375,18 @@ def test_native_vault_hints_are_bounded_and_recheck_authority(
         assert response.status_code == 200, response.text
     phone = mobile(user)
     assert api.put(PATH, headers=auth(phone), json={"token": TOKEN, "revision": 0}).status_code == 200
+    if case == "optout":
+        assert api.delete(PATH, headers=auth(phone)).status_code == 200
+    elif case in ("hidden", "origin", "kind"):
+        entries = (
+            []
+            if case == "hidden"
+            else [{**entry, case: "note" if case == "kind" else "https://changed.invalid"}]
+        )
+        assert (
+            owner.put("/api/vault/assistant/catalogue", json={**version, "entries": entries}).status_code
+            == 200
+        )
     with connection() as db:
         if case == "expired":
             tables = (
@@ -373,8 +405,79 @@ def test_native_vault_hints_are_bounded_and_recheck_authority(
                 "UPDATE devices SET capabilities=array_remove(capabilities,'vault_sync') WHERE user_id=%s",
                 (user["id"],),
             )
+        elif case == "revoked":
+            db.execute("UPDATE devices SET revoked=true WHERE user_id=%s", (user["id"],))
+        elif case == "revision":
+            db.execute(
+                "UPDATE devices SET permissions_revision=permissions_revision+1 WHERE user_id=%s",
+                (user["id"],),
+            )
+        elif case == "session":
+            db.execute(
+                "UPDATE sessions SET expires=now()-interval '1 second' WHERE token_hash=%s",
+                (digest(phone.cookies["lumen_session"]),),
+            )
+        elif case == "inactive":
+            db.execute("UPDATE users SET active=false WHERE id=%s", (user["id"],))
+        elif case == "declined":
+            tables = (
+                ["vault_use_requests", "vault_unlock_requests"]
+                if kind == "both"
+                else ["vault_use_requests" if kind == "use" else "vault_unlock_requests"]
+            )
+            for table in tables:
+                db.execute("UPDATE " + table + " SET state='declined' WHERE id=%s", (identity,))
     run_native("vault_hint_contract", user=user["id"], identity=identity, kind=kind, case=case)
 
 
 def test_native_sender_leader_and_shutdown_use_existing_lock(isolated_database, push_settings):
     run_native("leader_contract")
+
+
+@pytest.mark.parametrize("revoked", [False, True])
+def test_native_shared_vault_hint_remains_with_request_owner(push_api, vault_storage, monkeypatch, revoked):
+    from test_vault_catalogue import setup
+    from server import vault_catalogue
+
+    api, _ = push_api
+    owner, owner_user, _, entry = setup(monkeypatch)
+    reader, user = account()
+    _, other = account()
+    for account_user, token_value in ((owner_user, "aa" * 32), (user, TOKEN), (other, "bb" * 32)):
+        assert (
+            api.put(
+                PATH, headers=auth(mobile(account_user)), json={"token": token_value, "revision": 0}
+            ).status_code
+            == 200
+        )
+    shared = owner.post("/api/vault/shared", json={"title": "Synthetic shared"}).json()
+    route = "/api/vault/shared/" + shared["id"]
+    version = str(uuid4())
+    blob = bytes.fromhex("03d9a29a67fb4bb501000400") + b"shared"
+    owner.post(route + "/versions/" + version + "?epoch=1", content=blob).raise_for_status()
+    owner.post(route + "/members", json={"email": user["email"], "role": "reader"}).raise_for_status()
+    scope = "shared/" + shared["id"]
+    reader.put(
+        "/api/vault/assistant/catalogue", json={"scope": scope, "version_id": version, "entries": [entry]}
+    ).raise_for_status()
+    row = vault_catalogue.propose(
+        user, uuid4(), scope, entry["id"], vault_catalogue.Action(path="/status"), "Read status"
+    )
+    if revoked:
+        owner.post(
+            route
+            + "/versions/"
+            + str(uuid4())
+            + "?epoch=1&expected="
+            + version
+            + "&revoke="
+            + str(user["id"]),
+            content=blob + b"new",
+        ).raise_for_status()
+    run_native(
+        "vault_hint_contract",
+        user=user["id"],
+        identity=row["id"],
+        kind="use",
+        case="membership" if revoked else "valid",
+    )

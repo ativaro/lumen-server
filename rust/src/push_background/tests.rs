@@ -26,6 +26,45 @@ async fn database_delivery_contract() {
         (case == "new_revision").then(|| gate.clone()),
     )
     .await;
+    if case == "disconnect_race" {
+        use sqlx::Connection;
+        let mut connection = sqlx::PgConnection::connect(&env::var("LUMEN_DATABASE_URL").unwrap())
+            .await
+            .unwrap();
+        let mut locked = connection.begin().await.unwrap();
+        sqlx::query("SELECT id FROM devices WHERE id=$1 FOR UPDATE")
+            .bind(device)
+            .execute(&mut *locked)
+            .await
+            .unwrap();
+        tokio::time::timeout(
+            Duration::from_millis(500),
+            notify(&db, &mut transport, user, id),
+        )
+        .await
+        .expect("A busy device must defer delivery without waiting for its revocation")
+        .ok()
+        .unwrap();
+        sqlx::query("DELETE FROM sessions WHERE device_id=$1")
+            .bind(device)
+            .execute(&mut *locked)
+            .await
+            .unwrap();
+        tokio::time::timeout(
+            Duration::from_millis(500),
+            sqlx::query("DELETE FROM mobile_push_tokens WHERE device_id=$1")
+                .bind(device)
+                .execute(&mut *locked),
+        )
+        .await
+        .expect("Sender retained a token lock after deferring delivery")
+        .unwrap();
+        locked.commit().await.unwrap();
+        assert!(captured.try_recv().is_err());
+        server.abort();
+        db.close().await;
+        return;
+    }
     if case == "new_revision" {
         let sending = notify(&db, &mut transport, user, id);
         tokio::pin!(sending);
@@ -125,7 +164,10 @@ async fn vault_hint_contract() {
             vec![kind.as_str()]
         };
         for kind in kinds {
-            let (_, _, body) = captured.try_recv().unwrap();
+            let (_, path, body) = captured.try_recv().unwrap();
+            assert!(
+                path.ends_with("abcdef01abcdef01abcdef01abcdef01abcdef01abcdef01abcdef01abcdef01")
+            );
             let payload: Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(
                 payload[format!("lumen_vault_{kind}_request")],
@@ -142,20 +184,50 @@ async fn vault_hint_contract() {
         }
     }
     assert!(captured.try_recv().is_err());
+    if case == "inactive" {
+        server.abort();
+        db.close().await;
+        return;
+    }
     let mut tx = db.mcp_actor(user).await.unwrap();
     let query = if kind == "use" {
         "SELECT state FROM vault_use_requests WHERE id=$1"
     } else {
         "SELECT state FROM vault_unlock_requests WHERE id=$1"
     };
-    let state: String = sqlx::query_scalar(query)
+    let state: Option<String> = sqlx::query_scalar(query)
         .bind(id)
-        .fetch_one(tx.connection())
+        .fetch_optional(tx.connection())
         .await
         .unwrap();
-    assert_eq!(state, "pending");
+    assert_eq!(
+        state.as_deref(),
+        if case == "declined" {
+            Some("declined")
+        } else {
+            Some("pending")
+        }
+    );
     tx.commit().await.unwrap();
     server.abort();
+    db.close().await;
+}
+
+#[tokio::test]
+#[ignore = "Requires the existing isolated PostgreSQL runner and synthetic push fixture"]
+async fn pending_notification_contract() {
+    let user: Uuid = env::var("LUMEN_TEST_PUSH_USER").unwrap().parse().unwrap();
+    let id: i64 = env::var("LUMEN_TEST_PUSH_NOTICE").unwrap().parse().unwrap();
+    let db = Database::connect(
+        &env::var("LUMEN_DATABASE_URL").unwrap(),
+        "http://testserver",
+    )
+    .await
+    .unwrap();
+    let mut tx = db.mcp_actor(user).await.unwrap();
+    let present = current_notice(&mut tx, id).await.ok().unwrap().is_some();
+    tx.commit().await.unwrap();
+    println!("LUMEN_TEST_PUSH_PENDING={}", if present { 1 } else { 0 });
     db.close().await;
 }
 

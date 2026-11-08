@@ -48,7 +48,8 @@ impl RequestTransaction {
     ) -> Result<bool, Error> {
         let user = self.session.id;
         sqlx::query("RESET ROLE").execute(self.connection()).await?;
-        let checked:Result<Option<Uuid>,sqlx::Error> = sqlx::query_scalar("SELECT p.device_id FROM mobile_push_tokens p JOIN devices d ON d.id=p.device_id JOIN users u ON u.id=p.user_id JOIN sessions s ON s.token_hash=p.session_hash WHERE p.user_id=$1 AND p.device_id=$2 AND p.token_cipher=$3 AND p.device_id IN (SELECT device_id FROM lumen_mobile_notification_recipients()) AND (NOT $4 OR p.device_id IN (SELECT device_id FROM lumen_mobile_push_recipients())) FOR SHARE OF p,d,u,s")
+        // Hints retry via push_pending instead of blocking a device revocation or token rotation.
+        let checked:Result<Option<Uuid>,sqlx::Error> = sqlx::query_scalar("SELECT p.device_id FROM mobile_push_tokens p JOIN devices d ON d.id=p.device_id JOIN users u ON u.id=p.user_id JOIN sessions s ON s.token_hash=p.session_hash WHERE p.user_id=$1 AND p.device_id=$2 AND p.token_cipher=$3 AND p.device_id IN (SELECT device_id FROM lumen_mobile_notification_recipients()) AND (NOT $4 OR p.device_id IN (SELECT device_id FROM lumen_mobile_push_recipients())) FOR SHARE OF p,d,u,s SKIP LOCKED")
             .bind(user).bind(device).bind(cipher).bind(vault).fetch_optional(self.connection()).await;
         let restored = sqlx::query("SET LOCAL ROLE lumen_app")
             .execute(self.connection())
@@ -58,7 +59,7 @@ impl RequestTransaction {
         if found.is_none() {
             return Ok(false);
         }
-        // Locks may have waited through revocation: recheck with a fresh statement snapshot.
+        // Confirm the current binding after taking the available row locks.
         let current:bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM lumen_mobile_notification_recipients() p WHERE p.device_id=$1 AND p.token_cipher=$2) AND (NOT $3 OR EXISTS(SELECT 1 FROM lumen_mobile_push_recipients() p WHERE p.device_id=$1 AND p.token_cipher=$2))")
             .bind(device).bind(cipher).bind(vault).fetch_one(self.connection()).await?;
         Ok(current)

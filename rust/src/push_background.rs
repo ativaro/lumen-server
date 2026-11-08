@@ -81,6 +81,7 @@ async fn notify(
             return Ok(());
         }
         if !tx.lock_push_recipient(device, &cipher, false).await? {
+            deferred = true;
             continue;
         }
         let Some(token) = token(&cipher) else {
@@ -154,6 +155,7 @@ async fn vault(
             return Ok(Some(expiry));
         }
         if !tx.lock_push_recipient(device, &cipher, true).await? {
+            deferred = true;
             continue;
         }
         let Some(token) = token(&cipher) else {
