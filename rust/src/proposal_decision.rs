@@ -19,6 +19,11 @@ use uuid::Uuid;
 struct Decision {
     allow: bool,
 }
+#[derive(Clone, Copy)]
+pub(crate) enum Automatic {
+    Memory(i32),
+    Note(i32),
+}
 fn missing() -> ApiError {
     ApiError(StatusCode::NOT_FOUND, "Vorschlag nicht gefunden.")
 }
@@ -64,7 +69,53 @@ pub(crate) async fn automatic_memory(
     id: Uuid,
     generation: i32,
 ) -> Result<Value, ApiError> {
-    apply(db, tx, task, id, true, Some(generation)).await
+    apply(db, tx, task, id, true, Some(Automatic::Memory(generation))).await
+}
+
+pub(crate) async fn finish(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    task: &Value,
+) -> Result<Value, ApiError> {
+    if task["state"] != "completed" {
+        return Ok(json!({"applied":0}));
+    }
+    let task_id = task["id"]
+        .as_str()
+        .ok_or_else(invalid)?
+        .parse::<Uuid>()
+        .map_err(|_| invalid())?;
+    let generation = task["generation"]
+        .as_i64()
+        .and_then(|value| i32::try_from(value).ok())
+        .ok_or_else(invalid)?;
+    let ids:Vec<Uuid>=sqlx::query_scalar("SELECT id FROM proposals WHERE task_id=$1 AND state='pending' AND before->>'kind'='note' ORDER BY created,id LIMIT 10")
+        .bind(task_id).fetch_all(tx.connection()).await?;
+    let mut applied = 0;
+    for id in ids {
+        sqlx::query("SAVEPOINT automatic_note")
+            .execute(tx.connection())
+            .await?;
+        let result = apply(db, tx, task_id, id, true, Some(Automatic::Note(generation))).await;
+        match result {
+            Ok(value) if !value.is_null() => {
+                applied += 1;
+            }
+            Ok(_) => {}
+            Err(error)
+                if error.0.is_client_error() || error.0 == StatusCode::SERVICE_UNAVAILABLE =>
+            {
+                sqlx::query("ROLLBACK TO SAVEPOINT automatic_note")
+                    .execute(tx.connection())
+                    .await?;
+            }
+            Err(error) => return Err(error),
+        }
+        sqlx::query("RELEASE SAVEPOINT automatic_note")
+            .execute(tx.connection())
+            .await?;
+    }
+    Ok(json!({"applied":applied}))
 }
 
 pub(crate) async fn authorize(
@@ -148,7 +199,7 @@ pub(crate) async fn apply(
     task: Uuid,
     id: Uuid,
     allow: bool,
-    automatic: Option<i32>,
+    automatic: Option<Automatic>,
 ) -> Result<Value, ApiError> {
     let visible: SqlJson<Value> =
         sqlx::query_scalar("SELECT to_jsonb(p) FROM proposals p WHERE id=$1 AND task_id=$2")
@@ -194,23 +245,46 @@ pub(crate) async fn apply(
     owner_lock(tx, &source_owner).await?;
     owner_lock(tx, &target).await?;
     let task_row = authorize(db, tx, task, &visible, true, false).await?;
-    if let Some(generation) = automatic {
-        let settings = crate::memory_preferences::load(tx).await?;
+    if let Some(mode) = automatic {
+        let generation = match mode {
+            Automatic::Memory(value) | Automatic::Note(value) => value,
+        };
         if task_row["generation"] != generation
             || task_row["state"] != "completed"
-            || task_row["memory_learning"] != "running"
-            || source_owner != Owner(tx.session.id, None)
             || visible["operation"] != "remember"
-            || visible["memory_meta"]["automatic"] != true
-            || visible["before"]["kind"]
-                .as_str()
-                .is_some_and(|kind| kind != "memory")
         {
             return Err(changed());
         }
-        if settings["enabled"] != true || settings["learn"] != true || settings["automatic"] != true
-        {
-            return Ok(Value::Null);
+        match mode {
+            Automatic::Memory(_) => {
+                if task_row["memory_learning"] != "running"
+                    || source_owner != Owner(tx.session.id, None)
+                    || visible["memory_meta"]["automatic"] != true
+                    || visible["before"]["kind"]
+                        .as_str()
+                        .is_some_and(|kind| kind != "memory")
+                {
+                    return Err(changed());
+                }
+                let settings = crate::memory_preferences::load(tx).await?;
+                if settings["enabled"] != true
+                    || settings["learn"] != true
+                    || settings["automatic"] != true
+                {
+                    return Ok(Value::Null);
+                }
+            }
+            Automatic::Note(_) => {
+                if visible["before"]["kind"] != "note" {
+                    return Err(changed());
+                }
+                let allowed:bool=sqlx::query_scalar("SELECT coalesce((SELECT edit_notes FROM knowledge_permissions p WHERE p.data_owner=d.data_owner AND p.allowed IS NOT NULL AND (p.collection=d.collection OR starts_with(d.collection,p.collection||'/')) ORDER BY length(p.collection) DESC LIMIT 1),false) FROM documents d WHERE d.id=$1 AND d.kind='note' AND d.ai_allowed AND NOT d.deleted FOR SHARE OF d")
+                    .bind(document).fetch_optional(tx.connection()).await?.unwrap_or(false);
+                if !allowed {
+                    return Ok(Value::Null);
+                }
+                crate::proposal_sources::conversation(db, tx, &task_row, &[]).await?;
+            }
         }
     }
     let saved:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(p)||jsonb_build_object('valid',expires>clock_timestamp()) FROM proposals p WHERE id=$1 AND task_id=$2 FOR UPDATE").bind(id).bind(task).fetch_optional(tx.connection()).await?.ok_or_else(missing)?;

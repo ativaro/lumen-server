@@ -465,18 +465,14 @@ def undo(identity: UUID, user=Depends(current_user)):
 
 
 def finish(task):
-    """Apply only after all model/source checks succeeded; conflicts remain inspectable proposals."""
-    user = dict(id=task["actor_id"])
-    with connection(user["id"]) as db:
-        pending = db.execute(
-            "SELECT id FROM proposals WHERE task_id=%s AND state='pending' AND before->>'kind'='note' ORDER BY created LIMIT 10",
-            (task["id"],),
-        ).fetchall()
-    for item in pending:
-        try:
-            apply(item["id"], user, generation=task["generation"])
-        except HTTPException:
-            pass  # A revoked grant, stale note or changed task retains its manual preview.
+    """Keep the worker hook; native code owns consent, source checks and writes."""
+    from .rust_tools import task_context
+    try:
+        return task_context(task, 'proposal_finish', {})
+    except HTTPException as error:
+        if 400 <= error.status_code < 500 or error.status_code == 503:
+            return None
+        raise
 
 
 @router.get('/documents/{identity}/connections')

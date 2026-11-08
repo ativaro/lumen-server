@@ -53,6 +53,12 @@ async fn execute(db: &Database, input: Input) -> Result<Value, ApiError> {
     if input.generation < 1 {
         return Err(invalid());
     }
+    if input.name == "proposal_finish" && input.arguments == json!({}) {
+        let (mut tx, task) = current(db, &input, false).await?;
+        let result = crate::proposal_decision::finish(db, &mut tx, &task).await?;
+        tx.commit().await?;
+        return Ok(result);
+    }
     if matches!(
         input.name.as_str(),
         "memory_recall" | "memory_sources_record" | "memory_sources_check"

@@ -157,6 +157,7 @@ def test_automatic_edits_only_after_success_and_with_current_generation():
         db.execute(
             "UPDATE tasks SET state='completed',tool_device_id=%s WHERE id=%s", (device["id"], task["id"])
         )
+    task['tool_device_id'] = device['id']
     finish(task)
     assert owner.get("/api/documents/" + doc["id"]).json()["body"] == "Keep"
     owner.put(
