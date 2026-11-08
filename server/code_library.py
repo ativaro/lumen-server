@@ -1,5 +1,6 @@
 """Private reusable definitions; execution stays in the existing task engine."""
 from typing import Literal
+import json
 from uuid import UUID,uuid4,uuid5
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -206,7 +207,15 @@ def insert_entry(db,body,user,identity=None,*,allow_app=False):
         db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('code-draft:'+str(identity),))
         old=db.execute('SELECT * FROM code_library WHERE id=%s',(identity,)).fetchone()
         if old:
-            if any(old[key]!=value for key,value in body.model_dump().items()):raise HTTPException(409,'Entwurf-ID wurde bereits anders verwendet.')
+            for key,value in body.model_dump().items():
+                before=old[key]
+                if key=='definition':
+                    before,value=dict(before),dict(value)
+                    for definition in (before,value):
+                        if definition.get('flow'):
+                            try:definition['flow']=json.loads(definition['flow'])
+                            except (TypeError,ValueError):raise HTTPException(409,'Die gespeicherte Ablaufdefinition ist nicht lesbar.') from None
+                if before!=value:raise HTTPException(409,'Entwurf-ID wurde bereits anders verwendet.')
             return old
     if body.kind=='app' and not allow_app:
         raise HTTPException(422,'Apps werden aus einer geprüften vollständigen Code-Projektfassung gespeichert.')
@@ -361,13 +370,13 @@ class Run(BaseModel):
 
 @router.post('/{identity}/runs')
 def run(identity: UUID, body: Run, user=Depends(current_user)):
-    from .code_app_access import request as app_request, REVISION, source_access, bind_tool
+    from .code_app_access import request as app_request
     with connection(user['id']) as db, app_request(db,user) as user:
         return run_entry(db, identity, body, user)
 
 
 def run_entry(db, identity, body, user):
-    from .code_app_access import request as app_request, REVISION, source_access, bind_tool
+    from .code_app_access import REVISION, source_access, bind_tool
     item = record(db, identity, True)
     if item['archived']: raise HTTPException(409, 'Archivierte Einträge können nicht ausgeführt werden.')
     if item['kind'] in ('code','app'):raise HTTPException(422,'Code-Projekte und Apps verwenden die native Projektlaufzeit.')
@@ -380,7 +389,6 @@ def run_entry(db, identity, body, user):
             raise HTTPException(409,'Das gespeicherte Werkzeug wurde inzwischen geändert. Bitte neu laden.')
         source_access(db,user,body.context_ids,[ref.model_dump(mode='json') for ref in body.attachments])
     if item['project_id']: project(db, item['project_id'])
-    replay=db.execute('SELECT id FROM tasks WHERE actor_id=%s AND idempotency_key=%s',(user['id'],'code:'+str(identity)+':'+body.idempotency_key)).fetchone()
     if body.parent_id:raise HTTPException(422,'Werkzeuge und Automationen beginnen einen eigenen Auftrag.')
     prompt = item['definition'].get('prompt', '')
     kind = 'assistant'; services = body.service_ids; sources = body.context_ids

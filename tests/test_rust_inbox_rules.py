@@ -28,6 +28,9 @@ def test_native_rule_is_shared_private_and_paused(rust_server):
     assert item['id'] == str(uuid5(UUID(str(user['id'])), 'code-create:'+body['id']))
     assert json.loads(item['definition']['flow']) == body['plan']
     assert rust_server.post('/api/inbox/rules', headers=auth(owner), json=body).json() == item
+    replay = owner.post('/api/inbox/rules', json=body)
+    assert replay.status_code == 200, replay.text
+    assert replay.json() == item
     assert owner.get('/api/code-library/'+item['id']).json()['definition'] == item['definition']
     assert rust_server.get('/api/inbox/rules', headers=auth(owner)).json() == owner.get('/api/inbox/rules').json()
     assert rust_server.get('/api/inbox/rules/'+item['id'], headers=auth(owner)).json() == owner.get('/api/inbox/rules/'+item['id']).json()
@@ -36,6 +39,9 @@ def test_native_rule_is_shared_private_and_paused(rust_server):
         assert db.execute('SELECT count(*) n FROM tasks').fetchone()['n'] == 0
     changed = rust_server.post('/api/inbox/rules', headers=auth(owner), json={**body,'name':'Different'})
     assert changed.status_code == 409
+    different=copy.deepcopy(body)
+    different['plan']['nodes'][1]['config']=json.dumps(dict(action='label',label='Changed action'))
+    assert owner.post('/api/inbox/rules',json=different).status_code==409
     stranger, _ = account()
     assert rust_server.get('/api/inbox/rules', headers=auth(stranger)).json()['items'] == []
     assert rust_server.get('/api/inbox/rules/'+item['id'], headers=auth(stranger)).status_code == 404
