@@ -11,6 +11,21 @@ use uuid::Uuid;
 const LIMIT: usize = 1024 * 1024;
 const INVALID: &str = "Die Projektprüfung enthält keine gültigen Quellenbelege. Es wurde kein Vorschlag veröffentlicht.";
 
+pub(crate) fn verify(
+    raw: &str,
+    sources: &Value,
+    now: Timestamp,
+) -> Result<Value, crate::api::ApiError> {
+    let invalid = || crate::api::ApiError(axum::http::StatusCode::UNPROCESSABLE_ENTITY, INVALID);
+    let sources = sources.as_array().ok_or_else(invalid)?.iter().map(|s| json!({
+        "id":s["id"],"kind":s.get("kind").cloned().unwrap_or(json!("note")),
+        "revision":s["revision"],"body":s["body"],"anchor_id":s["anchor_id"],"connection_id":s["connection_id"]
+    })).collect::<Vec<_>>();
+    let input = serde_json::from_value(json!({"operation":"evaluate","raw":raw,"sources":sources}))
+        .map_err(|_| invalid())?;
+    evaluate(input, now).map_err(|_| invalid())
+}
+
 #[derive(Clone, Copy, Default, Deserialize, Serialize, Eq, PartialEq, Hash)]
 #[serde(rename_all = "snake_case")]
 enum Kind {
@@ -164,11 +179,10 @@ fn evidence(value: &mut Evaluation, sources: &[Source]) -> Result<(), ()> {
     }
     Ok(())
 }
-fn evaluate(input: Input) -> Result<Value, ()> {
+fn evaluate(input: Input, now: Timestamp) -> Result<Value, ()> {
     if input.sources.len() > 1000 || input.feedback.len() > 100 {
         return Err(());
     }
-    let now = Timestamp::now();
     let (mut value, preparation) = match input.operation.as_str() {
         "evaluate" if input.feedback.is_empty() => (
             serde_json::from_str::<Evaluation>(&input.raw).map_err(|_| ())?,
@@ -218,7 +232,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let result = if raw.len() <= LIMIT {
         serde_json::from_slice::<Input>(&raw)
             .map_err(|_| ())
-            .and_then(evaluate)
+            .and_then(|input| evaluate(input, Timestamp::now()))
     } else {
         Err(())
     };

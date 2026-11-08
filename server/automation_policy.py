@@ -106,17 +106,6 @@ def bind_task(db, identity, path):
                (Jsonb({'automation_origin':path}),identity))
 
 
-def record_progress(db, task, evaluation, preparations):
-    import json
-    from psycopg.types.json import Jsonb
-    # Wording can change without changing the action, evidence or saved result.
-    state = sorted((f.key, str(f.due), sorted((str(e.id),e.revision) for e in f.evidence)) for f in evaluation.findings)
-    effects = sorted(p['id'] for p in preparations if p.get('created'))
-    fingerprint = sha256(json.dumps([state,effects]).encode()).hexdigest()
-    db.execute("UPDATE tasks SET engine_trace=coalesce(engine_trace,'{}') || %s WHERE id=%s",
-               (Jsonb({'watch_progress':fingerprint}),task['id']))
-
-
 BURST_REASON = 'Mehrere automatische Starts in kurzer Zeit. Weitere Änderungen werden nach einer kurzen Pause geprüft.'
 
 

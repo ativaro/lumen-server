@@ -122,22 +122,11 @@ def put_preferences(body: Preferences, user=Depends(current_user)):
         return row
 
 
-def proactive(db, task, evaluation, visible_after, summary="", *, notify=True):
+def proactive(db, task, evaluation, visible_after, summary=""):
     """Publish model-selected findings through the same inbox used by paired devices."""
     findings = evaluation.findings if evaluation is not None else []
     title = findings[0].title if len(findings) == 1 else task["title"]
     body = ("\n\n".join(item.title + "\n" + item.detail for item in findings) or summary)[:2000]
-    if not notify:
-        # Refresh the evidence without waking a read, snoozed or dismissed card again.
-        if findings:
-            db.execute('''UPDATE notifications SET title=%s,body=%s,task_id=%s,updated=clock_timestamp()
-                WHERE user_id=%s AND source_key=%s''',
-                (title[:300], body, task['id'], task['actor_id'], 'routine:' + str(task['routine_id'])))
-        else:
-            db.execute('''UPDATE notifications SET resolved=true,attention=false,push_pending=false,updated=clock_timestamp()
-                WHERE user_id=%s AND source_key=%s AND NOT resolved''',
-                (task['actor_id'], 'routine:' + str(task['routine_id'])))
-        return
     identity = publish(db, task['actor_id'], task['data_owner'], title[:300], body,
                        kind='suggestion', key='routine:' + str(task['routine_id']) if task.get('routine_id') else None,
                        task_id=task['id'], attention=True, proactive=True, visible_after=visible_after)

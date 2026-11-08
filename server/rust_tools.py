@@ -1,6 +1,7 @@
 """Bounded local dispatch; no HTTP endpoint, model-selected executable or identity."""
 
 import json
+import hashlib
 from contextlib import nullcontext
 import math
 import os
@@ -117,10 +118,17 @@ def _run(name, invocation, *, mode="tool"):
         from .service_access import service_cipher
         import httpx
         path, purpose, timeout = ('routine-job', 'routine-job', 275) if mode == 'routine-jobs' else ('source-proposal', 'source-proposal', 40)
+        payload = None
+        if mode == 'routine-jobs' and invocation.get('operation') == 'complete':
+            invocation = dict(invocation)
+            payload = json.dumps({'result': invocation.pop('result')}).encode()
+            if len(payload) > 512 * 1024:
+                raise HTTPException(422, 'Das Beobachtungsergebnis ist zu groß.')
+            invocation['content_sha256'] = hashlib.sha256(payload).hexdigest()
         ticket=service_cipher().encrypt(json.dumps({**invocation, 'purpose': purpose}).encode()).decode()
         try:
             with httpx.Client(timeout=timeout,trust_env=False,follow_redirects=False) as client:
-                with client.stream('POST',base_url()+'/api/internal/'+path,headers={'Authorization':'Bearer '+ticket}) as response:
+                with client.stream('POST',base_url()+'/api/internal/'+path,headers={'Authorization':'Bearer '+ticket},content=payload) as response:
                     raw=bytearray()
                     for part in response.iter_bytes():
                         if len(raw)+len(part)>1024*1024:

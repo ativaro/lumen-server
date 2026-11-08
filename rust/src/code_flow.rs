@@ -165,7 +165,7 @@ pub(crate) async fn save(tx: &mut RequestTransaction, mut run: Value) -> Result<
                     json!(run["value"]["approval_epoch"].as_i64().unwrap_or(0) + 1);
             }
             let key = format!("code-approval:{id}:{}", run["value"]["approval_epoch"]);
-            let notice=notification_delivery::publish(tx,Notice{task_id:None,title:"Eine Automation braucht deine Bestätigung",body:"Öffne den Durchlauf und prüfe Ergebnis, Quellen und folgende Aktionen. Bis dahin wird nichts fortgesetzt.",kind:"decision",key:&key,origin:json!({"kind":"code_run","id":id}),attention:true,visible:jiff::Timestamp::now()},&prefs).await?;
+            let notice=notification_delivery::publish(tx,Notice{task_id:None,title:"Eine Automation braucht deine Bestätigung",body:"Öffne den Durchlauf und prüfe Ergebnis, Quellen und folgende Aktionen. Bis dahin wird nichts fortgesetzt.",kind:"decision",key:&key,origin:json!({"kind":"code_run","id":id}),attention:true,proactive:false,visible:jiff::Timestamp::now()},&prefs).await?;
             run["value"]["approval_notice_id"] = json!(notice);
         } else if let Some(notice) = run["value"]["approval_notice_id"].as_i64() {
             let changed:Option<i64>=sqlx::query_scalar("UPDATE notifications SET resolved=true,attention=false,updated=clock_timestamp() WHERE id=$1 AND user_id=lumen_uid() AND origin->>'id'=$2 AND NOT resolved RETURNING id").bind(notice).bind(id.to_string()).fetch_optional(tx.connection()).await?;
@@ -722,6 +722,7 @@ pub(crate) async fn perform(
                     key: &key,
                     origin: json!({"kind":"code_run","id":id}),
                     attention: false,
+                    proactive: false,
                     visible: jiff::Timestamp::now(),
                 },
                 &prefs,

@@ -386,8 +386,6 @@ def execute(task_id, generation=1):
                         "the exact kind, id, revision and verbatim body quotes of entries in sources. "
                         "Project rows are context, not citable sources. Return findings:[] if no valid finding remains.")
                     evaluation = parse(respond(retry, context, check, None), watch_sources)
-                # Source-derived suggestions are served through the live consent/version check.
-                result = "Prüfung abgeschlossen. Aktuelle Ergebnisse stehen in Lumen Heute und beim beobachteten Thema."
             else:
                 from .findings import parse
 
@@ -397,6 +395,10 @@ def execute(task_id, generation=1):
         if task["kind"] in ("photo_process", "photo_ocr", "photo_analyze", "photo_edit", "photo_import"):
             from .photo_jobs import finish
             changed = finish(task, edit_result if edit_result is not None else photo_result, analysis=analysis_result)
+        elif task.get('watch_snapshot'):
+            from .rust_tools import _run
+            changed = _run('routines', dict(operation='complete', task=str(task_id),
+                generation=generation, result=evaluation.model_dump_json()), mode='routine-jobs')['completed']
         else:
             with connection(task["actor_id"]) as db:
                 desktop_app_tasks.lock(db, task_id)
@@ -438,16 +440,8 @@ def execute(task_id, generation=1):
                     ).fetchone()
                     notify = previous and previous["last_fingerprint"] != fingerprint
                     if evaluation is not None:
-                        if task.get("watch_snapshot"):
-                            from .project_watch import record
-                        else:
-                            from .findings import record
-
+                        from .findings import record
                         notify = bool(record(db, task, evaluation))
-                        if task.get('watch_snapshot'):
-                            db.execute('''UPDATE notifications SET resolved=true,attention=false,push_pending=false,updated=clock_timestamp()
-                                WHERE user_id=%s AND source_key LIKE %s AND NOT resolved''',
-                                (task['actor_id'], 'watch-problem:' + str(task['routine_id']) + ':%'))
                     if routine.get('code_plan'):
                         from .code_flow_execution import finish
                         from .automation_policy import originating
@@ -467,9 +461,6 @@ def execute(task_id, generation=1):
                         from .notifications import proactive
                         proactive(db, task, evaluation, visible, result)
                     else:
-                        if task.get('watch_snapshot'):
-                            from .notifications import proactive
-                            proactive(db, task, evaluation, datetime.now(timezone.utc), result, notify=False)
                         if previous and not routine.get('code_plan'):
                             db.execute("UPDATE tasks SET dismissed=true WHERE id=%s", (task_id,))
                 if changed:

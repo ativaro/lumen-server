@@ -6,12 +6,13 @@ use crate::{
 };
 use axum::{
     Json as ResponseJson,
-    extract::State,
-    http::{HeaderMap, StatusCode},
+    extract::{Request, State},
+    http::StatusCode,
 };
 use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use sqlx::types::Json;
 use uuid::Uuid;
 
@@ -19,7 +20,7 @@ const UNAVAILABLE: &str =
     "Thema oder Quellen nicht mehr verfügbar. Auswahl prüfen und erneut aktivieren.";
 const TEMPORARY: &str = "Eine Quelle ist vorübergehend nicht erreichbar. Die nächste Prüfung folgt im gewählten Intervall.";
 const RETRIES: &str = "Prüfung nach drei Versuchen nicht abgeschlossen. Lumen prüft bei einer Quellenänderung oder nach erneutem Aktivieren weiter.";
-static PUBLICATIONS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static PUBLICATIONS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,14 +31,17 @@ struct Input {
     revision: Option<i32>,
     now: Option<String>,
     occurrence: Option<String>,
+    task: Option<Uuid>,
+    generation: Option<i32>,
+    content_sha256: Option<String>,
 }
 
 pub(crate) async fn internal(
     State(db): State<Database>,
-    headers: HeaderMap,
+    request: Request,
 ) -> Result<ResponseJson<Value>, ApiError> {
     let denied = || ApiError(StatusCode::FORBIDDEN, "Ungültiger Beobachtungsauftrag.");
-    let mut all = headers.get_all("authorization").iter();
+    let mut all = request.headers().get_all("authorization").iter();
     let token = all
         .next()
         .and_then(|v| v.to_str().ok())
@@ -51,16 +55,62 @@ pub(crate) async fn internal(
     if input.purpose != "routine-job" {
         return Err(denied());
     }
+    let completion = input.operation == "complete";
     let valid = match input.operation.as_str() {
         "tick" => input.id.is_none() && input.revision.is_none() && input.occurrence.is_none(),
         "probe" => {
             input.id.is_some() && input.revision.is_some_and(|r| r > 0) && input.now.is_none()
         }
+        "complete" => {
+            input.id.is_none()
+                && input.revision.is_none()
+                && input.now.is_none()
+                && input.occurrence.is_none()
+                && input.task.is_some()
+                && input.generation.is_some_and(|g| g > 0)
+                && input.content_sha256.as_ref().is_some_and(|h| {
+                    h.len() == 64
+                        && h.bytes()
+                            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                })
+        }
         _ => false,
     };
-    if !valid {
+    if !valid
+        || !completion
+            && (input.task.is_some()
+                || input.generation.is_some()
+                || input.content_sha256.is_some())
+    {
         return Err(denied());
     }
+    let body = axum::body::to_bytes(request.into_body(), 512 * 1024)
+        .await
+        .map_err(|_| denied())?;
+    let result = if completion {
+        let digest: String = Sha256::digest(&body)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        if input.content_sha256.as_deref() != Some(digest.as_str()) {
+            return Err(denied());
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Completion {
+            result: String,
+        }
+        Some(
+            serde_json::from_slice::<Completion>(&body)
+                .map_err(|_| denied())?
+                .result,
+        )
+    } else {
+        if !body.is_empty() {
+            return Err(denied());
+        }
+        None
+    };
     let now = input
         .now
         .as_deref()
@@ -79,6 +129,15 @@ pub(crate) async fn internal(
         tokio::time::timeout(std::time::Duration::from_secs(270), async {
             if input.operation == "tick" {
                 return tick(&db, now).await.map(|count| json!({"queued":count}));
+            }
+            if let Some(result) = result {
+                return crate::observation_complete::complete(
+                    &db,
+                    input.task.ok_or_else(invalid)?,
+                    input.generation.ok_or_else(invalid)?,
+                    &result,
+                )
+                .await;
             }
             probe(
                 &db,

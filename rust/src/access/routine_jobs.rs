@@ -5,6 +5,16 @@ use sqlx::types::Json;
 use uuid::Uuid;
 
 impl Database {
+    pub(crate) async fn observation_completion_seed(
+        &self,
+        id: Uuid,
+        generation: i32,
+    ) -> Result<Option<Value>, Error> {
+        let row: Option<Json<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('task',to_jsonb(t)||jsonb_build_object('lease_current',t.lease_until>clock_timestamp()),'routine',to_jsonb(r)) FROM tasks t JOIN routines r ON r.id=t.routine_id JOIN users u ON u.id=t.actor_id AND u.active WHERE t.id=$1 AND t.generation=$2 AND t.actor_id=r.user_id AND t.data_owner=r.data_owner AND t.kind='assistant' AND t.target='server' AND t.watch_snapshot IS NOT NULL AND r.watch_project AND lumen_data_actor_role(t.data_owner,t.actor_id) IN ('manager','editor')")
+            .bind(id).bind(generation).fetch_optional(&self.pool).await?;
+        Ok(row.map(|v| v.0))
+    }
+
     pub(crate) async fn routine_seed(
         &self,
         id: Uuid,
@@ -49,6 +59,32 @@ pub(crate) struct RoutineSchedule {
 }
 
 impl RequestTransaction {
+    pub(crate) async fn inherit_observation_origin(
+        &mut self,
+        id: Uuid,
+        generation: i32,
+    ) -> Result<(), Error> {
+        if self.session.device != Device::Worker {
+            return Err(Error::Scope);
+        }
+        let value: Option<Json<Value>> = sqlx::query_scalar("SELECT coalesce(engine_trace->'automation_origin','[]'::jsonb) FROM tasks WHERE id=$1 AND generation=$2 AND actor_id=$3 AND watch_snapshot IS NOT NULL")
+            .bind(id).bind(generation).bind(self.session.id).fetch_optional(self.connection()).await?;
+        let origin: Vec<String> =
+            serde_json::from_value(value.ok_or(Error::Scope)?.0).map_err(|_| Error::Scope)?;
+        if origin.len() > 32
+            || origin.iter().any(|v| {
+                v.len() != 24
+                    || !v
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            })
+        {
+            return Err(Error::Scope);
+        }
+        self.automation_origin = origin;
+        Ok(())
+    }
+
     pub(crate) async fn pause_revoked_project_routine(
         &mut self,
         id: Uuid,

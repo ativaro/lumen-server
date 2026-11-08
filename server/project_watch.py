@@ -663,6 +663,8 @@ def parse(text, sources):
         if error.status_code != 422:
             raise
         raise InvalidEvidence(error.detail) from None
+    except (ValueError, TypeError):
+        raise InvalidEvidence("Die Projektprüfung enthält keine gültigen Quellenbelege. Es wurde kein Vorschlag veröffentlicht.") from None
 
 
 def lock_sources(db, task, routine):
@@ -678,65 +680,6 @@ def lock_sources(db, task, routine):
         UNION SELECT data_owner FROM files WHERE id=ANY(%s::uuid[])) d ORDER BY lumen_data_key(data_owner)""",
         (task["context_ids"], external.local_ids(routine['source_ids']))).fetchall():
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(row["data_owner"]),))
-
-
-def record(db, task, evaluation):
-    routine = db.execute("SELECT project_id,source_ids FROM routines WHERE id=%s", (task["routine_id"],)).fetchone()
-    if not routine:
-        raise RuntimeError("Projektprüfung nicht mehr verfügbar.")
-    lock_sources(db, task, routine)
-    validate(db, task, refresh=True)
-    from .routines import next_time, quiet_until
-    now = datetime.now(timezone.utc)
-    # Source updates cannot cancel a saved review; enqueue consumes it when due.
-    current = db.execute('UPDATE routines SET next_review_at=COALESCE(next_review_at,%s) WHERE id=%s RETURNING *',
-                         (evaluation.next_review_at, task['routine_id'])).fetchone()
-    next_run = next_time(current, now)
-    db.execute('UPDATE routines SET next_run=%s WHERE id=%s',
-               (quiet_until(current, next_run) or next_run, task['routine_id']))
-    for selection in external.selections(routine['source_ids']):
-        if isinstance(selection, external.MCPSource):
-            from .project_watch_mcp import authorize
-            expected = next(s for s in task['watch_snapshot']['external'] if s['id']==external.identity(selection))
-            authorize(db, {'id':task['actor_id']}, routine['project_id'], selection.connection_id,
-                      expected['connection_revision'], lock=True)
-    old = {
-        r["key"]: r
-        for r in db.execute(
-            "SELECT * FROM routine_findings WHERE routine_id=%s FOR UPDATE",
-            (task["routine_id"],),
-        ).fetchall()
-    }
-    changed = False
-    for item in evaluation.findings:
-        previous = old.get(item.key)
-        changed |= not previous or (not previous["active"] and previous["feedback"] == "open")
-        db.execute(
-            """INSERT INTO routine_findings(routine_id,data_owner,key,title,detail,due,evidence,next_step,task_id)
-            VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(routine_id,key) DO UPDATE SET
-            title=excluded.title,detail=excluded.detail,due=excluded.due,evidence=excluded.evidence,
-            next_step=excluded.next_step,task_id=excluded.task_id,active=true,updated=now(),
-            revision=routine_findings.revision+1""",
-            (
-                task["routine_id"],
-                task["data_owner"],
-                item.key,
-                item.title,
-                item.detail,
-                item.due,
-                Jsonb([e.model_dump(mode="json") for e in item.evidence]),
-                item.next_step,
-                task["id"],
-            ),
-        )
-    db.execute(
-        "UPDATE routine_findings SET active=false WHERE routine_id=%s AND NOT(key=ANY(%s::text[]))",
-        (task["routine_id"], [f.key for f in evaluation.findings]),
-    )
-    from .observation_tools import results
-    preparations = results(db,task['id'])
-    policy.record_progress(db, task, evaluation, preparations)
-    return changed or any(item.get('created') for item in preparations)
 
 
 @router.get("/api/projects/{project_id}/suggestions")

@@ -59,6 +59,7 @@ pub(crate) async fn send(db: &Database, call: &mut ToolCall) -> Result<Value, Ap
             key: &key,
             origin: linked.map_or_else(|| json!({}), |id| json!({"kind":"task","id":id})),
             attention: matches!(args.kind.as_str(), "question" | "problem"),
+            proactive: false,
             visible: jiff::Timestamp::now(),
         },
         &prefs,

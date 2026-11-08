@@ -190,6 +190,101 @@ pub(crate) async fn capture_background(
     Ok((selection.snapshot, selection.sources))
 }
 
+pub(crate) async fn capture_result_sources(
+    db: &Database,
+    task: &Value,
+    routine: &Value,
+) -> Result<(Value, Value), ApiError> {
+    let (snapshot, mut sources) = capture_background(db, routine).await?;
+    let actor = crate::automation_policy::id(task, "actor_id")?;
+    let id = crate::automation_policy::id(task, "id")?;
+    let mut tx = db.mcp_actor(actor).await?;
+    let revision = task["routine_revision"].as_i64().ok_or_else(invalid)?;
+    let boundary: Option<String> = sqlx::query_scalar("SELECT payload->>'preparation_revision' FROM events WHERE data_owner=$1::text::lumen_data_owner AND kind='observation.rescheduled' AND payload->>'id'=$2 AND payload->>'revision'=$3 ORDER BY id DESC LIMIT 1")
+        .bind(crate::file_upload::Owner(actor,None).sql()).bind(routine["id"].as_str().ok_or_else(invalid)?).bind(revision.to_string()).fetch_optional(tx.connection()).await?.flatten();
+    let lower = boundary
+        .map(|v| v.parse::<i64>().map_err(|_| invalid()))
+        .transpose()?
+        .unwrap_or(revision);
+    let previous: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT watch_snapshot FROM tasks WHERE routine_id=$1 AND state='completed' AND routine_revision BETWEEN $2 AND $3 AND created<(SELECT created FROM tasks WHERE id=$4) ORDER BY created DESC LIMIT 1")
+        .bind(crate::automation_policy::id(task,"routine_id")?).bind(lower).bind(revision).bind(id).fetch_optional(tx.connection()).await?;
+    if let Some(previous) = previous {
+        for old in previous.0["files"].as_array().into_iter().flatten() {
+            if let Some(current) = snapshot["files"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|f| f["anchor_id"] == old["anchor_id"])
+                && current["sha256"] != old["sha256"]
+            {
+                let old_id = crate::automation_policy::id(old, "id")?;
+                let current_id = crate::automation_policy::id(current, "id")?;
+                let same:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM files old JOIN files current ON old.family=current.family AND old.data_owner=current.data_owner WHERE old.id=$1 AND current.id=$2 AND NOT old.trashed AND old.purpose='user')")
+                    .bind(old_id).bind(current_id).fetch_one(tx.connection()).await?;
+                if !same {
+                    return Err(ApiError(
+                        StatusCode::CONFLICT,
+                        "Die frühere Dateiquelle ist nicht mehr freigegeben.",
+                    ));
+                }
+                sources.push(json!({"id":old["id"],"anchor_id":old["anchor_id"],"revision":old["version"],"kind":"file","previous":true}));
+            }
+        }
+    }
+    let headers = HeaderMap::new();
+    let uri = axum::http::Uri::from_static("/api/projects");
+    for source in sources.iter_mut().filter(|s| s["kind"] == "file") {
+        let input = crate::project_source::Source {
+            id: crate::automation_policy::id(source, "id")?,
+            kind: "file".into(),
+            revision: source["revision"].clone(),
+        };
+        let (next, content) = crate::project_source::content(
+            db,
+            tx,
+            (&headers, &Method::GET, &uri),
+            None,
+            &input,
+            false,
+        )
+        .await
+        .map_err(|error| match error {
+            crate::document_source::Error::Access(error) => error,
+            crate::document_source::Error::Decoder(code) => ApiError(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                crate::document_read::detail(code),
+            ),
+        })?;
+        tx = next;
+        if !content["next_offset"].is_null()
+            || content["truncated"] == true
+            || content["evidence"]["metadata_only"] == true
+            || content["coverage"]["content_read"] == false
+        {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Diese Datei liefert keinen vollständigen lesbaren Inhalt für die Beobachtung.",
+            ));
+        }
+        source["body"] = content["text"].clone();
+        source["title"] = content["title"].clone();
+    }
+    tx.commit().await?;
+    if sources
+        .iter()
+        .filter_map(|s| s["body"].as_str())
+        .map(|s| s.chars().count())
+        .sum::<usize>()
+        > 60000
+    {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Die Quellen überschreiten das Lesebudget der Beobachtung.",
+        ));
+    }
+    Ok((snapshot, json!(sources)))
+}
+
 struct ExternalSnapshots {
     db: Database,
     values: std::collections::HashMap<String, crate::mcp_watch::Capture>,

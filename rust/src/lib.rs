@@ -250,6 +250,7 @@ mod tool_proxy;
 
 mod context_api;
 
+mod observation_complete;
 pub mod observation_result;
 pub mod paired_tasks;
 pub mod task_context;

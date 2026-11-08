@@ -138,6 +138,7 @@ pub(crate) async fn apply(
                 key: &key,
                 origin,
                 attention: false,
+                proactive: false,
                 visible: due,
             },
             &prefs,
