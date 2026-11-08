@@ -65,13 +65,18 @@ struct Reader {
     locked_header: Option<bool>,
     pdf: Option<String>,
     note_asset: Option<crate::note_assets::Source>,
+    inbox_attachment: Option<(Uuid, bool)>,
 }
 impl Reader {
     async fn inspect(
         &self,
         storage: bool,
     ) -> Result<(Value, bool, Option<Uuid>, Option<Location>), ApiError> {
-        let mut request = if self.pdf.is_some() {
+        let mut request = if self.inbox_attachment.is_some() {
+            self.database
+                .begin(&self.headers, &Method::GET, Scope::Area("inbox"))
+                .await?
+        } else if self.pdf.is_some() {
             self.database
                 .begin(&self.headers, &Method::GET, Scope::Area("translate"))
                 .await?
@@ -92,6 +97,18 @@ impl Reader {
                 )
                 .await?
         };
+        if let Some((draft, preview)) = self.inbox_attachment {
+            let (row, location) = crate::inbox_attachments::snapshot(
+                &mut request,
+                draft,
+                self.identity,
+                preview,
+                storage,
+            )
+            .await?;
+            request.commit().await?;
+            return Ok((row, false, None, location));
+        }
         if let Some(part) = &self.pdf {
             crate::compose_pdf::request_reader(&mut request, self.database.origin()).await?;
             let proof = crate::compose_pdf::read(
@@ -411,8 +428,41 @@ pub(crate) async fn download(
         locked_header: None,
         pdf: None,
         note_asset: None,
+        inbox_attachment: None,
     };
     serve(reader, preview).await
+}
+
+pub(crate) async fn inbox_attachment(
+    State(database): State<Database>,
+    Path((draft, identity)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Result<Response, ApiError> {
+    reject_retired_scope(&uri)?;
+    let Query(params) =
+        Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid())?;
+    let preview = match params.get("preview") {
+        Some(value) => {
+            crate::drive_edit::boolean(&serde_json::json!({"preview":value}), "preview", None)?
+        }
+        None => false,
+    };
+    serve(
+        Reader {
+            database,
+            headers,
+            identity,
+            bridge: false,
+            photo: None,
+            locked_header: None,
+            pdf: None,
+            note_asset: None,
+            inbox_attachment: Some((draft, preview)),
+        },
+        preview,
+    )
+    .await
 }
 
 pub(crate) async fn photo(
@@ -435,6 +485,7 @@ pub(crate) async fn photo(
             locked_header: None,
             pdf: None,
             note_asset: None,
+            inbox_attachment: None,
         },
         true,
     )
@@ -462,6 +513,7 @@ pub(crate) async fn note_asset(
             locked_header: None,
             pdf: None,
             note_asset: Some(source),
+            inbox_attachment: None,
         },
         false,
     )
@@ -489,6 +541,7 @@ pub(crate) async fn locked_photo(
             locked_header: Some(header),
             pdf: None,
             note_asset: None,
+            inbox_attachment: None,
         },
         false,
     )
@@ -622,7 +675,7 @@ async fn serve(reader: Reader, preview: bool) -> Result<Response, ApiError> {
             .header("cache-control", policy)
             .header("vary", "Cookie");
     }
-    if reader.locked_header.is_some() {
+    if reader.locked_header.is_some() || reader.inbox_attachment.is_some() {
         response = response.header("cache-control", "no-store");
     }
     if range.partial {
@@ -690,6 +743,7 @@ pub(crate) async fn compose_pdf(
             locked_header: None,
             pdf: Some(part),
             note_asset: None,
+            inbox_attachment: None,
         },
         true,
     )

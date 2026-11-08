@@ -476,6 +476,12 @@ pub fn router(database: Database) -> Router {
                 .head(not_allowed),
         )
         .route(
+            "/api/inbox/drafts/{identity}/attachments/{attachment}",
+            get(crate::file_content::inbox_attachment)
+                .delete(crate::inbox_attachments::remove)
+                .head(not_allowed),
+        )
+        .route(
             "/api/inbox/drafts/{identity}/decline",
             axum::routing::post(crate::inbox_drafts::transition),
         )

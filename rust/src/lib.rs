@@ -47,6 +47,7 @@ mod file_storage;
 mod file_upload;
 pub mod file_write;
 mod inbox_accounts;
+mod inbox_attachments;
 mod inbox_download;
 mod inbox_draft_write;
 mod inbox_drafts;
