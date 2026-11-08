@@ -102,3 +102,57 @@ def test_native_rerun_rechecks_revoked_service_grant(rust_server,monkeypatch):
     assert denied.status_code==404,denied.text
     with connection() as db:
         assert db.execute('SELECT count(*) n FROM tasks WHERE rerun_of=%s',(task['id'],)).fetchone()['n']==0
+
+
+def test_native_project_rerun_uses_current_plan_and_preserves_old_source_snapshot(rust_server):
+    from test_rust_project_runs import example
+    from test_projects import save
+    owner,user,project,_,item=example()
+    item=save(owner,project,item,goal='Original goal').json()
+    path='/api/projects/'+project+'/items/'+item['id']+'/runs'
+    first=rust_server.post(path,headers=auth(owner),json={'revision':item['revision'],'request_id':str(uuid4())})
+    first.raise_for_status()
+    task=owner.post('/api/tasks/'+first.json()['id']+'/cancel').json()
+    item=save(owner,project,item,goal='Current goal').json()
+    request=str(uuid4())
+    response=restart(rust_server,owner,task,request)
+    assert response.status_code==200,response.text
+    fresh=response.json()
+    assert fresh['id']!=task['id'] and fresh['rerun_of']==task['id']
+    assert 'Current goal' in fresh['prompt'] and 'Original goal' not in fresh['prompt']
+    assert restart(rust_server,owner,task,request).json()['id']==fresh['id']
+    assert 'Original goal' in owner.get('/api/tasks/'+task['id']).json()['prompt']
+    with connection() as db:
+        run=db.execute('SELECT item_id,snapshot FROM project_runs WHERE task_id=%s',(fresh['id'],)).fetchone()
+    assert str(run['item_id'])==item['id'] and run['snapshot'][-1]['revision']==item['revision']
+
+
+def test_native_project_rerun_keeps_dependencies_and_disabled_automation(rust_server):
+    from test_projects import collection,create,save
+    from test_project_automation import schedule
+    owner,user=account()
+    project=collection(owner)['id']
+    section=create(owner,project,project,'Section')
+    dependency=create(owner,project,section['id'],'First','manual')
+    item=create(owner,project,section['id'],'Review','automation')
+    item=save(owner,project,item,goal='Original').json()
+    schedule(owner,project,item)
+    path='/api/projects/'+project+'/items/'+item['id']+'/runs'
+    response=owner.post(path,json={'revision':item['revision'],'request_id':str(uuid4())})
+    response.raise_for_status()
+    old=owner.post('/api/tasks/'+response.json()['id']+'/cancel').json()
+    item=save(owner,project,item,goal='Current',depends=[dependency['id']]).json()
+    assert restart(rust_server,owner,old).status_code==409
+    save(owner,project,dependency,done=True).raise_for_status()
+    key=str(uuid4())
+    response=restart(rust_server,owner,old,key)
+    assert response.status_code==200,response.text
+    result=response.json()
+    assert result['manual_run'] and result['routine_id'] and result['routine_enabled'] is False
+    assert result['project_item_id']==item['id']
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='completed',result='Done' WHERE id=%s",(result['id'],))
+    item=save(owner,project,item,goal='Changed again').json()
+    replay=restart(rust_server,owner,old,key)
+    assert replay.status_code==200,replay.text
+    assert replay.json()['id']==result['id'] and 'Changed again' not in replay.json()['prompt']

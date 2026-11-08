@@ -9,6 +9,7 @@ use axum::{
     Json,
     extract::{Path, Request, State},
     http::StatusCode,
+    response::{IntoResponse, Response},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -45,7 +46,7 @@ pub(crate) async fn rerun(
     State(db): State<Database>,
     Path(id): Path<String>,
     request: Request,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Response, ApiError> {
     crate::api::reject_retired_scope(request.uri())?;
     let id = id.parse::<Uuid>().map_err(|_| invalid())?;
     let (headers, value, _slot) = crate::notes::input(
@@ -62,6 +63,15 @@ pub(crate) async fn rerun(
     }
     let mut tx = crate::task_create::begin(&db, &headers).await?;
     let mut before = current(&mut tx, id, false).await?;
+    if sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM project_runs WHERE task_id=$1)")
+        .bind(id)
+        .fetch_one(tx.connection())
+        .await?
+    {
+        tx.commit().await?;
+        return crate::project_runs::repeat(&db, &headers, id, input.revision, input.request_id)
+            .await;
+    }
     if let Some(model) = before["model"].as_str().map(str::to_owned) {
         tx.commit().await?;
         if !crate::provider_models::available(&db, &headers, &model).await? {
@@ -127,7 +137,7 @@ pub(crate) async fn rerun(
         let result =
             crate::task_api::result(&mut tx, replay, db.origin(), task_read::Columns::Full).await?;
         tx.commit().await?;
-        return Ok(Json(result));
+        return Ok(Json(result).into_response());
     }
     if old["kind"] == "compose_pdf" {
         return Err(ApiError(
@@ -145,17 +155,6 @@ pub(crate) async fn rerun(
         return Err(ApiError(
             StatusCode::CONFLICT,
             "Coding-Aufträge in Lumen Code mit dem aktuellen Dateistand erneut starten.",
-        ));
-    }
-    let project: Option<Uuid> =
-        sqlx::query_scalar("SELECT item_id FROM project_runs WHERE task_id=$1")
-            .bind(id)
-            .fetch_optional(tx.connection())
-            .await?;
-    if project.is_some() {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            "Die Projektaufgabe benötigt die aktuellen Projektquellen.",
         ));
     }
     if old["revision"] != input.revision
@@ -231,5 +230,5 @@ pub(crate) async fn rerun(
     let result =
         crate::task_api::result(&mut tx, fresh, db.origin(), task_read::Columns::Full).await?;
     tx.commit().await?;
-    Ok(Json(result))
+    Ok(Json(result).into_response())
 }

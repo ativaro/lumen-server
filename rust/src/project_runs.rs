@@ -312,24 +312,247 @@ pub(crate) async fn start(
     let project = project.parse::<Uuid>().map_err(|_| invalid())?;
     let id = id.parse::<Uuid>().map_err(|_| invalid())?;
     crate::telemetry::owned_request(async move {
-        let _slot=slot;let mut tx=project_collections::begin(&db,&headers,&method,&uri).await?;
-        project_collections::paired_tasks(&tx,&uri)?;
-        if matches!(tx.session.device,Device::Desktop{..}) {return Err(ApiError(StatusCode::FORBIDDEN,"Bitte eine Frage im Projekt oder ein bestehendes Projektgespräch öffnen."));}
-        lock(&mut tx,project).await?;
-        if let Some(value)=replay(&mut tx,project,id,body.request_id,revision).await? {tx.commit().await?;return Ok(Json(value).into_response());}
-        let original=plan(&mut tx,project,id,revision,true).await?;
-        let (next,attachments)=match project_item_edit::prepare(&db,tx,(&headers,&method,&uri),&original.sources).await {Ok(value)=>value,Err(error)=>return crate::project_source::decoder(error)};tx=next;
-        project_collections::paired_tasks(&tx,&uri)?;
-        lock(&mut tx,project).await?;
-        if let Some(value)=replay(&mut tx,project,id,body.request_id,revision).await? {tx.commit().await?;return Ok(Json(value).into_response());}
-        let current=plan(&mut tx,project,id,revision,true).await?;
-        if original.snapshot!=current.snapshot || original.prompt!=current.prompt {return Err(ApiError(StatusCode::CONFLICT,"Der Projektkontext wurde während des Lesens geändert. Bitte neu laden."));}
-        for source in &current.sources {crate::project_source::check(&mut tx,None,&source.source(),project_collections::revision(&source.revision)?).await?;}
-        let task=queue(&mut tx,&current.prompt,&current.sources,&json!(attachments),&format!("project:{}",body.request_id),db.origin(),None).await?;
+        let _slot = slot;
+        Launch {
+            project,
+            id,
+            body,
+            revision,
+            retry: None,
+        }
+        .run(&db, &headers, &method, &uri)
+        .await
+    })
+    .await
+}
+
+#[derive(Clone, Copy)]
+struct Retry {
+    task: Uuid,
+    revision: i64,
+}
+impl Retry {
+    async fn check(
+        self,
+        tx: &mut RequestTransaction,
+        project: Uuid,
+        item: Uuid,
+        origin: &str,
+    ) -> Result<(), ApiError> {
+        let row:Option<(i32,String)>=sqlx::query_as("SELECT t.revision,t.state FROM tasks t JOIN project_runs r ON r.task_id=t.id WHERE t.id=$1 AND r.project_id=$2 AND r.item_id=$3 FOR UPDATE OF t")
+            .bind(self.task).bind(project).bind(item).fetch_optional(tx.connection()).await?;
+        let Some((revision, state)) = row else {
+            return Err(CONFLICT);
+        };
+        if i64::from(revision) != self.revision
+            || !matches!(
+                state.as_str(),
+                "completed" | "failed" | "cancelled" | "interrupted"
+            )
+        {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Zuerst den laufenden Auftrag stoppen und den aktuellen Stand laden.",
+            ));
+        }
+        crate::task_api::result(tx, self.task, origin, crate::task_read::Columns::Full).await?;
+        if sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM tasks WHERE rerun_of=$1 AND state NOT IN ('completed','failed','cancelled','interrupted'))").bind(self.task).fetch_one(tx.connection()).await? {
+            return Err(ApiError(StatusCode::CONFLICT,"Ein neuer Durchlauf dieses Auftrags ist bereits aktiv."));
+        }
+        Ok(())
+    }
+}
+struct Launch {
+    project: Uuid,
+    id: Uuid,
+    body: Start,
+    revision: i64,
+    retry: Option<Retry>,
+}
+impl Launch {
+    async fn replay(
+        &self,
+        tx: &mut RequestTransaction,
+        origin: &str,
+    ) -> Result<Option<Value>, ApiError> {
+        let Some(value) = replay(
+            tx,
+            self.project,
+            self.id,
+            self.body.request_id,
+            self.revision,
+        )
+        .await?
+        else {
+            return Ok(None);
+        };
+        if self
+            .retry
+            .is_some_and(|r| value["rerun_of"] != json!(r.task))
+        {
+            return Err(CONFLICT);
+        }
+        Ok(Some(if self.retry.is_some() {
+            crate::task_api::result(
+                tx,
+                value["id"]
+                    .as_str()
+                    .and_then(|v| v.parse().ok())
+                    .ok_or_else(invalid)?,
+                origin,
+                crate::task_read::Columns::Full,
+            )
+            .await?
+        } else {
+            value
+        }))
+    }
+
+    async fn run(
+        self,
+        db: &Database,
+        headers: &HeaderMap,
+        method: &Method,
+        uri: &Uri,
+    ) -> Result<Response, ApiError> {
+        let (project, id, revision, retry) = (self.project, self.id, self.revision, self.retry);
+        let body = &self.body;
+        let mut tx = project_collections::begin(db, headers, method, uri).await?;
+        project_collections::paired_tasks(&tx, uri)?;
+        if matches!(tx.session.device, Device::Desktop { .. }) {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Bitte eine Frage im Projekt oder ein bestehendes Projektgespräch öffnen.",
+            ));
+        }
+        lock(&mut tx, project).await?;
+        if let Some(value) = self.replay(&mut tx, db.origin()).await? {
+            tx.commit().await?;
+            return Ok(Json(value).into_response());
+        }
+        if let Some(retry) = retry {
+            retry.check(&mut tx, project, id, db.origin()).await?;
+        }
+        let original = plan(&mut tx, project, id, revision, true).await?;
+        let (next, attachments) =
+            match project_item_edit::prepare(db, tx, (headers, method, uri), &original.sources)
+                .await
+            {
+                Ok(value) => value,
+                Err(error) => return crate::project_source::decoder(error),
+            };
+        tx = next;
+        project_collections::paired_tasks(&tx, uri)?;
+        lock(&mut tx, project).await?;
+        if let Some(value) = self.replay(&mut tx, db.origin()).await? {
+            tx.commit().await?;
+            return Ok(Json(value).into_response());
+        }
+        if let Some(retry) = retry {
+            retry.check(&mut tx, project, id, db.origin()).await?;
+        }
+        let current = plan(&mut tx, project, id, revision, true).await?;
+        if original.snapshot != current.snapshot || original.prompt != current.prompt {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Der Projektkontext wurde während des Lesens geändert. Bitte neu laden.",
+            ));
+        }
+        for source in &current.sources {
+            crate::project_source::check(
+                &mut tx,
+                None,
+                &source.source(),
+                project_collections::revision(&source.revision)?,
+            )
+            .await?;
+        }
+        let task = queue(
+            &mut tx,
+            &current.prompt,
+            &current.sources,
+            &json!(attachments),
+            &format!("project:{}", body.request_id),
+            db.origin(),
+            None,
+        )
+        .await?;
         sqlx::query("INSERT INTO project_runs(task_id,project_id,item_id,request_id,snapshot) VALUES($1,$2,$3,$4,$5)").bind(task).bind(project).bind(id).bind(body.request_id).bind(SqlJson(current.snapshot)).execute(tx.connection()).await?;
+        if let Some(retry) = retry {
+            sqlx::query("UPDATE tasks SET rerun_of=$1 WHERE id=$2")
+                .bind(retry.task)
+                .bind(task)
+                .execute(tx.connection())
+                .await?;
+            let routine: Option<(Uuid, i32)> = sqlx::query_as(
+                "SELECT id,revision FROM routines WHERE project_item_id=$1 FOR SHARE",
+            )
+            .bind(id)
+            .fetch_optional(tx.connection())
+            .await?;
+            if let Some((routine, version)) = routine {
+                sqlx::query("UPDATE tasks SET routine_id=$1,routine_revision=$2,manual_run=true WHERE id=$3").bind(routine).bind(version).bind(task).execute(tx.connection()).await?;
+            }
+            let owner = Owner(tx.session.id, None);
+            crate::drive_edit::event(
+                &mut tx,
+                &owner,
+                "task.rerun",
+                json!({"id":task,"previous":retry.task}),
+            )
+            .await?;
+            let value = crate::task_api::result(
+                &mut tx,
+                task,
+                db.origin(),
+                crate::task_read::Columns::Full,
+            )
+            .await?;
+            tx.commit().await?;
+            return Ok(Json(value).into_response());
+        }
         let row:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(t)-'data_owner'-'owner_user_id'-'owner_project_id'-'legacy_receipt_owner'-'photo_background' FROM tasks t WHERE id=$1").bind(task).fetch_one(tx.connection()).await?;
-        tx.commit().await?;Ok(Json(crate::drive::public_row(row)).into_response())
-    }).await
+        tx.commit().await?;
+        Ok(Json(crate::drive::public_row(row)).into_response())
+    }
+}
+
+pub(crate) async fn repeat(
+    db: &Database,
+    headers: &HeaderMap,
+    task: Uuid,
+    revision: i64,
+    request_id: Uuid,
+) -> Result<Response, ApiError> {
+    let uri = Uri::from_static("/api/projects");
+    let mut tx = project_collections::begin(db, headers, &Method::POST, &uri).await?;
+    let row:Option<(Uuid,Uuid,i32)>=sqlx::query_as("SELECT r.project_id,r.item_id,p.revision FROM project_runs r JOIN project_items p ON p.id=r.item_id WHERE r.task_id=$1")
+        .bind(task).fetch_optional(tx.connection()).await?;
+    let (project, id, mut item_revision) = row.ok_or(CONFLICT)?;
+    let previous:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT r.snapshot FROM project_runs r JOIN tasks t ON t.id=r.task_id WHERE r.project_id=$1 AND r.request_id=$2 AND t.rerun_of=$3")
+        .bind(project).bind(request_id).bind(task).fetch_optional(tx.connection()).await?;
+    if let Some(previous) = previous {
+        item_revision = previous
+            .0
+            .as_array()
+            .and_then(|a| a.last())
+            .and_then(|v| v["revision"].as_i64())
+            .and_then(|v| v.try_into().ok())
+            .ok_or_else(invalid)?;
+    }
+    tx.commit().await?;
+    Launch {
+        project,
+        id,
+        revision: i64::from(item_revision),
+        body: Start {
+            revision: json!(item_revision),
+            request_id,
+        },
+        retry: Some(Retry { task, revision }),
+    }
+    .run(db, headers, &Method::POST, &uri)
+    .await
 }
 
 pub(crate) async fn queue(
