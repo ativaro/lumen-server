@@ -3,7 +3,15 @@ import secrets
 import pytest
 from test_auth import account
 from test_mobile_login import phone
-from test_mobile_push import no_live_provider, provider, TOKEN, PUSH
+from test_rust_mobile_push import (
+    no_real_apns as no_real_apns,
+    native_push_routes as native_push_routes,
+    push_api as push_api,
+    push_settings as push_settings,
+    rust_server as rust_server,
+    TOKEN,
+    PATH as PUSH,
+)
 from server.db import connection
 from server.identity import digest
 
@@ -44,7 +52,7 @@ def recipients(user):
 
 
 @pytest.mark.parametrize('vault', [False, True])
-def test_reconnected_session_registers_only_with_fresh_optin_and_current_rights(provider, vault):
+def test_reconnected_session_registers_only_with_fresh_optin_and_current_rights(native_push_routes, vault):
     owner, user, fresh, device = reconnected(['notifications'] + (['vault_sync'] if vault else []))
     outsider, other = account()
     assert recipients(user) == ([], [])
@@ -57,7 +65,7 @@ def test_reconnected_session_registers_only_with_fresh_optin_and_current_rights(
 
 
 @pytest.mark.parametrize('block', ['notifications', 'vault_sync', 'revoked', 'expired', 'inactive', 'revision', 'browser_session', 'other_device', 'not_mobile', 'no_mobile_grant'])
-def test_reconnected_push_rechecks_session_owner_device_and_capabilities(provider, block):
+def test_reconnected_push_rechecks_session_owner_device_and_capabilities(native_push_routes, block):
     owner, user, fresh, device = reconnected(['notifications', 'vault_sync'])
     fresh.put(PUSH, json={'token': TOKEN, 'revision': 0}).raise_for_status()
     proof = digest(fresh.cookies['lumen_session'])

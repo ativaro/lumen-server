@@ -1,10 +1,10 @@
-import asyncio
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
-from server import inbox_notices, mobile_push
+from server import inbox_notices
 from server.db import connection
 from test_auth import account
+from test_rust_mobile_push import run_native
 
 
 def setup_reminders(push=False):
@@ -55,11 +55,8 @@ def process(user, now):
 
 
 def pending(user, identity):
-    async def check():
-        async with mobile_push._hint_connection(user["id"]) as db:
-            return await mobile_push._pending_notification(db, identity)
-
-    return asyncio.run(check())
+    output = run_native("pending_notification_contract", user=user["id"], notice=identity)
+    return True if "LUMEN_TEST_PUSH_PENDING=1" in output else None
 
 
 def test_calendar_context_and_push_use_calendar_rights_not_project_task_rights(isolated_database):

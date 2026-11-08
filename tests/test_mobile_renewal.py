@@ -6,7 +6,15 @@ from uuid import uuid4
 import pytest
 from test_auth import account
 from test_mobile_push_reconnect import connect, recipients
-from test_mobile_push import provider, TOKEN, PUSH
+from test_rust_mobile_push import (
+    no_real_apns as no_real_apns,
+    native_push_routes as native_push_routes,
+    push_api as push_api,
+    push_settings as push_settings,
+    rust_server as rust_server,
+    TOKEN,
+    PATH as PUSH,
+)
 from server.db import connection
 from server.identity import digest
 
@@ -85,7 +93,7 @@ def test_only_current_mobile_session_can_register_and_concurrent_retry_is_one_se
     assert phone().post(ROOT + '/renew', json={**body, 'device_id': str(uuid4())}).status_code == 401
 
 
-def test_push_pairing_survives_expiry_and_renewal_but_keeps_current_permissions(provider):
+def test_push_pairing_survives_expiry_and_renewal_but_keeps_current_permissions(native_push_routes):
     owner, user, mobile, device, token = paired()
     mobile.put(PUSH, json={'token': TOKEN, 'revision': 0}).raise_for_status()
     with connection() as db:

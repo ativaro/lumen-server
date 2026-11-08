@@ -7,6 +7,7 @@ import subprocess
 from uuid import uuid4
 
 import pytest
+from fastapi.testclient import TestClient
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
@@ -59,6 +60,28 @@ def push_api(isolated_database, request, push_settings):
             yield api, push_settings
         finally:
             api.rust_stop()
+
+
+@pytest.fixture
+def native_push_routes(push_api, monkeypatch):
+    """Keep existing phone scenarios on the real native HTTP endpoint."""
+    native, _ = push_api
+    original = TestClient.request
+
+    def route(self, method, url, **kwargs):
+        if str(url) != PATH:
+            return original(self, method, url, **kwargs)
+        headers = auth(self)
+        headers.update(kwargs.pop("headers", None) or {})
+        options = {
+            key: kwargs[key]
+            for key in ("params", "content", "data", "files", "json")
+            if kwargs.get(key) is not None
+        }
+        return native.request(method, str(url), headers=headers, **options)
+
+    monkeypatch.setattr(TestClient, "request", route)
+    return native
 
 
 def test_absent_provider_and_web_session_cannot_enable_push(rust_server):
