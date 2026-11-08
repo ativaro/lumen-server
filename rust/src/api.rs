@@ -517,6 +517,14 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::inbox_contacts::restore),
         )
         .route(
+            "/api/inbox/recipients",
+            get(crate::inbox_recipients::suggest).head(not_allowed),
+        )
+        .route(
+            "/api/inbox/contacts/discovered",
+            get(crate::inbox_recipients::discovered).head(not_allowed),
+        )
+        .route(
             "/api/inbox/destinations",
             get(crate::inbox_handoffs::destinations).head(not_allowed),
         )
