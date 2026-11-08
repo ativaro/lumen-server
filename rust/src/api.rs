@@ -59,6 +59,16 @@ pub fn router(database: Database) -> Router {
     Router::new()
         .route("/readyz", get(ready))
         .route(
+            "/api/project-collections/{project}/tasks/{id}/action",
+            get(crate::project_code::result)
+                .post(crate::project_code::start)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/project-collections/{project}/tasks/{id}/action/preview",
+            get(crate::project_code::preview).head(not_allowed),
+        )
+        .route(
             "/api/internal/source-proposal",
             axum::routing::post(crate::tool::proposal),
         )

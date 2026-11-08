@@ -325,7 +325,7 @@ pub(crate) async fn start(
         let current=plan(&mut tx,project,id,revision,true).await?;
         if original.snapshot!=current.snapshot || original.prompt!=current.prompt {return Err(ApiError(StatusCode::CONFLICT,"Der Projektkontext wurde während des Lesens geändert. Bitte neu laden."));}
         for source in &current.sources {crate::project_source::check(&mut tx,None,&source.source(),project_collections::revision(&source.revision)?).await?;}
-        let task=queue(&mut tx,&current.prompt,&current.sources,&json!(attachments),&format!("project:{}",body.request_id),db.origin()).await?;
+        let task=queue(&mut tx,&current.prompt,&current.sources,&json!(attachments),&format!("project:{}",body.request_id),db.origin(),None).await?;
         sqlx::query("INSERT INTO project_runs(task_id,project_id,item_id,request_id,snapshot) VALUES($1,$2,$3,$4,$5)").bind(task).bind(project).bind(id).bind(body.request_id).bind(SqlJson(current.snapshot)).execute(tx.connection()).await?;
         let row:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(t)-'data_owner'-'owner_user_id'-'owner_project_id'-'legacy_receipt_owner'-'photo_background' FROM tasks t WHERE id=$1").bind(task).fetch_one(tx.connection()).await?;
         tx.commit().await?;Ok(Json(crate::drive::public_row(row)).into_response())
@@ -339,6 +339,7 @@ pub(crate) async fn queue(
     attachments: &Value,
     key: &str,
     origin: &str,
+    code: Option<&crate::project_code::CodeTask>,
 ) -> Result<Uuid, ApiError> {
     let owner = Owner(tx.session.id, None);
     for key in [
@@ -392,7 +393,9 @@ pub(crate) async fn queue(
             .as_str()
             .and_then(|v| v.parse::<Uuid>().ok())
             .ok_or_else(invalid)?;
-        if let Device::Desktop { .. } = tx.session.device {
+        if let Some(code) = code {
+            code.check(tx, task).await?;
+        } else if let Device::Desktop { .. } = tx.session.device {
             let bound: bool = sqlx::query_scalar("SELECT lumen_lock_project_chat_task($1,$2)")
                 .bind(task)
                 .bind(origin)
@@ -418,5 +421,8 @@ pub(crate) async fn queue(
         crate::drive_edit::event(tx, &owner, "task.created", json!({"id":task})).await?;
         task
     };
+    if let Some(code) = code {
+        code.bind(tx, task).await?;
+    }
     Ok(task)
 }

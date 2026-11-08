@@ -2,7 +2,6 @@
 from contextlib import contextmanager, nullcontext
 import json
 from datetime import date, datetime, timedelta, timezone
-from typing import Literal
 from uuid import UUID, uuid5
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -285,10 +284,10 @@ def result(project_id:UUID,identity:UUID,user=Depends(current_user)):
             if not run:raise HTTPException(404,'Durchlauf nicht gefunden.')
             run=public_run(db,run,actor)
         else:
-            from .jobs import get_task
+            from .jobs import get_task,public_task
             # The saved Code proof is an execution principal, not a mobile cookie.
             reader=user if user.get('device_kind')=='mobile' else actor
-            run=get_task(ref['id'],reader,transaction=db)
+            run=public_task(get_task(ref['id'],reader,transaction=db))
         return {'kind':ref['kind'],'run':run}
 
 
@@ -306,7 +305,7 @@ def preview(project_id:UUID,identity:UUID,user=Depends(current_user)):
 
 @router.post('/{identity}/action/advance')
 def advance(project_id:UUID,identity:UUID,body:CodeAdvance,user=Depends(current_user)):
-    from .code_block_runs import Advance,advance_entry
+    from .code_block_runs import advance_entry
     command=body
     with access(user,project_id) as (db,_):
         row=item(db,project_id,identity)

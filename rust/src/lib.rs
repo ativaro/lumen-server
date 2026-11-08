@@ -94,6 +94,7 @@ mod photo_recipe;
 mod photo_submit;
 mod photo_timeline;
 mod project_capture;
+mod project_code;
 mod project_collections;
 mod project_edit;
 mod project_items;

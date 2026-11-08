@@ -161,7 +161,7 @@ pub(crate) async fn ask(
         if !replay && current["revision"].as_i64()!=Some(revision){return Err(ApiError(StatusCode::CONFLICT,"Projekt inzwischen geändert. Bitte Quellen neu laden."));}
         for source in &body.sources {crate::project_source::check(&mut tx,Some(project),source,project_collections::revision(&source.revision)?).await.map_err(|error|if error.1=="Die Projektquelle ist nicht mehr freigegeben." {ApiError(StatusCode::CONFLICT,"Eine gewählte Quelle gehört nicht mehr zu diesem Projekt.")}else{error})?;}
         let (mut tx,prepared)=crate::project_item_edit::prepare(&db,tx,(&headers,&method,&uri),&materials).await.map_err(|e|match e{crate::document_source::Error::Access(e)=>e,crate::document_source::Error::Decoder(_)=>invalid()})?;
-        let task=crate::project_runs::queue(&mut tx,&prompt,&materials,&json!(prepared),&key,db.origin()).await?;
+        let task=crate::project_runs::queue(&mut tx,&prompt,&materials,&json!(prepared),&key,db.origin(),None).await?;
         for source in &body.sources {crate::project_source::check(&mut tx,Some(project),source,project_collections::revision(&source.revision)?).await.map_err(|error|if error.1=="Die Projektquelle ist nicht mehr freigegeben." {ApiError(StatusCode::CONFLICT,"Eine gewählte Quelle gehört nicht mehr zu diesem Projekt.")}else{error})?;}
         if writable {
             let linked=sqlx::query("INSERT INTO project_collection_links(project_id,kind,resource_id) VALUES($1,'conversation',$2) ON CONFLICT DO NOTHING").bind(project).bind(task).execute(tx.connection()).await?.rows_affected()>0;
