@@ -1,6 +1,6 @@
 //! A live Code child keeps its saved entry, step, device and source permissions.
 use crate::{
-    access::RequestTransaction,
+    access::{Database, RequestTransaction},
     api::{ApiError, invalid},
     code_content::{self, Principal},
 };
@@ -119,6 +119,7 @@ async fn project_state(tx: &mut RequestTransaction, id: Uuid) -> Result<String, 
 }
 
 async fn event_source(
+    db: &Database,
     tx: &mut RequestTransaction,
     source: &Value,
     proof: &Value,
@@ -169,8 +170,54 @@ async fn event_source(
                 return Err(changed());
             }
         }
-        // These sources require the native remote snapshot reader, never metadata-only approval.
-        Some("message" | "calendar") => return Err(changed()),
+        Some("message") => {
+            principal.area(tx, "inbox").await?;
+            let account = identity(&chosen["account_id"])?;
+            let message = identity(&proof["message_id"])?;
+            if proof["kind"] != "message" {
+                return Err(changed());
+            }
+            let row:Option<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('folder',folder,'uid',uid,'validity',validity) FROM inbox_message_states WHERE id=$1 AND account_id=$2").bind(message).bind(account).fetch_optional(tx.connection()).await?;
+            let row = row.ok_or_else(changed)?.0;
+            if row["folder"] != chosen["mailbox"] {
+                return Err(changed());
+            }
+            let uid = row["uid"]
+                .as_u64()
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or_else(changed)?;
+            let validity = row["validity"]
+                .as_u64()
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or_else(changed)?;
+            let (check, _, mut mail) = crate::mail_folders::request_as(
+                db,
+                crate::mail_folders::Principal::Observation(tx.session.id, None),
+                account,
+                crate::mail_folders::Read::Message(crate::mail_transport::MessagePage {
+                    folder: row["folder"].as_str().ok_or_else(changed)?.to_owned(),
+                    uid,
+                    validity,
+                }),
+            )
+            .await?;
+            check.commit().await?;
+            if mail["truncated"] == true {
+                return Err(changed());
+            }
+            mail["reference_id"] = json!(message);
+            let attachments = mail["attachments"].as_array().ok_or_else(changed)?;
+            let data = json!({"message_id":message,"text":mail["body"],"sender":mail["sender"],"subject":mail["subject"],"recipient":mail["to"],"attachment_names":attachments.iter().map(|v|v["name"].as_str().unwrap_or("")).collect::<Vec<_>>().join("\n"),"has_attachment":!attachments.is_empty()});
+            if proof["signature"]
+                != json!(code_content::signature(
+                    &json!({"validity":mail["validity"],"uid":uid,"data":data})
+                ))
+            {
+                return Err(changed());
+            }
+        }
+        // Remote calendar reads require their native source transport as well.
+        Some("calendar") => return Err(changed()),
         _ => {
             if !proof.is_null() {
                 return Err(changed());
@@ -181,6 +228,7 @@ async fn event_source(
 }
 
 async fn sources(
+    db: &Database,
     tx: &mut RequestTransaction,
     item: &Value,
     run: &Value,
@@ -328,7 +376,7 @@ async fn sources(
             return Err(changed());
         }
     }
-    event_source(tx, &start, &value["remote_proof"], principal).await?;
+    event_source(db, tx, &start, &value["remote_proof"], principal).await?;
     if value["event"]["background"] == true {
         let trigger=query(tx,"SELECT jsonb_build_object('enabled',enabled,'entry_revision',entry_revision,'revision',revision,'device_id',device_id,'device_revision',device_revision,'desktop_bound',desktop_bound) FROM code_block_triggers WHERE entry_id=$1 FOR SHARE",identity(&run["entry_id"])?).await?;
         if trigger["enabled"] != true || trigger["entry_revision"] != run["entry_revision"] {
@@ -362,7 +410,11 @@ async fn sources(
     Ok(())
 }
 
-pub(crate) async fn task(tx: &mut RequestTransaction, task: &Value) -> Result<(), ApiError> {
+pub(crate) async fn task(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    task: &Value,
+) -> Result<(), ApiError> {
     if task["rerun_of"].is_null()
         && !task["idempotency_key"]
             .as_str()
@@ -451,5 +503,5 @@ pub(crate) async fn task(tx: &mut RequestTransaction, task: &Value) -> Result<()
             .await
             .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
     }
-    sources(tx, &item, &run, principal).await
+    sources(db, tx, &item, &run, principal).await
 }

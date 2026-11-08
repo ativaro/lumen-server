@@ -111,3 +111,54 @@ def test_snapshot_detects_changed_content_without_flag_noise(imap_server,rust_se
     updated=read();assert updated.status_code==200,updated.text
     assert updated.json()['snapshot']!=initial
     assert updated.json()['sources'][0]['id']==first.json()['sources'][0]['id']
+
+
+@pytest.mark.parametrize("change",["body","revoke","truncated"])
+def test_code_child_retains_actual_mail_source_authority(imap_server,rust_server,monkeypatch,tmp_path,change):
+    import json
+    from uuid import uuid4
+    from server import service_access
+    from server.db import connection
+    from test_rust_mail_body import mixed,leaf
+    from test_code_block_v3 import node,plan
+    from test_code_runtime_v3 import entry,start,advance
+    mixed(imap_server)
+    if change=="truncated":
+        raw=b"x"*600000
+        imap_server["body_parts"]={"1":raw}
+        imap_server["bodystructure"]=leaf("text/plain",raw)
+    owner,user,cfg,_=mailbox(imap_server,monkeypatch,tmp_path)
+    # HEAD validates the task ticket without executing a remote tool.
+    origin='https://192.0.2.71'
+    monkeypatch.setenv('LUMEN_SERVICE_ORIGINS',origin)
+    with connection() as db:
+        db.execute("INSERT INTO service_origins(origin,approved_by,purpose) VALUES(%s,%s,'service')",(origin,user['id']))
+    reply=owner.post('/api/services/mcp',json={'id':str(uuid4()),'revision':0,'title':'Synthetic task service','url':origin+'/mcp','headers':{},'allow_tools':True})
+    assert reply.status_code==200,reply.text
+    service=reply.json()
+    source={'kind':'message','trigger':{'kind':'message','account_id':cfg['id'],'mailbox':'INBOX','sample':{'uid':1,'validity':'7'}}}
+    item=entry(owner,plan(source,node('agent','Read the selected input.')))
+    url,run,_=start(owner,item,False)
+    run=advance(owner,url,run)
+    run=advance(owner,url,run)
+    identity=run['value']['steps'][1]['task_id']
+    if change=="truncated":
+        assert run['state']=='failed' and identity is None
+        assert 'zu groß' in run['value']['steps'][1]['error']
+        return
+    with connection(user['id']) as db:
+        task=db.execute("UPDATE tasks SET state='running',generation=1,lease_until=now()+interval '2 minutes' WHERE id=%s RETURNING *",(identity,)).fetchone()
+        from server.remote_mcp import authority
+        authority(db,task)
+    ticket=service_access.service_cipher().encrypt(json.dumps({'purpose':'remote-mcp','user_id':str(user['id']),'task_id':identity,'generation':1,'connection_id':service['id'],'revision':service['revision']}).encode()).decode()
+    headers={'Authorization':'Bearer '+ticket}
+    path='/api/internal/remote-mcp/'+service['id']
+    reply=rust_server.head(path,headers=headers)
+    assert reply.status_code==204,reply.status_code
+    if change=="revoke":
+        owner.delete("/api/inbox/accounts/"+cfg["id"]).raise_for_status()
+        assert rust_server.head(path,headers=headers).status_code in (403,404,409)
+        return
+    imap_server['body_parts']={'1':b'Changed input after the Code child started.'}
+    imap_server['bodystructure']=leaf('text/plain',imap_server['body_parts']['1'])
+    assert rust_server.head(path,headers=headers).status_code==409

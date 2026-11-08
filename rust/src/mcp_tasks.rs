@@ -218,7 +218,7 @@ async fn authorize(db: &Database, ticket: &Ticket) -> Result<Access, ApiError> {
     if let Some(id) = task["routine_id"].as_str() {
         routine(&mut tx, &task, &cfg, id.parse().map_err(|_| denied())?).await?;
     }
-    crate::code_workflow::task(&mut tx, &task).await?;
+    crate::code_workflow::task(db, &mut tx, &task).await?;
     if let Some(device) = task["tool_device_id"]
         .as_str()
         .and_then(|s| s.parse::<Uuid>().ok())
