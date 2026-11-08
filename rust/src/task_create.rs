@@ -336,7 +336,7 @@ async fn submit(
     attachments: &Value,
 ) -> Result<Uuid, ApiError> {
     let owner = owner(tx, intent, origin).await?;
-    submit_to(tx, intent, origin, attachments, owner, false).await
+    submit_to(tx, intent, origin, attachments, owner, false, None).await
 }
 
 async fn submit_to(
@@ -346,9 +346,15 @@ async fn submit_to(
     attachments: &Value,
     owner: Owner,
     retained: bool,
+    inbox_source: Option<Uuid>,
 ) -> Result<Uuid, ApiError> {
     let actor = tx.session.id;
-    let project = project_inputs(tx, intent, origin).await?;
+    let project = if let Some(source) = inbox_source {
+        crate::inbox_messages::reference(tx, source, false).await?;
+        None
+    } else {
+        project_inputs(tx, intent, origin).await?
+    };
     if intent.target != "server" {
         sqlx::query("RESET ROLE").execute(tx.connection()).await?;
         let target:Option<Uuid>=sqlx::query_scalar("SELECT d.id FROM devices d WHERE d.id::text=$1 AND d.user_id=$2 AND NOT d.revoked AND 'desktop'=ANY(d.capabilities) FOR SHARE OF d")
@@ -589,7 +595,34 @@ pub(crate) async fn repeat(
             "Dienstfreigabe geändert. Bitte die Quellen erneut prüfen.",
         ));
     }
-    submit_to(tx, &intent, origin, snapshots, owner, true).await
+    submit_to(tx, &intent, origin, snapshots, owner, true, None).await
+}
+
+pub(crate) async fn inbox_discussion(
+    tx: &mut RequestTransaction,
+    source: Uuid,
+    operation: Uuid,
+    prompt: String,
+    title: &str,
+    origin: &str,
+) -> Result<Uuid, ApiError> {
+    if tx
+        .project_resource_grants()
+        .await?
+        .is_some_and(|v| !v.iter().any(|v| v == "tasks"))
+    {
+        return Err(crate::access::Error::Scope.into());
+    }
+    let mut intent:Intent=serde_json::from_value(json!({"prompt":prompt,"kind":"assistant","idempotency_key":format!("inbox-handoff:{operation}")})).map_err(|_|invalid())?;
+    intent.validate()?;
+    let owner = Owner(tx.session.id, None);
+    let id = submit_to(tx, &intent, origin, &json!([]), owner, false, Some(source)).await?;
+    sqlx::query("UPDATE tasks SET tools_enabled=false,title=$2 WHERE id=$1")
+        .bind(id)
+        .bind(title.chars().take(100).collect::<String>())
+        .execute(tx.connection())
+        .await?;
+    Ok(id)
 }
 
 pub(crate) async fn create(

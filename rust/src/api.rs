@@ -500,6 +500,18 @@ pub fn router(database: Database) -> Router {
                 .head(not_allowed),
         )
         .route(
+            "/api/inbox/destinations",
+            get(crate::inbox_handoffs::destinations).head(not_allowed),
+        )
+        .route(
+            "/api/inbox/projects",
+            get(crate::inbox_handoffs::projects).head(not_allowed),
+        )
+        .route(
+            "/api/inbox/messages/{id}/handoff",
+            axum::routing::post(crate::inbox_handoffs::handoff),
+        )
+        .route(
             "/api/inbox/drive",
             get(crate::inbox_drive::browse).head(not_allowed),
         )

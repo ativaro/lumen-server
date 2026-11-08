@@ -56,6 +56,7 @@ pub mod inbox_draft_tool;
 mod inbox_draft_write;
 mod inbox_drafts;
 mod inbox_drive;
+mod inbox_handoffs;
 mod inbox_identity;
 mod inbox_images;
 mod inbox_incoming;

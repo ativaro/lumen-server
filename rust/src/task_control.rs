@@ -470,7 +470,7 @@ async fn message_reference(tx: &mut RequestTransaction, id: Uuid) -> Result<(), 
     Ok(())
 }
 
-async fn inbox_analysis(
+pub(crate) async fn inbox_analysis(
     tx: &mut RequestTransaction,
     task: &Value,
     executing: bool,

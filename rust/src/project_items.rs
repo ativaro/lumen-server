@@ -205,6 +205,18 @@ pub(crate) async fn insert(
     project: Uuid,
     body: &Create,
 ) -> Result<Value, ApiError> {
+    insert_with_notes(tx, project, body, None).await
+}
+
+pub(crate) async fn insert_with_notes(
+    tx: &mut RequestTransaction,
+    project: Uuid,
+    body: &Create,
+    notes: Option<&str>,
+) -> Result<Value, ApiError> {
+    if notes.is_some_and(|s| s.chars().count() > 12000 || s.contains('\0')) {
+        return Err(invalid());
+    }
     if !matches!(
         body.kind.as_str(),
         "initiative" | "manual" | "research" | "analysis" | "automation"
@@ -228,6 +240,7 @@ pub(crate) async fn insert(
         if row.0["parent_id"].as_str() != Some(&body.parent_id.to_string())
             || row.0["kind"] != body.kind
             || row.0["title"] != title
+            || notes.is_some_and(|s| row.0["notes"] != s)
         {
             return Err(ApiError(
                 StatusCode::CONFLICT,
@@ -269,8 +282,8 @@ pub(crate) async fn insert(
             "Aufgaben gehören in ein Vorhaben; Vorhaben gehören in ein Projekt.",
         ));
     }
-    let row:Option<SqlJson<Value>>=sqlx::query_scalar("INSERT INTO project_items(id,project_id,parent_id,kind,title,notes) VALUES($1,$2,$3,$4,$5,'') ON CONFLICT DO NOTHING RETURNING to_jsonb(project_items)")
-        .bind(body.id).bind(project).bind(body.parent_id).bind(&body.kind).bind(title).fetch_optional(tx.connection()).await?;
+    let row:Option<SqlJson<Value>>=sqlx::query_scalar("INSERT INTO project_items(id,project_id,parent_id,kind,title,notes) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING to_jsonb(project_items)")
+        .bind(body.id).bind(project).bind(body.parent_id).bind(&body.kind).bind(title).bind(notes.unwrap_or("")).fetch_optional(tx.connection()).await?;
     let row = row.ok_or(ApiError(
         StatusCode::CONFLICT,
         "Diese Eintrags-ID ist bereits vergeben.",
