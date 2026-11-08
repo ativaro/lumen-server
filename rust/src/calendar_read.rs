@@ -164,7 +164,7 @@ pub(crate) async fn calendars(
 #[derive(Default, Deserialize)]
 pub(crate) struct CalendarList {
     #[serde(default)]
-    include_archived: Option<String>,
+    pub(crate) include_archived: Option<String>,
 }
 
 pub(crate) async fn list(

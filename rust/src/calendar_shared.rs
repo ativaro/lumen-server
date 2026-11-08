@@ -10,6 +10,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlJson;
 use uuid::Uuid;
 
@@ -28,6 +29,59 @@ pub(crate) async fn begin(
 ) -> Result<RequestTransaction, ApiError> {
     crate::api::reject_retired_scope(uri)?;
     Ok(db.begin(headers, method, Scope::Area("inbox")).await?)
+}
+
+fn stamp(value: &Value) -> Result<String, ApiError> {
+    Ok(
+        Sha256::digest(serde_json::to_vec(value).map_err(|_| invalid())?)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    )
+}
+
+pub(crate) async fn overview(
+    State(db): State<Database>,
+    Query(input): Query<crate::calendar_read::CalendarList>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Result<Json<Value>, ApiError> {
+    let archived = match input.include_archived {
+        Some(value) => crate::drive_edit::boolean(
+            &json!({"include_archived":value}),
+            "include_archived",
+            None,
+        )?,
+        None => false,
+    };
+    let mut tx = begin(&db, &headers, &Method::GET, &uri).await?;
+    let mut items = crate::calendar_read::calendars(&mut tx, archived).await?;
+    let changes: Vec<(Uuid, SqlJson<Value>)> = sqlx::query_as("SELECT calendar_id,jsonb_build_object('count',count(*),'revision',coalesce(sum(revision),0),'latest',max(updated)) FROM inbox_calendar_events GROUP BY calendar_id")
+        .fetch_all(tx.connection()).await?;
+    let changes = changes
+        .into_iter()
+        .collect::<std::collections::HashMap<_, _>>();
+    for row in &mut items {
+        let id = crate::drive_edit::id(row, "id")?.ok_or_else(invalid)?;
+        row["source"] = json!("native");
+        // Clients treat this as an opaque cache tag, independent of language-specific repr.
+        row["stamp"] = json!(stamp(&json!([
+            row["revision"],
+            row["role"],
+            changes.get(&id).map(|v| &v.0)
+        ]))?);
+    }
+    let external: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(c)||jsonb_build_object('provider',a.provider,'account_title',a.title,'connection_error',a.connection_error) FROM calendar_external_collections c JOIN calendar_accounts a ON a.id=c.account_id WHERE c.active AND NOT a.revoked AND c.account_revision=a.revision ORDER BY a.created,c.title,c.id")
+        .fetch_all(tx.connection()).await?;
+    for row in external {
+        let row = row.0;
+        items.push(json!({"id":row["id"],"title":row["title"],"role":if row["writable"]==true {"editor"} else {"reader"},
+            "revision":row["account_revision"],"archived":false,"source":row["provider"].as_str().filter(|s|!s.is_empty()).unwrap_or("caldav"),
+            "owner_name":row["account_title"],"account_id":row["account_id"],"rights_known":row["rights_known"],
+            "stamp":stamp(&json!([row["account_revision"],row["content_revision"],row["writable"],row["rights_known"],row["connection_error"]]))?}));
+    }
+    tx.commit().await?;
+    Ok(Json(json!(items)))
 }
 
 pub(crate) async fn guard(
