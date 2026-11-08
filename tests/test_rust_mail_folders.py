@@ -1,0 +1,172 @@
+"""Actual verified TLS/STARTTLS, original envelopes and live revocation; no personal mailbox."""
+import ipaddress
+import socket
+import socketserver
+import ssl
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+
+import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID, ExtendedKeyUsageOID
+
+from server.db import connection
+from test_auth import account
+from test_inbox import setup, SECRET
+from test_rust_api import rust_server as rust_server, auth
+
+
+@pytest.fixture(params=['ssl', 'starttls'])
+def imap_server(request, monkeypatch, tmp_path):
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.connect(('192.0.2.1', 9))
+        host = probe.getsockname()[0]
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'Synthetic Lumen CA')])
+    now = datetime.now(timezone.utc)
+    ca = x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key()).serial_number(x509.random_serial_number()).not_valid_before(now - timedelta(minutes=1)).not_valid_after(now + timedelta(days=1)).add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True).add_extension(x509.KeyUsage(False, False, False, False, False, True, True, False, False), critical=True).add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), False).sign(key, hashes.SHA256())
+    ca_file = tmp_path / 'ca.pem'
+    ca_file.write_bytes(ca.public_bytes(serialization.Encoding.PEM))
+    contexts = []
+    for index, address in enumerate((host, '192.0.2.99')):
+        leaf_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        cert = x509.CertificateBuilder().subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, address)])).issuer_name(name).public_key(leaf_key.public_key()).serial_number(x509.random_serial_number()).not_valid_before(now - timedelta(minutes=1)).not_valid_after(now + timedelta(days=1)).add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address(address))]), False).add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), False).add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(key.public_key()), False).sign(key, hashes.SHA256())
+        cert_file, key_file = tmp_path / f'cert{index}.pem', tmp_path / f'leaf{index}.key'
+        cert_file.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+        key_file.write_bytes(leaf_key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+        key_file.chmod(0o600)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(cert_file, key_file)
+        contexts.append(ctx)
+    monkeypatch.setenv('SSL_CERT_FILE', str(ca_file))
+    monkeypatch.setenv('LUMEN_SERVICE_KEY_FILE', str(tmp_path / 'key'))
+    state = {'wrong_certificate': False, 'reject': False, 'oversized': False, 'blocked': False, 'logins': 0, 'lists': 0, 'verbs': [], 'count': 0, 'delay': 0}
+    state['ready'], state['release'] = threading.Event(), threading.Event()
+
+    class Handler(socketserver.BaseRequestHandler):
+        def handle(self):
+            try:
+                stream = self.request
+                if request.param == 'ssl':
+                    stream = contexts[int(state['wrong_certificate'])].wrap_socket(stream, server_side=True)
+                reader = stream.makefile('rb')
+                stream.sendall(b'* OK synthetic IMAP ready\r\n')
+                while line := reader.readline(65536):
+                    tag, command = line.rstrip(b'\r\n').split(b' ', 1)
+                    verb = command.split(b' ', 1)[0].upper()
+                    state['verbs'].append(verb)
+                    if verb == b'STARTTLS':
+                        stream.sendall(tag + b' OK start TLS\r\n')
+                        reader.close()
+                        stream = contexts[int(state['wrong_certificate'])].wrap_socket(stream, server_side=True)
+                        reader = stream.makefile('rb')
+                    elif verb == b'CAPABILITY':
+                        stream.sendall(b'* CAPABILITY IMAP4rev1 STARTTLS\r\n' + tag + b' OK capability\r\n')
+                    elif verb == b'LOGIN':
+                        assert isinstance(stream, ssl.SSLSocket)
+                        assert b'synthetic-user' in command and SECRET.encode() in command
+                        state['logins'] += 1
+                        stream.sendall(tag + (b' NO rejected\r\n' if state['reject'] else b' OK login\r\n'))
+                    elif verb == b'LIST':
+                        state['lists'] += 1
+                        if state['delay']:
+                            time.sleep(state['delay'])
+                        if state['blocked']:
+                            state['ready'].set()
+                            if not state['release'].wait(4):
+                                return
+                        if state['oversized']:
+                            stream.sendall(b'* LIST () "/" {524288000}\r\n')
+                        elif state['count']:
+                            for i in range(state['count']):
+                                stream.sendall(f'* LIST () "/" "Folder {i}"\r\n'.encode())
+                        else:
+                            stream.sendall(b'* LIST (\\Noselect) "/" "Hidden"\r\n* LIST () "/" "inbox"\r\n* LIST () "/" "A&-B"\r\n* LIST () "/" "&U,BTFw-"\r\n* LIST () "/" {7}\r\nArchive\r\n')
+                        stream.sendall(tag + b' OK listed\r\n')
+                    else:
+                        raise AssertionError('Unexpected IMAP command')
+            except (OSError, ValueError):
+                pass
+
+    class Server(socketserver.ThreadingTCPServer):
+        daemon_threads = True
+        def handle_error(self, *args):
+            pass
+    with Server((host, 0), Handler) as server:
+        thread = threading.Thread(target=lambda: server.serve_forever(poll_interval=.05), daemon=True)
+        thread.start()
+        state.update(host=host, port=server.server_address[1], tls=request.param)
+        try:
+            yield state
+        finally:
+            state['release'].set()
+            server.shutdown()
+            thread.join(timeout=2)
+
+
+def mailbox(server, monkeypatch, tmp_path):
+    owner, user, cfg = setup(monkeypatch, tmp_path)
+    with connection() as db:
+        db.execute('UPDATE mail_targets SET host=%s,port=%s,tls=%s WHERE id=%s', (server['host'], server['port'], server['tls'], cfg['imap_target']))
+    return owner, user, cfg, '/api/inbox/accounts/' + cfg['id'] + '/folders'
+
+
+def test_folder_protocol_matches_existing_api(imap_server, rust_server, monkeypatch, tmp_path):
+    owner, _, _, path = mailbox(imap_server, monkeypatch, tmp_path)
+    expected = owner.get(path)
+    assert expected.status_code == 200, expected.text
+    actual = rust_server.get(path, headers=auth(owner))
+    assert actual.status_code == 200, actual.text
+    assert actual.json() == expected.json()
+    assert [f['name'] for f in actual.json()['folders']] == ['inbox', 'A&B', '台北', 'Archive']
+    assert SECRET not in actual.text and 'LOGIN' not in actual.text
+    assert not set(imap_server['verbs']) & {b'SELECT', b'STORE', b'APPEND', b'EXPUNGE'}
+
+
+def test_folder_limits_auth_and_certificate_failure_are_closed(imap_server, rust_server, monkeypatch, tmp_path):
+    owner, _, _, path = mailbox(imap_server, monkeypatch, tmp_path)
+    for flag in ('reject', 'oversized', 'wrong_certificate'):
+        imap_server[flag] = True
+        result = rust_server.get(path, headers=auth(owner))
+        assert result.status_code == 502, result.text
+        assert SECRET not in result.text and '524288000' not in result.text
+        imap_server[flag] = False
+    imap_server['count'] = 201
+    result = rust_server.get(path, headers=auth(owner))
+    assert result.status_code == 200, result.text
+    assert len(result.json()['folders']) == 200 and result.json()['truncated']
+
+
+def test_folder_read_rechecks_revocation_and_serializes_readers(imap_server, rust_server, monkeypatch, tmp_path):
+    owner, _, cfg, path = mailbox(imap_server, monkeypatch, tmp_path)
+    foreign, _ = account()
+    assert rust_server.get(path, headers=auth(foreign)).status_code == 404
+    imap_server['blocked'] = True
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        first = executor.submit(rust_server.get, path, headers=auth(owner))
+        assert imap_server['ready'].wait(2)
+        assert rust_server.get(path, headers=auth(owner)).status_code == 429
+        owner.delete('/api/inbox/accounts/' + cfg['id']).raise_for_status()
+        imap_server['release'].set()
+        result = first.result(timeout=3)
+    assert result.status_code == 404 and SECRET not in result.text
+
+
+def test_independent_mail_reads_leave_pool_capacity_for_final_checks(imap_server, rust_server, monkeypatch, tmp_path):
+    owner, _, cfg, path = mailbox(imap_server, monkeypatch, tmp_path)
+    readers = [(owner, path)]
+    for _ in range(9):
+        client, _ = account()
+        body = {**cfg, 'id': str(uuid4())}
+        client.post('/api/inbox/accounts', json=body).raise_for_status()
+        readers.append((client, '/api/inbox/accounts/' + body['id'] + '/folders'))
+    imap_server['delay'] = .2
+    with ThreadPoolExecutor(max_workers=10) as executor:
+        futures = [executor.submit(rust_server.get, route, headers=auth(client)) for client, route in readers]
+        results = [future.result(timeout=4) for future in futures]
+    assert [result.status_code for result in results] == [200] * len(results)

@@ -36,6 +36,12 @@ caseless = "=0.2.2"
 speedate = "=0.17.0"
 form_urlencoded = "=1.2.2"
 jiff = { version = "=0.2.39", default-features = false, features = ["std", "tzdb-zoneinfo", "tz-system"] }
+async-imap = { version = "=0.12.0", default-features = false, features = ["runtime-tokio"] }
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
+rustls-native-certs = "=0.8.5"
+futures-util = "=0.3.34"
+# Protocol traces may contain login commands; keep them out of credential-handling binaries.
+log = { version = "=0.4.35", features = ["max_level_off"] }
 
 [lints.rust]
 unsafe_code = "forbid"

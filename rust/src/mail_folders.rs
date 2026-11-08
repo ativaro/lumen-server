@@ -1,0 +1,139 @@
+use crate::{
+    access::{Database, RequestTransaction, Scope},
+    api::{ApiError, invalid},
+    service_config,
+};
+use axum::{
+    Json,
+    extract::{Path, State},
+    http::{HeaderMap, Method, StatusCode, Uri},
+};
+use serde_json::Value;
+use sqlx::types::Json as SqlJson;
+use uuid::Uuid;
+
+// Leave database capacity for the authority check after network I/O.
+static MAIL_IO: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
+async fn state(tx: &mut RequestTransaction, id: Uuid) -> Result<(Value, Value, Value), ApiError> {
+    sqlx::query("SELECT lumen_lock_inbox_task($1)")
+        .bind(crate::task_read::device(tx))
+        .execute(tx.connection())
+        .await
+        .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
+    let row:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(a)||jsonb_build_object('data_owner',lumen_data_key(a.data_owner)) FROM mail_accounts a WHERE id=$1 AND user_id=lumen_uid() AND NOT revoked FOR SHARE").bind(id).fetch_optional(tx.connection()).await?;
+    let row = row
+        .ok_or(ApiError(StatusCode::NOT_FOUND, "Mailkonto nicht gefunden."))?
+        .0;
+    let cfg=service_config::decrypt(row["config_cipher"].as_str().ok_or_else(invalid)?).map_err(|_|ApiError(StatusCode::LOCKED,"Der Dienstschlüssel fehlt. Bitte die vollständige Serversicherung wiederherstellen."))?;
+    if [
+        "id",
+        "user_id",
+        "data_owner",
+        "imap_target",
+        "smtp_target",
+        "address",
+    ]
+    .iter()
+    .any(|key| cfg[key] != row[key])
+    {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Die Zuordnung dieses Mailkontos ist ungültig.",
+        ));
+    }
+    if cfg["auth_provider"].as_str().unwrap_or("") != row["auth_provider"].as_str().unwrap_or("") {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Ungültige Anmeldemethode des Mailkontos.",
+        ));
+    }
+    let target = row["imap_target"]
+        .as_str()
+        .and_then(|s| s.parse::<Uuid>().ok())
+        .ok_or_else(invalid)?;
+    sqlx::query("RESET ROLE").execute(tx.connection()).await?;
+    let target:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(t) FROM mail_targets t WHERE id=$1 AND protocol='imap' AND NOT revoked FOR SHARE").bind(target).fetch_optional(tx.connection()).await?;
+    sqlx::query("SET LOCAL ROLE lumen_app")
+        .execute(tx.connection())
+        .await?;
+    Ok((
+        row,
+        cfg,
+        target
+            .ok_or(ApiError(
+                StatusCode::FORBIDDEN,
+                "Dieses Mailziel ist nicht freigegeben.",
+            ))?
+            .0,
+    ))
+}
+
+pub(crate) async fn folders(
+    State(db): State<Database>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Result<Json<Value>, ApiError> {
+    crate::api::reject_retired_scope(&uri)?;
+    let tx = db
+        .begin(&headers, &Method::GET, Scope::Area("inbox"))
+        .await?;
+    let actor = tx.session.id;
+    tx.commit().await?;
+    let _slot = tokio::time::timeout(std::time::Duration::from_secs(5), MAIL_IO.acquire())
+        .await
+        .map_err(|_| {
+            ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Die Postfächer sind gerade ausgelastet. Bitte erneut versuchen.",
+            )
+        })?
+        .map_err(|_| invalid())?;
+    let mut tx = db
+        .begin(&headers, &Method::GET, Scope::Area("inbox"))
+        .await?;
+    let (row, cfg, target) = state(&mut tx, id).await?;
+    tx.commit().await?;
+    let _guard = db.mail_read_guard(actor).await?.ok_or(ApiError(
+        StatusCode::TOO_MANY_REQUESTS,
+        "Eine Postfachanfrage läuft bereits.",
+    ))?;
+    let provider = cfg["auth_provider"].as_str().unwrap_or("");
+    let password = if provider.is_empty() {
+        cfg["password"].as_str().ok_or_else(invalid)?.to_owned()
+    } else {
+        let mut tx = db
+            .begin(&headers, &Method::GET, Scope::Area("inbox"))
+            .await?;
+        let (current, _, current_target) = state(&mut tx, id).await?;
+        if current["config_cipher"] != row["config_cipher"] || current_target != target {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Die Kontoanbindung wurde geändert. Bitte erneut laden.",
+            ));
+        }
+        let token = crate::mail_oauth::access_token(&mut tx, id, provider, &target).await?;
+        tx.commit().await?;
+        token
+    };
+    let result = crate::mail_transport::folders(
+        &target,
+        cfg["username"].as_str().ok_or_else(invalid)?,
+        &password,
+        !provider.is_empty(),
+    )
+    .await?;
+    let mut tx = db
+        .begin(&headers, &Method::GET, Scope::Area("inbox"))
+        .await?;
+    let (current, _, current_target) = state(&mut tx, id).await?;
+    if current["config_cipher"] != row["config_cipher"] || current_target != target {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Die Kontoanbindung wurde geändert. Bitte erneut laden.",
+        ));
+    }
+    tx.commit().await?;
+    Ok(Json(result))
+}

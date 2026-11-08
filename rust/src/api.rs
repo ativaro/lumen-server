@@ -59,6 +59,10 @@ pub fn router(database: Database) -> Router {
     Router::new()
         .route("/readyz", get(ready))
         .route(
+            "/api/inbox/accounts/{identity}/folders",
+            get(crate::mail_folders::folders).head(not_allowed),
+        )
+        .route(
             "/api/inbox/tasks",
             get(crate::inbox_metadata::tasks).head(not_allowed),
         )

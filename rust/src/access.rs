@@ -432,6 +432,19 @@ impl Database {
         Ok(Transaction::begin(connection?, None).await?)
     }
 
+    pub(crate) async fn mail_read_guard(
+        &self,
+        actor: Uuid,
+    ) -> Result<Option<Transaction<'static, Postgres>>, Error> {
+        let mut tx = self.transaction().await?;
+        let acquired: bool =
+            sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1,0))")
+                .bind(format!("mail-read:{actor}"))
+                .fetch_one(&mut *tx)
+                .await?;
+        Ok(acquired.then_some(tx))
+    }
+
     async fn connect_with_limit(url: &str, origin: &str, limit: u32) -> Result<Self, Error> {
         let options = sqlx::postgres::PgConnectOptions::from_str(url)?.disable_statement_logging();
         let pool = PgPoolOptions::new()

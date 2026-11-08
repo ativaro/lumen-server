@@ -11,7 +11,7 @@ fn unavailable() -> ApiError {
     )
 }
 
-fn decode(path: &Path, token: &str) -> Result<Value, ApiError> {
+fn key(path: &Path) -> Result<fernet::Fernet, ApiError> {
     use rustix::fs::{Mode, OFlags, open};
     let fd = open(
         path,
@@ -21,31 +21,38 @@ fn decode(path: &Path, token: &str) -> Result<Value, ApiError> {
     .map_err(|_| unavailable())?;
     let file = std::fs::File::from(fd);
     let metadata = file.metadata().map_err(|_| unavailable())?;
-    if !metadata.is_file()
-        || metadata.mode() & 0o077 != 0
-        || metadata.len() != 44
-        || token.len() > 1024 * 1024
-    {
+    if !metadata.is_file() || metadata.mode() & 0o077 != 0 || metadata.len() != 44 {
         return Err(unavailable());
     }
     let mut key = String::new();
     file.take(45)
         .read_to_string(&mut key)
         .map_err(|_| unavailable())?;
-    let raw = fernet::Fernet::new(&key)
-        .ok_or_else(unavailable)?
-        .decrypt(token)
-        .map_err(|_| unavailable())?;
+    fernet::Fernet::new(&key).ok_or_else(unavailable)
+}
+
+fn decode(path: &Path, token: &str) -> Result<Value, ApiError> {
+    if token.len() > 1024 * 1024 {
+        return Err(unavailable());
+    }
+    let raw = key(path)?.decrypt(token).map_err(|_| unavailable())?;
     serde_json::from_slice(&raw).map_err(|_| unavailable())
 }
 
-pub(crate) fn config(row: &Value) -> Result<Value, ApiError> {
+pub(crate) fn decrypt(token: &str) -> Result<Value, ApiError> {
     let path = std::env::var_os("LUMEN_SERVICE_KEY_FILE")
         .unwrap_or_else(|| ".runtime/service-keys/key".into());
-    let value = decode(
-        Path::new(&path),
-        row["config_cipher"].as_str().ok_or_else(unavailable)?,
-    )?;
+    decode(Path::new(&path), token)
+}
+
+pub(crate) fn encrypt(value: &Value) -> Result<String, ApiError> {
+    let path = std::env::var_os("LUMEN_SERVICE_KEY_FILE")
+        .unwrap_or_else(|| ".runtime/service-keys/key".into());
+    Ok(key(Path::new(&path))?.encrypt(value.to_string().as_bytes()))
+}
+
+pub(crate) fn config(row: &Value) -> Result<Value, ApiError> {
+    let value = decrypt(row["config_cipher"].as_str().ok_or_else(unavailable)?)?;
     if ["id", "user_id", "data_owner", "revision", "origin"]
         .iter()
         .any(|key| value[key] != row[key])
@@ -90,6 +97,20 @@ pub(crate) async fn endpoint(value: &str, origin: &str, plaintext: bool) -> Resu
         .port_or_known_default()
         .filter(|v| *v > 0)
         .ok_or_else(invalid)?;
+    addresses(host, port).await?;
+    Ok(())
+}
+
+pub(crate) async fn addresses(
+    host: &str,
+    port: u16,
+) -> Result<Vec<std::net::SocketAddr>, ApiError> {
+    let invalid = || {
+        ApiError(
+            StatusCode::BAD_REQUEST,
+            "Das Dienstziel ist nicht erreichbar oder nicht erlaubt.",
+        )
+    };
     let addresses = tokio::time::timeout(
         std::time::Duration::from_secs(5),
         tokio::net::lookup_host((host, port)),
@@ -105,7 +126,7 @@ pub(crate) async fn endpoint(value: &str, origin: &str, plaintext: bool) -> Resu
     {
         return Err(invalid());
     }
-    Ok(())
+    Ok(addresses)
 }
 
 fn permitted_ip(ip: std::net::IpAddr) -> bool {
