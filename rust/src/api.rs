@@ -59,6 +59,12 @@ pub fn router(database: Database) -> Router {
     Router::new()
         .route("/readyz", get(ready))
         .route(
+            "/api/provider",
+            get(crate::provider::get)
+                .post(crate::provider::save)
+                .head(not_allowed),
+        )
+        .route(
             "/api/tasks/{id}/cancel",
             axum::routing::post(crate::task_control::change),
         )
