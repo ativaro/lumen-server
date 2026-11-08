@@ -123,6 +123,7 @@ pub(crate) async fn request(
 #[derive(Clone, Copy)]
 pub(crate) enum Principal<'a> {
     Inbox(&'a HeaderMap),
+    InboxProject(&'a HeaderMap, Uuid),
     Code(&'a HeaderMap, crate::project_code::ActionSource),
     Project(&'a HeaderMap, Uuid),
     Personal(&'a HeaderMap),
@@ -141,6 +142,13 @@ impl Principal<'_> {
             Self::Inbox(headers) => Ok(db
                 .begin(headers, &Method::GET, Scope::Area("inbox"))
                 .await?),
+            Self::InboxProject(headers, project) => {
+                let mut tx = db
+                    .begin(headers, &Method::GET, Scope::Area("inbox"))
+                    .await?;
+                crate::mail_copy::project(&mut tx, *project).await?;
+                Ok(tx)
+            }
             Self::Project(headers, project) => {
                 let mut tx = db
                     .begin(headers, &Method::GET, Scope::Area("projects"))

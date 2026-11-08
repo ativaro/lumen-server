@@ -1,24 +1,93 @@
 //! Stream selected mail parts into the existing immutable Drive store.
 use crate::{
-    access::{Database, RequestTransaction},
+    access::{Database, RequestTransaction, Scope},
     api::{ApiError, invalid},
     mail_folders::{Principal, Read},
     project_code::ActionSource,
 };
-use axum::http::{HeaderMap, StatusCode};
+use axum::{
+    Json as ResponseJson,
+    extract::{Path, Request, State},
+    http::{HeaderMap, StatusCode},
+};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json;
 use tokio::io::AsyncSeekExt;
 use uuid::Uuid;
 
-async fn drive(tx: &mut RequestTransaction, source: ActionSource) -> Result<(), ApiError> {
-    crate::code_content::Principal {
-        device: crate::task_read::device(tx),
-        bound: source.proof.device.is_some(),
+async fn drive(tx: &mut RequestTransaction, principal: Principal<'_>) -> Result<(), ApiError> {
+    if let Principal::Code(_, source) = principal {
+        crate::code_content::Principal {
+            device: crate::task_read::device(tx),
+            bound: source.proof.device.is_some(),
+        }
+        .area(tx, "drive")
+        .await
+    } else {
+        crate::inbox_drive::grant(tx).await
     }
-    .area(tx, "drive")
+}
+
+pub(crate) async fn project(tx: &mut RequestTransaction, id: Uuid) -> Result<(), ApiError> {
+    if tx
+        .project_resource_grants()
+        .await?
+        .is_some_and(|areas| !areas.iter().any(|a| a == "projects"))
+    {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Projekte sind für dieses Gerät nicht freigegeben.",
+        ));
+    }
+    crate::project_collections::writable(tx, id).await?;
+    Ok(())
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Target {
+    Drive,
+    Reader,
+    Project,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Copy {
+    #[serde(skip_serializing)]
+    operation_id: Uuid,
+    target: Target,
+    project_id: Option<Uuid>,
+    project_revision: Option<i64>,
+}
+
+pub(crate) async fn incoming(
+    State(db): State<Database>,
+    Path((message, part)): Path<(Uuid, usize)>,
+    request: Request,
+) -> Result<ResponseJson<Value>, ApiError> {
+    let (headers, value, slot) =
+        crate::notes::input(&db, request, 8192, Some(Scope::Area("inbox")), "inbox").await?;
+    let body: Copy = serde_json::from_value(value).map_err(|_| invalid())?;
+    if part >= 1000
+        || body.project_revision.is_some_and(|v| v < 1)
+        || matches!(body.target, Target::Project)
+            && (body.project_id.is_none() || body.project_revision.is_none())
+        || !matches!(body.target, Target::Project) && body.project_id.is_some()
+    {
+        return Err(invalid());
+    }
+    crate::telemetry::owned_request(async move {
+        let _slot = slot;
+        let principal = body.project_id.map_or(Principal::Inbox(&headers), |id| {
+            Principal::InboxProject(&headers, id)
+        });
+        copy(&db, principal, message, part, &body).await
+    })
     .await
+    .map(ResponseJson)
 }
 async fn saved(
     tx: &mut RequestTransaction,
@@ -53,23 +122,23 @@ async fn saved(
 }
 async fn copy(
     db: &Database,
-    headers: &HeaderMap,
-    source: ActionSource,
+    principal: Principal<'_>,
     message: Uuid,
     part: usize,
-    operation: Uuid,
+    body: &Copy,
 ) -> Result<Value, ApiError> {
-    let principal = Principal::Code(headers, source);
+    let operation = body.operation_id;
     let file = Uuid::new_v5(&message, operation.to_string().as_bytes());
     let request = format!(
-        "attachment:{part}:{{\"target\":\"drive\",\"project_id\":null,\"project_revision\":null}}"
+        "attachment:{part}:{}",
+        serde_json::to_string(body).map_err(|_| invalid())?
     );
     let fingerprint = Sha256::digest(request.as_bytes())
         .iter()
         .map(|v| format!("{v:02x}"))
         .collect::<String>();
     let mut tx = principal.begin(db).await?;
-    drive(&mut tx, source).await?;
+    drive(&mut tx, principal).await?;
     let row = crate::mail_actions::reference(&mut tx, message).await?;
     if let Some(old) = saved(&mut tx, operation, message, &fingerprint, file).await? {
         tx.commit().await?;
@@ -109,7 +178,7 @@ async fn copy(
         }),
     )
     .await?;
-    drive(&mut tx, source).await?;
+    drive(&mut tx, principal).await?;
     let current = crate::mail_actions::reference(&mut tx, message).await?;
     if ["account_id", "folder", "uid", "validity"]
         .iter()
@@ -127,6 +196,14 @@ async fn copy(
     if let Some(old) = saved(&mut tx, operation, message, &fingerprint, file).await? {
         tx.commit().await?;
         return Ok(old);
+    }
+    if let Some(id) = body.project_id {
+        crate::project_collections::editing(
+            &mut tx,
+            id,
+            body.project_revision.ok_or_else(invalid)?,
+        )
+        .await?;
     }
     let raw = crate::file_upload::filename(value["name"].as_str().ok_or_else(invalid)?)?;
     let path = std::path::Path::new(&raw);
@@ -161,7 +238,23 @@ async fn copy(
         input,
     )
     .await?;
-    let result = json!({"id":file,"mode":"copy","source_id":message,"url":format!("{}/?app=files&file={file}",db.origin().trim_end_matches('/'))});
+    if let Some(id) = body.project_id {
+        crate::project_links::apply(
+            &mut tx,
+            id,
+            "file",
+            file,
+            body.project_revision.ok_or_else(invalid)?,
+            false,
+        )
+        .await?;
+    }
+    let app = if matches!(body.target, Target::Reader) {
+        "reader"
+    } else {
+        "files"
+    };
+    let result = json!({"id":file,"mode":"copy","source_id":message,"url":format!("{}/?app={app}&file={file}",db.origin().trim_end_matches('/'))});
     sqlx::query("INSERT INTO inbox_handoff_receipts(owner_id,operation_id,message_id,fingerprint,result) VALUES(lumen_uid(),$1,$2,$3,$4)").bind(operation).bind(message).bind(fingerprint).bind(Json(result.clone())).execute(tx.connection()).await?;
     tx.commit().await?;
     Ok(result)
@@ -175,7 +268,7 @@ pub(crate) async fn all(
 ) -> Result<Value, ApiError> {
     let principal = Principal::Code(headers, source);
     let mut tx = principal.begin(db).await?;
-    drive(&mut tx, source).await?;
+    drive(&mut tx, principal).await?;
     let row = crate::mail_actions::reference(&mut tx, message).await?;
     tx.commit().await?;
     let account = row["account_id"]
@@ -216,11 +309,15 @@ pub(crate) async fn all(
         files.push(
             copy(
                 db,
-                headers,
-                source,
+                principal,
                 message,
                 part,
-                Uuid::new_v5(&token, part.to_string().as_bytes()),
+                &Copy {
+                    operation_id: Uuid::new_v5(&token, part.to_string().as_bytes()),
+                    target: Target::Drive,
+                    project_id: None,
+                    project_revision: None,
+                },
             )
             .await?,
         );

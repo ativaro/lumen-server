@@ -490,6 +490,10 @@ pub fn router(database: Database) -> Router {
             get(crate::inbox_incoming::compose).head(not_allowed),
         )
         .route(
+            "/api/inbox/messages/{id}/attachments/{part}/copy",
+            axum::routing::post(crate::mail_copy::incoming),
+        )
+        .route(
             "/api/inbox/drafts/{identity}",
             get(crate::inbox_drafts::read)
                 .put(crate::inbox_draft_write::edit)
