@@ -222,7 +222,7 @@ pub(crate) async fn advance(
                     output["project_event"]=json!(project_event(tx,id).await?);output["project_metadata"]=snapshot["signature"].clone();
                 }
             }
-            "mail_action"=>output=crate::code_mail::perform(db,tx,&mut run,&node,&previous).await?,
+            "mail_action"=>output=crate::code_mail::perform(db,tx,&mut run,&node,&previous,prepared).await?,
             "read_file"=>{for (key,value) in file_context(tx,&crate::code_plan::config(&node)?,prepared).await?.as_object().ok_or_else(invalid)?{output[key]=value.clone();}}
 
             "agent"|"tool"=>{

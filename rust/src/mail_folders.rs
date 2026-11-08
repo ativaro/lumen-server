@@ -103,6 +103,7 @@ pub(crate) async fn request(
 #[derive(Clone, Copy)]
 pub(crate) enum Principal<'a> {
     Inbox(&'a HeaderMap),
+    Code(&'a HeaderMap, crate::project_code::ActionSource),
     Project(&'a HeaderMap, Uuid),
     Personal(&'a HeaderMap),
     Observation(Uuid, Option<Uuid>),
@@ -110,6 +111,13 @@ pub(crate) enum Principal<'a> {
 impl Principal<'_> {
     pub(crate) async fn begin(&self, db: &Database) -> Result<RequestTransaction, ApiError> {
         match self {
+            Self::Code(headers, source) => {
+                let mut tx = db
+                    .begin(headers, &Method::GET, Scope::Area("projects"))
+                    .await?;
+                source.check(&mut tx).await?;
+                Ok(tx)
+            }
             Self::Inbox(headers) => Ok(db
                 .begin(headers, &Method::GET, Scope::Area("inbox"))
                 .await?),

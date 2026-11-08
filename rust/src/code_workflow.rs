@@ -213,7 +213,7 @@ pub(crate) async fn event_snapshot(
         Some("message") => {
             principal.area(tx, "inbox").await?;
             let account = identity(&chosen["account_id"])?;
-            let (uid, validity, message) = if proof.is_null() {
+            let (uid, validity, message, folder) = if proof.is_null() {
                 let uid = chosen["sample"]["uid"]
                     .as_u64()
                     .and_then(|v| u32::try_from(v).ok())
@@ -222,12 +222,21 @@ pub(crate) async fn event_snapshot(
                     .as_str()
                     .and_then(|v| v.parse::<u32>().ok())
                     .ok_or_else(invalid)?;
-                (uid, validity, None)
+                (
+                    uid,
+                    validity,
+                    None,
+                    chosen["mailbox"].as_str().ok_or_else(invalid)?.to_owned(),
+                )
             } else {
                 let message = identity(&proof["message_id"])?;
-                let row:Option<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('folder',folder,'uid',uid,'validity',validity) FROM inbox_message_states WHERE id=$1 AND account_id=$2").bind(message).bind(account).fetch_optional(tx.connection()).await?;
+                let row:Option<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('folder',folder,'uid',uid,'validity',validity,'revision',revision) FROM inbox_message_states WHERE id=$1 AND account_id=$2").bind(message).bind(account).fetch_optional(tx.connection()).await?;
                 let row = row.ok_or_else(changed)?.0;
-                if proof["kind"] != "message" || row["folder"] != chosen["mailbox"] {
+                if proof["kind"] != "message"
+                    || (proof["message_revision"].is_null() && row["folder"] != chosen["mailbox"])
+                    || (!proof["message_revision"].is_null()
+                        && row["revision"] != proof["message_revision"])
+                {
                     return Err(changed());
                 }
                 let uid = row["uid"]
@@ -238,14 +247,19 @@ pub(crate) async fn event_snapshot(
                     .as_u64()
                     .and_then(|v| u32::try_from(v).ok())
                     .ok_or_else(changed)?;
-                (uid, validity, Some(message))
+                (
+                    uid,
+                    validity,
+                    Some(message),
+                    row["folder"].as_str().ok_or_else(changed)?.to_owned(),
+                )
             };
             let (_, mut mail) = crate::mail_watch::fetch(
                 db,
                 crate::mail_folders::Principal::Observation(tx.session.id, None),
                 account,
                 crate::mail_folders::Read::Message(crate::mail_transport::MessagePage {
-                    folder: chosen["mailbox"].as_str().ok_or_else(changed)?.to_owned(),
+                    folder,
                     uid,
                     validity,
                 }),
@@ -260,8 +274,15 @@ pub(crate) async fn event_snapshot(
             let message = identity(&mail["reference_id"])?;
             let attachments = mail["attachments"].as_array().ok_or_else(changed)?;
             let data = json!({"message_id":message,"text":mail["body"],"sender":mail["sender"],"subject":mail["subject"],"recipient":mail["to"],"attachment_names":attachments.iter().map(|v|v["name"].as_str().unwrap_or("")).collect::<Vec<_>>().join("\n"),"has_attachment":!attachments.is_empty()});
+            let mut checked = json!({"kind":"message","message_id":message,"signature":code_content::signature(&json!({"validity":mail["validity"],"uid":uid,"data":data}))});
+            if !proof["message_revision"].is_null() {
+                if proof["message_revision"] != mail["reference_revision"] {
+                    return Err(changed());
+                }
+                checked["message_revision"] = mail["reference_revision"].clone();
+            }
             return Ok(
-                json!({"data":data,"proof":{"kind":"message","message_id":message,"signature":code_content::signature(&json!({"validity":mail["validity"],"uid":uid,"data":data}))}}),
+                json!({"data":data,"proof":checked,"reference_revision":mail["reference_revision"]}),
             );
         }
         Some("calendar") => {

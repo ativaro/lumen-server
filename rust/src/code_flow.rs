@@ -87,6 +87,9 @@ pub(crate) async fn start(
             value["remote_input"] = remote["data"].clone();
             value["remote_proof"] = remote["proof"].clone();
             value["remote_binding"] = remote["binding"].clone();
+            if !remote["reference_revision"].is_null() {
+                value["remote_version"] = remote["reference_revision"].clone();
+            }
         }
         crate::code_v3::capture(tx, &mut value, proof).await?;
     }
@@ -136,7 +139,7 @@ pub(crate) async fn public(
     }
     Ok(crate::drive::public_row(SqlJson(run)))
 }
-async fn original(tx: &mut RequestTransaction, run: &Value) -> Result<(), ApiError> {
+pub(crate) async fn original(tx: &mut RequestTransaction, run: &Value) -> Result<(), ApiError> {
     if let Some(revision) = run["value"].get("desktop_code_revision") {
         let revision = revision
             .as_i64()

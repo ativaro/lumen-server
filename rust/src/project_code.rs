@@ -20,6 +20,7 @@ fn changed() -> ApiError {
         "Die Code-Aktion wurde geändert. Bitte die Verknüpfung prüfen.",
     )
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CodeTask {
     pub entry: Uuid,
     pub revision: i32,
@@ -58,6 +59,36 @@ impl CodeTask {
         Ok(())
     }
 }
+#[derive(Clone, Copy)]
+pub(crate) struct ActionSource {
+    pub project: Uuid,
+    pub item: Uuid,
+    pub proof: CodeTask,
+    pub run: Uuid,
+    pub revision: i64,
+}
+impl ActionSource {
+    pub(crate) async fn check(&self, tx: &mut RequestTransaction) -> Result<(), ApiError> {
+        let (project, todo, _, current) = entry(tx, self.project, self.item, false).await?;
+        if current != self.proof
+            || project["archived"] == true
+            || project["role"] == "reader"
+            || todo["archived"] == true
+        {
+            return Err(changed());
+        }
+        let row:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(r) FROM code_block_runs r JOIN project_task_actions a ON a.run_id=r.id AND a.entry_id=r.entry_id WHERE r.id=$1 AND r.entry_id=$2 AND r.revision=$3 AND r.state='running' AND a.item_id=$4 AND a.user_id=lumen_uid() FOR SHARE OF r").bind(self.run).bind(self.proof.entry).bind(self.revision).bind(self.item).fetch_optional(tx.connection()).await?.ok_or_else(changed)?;
+        crate::code_flow::original(tx, &row.0).await?;
+        crate::code_v3::guard(tx, &row.0, &self.proof).await?;
+        crate::code_content::Principal {
+            device: crate::task_read::device(tx),
+            bound: self.proof.device.is_some(),
+        }
+        .area(tx, "inbox")
+        .await
+    }
+}
+
 async fn entry(
     tx: &mut RequestTransaction,
     project: Uuid,
@@ -587,6 +618,7 @@ pub(crate) async fn advance(
         return Err(invalid());
     }
     crate::telemetry::owned_request(async move {
+        let _slot = _slot;
         let mut tx = project_collections::begin(&db, &headers, &method, &uri).await?;
         let (collection, todo, _, mut proof) =
             entry(&mut tx, project, id, body.action != "cancel").await?;
@@ -601,6 +633,21 @@ pub(crate) async fn advance(
             ));
         }
         let mut run = flow(&mut tx, id, proof.entry).await?;
+        if body.action != "cancel" {
+            crate::code_flow::original(&mut tx, &run).await?;
+        }
+        // Recover the confirmed provider result before validating a message moved by this step.
+        if body.action == "next" && run["state"] == "running" {
+            let node = run["value"]["plan"]["nodes"]
+                [run["cursor"].as_u64().ok_or_else(invalid)? as usize]
+                .clone();
+            if let Some(request) = crate::code_mail::request(&mut tx, &run, &node).await?
+                && let Some(receipt) = crate::mail_actions::cached(&mut tx, &request).await?
+                && receipt["state"] == "accepted"
+            {
+                crate::code_mail::reconcile(&mut run, &node, &receipt)?;
+            }
+        }
         if !run["value"]["remote_proof"].is_null() && body.action != "cancel" {
             let before = (
                 run["id"].clone(),
@@ -646,6 +693,46 @@ pub(crate) async fn advance(
             }
         }
         let mut prepared = None;
+        if body.action == "next" && run["state"] == "running" {
+            let node = run["value"]["plan"]["nodes"]
+                [run["cursor"].as_u64().ok_or_else(invalid)? as usize]
+                .clone();
+            if let Some(request) = crate::code_mail::request(&mut tx, &run, &node).await? {
+                if run["revision"] != body.revision {
+                    return Err(changed());
+                }
+                crate::code_v3::guard(&mut tx, &run, &proof).await?;
+                let run_id = run["id"]
+                    .as_str()
+                    .and_then(|v| v.parse::<Uuid>().ok())
+                    .ok_or_else(invalid)?;
+                let source = ActionSource {
+                    project,
+                    item: id,
+                    proof,
+                    run: run_id,
+                    revision: body.revision,
+                };
+                tx.commit().await?;
+                let result = crate::mail_actions::perform(
+                    &db,
+                    crate::mail_folders::Principal::Code(&headers, source),
+                    request,
+                )
+                .await;
+                tx = project_collections::begin(&db, &headers, &method, &uri).await?;
+                let (_, _, _, current) = entry(&mut tx, project, id, true).await?;
+                proof = current;
+                run = flow(&mut tx, id, proof.entry).await?;
+                if result.as_ref().is_ok_and(|v| v["state"] == "sending") {
+                    let public = crate::code_flow::public(&mut tx, run, &proof).await?;
+                    tx.commit().await?;
+                    return Ok(Json(json!({"kind":"flow","run":public})));
+                }
+                prepared = Some((run_id, result.map(|receipt| json!({"mail_action":receipt}))));
+            }
+        }
+
         let reference = if body.action == "next" && run["state"] == "running" {
             let node = &run["value"]["plan"]["nodes"]
                 [run["cursor"].as_u64().ok_or_else(invalid)? as usize];

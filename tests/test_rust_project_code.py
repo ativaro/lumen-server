@@ -906,3 +906,82 @@ def test_native_mail_flow_local_effects_keep_source_and_do_not_send(imap_server,
             assert drafts[0]['state']=='pending' and drafts[0]['recipients']==['sender@example.test']
             assert 'Grüsse aus dem Testpostfach.' in drafts[0]['body']
             assert drafts[0]['details']['source_id']==str(row['id'])
+
+
+
+def native_mail_flow(server,rust,monkeypatch,tmp_path,action,following=None):
+    import json,base64
+    from test_code_block_v3 import plan,node
+    from test_rust_mail_actions import selected
+    owner,user,cfg,message=selected(server,rust,monkeypatch,tmp_path)
+    project=collection(owner)['id'];item=task(owner,project)
+    config={'action':action}
+    if action=='move':config['folder']=base64.urlsafe_b64encode(b'Archive').decode()
+    if action=='label':config['label']='Marked'
+    if action=='snooze':config['minutes']=10
+    step=node('mail_action',config)
+    source={'kind':'message','trigger':{'kind':'message','account_id':cfg['id'],'mailbox':'INBOX','sample':{'uid':1,'validity':'7'}}}
+    extra=[node('mail_action',{'action':following,**({'folder':base64.urlsafe_b64encode(b'Archive').decode()} if following=='move' else {})})] if following else []
+    created=owner.post('/api/code-library',json={'kind':'automation','title':'Real mail action','definition':{'flow':json.dumps(plan(source,step,*extra,node('notify')))}});created.raise_for_status();created=created.json()
+    item=edit(owner,project,item,code_entry_id=created['id'],code_revision=created['revision']).json()
+    path=f'/api/project-collections/{project}/tasks/{item["id"]}/action'
+    response=rust.post(path,headers=auth(owner),json={'revision':item['revision'],'request_id':str(uuid4())});assert response.status_code==200,response.text
+    run=response.json()['run']
+    response=rust.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'next'});assert response.status_code==200,response.text
+    return owner,user,path,response.json()['run'],step,config
+
+
+@pytest.mark.parametrize('action,recover',[('read',False),('unread',False),('important',False),('move',False),('move',True)])
+def test_native_workflow_mail_mutation_and_receipt_recovery(imap_server,rust_server,monkeypatch,tmp_path,action,recover):
+    from uuid import UUID,uuid5
+    owner,user,path,run,step,config=native_mail_flow(imap_server,rust_server,monkeypatch,tmp_path,action)
+    if recover:
+        body={'operation_id':str(uuid5(UUID(run['id']),step['id'])),'action':action,'destination':config.get('folder'),'messages':[{'id':run['value']['remote_proof']['message_id'],'revision':run['value']['remote_version']}]}
+        response=rust_server.post('/api/inbox/messages/actions',headers=auth(owner),json=body);assert response.status_code==200,response.text
+        assert response.json()['state']=='accepted'
+    for _ in range(2):
+        response=rust_server.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'next'});assert response.status_code==200,response.text
+        run=response.json()['run'];assert run['state']!='failed',[v['error'] for v in run['value']['steps']]
+    assert run['state']=='completed' and imap_server['changes']==1
+    assert run['value']['remote_proof']['message_revision']==run['value']['remote_version']
+    with connection(user['id']) as db:
+        result=db.execute('SELECT state FROM inbox_mail_operations').fetchall();assert result==[{'state':'accepted'}]
+    response=rust_server.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'next'});assert response.status_code==200,response.text
+    assert imap_server['changes']==1
+
+
+@pytest.mark.parametrize('first,following',[('label','move'),('snooze','read')])
+def test_native_mail_sequence_tracks_its_own_reference_changes(imap_server,rust_server,monkeypatch,tmp_path,first,following):
+    owner,user,path,run,step,config=native_mail_flow(imap_server,rust_server,monkeypatch,tmp_path,first,following)
+    for _ in range(3):
+        response=rust_server.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'next'});assert response.status_code==200,response.text
+        run=response.json()['run'];assert run['state']!='failed',[v['error'] for v in run['value']['steps']]
+    assert run['state']=='completed' and imap_server['changes']==1
+
+
+@pytest.mark.parametrize('revoke',[False,True])
+def test_mobile_mail_flow_keeps_current_inbox_permission(imap_server,rust_server,monkeypatch,tmp_path,revoke):
+    from test_mobile_login import phone,start
+    owner,user,path,browser,step,config=native_mail_flow(imap_server,rust_server,monkeypatch,tmp_path,'unread')
+    rust_server.post(path+'/advance',headers=auth(owner),json={'revision':browser['revision'],'action':'cancel'}).raise_for_status()
+    ticket,body=start(owner);mobile=phone()
+    mobile.post('/api/auth/mobile/claim',json=body).raise_for_status()
+    owner.post('/api/auth/mobile/'+ticket['id']+'/approve',json={}).raise_for_status()
+    exchanged=mobile.post('/api/auth/mobile/exchange',json=body);exchanged.raise_for_status();mobile.headers['X-Lumen-CSRF']=exchanged.json()['csrf']
+    grant='/api/devices/'+ticket['id']+'/data-access';current=owner.get(grant).json()
+    owner.put(grant,json={'areas':['projects','code','inbox','tasks','notifications'],'revision':current['revision']}).raise_for_status()
+    item=owner.get(path.removesuffix('/action')).json()
+    response=rust_server.post(path,headers=auth(mobile),json={'revision':item['revision'],'request_id':str(uuid4())});assert response.status_code==200,response.text
+    run=response.json()['run']
+    response=rust_server.post(path+'/advance',headers=auth(mobile),json={'revision':run['revision'],'action':'next'});assert response.status_code==200,response.text
+    run=response.json()['run']
+    if revoke:
+        current=owner.get(grant).json();owner.put(grant,json={'areas':['projects','code','tasks','notifications'],'revision':current['revision']}).raise_for_status()
+    response=rust_server.post(path+'/advance',headers=auth(mobile),json={'revision':run['revision'],'action':'next'})
+    if revoke:
+        assert response.status_code in (403,409),response.text
+        assert imap_server.get('changes',0)==0
+    else:
+        assert response.status_code==200,response.text
+        assert response.json()['run']['state']!='failed',response.text
+        assert imap_server['changes']==1

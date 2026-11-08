@@ -84,15 +84,88 @@ fn recipients(raw: &str, own: &str) -> Result<Vec<String>, ApiError> {
     }
     Ok(result)
 }
+pub(crate) async fn request(
+    tx: &mut RequestTransaction,
+    run: &Value,
+    node: &Value,
+) -> Result<Option<crate::mail_actions::Action>, ApiError> {
+    if node["kind"] != "mail_action" {
+        return Ok(None);
+    }
+    let config = crate::code_plan::config(node)?;
+    let action = validate(&config)?;
+    if !matches!(action, "important" | "read" | "unread" | "move") {
+        return Ok(None);
+    }
+    let id = run["value"]["remote_proof"]["message_id"]
+        .as_str()
+        .and_then(|v| v.parse::<Uuid>().ok())
+        .ok_or_else(invalid)?;
+    let revision = if let Some(revision) = run["value"]["remote_version"].as_i64() {
+        revision
+    } else {
+        sqlx::query_scalar("SELECT revision::bigint FROM inbox_message_states WHERE id=$1")
+            .bind(id)
+            .fetch_optional(tx.connection())
+            .await?
+            .ok_or_else(invalid)?
+    };
+    Ok(Some(crate::mail_actions::Action {
+        operation_id: crate::code_flow::token(run, node)?,
+        messages: vec![crate::mail_actions::Selection { id, revision }],
+        action: if action == "important" {
+            "star".into()
+        } else {
+            action.into()
+        },
+        destination: config["folder"].as_str().map(str::to_owned),
+    }))
+}
+pub(crate) fn reconcile(run: &mut Value, node: &Value, receipt: &Value) -> Result<(), ApiError> {
+    if receipt["id"] != crate::code_flow::token(run, node)?.to_string()
+        || receipt["state"] != "accepted"
+        || receipt["results"].as_array().is_none_or(|v| v.len() != 1)
+    {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Mailaktion nicht bestätigt. Prüfe den Verlauf; keine automatische Wiederholung.",
+        ));
+    }
+    let row = &receipt["results"][0];
+    let mut data = run["value"]["remote_input"].clone();
+    if row["reference_id"] != run["value"]["remote_proof"]["message_id"]
+        || row["reference_revision"].as_i64().is_none_or(|v| v < 1)
+        || row["uid"]
+            .as_u64()
+            .is_none_or(|v| v == 0 || v > u32::MAX as u64)
+    {
+        return Err(invalid());
+    }
+    data["message_id"] = row["reference_id"].clone();
+    run["value"]["remote_proof"] = json!({"kind":"message","message_id":row["reference_id"],"message_revision":row["reference_revision"],"signature":crate::code_content::signature(&json!({"validity":row["validity"],"uid":row["uid"],"data":data}))});
+    run["value"]["remote_version"] = row["reference_revision"].clone();
+    Ok(())
+}
+
 pub(crate) async fn perform(
     db: &crate::access::Database,
     tx: &mut RequestTransaction,
     run: &mut Value,
     node: &Value,
     previous: &Value,
+    prepared: Option<Result<Value, ApiError>>,
 ) -> Result<Value, ApiError> {
     let config = crate::code_plan::config(node)?;
     let action = validate(&config)?.to_owned();
+    if matches!(action.as_str(), "important" | "read" | "unread" | "move") {
+        let receipt = prepared.ok_or_else(invalid)??;
+        let receipt = &receipt["mail_action"];
+        reconcile(run, node, receipt)?;
+        let row = &receipt["results"][0];
+        let mut output = previous.clone();
+        output["effect"] = json!({"kind":"mail_action","id":row["reference_id"],"action":action});
+        return Ok(output);
+    }
     let id = run["value"]["remote_proof"]["message_id"]
         .as_str()
         .and_then(|v| v.parse::<Uuid>().ok())
@@ -232,6 +305,15 @@ pub(crate) async fn perform(
         }
         _ => return Err(invalid()),
     };
+    if matches!(action.as_str(), "label" | "snooze") {
+        let revision: i32 =
+            sqlx::query_scalar("SELECT revision FROM inbox_message_states WHERE id=$1")
+                .bind(id)
+                .fetch_one(tx.connection())
+                .await?;
+        run["value"]["remote_version"] = json!(revision);
+        run["value"]["remote_proof"]["message_revision"] = json!(revision);
+    }
     let mut output = previous.clone();
     output["effect"] = effect;
     output["effect"]["kind"] = json!("mail_action");

@@ -107,7 +107,10 @@ def imap_server(request, monkeypatch, tmp_path):
                         destination=command.split(b' ',3)[3].decode().strip(chr(34))
                         source=state['mailboxes'].setdefault(selected_folder,{})
                         dest=state['mailboxes'].setdefault(destination,{})
-                        for uid in ids:dest[uid+100]=source.pop(uid)
+                        flags=state.setdefault('flags',{})
+                        for uid in ids:
+                            dest[uid+100]=source.pop(uid)
+                            flags[(destination,uid+100)]=flags.get((selected_folder,uid),b'\\Seen' if uid%2 else b'\\Flagged')
                         if state.get('disconnect_after_change'):return
                         mapping=b' '.join([b'8',b','.join(str(v).encode() for v in ids),b','.join(str(v+100).encode() for v in ids)])
                         if state.get('invalid_mapping'):mapping=b'8 999 100'

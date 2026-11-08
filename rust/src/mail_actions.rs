@@ -90,6 +90,28 @@ pub(crate) async fn reference(tx: &mut RequestTransaction, id: Uuid) -> Result<V
             .await?;
     Ok(current.0)
 }
+pub(crate) async fn cached(
+    tx: &mut RequestTransaction,
+    body: &Action,
+) -> Result<Option<Value>, ApiError> {
+    let signature = fingerprint(body)?;
+    let old: Option<SqlJson<Value>> =
+        sqlx::query_scalar("SELECT to_jsonb(o) FROM inbox_mail_operations o WHERE id=$1")
+            .bind(body.operation_id)
+            .fetch_optional(tx.connection())
+            .await?;
+    let Some(old) = old else {
+        return Ok(None);
+    };
+    if old.0["request_hash"] != signature {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Diese Aktionskennung wurde bereits anders verwendet.",
+        ));
+    }
+    Ok(Some(public(old.0)))
+}
+
 pub(crate) async fn perform(
     db: &Database,
     principal: Principal<'_>,
@@ -110,20 +132,9 @@ pub(crate) async fn perform(
         .bind(format!("mail-action:{}", body.operation_id))
         .execute(tx.connection())
         .await?;
-    let old: Option<SqlJson<Value>> =
-        sqlx::query_scalar("SELECT to_jsonb(o) FROM inbox_mail_operations o WHERE id=$1")
-            .bind(body.operation_id)
-            .fetch_optional(tx.connection())
-            .await?;
-    if let Some(old) = old {
-        if old.0["request_hash"] != signature {
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                "Diese Aktionskennung wurde bereits anders verwendet.",
-            ));
-        }
+    if let Some(old) = cached(&mut tx, &body).await? {
         tx.commit().await?;
-        return Ok(public(old.0));
+        return Ok(old);
     }
     let mut selection = body.messages.iter().collect::<Vec<_>>();
     selection.sort_by_key(|v| v.id);
