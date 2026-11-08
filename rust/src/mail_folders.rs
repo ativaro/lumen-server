@@ -89,6 +89,7 @@ pub(crate) enum Read {
     Headers(crate::mail_transport::HeaderPage),
     Message(crate::mail_transport::MessagePage),
     Change(crate::mail_transport::Change),
+    Attachment(crate::mail_transport::AttachmentPage),
 }
 
 pub(crate) async fn request(
@@ -164,7 +165,12 @@ pub(crate) async fn request_as(
     let mut tx = principal.begin(db).await?;
     let (row, cfg, target) = state(&mut tx, id).await?;
     tx.commit().await?;
-    let _guard = db.source_read_guard("mail", actor).await?.ok_or(ApiError(
+    let channel = if matches!(&operation, Read::Attachment(_)) {
+        "mail-attachment"
+    } else {
+        "mail"
+    };
+    let _guard = db.source_read_guard(channel, actor).await?.ok_or(ApiError(
         StatusCode::TOO_MANY_REQUESTS,
         "Eine Postfachanfrage läuft bereits.",
     ))?;
@@ -207,6 +213,29 @@ pub(crate) async fn request_as(
         Read::Headers(page) => {
             crate::mail_transport::headers(&target, username, &password, !provider.is_empty(), page)
                 .await?
+        }
+        Read::Attachment(page) => {
+            let check = || async {
+                let mut tx = principal.begin(db).await?;
+                let (current, _, current_target) = state(&mut tx, id).await?;
+                if current["config_cipher"] != row["config_cipher"] || current_target != target {
+                    return Err(ApiError(
+                        StatusCode::CONFLICT,
+                        "Die Kontoanbindung wurde geändert.",
+                    ));
+                }
+                tx.commit().await?;
+                Ok(())
+            };
+            crate::mail_transport::attachment(
+                &target,
+                username,
+                &password,
+                !provider.is_empty(),
+                page,
+                check,
+            )
+            .await?
         }
         Read::Change(value) => {
             crate::mail_transport::change(&target, username, &password, !provider.is_empty(), value)

@@ -138,6 +138,11 @@ def imap_server(request, monkeypatch, tmp_path):
                                 payload+=b' BODYSTRUCTURE '+messages[uid]['structure']
                             for section,offset,amount in re.findall(rb'BODY.PEEK\[([0-9.]+)\]<([0-9]+)\.([0-9]+)>',command):
                                 state.setdefault('parts_read',[]).append(section.decode())
+                                if state.get('drop_part_once')==section.decode():
+                                    state['drop_part_once']=None
+                                    return
+                                if state.get('on_part'):
+                                    state['on_part'](section.decode())
                                 raw=messages[uid]['parts'][section.decode()][int(offset):int(offset)+int(amount)]
                                 payload+=b' BODY['+section+b']<'+offset+b'> {'+str(len(raw)).encode()+b'}\r\n'+raw
                             stream.sendall(payload+b')\r\n')

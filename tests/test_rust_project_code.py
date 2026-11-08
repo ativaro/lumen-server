@@ -909,11 +909,12 @@ def test_native_mail_flow_local_effects_keep_source_and_do_not_send(imap_server,
 
 
 
-def native_mail_flow(server,rust,monkeypatch,tmp_path,action,following=None):
+def native_mail_flow(server,rust,monkeypatch,tmp_path,action,following=None,prepare=None):
     import json,base64
     from test_code_block_v3 import plan,node
     from test_rust_mail_actions import selected
     owner,user,cfg,message=selected(server,rust,monkeypatch,tmp_path)
+    if prepare:prepare(server)
     project=collection(owner)['id'];item=task(owner,project)
     config={'action':action}
     if action=='move':config['folder']=base64.urlsafe_b64encode(b'Archive').decode()
@@ -985,3 +986,93 @@ def test_mobile_mail_flow_keeps_current_inbox_permission(imap_server,rust_server
         assert response.status_code==200,response.text
         assert response.json()['run']['state']!='failed',response.text
         assert imap_server['changes']==1
+
+
+@pytest.mark.parametrize('encoding',['8BIT','BASE64','QUOTED-PRINTABLE'])
+def test_native_mail_attachment_copy_streams_original_bytes(imap_server,reader,monkeypatch,tmp_path,encoding):
+    import base64,hashlib,quopri
+    from test_rust_mail_body import leaf
+    rust=reader[0]
+    original=bytes(range(256))*1400
+    encoded=base64.b64encode(original) if encoding=='BASE64' else quopri.encodestring(original) if encoding=='QUOTED-PRINTABLE' else original
+    def prepare(server):
+        server['mailboxes']['INBOX'][1]={'header':b'Subject: Actual attachment\r\nFrom: Sender <sender@example.test>\r\n\r\n','structure':b'('+leaf('text/plain',b'Attachment body')+leaf('application/octet-stream',encoded,encoding,name='Original.bin')+b' "MIXED" NIL NIL NIL NIL)','parts':{'1':b'Attachment body','2':encoded}}
+    owner,user,path,run,step,config=native_mail_flow(imap_server,rust,monkeypatch,tmp_path,'attachments',prepare=prepare)
+    response=rust.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'next'},timeout=15);assert response.status_code==200,response.text
+    run=response.json()['run'];assert run['state']!='failed',response.text
+    copies=run['value']['steps'][1]['context']['effect']['files'];assert len(copies)==1
+    saved=copies[0]['id']
+    payload=owner.get('/api/files/'+saved+'/content');assert payload.status_code==200,payload.text
+    assert payload.content==original
+    with connection(user['id']) as db:
+        row=db.execute('SELECT size,sha256 FROM files WHERE id=%s',(saved,)).fetchone();assert row=={'size':len(original),'sha256':hashlib.sha256(original).hexdigest()}
+        assert db.execute('SELECT count(*) n FROM inbox_handoff_receipts').fetchone()['n']==1
+    assert imap_server['parts_read'].count('2')>=2
+    response=rust.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'next'});assert response.status_code==200,response.text
+    run=response.json()['run'];assert run['state']=='completed'
+    assert rust.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'next'}).status_code==200
+    with connection(user['id']) as db:assert db.execute('SELECT count(*) n FROM files').fetchone()['n']==1
+
+
+def test_native_attachment_retry_keeps_already_copied_parts(imap_server,reader,monkeypatch,tmp_path):
+    from test_rust_mail_body import leaf
+    rust=reader[0]
+    def prepare(server):
+        server['mailboxes']['INBOX'][1]={'header':b'Subject: Two attachments\r\nFrom: Sender <sender@example.test>\r\n\r\n','structure':b'('+leaf('text/plain',b'Body')+leaf('application/octet-stream',b'first bytes',name='first.bin')+leaf('application/octet-stream',b'second bytes',name='second.bin')+b' "MIXED" NIL NIL NIL NIL)','parts':{'1':b'Body','2':b'first bytes','3':b'second bytes'}}
+    owner,user,path,run,step,config=native_mail_flow(imap_server,rust,monkeypatch,tmp_path,'attachments',prepare=prepare)
+    imap_server['drop_part_once']='3'
+    body={'revision':run['revision'],'action':'next'}
+    response=rust.post(path+'/advance',headers=auth(owner),json=body,timeout=15);assert response.status_code in (502,503),response.text
+    with connection(user['id']) as db:
+        assert db.execute('SELECT count(*) n FROM files').fetchone()['n']==1
+        assert db.execute('SELECT count(*) n FROM inbox_handoff_receipts').fetchone()['n']==1
+    response=rust.post(path+'/advance',headers=auth(owner),json=body,timeout=15);assert response.status_code==200,response.text
+    run=response.json()['run'];assert run['state']!='failed',response.text
+    files=run['value']['steps'][1]['context']['effect']['files'];assert len(files)==2
+    assert [owner.get('/api/files/'+file['id']+'/content').content for file in files]==[b'first bytes',b'second bytes']
+    assert imap_server['parts_read'].count('2')==1
+    with connection(user['id']) as db:assert db.execute('SELECT count(*) n FROM files').fetchone()['n']==2
+
+
+def test_native_attachment_withdrawal_during_stream_never_publishes(imap_server,reader,monkeypatch,tmp_path):
+    from test_rust_mail_body import leaf
+    rust=reader[0];raw=b'original attachment'
+    def prepare(server):
+        server['mailboxes']['INBOX'][1]={'header':b'Subject: Revocable attachment\r\nFrom: Sender <sender@example.test>\r\n\r\n','structure':b'('+leaf('text/plain',b'Body')+leaf('application/octet-stream',raw,name='revocable.bin')+b' "MIXED" NIL NIL NIL NIL)','parts':{'1':b'Body','2':raw}}
+    owner,user,path,run,step,config=native_mail_flow(imap_server,rust,monkeypatch,tmp_path,'attachments',prepare=prepare)
+    def revoke(section):
+        if section=='2':
+            imap_server.pop('on_part',None)
+            with connection() as db:db.execute('UPDATE mail_accounts SET revoked=true,revision=revision+1 WHERE user_id=%s',(user['id'],))
+    imap_server['on_part']=revoke
+    response=rust.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'next'},timeout=15)
+    assert response.status_code in (403,404,409),response.text
+    with connection(user['id']) as db:
+        assert db.execute('SELECT count(*) n FROM files').fetchone()['n']==0
+        assert db.execute('SELECT count(*) n FROM inbox_handoff_receipts').fetchone()['n']==0
+
+
+def test_mailbox_stays_responsive_while_attachment_streams(imap_server,reader,monkeypatch,tmp_path):
+    import threading
+    from time import monotonic
+    from test_rust_mail_body import leaf
+    rust=reader[0];ready=threading.Event();release=threading.Event()
+    def prepare(server):
+        server['mailboxes']['INBOX'][1]={'header':b'Subject: Slow attachment\r\nFrom: Sender <sender@example.test>\r\n\r\n','structure':b'('+leaf('text/plain',b'Body')+leaf('application/octet-stream',b'file bytes',name='small.bin')+b' "MIXED" NIL NIL NIL NIL)','parts':{'1':b'Body','2':b'file bytes'}}
+    owner,user,path,run,step,config=native_mail_flow(imap_server,rust,monkeypatch,tmp_path,'attachments',prepare=prepare)
+    def block(section):
+        if section=='2':
+            imap_server.pop('on_part',None);ready.set();assert release.wait(4)
+    imap_server['on_part']=block
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future=pool.submit(rust.post,path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'next'},timeout=15)
+        assert ready.wait(3)
+        try:
+            with connection(user['id']) as db:account_id=str(db.execute('SELECT id FROM mail_accounts').fetchone()['id'])
+            started=monotonic()
+            listing=rust.get('/api/inbox/accounts/'+account_id+'/messages',headers=auth(owner))
+            assert listing.status_code==200,listing.text
+            assert monotonic()-started<2
+        finally:
+            release.set();finished=future.result(timeout=10)
+    assert finished.status_code==200,finished.text

@@ -9,10 +9,10 @@ use serde_json::{Value, json};
 pub(crate) const TEXT_LIMIT: usize = 512 * 1024;
 pub(crate) struct Part {
     pub section: Vec<u32>,
-    mime: String,
-    name: String,
-    attachment: bool,
-    encoding: ContentEncoding<'static>,
+    pub mime: String,
+    pub name: String,
+    pub attachment: bool,
+    pub encoding: ContentEncoding<'static>,
     pub size: usize,
     charset: String,
 }
@@ -124,7 +124,48 @@ pub(crate) fn section(part: &Part) -> String {
         .collect::<Vec<_>>()
         .join(".")
 }
-fn decode(part: &Part, raw: &[u8]) -> Result<String, ApiError> {
+// Mail-body decoding normalizes line endings; attached file bytes must remain exact.
+fn binary_qp(raw: &[u8]) -> Result<Vec<u8>, ApiError> {
+    fn hex(value: u8) -> Option<u8> {
+        match value {
+            b'0'..=b'9' => Some(value - b'0'),
+            b'a'..=b'f' => Some(value - b'a' + 10),
+            b'A'..=b'F' => Some(value - b'A' + 10),
+            _ => None,
+        }
+    }
+    let mut out = Vec::with_capacity(raw.len());
+    let mut at = 0;
+    while at < raw.len() {
+        if raw[at] != b'=' {
+            out.push(raw[at]);
+            at += 1;
+            continue;
+        }
+        if raw.get(at + 1) == Some(&b'\n') {
+            at += 2;
+            continue;
+        }
+        if raw.get(at + 1) == Some(&b'\r') && raw.get(at + 2) == Some(&b'\n') {
+            at += 3;
+            continue;
+        }
+        if let (Some(a), Some(b)) = (
+            raw.get(at + 1).and_then(|v| hex(*v)),
+            raw.get(at + 2).and_then(|v| hex(*v)),
+        ) {
+            out.push(a * 16 + b);
+            at += 3;
+        } else if at + 1 == raw.len() {
+            return Err(invalid());
+        } else {
+            out.push(b'=');
+            at += 1;
+        }
+    }
+    Ok(out)
+}
+pub(crate) fn decode_bytes(part: &Part, raw: &[u8], text_body: bool) -> Result<Vec<u8>, ApiError> {
     let bytes = match &part.encoding {
         ContentEncoding::Base64 => {
             let mut value = raw
@@ -132,19 +173,26 @@ fn decode(part: &Part, raw: &[u8]) -> Result<String, ApiError> {
                 .copied()
                 .filter(|b| !b.is_ascii_whitespace())
                 .collect::<Vec<_>>();
-            if raw.len() < part.size {
+            if text_body && raw.len() < part.size {
                 value.truncate(value.len() / 4 * 4);
             }
             base64::engine::general_purpose::STANDARD
                 .decode(value)
                 .map_err(|_| invalid())?
         }
-        ContentEncoding::QuotedPrintable => Encoding::QuotedPrintable.decode(raw).into_owned(),
+        ContentEncoding::QuotedPrintable if text_body => {
+            Encoding::QuotedPrintable.decode(raw).into_owned()
+        }
+        ContentEncoding::QuotedPrintable => binary_qp(raw)?,
         ContentEncoding::SevenBit | ContentEncoding::EightBit | ContentEncoding::Binary => {
             raw.to_vec()
         }
         _ => return Err(invalid()),
     };
+    Ok(bytes)
+}
+fn decode(part: &Part, raw: &[u8]) -> Result<String, ApiError> {
+    let bytes = decode_bytes(part, raw, true)?;
     Ok(Charset::from_label(part.charset.as_bytes())
         .unwrap_or_default()
         .decode(&bytes)
@@ -179,4 +227,17 @@ pub(crate) fn render(parts: &[Part], bodies: &[Vec<u8>]) -> Result<Value, ApiErr
     Ok(
         json!({"body":text.chars().take(120000).collect::<String>(),"body_html":html,"truncated":truncated,"external_images":images,"attachments":attachments}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn attachment_qp_preserves_bytes_and_soft_breaks() {
+        assert_eq!(
+            binary_qp(b"a\rB\r\nC\n=3D=0D=\r\nend").ok(),
+            Some(b"a\rB\r\nC\n=\rend".to_vec())
+        );
+        assert!(binary_qp(b"unfinished=").is_err());
+    }
 }

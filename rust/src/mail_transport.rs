@@ -650,6 +650,74 @@ pub(crate) async fn change(
     }).await.map_err(|_|unavailable())?
 }
 
+pub(crate) struct AttachmentPage {
+    pub message: MessagePage,
+    pub part: usize,
+    pub output: std::fs::File,
+    pub limit: u64,
+}
+pub(crate) async fn attachment<G, F>(
+    target: &Value,
+    username: &str,
+    password: &str,
+    oauth: bool,
+    page: AttachmentPage,
+    mut guard: G,
+) -> Result<Value, ApiError>
+where
+    G: FnMut() -> F,
+    F: std::future::Future<Output = Result<(), ApiError>>,
+{
+    use sha2::{Digest, Sha256};
+    use tokio::io::AsyncWriteExt;
+    credentials(username, password)?;
+    let folder = mailbox_name(&page.message.folder)?;
+    if page.message.uid == 0 || page.message.validity == 0 || page.part >= 1000 {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "Ungültiger Anhang."));
+    }
+    tokio::time::timeout(Duration::from_secs(600),async{
+        guard().await?;
+        let mut session=tokio::time::timeout(Duration::from_secs(30),async{login(connect(target).await?,username,password,oauth).await}).await.map_err(|_|unavailable())??;
+        let mailbox=tokio::time::timeout(Duration::from_secs(30),session.examine(folder)).await.map_err(|_|unavailable())?.map_err(|_|unavailable())?;
+        if mailbox.uid_validity!=Some(page.message.validity){return Err(ApiError(StatusCode::CONFLICT,"Der Mailordner hat sich geändert."));}
+        let part={
+            let mut response=session.uid_fetch(page.message.uid.to_string(),"(UID BODYSTRUCTURE)").await.map_err(|_|unavailable())?;
+            let row=response.try_next().await.map_err(|_|unavailable())?.ok_or_else(unavailable)?;
+            if row.uid!=Some(page.message.uid){return Err(unavailable());}
+            let part=crate::mail_body::parts(row.bodystructure().ok_or_else(unavailable)?)?.into_iter().filter(|v|v.attachment).nth(page.part).ok_or(ApiError(StatusCode::NOT_FOUND,"Anhang nicht gefunden."))?;
+            if response.try_next().await.map_err(|_|unavailable())?.is_some(){return Err(unavailable());}part
+        };
+        if part.size as u64>page.limit{return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE,"Der Anhang überschreitet das Dateibudget."));}
+        let reserve=page.output.try_clone().map_err(|_|unavailable())?;
+        crate::file_copy::reserve(&reserve,part.size as u64)?;
+        let mut output=tokio::fs::File::from_std(page.output);
+        let (mut offset,mut carry,mut written,mut digest)=(0usize,Vec::new(),0usize,Sha256::new());
+        while offset<part.size {
+            guard().await?;let amount=(part.size-offset).min(256*1024);session.get_mut().remaining=amount+65536;
+            let raw=tokio::time::timeout(Duration::from_secs(30),async{
+                let query=format!("(UID BODY.PEEK[{}]<{offset}.{amount}>)",crate::mail_body::section(&part));
+                let mut response=session.uid_fetch(page.message.uid.to_string(),query).await.map_err(|_|unavailable())?;
+                let row=response.try_next().await.map_err(|_|unavailable())?.ok_or_else(unavailable)?;
+                if row.uid!=Some(page.message.uid){return Err(unavailable());}
+                let path=async_imap::imap_proto::SectionPath::Part(part.section.clone(),None);
+                let raw=row.section(&path).filter(|v|!v.is_empty() && v.len()<=amount).ok_or_else(unavailable)?.to_vec();
+                if response.try_next().await.map_err(|_|unavailable())?.is_some(){return Err(unavailable());}Ok::<_,ApiError>(raw)
+            }).await.map_err(|_|unavailable())??;
+            offset+=raw.len();carry.extend(raw);
+            let boundary=match part.encoding {async_imap::imap_proto::ContentEncoding::Base64=>{carry.retain(|v|!v.is_ascii_whitespace());carry.len()/4*4},async_imap::imap_proto::ContentEncoding::QuotedPrintable if offset<part.size=>{let end=carry.iter().rposition(|v|*v==b'\n').map_or(0,|v|v+1);if end==0 && carry.len()>512*1024{return Err(unavailable());}end},_=>carry.len()};
+            if boundary>0 {
+                let bytes=crate::mail_body::decode_bytes(&part,&carry[..boundary],false)?;carry.drain(..boundary);
+                written+=bytes.len();if written as u64>page.limit || written>part.size{return Err(unavailable());}
+                crate::file_copy::reserve(&reserve,bytes.len() as u64)?;
+                output.write_all(&bytes).await.map_err(|_|unavailable())?;digest.update(&bytes);
+            }
+        }
+        if !carry.is_empty(){let bytes=crate::mail_body::decode_bytes(&part,&carry,false)?;written+=bytes.len();if written as u64>page.limit || written>part.size{return Err(unavailable());}crate::file_copy::reserve(&reserve,bytes.len() as u64)?;output.write_all(&bytes).await.map_err(|_|unavailable())?;digest.update(&bytes);}
+        guard().await?;output.flush().await.map_err(|_|unavailable())?;
+        Ok(json!({"name":if part.name.is_empty(){"attachment"}else{&part.name},"mime":part.mime,"size":written,"sha256":digest.finalize().iter().map(|v|format!("{v:02x}")).collect::<String>()}))
+    }).await.map_err(|_|unavailable())?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

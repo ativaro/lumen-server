@@ -43,6 +43,7 @@ pub mod file_write;
 mod inbox_metadata;
 mod mail_actions;
 mod mail_body;
+mod mail_copy;
 mod mail_folders;
 mod mail_headers;
 mod mail_html;

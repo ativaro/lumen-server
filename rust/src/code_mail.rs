@@ -166,6 +166,13 @@ pub(crate) async fn perform(
         output["effect"] = json!({"kind":"mail_action","id":row["reference_id"],"action":action});
         return Ok(output);
     }
+    if action == "attachments" {
+        let value = prepared.ok_or_else(invalid)??;
+        let files = value["mail_attachments"].as_array().ok_or_else(invalid)?;
+        let mut output = previous.clone();
+        output["effect"] = json!({"kind":"mail_action","action":"attachments","files":files});
+        return Ok(output);
+    }
     let id = run["value"]["remote_proof"]["message_id"]
         .as_str()
         .and_then(|v| v.parse::<Uuid>().ok())

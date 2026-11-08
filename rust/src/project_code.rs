@@ -733,6 +733,42 @@ pub(crate) async fn advance(
             }
         }
 
+        if body.action == "next" && run["state"] == "running" {
+            let node = run["value"]["plan"]["nodes"]
+                [run["cursor"].as_u64().ok_or_else(invalid)? as usize]
+                .clone();
+            if node["kind"] == "mail_action"
+                && crate::code_plan::config(&node)?["action"] == "attachments"
+            {
+                if run["revision"] != body.revision {
+                    return Err(changed());
+                }
+                crate::code_v3::guard(&mut tx, &run, &proof).await?;
+                let run_id = run["id"]
+                    .as_str()
+                    .and_then(|v| v.parse::<Uuid>().ok())
+                    .ok_or_else(invalid)?;
+                let source = ActionSource {
+                    project,
+                    item: id,
+                    proof,
+                    run: run_id,
+                    revision: body.revision,
+                };
+                let message = run["value"]["remote_proof"]["message_id"]
+                    .as_str()
+                    .and_then(|v| v.parse::<Uuid>().ok())
+                    .ok_or_else(invalid)?;
+                let token = crate::code_flow::token(&run, &node)?;
+                tx.commit().await?;
+                let result = crate::mail_copy::all(&db, &headers, source, message, token).await;
+                tx = project_collections::begin(&db, &headers, &method, &uri).await?;
+                let (_, _, _, current) = entry(&mut tx, project, id, true).await?;
+                proof = current;
+                run = flow(&mut tx, id, proof.entry).await?;
+                prepared = Some((run_id, result));
+            }
+        }
         let reference = if body.action == "next" && run["state"] == "running" {
             let node = &run["value"]["plan"]["nodes"]
                 [run["cursor"].as_u64().ok_or_else(invalid)? as usize];
