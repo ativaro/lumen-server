@@ -1,0 +1,616 @@
+//! Browser-approved MCP OAuth: one bounded flow, bound to its original login and connection revision.
+use crate::{
+    access::{Database, Device, RequestTransaction, Scope},
+    api::{ApiError, invalid},
+    mcp_oauth_protocol as protocol, mcp_oauth_tokens as tokens,
+    mcp_transport::{Authority, Credential},
+};
+use axum::{
+    Json,
+    extract::{Path, State},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, Uri},
+    response::{Html, IntoResponse, Response},
+};
+use base64::Engine;
+use futures_util::future::BoxFuture;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+
+fn expired() -> ApiError {
+    ApiError(
+        StatusCode::GONE,
+        "Diese MCP-Anmeldung ist nicht mehr verfügbar.",
+    )
+}
+fn random() -> Result<String, ApiError> {
+    use ring::rand::SecureRandom;
+    let mut bytes = [0u8; 32];
+    ring::rand::SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| tokens::denied())?;
+    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
+}
+#[derive(Default)]
+struct Phase {
+    status: &'static str,
+    url: Option<String>,
+    code: Option<String>,
+    issuer: Option<String>,
+    require_issuer: bool,
+}
+struct Flow {
+    db: Database,
+    id: Uuid,
+    user: Uuid,
+    session: String,
+    revision: i64,
+    nonce: String,
+    deadline: Instant,
+    cancelled: AtomicBool,
+    phase: Mutex<Phase>,
+    wake: tokio::sync::Notify,
+}
+fn flows() -> &'static Mutex<HashMap<Uuid, Arc<Flow>>> {
+    static FLOWS: OnceLock<Mutex<HashMap<Uuid, Arc<Flow>>>> = OnceLock::new();
+    FLOWS.get_or_init(Mutex::default)
+}
+fn lock<T>(value: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    value.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Flow {
+    async fn current(&self) -> Result<(RequestTransaction, Value, Value), ApiError> {
+        if self.cancelled.load(Ordering::Acquire) || Instant::now() >= self.deadline {
+            return Err(expired());
+        }
+        let mut tx = self.db.grant_session(&self.session, self.user).await?;
+        let (row, cfg) = crate::mcp_grants::service(&mut tx, self.id, false).await?;
+        if row["revision"] != self.revision
+            || cfg["oauth"] != true
+            || cfg["vault_ref"].is_object()
+            || cfg["enabled"] != true
+            || cfg["allow_tools"] != true
+        {
+            return Err(tokens::denied());
+        }
+        crate::service_config::approved(&mut tx, row["origin"].as_str().ok_or_else(invalid)?)
+            .await?;
+        let waiting_url = lock(&self.phase).url.clone();
+        if let Some(url) = waiting_url {
+            crate::service_config::approved(&mut tx, &protocol::origin(&url)?).await?;
+        }
+        Ok((tx, row, cfg))
+    }
+    async fn request(
+        self: &Arc<Self>,
+        url: &str,
+        method: Method,
+        headers: HeaderMap,
+        body: Option<Vec<u8>>,
+    ) -> Result<tokens::Reply, ApiError> {
+        let (mut tx, _, _) = self.current().await?;
+        crate::service_config::approved(&mut tx, &protocol::origin(url)?).await?;
+        tx.commit().await?;
+        let reply = crate::mcp_transport::Watch::new(self.clone())
+            .wait(tokens::send(url, method, headers, body))
+            .await?;
+        let (mut tx, _, _) = self.current().await?;
+        crate::service_config::approved(&mut tx, &protocol::origin(url)?).await?;
+        tx.commit().await?;
+        Ok(reply)
+    }
+    async fn document(self: &Arc<Self>, url: &str) -> Result<Option<Value>, ApiError> {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "mcp-protocol-version",
+            HeaderValue::from_static("2026-07-28"),
+        );
+        let reply = self.request(url, Method::GET, headers, None).await?;
+        if reply.status.is_server_error() || reply.status == StatusCode::TOO_MANY_REQUESTS {
+            return Err(tokens::denied());
+        }
+        Ok((reply.status == StatusCode::OK)
+            .then(|| crate::mcp_frames::json(&reply.body).ok())
+            .flatten())
+    }
+    async fn json(self: &Arc<Self>, url: &str, body: Value) -> Result<Value, ApiError> {
+        let mut headers = HeaderMap::new();
+        headers.insert("content-type", HeaderValue::from_static("application/json"));
+        let reply = self
+            .request(
+                url,
+                Method::POST,
+                headers,
+                Some(body.to_string().into_bytes()),
+            )
+            .await?;
+        if ![StatusCode::OK, StatusCode::CREATED].contains(&reply.status) {
+            return Err(tokens::denied());
+        }
+        crate::mcp_frames::json(&reply.body).map_err(|_| tokens::denied())
+    }
+    async fn verify(self: &Arc<Self>, cfg: &Value, token: &str) -> Result<(), ApiError> {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| tokens::denied())?,
+        );
+        let credential = Credential {
+            url: cfg["url"].as_str().ok_or_else(invalid)?.to_owned(),
+            origin: cfg["origin"].as_str().ok_or_else(invalid)?.to_owned(),
+            plaintext: false,
+            headers,
+            secrets: vec![token.into()],
+            scope: crate::mcp_sessions::Scope {
+                grant: format!("oauth:{}", self.nonce),
+                task: "verification".into(),
+            },
+            authority: self.clone(),
+        };
+        let mut client =
+            crate::mcp_client::Client::new(credential, Arc::new(Mutex::new(Default::default())));
+        client.initialize().await
+    }
+    async fn run(self: &Arc<Self>) -> Result<(), ApiError> {
+        let (tx, _, mut cfg) = self.current().await?;
+        tx.commit().await?;
+        if cfg["oauth_data"]["tokens"].is_object() {
+            if let Ok(token) = tokens::ensure(self.id, || self.current(), self.clone()).await
+                && self.verify(&cfg, &token).await.is_ok()
+            {
+                return Ok(());
+            }
+            let (tx, _, current) = self.current().await?;
+            cfg = current;
+            tx.commit().await?;
+        }
+        let url = cfg["url"].as_str().ok_or_else(invalid)?;
+        let mut headers = HeaderMap::new();
+        headers.insert("content-type", HeaderValue::from_static("application/json"));
+        headers.insert(
+            "mcp-protocol-version",
+            HeaderValue::from_static("2026-07-28"),
+        );
+        let probe = json!({"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"Lumen","version":"1.0"},"io.modelcontextprotocol/clientCapabilities":{}}}});
+        let mut reply = self
+            .request(
+                url,
+                Method::POST,
+                headers.clone(),
+                Some(probe.to_string().into_bytes()),
+            )
+            .await?;
+        if [StatusCode::BAD_REQUEST, StatusCode::METHOD_NOT_ALLOWED].contains(&reply.status) {
+            headers.remove("mcp-protocol-version");
+            let probe = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"Lumen","version":"1.0"}}});
+            reply = self
+                .request(
+                    url,
+                    Method::POST,
+                    headers,
+                    Some(probe.to_string().into_bytes()),
+                )
+                .await?;
+        }
+        if ![StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN].contains(&reply.status) {
+            return Err(tokens::denied());
+        }
+        let challenge = protocol::challenge(&reply.headers)?;
+        if reply.status == StatusCode::FORBIDDEN
+            && challenge.get("error").map(String::as_str) != Some("insufficient_scope")
+        {
+            return Err(tokens::denied());
+        }
+        let mut resource = Value::Null;
+        let mut server = None;
+        for candidate in protocol::discovery(
+            url,
+            challenge.get("resource_metadata").map(String::as_str),
+            false,
+        )? {
+            if let Some(value) = self.document(&candidate).await? {
+                let Some(servers) = value["authorization_servers"]
+                    .as_array()
+                    .filter(|v| !v.is_empty() && v.len() <= 16)
+                else {
+                    continue;
+                };
+                if !value["resource"].is_string() {
+                    continue;
+                }
+                protocol::resource(url, &value)?;
+                let first = servers[0].as_str().ok_or_else(tokens::denied)?;
+                protocol::origin(first)?;
+                server = Some(first.to_owned());
+                resource = value;
+                break;
+            }
+        }
+        let expected = server.clone().unwrap_or(protocol::origin(url)?);
+        let mut metadata = Value::Null;
+        for candidate in protocol::discovery(url, server.as_deref(), true)? {
+            if let Some(value) = self.document(&candidate).await? {
+                protocol::issuer(&value, &expected, server.is_none())?;
+                metadata = value;
+                break;
+            }
+        }
+        if server.is_some() && metadata.is_null() {
+            return Err(tokens::denied());
+        }
+        let scope = protocol::scopes(
+            challenge.get("scope").map(String::as_str),
+            &resource,
+            &metadata,
+        )?;
+        let base = protocol::origin(url)?;
+        let registration_url = metadata["registration_endpoint"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("{base}/register"));
+        let redirect = format!(
+            "{}/api/services/mcp/oauth/callback",
+            self.db.origin().trim_end_matches('/')
+        );
+        let issuer = metadata["issuer"].as_str().unwrap_or(&expected);
+        let client = if cfg["oauth_data"]["client"]["issuer"] == issuer {
+            protocol::registration(&cfg["oauth_data"]["client"], issuer, &redirect)?
+        } else {
+            let mut request = json!({"client_name":"Lumen","redirect_uris":[redirect],"token_endpoint_auth_method":"none","grant_types":["authorization_code","refresh_token"],"response_types":["code"]});
+            if let Some(scope) = &scope {
+                request["scope"] = json!(scope);
+            }
+            let value = self.json(&registration_url, request).await?;
+            protocol::registration(&value, issuer, &redirect)?
+        };
+        let verifier = random()?;
+        let challenge_value = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(Sha256::digest(verifier.as_bytes()));
+        let auth_url = metadata["authorization_endpoint"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("{base}/authorize"));
+        let (mut tx, _, _) = self.current().await?;
+        crate::service_config::approved(&mut tx, &protocol::origin(&auth_url)?).await?;
+        tx.commit().await?;
+        let mut auth_url = reqwest::Url::parse(&auth_url).map_err(|_| tokens::denied())?;
+        let reserved = [
+            "client_id",
+            "response_type",
+            "redirect_uri",
+            "state",
+            "code_challenge",
+            "code_challenge_method",
+            "scope",
+            "resource",
+            "prompt",
+        ];
+        if auth_url
+            .query_pairs()
+            .any(|(key, _)| reserved.contains(&key.as_ref()))
+        {
+            return Err(tokens::denied());
+        }
+        let resource_url = protocol::resource(url, &resource)?;
+        {
+            let mut pairs = auth_url.query_pairs_mut();
+            pairs.extend_pairs([
+                (
+                    "client_id",
+                    client["client_id"].as_str().ok_or_else(invalid)?,
+                ),
+                ("response_type", "code"),
+                ("redirect_uri", &redirect),
+                ("state", &self.nonce),
+                ("code_challenge", &challenge_value),
+                ("code_challenge_method", "S256"),
+            ]);
+            if !resource.is_null() {
+                pairs.append_pair("resource", &resource_url);
+            }
+            if let Some(scope) = &scope {
+                pairs.append_pair("scope", scope);
+                if scope.split_whitespace().any(|v| v == "offline_access") {
+                    pairs.append_pair("prompt", "consent");
+                }
+            }
+        }
+        if auth_url.as_str().len() > 16000 {
+            return Err(tokens::denied());
+        }
+        {
+            let mut phase = lock(&self.phase);
+            phase.status = "waiting";
+            phase.url = Some(auth_url.to_string());
+            phase.issuer = metadata["issuer"].as_str().map(str::to_owned);
+            phase.require_issuer =
+                metadata["authorization_response_iss_parameter_supported"] == true;
+        }
+        let code = loop {
+            let (tx, _, _) = self.current().await?;
+            tx.commit().await?;
+            let notified = self.wake.notified();
+            if let Some(code) = lock(&self.phase).code.take() {
+                break code;
+            }
+            tokio::select! {_ = notified=>{},_ = tokio::time::sleep(Duration::from_millis(500))=>{}}
+        };
+        let mut pairs = vec![
+            ("grant_type".into(), "authorization_code".into()),
+            (
+                "client_id".into(),
+                client["client_id"].as_str().ok_or_else(invalid)?.into(),
+            ),
+            ("code".into(), code),
+            ("redirect_uri".into(), redirect),
+            ("code_verifier".into(), verifier),
+        ];
+        if !resource.is_null() {
+            pairs.push(("resource".into(), resource_url));
+        }
+        let (headers, body) = tokens::token_form(&client, pairs)?;
+        let token_url = metadata["token_endpoint"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("{base}/token"));
+        let reply = self
+            .request(&token_url, Method::POST, headers, Some(body.into_bytes()))
+            .await?;
+        if ![StatusCode::OK, StatusCode::CREATED].contains(&reply.status) {
+            return Err(tokens::denied());
+        }
+        let mut result = crate::mcp_frames::json(&reply.body).map_err(|_| tokens::denied())?;
+        if result["scope"].is_null()
+            && let Some(scope) = scope
+        {
+            result["scope"] = json!(scope);
+        }
+        let mut fresh = cfg.clone();
+        fresh["oauth_data"] = json!({"client":client,"metadata":metadata,"resource":resource,"auth_server_url":server});
+        let data = tokens::rotated(&fresh, &result)?;
+        fresh["oauth_data"] = data.clone();
+        let token = tokens::access(&fresh, 0)?.ok_or_else(tokens::denied)?;
+        self.verify(&cfg, &token).await?;
+        tokens::access(&fresh, 0)?.ok_or_else(tokens::denied)?;
+        let _rotation = tokens::lock(self.id).await;
+        let (mut tx, row, mut cfg) = self.current().await?;
+        cfg["oauth_data"] = data;
+        let changed=sqlx::query("UPDATE service_access SET config_cipher=$2 WHERE id=$1 AND config_cipher=$3 AND revision=$4 AND NOT revoked")
+            .bind(self.id).bind(crate::service_config::encrypt(&cfg)?).bind(row["config_cipher"].as_str().ok_or_else(invalid)?).bind(self.revision as i32).execute(tx.connection()).await?.rows_affected();
+        if changed != 1 {
+            return Err(tokens::denied());
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+}
+impl Authority for Flow {
+    fn check(&self) -> BoxFuture<'_, Result<(), ApiError>> {
+        Box::pin(async move {
+            let (tx, _, _) = self.current().await?;
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+    fn start(&self, _: Value) -> BoxFuture<'_, Result<(), ApiError>> {
+        self.check()
+    }
+    fn accept(&self, _: Value) -> BoxFuture<'_, Result<(), ApiError>> {
+        self.check()
+    }
+    fn finish(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+}
+
+pub(crate) async fn start(
+    State(db): State<Database>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let _flow_edit = tokens::lock(id).await;
+    let tx = db
+        .begin(&headers, &Method::POST, Scope::Area("services"))
+        .await?;
+    if tx.session.device != Device::Browser {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Diese Anmeldung bitte in den Servereinstellungen im Browser starten.",
+        ));
+    }
+    let user = tx.session.id;
+    tx.commit().await?;
+    let mut flow = Flow {
+        db,
+        id,
+        user,
+        session: crate::access::session_hash(&headers)?,
+        revision: 0,
+        nonce: random()?,
+        deadline: Instant::now() + Duration::from_secs(600),
+        cancelled: AtomicBool::new(false),
+        phase: Mutex::new(Phase {
+            status: "starting",
+            ..Default::default()
+        }),
+        wake: tokio::sync::Notify::new(),
+    };
+    let mut tx = flow.db.grant_session(&flow.session, user).await?;
+    let (row, cfg) = crate::mcp_grants::service(&mut tx, id, false).await?;
+    if cfg["oauth"] != true
+        || cfg["vault_ref"].is_object()
+        || cfg["enabled"] != true
+        || cfg["allow_tools"] != true
+    {
+        return Err(tokens::denied());
+    }
+    flow.revision = row["revision"].as_i64().ok_or_else(invalid)?;
+    crate::service_config::approved(&mut tx, row["origin"].as_str().ok_or_else(invalid)?).await?;
+    tx.commit().await?;
+    let flow = Arc::new(flow);
+    {
+        let mut values = lock(flows());
+        values.retain(|_, v| {
+            if v.deadline <= Instant::now() {
+                v.cancelled.store(true, Ordering::Release);
+                v.wake.notify_waiters();
+                false
+            } else {
+                true
+            }
+        });
+        if values.len() >= 20 && !values.contains_key(&id) {
+            return Err(ApiError(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Zu viele laufende Anmeldungen.",
+            ));
+        }
+        if let Some(old) = values.insert(id, flow.clone()) {
+            old.cancelled.store(true, Ordering::Release);
+            old.wake.notify_waiters();
+        }
+    }
+    tokio::spawn(async move {
+        let success = flow.run().await.is_ok();
+        let mut phase = lock(&flow.phase);
+        phase.status = if flow.cancelled.load(Ordering::Acquire) {
+            "cancelled"
+        } else if success {
+            "ready"
+        } else {
+            "failed"
+        };
+        phase.url = None;
+        phase.code = None;
+    });
+    Ok(Json(json!({"status":"starting"})))
+}
+pub(crate) async fn status(
+    State(db): State<Database>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = db
+        .begin(&headers, &Method::GET, Scope::Area("services"))
+        .await?;
+    let user = tx.session.id;
+    let (row, cfg) = crate::mcp_grants::service(&mut tx, id, false).await?;
+    if cfg["oauth"] != true
+        || cfg["vault_ref"].is_object()
+        || cfg["enabled"] != true
+        || cfg["allow_tools"] != true
+    {
+        return Err(tokens::denied());
+    }
+    tx.commit().await?;
+    let session = crate::access::session_hash(&headers)?;
+    let flow = lock(flows()).get(&id).cloned();
+    let Some(flow) = flow.filter(|v| v.user == user && v.session == session) else {
+        return Ok(Json(json!({"status":"idle","url":null})));
+    };
+    if row["revision"] != flow.revision {
+        return Err(tokens::denied());
+    }
+    let phase = lock(&flow.phase);
+    let elapsed = flow.deadline <= Instant::now();
+    Ok(Json(
+        json!({"status":if elapsed{"expired"}else{phase.status},"url":if elapsed{None}else{phase.url.as_ref()}}),
+    ))
+}
+pub(crate) async fn callback(
+    State(db): State<Database>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    if uri.query().is_some_and(|q| q.len() > 16000) {
+        return Err(invalid());
+    }
+    let fields = form_urlencoded::parse(uri.query().unwrap_or("").as_bytes())
+        .into_owned()
+        .collect::<Vec<_>>();
+    let get = |name: &str| -> Result<Option<String>, ApiError> {
+        let values = fields
+            .iter()
+            .filter(|(key, _)| key == name)
+            .collect::<Vec<_>>();
+        if values.len() > 1 {
+            return Err(invalid());
+        }
+        Ok(values.first().map(|(_, v)| v.clone()))
+    };
+    let state = get("state")?
+        .filter(|v| crate::mcp_frames::text(v, 256))
+        .ok_or_else(invalid)?;
+    let flow = lock(flows())
+        .values()
+        .find(|f| {
+            use subtle::ConstantTimeEq;
+            f.nonce.as_bytes().ct_eq(state.as_bytes()).into()
+        })
+        .cloned()
+        .ok_or_else(expired)?;
+    let (tx, _, _) = flow.current().await?;
+    tx.commit().await?;
+    if headers
+        .get("cookie")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.split(';')
+                .any(|part| part.trim().starts_with("lumen_session="))
+        })
+    {
+        let tx = db
+            .begin(&headers, &Method::GET, Scope::Area("services"))
+            .await?;
+        if tx.session.id != flow.user || crate::access::session_hash(&headers)? != flow.session {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Diese Anmeldung gehört zu einer anderen Sitzung.",
+            ));
+        }
+        tx.commit().await?;
+    }
+    let code = get("code")?;
+    let error = get("error")?;
+    let issuer = get("iss")?;
+    if code.is_some() == error.is_some()
+        || error
+            .as_ref()
+            .is_some_and(|e| !crate::mcp_frames::text(e, 128))
+    {
+        return Err(invalid());
+    }
+    {
+        let mut phase = lock(&flow.phase);
+        if phase.status != "waiting" || phase.code.is_some() {
+            return Err(expired());
+        }
+        protocol::callback_issuer(
+            &json!({"issuer":phase.issuer,"authorization_response_iss_parameter_supported":phase.require_issuer}),
+            issuer.as_deref(),
+        )?;
+        if error.is_some() {
+            flow.cancelled.store(true, Ordering::Release);
+            phase.status = "cancelled";
+            phase.url = None;
+        } else {
+            phase.code = Some(
+                code.filter(|v| crate::mcp_frames::text(v, 4096))
+                    .ok_or_else(invalid)?,
+            );
+            phase.status = "exchanging";
+            phase.url = None;
+        }
+    }
+    flow.wake.notify_waiters();
+    Ok(([("cache-control","no-store"),("referrer-policy","no-referrer"),("content-security-policy","default-src 'none'; frame-ancestors 'none'")],Html("<!doctype html><html lang=\"de\"><title>Lumen Anmeldung</title><p>Die Anmeldung wird geprüft. Du kannst dieses Fenster schließen.</p><a href=\"/?app=settings&amp;section=connections\">Zurück zu Lumen</a></html>")).into_response())
+}

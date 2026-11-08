@@ -116,6 +116,36 @@ fn request(cfg: &Value) -> Result<(HeaderMap, String), ApiError> {
         ("refresh_token".into(), token.into()),
         ("client_id".into(), id.into()),
     ];
+    if data["resource"].is_object() {
+        let mut target = reqwest::Url::parse(text(&cfg["url"])?).map_err(|_| denied())?;
+        target.set_query(None);
+        target.set_fragment(None);
+        let mut resource = target.to_string().trim_end_matches('/').to_owned();
+        if let Some(value) = data["resource"]["resource"].as_str() {
+            let candidate = reqwest::Url::parse(value).map_err(|_| denied())?;
+            let base = candidate.path().trim_end_matches('/');
+            if candidate.origin() == target.origin()
+                && candidate.query().is_none()
+                && candidate.fragment().is_none()
+                && (target.path() == base
+                    || target
+                        .path()
+                        .strip_prefix(base)
+                        .is_some_and(|tail| tail.starts_with('/')))
+            {
+                resource = value.trim_end_matches('/').to_owned();
+            }
+        }
+        pairs.push(("resource".into(), resource));
+    }
+    token_form(client, pairs)
+}
+
+pub(crate) fn token_form(
+    client: &Value,
+    mut pairs: Vec<(String, String)>,
+) -> Result<(HeaderMap, String), ApiError> {
+    let id = text(&client["client_id"])?;
     let mut headers = HeaderMap::new();
     headers.insert(
         "content-type",
@@ -154,28 +184,6 @@ fn request(cfg: &Value) -> Result<(HeaderMap, String), ApiError> {
         }
         _ => return Err(denied()),
     }
-    if data["resource"].is_object() {
-        let mut target = reqwest::Url::parse(text(&cfg["url"])?).map_err(|_| denied())?;
-        target.set_query(None);
-        target.set_fragment(None);
-        let mut resource = target.to_string().trim_end_matches('/').to_owned();
-        if let Some(value) = data["resource"]["resource"].as_str() {
-            let candidate = reqwest::Url::parse(value).map_err(|_| denied())?;
-            let base = candidate.path().trim_end_matches('/');
-            if candidate.origin() == target.origin()
-                && candidate.query().is_none()
-                && candidate.fragment().is_none()
-                && (target.path() == base
-                    || target
-                        .path()
-                        .strip_prefix(base)
-                        .is_some_and(|tail| tail.starts_with('/')))
-            {
-                resource = value.trim_end_matches('/').to_owned();
-            }
-        }
-        pairs.push(("resource".into(), resource));
-    }
     Ok((
         headers,
         form_urlencoded::Serializer::new(String::new())
@@ -184,7 +192,7 @@ fn request(cfg: &Value) -> Result<(HeaderMap, String), ApiError> {
     ))
 }
 
-fn rotated(cfg: &Value, value: &Value) -> Result<Value, ApiError> {
+pub(crate) fn rotated(cfg: &Value, value: &Value) -> Result<Value, ApiError> {
     let token = text(&value["access_token"])?;
     let token_type = match value.get("token_type") {
         Some(value) => text(value)?,
@@ -237,10 +245,24 @@ fn rotated(cfg: &Value, value: &Value) -> Result<Value, ApiError> {
     Ok(data)
 }
 
-pub(crate) async fn refresh(cfg: &Value) -> Result<Value, ApiError> {
-    let (url, origin) = endpoint(cfg)?;
-    let (url, addresses) = service_config::target(&url, &origin, false).await?;
-    let (headers, body) = request(cfg)?;
+pub(crate) struct Reply {
+    pub status: StatusCode,
+    pub headers: HeaderMap,
+    pub body: Vec<u8>,
+}
+
+// Callers verify the exact endpoint's operator approval before entering this bounded transport.
+pub(crate) async fn send(
+    url: &str,
+    method: reqwest::Method,
+    mut headers: HeaderMap,
+    body: Option<Vec<u8>>,
+) -> Result<Reply, ApiError> {
+    let offset = url.find("://").ok_or_else(denied)? + 3;
+    let end = url[offset..]
+        .find(['/', '?', '#'])
+        .map_or(url.len(), |v| offset + v);
+    let (url, addresses) = service_config::target(url, &url[..end], false).await?;
     let client = reqwest::Client::builder()
         .no_proxy()
         .retry(reqwest::retry::never())
@@ -250,20 +272,18 @@ pub(crate) async fn refresh(cfg: &Value) -> Result<Value, ApiError> {
         .resolve_to_addrs(url.host_str().ok_or_else(denied)?, &addresses)
         .build()
         .map_err(|_| denied())?;
-    let mut response = client
-        .post(url)
-        .headers(headers)
-        .body(body)
-        .send()
-        .await
-        .map_err(|_| denied())?;
-    if response.status() != StatusCode::OK
-        || response
-            .headers()
-            .get_all("content-encoding")
-            .iter()
-            .count()
-            > 1
+    headers.insert("accept-encoding", HeaderValue::from_static("identity"));
+    let mut request = client.request(method, url).headers(headers);
+    if let Some(body) = body {
+        request = request.body(body);
+    }
+    let mut response = request.send().await.map_err(|_| denied())?;
+    if response
+        .headers()
+        .get_all("content-encoding")
+        .iter()
+        .count()
+        > 1
         || response
             .headers()
             .get("content-encoding")
@@ -271,6 +291,8 @@ pub(crate) async fn refresh(cfg: &Value) -> Result<Value, ApiError> {
     {
         return Err(denied());
     }
+    let status = response.status();
+    let headers = response.headers().clone();
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| denied())? {
         if bytes.len() + chunk.len() > mcp_frames::LIMIT {
@@ -278,7 +300,30 @@ pub(crate) async fn refresh(cfg: &Value) -> Result<Value, ApiError> {
         }
         bytes.extend_from_slice(&chunk);
     }
-    rotated(cfg, &mcp_frames::json(&bytes).map_err(|_| denied())?)
+    Ok(Reply {
+        status,
+        headers,
+        body: bytes,
+    })
+}
+
+pub(crate) async fn refresh(cfg: &Value) -> Result<Value, ApiError> {
+    let (url, _) = endpoint(cfg)?;
+    let (headers, body) = request(cfg)?;
+    let response = send(
+        &url,
+        reqwest::Method::POST,
+        headers,
+        Some(body.into_bytes()),
+    )
+    .await?;
+    if response.status != StatusCode::OK {
+        return Err(denied());
+    }
+    rotated(
+        cfg,
+        &mcp_frames::json(&response.body).map_err(|_| denied())?,
+    )
 }
 
 #[cfg(test)]

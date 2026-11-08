@@ -54,10 +54,44 @@ def peer(request, monkeypatch, tmp_path):
         protocol_version = 'HTTP/1.1'
         def log_message(self, *_args):
             pass
+        def reply(self, status, value, extra=()):
+            payload=json.dumps(value).encode()
+            self.send_response(status)
+            self.send_header('Content-Type','application/json')
+            self.send_header('Content-Length',str(len(payload)))
+            for name,value in extra:
+                self.send_header(name,value)
+            self.end_headers()
+            self.wfile.write(payload)
+        def do_GET(self):
+            if not state.get('oauth'):
+                self.reply(405,{})
+            elif self.path.startswith('/.well-known/oauth-protected-resource'):
+                self.reply(200,dict(resource=state['origin']+'/mcp',authorization_servers=[state['origin']],scopes_supported=['read']))
+            elif self.path=='/.well-known/oauth-authorization-server':
+                self.reply(200,dict(issuer='https://wrong.invalid' if state.get('wrong_issuer') else state['origin'],authorization_endpoint=state['origin']+'/authorize',token_endpoint=state['origin']+'/token',registration_endpoint=state['origin']+'/register',response_types_supported=['code'],code_challenge_methods_supported=['S256'],scopes_supported=['read','offline_access'],authorization_response_iss_parameter_supported=True))
+            else:
+                self.reply(404,{})
         def do_POST(self):
+            if self.path=='/register' and state.get('oauth'):
+                body=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                assert body['redirect_uris']==['http://testserver/api/services/mcp/oauth/callback']
+                assert not self.headers.get('Authorization')
+                state['registrations']=state.get('registrations',0)+1
+                self.reply(201,{**body,'client_id':'synthetic-client','issuer':'https://injected.invalid'})
+                return
             if self.path == '/token':
                 from urllib.parse import parse_qs
                 body = parse_qs(self.rfile.read(int(self.headers['Content-Length'])).decode())
+                if body['grant_type']==['authorization_code'] and state.get('oauth'):
+                    import hashlib
+                    import base64
+                    assert body['code']==['synthetic-code']
+                    assert body['redirect_uri']==['http://testserver/api/services/mcp/oauth/callback']
+                    assert base64.urlsafe_b64encode(hashlib.sha256(body['code_verifier'][0].encode()).digest()).decode().rstrip('=')==state['challenge']
+                    state['code_exchanges']=state.get('code_exchanges',0)+1
+                    self.reply(400 if state.get('reject_code') else 200,{'error':'invalid_grant'} if state.get('reject_code') else dict(access_token='synthetic-mcp-secret',token_type='Bearer',refresh_token='synthetic-refresh',expires_in=3600))
+                    return
                 assert body['grant_type'] == ['refresh_token'] and body['refresh_token'] == ['synthetic-refresh']
                 assert body['client_id'] == ['synthetic-client']
                 state['refreshes'] += 1
@@ -67,6 +101,10 @@ def peer(request, monkeypatch, tmp_path):
                 self.send_header('Content-Length', str(len(payload)))
                 self.end_headers()
                 self.wfile.write(payload)
+                return
+            if state.get('oauth') and self.headers.get('Authorization') != 'Bearer synthetic-mcp-secret':
+                self.rfile.read(int(self.headers.get('Content-Length','0')))
+                self.reply(401,{},[('WWW-Authenticate','Bearer resource_metadata="'+state['origin']+'/.well-known/oauth-protected-resource"')])
                 return
             assert self.headers.get('Authorization') == 'Bearer synthetic-mcp-secret'
             value = json.loads(self.rfile.read(int(self.headers['Content-Length'])))

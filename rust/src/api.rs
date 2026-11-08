@@ -59,6 +59,16 @@ pub fn router(database: Database) -> Router {
     Router::new()
         .route("/readyz", get(ready))
         .route(
+            "/api/services/mcp/oauth/callback",
+            get(crate::mcp_oauth::callback).head(not_allowed),
+        )
+        .route(
+            "/api/services/mcp/{id}/oauth",
+            get(crate::mcp_oauth::status)
+                .post(crate::mcp_oauth::start)
+                .head(not_allowed),
+        )
+        .route(
             "/api/services/mcp",
             get(crate::mcp_connections::list).head(not_allowed),
         )

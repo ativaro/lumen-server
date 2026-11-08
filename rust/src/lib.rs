@@ -35,6 +35,8 @@ mod mcp_client;
 mod mcp_connections;
 mod mcp_frames;
 mod mcp_grants;
+mod mcp_oauth;
+mod mcp_oauth_protocol;
 mod mcp_oauth_tokens;
 mod mcp_receipts;
 mod mcp_schema;
