@@ -51,6 +51,19 @@ pub(crate) fn encrypt(value: &Value) -> Result<String, ApiError> {
     Ok(key(Path::new(&path))?.encrypt(value.to_string().as_bytes()))
 }
 
+pub(crate) fn ticket(token: &str, ttl: u64) -> Result<Value, ApiError> {
+    let denied = || ApiError(StatusCode::FORBIDDEN, "Ungültiger Beobachtungsauftrag.");
+    if token.len() > 24000 {
+        return Err(denied());
+    }
+    let path = std::env::var_os("LUMEN_SERVICE_KEY_FILE")
+        .unwrap_or_else(|| ".runtime/service-keys/key".into());
+    let raw = key(Path::new(&path))?
+        .decrypt_with_ttl(token, ttl)
+        .map_err(|_| denied())?;
+    crate::mcp_frames::json(&raw).map_err(|_| denied())
+}
+
 pub(crate) fn config(row: &Value) -> Result<Value, ApiError> {
     let value = decrypt(row["config_cipher"].as_str().ok_or_else(unavailable)?)?;
     if ["id", "user_id", "data_owner", "revision", "origin"]
@@ -66,6 +79,76 @@ pub(crate) fn config(row: &Value) -> Result<Value, ApiError> {
 }
 
 pub(crate) async fn endpoint(value: &str, origin: &str, plaintext: bool) -> Result<(), ApiError> {
+    target(value, origin, plaintext).await.map(|_| ())
+}
+
+pub(crate) async fn approved(
+    tx: &mut crate::access::RequestTransaction,
+    origin: &str,
+) -> Result<(), ApiError> {
+    let configured = std::env::var("LUMEN_SERVICE_ORIGINS")
+        .unwrap_or_default()
+        .split(',')
+        .any(|v| v == origin);
+    sqlx::query("RESET ROLE").execute(tx.connection()).await?;
+    let listed: Option<String> = sqlx::query_scalar(
+        "SELECT origin FROM service_origins WHERE origin=$1 AND purpose='service' FOR SHARE",
+    )
+    .bind(origin)
+    .fetch_optional(tx.connection())
+    .await?;
+    sqlx::query("SET LOCAL ROLE lumen_app")
+        .execute(tx.connection())
+        .await?;
+    if !configured && listed.is_none() {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Dieses Dienstziel ist nicht mehr freigegeben.",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn allowed(
+    tx: &mut crate::access::RequestTransaction,
+) -> Result<std::collections::HashSet<String>, ApiError> {
+    sqlx::query("RESET ROLE").execute(tx.connection()).await?;
+    let values: Vec<String> =
+        sqlx::query_scalar("SELECT origin FROM service_origins WHERE purpose='service'")
+            .fetch_all(tx.connection())
+            .await?;
+    sqlx::query("SET LOCAL ROLE lumen_app")
+        .execute(tx.connection())
+        .await?;
+    let mut values: std::collections::HashSet<String> = values.into_iter().collect();
+    values.extend(
+        std::env::var("LUMEN_SERVICE_ORIGINS")
+            .unwrap_or_default()
+            .split(',')
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned),
+    );
+    Ok(values)
+}
+
+pub(crate) async fn target(
+    value: &str,
+    origin: &str,
+    plaintext: bool,
+) -> Result<(reqwest::Url, Vec<std::net::SocketAddr>), ApiError> {
+    let url = url(value, origin, plaintext)?;
+    let host = url
+        .host_str()
+        .ok_or_else(crate::api::invalid)?
+        .trim_matches(['[', ']']);
+    let port = url
+        .port_or_known_default()
+        .ok_or_else(crate::api::invalid)?;
+    let addresses = addresses(host, port).await?;
+    Ok((url, addresses))
+}
+
+pub(crate) fn url(value: &str, origin: &str, plaintext: bool) -> Result<reqwest::Url, ApiError> {
     let invalid = || {
         ApiError(
             StatusCode::BAD_REQUEST,
@@ -92,13 +175,10 @@ pub(crate) async fn endpoint(value: &str, origin: &str, plaintext: bool) -> Resu
     {
         return Err(invalid());
     }
-    let host = url.host_str().ok_or_else(invalid)?.trim_matches(['[', ']']);
-    let port = url
-        .port_or_known_default()
-        .filter(|v| *v > 0)
-        .ok_or_else(invalid)?;
-    addresses(host, port).await?;
-    Ok(())
+    if url.port_or_known_default().is_none_or(|v| v == 0) {
+        return Err(invalid());
+    }
+    Ok(url)
 }
 
 pub(crate) async fn addresses(

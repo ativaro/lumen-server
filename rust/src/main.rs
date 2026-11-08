@@ -13,6 +13,7 @@ const USAGE: &str = "Usage: lumen-backend api|worker|tool | note-create | note-w
 
 #[tokio::main(worker_threads = 2)]
 async fn main() -> Result<(), Box<dyn Error>> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let arguments: Vec<_> = env::args().skip(1).collect();
     if arguments == ["note-create"] || arguments == ["note-watch"] {
         return lumen_backend::note_create::run(arguments[0] == "note-watch").await;

@@ -42,6 +42,7 @@ rustls-native-certs = "=0.8.5"
 futures-util = "=0.3.34"
 # Protocol traces may contain login commands; keep them out of credential-handling binaries.
 log = { version = "=0.4.35", features = ["max_level_off"] }
+jsonschema = { version = "=0.60.2", default-features = false }
 
 [lints.rust]
 unsafe_code = "forbid"

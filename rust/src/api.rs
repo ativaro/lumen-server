@@ -59,6 +59,42 @@ pub fn router(database: Database) -> Router {
     Router::new()
         .route("/readyz", get(ready))
         .route(
+            "/api/internal/project-watch-mcp",
+            axum::routing::post(crate::mcp_watch::internal),
+        )
+        .route(
+            "/api/projects/{project}/watch/mcp/{id}/tools",
+            get(crate::mcp_watch::tools).head(not_allowed),
+        )
+        .route(
+            "/api/vault/assistant/catalogue",
+            get(crate::vault_catalogue::list)
+                .put(crate::vault_catalogue::publish)
+                .delete(crate::vault_catalogue::remove)
+                .head(not_allowed)
+                .layer(axum::extract::DefaultBodyLimit::max(5 * 1024 * 1024)),
+        )
+        .route(
+            "/api/services/mcp/requests/{id}/approve",
+            axum::routing::post(crate::mcp_vault::approve),
+        )
+        .route(
+            "/api/services/mcp/{id}/grant",
+            axum::routing::delete(crate::mcp_vault::revoke),
+        )
+        .route(
+            "/api/services/mcp/{id}/renew",
+            axum::routing::post(crate::mcp_vault::renew),
+        )
+        .route(
+            "/api/vault/assistant/requests",
+            get(crate::mcp_vault::requests).head(not_allowed),
+        )
+        .route(
+            "/api/vault/assistant/requests/{id}",
+            get(crate::mcp_vault::status).head(not_allowed),
+        )
+        .route(
             "/api/inbox/accounts/{identity}/folders",
             get(crate::mail_folders::folders).head(not_allowed),
         )

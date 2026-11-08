@@ -487,18 +487,72 @@ impl Database {
             return Err(Error::Origin);
         }
         let hash = digest(session_cookie(headers)?);
+        self.session(
+            &hash,
+            write.then(|| single_header(headers, "x-lumen-csrf").unwrap_or("")),
+            scope,
+        )
+        .await
+    }
+
+    /// A RAM-only Vault grant holds a digest of an already authenticated session, never its cookie.
+    pub(crate) async fn grant_session(
+        &self,
+        hash: &str,
+        user: Uuid,
+    ) -> Result<RequestTransaction, Error> {
+        if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(Error::Login);
+        }
+        let tx = self.session(hash, None, Scope::Area("vault_sync")).await?;
+        if tx.session.id != user {
+            return Err(Error::Login);
+        }
+        Ok(tx)
+    }
+
+    /// Only the native MCP gate calls this after validating its short-lived signed observation ticket.
+    pub(crate) async fn mcp_actor(&self, actor: Uuid) -> Result<RequestTransaction, Error> {
+        let mut tx = self.transaction().await?;
+        let name: String =
+            sqlx::query_scalar("SELECT name FROM users WHERE id=$1 AND active FOR SHARE")
+                .bind(actor)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or(Error::Login)?;
+        sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("SELECT set_config('lumen.user_id',$1,true)")
+            .bind(actor.to_string())
+            .execute(&mut *tx)
+            .await?;
+        Ok(RequestTransaction {
+            session: Session {
+                id: actor,
+                name,
+                email: String::new(),
+                admin: false,
+                csrf: String::new(),
+                device: Device::Worker,
+                capabilities: vec![],
+            },
+            transaction: tx,
+            automation_origin: vec![],
+        })
+    }
+
+    async fn session(
+        &self,
+        hash: &str,
+        request_csrf: Option<&str>,
+        scope: Scope<'_>,
+    ) -> Result<RequestTransaction, Error> {
         let mut tx = self.transaction().await?;
         let row = sqlx::query("SELECT u.id,u.name,u.email,u.admin,s.csrf,s.device_id FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires>clock_timestamp() AND u.active FOR SHARE OF u,s")
-            .bind(&hash).fetch_optional(&mut *tx).await?.ok_or(Error::Login)?;
+            .bind(hash).fetch_optional(&mut *tx).await?.ok_or(Error::Login)?;
         let csrf: String = row.try_get("csrf")?;
-        if write
-            && !bool::from(
-                single_header(headers, "x-lumen-csrf")
-                    .unwrap_or("")
-                    .as_bytes()
-                    .ct_eq(csrf.as_bytes()),
-            )
-        {
+        if request_csrf.is_some_and(|value| !bool::from(value.as_bytes().ct_eq(csrf.as_bytes()))) {
             return Err(Error::Csrf);
         }
         let id: Uuid = row.try_get("id")?;
@@ -520,7 +574,7 @@ impl Database {
                 "mobile" => session.device = Device::Mobile(device_id),
                 "desktop" => {
                     let app: String = sqlx::query_scalar("SELECT app FROM desktop_app_logins WHERE session_hash=$1 AND user_id=$2 AND device_id=$3 AND consumed AND origin=$4 AND permissions_revision=$5 FOR SHARE")
-                        .bind(&hash).bind(id).bind(device_id).bind(&self.origin)
+                        .bind(hash).bind(id).bind(device_id).bind(&self.origin)
                         .bind(device.try_get::<i32, _>("permissions_revision")?)
                         .fetch_optional(&mut *tx).await?.ok_or(Error::Desktop)?;
                     let area = desktop_area(&app).ok_or(Error::Desktop)?;
@@ -552,7 +606,7 @@ impl Database {
         let live: bool = sqlx::query_scalar(
             "SELECT expires>clock_timestamp() FROM sessions WHERE token_hash=$1",
         )
-        .bind(&hash)
+        .bind(hash)
         .fetch_one(&mut *tx)
         .await?;
         if !live {
@@ -592,6 +646,10 @@ fn digest(token: &str) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+pub(crate) fn session_hash(headers: &HeaderMap) -> Result<String, Error> {
+    Ok(digest(session_cookie(headers)?))
 }
 
 fn session_cookie(headers: &HeaderMap) -> Result<&str, Error> {

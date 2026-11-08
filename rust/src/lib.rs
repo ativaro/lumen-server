@@ -29,6 +29,14 @@ mod inbox_metadata;
 mod mail_folders;
 mod mail_oauth;
 mod mail_transport;
+mod mcp_client;
+mod mcp_frames;
+mod mcp_grants;
+mod mcp_schema;
+mod mcp_sessions;
+mod mcp_transport;
+mod mcp_vault;
+mod mcp_watch;
 mod memory_cache;
 mod memory_model;
 mod memory_rank;
@@ -83,6 +91,7 @@ mod task_read;
 mod telemetry;
 pub mod tool;
 pub mod translate;
+mod vault_catalogue;
 
 mod project_item_edit;
 
