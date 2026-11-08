@@ -30,6 +30,12 @@ from test_memory_context import (
     test_live_account_context_never_requires_replication_and_rejects_old_versions,
     test_memory_context_does_not_accept_bad_versions_or_notes_only_devices,
 )
+from test_memory_events import (
+    paired as paired,
+    test_intake_consent_idempotency_bounds_and_account_isolation,
+    test_durable_queue_calls_only_private_learner_then_shared_recall,
+    test_waiting_or_running_event_cannot_outlive_authority,
+)
 
 # Imported scenarios retain their original assertions, including worker callbacks.
 EXISTING = (
@@ -50,6 +56,9 @@ EXISTING = (
     test_categories_survive_replication_and_filter_before_pagination,
     test_live_account_context_never_requires_replication_and_rejects_old_versions,
     test_memory_context_does_not_accept_bad_versions_or_notes_only_devices,
+    test_intake_consent_idempotency_bounds_and_account_isolation,
+    test_durable_queue_calls_only_private_learner_then_shared_recall,
+    test_waiting_or_running_event_cannot_outlive_authority,
 )
 
 
@@ -60,7 +69,7 @@ def native_routes(monkeypatch, request):
 
     def route(self, method, url, **kwargs):
         nonlocal native
-        if not re.fullmatch(r'(/api/(memory/(preferences|review|permissions|learning-status)|knowledge-permissions|tasks/[0-9a-f-]+/sources)|/bridge/(memories(/[0-9a-f-]+|/context(/validate)?)?|knowledge-context(/validate)?))(\?.*)?', str(url)):
+        if not re.fullmatch(r'(/api/(memory/(preferences|review|permissions|learning-status)|knowledge-permissions|tasks/[0-9a-f-]+/sources)|/bridge/(memory-learning(/[0-9a-f-]+)?|memories(/[0-9a-f-]+|/context(/validate)?)?|knowledge-context(/validate)?))(\?.*)?', str(url)):
             return original(self, method, url, **kwargs)
         if native is None:
             native = request.getfixturevalue('rust_server')

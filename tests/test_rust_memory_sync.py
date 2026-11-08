@@ -62,3 +62,31 @@ def test_native_context_stamp_is_identical_to_current_client_contract(rust_serve
     stamp = client.get('/bridge/memories/context').json()['stamp']
     assert rust_server.post('/bridge/memories/context/validate', headers=headers(client),
                             json={'stamp': stamp}).json() == {'valid': True}
+
+
+def test_native_learning_reuses_existing_intake_receipts(rust_server):
+    from test_memory_events import enable, event
+    owner, _ = account()
+    client, _ = paired(owner, ['memory', 'tasks'])
+    settings = enable(owner)
+    body = event(settings, previous_answer=dict(id='Earlier', answer='Synthetic prior answer.'))
+    original = client.post('/bridge/memory-learning', json=body)
+    assert original.status_code == 200, original.text
+    replay = rust_server.post('/bridge/memory-learning', headers=headers(client), json=body)
+    assert replay.status_code == 200 and replay.json() == original.json(), replay.text
+    new_body = {**body, 'event_id': str(uuid4()), 'text': 'Bitte knapp antworten. ☀️'}
+    native = rust_server.post('/bridge/memory-learning', headers=headers(client), json=new_body)
+    assert native.status_code == 200, native.text
+    assert client.post('/bridge/memory-learning', json=new_body).json() == native.json()
+
+
+def test_native_learning_uses_the_shared_pending_limit(monkeypatch, request):
+    from test_memory_events import enable, event
+    monkeypatch.setenv('LUMEN_USER_PENDING_TASKS', '1')
+    server = request.getfixturevalue('rust_server')
+    owner, _ = account()
+    client, _ = paired(owner, ['memory', 'tasks'])
+    settings = enable(owner)
+    owner.post('/api/tasks', json=dict(prompt='Existing task', idempotency_key=str(uuid4()))).raise_for_status()
+    response = server.post('/bridge/memory-learning', headers=headers(client), json=event(settings))
+    assert response.status_code == 429, response.text

@@ -75,6 +75,7 @@ mod mcp_watch;
 mod media_catalog;
 mod memory_cache;
 mod memory_context;
+mod memory_learning;
 mod memory_lifecycle;
 mod memory_model;
 mod memory_preferences;

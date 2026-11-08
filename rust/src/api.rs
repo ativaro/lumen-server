@@ -59,6 +59,14 @@ pub fn router(database: Database) -> Router {
     Router::new()
         .route("/readyz", get(ready))
         .route(
+            "/bridge/memory-learning",
+            axum::routing::post(crate::memory_learning::submit),
+        )
+        .route(
+            "/bridge/memory-learning/{id}",
+            get(crate::memory_learning::read).head(not_allowed),
+        )
+        .route(
             "/bridge/memories/context",
             get(crate::memory_context::memory).head(not_allowed),
         )
