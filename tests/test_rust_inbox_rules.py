@@ -1,5 +1,6 @@
 """Inbox stores the same paused Code entry, with current device and plan checks."""
 import json
+import copy
 from uuid import UUID, uuid4, uuid5
 
 import pytest
@@ -9,6 +10,7 @@ from test_auth import account
 from test_code_block_v3 import node, plan
 from test_desktop_inbox import connect
 from test_rust_api import rust_server as rust_server, auth
+from rust_tool_fixture import drive_tools as drive_tools, running, receipt
 
 
 def rule():
@@ -89,3 +91,40 @@ def test_native_rule_paginates_without_loading_definition(rust_server):
     last=rust_server.get('/api/inbox/rules?offset=100',headers=auth(owner)).json()
     assert len(last['items']) == 1 and last['next'] is None
     assert not {item['id'] for item in first['items']} & {item['id'] for item in last['items']}
+
+
+def content(template):
+    template=copy.deepcopy(template)
+    for step in template['plan']['nodes']:
+        step['id']=''
+        if step['kind']=='manual': step['config']=json.loads(step['config'])
+    return template
+
+
+def test_native_templates_share_content_with_existing_editor(drive_tools, rust_server):
+    from server import assistant_tools
+    owner, user = account()
+    for area in ['rules','tasks']:
+        path='/api/inbox/'+('rule-templates' if area=='rules' else 'task-templates')
+        catalog=rust_server.get(path,headers=auth(owner)).json()
+        assert catalog == owner.get(path).json()
+        for item in catalog:
+            for mode in item['modes']:
+                params=dict(identity=item['id'],mode=mode)
+                actual=rust_server.get(path,headers=auth(owner),params=params)
+                assert actual.status_code==200,actual.text
+                assert content(actual.json()) == content(owner.get(path,params=params).json())
+                again=rust_server.get(path,headers=auth(owner),params=params).json()
+                assert actual.json()['plan']['nodes'][0]['id'] != again['plan']['nodes'][0]['id']
+                task=running(owner,user)
+                args=dict(identity=item['id'],mode=mode,area=area)
+                result=assistant_tools.invoke(task,'lumen_inbox_rule_templates',args,receipt(task,'lumen_inbox_rule_templates',args))
+                assert content(result)==content(actual.json())
+    assert rust_server.get('/api/inbox/task-templates?identity=mail_tasks',headers=auth(owner)).status_code==422
+    assert rust_server.get('/api/inbox/rule-templates?identity=meeting_brief&mode=tasks',headers=auth(owner)).status_code==422
+    from server.rust_tools import _run
+    device=owner.post('/api/devices',json=dict(name='Template reader',capabilities=['inbox','code'])).json()
+    assert _run('lumen_inbox_rule_templates',dict(device=device['id'],name='lumen_inbox_rule_templates',arguments={})) == owner.get('/api/inbox/rule-templates').json()
+    _, limited=connect(owner,user,['inbox'])
+    assert rust_server.get('/api/inbox/rule-templates',headers=auth(limited)).status_code==403
+    assert owner.get('/api/inbox/rules').json()['items']==[]

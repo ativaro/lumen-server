@@ -178,6 +178,9 @@ async fn execute_with(
         ));
     }
     let result = match call.name.as_str() {
+        "lumen_inbox_rule_templates" => {
+            crate::inbox_templates::tool(&mut call.request, call.arguments.clone()).await?
+        }
         "lumen_inbox_organize" => {
             let args: Organize =
                 serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;

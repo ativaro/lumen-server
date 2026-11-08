@@ -239,7 +239,7 @@ pub(crate) async fn create_in(tx: &mut RequestTransaction, body: Rule) -> Result
     let plan = plan(body.plan)?;
     crate::code_library::insert_automation(tx, body.id, &body.name, "", &plan, &body.policy).await
 }
-async fn begin(
+pub(crate) async fn begin(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,

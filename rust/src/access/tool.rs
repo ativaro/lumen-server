@@ -57,6 +57,7 @@ impl Database {
             matches!(
                 name.as_str(),
                 "lumen_tasks_list"
+                    | "lumen_inbox_rule_templates"
                     | "lumen_files_search"
                     | "lumen_drive_search"
                     | "lumen_files_versions"
@@ -129,6 +130,7 @@ impl Database {
                     | "lumen_project_task_read"
                     | "lumen_inbox_draft"
                     | "lumen_inbox_organize"
+                    | "lumen_inbox_rule_templates"
             ),
         )
         .await?;
@@ -395,6 +397,7 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         | "lumen_memory_propose" => ("memory", false, &["memory_sync"]),
         "lumen_notes_create" => ("memory", true, &["notes"]),
         "lumen_inbox_draft" | "lumen_inbox_organize" => ("inbox", true, &["inbox"]),
+        "lumen_inbox_rule_templates" => ("inbox", true, &["inbox"]),
         "lumen_files_read" | "lumen_files_describe" => ("artifacts", false, &["tasks"]),
         "lumen_drive_pdf_export" => ("drive", true, &["drive"]),
         "lumen_server_translate" => ("tasks", false, &["translate"]),

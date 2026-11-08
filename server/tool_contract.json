@@ -2894,7 +2894,7 @@
       "private": true,
       "writes": false,
       "external": false,
-      "native": false,
+      "native": true,
       "description": "Discover editable Mail-to-task, meeting-preparation and personal-task plans (area=tasks) with explicit read/tasks policies. An optional identity returns a v3 plan without personal bindings; select actual sources with Code event tools before saving. Does not create, activate or execute anything.",
       "inputSchema": {
         "additionalProperties": false,

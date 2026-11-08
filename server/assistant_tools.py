@@ -1640,8 +1640,8 @@ def lumen_inbox_task_create(task,user,call_id,title:Annotated[str,Field(min_leng
 @tool()
 def lumen_inbox_rule_templates(task,user,call_id,identity:str='',mode:Literal['suggest','tasks']='suggest',area:Literal['rules','tasks']='rules'):
     """Discover editable Mail-to-task, meeting-preparation and personal-task plans (area=tasks) with explicit read/tasks policies. An optional identity returns a v3 plan without personal bindings; select actual sources with Code event tools before saving. Does not create, activate or execute anything."""
-    from .inbox_rules import templates,task_templates
-    return task_templates(identity,user) if area=='tasks' else templates(identity,mode,user)
+    from .rust_tools import execute
+    return execute(task, 'lumen_inbox_rule_templates', dict(identity=identity, mode=mode, area=area), call_id)
 
 
 @tool()
