@@ -32,6 +32,7 @@ mod mail_folders;
 mod mail_oauth;
 mod mail_transport;
 mod mcp_client;
+mod mcp_connections;
 mod mcp_frames;
 mod mcp_grants;
 mod mcp_oauth_tokens;

@@ -59,6 +59,10 @@ pub fn router(database: Database) -> Router {
     Router::new()
         .route("/readyz", get(ready))
         .route(
+            "/api/services/mcp",
+            get(crate::mcp_connections::list).head(not_allowed),
+        )
+        .route(
             "/api/internal/remote-mcp/{id}",
             get(crate::mcp_tasks::remote_proxy)
                 .post(crate::mcp_tasks::remote_proxy)

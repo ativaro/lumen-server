@@ -122,3 +122,24 @@ def test_api_restart_drops_only_transient_grant(vault, rust_server):
     assert row['state'] == 'completed' and row['grant_expires'] is None
     with connection(vault[1]['id']) as db:
         assert db.execute('SELECT count(*) n FROM service_access WHERE NOT revoked').fetchone()['n'] == 1
+
+
+
+def test_connection_list_uses_native_grants_and_never_exposes_credentials(vault, rust_server):
+    client, _, _, _ = vault
+    p = proposal(vault)
+    response = approve(rust_server, vault, p)
+    response.raise_for_status()
+    identity = response.json()['result']['connection_id']
+    expected = client.get('/api/services/mcp').json()[0]
+    current = rust_server.get('/api/services/mcp', headers=auth(client))
+    assert current.status_code == 200, current.text
+    value = current.json()[0]
+    assert value['id'] == identity and value['grant_expires']
+    assert {k:v for k,v in value.items() if k!='grant_expires'} == {k:v for k,v in expected.items() if k!='grant_expires'}
+    assert SECRET not in current.text and 'config_cipher' not in current.text
+    other, _ = account()
+    assert rust_server.get('/api/services/mcp',headers=auth(other)).json() == []
+    rust_server.delete('/api/services/mcp/'+identity+'/grant',headers=auth(client)).raise_for_status()
+    assert rust_server.get('/api/services/mcp',headers=auth(client)).json()[0]['grant_expires'] is None
+    assert rust_server.get('/api/services/mcp').status_code == 401
