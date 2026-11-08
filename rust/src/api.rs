@@ -705,6 +705,12 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::calendar_search::search),
         )
         .route(
+            "/api/inbox/preferences/calendar",
+            get(crate::inbox_preferences::calendar_read)
+                .patch(crate::inbox_preferences::calendar_save)
+                .head(not_allowed),
+        )
+        .route(
             "/api/calendar/availability",
             axum::routing::post(crate::calendar_search::availability),
         )

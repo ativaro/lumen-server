@@ -19,7 +19,7 @@ def native_calendar(rust_server, monkeypatch):
     original = TestClient.request
 
     def request(client, method, url, **kwargs):
-        if str(url).startswith("/api/calendar/"):
+        if str(url).startswith(("/api/calendar/", "/api/inbox/preferences/calendar")):
             headers = httpx.Headers(client.headers)
             cookie = client.cookies.get("lumen_session")
             if cookie:

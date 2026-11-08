@@ -251,6 +251,62 @@ pub(crate) async fn read(
     tx.commit().await?;
     Ok(Json(value.json()?))
 }
+
+pub(crate) async fn calendar_read(
+    State(db): State<Database>,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+) -> Result<Json<Value>, ApiError> {
+    crate::api::reject_retired_scope(&uri)?;
+    let Json(value) = read(State(db), headers).await?;
+    let mut calendar = value["calendar"].clone();
+    calendar["week_start"] = value["week_start"].clone();
+    calendar["notify_calendar"] = value["notify_calendar"].clone();
+    Ok(Json(calendar))
+}
+
+pub(crate) async fn calendar_save(
+    State(db): State<Database>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    crate::api::reject_retired_scope(request.uri())?;
+    let (headers, changes, slot) = crate::notes::input(
+        &db,
+        request,
+        8 * 1024 * 1024,
+        Some(Scope::Area("inbox")),
+        "inbox",
+    )
+    .await?;
+    let _: Calendar = serde_json::from_value(changes.clone()).map_err(|_| invalid())?;
+    crate::telemetry::owned_request(async move {
+        let _slot = slot;
+        let mut tx = begin(&db, &headers, &Method::PATCH).await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(format!("inbox-organize:{}", tx.session.id)).execute(tx.connection()).await?;
+        let old: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT payload FROM inbox_preferences WHERE owner_id=lumen_uid()")
+            .fetch_optional(tx.connection()).await?;
+        let mut payload = old.map_or_else(|| json!({}), |old| old.0);
+        let current = payload.get("calendar").cloned().unwrap_or_else(|| json!({}));
+        let mut current = Preferences::parse(json!({"calendar":current}))?.json()?["calendar"].clone();
+        for (key, value) in changes.as_object().ok_or_else(invalid)? {
+            if matches!(key.as_str(), "colors" | "event_styles") {
+                let target = current[key].as_object_mut().ok_or_else(invalid)?;
+                for (id, value) in value.as_object().ok_or_else(invalid)? {
+                    if value.is_null() { target.remove(id); }
+                    else { target.insert(id.clone(), value.clone()); }
+                }
+            } else { current[key] = value.clone(); }
+        }
+        let current = Preferences::parse(json!({"calendar":current}))?.json()?["calendar"].clone();
+        payload["calendar"] = current.clone();
+        sqlx::query("INSERT INTO inbox_preferences(owner_id,payload) VALUES(lumen_uid(),$1) ON CONFLICT(owner_id) DO UPDATE SET payload=excluded.payload,revision=inbox_preferences.revision+1,updated=now()")
+            .bind(SqlJson(payload)).execute(tx.connection()).await?;
+        tx.commit().await?;
+        Ok(current)
+    }).await.map(Json)
+}
+
 pub(crate) async fn save(
     State(db): State<Database>,
     request: Request,
