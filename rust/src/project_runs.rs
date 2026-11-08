@@ -339,6 +339,7 @@ impl Retry {
         item: Uuid,
         origin: &str,
     ) -> Result<(), ApiError> {
+        crate::task_library::check(tx, self.task).await?;
         let row:Option<(i32,String)>=sqlx::query_as("SELECT t.revision,t.state FROM tasks t JOIN project_runs r ON r.task_id=t.id WHERE t.id=$1 AND r.project_id=$2 AND r.item_id=$3 FOR UPDATE OF t")
             .bind(self.task).bind(project).bind(item).fetch_optional(tx.connection()).await?;
         let Some((revision, state)) = row else {

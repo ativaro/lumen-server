@@ -91,6 +91,14 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::task_rerun::disable),
         )
         .route(
+            "/api/tasks/{id}/handoff",
+            axum::routing::post(crate::task_handoff::transfer),
+        )
+        .route(
+            "/api/tasks/{id}/handoffs",
+            get(crate::task_handoff::history),
+        )
+        .route(
             "/api/tasks/{id}/pause",
             axum::routing::post(crate::task_control::change),
         )

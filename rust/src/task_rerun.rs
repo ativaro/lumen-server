@@ -151,6 +151,7 @@ pub(crate) async fn rerun(
     }
     let mut tx = crate::task_create::begin(&db, &headers).await?;
     let mut before = current(&mut tx, id, false).await?;
+    crate::task_library::check(&mut tx, id).await?;
     if sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM project_runs WHERE task_id=$1)")
         .bind(id)
         .fetch_one(tx.connection())
@@ -169,6 +170,7 @@ pub(crate) async fn rerun(
             ));
         }
         tx = crate::task_create::begin(&db, &headers).await?;
+        crate::task_library::check(&mut tx, id).await?;
         let checked = current(&mut tx, id, false).await?;
         if before["model"] != checked["model"] {
             return Err(conflict());
