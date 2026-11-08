@@ -183,6 +183,19 @@ def dav_server(monkeypatch, tmp_path):
         def log_message(self, *args):
             pass
 
+        def do_GET(self):
+            data['requests'].append(('GET',self.path,b''))
+            handler=data.get('get_handler')
+            if handler is None:
+                self.send_error(404)
+                return
+            status,headers,body=handler(self.path,self.headers)
+            self.send_response(status)
+            for key,value in headers.items():self.send_header(key,value)
+            self.send_header('Content-Length',str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
         def respond(self, body, status=207):
             assert (
                 self.headers["Authorization"]

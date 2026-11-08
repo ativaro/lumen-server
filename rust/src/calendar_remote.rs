@@ -39,11 +39,17 @@ pub(crate) async fn state(
             "Die Zuordnung dieses Kalenderkontos ist ungültig.",
         ));
     }
-    if row["provider"].as_str().is_some_and(|v| !v.is_empty()) {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            "Dieser Kalenderzugang benötigt die native Anbieteranbindung.",
-        ));
+    if let Some(provider) = row["provider"].as_str().filter(|v| !v.is_empty()) {
+        if !matches!(provider, "google" | "microsoft")
+            || cfg["provider"] != provider
+            || cfg["subject"] != row["oauth_subject"]
+        {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Die Kalender-Anbieteridentität stimmt nicht überein.",
+            ));
+        }
+        return Ok((row, cfg, Value::Null));
     }
     sqlx::query("RESET ROLE").execute(tx.connection()).await?;
     let target:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(t) FROM mail_targets t WHERE id=$1 AND protocol='caldav' AND NOT revoked FOR SHARE").bind(row["target_id"].as_str().and_then(|s|s.parse::<Uuid>().ok()).ok_or_else(invalid)?).fetch_optional(tx.connection()).await?;
@@ -111,6 +117,11 @@ pub(crate) async fn read(
         .map_err(|_| invalid())?;
     let mut current = principal.begin(db).await?;
     let (row, cfg, target) = state(&mut current, id).await?;
+    let provider_token = if target.is_null() {
+        Some(crate::calendar_oauth::access_token(&mut current, &row).await?)
+    } else {
+        None
+    };
     current.commit().await?;
     let _guard = db
         .source_read_guard("calendar", actor)
@@ -120,12 +131,25 @@ pub(crate) async fn read(
             "Eine Kalenderanfrage läuft bereits.",
         ))?;
     let value = tokio::time::timeout(std::time::Duration::from_secs(35), async {
-        let client = crate::calendar_dav::Client::new(&target, &cfg).await?;
-        let root = cfg["path"].as_str().ok_or_else(invalid)?;
-        let result = if let Some((calendar, start, end)) = window {
-            client.events(root, &calendar, start, end).await?
+        let result = if let Some(token) = provider_token {
+            let client = crate::calendar_provider::Client::new(
+                row["provider"].as_str().ok_or_else(invalid)?,
+                token,
+            )
+            .await?;
+            if let Some((calendar, start, end)) = window {
+                client.events(&calendar, start, end).await?
+            } else {
+                client.collections().await?
+            }
         } else {
-            client.collections(root).await?
+            let client = crate::calendar_dav::Client::new(&target, &cfg).await?;
+            let root = cfg["path"].as_str().ok_or_else(invalid)?;
+            if let Some((calendar, start, end)) = window {
+                client.events(root, &calendar, start, end).await?
+            } else {
+                client.collections(root).await?
+            }
         };
         Ok::<Value, ApiError>(json!(result))
     })

@@ -2,6 +2,8 @@ pub mod access;
 pub mod api;
 mod calendar_dav;
 mod calendar_ical;
+mod calendar_oauth;
+mod calendar_provider;
 mod calendar_read;
 mod calendar_recurrence;
 mod calendar_remote;

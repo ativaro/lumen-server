@@ -16,7 +16,7 @@ fn denied() -> ApiError {
         "Anbieterzugang abgelaufen oder widerrufen. Konto erneut verbinden.",
     )
 }
-fn registration(provider: &str) -> Result<(String, String, String), ApiError> {
+pub(crate) fn registration(provider: &str) -> Result<(String, String, String), ApiError> {
     let name = match provider {
         "google" => "GOOGLE",
         "microsoft" => "MICROSOFT",
@@ -68,7 +68,7 @@ fn refreshed(value: &Value, old: &Value, scope: &str, now: f64) -> Result<Value,
         {
             return Err(ApiError(
                 StatusCode::CONFLICT,
-                "Postfachzugriff fehlt. Konto erneut verbinden und beim Anbieter den E-Mail-Zugriff erlauben.",
+                "Anbieterzugriff fehlt. Konto erneut verbinden und den angeforderten Zugriff erlauben.",
             ));
         }
     }
@@ -101,15 +101,27 @@ async fn refresh(
     secret: &str,
     tenant: &str,
 ) -> Result<Value, ApiError> {
-    let (url, scope) = match provider {
-        "google" => (
-            "https://oauth2.googleapis.com/token".into(),
-            "openid email https://mail.google.com/",
-        ),
-        "microsoft" => (
-            format!("https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token"),
-            "openid email profile offline_access https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send",
-        ),
+    let scope = match provider {
+        "google" => "openid email https://mail.google.com/",
+        "microsoft" => {
+            "openid email profile offline_access https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send"
+        }
+        _ => return Err(invalid()),
+    };
+    refresh_for(provider, cfg, client, secret, tenant, scope).await
+}
+
+pub(crate) async fn refresh_for(
+    provider: &str,
+    cfg: &Value,
+    client: &str,
+    secret: &str,
+    tenant: &str,
+    scope: &str,
+) -> Result<Value, ApiError> {
+    let url = match provider {
+        "google" => "https://oauth2.googleapis.com/token".into(),
+        "microsoft" => format!("https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token"),
         _ => return Err(invalid()),
     };
     let body = form_urlencoded::Serializer::new(String::new())
