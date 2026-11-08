@@ -7,11 +7,11 @@ use crate::{
 };
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, Method, StatusCode, Uri},
 };
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 #[derive(Deserialize)]
@@ -20,6 +20,59 @@ pub(crate) struct Part {
     operation_id: Uuid,
     source_id: Uuid,
     revision: i32,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Compose {
+    mode: String,
+}
+
+pub(crate) async fn compose(
+    State(db): State<Database>,
+    Path(id): Path<Uuid>,
+    Query(query): Query<Compose>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Result<Json<Value>, ApiError> {
+    if !matches!(query.mode.as_str(), "reply" | "reply_all" | "forward") {
+        return Err(invalid());
+    }
+    let Json(source) =
+        crate::inbox_messages::read(State(db.clone()), Path(id), headers.clone(), uri.clone())
+            .await?;
+    let account = crate::drive_edit::id(&source, "account_id")?.ok_or_else(invalid)?;
+    let mut tx = inbox_drafts::begin(&db, &headers, &Method::GET, &uri).await?;
+    let (account, _) = crate::mail_folders::account(&mut tx, account, false).await?;
+    let own = account["address"].as_str().ok_or_else(invalid)?;
+    let text = |key| source.get(key).and_then(Value::as_str).unwrap_or("");
+    let forward = query.mode == "forward";
+    let recipients = if forward {
+        vec![]
+    } else {
+        crate::code_mail::recipients(
+            if text("reply_to").is_empty() {
+                text("sender")
+            } else {
+                text("reply_to")
+            },
+            own,
+        )?
+    };
+    let mut cc = if query.mode == "reply_all" {
+        crate::code_mail::recipients(&format!("{},{}", text("to"), text("cc")), own)?
+    } else {
+        vec![]
+    };
+    cc.retain(|v| !recipients.iter().any(|r| r.eq_ignore_ascii_case(v)));
+    let signature = account["preferences"]["signature"].as_str().unwrap_or("");
+    let mut result = json!({"id":Uuid::new_v4(),"revision":0,"account_id":account["id"],"recipients":recipients,"cc":cc,"bcc":[],"source_id":id,
+        "source_attachments":if forward{source.get("attachments").cloned().unwrap_or_else(||json!([]))}else{json!([])},
+        "subject":format!("{}{}",if forward{"Fwd: "}else{"Re: "},text("subject")),"body":if signature.is_empty(){String::new()}else{format!("\n\n{signature}")},"forward":forward});
+    if forward {
+        result["forwarded"] = crate::mail_forward::snapshot(&source);
+    }
+    tx.commit().await?;
+    Ok(Json(result))
 }
 
 pub(crate) async fn forward_part(

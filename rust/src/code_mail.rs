@@ -58,7 +58,7 @@ pub(crate) fn validate(value: &Value) -> Result<&str, ApiError> {
     }
     Ok(action)
 }
-fn recipients(raw: &str, own: &str) -> Result<Vec<String>, ApiError> {
+pub(crate) fn recipients(raw: &str, own: &str) -> Result<Vec<String>, ApiError> {
     if raw.chars().any(char::is_control) || raw.len() > 12000 {
         return Err(invalid());
     }
