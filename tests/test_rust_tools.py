@@ -38,7 +38,7 @@ from uuid import UUID
 from server.db import connection
 from server import assistant_tools as tools
 assert os.getuid() == 10001 and not os.getenv('LUMEN_RUST_TOOL_BINARY')
-identity, call = map(UUID, sys.argv[1:])
+identity, call = map(UUID, sys.argv[1:3])
 with connection() as db:
  task = db.execute('SELECT * FROM tasks WHERE id=%s',(identity,)).fetchone()
 proof = tools.invoke(task,'lumen_drive_create_folder',{'name':'Packaged native tool'},call)
