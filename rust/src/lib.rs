@@ -48,6 +48,7 @@ mod file_upload;
 pub mod file_write;
 mod inbox_metadata;
 mod knowledge_permissions;
+pub mod learning_session;
 mod mail_actions;
 mod mail_body;
 mod mail_copy;

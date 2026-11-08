@@ -1,6 +1,7 @@
 from test_auth import account
 from server.db import connection
 from server.memory_retrieval import memories
+from rust_tool_fixture import drive_tools as drive_tools
 
 
 def test_settings_are_private_revision_bound_and_gate_retrieval():
@@ -29,14 +30,18 @@ def test_settings_are_private_revision_bound_and_gate_retrieval():
         assert [str(r["id"]) for r in memories(db, "", browse=True)] == [doc["id"]]
 
 
-def test_shared_learning_contract_is_identical_and_requires_exact_evidence():
-    from pathlib import Path
-    from server.memory_learning import validated_items
+def test_native_learning_requires_exact_evidence_and_success_confirmation(drive_tools):
+    from server.native_learning import LearningSession
 
-    canonical = Path(__file__).resolve().parents[1] / "server/memory_learning.py"
-    desktop = canonical.parents[2] / "lumen-search-qml/files/memory_learning.py"
-    if desktop.exists():
-        assert canonical.read_bytes() == desktop.read_bytes()
+    def validated_items(items, text, context=None, solutions=True):
+        run = LearningSession(text, [], context, solutions=solutions)
+        run.call('lumen_memory_learning_context', {})
+        items = [{**dict(path='', source_answer='', confirmed=False, correction=False), **item} for item in items]
+        try:
+            run.call('lumen_memory_learn', dict(memories=items))
+        except ValueError:
+            return []
+        return run.accepted
     fact = dict(title="回答", text="短く答える。", evidence="短く", kind="preference", scope="global")
     assert len(validated_items([fact], "短く")) == 1
     assert validated_items([fact], "長く") == []

@@ -4,8 +4,8 @@ from .db import connection
 from .data_ownership import DataOwner
 from uuid import UUID
 from .memory_preferences import load
-from .memory_learning import validated_items
-from .memory_agent import LearningSession, PROMPT
+from .memory_agent import PROMPT
+from .native_learning import LearningSession
 import json
 
 
@@ -127,9 +127,7 @@ def learn(task):
         check()
         if learning.items is None:
             raise ValueError("Learning tool was not called")
-        items = validated_items(
-            learning.items, task["prompt"], context, solutions=settings["solutions"]
-        )
+        items = learning.accepted
         from .proposals import Proposal, propose, apply
         from .memory_sync import Metadata
 

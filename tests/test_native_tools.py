@@ -140,7 +140,8 @@ def test_native_project_catalogue_keeps_stored_project_boundary(isolated_databas
 
 
 def test_native_learning_does_not_inherit_ordinary_application_tools():
-    from server.memory_agent import LearningSession, TOOLS
+    from server.memory_agent import TOOLS
+    from server.native_learning import LearningSession
 
     learning = LearningSession("I prefer the synthetic train", [], {})
     with native_tools.binding({}, lambda: None, learning=learning) as native:
