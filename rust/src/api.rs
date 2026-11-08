@@ -433,7 +433,9 @@ pub fn router(database: Database) -> Router {
         )
         .route(
             "/api/inbox/messages/{id}",
-            get(crate::inbox_messages::read).head(not_allowed),
+            get(crate::inbox_messages::read)
+                .patch(crate::inbox_messages::organize)
+                .head(not_allowed),
         )
         .route(
             "/api/inbox/organized",

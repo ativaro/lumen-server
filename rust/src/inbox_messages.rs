@@ -5,13 +5,111 @@ use crate::{
 };
 use axum::{
     Json,
-    extract::{Path, Query, State},
+    extract::{Path, Query, Request, State},
     http::{HeaderMap, Method, StatusCode, Uri},
 };
+use caseless::Caseless;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
 use uuid::Uuid;
+
+pub(crate) async fn organize(
+    State(db): State<Database>,
+    Path(id): Path<Uuid>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let (headers, value, slot) =
+        crate::notes::input(&db, request, 32 * 1024, Some(Scope::Area("inbox")), "inbox").await?;
+    crate::telemetry::owned_request(async move {
+        let _slot = slot;
+        let mut tx = db
+            .begin(&headers, &Method::PATCH, Scope::Area("inbox"))
+            .await?;
+        let result = organize_in(&mut tx, id, value).await?;
+        tx.commit().await?;
+        Ok(result)
+    })
+    .await
+    .map(Json)
+}
+
+pub(crate) async fn organize_in(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    mut value: Value,
+) -> Result<Value, ApiError> {
+    let fields = value.as_object().ok_or_else(invalid)?;
+    if fields.len() < 2
+        || fields.keys().any(|key| {
+            !matches!(
+                key.as_str(),
+                "revision"
+                    | "favorite"
+                    | "snoozed_until"
+                    | "followup_at"
+                    | "labels"
+                    | "wait_for_reply"
+            )
+        })
+    {
+        return Err(invalid());
+    }
+    let revision = value["revision"]
+        .as_i64()
+        .filter(|v| *v > 0)
+        .ok_or_else(invalid)?;
+    for key in ["favorite", "wait_for_reply"] {
+        if value.get(key).is_some_and(|v| !v.is_boolean()) {
+            return Err(invalid());
+        }
+    }
+    for key in ["snoozed_until", "followup_at"] {
+        if let Some(v) = value.get(key).filter(|v| !v.is_null()) {
+            let timestamp: jiff::Timestamp = v
+                .as_str()
+                .ok_or_else(invalid)?
+                .parse()
+                .map_err(|_| invalid())?;
+            value[key] = json!(timestamp.to_string());
+        }
+    }
+    if let Some(labels) = value.get("labels") {
+        let labels = labels
+            .as_array()
+            .filter(|v| v.len() <= 20)
+            .ok_or_else(invalid)?;
+        let mut folded = std::collections::HashSet::new();
+        let mut checked = vec![];
+        for label in labels {
+            let label = label.as_str().ok_or_else(invalid)?;
+            if label.trim().is_empty()
+                || label.chars().count() > 100
+                || label.chars().any(|c| c < ' ')
+                || !folded.insert(label.trim().chars().default_case_fold().collect::<String>())
+            {
+                return Err(invalid());
+            }
+            checked.push(label.trim().to_owned());
+        }
+        value["labels"] = json!(checked);
+    }
+    let old = reference(tx, id, true).await?;
+    let select = |key: &str| value.get(key).unwrap_or(&old[key]).clone();
+    let row: Option<SqlJson<Value>> = sqlx::query_scalar("UPDATE inbox_message_states SET favorite=$3,snoozed_until=$4::text::timestamptz,followup_at=$5::text::timestamptz,wait_for_reply=$6,metadata=metadata||$7,revision=revision+1,updated=now() WHERE id=$1 AND revision=$2 RETURNING to_jsonb(inbox_message_states)")
+        .bind(id).bind(revision).bind(select("favorite").as_bool().ok_or_else(invalid)?)
+        .bind(select("snoozed_until").as_str().map(str::to_owned)).bind(select("followup_at").as_str().map(str::to_owned))
+        .bind(select("wait_for_reply").as_bool().ok_or_else(invalid)?)
+        .bind(SqlJson(value.get("labels").map_or_else(||json!({}), |labels|json!({"labels":labels}))))
+        .fetch_optional(tx.connection()).await?;
+    metadata(
+        row.ok_or(ApiError(
+            StatusCode::CONFLICT,
+            "Nachricht inzwischen geändert. Bitte neu laden.",
+        ))?
+        .0,
+    )
+}
 
 pub(crate) async fn account(tx: &mut RequestTransaction, id: Uuid) -> Result<(), ApiError> {
     sqlx::query("SELECT lumen_lock_inbox_task($1)")

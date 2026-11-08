@@ -1,5 +1,7 @@
 """Cached references obey sync tombstones and remain isolated without reading credentials."""
 from uuid import uuid4
+import pytest
+from fastapi import HTTPException
 
 from psycopg.types.json import Jsonb
 
@@ -8,6 +10,7 @@ from server.inbox_messages import remember_result
 from test_auth import account
 from test_inbox import setup
 from test_rust_api import rust_server as rust_server, auth
+from rust_tool_fixture import drive_tools as drive_tools, running, receipt
 
 
 def seed(request, monkeypatch, tmp_path):
@@ -18,6 +21,51 @@ def seed(request, monkeypatch, tmp_path):
         row = db.execute('SELECT * FROM mail_accounts WHERE id=%s',(cfg['id'],)).fetchone()
         remember_result(db,row,user,{'messages':messages})
     return owner,user,cfg,native,messages
+
+
+def test_native_message_edits_are_exact_private_and_revision_bound(request, monkeypatch, tmp_path):
+    owner, _, _, native, rows = seed(request, monkeypatch, tmp_path)
+    path = '/api/inbox/messages/' + str(rows[0]['reference_id'])
+    body = dict(revision=rows[0]['reference_revision'], labels=[' Finanzen ', 'Français'], favorite=True,
+                snoozed_until='2027-01-15T09:00:00+01:00', followup_at='2027-01-16T11:00:00Z', wait_for_reply=True)
+    saved = native.patch(path, headers=auth(owner), json=body)
+    assert saved.status_code == 200, saved.text
+    value = saved.json()
+    assert value == owner.get(path + '/reference').json()
+    assert value['labels'] == ['Finanzen','Français'] and value['wait_for_reply']
+    assert native.patch(path, headers=auth(owner), json=body).status_code == 409
+    for fields in ({}, {'labels':['Straße','STRASSE']}, {'favorite':None},
+                   {'followup_at':'2027-01-15T09:00:00'}, {'unknown':1}):
+        assert native.patch(path, headers=auth(owner), json=dict(revision=value['reference_revision'], **fields)).status_code == 422
+    assert native.patch(path, headers={**auth(owner),'X-Lumen-CSRF':'wrong'}, json=body).status_code == 403
+    foreign, _ = account()
+    assert native.patch(path, headers=auth(foreign), json=body).status_code == 404
+    cleared = native.patch(path, headers=auth(owner), json=dict(revision=value['reference_revision'], snoozed_until=None, followup_at=None))
+    assert cleared.status_code == 200 and cleared.json()['snoozed_until'] is None and cleared.json()['followup_at'] is None
+
+
+def test_native_message_edit_tools_share_the_writer(drive_tools, request, monkeypatch, tmp_path):
+    from server import assistant_tools, mcp
+    from server.devices import token_user
+    from test_project_sync import paired
+    owner, user, _, native, rows = seed(request, monkeypatch, tmp_path)
+    identity = str(rows[0]['reference_id'])
+    task = running(owner, user)
+    args = dict(message_id=identity, changes=dict(revision=rows[0]['reference_revision'], labels=['Agent']))
+    value = assistant_tools.invoke(task, 'lumen_inbox_organize', args, receipt(task, 'lumen_inbox_organize', args))
+    assert value['labels'] == ['Agent']
+    _, device = paired(owner, ['inbox'])
+    token = mcp.caller.set(token_user(device['token']))
+    try:
+        value = mcp.lumen_inbox_organize(identity, dict(revision=value['reference_revision'], labels=['MCP']))
+        assert value['labels'] == ['MCP']
+        assert native.get('/api/inbox/messages/'+identity+'/reference', headers=auth(owner)).json() == value
+        with connection() as db:
+            db.execute('UPDATE devices SET revoked=true WHERE id=%s', (device['id'],))
+        with pytest.raises(HTTPException):
+            mcp.lumen_inbox_organize(identity, dict(revision=value['reference_revision'], labels=[]))
+    finally:
+        mcp.caller.reset(token)
 
 
 def test_native_cached_metadata_labels_and_organized_match_current_api(request, monkeypatch, tmp_path):

@@ -64,6 +64,13 @@ struct ReaderFile {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Organize {
+    message_id: Uuid,
+    changes: Value,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Action {
     Rename,
@@ -127,17 +134,15 @@ pub(crate) async fn authorize(
                 .await?,
             Some(proof.call),
         ),
-        Invocation::Reader(proof) => (
-            database
-                .reader_tool(
-                    proof.device,
-                    proof.name,
-                    proof.arguments,
-                    proof.operation_id.is_some(),
-                )
-                .await?,
-            proof.operation_id,
-        ),
+        Invocation::Reader(proof) => {
+            let writing = proof.operation_id.is_some() || proof.name == "lumen_inbox_organize";
+            (
+                database
+                    .reader_tool(proof.device, proof.name, proof.arguments, writing)
+                    .await?,
+                proof.operation_id,
+            )
+        }
     })
 }
 
@@ -173,6 +178,12 @@ async fn execute_with(
         ));
     }
     let result = match call.name.as_str() {
+        "lumen_inbox_organize" => {
+            let args: Organize =
+                serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+            crate::inbox_messages::organize_in(&mut call.request, args.message_id, args.changes)
+                .await?
+        }
         "lumen_inbox_draft" => {
             crate::inbox_draft_tool::create(&mut call, operation.ok_or_else(invalid)?).await?
         }

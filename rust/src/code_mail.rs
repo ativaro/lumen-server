@@ -4,7 +4,6 @@ use crate::{
     api::{ApiError, invalid},
 };
 use axum::http::StatusCode;
-use caseless::Caseless;
 use serde_json::{Value, json};
 use sqlx::types::Json;
 use uuid::Uuid;
@@ -213,24 +212,26 @@ pub(crate) async fn perform(
             if labels.len() > 20 {
                 return Err(invalid());
             }
-            let mut folded = std::collections::HashSet::new();
-            for label in &labels {
-                if !folded.insert(
-                    label
-                        .as_str()
-                        .ok_or_else(invalid)?
-                        .chars()
-                        .default_case_fold()
-                        .collect::<String>(),
-                ) {
-                    return Err(invalid());
-                }
-            }
-            sqlx::query("UPDATE inbox_message_states SET metadata=metadata||$2,revision=revision+1,updated=now() WHERE id=$1").bind(id).bind(Json(json!({"labels":labels}))).execute(tx.connection()).await?;
+            crate::inbox_messages::organize_in(
+                tx,
+                id,
+                json!({"revision":row.0["revision"],"labels":labels}),
+            )
+            .await?;
             json!({"id":id,"action":action})
         }
         "snooze" => {
-            sqlx::query("UPDATE inbox_message_states SET snoozed_until=now()+$2*interval '1 minute',revision=revision+1,updated=now() WHERE id=$1").bind(id).bind(config["minutes"].as_i64().ok_or_else(invalid)? as f64).execute(tx.connection()).await?;
+            let until = jiff::Timestamp::now()
+                .checked_add(jiff::SignedDuration::from_secs(
+                    config["minutes"].as_i64().ok_or_else(invalid)? * 60,
+                ))
+                .map_err(|_| invalid())?;
+            crate::inbox_messages::organize_in(
+                tx,
+                id,
+                json!({"revision":row.0["revision"],"snoozed_until":until.to_string()}),
+            )
+            .await?;
             json!({"id":id,"action":action})
         }
         "project" => {

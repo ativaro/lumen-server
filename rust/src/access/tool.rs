@@ -43,6 +43,7 @@ impl Database {
                 name.as_str(),
                 "lumen_project_task_update"
                     | "lumen_inbox_draft"
+                    | "lumen_inbox_organize"
                     | "lumen_project_task_action"
                     | "lumen_project_task_remind"
                     | "lumen_project_task_archive"
@@ -127,6 +128,7 @@ impl Database {
                     | "lumen_project_tasks"
                     | "lumen_project_task_read"
                     | "lumen_inbox_draft"
+                    | "lumen_inbox_organize"
             ),
         )
         .await?;
@@ -392,7 +394,7 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         | "lumen_memory_forget"
         | "lumen_memory_propose" => ("memory", false, &["memory_sync"]),
         "lumen_notes_create" => ("memory", true, &["notes"]),
-        "lumen_inbox_draft" => ("inbox", true, &["inbox"]),
+        "lumen_inbox_draft" | "lumen_inbox_organize" => ("inbox", true, &["inbox"]),
         "lumen_files_read" | "lumen_files_describe" => ("artifacts", false, &["tasks"]),
         "lumen_drive_pdf_export" => ("drive", true, &["drive"]),
         "lumen_server_translate" => ("tasks", false, &["translate"]),

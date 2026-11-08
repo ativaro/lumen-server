@@ -984,8 +984,8 @@ def lumen_inbox_labels(task, user, call_id, account_id: UUID | None = None):
 @tool()
 def lumen_inbox_organize(task, user, call_id, message_id: UUID, changes: OrganizationEdit):
     """Apply an explicitly requested private label/favorite/followup/snooze change to the displayed mail revision. Labels replace that mail's complete label list: retain any existing labels the user did not ask to remove. No message is sent, moved, deleted or shared. CAS conflicts require rereading."""
-    from .inbox_messages import organize
-    return organize(message_id, OrganizationEdit.model_validate(changes), user)
+    from .rust_tools import execute
+    return execute(task, 'lumen_inbox_organize', dict(message_id=str(message_id), changes=changes.model_dump(mode='json', exclude_unset=True)), call_id)
 
 
 @tool()

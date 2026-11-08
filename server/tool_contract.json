@@ -2527,7 +2527,7 @@
       "private": true,
       "writes": true,
       "external": false,
-      "native": false,
+      "native": true,
       "description": "Apply an explicitly requested private label/favorite/followup/snooze change to the displayed mail revision. Labels replace that mail's complete label list: retain any existing labels the user did not ask to remove. No message is sent, moved, deleted or shared. CAS conflicts require rereading.",
       "inputSchema": {
         "$defs": {

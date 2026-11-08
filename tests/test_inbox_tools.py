@@ -35,8 +35,8 @@ def test_normal_tools_search_thread_labels_and_exact_reply(monkeypatch, tmp_path
     assert SECRET not in str(thread)
     original = client.patch('/api/inbox/messages/'+str(reference), json=dict(revision=row['reference_revision'], followup_at='2027-01-15T09:00:00Z', wait_for_reply=True)).json()
     row['reference_revision'] = original['reference_revision']
-    changed = tools.invoke(task, 'lumen_inbox_organize', dict(message_id=reference,
-        changes=dict(revision=row['reference_revision'], labels=['Angebot'], favorite=True)), uuid4())
+    args = dict(message_id=reference, changes=dict(revision=row['reference_revision'], labels=['Angebot'], favorite=True))
+    changed = tools.invoke(task, 'lumen_inbox_organize', args, receipt(task, 'lumen_inbox_organize', args))
     assert changed['labels'] == ['Angebot']
     assert changed['wait_for_reply'] and changed['followup_at'] == original['followup_at']
     labels = tools.invoke(task, 'lumen_inbox_labels', dict(account_id=cfg['id']), uuid4())
@@ -44,8 +44,8 @@ def test_normal_tools_search_thread_labels_and_exact_reply(monkeypatch, tmp_path
     selected = tools.invoke(task, 'lumen_inbox_organized', dict(view='label', label='Angebot'), uuid4())
     assert str(selected['items'][0]['reference_id']) == str(reference)
     with pytest.raises(HTTPException) as stale:
-        tools.invoke(task, 'lumen_inbox_organize', dict(message_id=reference,
-            changes=dict(revision=row['reference_revision'], labels=[])), uuid4())
+        args = dict(message_id=reference, changes=dict(revision=row['reference_revision'], labels=[]))
+        tools.invoke(task, 'lumen_inbox_organize', args, receipt(task, 'lumen_inbox_organize', args))
     assert stale.value.status_code == 409
     arguments = dict(account_id=cfg['id'], recipients=['lea@example.test'],
         cc=['cc@example.test'], bcc=['bcc@example.test'], source_id=reference, subject='Re: Offer', body='Noch nicht gesendet')

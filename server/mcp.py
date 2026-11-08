@@ -668,8 +668,12 @@ def lumen_inbox_labels(account_id: str | None = None) -> dict:
 @server.tool()
 def lumen_inbox_organize(message_id: str, changes: dict) -> dict:
     """Apply requested private labels/favorite/snooze/followup at the exact current revision. Labels replace the full list; keep existing ones unless removal was requested. Never sends, moves or deletes mail."""
-    from .inbox_messages import organize, OrganizationEdit
-    return jsonable_encoder(organize(UUID(message_id), OrganizationEdit.model_validate(changes), caller.get()))
+    from .devices import require
+    from .rust_tools import _run
+    user = caller.get()
+    require(user, 'inbox')
+    return _run('lumen_inbox_organize', dict(device=str(user['device_id']), name='lumen_inbox_organize',
+                arguments=dict(message_id=str(UUID(message_id)), changes=changes)))
 
 
 @server.tool()
