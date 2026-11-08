@@ -22,6 +22,94 @@ struct Input {
     revision: i64,
     request_id: Uuid,
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Revision {
+    revision: i64,
+}
+
+pub(crate) async fn disable(
+    State(db): State<Database>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    crate::api::reject_retired_scope(request.uri())?;
+    let id = id.parse::<Uuid>().map_err(|_| invalid())?;
+    let (headers, value, _slot) = crate::notes::input(
+        &db,
+        request,
+        16 * 1024,
+        Some(crate::access::Scope::Area("tasks")),
+        "tasks",
+    )
+    .await?;
+    let input: Revision = serde_json::from_value(value).map_err(|_| invalid())?;
+    if input.revision < 1 {
+        return Err(invalid());
+    }
+    let mut tx = crate::task_create::begin(&db, &headers).await?;
+    let task = current(&mut tx, id, false).await?;
+    let routine = task["routine_id"]
+        .as_str()
+        .and_then(|v| v.parse::<Uuid>().ok())
+        .ok_or(ApiError(
+            StatusCode::NOT_FOUND,
+            "Automation nicht gefunden.",
+        ))?;
+    let version: Option<i32> =
+        sqlx::query_scalar("SELECT revision FROM routines WHERE id=$1 FOR UPDATE NOWAIT")
+            .bind(routine)
+            .fetch_optional(tx.connection())
+            .await
+            .map_err(|e| task_read::policy(e, task_read::DENIED))?;
+    let version = version.ok_or(ApiError(
+        StatusCode::NOT_FOUND,
+        "Automation nicht gefunden.",
+    ))?;
+    if i64::from(version) != input.revision {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Automation inzwischen geändert. Bitte neu laden.",
+        ));
+    }
+    // Competing controls may already hold a child row while checking this routine.
+    sqlx::query("SELECT id FROM tasks WHERE id=$2 OR (routine_id=$1 AND state NOT IN ('completed','failed','cancelled','interrupted')) ORDER BY id FOR UPDATE NOWAIT")
+        .bind(routine).bind(id).fetch_all(tx.connection()).await.map_err(|e|task_read::policy(e,task_read::DENIED))?;
+    let task = current(&mut tx, id, false).await?;
+    if task["routine_id"] != json!(routine) {
+        return Err(conflict());
+    }
+    crate::task_api::result(&mut tx, id, db.origin(), task_read::Columns::Full).await?;
+    let owner = Owner(
+        task["data_owner"]["user_id"]
+            .as_str()
+            .and_then(|v| v.parse().ok())
+            .ok_or_else(invalid)?,
+        task["data_owner"]["project_id"]
+            .as_str()
+            .map(str::parse)
+            .transpose()
+            .map_err(|_| invalid())?,
+    );
+    sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner,true)")
+        .bind(owner.sql())
+        .execute(tx.connection())
+        .await
+        .map_err(|e| task_read::policy(e, task_read::DENIED))?;
+    crate::task_control::original(&db, &mut tx, id, &task, db.origin(), true).await?;
+    sqlx::query("UPDATE routines SET enabled=false,revision=revision+1 WHERE id=$1")
+        .bind(routine)
+        .execute(tx.connection())
+        .await?;
+    let event = tx.event_payload(json!({"state":"cancelled"}));
+    sqlx::query("WITH stopped AS (UPDATE tasks SET state='cancelled',revision=revision+1,updated=now() WHERE routine_id=$1 AND state NOT IN ('completed','failed','cancelled','interrupted') RETURNING id) INSERT INTO events(data_owner,kind,payload) SELECT $2::text::lumen_data_owner,'task.changed',$3::jsonb||jsonb_build_object('id',id) FROM stopped")
+        .bind(routine).bind(owner.sql()).bind(SqlJson(event)).execute(tx.connection()).await?;
+    crate::drive_edit::event(&mut tx, &owner, "routine.changed", json!({"id":routine})).await?;
+    let result =
+        crate::task_api::result(&mut tx, id, db.origin(), task_read::Columns::Full).await?;
+    tx.commit().await?;
+    Ok(Json(result))
+}
 fn conflict() -> ApiError {
     ApiError(
         StatusCode::CONFLICT,

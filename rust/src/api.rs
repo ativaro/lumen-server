@@ -87,6 +87,10 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::task_rerun::rerun),
         )
         .route(
+            "/api/tasks/{id}/disable-automation",
+            axum::routing::post(crate::task_rerun::disable),
+        )
+        .route(
             "/api/tasks/{id}/pause",
             axum::routing::post(crate::task_control::change),
         )
