@@ -1,0 +1,397 @@
+//! One ranking path for authorized notes and memories; vectors never grant access.
+use crate::{
+    access::{Database, RequestTransaction, Scope, ToolCall},
+    api::{ApiError, invalid, reject_retired_scope},
+    file_upload::Owner,
+    memory_rank::Ranking,
+};
+use axum::{
+    Json,
+    extract::{Query, State},
+    http::{HeaderMap, Method, StatusCode, Uri},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::types::Json as SqlJson;
+use std::collections::HashMap;
+use uuid::Uuid;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Note,
+    Memory,
+}
+impl Kind {
+    fn name(self) -> &'static str {
+        if self == Self::Note { "note" } else { "memory" }
+    }
+}
+#[derive(Clone, Copy)]
+pub(crate) enum Shape {
+    Metadata,
+    Context,
+    Human,
+}
+pub(crate) struct Selection<'a> {
+    pub query: &'a str,
+    pub offset: usize,
+    pub limit: usize,
+    pub category: Option<&'a str>,
+    pub shape: Shape,
+}
+pub(crate) struct Matches {
+    pub rows: Vec<Value>,
+    pub mode: String,
+}
+
+fn category_matches(meta: &Value, category: Option<&str>) -> bool {
+    let kind = meta["kind"].as_str().unwrap_or("fact");
+    match category {
+        None => true,
+        Some("profile") => {
+            matches!(kind, "fact" | "preference" | "decision")
+                && meta["scope"].as_str().unwrap_or("global") == "global"
+        }
+        Some("correction") => meta["correction"] == true,
+        Some(other) => kind == other,
+    }
+}
+fn failure() -> ApiError {
+    ApiError(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Die Suche konnte nicht verarbeitet werden.",
+    )
+}
+
+pub(crate) async fn query(
+    tx: &mut RequestTransaction,
+    kind: Kind,
+    owners: Option<&[String]>,
+    selection: Selection<'_>,
+) -> Result<Matches, ApiError> {
+    let actor = tx.session.id;
+    if kind == Kind::Memory {
+        sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))")
+            .bind(format!("memory-preferences:{actor}"))
+            .execute(tx.connection())
+            .await?;
+    }
+    let preferences = crate::memory_preferences::load(tx).await?;
+    if kind == Kind::Memory && preferences["enabled"] != true {
+        return Ok(Matches {
+            rows: vec![],
+            mode: "disabled".into(),
+        });
+    }
+    let boundaries=sqlx::query("SELECT (data_owner).user_id AS owner,(data_owner).project_id AS project FROM (SELECT lumen_data_destinations() AS data_owner) d ORDER BY lumen_data_key(data_owner)").fetch_all(tx.connection()).await?;
+    for row in boundaries {
+        sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))")
+            .bind(Owner::row(&row)?.key())
+            .execute(tx.connection())
+            .await?;
+    }
+    let solutions = preferences["solutions"] == true;
+    const FILTER: &str = "kind=$1 AND NOT deleted AND (CASE WHEN kind='memory' THEN confirmed AND ($2 OR memory_meta->>'kind' IS DISTINCT FROM 'solution') ELSE ai_allowed END) AND data_owner=ANY(ARRAY(SELECT lumen_data_destinations())) AND ($3::text[] IS NULL OR data_owner=ANY(ARRAY(SELECT value::lumen_data_owner FROM unnest($3::text[]) AS value)))";
+    let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*) FROM documents WHERE {FILTER}"
+    )))
+    .bind(kind.name())
+    .bind(solutions)
+    .bind(owners)
+    .fetch_one(tx.connection())
+    .await?;
+    if count > 5000 {
+        return Err(ApiError(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Gedächtnissuche ist auf 5000 aktive Erinnerungen begrenzt.",
+        ));
+    }
+    let mut ranking = Ranking::new(selection.query);
+    let mut metadata = HashMap::new();
+    let mut model = Vec::new();
+    let mut budget = 64000usize;
+    let mut after = None::<Uuid>;
+    loop {
+        let rows:Vec<(Uuid,String,String,i32,f64,SqlJson<Value>)>=sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT id,title,left(body,20000),revision,extract(epoch from updated)::double precision,memory_meta FROM documents WHERE {FILTER} AND ($4::uuid IS NULL OR id>$4) ORDER BY id LIMIT 50")))
+            .bind(kind.name()).bind(solutions).bind(owners).bind(after).fetch_all(tx.connection()).await?;
+        let more = rows.len() == 50;
+        after = rows.last().map(|r| r.0);
+        let wants_model = !selection
+            .query
+            .trim_matches(crate::note_unicode::whitespace)
+            .is_empty();
+        (ranking,metadata,model,budget)=tokio::task::spawn_blocking(move || {
+            for (id,title,text,revision,updated,SqlJson(meta)) in rows {
+                ranking.push(id,i64::from(revision),&title,&text,updated,meta["correction"]==true);
+                budget=budget.saturating_add(title.len()+text.len()+1000);
+                if budget<=16*1024*1024 && wants_model {
+                    model.push(json!({"id":id,"title":title,"text":text,"revision":revision.to_string(),"boundary":actor.to_string(),"kind":if kind==Kind::Note{"note"}else{meta["kind"].as_str().unwrap_or("fact")},"allowed":true,"updated":updated}));
+                } else {model.clear();}
+                metadata.insert(id,meta);
+            }
+            (ranking,metadata,model,budget)
+        }).await.map_err(|_|failure())?;
+        if !more {
+            break;
+        }
+    }
+    let (scores, excerpts, mode) = if model.is_empty() {
+        (HashMap::new(), HashMap::new(), "text".into())
+    } else {
+        crate::memory_model::retrieve(actor, kind.name(), selection.query, model).await
+    };
+    let category = selection.category.map(str::to_owned);
+    let offset = selection.offset;
+    let limit = selection.limit;
+    let (ranking, selected) = tokio::task::spawn_blocking(move || {
+        let selected = ranking
+            .ordered(&scores)
+            .into_iter()
+            .filter(|i| category_matches(&metadata[&ranking.rows[*i].id], category.as_deref()))
+            .skip(offset)
+            .take(limit)
+            .collect::<Vec<_>>();
+        (ranking, selected)
+    })
+    .await
+    .map_err(|_| failure())?;
+    let ids: Vec<_> = selected.iter().map(|i| ranking.rows[*i].id).collect();
+    let snippets: Vec<_> = ids
+        .iter()
+        .filter(|id| excerpts.keys().any(|(key, _)| key == *id))
+        .copied()
+        .collect();
+    let fields = match selection.shape {
+        Shape::Metadata => {
+            "jsonb_build_object('id',id,'title',title,'revision',revision,'collection',collection,'updated',updated)"
+        }
+        Shape::Context => {
+            "jsonb_build_object('id',id,'title',title,'body',body,'kind',kind,'revision',revision,'collection',collection,'updated',updated)"
+        }
+        Shape::Human => {
+            "to_jsonb(documents)||jsonb_build_object('can_write',lumen_data_role(data_owner) IN ('manager','editor'))"
+        }
+    };
+    let rows:Vec<(Uuid,SqlJson<Value>,Option<String>)>=sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT id,{fields},CASE WHEN id=ANY($5) THEN body ELSE NULL END FROM documents WHERE {FILTER} AND id=ANY($4)")))
+        .bind(kind.name()).bind(solutions).bind(owners).bind(&ids).bind(&snippets).fetch_all(tx.connection()).await?;
+    if kind == Kind::Memory && crate::memory_preferences::load(tx).await? != preferences {
+        return Ok(Matches {
+            rows: vec![],
+            mode: "disabled".into(),
+        });
+    }
+    let mut rows: HashMap<_, _> = rows.into_iter().map(|(id, v, b)| (id, (v.0, b))).collect();
+    let query = selection.query.to_owned();
+    let result = tokio::task::spawn_blocking(move || {
+        use caseless::Caseless;
+        let mut result = Vec::new();
+        for index in selected {
+            let entry = &ranking.rows[index];
+            if let Some((row, body)) = rows.remove(&entry.id) {
+                if row["revision"] != entry.revision {
+                    continue;
+                }
+                let mut row = crate::file_read::public(row);
+                if let Some(snippet) = excerpts
+                    .get(&(entry.id, entry.revision))
+                    .filter(|v| !v.is_empty())
+                {
+                    let contains = body
+                        .as_ref()
+                        .map(|body| {
+                            body.chars()
+                                .default_case_fold()
+                                .collect::<String>()
+                                .contains(
+                                    &query
+                                        .trim_matches(crate::note_unicode::whitespace)
+                                        .chars()
+                                        .default_case_fold()
+                                        .collect::<String>(),
+                                )
+                        })
+                        .unwrap_or(entry.literal_body);
+                    if !contains {
+                        row["excerpt"] = json!(snippet);
+                    }
+                }
+                result.push(row);
+            }
+        }
+        result
+    })
+    .await
+    .map_err(|_| failure())?;
+    Ok(Matches { rows: result, mode })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Search {
+    #[serde(default)]
+    query: String,
+    #[serde(default)]
+    offset: i64,
+}
+
+pub(crate) async fn tool(call: &mut ToolCall, kind: Kind) -> Result<Value, ApiError> {
+    let args: Search = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+    if args.query.chars().count() > 200 || !(0..=5000).contains(&args.offset) {
+        return Err(invalid());
+    }
+    let owners = call.file_owners().await?;
+    let result = query(
+        &mut call.request,
+        kind,
+        owners.as_deref(),
+        Selection {
+            query: &args.query,
+            offset: args.offset as usize,
+            limit: if kind == Kind::Note { 50 } else { 30 },
+            category: None,
+            shape: if kind == Kind::Note {
+                Shape::Metadata
+            } else {
+                Shape::Context
+            },
+        },
+    )
+    .await?;
+    if call.file_owners().await? != owners {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Der Leserkreis hat sich während der Suche geändert.",
+        ));
+    }
+    Ok(json!(result.rows))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Read {
+    id: Uuid,
+}
+
+pub(crate) async fn read(call: &mut ToolCall) -> Result<Value, ApiError> {
+    let args: Read = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+    let mut row = read_current(call, args.id).await?;
+    row.as_object_mut().ok_or_else(invalid)?.retain(|key, _| {
+        matches!(
+            key.as_str(),
+            "id" | "title" | "body" | "revision" | "memory_meta"
+        )
+    });
+    Ok(row)
+}
+
+pub(crate) async fn read_current(call: &mut ToolCall, id: Uuid) -> Result<Value, ApiError> {
+    lock_preferences(&mut call.request).await?;
+    let settings = crate::memory_preferences::load(&mut call.request).await?;
+    let row:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'data_owner',data_owner,'title',title,'body',body,'revision',revision,'memory_meta',memory_meta,'kind',kind,'source_task',source_task,'ai_allowed',ai_allowed,'confirmed',confirmed) FROM documents WHERE id=$1 AND kind='memory' AND confirmed AND NOT deleted FOR SHARE")
+        .bind(id).fetch_optional(call.request.connection()).await?;
+    let row = row
+        .map(|r| r.0)
+        .filter(|r| {
+            settings["enabled"] == true
+                && (settings["solutions"] == true || r["memory_meta"]["kind"] != "solution")
+        })
+        .ok_or(ApiError(
+            StatusCode::NOT_FOUND,
+            "Erinnerung nicht für Lumen freigegeben.",
+        ))?;
+    let owner = crate::photo_publish::owner(&row)?;
+    crate::task_read::audience(&mut call.request, &owner.sql(), &call.destination).await?;
+    Ok(row)
+}
+
+pub(crate) async fn lock_preferences(tx: &mut RequestTransaction) -> Result<(), ApiError> {
+    let actor = tx.session.id;
+    sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))")
+        .bind(format!("memory-preferences:{actor}"))
+        .execute(tx.connection())
+        .await?;
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct Human {
+    #[serde(default)]
+    q: String,
+    #[serde(default)]
+    offset: i64,
+    category: Option<String>,
+}
+
+pub(crate) async fn search(
+    State(db): State<Database>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    reject_retired_scope(&uri)?;
+    let Query(args) = Query::<Human>::try_from_uri(&uri).map_err(|_| invalid())?;
+    if args.q.chars().count() > 200
+        || !(0..=5000).contains(&args.offset)
+        || args.category.as_deref().is_some_and(|c| {
+            !matches!(
+                c,
+                "profile" | "correction" | "solution" | "preference" | "fact" | "decision"
+            )
+        })
+    {
+        return Err(invalid());
+    }
+    db.begin(&headers, &Method::GET, Scope::Area("memory_sync"))
+        .await?
+        .commit()
+        .await?;
+    let _slot = crate::notes::work_slot().await?;
+    let mut tx = db
+        .begin(&headers, &Method::GET, Scope::Area("memory_sync"))
+        .await?;
+    let browse = args
+        .q
+        .trim_matches(crate::note_unicode::whitespace)
+        .is_empty();
+    let mut result = if browse {
+        let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(d)||jsonb_build_object('can_write',lumen_data_role(data_owner) IN ('manager','editor')) FROM documents d WHERE kind='memory' AND NOT deleted AND ($1::text IS NULL OR coalesce(memory_meta->>'kind','fact')=$1 OR ($1='profile' AND coalesce(memory_meta->>'kind','fact') IN ('fact','preference','decision') AND coalesce(memory_meta->>'scope','global')='global') OR ($1='correction' AND memory_meta->>'correction'='true')) ORDER BY updated DESC,id LIMIT 100 OFFSET $2")
+            .bind(&args.category).bind(args.offset).fetch_all(tx.connection()).await?;
+        Matches {
+            rows: rows
+                .into_iter()
+                .map(|row| crate::file_read::public(row.0))
+                .collect(),
+            mode: "browse".into(),
+        }
+    } else {
+        query(
+            &mut tx,
+            Kind::Memory,
+            None,
+            Selection {
+                query: &args.q,
+                offset: args.offset as usize,
+                limit: 51,
+                category: args.category.as_deref(),
+                shape: Shape::Human,
+            },
+        )
+        .await?
+    };
+    let more = if browse {
+        result.rows.len() == 100
+    } else {
+        result.rows.len() > 50
+    };
+    if !browse {
+        result.rows.truncate(50);
+    }
+    let next = if more && args.offset < 5000 {
+        Some(args.offset + result.rows.len() as i64)
+    } else {
+        None
+    };
+    tx.commit().await?;
+    Ok(Json(
+        json!({"items":result.rows,"mode":result.mode,"next_offset":next}),
+    ))
+}

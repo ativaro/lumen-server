@@ -59,6 +59,10 @@ pub fn router(database: Database) -> Router {
     Router::new()
         .route("/readyz", get(ready))
         .route(
+            "/api/memory/search",
+            get(crate::memory_retrieval::search).head(not_allowed),
+        )
+        .route(
             "/api/knowledge-permissions",
             get(crate::knowledge_permissions::listing)
                 .put(crate::knowledge_permissions::save)

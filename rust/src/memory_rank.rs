@@ -47,6 +47,7 @@ pub(crate) struct Candidate {
     exact_title: bool,
     literal: bool,
     text_digest: [u8; 32],
+    correction: bool,
     pub literal_body: bool,
 }
 pub(crate) struct Ranking {
@@ -65,7 +66,15 @@ impl Ranking {
             rows: Vec::new(),
         }
     }
-    pub fn push(&mut self, id: Uuid, revision: i64, title: &str, text: &str, updated: f64) {
+    pub fn push(
+        &mut self,
+        id: Uuid,
+        revision: i64,
+        title: &str,
+        text: &str,
+        updated: f64,
+        correction: bool,
+    ) {
         let mut counts = HashMap::<String, u32>::new();
         for term in terms(&format!("{title} {text}")) {
             *counts.entry(term).or_default() += 1;
@@ -83,6 +92,7 @@ impl Ranking {
             id,
             revision,
             updated,
+            correction,
             counts: self
                 .needle
                 .iter()
@@ -136,7 +146,11 @@ impl Ranking {
                 + if row.exact_title { 4.0 } else { 0.0 };
             scores.push((i, score));
         }
-        scores.sort_by(|(a, x), (b, y)| y.total_cmp(x).then_with(|| recent(*a, *b)));
+        scores.sort_by(|(a, x), (b, y)| {
+            y.total_cmp(x)
+                .then_with(|| self.rows[*b].correction.cmp(&self.rows[*a].correction))
+                .then_with(|| recent(*a, *b))
+        });
         if !semantic.is_empty() && !self.needle.is_empty() {
             let mut combined: HashMap<usize, f64> = scores
                 .iter()
@@ -167,6 +181,7 @@ impl Ranking {
                     .literal
                     .cmp(&self.rows[*a].literal)
                     .then_with(|| y.total_cmp(x))
+                    .then_with(|| self.rows[*b].correction.cmp(&self.rows[*a].correction))
                     .then_with(|| recent(*a, *b))
             });
         }
@@ -188,9 +203,9 @@ mod tests {
             ["café", "strasse", "2", "日本語", "日本", "本語"]
         );
         let mut ranking = Ranking::new("strasse");
-        ranking.push(Uuid::from_u128(1), 1, "Straße", "Older text", 1.0);
-        ranking.push(Uuid::from_u128(2), 1, "strasse", "Newer text", 2.0);
-        ranking.push(Uuid::from_u128(3), 1, "Other", "Newer text", 3.0);
+        ranking.push(Uuid::from_u128(1), 1, "Straße", "Older text", 1.0, false);
+        ranking.push(Uuid::from_u128(2), 1, "strasse", "Newer text", 2.0, false);
+        ranking.push(Uuid::from_u128(3), 1, "Other", "Newer text", 3.0, false);
         assert_eq!(ranking.ordered(&HashMap::new()), [1, 0]);
         let scores = HashMap::from([((Uuid::from_u128(3), 1), 0.9)]);
         assert_eq!(ranking.ordered(&scores), [1, 0]);

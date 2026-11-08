@@ -202,7 +202,14 @@ async fn execute_with(
             crate::project_tool::execute(database, &mut call, operation, database.origin()).await?
         }
         "lumen_notes_read" => crate::note_tool::read(&mut call).await?,
-        "lumen_notes_search" => crate::note_tool::search(&mut call).await?,
+        "lumen_memory_read" => crate::memory_retrieval::read(&mut call).await?,
+        "lumen_memory_forget" => crate::memory_tool::forget(&mut call).await?,
+        "lumen_memory_list" => {
+            crate::memory_retrieval::tool(&mut call, crate::memory_retrieval::Kind::Memory).await?
+        }
+        "lumen_notes_search" => {
+            crate::memory_retrieval::tool(&mut call, crate::memory_retrieval::Kind::Note).await?
+        }
         "lumen_notes_propose_edit" | "lumen_notes_propose_connections" => {
             crate::note_tool::propose(&mut call).await?
         }

@@ -42,13 +42,13 @@ async fn directory(path: &Path) -> Result<(), ()> {
     }
     Ok(())
 }
-async fn prepare(data: &Path, actor: Uuid, entries: &[Value]) -> Result<PathBuf, ()> {
+async fn prepare(data: &Path, actor: Uuid, kind: &str, entries: &[Value]) -> Result<PathBuf, ()> {
     let root = data.join("memory-index/accounts").join(actor.to_string());
     directory(&root).await?;
     tokio::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))
         .await
         .map_err(|_| ())?;
-    let key: String = Sha256::digest(format!("{actor}\0note").as_bytes())
+    let key: String = Sha256::digest(format!("{actor}\0{kind}").as_bytes())
         .iter()
         .map(|v| format!("{v:02x}"))
         .collect();
@@ -186,7 +186,12 @@ async fn exchange(data: &Path, request: Value) -> Result<Value, ()> {
     serde_json::from_slice(&result).map_err(|_| ())
 }
 
-pub(crate) async fn retrieve(actor: Uuid, query: &str, entries: Vec<Value>) -> (Scores, Excerpts) {
+pub(crate) async fn retrieve(
+    actor: Uuid,
+    kind: &str,
+    query: &str,
+    entries: Vec<Value>,
+) -> (Scores, Excerpts, String) {
     let Ok(data) = tokio::fs::canonicalize(
         std::env::var_os("LUMEN_DATA")
             .map(PathBuf::from)
@@ -194,13 +199,13 @@ pub(crate) async fn retrieve(actor: Uuid, query: &str, entries: Vec<Value>) -> (
     )
     .await
     else {
-        return Default::default();
+        return (Scores::new(), Excerpts::new(), "unavailable".into());
     };
     let root = data.join("memory-index/accounts").join(actor.to_string());
     let result=async {
         let home=home(&data).ok_or("not_installed")?;
-        prepare(&data,actor,&entries).await.map_err(|_|"unavailable")?;
-        let request=json!({"op":"search","home":home,"boundary":actor.to_string(),"project":"note","query":query,"entries":entries});
+        prepare(&data,actor,kind,&entries).await.map_err(|_|"unavailable")?;
+        let request=json!({"op":"search","home":home,"boundary":actor.to_string(),"project":kind,"query":query,"entries":entries});
         let result=tokio::time::timeout(Duration::from_secs(3),exchange(&data,request)).await.map_err(|_|"unavailable")?.map_err(|_|"unavailable")?;
         if !result["scores"].is_array(){return Err("unavailable");}
         Ok(result)
@@ -242,5 +247,11 @@ pub(crate) async fn retrieve(actor: Uuid, query: &str, entries: Vec<Value>) -> (
             let _ = file.persist(root.join("status.json"));
         }
     }
-    (scores, excerpts)
+    let mode = result["reason"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or_else(|| result["mode"].as_str())
+        .unwrap_or("text")
+        .to_owned();
+    (scores, excerpts, mode)
 }

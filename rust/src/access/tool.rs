@@ -67,6 +67,8 @@ impl Database {
                     | "lumen_server_translate"
                     | "lumen_notes_read"
                     | "lumen_notes_search"
+                    | "lumen_memory_list"
+                    | "lumen_memory_read"
                     | "lumen_project_read"
                     | "lumen_project_task_result"
                     | "lumen_project_task_actions"
@@ -383,6 +385,9 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         | "lumen_project_tasks"
         | "lumen_project_task_read"
         | "lumen_project_task_create" => ("projects", true, &["projects"]),
+        "lumen_memory_list" | "lumen_memory_read" | "lumen_memory_forget" => {
+            ("memory", false, &["memory_sync"])
+        }
         "lumen_notes_create" => ("memory", true, &["notes"]),
         "lumen_files_read" | "lumen_files_describe" => ("artifacts", false, &["tasks"]),
         "lumen_drive_pdf_export" => ("drive", true, &["drive"]),
