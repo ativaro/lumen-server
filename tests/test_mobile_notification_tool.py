@@ -8,6 +8,9 @@ from server import assistant_tools as tools
 from server.db import connection
 from test_auth import account
 from test_mobile_scopes import paired_mobile
+from rust_tool_fixture import drive_tools as drive_tools, receipt
+
+pytestmark = pytest.mark.usefixtures('drive_tools')
 
 
 def running_task(mobile, user):
@@ -51,7 +54,7 @@ def test_mobile_task_sends_one_owned_notification_with_delivery_intent():
 def test_mobile_task_cannot_publish_after_authority_changes(revocation):
     owner, user, mobile, device = paired_mobile()
     task = running_task(mobile, user)
-    principal = tools.principal(task)
+    tools.principal(task)
     with connection() as db:
         if revocation == 'device':
             db.execute('UPDATE devices SET revoked=true WHERE id=%s', (device,))
@@ -67,7 +70,8 @@ def test_mobile_task_cannot_publish_after_authority_changes(revocation):
             db.execute("UPDATE tasks SET lease_until=now()-interval '1 second' WHERE id=%s", (task['id'],))
     # Revoke after principal creation too: the writer must lock the live authority.
     with pytest.raises(HTTPException):
-        tools.lumen_notification_send(task, principal, uuid4(), 'result', 'Lumen test', 'Must not send')
+        args = dict(kind='result', title='Lumen test', body='Must not send')
+        tools.invoke(task, 'lumen_notification_send', args, receipt(task, 'lumen_notification_send', args))
     with connection(user['id']) as db:
         assert not db.execute('SELECT id FROM notifications WHERE user_id=%s', (user['id'],)).fetchall()
 
@@ -78,9 +82,11 @@ def test_notification_tool_cannot_use_another_task_or_a_forged_generation():
     _, foreign = account()
     principal = tools.principal(task)
     with pytest.raises(HTTPException):
-        tools.lumen_notification_send(task, {**principal, 'id': foreign['id']}, uuid4(), 'result', 'Denied', 'No foreign task')
+        args = dict(kind='result', title='Denied', body='No foreign task')
+        tools.invoke({**task, 'actor_id': foreign['id']}, 'lumen_notification_send', args, receipt(task, 'lumen_notification_send', args))
     with pytest.raises(HTTPException):
-        tools.lumen_notification_send({**task, 'generation': task['generation']+1}, principal, uuid4(), 'result', 'Denied', 'No stale task')
+        args = dict(kind='result', title='Denied', body='No stale task')
+        tools.invoke({**task, 'generation': task['generation']+1}, 'lumen_notification_send', args, receipt(task, 'lumen_notification_send', args))
     # HTTP result readers still require the real Mobile cookie proof.
     from server.jobs import get_task
     with pytest.raises(HTTPException) as denied:

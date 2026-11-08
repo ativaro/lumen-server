@@ -67,9 +67,13 @@ def lumen_notification_state(
 @server.tool()
 def lumen_notification_send(kind: str, title: str, body: str, idempotency_key: str, task_id: str | None = None) -> dict:
     """Send one requested Lumen result, question, suggestion or problem to your own inbox. Reuse the same UUID for retries/updates of this message. No approvals or actions are created. External-app messages must never be copied automatically."""
-    from .notifications import Message, send
-    return jsonable_encoder(send(Message(kind=kind, title=title, body=body), caller.get(),
-                                 'message:' + str(UUID(idempotency_key)), UUID(task_id) if task_id else None))
+    from .devices import require
+    from .rust_tools import _run
+    user = caller.get()
+    require(user, 'notifications')
+    identity = str(UUID(idempotency_key))
+    return _run('lumen_notification_send', dict(device=str(user['device_id']), name='lumen_notification_send',
+        operation_id=identity, arguments=dict(kind=kind, title=title, body=body, idempotency_key=identity, task_id=task_id)))
 
 
 @server.tool()
@@ -480,7 +484,8 @@ def lumen_server_project_task_archive(project_id:str,item_id:str,revision:int,ar
 @server.tool()
 def lumen_server_project_task_actions(project_id:str,offset:int=0)->dict:
     """Discover accessible Code tools and automations to link, with actual IDs and revisions. Follow next. Starts and grants nothing."""
-    if not 0<=offset<=5000:raise ValueError('Invalid offset')
+    if not 0<=offset<=5000:
+        raise ValueError('Invalid offset')
     return _project_call('lumen_project_task_actions',dict(project_id=str(UUID(project_id)),offset=offset))
 
 

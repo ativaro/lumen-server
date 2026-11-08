@@ -274,36 +274,6 @@ def lumen_notification_state(
 def lumen_notification_send(task, user, call_id, kind: Literal['result', 'question', 'suggestion', 'problem'],
                             title: Title, body: Annotated[str, Field(max_length=2000)]):
     """Send a requested Lumen notification, background result, clarification, relevant suggestion or problem. Uses Lumen's own inbox shared with Mobile; phone push needs delivery_mode other than inbox and eligible_mobile_devices > 0. push_pending means scheduled, never confirmed on-device display. Updates one card for this task; never automatically repeat chat replies or individual tool calls. It creates no approval and executes no other action."""
-    from .notifications import Message, publish
-    from .content import personal_owner
-    from .service_tasks import guard
-    from .desktop_app_tasks import lock
-    from .notification_delivery import settings
-    from psycopg.errors import InsufficientPrivilege
-
-    message = Message(kind=kind, title=title, body=body)
-    try:
-        with connection(user['id']) as db:
-            if user.get('device_id'):
-                fence = 'lumen_lock_mobile' if user.get('device_kind') == 'mobile' else 'lumen_lock_desktop_device'
-                for area in ('tasks', 'notifications'):
-                    db.execute('SELECT ' + fence + '(%s,%s)', (user['device_id'], area))
-            lock(db, task['id'])
-            current = guard(db, task['id'], user, task['generation'], ('running',))
-            if current['tool_device_id'] != user.get('device_id'):
-                raise HTTPException(403, 'Die Gerätefreigabe des Auftrags wurde geändert.')
-            delivery = settings(db, user)
-            # A worker proves its live task, never borrows a browser reader's cookie.
-            identity = publish(db, user['id'], personal_owner(user), message.title, message.body,
-                               kind=message.kind, key='task-message:' + str(task['id']), task_id=task['id'],
-                               origin={'kind': 'task', 'id': str(task['id'])},
-                               attention=kind in ('question', 'problem'), delivery=delivery)
-            result = {key: value for key, value in db.execute('SELECT * FROM notifications WHERE id=%s', (identity,)).fetchone().items() if key not in ('data_owner', 'owner_user_id', 'owner_project_id')}
-            result['eligible_mobile_devices'] = db.execute('SELECT count(*) AS n FROM lumen_mobile_notification_recipients()').fetchone()['n']
-            result['delivery_mode'] = delivery.modes.get(kind, 'inbox')
-            return result
-    except InsufficientPrivilege:
-        raise HTTPException(403, 'Die Gerätefreigabe für Lumen-Mitteilungen wurde entzogen.') from None
 
 
 @tool()

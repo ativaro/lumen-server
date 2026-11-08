@@ -1,10 +1,14 @@
 """Notification intent and completion are independent of reading and underlying jobs."""
 from uuid import uuid4
+import pytest
 from fastapi.testclient import TestClient
 from server.app import app
 from server.db import connection
 from server import notifications
 from test_auth import account
+from rust_tool_fixture import drive_tools as drive_tools
+
+pytestmark = pytest.mark.usefixtures('drive_tools')
 
 
 def publish(user, **fields):
@@ -65,24 +69,37 @@ def test_notification_reference_is_not_an_executable_url():
         publish(user, kind='suggestion', origin={'kind': 'file', 'id': str(uuid4()), 'url': 'javascript:run()'})
 
 
-def test_model_message_keeps_one_task_context_and_cannot_create_an_approval():
+def test_model_message_keeps_one_task_context_and_cannot_create_an_approval(drive_tools):
+    from server import mcp
+    from server.devices import token_user
     owner, user = account()
-    _, foreign = account()
+    other, _ = account()
     response = owner.post('/api/tasks', json={'prompt':'Bitte recherchiere', 'idempotency_key':str(uuid4())})
     assert response.status_code == 200
     task = response.json()
-    message = notifications.Message(kind='question', title='Welche Fassung?', body='Welche der zwei Fassungen soll ich verwenden?')
-    first = notifications.send(message, user, 'task-message:' + task['id'], task['id'])
-    assert notifications.send(message, user, 'task-message:' + task['id'], task['id'])['id'] == first['id']
+    device = owner.post('/api/devices', json={'name': 'Message client', 'capabilities': ['notifications', 'tasks']}).json()
+    marker = mcp.caller.set(token_user(device['token']))
+    key = str(uuid4())
+    try:
+        first = mcp.lumen_notification_send('question', 'Welche Fassung?', 'Welche der zwei Fassungen soll ich verwenden?', key, task['id'])
+        assert mcp.lumen_notification_send('question', 'Welche Fassung?', 'Welche der zwei Fassungen soll ich verwenden?', key, task['id'])['id'] == first['id']
+    finally:
+        mcp.caller.reset(marker)
     draft = owner.get('/api/notifications/' + str(first['id']) + '/context').json()
     assert draft['parent_id'] == task['id'] and draft['origin'] == {'kind':'task','id':task['id']}
     import pytest
     from fastapi import HTTPException
-    with pytest.raises(HTTPException) as denied:
-        notifications.send(message, foreign, 'foreign', task['id'])
-    assert denied.value.status_code in (403, 404)
-    with pytest.raises(ValueError):
-        notifications.Message(kind='decision', title='Ausführen', body='Keine echte Freigabeanfrage vorhanden.')
+    foreign = other.post('/api/devices', json={'name': 'Other message client', 'capabilities': ['notifications', 'tasks']}).json()
+    marker = mcp.caller.set(token_user(foreign['token']))
+    try:
+        with pytest.raises(HTTPException) as denied:
+            mcp.lumen_notification_send('question', 'Welche Fassung?', 'No foreign task', str(uuid4()), task['id'])
+        assert denied.value.status_code in (403, 404)
+        with pytest.raises(HTTPException) as invalid:
+            mcp.lumen_notification_send('decision', 'Ausführen', 'Keine echte Freigabeanfrage vorhanden.', str(uuid4()))
+        assert invalid.value.status_code == 422
+    finally:
+        mcp.caller.reset(marker)
 
 
 def test_feed_searches_older_owned_messages_and_pages_updated_incidents():
@@ -90,7 +107,8 @@ def test_feed_searches_older_owned_messages_and_pages_updated_incidents():
     other,_=account()
     with connection(user['id']) as db:
         old=notifications.publish(db,user['id'],user['data_owner'],'Ältester Fund','gesuchtes Unikat',key='old')
-        for i in range(103):notifications.publish(db,user['id'],user['data_owner'],f'Neu {i}',key='new:'+str(i))
+        for i in range(103):
+            notifications.publish(db,user['id'],user['data_owner'],f'Neu {i}',key='new:'+str(i))
     page=owner.get('/api/notifications/feed').json()
     assert len(page['items'])==100 and page['next']
     tail=owner.get('/api/notifications/feed',params={'cursor':page['next']}).json()

@@ -69,13 +69,6 @@ def publish(db, user_id, storage, title, body='', *, kind: Kind = 'message', key
     return identity
 
 
-class Message(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-    kind: Literal['result', 'question', 'suggestion', 'problem']
-    title: str = Field(min_length=1, max_length=300)
-    body: str = Field(max_length=2000)
-
-
 def owned(db, identity, user, lock=False):
     if not 1 <= identity <= 9223372036854775807:
         raise HTTPException(422, 'Ungültige Meldungskennung.')
@@ -84,20 +77,6 @@ def owned(db, identity, user, lock=False):
     if not row:
         raise HTTPException(404, 'Meldung nicht gefunden.')
     return row
-
-
-def send(body, user, key, task_id=None):
-    authorize(user)
-    reference = None
-    if task_id:
-        from .jobs import get_task
-        get_task(task_id, user)
-        reference = {'kind': 'task', 'id': str(task_id)}
-    with connection(user['id']) as db:
-        identity = publish(db, user['id'], personal_owner(user), body.title, body.body,
-                           kind=body.kind, key=key, task_id=task_id, origin=reference,
-                           attention=body.kind in ('question', 'problem'))
-        return {key: value for key, value in db.execute('SELECT * FROM notifications WHERE id=%s', (identity,)).fetchone().items() if key not in ('data_owner', 'owner_user_id', 'owner_project_id')}
 
 
 class Preferences(BaseModel):

@@ -1,17 +1,24 @@
 from uuid import uuid4
+import pytest
+from rust_tool_fixture import drive_tools as drive_tools
 from server import notifications, service_access
 from server.db import connection
 from test_auth import account
 from test_service_access import setup_service, SECRET
 from test_mobile_push_reconnect import connect
 
+pytestmark = pytest.mark.usefixtures('drive_tools')
+
 
 def question(owner, user):
     task = owner.post('/api/tasks', json={'prompt':'Welche Fassung?', 'idempotency_key':str(uuid4())}).json()
     with connection() as db:
         db.execute("UPDATE tasks SET state='completed',result='Welche Fassung soll ich verwenden?' WHERE id=%s", (task['id'],))
-    row = notifications.send(notifications.Message(kind='question', title='Welche Fassung?', body='Entwurf oder Finale?'),
-                             user, 'question:' + task['id'], task['id'])
+    with connection(user['id']) as db:
+        identity = notifications.publish(db, user['id'], user['data_owner'], 'Welche Fassung?', 'Entwurf oder Finale?',
+                                         kind='question', key='question:' + task['id'], task_id=task['id'],
+                                         origin={'kind': 'task', 'id': task['id']}, attention=True)
+        row = notifications.owned(db, identity, user)
     return task, row
 
 

@@ -206,6 +206,7 @@ async fn execute_with(
             .map(|value| (value, limit));
     }
     let result = match call.name.as_str() {
+        "lumen_notification_send" => crate::notification_tool::send(database, &mut call).await?,
         "lumen_inbox_tasks" => crate::inbox_task_tool::list(database, &mut call).await?,
         "lumen_inbox_contacts"
         | "lumen_inbox_contact_save"

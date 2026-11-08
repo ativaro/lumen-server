@@ -164,6 +164,7 @@ pub(crate) async fn schedule(
 }
 
 pub(crate) struct Notice<'a> {
+    pub task_id: Option<uuid::Uuid>,
     pub title: &'a str,
     pub body: &'a str,
     pub kind: &'a str,
@@ -194,8 +195,8 @@ pub(crate) async fn publish(
     }
     let user = tx.session.id;
     let owner = crate::file_upload::Owner(user, None);
-    let id:Option<i64>=sqlx::query_scalar("INSERT INTO notifications(user_id,data_owner,title,body,kind,source_key,origin,attention,visible_after) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,$6,$7,$8,$9::text::timestamptz) ON CONFLICT(user_id,source_key) WHERE source_key IS NOT NULL DO UPDATE SET title=excluded.title,body=excluded.body,kind=excluded.kind,task_id=excluded.task_id,origin=excluded.origin,attention=excluded.attention,proactive=excluded.proactive,visible_after=excluded.visible_after,updated=clock_timestamp(),read=false,archived=false,resolved=false,snoozed_until=NULL WHERE ROW(notifications.title,notifications.body,notifications.kind,notifications.origin,notifications.attention,notifications.task_id,notifications.proactive) IS DISTINCT FROM ROW(excluded.title,excluded.body,excluded.kind,excluded.origin,excluded.attention,excluded.task_id,excluded.proactive) RETURNING id")
-        .bind(user).bind(owner.sql()).bind(notice.title).bind(notice.body).bind(notice.kind).bind(notice.key).bind(Json(notice.origin)).bind(notice.attention).bind(notice.visible.to_string()).fetch_optional(tx.connection()).await?;
+    let id:Option<i64>=sqlx::query_scalar("INSERT INTO notifications(user_id,data_owner,title,body,kind,source_key,origin,attention,visible_after,task_id) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,$6,$7,$8,$9::text::timestamptz,$10) ON CONFLICT(user_id,source_key) WHERE source_key IS NOT NULL DO UPDATE SET title=excluded.title,body=excluded.body,kind=excluded.kind,task_id=excluded.task_id,origin=excluded.origin,attention=excluded.attention,proactive=excluded.proactive,visible_after=excluded.visible_after,updated=clock_timestamp(),read=false,archived=false,resolved=false,snoozed_until=NULL WHERE ROW(notifications.title,notifications.body,notifications.kind,notifications.origin,notifications.attention,notifications.task_id,notifications.proactive) IS DISTINCT FROM ROW(excluded.title,excluded.body,excluded.kind,excluded.origin,excluded.attention,excluded.task_id,excluded.proactive) RETURNING id")
+        .bind(user).bind(owner.sql()).bind(notice.title).bind(notice.body).bind(notice.kind).bind(notice.key).bind(Json(notice.origin)).bind(notice.attention).bind(notice.visible.to_string()).bind(notice.task_id).fetch_optional(tx.connection()).await?;
     if let Some(id) = id {
         schedule(tx, id, notice.kind, notice.visible, prefs).await?;
         crate::drive_edit::event(

@@ -41,7 +41,8 @@ impl Database {
         let permitted = if writing {
             matches!(
                 name.as_str(),
-                "lumen_project_task_update"
+                "lumen_notification_send"
+                    | "lumen_project_task_update"
                     | "lumen_inbox_contact_save"
                     | "lumen_inbox_contact_archive"
                     | "lumen_inbox_calendar_propose"
@@ -126,7 +127,8 @@ impl Database {
             areas,
             !matches!(
                 name.as_str(),
-                "lumen_inbox_calendars"
+                "lumen_notification_send"
+                    | "lumen_inbox_calendars"
                     | "lumen_inbox_read"
                     | "lumen_inbox_contacts"
                     | "lumen_inbox_recipients"
@@ -416,6 +418,7 @@ impl ToolCall {
 
 fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static str]), ApiError> {
     Ok(match tool {
+        "lumen_notification_send" => ("notifications", true, &["notifications"]),
         "lumen_tasks_list" => ("tasks", false, &["tasks"]),
         "lumen_observations_list"
         | "lumen_observation_read"

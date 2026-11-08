@@ -131,6 +131,7 @@ pub(crate) async fn apply(
         let notice = notification_delivery::publish(
             tx,
             notification_delivery::Notice {
+                task_id: None,
                 title: item["title"].as_str().ok_or_else(invalid)?,
                 body: collection["title"].as_str().ok_or_else(invalid)?,
                 kind: "reminder",

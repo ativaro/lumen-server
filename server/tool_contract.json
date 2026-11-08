@@ -3704,7 +3704,7 @@
       "private": true,
       "writes": true,
       "external": false,
-      "native": false,
+      "native": true,
       "description": "Send a requested Lumen notification, background result, clarification, relevant suggestion or problem. Uses Lumen's own inbox shared with Mobile; phone push needs delivery_mode other than inbox and eligible_mobile_devices > 0. push_pending means scheduled, never confirmed on-device display. Updates one card for this task; never automatically repeat chat replies or individual tool calls. It creates no approval and executes no other action.",
       "inputSchema": {
         "additionalProperties": false,
