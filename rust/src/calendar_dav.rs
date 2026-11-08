@@ -137,19 +137,52 @@ pub(crate) struct Client {
     http: reqwest::Client,
     authorization: String,
 }
+fn origin(target: &Value) -> Result<String, ApiError> {
+    let host = target["host"].as_str().ok_or_else(invalid)?;
+    let port = target["port"]
+        .as_u64()
+        .filter(|n| *n > 0 && *n <= 65535)
+        .ok_or_else(invalid)?;
+    let host = if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host.to_owned()
+    };
+    Ok(format!("https://{host}:{port}"))
+}
+pub(crate) fn resource_path(target: &Value, value: &str) -> Result<String, ApiError> {
+    let base = reqwest::Url::parse(&format!("{}/", origin(target)?)).map_err(|_| invalid())?;
+    checked_path(&base, value)
+}
+fn checked_path(base: &reqwest::Url, value: &str) -> Result<String, ApiError> {
+    if value.is_empty() || value.len() > 2000 {
+        return Err(invalid());
+    }
+    let decoded = percent_encoding::percent_decode_str(value)
+        .decode_utf8()
+        .map_err(|_| invalid())?;
+    if decoded
+        .chars()
+        .any(|c| c < ' ' || c == '\u{7f}' || c == '\\')
+        || decoded.split('/').any(|p| p == "." || p == "..")
+    {
+        return Err(invalid());
+    }
+    let url = base.join(value).map_err(|_| invalid())?;
+    if url.origin() != base.origin()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(invalid());
+    }
+    Ok(url.path().to_owned())
+}
 impl Client {
     pub async fn new(target: &Value, cfg: &Value) -> Result<Self, ApiError> {
         let host = target["host"].as_str().ok_or_else(invalid)?;
-        let port = target["port"]
-            .as_u64()
-            .filter(|n| *n > 0 && *n <= 65535)
-            .ok_or_else(invalid)?;
-        let authority = if host.contains(':') {
-            format!("[{host}]")
-        } else {
-            host.to_owned()
-        };
-        let origin = format!("https://{authority}:{port}");
+        let origin = origin(target)?;
         let (base, addresses) =
             crate::service_config::target(&format!("{origin}/"), &origin, false).await?;
         let username = cfg["username"]
@@ -187,29 +220,7 @@ impl Client {
         })
     }
     fn path(&self, value: &str) -> Result<String, ApiError> {
-        if value.is_empty() || value.len() > 2000 {
-            return Err(invalid());
-        }
-        let decoded = percent_encoding::percent_decode_str(value)
-            .decode_utf8()
-            .map_err(|_| invalid())?;
-        if decoded
-            .chars()
-            .any(|c| c < ' ' || c == '\u{7f}' || c == '\\')
-            || decoded.split('/').any(|p| p == "." || p == "..")
-        {
-            return Err(invalid());
-        }
-        let url = self.base.join(value).map_err(|_| invalid())?;
-        if url.origin() != self.base.origin()
-            || url.query().is_some()
-            || url.fragment().is_some()
-            || !url.username().is_empty()
-            || url.password().is_some()
-        {
-            return Err(invalid());
-        }
-        Ok(url.path().to_owned())
+        checked_path(&self.base, value)
     }
     async fn properties(
         &self,

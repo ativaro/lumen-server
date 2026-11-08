@@ -10,62 +10,27 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::types::Json as SqlJson;
 use uuid::Uuid;
 static IO: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 pub(crate) async fn state(
     tx: &mut RequestTransaction,
     id: Uuid,
 ) -> Result<(Value, Value, Value), ApiError> {
-    sqlx::query("SELECT lumen_lock_inbox_task($1)")
-        .bind(crate::task_read::device(tx))
-        .execute(tx.connection())
-        .await
-        .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
-    let row:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(a)||jsonb_build_object('data_owner',lumen_data_key(a.data_owner)) FROM calendar_accounts a WHERE id=$1 AND user_id=lumen_uid() AND NOT revoked FOR SHARE").bind(id).fetch_optional(tx.connection()).await?;
-    let row = row
-        .ok_or(ApiError(
-            StatusCode::NOT_FOUND,
-            "Kalenderkonto nicht gefunden.",
-        ))?
-        .0;
-    let cfg = crate::service_config::decrypt(row["config_cipher"].as_str().ok_or_else(invalid)?)?;
-    if ["id", "user_id", "data_owner", "target_id", "path"]
-        .iter()
-        .any(|k| cfg[k] != row[k])
-    {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            "Die Zuordnung dieses Kalenderkontos ist ungültig.",
-        ));
-    }
-    if let Some(provider) = row["provider"].as_str().filter(|v| !v.is_empty()) {
-        if !matches!(provider, "google" | "microsoft")
-            || cfg["provider"] != provider
-            || cfg["subject"] != row["oauth_subject"]
-        {
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                "Die Kalender-Anbieteridentität stimmt nicht überein.",
-            ));
-        }
-        return Ok((row, cfg, Value::Null));
-    }
-    sqlx::query("RESET ROLE").execute(tx.connection()).await?;
-    let target:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(t) FROM mail_targets t WHERE id=$1 AND protocol='caldav' AND NOT revoked FOR SHARE").bind(row["target_id"].as_str().and_then(|s|s.parse::<Uuid>().ok()).ok_or_else(invalid)?).fetch_optional(tx.connection()).await?;
-    sqlx::query("SET LOCAL ROLE lumen_app")
-        .execute(tx.connection())
-        .await?;
-    Ok((
-        row,
-        cfg,
-        target
-            .ok_or(ApiError(
-                StatusCode::FORBIDDEN,
-                "Dieses Kalenderziel ist nicht freigegeben.",
-            ))?
-            .0,
-    ))
+    let row = crate::calendar_accounts::owned(tx, id).await?;
+    let cfg = crate::calendar_accounts::credentials(&row)?;
+    let target = if row["provider"].as_str().is_some_and(|p| !p.is_empty()) {
+        Value::Null
+    } else {
+        crate::calendar_accounts::target(
+            tx,
+            row["target_id"]
+                .as_str()
+                .and_then(|v| v.parse().ok())
+                .ok_or_else(invalid)?,
+        )
+        .await?
+    };
+    Ok((row, cfg, target))
 }
 #[derive(Deserialize)]
 pub(crate) struct Window {

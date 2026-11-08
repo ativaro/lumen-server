@@ -1,5 +1,6 @@
 pub mod access;
 pub mod api;
+mod calendar_accounts;
 mod calendar_dav;
 mod calendar_events;
 mod calendar_ical;

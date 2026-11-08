@@ -653,6 +653,30 @@ pub fn router(database: Database) -> Router {
                 .head(not_allowed),
         )
         .route(
+            "/api/calendar/accounts",
+            get(crate::calendar_accounts::list)
+                .post(crate::calendar_accounts::create)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/calendar/accounts/{identity}",
+            axum::routing::delete(crate::calendar_accounts::revoke),
+        )
+        .route(
+            "/api/calendar/accounts/{identity}/settings",
+            get(crate::calendar_accounts::settings)
+                .patch(crate::calendar_accounts::edit)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/calendar/accounts/{identity}/check",
+            axum::routing::post(crate::calendar_accounts::check),
+        )
+        .route(
+            "/api/calendar/accounts/{identity}/sync",
+            axum::routing::post(crate::calendar_accounts::sync),
+        )
+        .route(
             "/api/calendar/local/{identity}",
             axum::routing::put(crate::calendar_shared::edit),
         )
