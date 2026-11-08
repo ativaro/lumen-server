@@ -130,6 +130,49 @@ async fn project_state(tx: &mut RequestTransaction, id: Uuid) -> Result<String, 
         .ok_or_else(invalid)
 }
 
+pub(crate) async fn local_source(
+    tx: &mut RequestTransaction,
+    source: &Value,
+    principal: Principal,
+) -> Result<(), ApiError> {
+    let chosen = &source["trigger"];
+    match chosen["kind"].as_str() {
+        Some("note") => {
+            if source["ref"]["kind"] != "note" {
+                return Err(changed());
+            }
+            if !chosen["project_id"].is_null() {
+                let project = identity(&chosen["project_id"])?;
+                principal.area(tx, "projects").await?;
+                crate::project_collections::current(tx, project).await?;
+                let linked:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project_collection_links WHERE project_id=$1 AND kind='note' AND resource_id=$2)").bind(project).bind(identity(&source["ref"]["id"])?).fetch_one(tx.connection()).await?;
+                if !linked {
+                    return Err(changed());
+                }
+            } else if chosen["event"] == "created" {
+                return Err(changed());
+            }
+        }
+        Some("folder") => {
+            if source["kind"] != "file" || source["ref"]["kind"] != "file" {
+                return Err(changed());
+            }
+            principal.area(tx, "drive").await?;
+            folder(tx, source).await?;
+        }
+        Some("file") if source["kind"] != "file" || source["ref"]["kind"] != "file" => {
+            return Err(changed());
+        }
+        Some("project") if source["kind"] != "project" => return Err(changed()),
+        Some("clock") => {
+            jiff::tz::TimeZone::get(chosen["timezone"].as_str().unwrap_or("Europe/Zurich"))
+                .map_err(|_| invalid())?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 async fn event_source(
     db: &Database,
     tx: &mut RequestTransaction,
@@ -164,20 +207,7 @@ async fn event_source(
             }
         }
         Some("note") => {
-            if source["ref"]["kind"] != "note" {
-                return Err(changed());
-            }
-            if !chosen["project_id"].is_null() {
-                let project = identity(&chosen["project_id"])?;
-                principal.area(tx, "projects").await?;
-                crate::project_collections::current(tx, project).await?;
-                let linked:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project_collection_links WHERE project_id=$1 AND kind='note' AND resource_id=$2)").bind(project).bind(identity(&source["ref"]["id"])?).fetch_one(tx.connection()).await?;
-                if !linked {
-                    return Err(changed());
-                }
-            } else if chosen["event"] == "created" {
-                return Err(changed());
-            }
+            local_source(tx, source, principal).await?;
             if !proof.is_null() {
                 return Err(changed());
             }

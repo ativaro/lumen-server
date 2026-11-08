@@ -16,12 +16,16 @@ pub(crate) fn initial(plan: &Value, input: &str) -> Result<Value, ApiError> {
     if !matches!(
         source["kind"].as_str(),
         Some("text" | "message" | "calendar" | "file" | "project")
-    ) || source.get("trigger").is_some()
-    {
+    ) || source.get("trigger").is_some_and(|v| {
+        !matches!(
+            v["kind"].as_str(),
+            Some("note" | "folder" | "file" | "project" | "clock")
+        )
+    }) {
         return Err(invalid());
     }
     for (key, value) in source.as_object().ok_or_else(invalid)? {
-        if key == "blocks" {
+        if key == "blocks" || key == "trigger" {
             continue;
         }
         if key == "kind"
@@ -176,7 +180,7 @@ pub(crate) async fn advance(
         let mut output=previous.clone();
         match node["kind"].as_str().ok_or_else(invalid)?{
             "manual"=>{
-                let source=crate::code_plan::config(&node)?;let now=jiff::Zoned::now().with_time_zone(jiff::tz::TimeZone::get("Europe/Zurich").map_err(|_|invalid())?);
+                let source=crate::code_plan::config(&node)?;let now=jiff::Zoned::now().with_time_zone(jiff::tz::TimeZone::get(source["trigger"]["timezone"].as_str().unwrap_or("Europe/Zurich")).map_err(|_|invalid())?);
                 output=json!({"weekday":now.weekday().to_monday_zero_offset(),"hour":now.hour(),"success":true});
                 for key in ["text","sender","recipient","subject","attachment_names","has_attachment"]{if let Some(v)=source.get(key){output[key]=v.clone();}}
                 if source.get("blocks").is_some(){
@@ -254,6 +258,13 @@ pub(crate) async fn advance(
                 if task["state"]!="completed"{return Ok(None);}
                 let result=ai_result(task["result"].as_str().unwrap_or(""),node["kind"]=="ai_check")?;
                 for (key,value) in result.as_object().ok_or_else(invalid)?{output[key]=value.clone();}
+            }
+            "if_pdf"=>{
+                let pdf=previous["extension"]=="pdf";output["branch"]=json!(if pdf {"Dann"}else{"Sonst"});
+                if !pdf {
+                    let total=run["value"]["steps"].as_array().ok_or_else(invalid)?.len();
+                    for i in cursor+1..total {if run["value"]["plan"]["nodes"][i]["kind"]=="notify" {break;}run["value"]["steps"][i]["state"]=json!("skipped");run["value"]["steps"][i]["error"]=json!("Sonst-Pfad");}
+                }
             }
             "condition"|"choose"=>output=crate::code_tree::route(&mut run,&node,&previous)?,
             "for_each"=>output=crate::code_tree::enter(&mut run,&node,&previous)?,
@@ -422,6 +433,15 @@ pub(crate) async fn capture(
     proof: &CodeTask,
 ) -> Result<(), ApiError> {
     let source = crate::code_plan::config(&value["plan"]["nodes"][0])?;
+    crate::code_workflow::local_source(
+        tx,
+        &source,
+        crate::code_content::Principal {
+            device: crate::task_read::device(tx),
+            bound: proof.device.is_some(),
+        },
+    )
+    .await?;
     if source["kind"] == "project" {
         let id = project_id(&source)?;
         value["project_events"] = json!({id.to_string():project_event(tx,id).await?});
@@ -457,6 +477,15 @@ pub(crate) async fn guard(
     }
     crate::code_plan::labels_with_contents(tx, &plan, proof, run["value"].get("contents")).await?;
     let source = crate::code_plan::config(&plan["nodes"][0])?;
+    crate::code_workflow::local_source(
+        tx,
+        &source,
+        crate::code_content::Principal {
+            device: crate::task_read::device(tx),
+            bound: proof.device.is_some(),
+        },
+    )
+    .await?;
     if source["kind"] == "project" {
         let id = project_id(&source)?;
         if run["value"]["project_events"][id.to_string()] != project_event(tx, id).await?

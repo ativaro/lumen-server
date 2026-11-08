@@ -729,3 +729,58 @@ def test_native_block_project_snapshot_survives_only_its_own_task_write(rust_ser
         run=r.json()['run'];assert run['state']!='failed',[s['error'] for s in run['value']['steps'] if s['error']]
     assert run['state']=='completed'
     with connection(user['id']) as db:assert 'Keep this selected input' in db.execute("SELECT notes FROM project_items WHERE title='Synthetic' AND project_id=%s",(project,)).fetchone()['notes']
+
+
+@pytest.mark.parametrize('trigger_kind',['folder','note'])
+def test_native_typed_local_trigger_keeps_selected_source(reader,trigger_kind):
+    import json
+    from test_code_block_v3 import plan,node
+    rust=reader[0];owner,user=account();project=collection(owner)['id'];item=task(owner,project)
+    if trigger_kind=='folder':
+        from test_code_folder_triggers import folder,upload,source
+        target=folder(owner,'Watched');document=upload(owner,target,text=b'Selected input')
+        selected=source(target,document)
+    else:
+        document=owner.post('/api/documents',json={'title':'Selected note','body':'Selected input','ai_allowed':True}).json()
+        selected={'kind':'file','ref':{'id':document['id'],'kind':'note','revision':document['revision']},'trigger':{'kind':'note','event':'changed'}}
+    definition=plan(selected,node('notify'))
+    entry=owner.post('/api/code-library',json={'kind':'automation','title':'Local event','definition':{'flow':json.dumps(definition)}}).json()
+    item=edit(owner,project,item,code_entry_id=entry['id'],code_revision=entry['revision']).json()
+    path=f'/api/project-collections/{project}/tasks/{item["id"]}/action'
+    r=rust.post(path,headers=auth(owner),json={'revision':item['revision'],'request_id':str(uuid4())});assert r.status_code==200,r.text
+    run=r.json()['run']
+    r=rust.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'next'});assert r.status_code==200,r.text
+    run=r.json()['run'];assert run['value']['text']=='Selected input'
+    if trigger_kind=='folder':
+        elsewhere=folder(owner,'Elsewhere')
+        owner.patch('/api/files/'+document['id'],json={**{k:document[k] for k in ('name','revision','trashed')},'folder_id':elsewhere['id']}).raise_for_status()
+    else:
+        with connection() as db:db.execute('UPDATE documents SET ai_allowed=false,ai_override=false WHERE id=%s',(document['id'],))
+    r=rust.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'next'})
+    assert r.status_code in (403,404,409),r.text
+    assert rust.get(path,headers=auth(owner)).json()['run']['value']['redacted'] is True
+
+
+@pytest.mark.parametrize('is_pdf',[False,True])
+def test_native_typed_pdf_branch_uses_actual_file_kind(reader,is_pdf):
+    import json
+    from test_code_block_v3 import plan,node
+    from test_resource_text import pdf
+    rust=reader[0];owner,user=account();project=collection(owner)['id'];item=task(owner,project)
+    content=('source.pdf',pdf('Verified invoice 936'),'application/pdf') if is_pdf else ('source.txt',b'Plain input','text/plain')
+    file=owner.post('/api/files',files={'file':content}).json()
+    source={'kind':'file','ref':{'id':file['id'],'kind':'file','revision':file['version']}}
+    definition=plan(source,node('if_pdf'),node('save_note','PDF branch result'),node('notify'))
+    entry=owner.post('/api/code-library',json={'kind':'automation','title':'Actual PDF branch','definition':{'flow':json.dumps(definition)}}).json()
+    item=edit(owner,project,item,code_entry_id=entry['id'],code_revision=entry['revision']).json()
+    path=f'/api/project-collections/{project}/tasks/{item["id"]}/action'
+    response=rust.post(path,headers=auth(owner),json={'revision':item['revision'],'request_id':str(uuid4())});assert response.status_code==200,response.text
+    run=response.json()['run']
+    for _ in range(4 if is_pdf else 3):
+        response=rust.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'next'});assert response.status_code==200,response.text
+        run=response.json()['run'];assert run['state']!='failed',[s['error'] for s in run['value']['steps'] if s['error']]
+    assert run['state']=='completed'
+    with connection(user['id']) as db:
+        notes=db.execute("SELECT body FROM documents WHERE title='PDF branch result'").fetchall()
+        assert len(notes)==int(is_pdf)
+        if is_pdf:assert 'Verified invoice 936' in notes[0]['body']
