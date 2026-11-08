@@ -181,6 +181,23 @@ async fn source_area(tx: &mut RequestTransaction, area: &str) -> Result<(), ApiE
     if matches!(tx.session.device, Device::Browser | Device::Worker) {
         return Ok(());
     }
+    if let Device::Desktop { id, ref app } = tx.session.device {
+        if app != "code" {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Diese Gerätefähigkeit ist nicht freigegeben.",
+            ));
+        }
+        sqlx::query("SELECT lumen_lock_code_area($1,$2)")
+            .bind(id)
+            .bind(if area == "notes" { "memory" } else { area })
+            .execute(tx.connection())
+            .await
+            .map_err(|e| {
+                crate::task_read::policy(e, "Diese Gerätefähigkeit ist nicht freigegeben.")
+            })?;
+        return Ok(());
+    }
     if !tx.session.capabilities.iter().any(|v| v == area) {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
@@ -399,6 +416,129 @@ struct Enabled {
     revision: i64,
 }
 
+fn source_config(row: &Value) -> Result<Routine, ApiError> {
+    let refs = row["service_refs"].as_array().ok_or_else(invalid)?;
+    Ok(Routine {
+        kind: row["kind"].as_str().ok_or_else(invalid)?.into(),
+        source_ids: serde_json::from_value(row["source_ids"].clone()).map_err(|_| invalid())?,
+        service_ids: refs
+            .iter()
+            .map(|r| {
+                r["id"]
+                    .as_str()
+                    .and_then(|v| v.parse().ok())
+                    .ok_or_else(invalid)
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        ..Routine::default()
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ManualRun {
+    revision: i32,
+    idempotency_key: Uuid,
+}
+
+pub(crate) async fn manual_run(
+    State(db): State<Database>,
+    Path(id): Path<Uuid>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let (headers, value, _slot) =
+        crate::notes::input(&db, request, 4096, Some(Scope::Area("code")), "code").await?;
+    let body: ManualRun = serde_json::from_value(value).map_err(|_| invalid())?;
+    if body.revision < 1 {
+        return Err(invalid());
+    }
+    let mut tx = db
+        .begin(&headers, &Method::POST, Scope::Area("code"))
+        .await?;
+    let device = crate::task_read::device(&tx).ok_or(ApiError(
+        StatusCode::FORBIDDEN,
+        "Die ursprüngliche Code-Gerätefreigabe ist nicht mehr gültig.",
+    ))?;
+    let version: i32 = sqlx::query_scalar("SELECT lumen_lock_code_workflow_device($1,NULL)")
+        .bind(device)
+        .fetch_one(tx.connection())
+        .await
+        .map_err(|e| {
+            crate::task_read::policy(
+                e,
+                "Die ursprüngliche Code-Gerätefreigabe ist nicht mehr gültig.",
+            )
+        })?;
+    let (row, owner) = writable(&mut tx, id).await?;
+    if row["user_id"] != json!(tx.session.id) {
+        return Err(missing());
+    }
+    if row["revision"] != body.revision {
+        return Err(changed());
+    }
+    if !row["project_item_id"].is_null()
+        || row["watch_project"] == true
+        || row["code_plan"].as_object().is_none_or(|v| !v.is_empty())
+    {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Diesen Ablauf direkt in Code öffnen.",
+        ));
+    }
+    let destination = crate::file_upload::Owner(tx.session.id, None);
+    crate::task_create::lock_submission(&mut tx, &destination).await?;
+    let config = source_config(&row)?;
+    if sources(&mut tx, &config, &owner).await? != row["service_refs"] {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Dienstfreigaben wurden geändert.",
+        ));
+    }
+    let principal = crate::code_content::Principal {
+        device: Some(device),
+        bound: true,
+    };
+    if config.kind == "backup_check" {
+        principal.area(&mut tx, "backup").await?;
+    }
+    if config.kind == "household_check" {
+        principal.area(&mut tx, "household").await?;
+    }
+    let key = format!(
+        "cr:{}:{}:{}",
+        device.simple(),
+        version,
+        body.idempotency_key.simple()
+    );
+    let previous: Option<SqlJson<Value>> = sqlx::query_scalar(
+        "SELECT to_jsonb(t) FROM tasks t WHERE actor_id=lumen_uid() AND idempotency_key=$1",
+    )
+    .bind(&key)
+    .fetch_optional(tx.connection())
+    .await?;
+    let task = if let Some(previous) = previous {
+        if previous.0["routine_id"] != json!(id) || previous.0["routine_revision"] != body.revision
+        {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Durchlauf-ID wurde bereits anders verwendet.",
+            ));
+        }
+        previous.0
+    } else {
+        let task = crate::task_create::routine(&mut tx, &row, &key, db.origin()).await?;
+        sqlx::query_scalar::<_, SqlJson<Value>>("SELECT to_jsonb(t) FROM tasks t WHERE id=$1")
+            .bind(task)
+            .fetch_one(tx.connection())
+            .await?
+            .0
+    };
+    crate::task_control::code_run(&db, &mut tx, &task).await?;
+    let result = crate::task_api::public(task, db.origin());
+    tx.commit().await?;
+    Ok(Json(result))
+}
+
 pub(crate) async fn enable(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
@@ -439,22 +579,7 @@ async fn enable_value(
                 "Der Code-Eintrag liegt im Papierkorb. Zuerst wiederherstellen.",
             ));
         }
-        let refs = row["service_refs"].as_array().ok_or_else(invalid)?;
-        let service_ids = refs
-            .iter()
-            .map(|r| {
-                r["id"]
-                    .as_str()
-                    .and_then(|v| v.parse().ok())
-                    .ok_or_else(invalid)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let cfg = Routine {
-            kind: row["kind"].as_str().ok_or_else(invalid)?.into(),
-            source_ids: serde_json::from_value(row["source_ids"].clone()).map_err(|_| invalid())?,
-            service_ids,
-            ..Routine::default()
-        };
+        let cfg = source_config(&row)?;
         if sources(tx, &cfg, &owner).await? != row["service_refs"] {
             return Err(ApiError(
                 StatusCode::CONFLICT,

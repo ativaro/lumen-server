@@ -63,47 +63,7 @@ async fn routine(
     {
         return Err(denied());
     }
-    if let Some(key) = task["idempotency_key"]
-        .as_str()
-        .filter(|k| k.starts_with("cr:"))
-    {
-        let parts = key.split(':').collect::<Vec<_>>();
-        if parts.len() != 4 {
-            return Err(denied());
-        }
-        let device = parts[1].parse::<Uuid>().map_err(|_| denied())?;
-        let version = parts[2]
-            .parse::<i32>()
-            .ok()
-            .filter(|v| *v > 0)
-            .ok_or_else(denied)?;
-        parts[3].parse::<Uuid>().map_err(|_| denied())?;
-        if task["tool_device_id"] != json!(device)
-            || task["manual_run"] != true
-            || !row["code_plan"].is_null()
-            || task["prompt"]
-                != if row["prompt"].as_str().is_some_and(|s| !s.is_empty()) {
-                    row["prompt"].clone()
-                } else {
-                    row["name"].clone()
-                }
-            || task["context_ids"] != row["source_ids"]
-            || task["service_refs"] != row["service_refs"]
-            || task["tools_enabled"] == true
-            || !task["parent_id"].is_null()
-            || task["attachments"].as_array().is_none_or(|v| !v.is_empty())
-            || !task["media_file"].is_null()
-            || !task["photo_import_id"].is_null()
-        {
-            return Err(denied());
-        }
-        sqlx::query("SELECT lumen_lock_code_workflow_device($1,$2)")
-            .bind(device)
-            .bind(version)
-            .execute(tx.connection())
-            .await
-            .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
-    }
+    crate::task_control::manual(tx, task).await?;
     Ok(())
 }
 
@@ -131,7 +91,7 @@ async fn check(
     tx: &mut RequestTransaction,
 ) -> Result<(Value, Value, Option<Arc<grants::Grant>>), ApiError> {
     let task:Option<Json<Value>>=sqlx::query_scalar(r#"SELECT jsonb_build_object(
-        'id',id,'data_owner',lumen_data_key(data_owner),'generation',generation,'state',state,'live',lease_until>clock_timestamp(),
+        'id',id,'actor_id',actor_id,'data_owner',lumen_data_key(data_owner),'generation',generation,'state',state,'live',lease_until>clock_timestamp(),
         'kind',kind,'target',target,'tools_enabled',tools_enabled,'service_refs',service_refs,'routine_id',routine_id,
         'routine_revision',routine_revision,'manual_run',manual_run,'idempotency_key',idempotency_key,'tool_device_id',tool_device_id,
         'parent_id',parent_id,'rerun_of',rerun_of,'context_ids',context_ids,'attachments',attachments,'media_file',media_file,'photo_import_id',photo_import_id,

@@ -336,7 +336,22 @@ async fn submit(
     attachments: &Value,
 ) -> Result<Uuid, ApiError> {
     let owner = owner(tx, intent, origin).await?;
-    submit_to(tx, intent, origin, attachments, owner, false, None).await
+    submit_to(
+        tx,
+        intent,
+        origin,
+        attachments,
+        owner,
+        false,
+        Admission::Conversation,
+    )
+    .await
+}
+
+enum Admission {
+    Conversation,
+    Inbox(Uuid),
+    Routine,
 }
 
 async fn submit_to(
@@ -346,14 +361,16 @@ async fn submit_to(
     attachments: &Value,
     owner: Owner,
     retained: bool,
-    inbox_source: Option<Uuid>,
+    admission: Admission,
 ) -> Result<Uuid, ApiError> {
     let actor = tx.session.id;
-    let project = if let Some(source) = inbox_source {
-        crate::inbox_messages::reference(tx, source, false).await?;
-        None
-    } else {
-        project_inputs(tx, intent, origin).await?
+    let project = match admission {
+        Admission::Inbox(source) => {
+            crate::inbox_messages::reference(tx, source, false).await?;
+            None
+        }
+        Admission::Routine => None,
+        Admission::Conversation => project_inputs(tx, intent, origin).await?,
     };
     if intent.target != "server" {
         sqlx::query("RESET ROLE").execute(tx.connection()).await?;
@@ -582,7 +599,16 @@ pub(crate) async fn repeat(
             "Dienstfreigabe geändert. Bitte die Quellen erneut prüfen.",
         ));
     }
-    submit_to(tx, &intent, origin, snapshots, owner, true, None).await
+    submit_to(
+        tx,
+        &intent,
+        origin,
+        snapshots,
+        owner,
+        true,
+        Admission::Conversation,
+    )
+    .await
 }
 
 pub(crate) async fn inbox_discussion(
@@ -603,12 +629,64 @@ pub(crate) async fn inbox_discussion(
     let mut intent:Intent=serde_json::from_value(json!({"prompt":prompt,"kind":"assistant","idempotency_key":format!("inbox-handoff:{operation}")})).map_err(|_|invalid())?;
     intent.validate()?;
     let owner = Owner(tx.session.id, None);
-    let id = submit_to(tx, &intent, origin, &json!([]), owner, false, Some(source)).await?;
+    let id = submit_to(
+        tx,
+        &intent,
+        origin,
+        &json!([]),
+        owner,
+        false,
+        Admission::Inbox(source),
+    )
+    .await?;
     sqlx::query("UPDATE tasks SET tools_enabled=false,title=$2 WHERE id=$1")
         .bind(id)
         .bind(title.chars().take(100).collect::<String>())
         .execute(tx.connection())
         .await?;
+    Ok(id)
+}
+
+pub(crate) async fn routine(
+    tx: &mut RequestTransaction,
+    row: &Value,
+    key: &str,
+    origin: &str,
+) -> Result<Uuid, ApiError> {
+    if !matches!(
+        row["kind"].as_str(),
+        Some("assistant" | "summary" | "backup_check" | "household_check")
+    ) {
+        return Err(invalid());
+    }
+    let services = row["service_refs"]
+        .as_array()
+        .ok_or_else(invalid)?
+        .iter()
+        .map(|v| v["id"].clone())
+        .collect::<Vec<_>>();
+    let prompt = if row["prompt"].as_str().is_some_and(|v| !v.is_empty()) {
+        &row["prompt"]
+    } else {
+        &row["name"]
+    };
+    let mut intent:Intent=serde_json::from_value(json!({"prompt":prompt,"kind":row["kind"],"context_ids":row["source_ids"],"service_ids":services,"idempotency_key":key})).map_err(|_|invalid())?;
+    intent.validate()?;
+    let owner = Owner(tx.session.id, None);
+    let id = submit_to(
+        tx,
+        &intent,
+        origin,
+        &json!([]),
+        owner,
+        false,
+        Admission::Routine,
+    )
+    .await?;
+    sqlx::query("UPDATE tasks SET routine_id=$2,routine_revision=$3,manual_run=true,tools_enabled=false WHERE id=$1")
+        .bind(id).bind(row["id"].as_str().and_then(|v|v.parse::<Uuid>().ok()).ok_or_else(invalid)?)
+        .bind(row["revision"].as_i64().and_then(|v|i32::try_from(v).ok()).ok_or_else(invalid)?)
+        .execute(tx.connection()).await?;
     Ok(id)
 }
 

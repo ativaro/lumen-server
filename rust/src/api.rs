@@ -79,6 +79,10 @@ pub fn router(database: Database) -> Router {
             get(crate::routines::history).head(not_allowed),
         )
         .route(
+            "/api/routines/{id}/runs",
+            axum::routing::post(crate::routines::manual_run),
+        )
+        .route(
             "/api/routines/{id}/findings",
             get(crate::routines::findings).head(not_allowed),
         )

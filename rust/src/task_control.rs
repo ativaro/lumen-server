@@ -268,11 +268,7 @@ pub(crate) async fn original(
     Ok(())
 }
 
-async fn code_run(
-    db: &Database,
-    tx: &mut RequestTransaction,
-    task: &Value,
-) -> Result<(), ApiError> {
+pub(crate) async fn manual(tx: &mut RequestTransaction, task: &Value) -> Result<bool, ApiError> {
     let key = task["idempotency_key"].as_str().unwrap_or("");
     if key.starts_with("cr:") {
         let parts = key.split(':').collect::<Vec<_>>();
@@ -344,6 +340,17 @@ async fn code_run(
                 .await
                 .map_err(|e| task_read::policy(e, task_read::DENIED))?;
         }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+pub(crate) async fn code_run(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    task: &Value,
+) -> Result<(), ApiError> {
+    if manual(tx, task).await? {
         return Ok(());
     }
     crate::code_workflow::control_task(db, tx, task).await

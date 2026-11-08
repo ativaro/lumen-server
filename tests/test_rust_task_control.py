@@ -7,6 +7,7 @@ from server.db import connection
 from test_auth import account
 from test_rust_api import auth, rust_server as rust_server
 from test_rust_conversations import create
+from rust_tool_fixture import drive_tools as drive_tools
 
 
 def test_native_cancel_is_terminal_and_idempotent(rust_server):
@@ -170,6 +171,7 @@ def test_native_control_keeps_inbox_analysis_contract(rust_server, monkeypatch, 
         )
 
 
+@pytest.mark.usefixtures("drive_tools")
 def test_native_cancel_prevents_late_model_publication(rust_server, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
