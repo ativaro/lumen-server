@@ -31,7 +31,7 @@ async fn read_project(call: &mut ToolCall, project: Uuid, offset: i64) -> Result
         .cloned()
         .collect::<Vec<_>>();
     let next = (all.len() > offset as usize + 50).then_some(offset + 50);
-    let visible = source_versions(call, project, &sources).await?;
+    let visible = source_versions(&mut call.request, project, &sources).await?;
     for source in &mut sources {
         let id = source["id"]
             .as_str()
@@ -552,8 +552,8 @@ pub(crate) async fn execute(
     }
 }
 
-async fn source_versions(
-    call: &mut ToolCall,
+pub(crate) async fn source_versions(
+    request: &mut crate::access::RequestTransaction,
     project: Uuid,
     sources: &[Value],
 ) -> Result<std::collections::HashMap<(String, Uuid), i32>, ApiError> {
@@ -565,12 +565,9 @@ async fn source_versions(
             .filter_map(|s| s["id"].as_str()?.parse::<Uuid>().ok())
             .collect::<Vec<_>>()
     };
-    let grants = call.request.project_resource_grants().await?;
+    let grants = request.project_resource_grants().await?;
     let allowed = |area: &str| grants.as_ref().is_none_or(|v| v.iter().any(|s| s == area));
-    let mobile = matches!(
-        call.request.session.device,
-        crate::access::Device::Mobile(_)
-    );
+    let mobile = matches!(request.session.device, crate::access::Device::Mobile(_));
     let mut visible: HashMap<(String, Uuid), i32> = HashMap::new();
     for (kind, area, query) in [
         (
@@ -589,7 +586,7 @@ async fn source_versions(
             let rows: Vec<(Uuid, i32)> = sqlx::query_as(query)
                 .bind(selected)
                 .bind(project)
-                .fetch_all(call.request.connection())
+                .fetch_all(request.connection())
                 .await?;
             visible.extend(
                 rows.into_iter()
@@ -600,7 +597,7 @@ async fn source_versions(
     let selected = ids("file");
     if !selected.is_empty() && (allowed("drive") || mobile && allowed("photos")) {
         let rows:Vec<(Uuid,i32)>=sqlx::query_as("WITH RECURSIVE source_folders AS(SELECT f.id,f.data_owner,1 AS depth FROM file_folders f JOIN project_collection_links l ON l.resource_id=f.id AND l.kind='folder' WHERE l.project_id=$2 AND NOT f.trashed UNION SELECT c.id,c.data_owner,d.depth+1 FROM file_folders c JOIN source_folders d ON c.parent_id=d.id AND c.data_owner=d.data_owner WHERE NOT c.trashed AND d.depth<32) SELECT f.id,f.version FROM files f WHERE f.id=ANY($1) AND f.purpose='user' AND NOT f.trashed AND (NOT $3 OR CASE WHEN lumen_photo_contains(f.data_owner,f.folder_id) THEN $4 ELSE $5 END) AND (EXISTS(SELECT 1 FROM project_collection_links l JOIN files a ON a.id=l.resource_id WHERE l.project_id=$2 AND l.kind='file' AND a.family=f.family AND a.data_owner=f.data_owner AND a.purpose='user' AND NOT a.trashed) OR EXISTS(SELECT 1 FROM source_folders d WHERE f.folder_id=d.id AND f.data_owner=d.data_owner))")
-            .bind(selected).bind(project).bind(mobile).bind(allowed("photos")).bind(allowed("drive")).fetch_all(call.request.connection()).await?;
+            .bind(selected).bind(project).bind(mobile).bind(allowed("photos")).bind(allowed("drive")).fetch_all(request.connection()).await?;
         visible.extend(
             rows.into_iter()
                 .map(|(id, revision)| (("file".to_owned(), id), revision)),
@@ -681,7 +678,7 @@ pub(crate) async fn source_ref(
         }
     }
     let reference = json!({"id":id,"kind":kind,"revision":revision,"mode":"reference"});
-    let visible = source_versions(call, project, std::slice::from_ref(source)).await?;
+    let visible = source_versions(&mut call.request, project, std::slice::from_ref(source)).await?;
     if visible
         .get(&(kind.to_owned(), id))
         .is_some_and(|v| i64::from(*v) != revision)
@@ -698,7 +695,7 @@ pub(crate) async fn source_ref(
         ));
     }
     call.request.lock_project_material(kind, id).await?;
-    let visible = source_versions(call, project, std::slice::from_ref(source)).await?;
+    let visible = source_versions(&mut call.request, project, std::slice::from_ref(source)).await?;
     if visible.get(&(kind.to_owned(), id)) != Some(&(revision as i32)) {
         return Err(ApiError(
             StatusCode::FORBIDDEN,

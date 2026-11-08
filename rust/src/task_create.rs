@@ -348,6 +348,7 @@ async fn submit_to(
     retained: bool,
 ) -> Result<Uuid, ApiError> {
     let actor = tx.session.id;
+    let project = project_inputs(tx, intent, origin).await?;
     if intent.target != "server" {
         sqlx::query("RESET ROLE").execute(tx.connection()).await?;
         let target:Option<Uuid>=sqlx::query_scalar("SELECT d.id FROM devices d WHERE d.id::text=$1 AND d.user_id=$2 AND NOT d.revoked AND 'desktop'=ANY(d.capabilities) FOR SHARE OF d")
@@ -406,7 +407,9 @@ async fn submit_to(
         .filter(|source| !retained || source.mode != "copy")
         .cloned()
         .collect::<Vec<_>>();
-    crate::task_sources::validate(tx, &sources, &intent.context_ids, &owner, origin).await?;
+    if project.is_none() {
+        crate::task_sources::validate(tx, &sources, &intent.context_ids, &owner, origin).await?;
+    }
     if matches!(intent.kind.as_str(), "radio_script" | "meeting_summary") {
         let invalid: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM documents WHERE id=ANY($1) AND kind!='note')",
@@ -503,6 +506,9 @@ async fn submit_to(
         .bind(intent.media_file).bind(intent.photo_recipe.as_ref().map(sqlx::types::Json))
         .bind(intent.photo_import_id)
         .execute(tx.connection()).await?;
+    if let Some(project) = &project {
+        crate::project_chat::inherit(tx, id, project, &intent.attachments, origin).await?;
+    }
     task_read::audio_sources(tx, id).await?;
     if intent.target == "server" {
         sqlx::query("INSERT INTO outbox(task_id) VALUES($1)")
@@ -591,18 +597,12 @@ pub(crate) async fn create(
     request: Request,
 ) -> Result<Response, ApiError> {
     reject_retired_scope(request.uri())?;
-    let (headers, value, slot) = crate::notes::input(
-        &db,
-        request,
-        256 * 1024,
-        Some(Scope::Area("tasks")),
-        "tasks",
-    )
-    .await?;
+    let (headers, value, slot) =
+        crate::notes::input(&db, request, 256 * 1024, Some(Scope::Profile), "tasks").await?;
     let mut intent: Intent = serde_json::from_value(value).map_err(|_| invalid())?;
     intent.validate()?;
     drop(slot);
-    let mut tx = begin(&db, &headers).await?;
+    let mut tx = admission(&db, &headers).await?;
     if matches!(tx.session.device, Device::Mobile(_))
         && ((intent.kind != "assistant"
             && intent.kind != "text_transform"
@@ -613,6 +613,7 @@ pub(crate) async fn create(
     {
         return Err(crate::access::Error::Scope.into());
     }
+    project_inputs(&mut tx, &intent, db.origin()).await?;
     if let Some(model) = &intent.model {
         tx.commit().await?;
         if !crate::provider_models::available(&db, &headers, model).await? {
@@ -621,9 +622,12 @@ pub(crate) async fn create(
                 "Dieses Servermodell ist nicht verfügbar.",
             ));
         }
-        tx = begin(&db, &headers).await?;
+        tx = admission(&db, &headers).await?;
     }
-    let attachments = if intent.attachments.is_empty() {
+    let project = project_inputs(&mut tx, &intent, db.origin()).await?;
+    let attachments = if project.is_some() {
+        crate::project_chat::prepared(&mut tx, &intent.attachments).await?
+    } else if intent.attachments.is_empty() {
         json!([])
     } else {
         let destination = owner(&mut tx, &intent, db.origin()).await?;
@@ -658,7 +662,7 @@ pub(crate) async fn create(
         };
         // Snapshotting is read-only; release its locks before entering the common writer order.
         prepared_tx.commit().await?;
-        tx = begin(&db, &headers).await?;
+        tx = admission(&db, &headers).await?;
         attachments
     };
     let id = submit(&mut tx, &intent, db.origin(), &attachments).await?;
@@ -712,4 +716,50 @@ pub(crate) async fn begin(
     }
     task_read::check_reader_area(&mut tx, db.origin(), "tasks").await?;
     Ok(tx)
+}
+
+async fn project_inputs(
+    tx: &mut RequestTransaction,
+    intent: &Intent,
+    origin: &str,
+) -> Result<Option<Value>, ApiError> {
+    let scope = if let Some(parent) = intent.parent_id {
+        crate::project_chat::inputs(tx, parent, origin, &intent.attachments).await?
+    } else {
+        None
+    };
+    if matches!(tx.session.device, Device::Desktop { .. }) && scope.is_none() {
+        return Err(crate::access::Error::Scope.into());
+    }
+    if scope.is_some()
+        && (intent.kind != "assistant"
+            || intent.target != "server"
+            || !intent.context_ids.is_empty()
+            || !intent.service_ids.is_empty()
+            || intent.media_file.is_some()
+            || intent.photo_import_id.is_some())
+    {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Projektgespräche erlauben nur projektgebundene Quellenverweise.",
+        ));
+    }
+    Ok(scope)
+}
+
+pub(crate) async fn admission(
+    db: &Database,
+    headers: &axum::http::HeaderMap,
+) -> Result<RequestTransaction, ApiError> {
+    let mut tx = db.begin(headers, &Method::POST, Scope::Profile).await?;
+    if let Device::Desktop { id, ref app } = tx.session.device {
+        if app != "projects" {
+            return Err(crate::access::Error::Scope.into());
+        }
+        crate::task_access::app_reader(&mut tx, id, "projects", db.origin()).await?;
+        Ok(tx)
+    } else {
+        tx.commit().await?;
+        begin(db, headers).await
+    }
 }

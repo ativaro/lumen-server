@@ -36,7 +36,7 @@ pub(crate) async fn read(
     let project = project.parse().map_err(|_| invalid())?;
     let turn = turn.parse().map_err(|_| invalid())?;
     let mut tx = project_collections::begin(&db, &headers, &Method::GET, &uri).await?;
-    let result = offers(&mut tx, db.origin(), project, turn, None).await?;
+    let result = offers(&mut tx, db.origin(), project, turn, None, false).await?;
     tx.commit().await?;
     Ok(Json(result))
 }
@@ -72,7 +72,7 @@ pub(crate) async fn choose(
     crate::telemetry::owned_request(async move {
         let _slot = slot;
         let mut tx = project_collections::begin(&db, &headers, &method, &uri).await?;
-        let result = offers(&mut tx, db.origin(), project, turn, Some(body)).await?;
+        let result = offers(&mut tx, db.origin(), project, turn, Some(body), false).await?;
         tx.commit().await?;
         Ok(result)
     })
@@ -86,6 +86,7 @@ async fn offers(
     project: Uuid,
     turn: Uuid,
     decision: Option<Choice>,
+    settled: bool,
 ) -> Result<Value, ApiError> {
     let task:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t JOIN project_chat_contexts p ON p.task_id=t.id WHERE t.id=$1 AND p.project_id=$2 AND t.actor_id=lumen_uid()").bind(turn).bind(project).fetch_optional(tx.connection()).await?;
     let task = task
@@ -240,8 +241,9 @@ async fn offers(
         let id = row["id"].as_str().ok_or_else(invalid)?;
         let revision = row["revision"].as_i64().ok_or_else(invalid)?;
         if baseline.get(id) == Some(&revision)
-            || read.contains(&(id.to_owned(), revision.to_string()))
-            || matches!(row["choice"].as_str(), Some("skip" | "include"))
+            || (!settled
+                && (read.contains(&(id.to_owned(), revision.to_string()))
+                    || matches!(row["choice"].as_str(), Some("skip" | "include"))))
         {
             continue;
         }
@@ -261,7 +263,12 @@ async fn offers(
                 continue;
             }
         }
-        files.push(json!({"id":id,"revision":revision,"title":row["title"],"deferred":row["choice"]=="later"}));
+        let mut file = json!({"id":id,"revision":revision,"title":row["title"],"deferred":row["choice"]=="later"});
+        if settled {
+            file["choice"] = row["choice"].clone();
+            file["read"] = json!(read.contains(&(id.to_owned(), revision.to_string())));
+        }
+        files.push(file);
     }
     if let Some(decision) = decision {
         let wanted: HashSet<(Uuid, i64)> = decision
@@ -305,4 +312,14 @@ async fn offers(
         }
     }
     Ok(json!({"files":files}))
+}
+
+pub(crate) async fn versions(
+    tx: &mut RequestTransaction,
+    origin: &str,
+    project: Uuid,
+    turn: Uuid,
+) -> Result<Vec<Value>, ApiError> {
+    let value = offers(tx, origin, project, turn, None, true).await?;
+    Ok(value["files"].as_array().ok_or_else(invalid)?.clone())
 }

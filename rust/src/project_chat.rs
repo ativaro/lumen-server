@@ -1,0 +1,356 @@
+//! Every followup retains its project boundary; new files need an explicit decision.
+use crate::{
+    access::{Device, RequestTransaction},
+    api::{ApiError, invalid},
+    project_collections,
+    task_sources::Source,
+};
+use axum::http::StatusCode;
+use serde_json::{Value, json};
+use sqlx::types::Json;
+use uuid::Uuid;
+
+const CHANGED: ApiError = ApiError(
+    StatusCode::CONFLICT,
+    "Die gewählte Projektquelle wurde geändert oder entzogen.",
+);
+fn denied() -> ApiError {
+    ApiError(
+        StatusCode::FORBIDDEN,
+        "Diese Quelle gehört nicht zum freigegebenen Projektkontext.",
+    )
+}
+fn project(scope: &Value) -> Result<Uuid, ApiError> {
+    scope["project_id"]
+        .as_str()
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(invalid)
+}
+
+pub(crate) async fn lookup(
+    tx: &mut RequestTransaction,
+    parent: Uuid,
+) -> Result<Option<Value>, ApiError> {
+    Ok(sqlx::query_scalar::<_, Json<Value>>(
+        "SELECT to_jsonb(p) FROM project_chat_contexts p WHERE task_id=$1",
+    )
+    .bind(parent)
+    .fetch_optional(tx.connection())
+    .await?
+    .map(|v| v.0))
+}
+
+pub(crate) async fn inputs(
+    tx: &mut RequestTransaction,
+    parent: Uuid,
+    origin: &str,
+    refs: &[Source],
+) -> Result<Option<Value>, ApiError> {
+    let Some(scope) = lookup(tx, parent).await? else {
+        return Ok(None);
+    };
+    let id = project(&scope)?;
+    if tx
+        .project_resource_grants()
+        .await?
+        .is_some_and(|v| !v.iter().any(|s| s == "projects"))
+    {
+        return Err(crate::access::Error::Scope.into());
+    }
+    if let Device::Mobile(device) = tx.session.device {
+        sqlx::query("SELECT lumen_lock_mobile($1,'projects')")
+            .bind(device)
+            .execute(tx.connection())
+            .await
+            .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
+    }
+    project_collections::editable_or_current(tx, id).await?;
+    sqlx::query("SELECT lumen_lock_project_chat_task($1,$2)")
+        .bind(parent)
+        .bind(origin)
+        .execute(tx.connection())
+        .await
+        .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
+    let sources = scope["sources"].as_array().ok_or_else(invalid)?;
+    let mut versions = None;
+    for source in refs {
+        if source.mode != "reference" {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Projektgespräche erlauben nur widerrufbare Quellenverweise.",
+            ));
+        }
+        let previous = sources
+            .iter()
+            .find(|s| s["id"] == json!(source.id) && s["kind"] == source.kind);
+        if source.kind == "file" && previous.is_none_or(|s| s["request_only"] == true) {
+            if versions.is_none() {
+                versions =
+                    Some(crate::project_file_updates::versions(tx, origin, id, parent).await?);
+            }
+            if !versions.as_ref().unwrap().iter().any(|s| {
+                s["id"] == json!(source.id)
+                    && s["revision"] == source.revision
+                    && s["choice"] != "skip"
+            }) {
+                return Err(denied());
+            }
+        } else if previous.is_none_or(|s| s["eligible"] != true) {
+            return Err(denied());
+        }
+        let value = json!({"id":source.id,"kind":source.kind,"revision":source.revision});
+        let visible =
+            crate::project_tool::source_versions(tx, id, std::slice::from_ref(&value)).await?;
+        if visible
+            .get(&(source.kind.clone(), source.id))
+            .map(|v| i64::from(*v))
+            != source.revision.as_i64()
+        {
+            return Err(CHANGED);
+        }
+        crate::project_source::check(
+            tx,
+            None,
+            &crate::project_source::Source {
+                id: source.id,
+                kind: source.kind.clone(),
+                revision: source.revision.clone(),
+            },
+            source.revision.as_i64().ok_or_else(invalid)?,
+        )
+        .await?;
+    }
+    Ok(Some(scope))
+}
+
+pub(crate) async fn prepared(
+    tx: &mut RequestTransaction,
+    refs: &[Source],
+) -> Result<Value, ApiError> {
+    let mut values = vec![];
+    for source in refs {
+        let row = crate::project_source::check(
+            tx,
+            None,
+            &crate::project_source::Source {
+                id: source.id,
+                kind: source.kind.clone(),
+                revision: source.revision.clone(),
+            },
+            source.revision.as_i64().ok_or_else(invalid)?,
+        )
+        .await?;
+        values.push(json!({"id":source.id,"kind":source.kind,"revision":source.revision,"mode":"reference","title":if source.kind=="file" {&row["name"]}else{&row["title"]}}));
+    }
+    Ok(json!(values))
+}
+
+pub(crate) async fn inherit(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    parent: &Value,
+    refs: &[Source],
+    origin: &str,
+) -> Result<(), ApiError> {
+    if lookup(tx, id).await?.is_some() {
+        return Ok(());
+    }
+    let project = project(parent)?;
+    let current = project_collections::editable_or_current(tx, project).await?;
+    let conversation: Uuid = sqlx::query_scalar("SELECT conversation_id FROM tasks WHERE id=$1")
+        .bind(id)
+        .fetch_one(tx.connection())
+        .await?;
+    for source in refs.iter().filter(|s| s.kind == "file") {
+        sqlx::query("INSERT INTO project_chat_file_choices(conversation_id,actor_id,file_id,revision,choice) VALUES($1,$2,$3,$4,'include') ON CONFLICT(conversation_id,actor_id,file_id,revision) DO UPDATE SET choice='include'").bind(conversation).bind(tx.session.id).bind(source.id).bind(source.revision.as_i64().ok_or_else(invalid)? as i32).execute(tx.connection()).await?;
+    }
+    let selected = parent["selected"] == true;
+    let mut chosen = parent["sources"]
+        .as_array()
+        .ok_or_else(invalid)?
+        .iter()
+        .filter(|s| s["request_only"] != true)
+        .cloned()
+        .collect::<Vec<_>>();
+    let files = chosen
+        .iter()
+        .filter(|s| s["kind"] == "file")
+        .filter_map(|s| s["id"].as_str()?.parse::<Uuid>().ok())
+        .chain(refs.iter().filter(|s| s.kind == "file").map(|s| s.id))
+        .collect::<Vec<_>>();
+    let families: Vec<(Uuid, String, Uuid)> =
+        sqlx::query_as("SELECT id,data_owner::text,family FROM files WHERE id=ANY($1)")
+            .bind(files)
+            .fetch_all(tx.connection())
+            .await?;
+    let family = |id: Uuid| families.iter().find(|r| r.0 == id).map(|r| (&r.1, r.2));
+    for source in &mut chosen {
+        let old: Uuid = source["id"]
+            .as_str()
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(invalid)?;
+        if let Some(new) = refs.iter().find(|r| {
+            (source["kind"] == r.kind && old == r.id)
+                || (source["kind"] == "file"
+                    && r.kind == "file"
+                    && family(old).is_some()
+                    && family(old) == family(r.id))
+        }) {
+            source["id"] = json!(new.id);
+            source["revision"] = new.revision.clone();
+        }
+    }
+    let root = id == conversation;
+    let changed = root
+        || chosen
+            != parent["sources"]
+                .as_array()
+                .ok_or_else(invalid)?
+                .iter()
+                .filter(|s| s["request_only"] != true)
+                .cloned()
+                .collect::<Vec<_>>();
+    let mut initial = Value::Null;
+    let mut sources = if !selected || changed {
+        let page = crate::project_questions::page(tx, project, 0, 5000).await?;
+        if !page["next_offset"].is_null() {
+            return Err(ApiError(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Maximal 5.000 Projektquellen pro Gespräch.",
+            ));
+        }
+        let rows = page["items"].as_array().ok_or_else(invalid)?;
+        if root && selected {
+            initial = json!(
+                rows.iter()
+                    .filter(|r| r["kind"] == "file" && r["eligible"] == true)
+                    .filter_map(|r| Some((r["id"].as_str()?.to_owned(), r["revision"].clone())))
+                    .collect::<serde_json::Map<_, _>>()
+            );
+        }
+        if selected {
+            chosen
+                .iter()
+                .map(|s| {
+                    rows.iter()
+                        .find(|r| {
+                            r["id"] == s["id"]
+                                && r["kind"] == s["kind"]
+                                && r["revision"] == s["revision"]
+                                && r["eligible"] == true
+                        })
+                        .cloned()
+                        .ok_or(CHANGED)
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        } else {
+            rows.iter()
+                .filter(|s| s["id"] != json!(conversation))
+                .cloned()
+                .collect()
+        }
+    } else {
+        let visible = crate::project_tool::source_versions(tx, project, &chosen).await?;
+        for source in &chosen {
+            let source_id: Uuid = source["id"]
+                .as_str()
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(invalid)?;
+            let kind = source["kind"].as_str().ok_or_else(invalid)?;
+            if source["eligible"] != true
+                || visible
+                    .get(&(kind.to_owned(), source_id))
+                    .map(|v| i64::from(*v))
+                    != source["revision"].as_i64()
+            {
+                return Err(CHANGED);
+            }
+            crate::project_source::check(
+                tx,
+                None,
+                &crate::project_source::Source {
+                    id: source_id,
+                    kind: kind.into(),
+                    revision: source["revision"].clone(),
+                },
+                source["revision"].as_i64().ok_or_else(invalid)?,
+            )
+            .await
+            .map_err(|e| {
+                if matches!(
+                    e.0,
+                    StatusCode::FORBIDDEN | StatusCode::NOT_FOUND | StatusCode::CONFLICT
+                ) {
+                    CHANGED
+                } else {
+                    e
+                }
+            })?;
+        }
+        chosen
+    };
+    // Query against the persisted parent until this turn's scope has been inserted.
+    let previous: Uuid = parent["task_id"]
+        .as_str()
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(invalid)?;
+    let updates = if root {
+        vec![]
+    } else {
+        crate::project_file_updates::versions(tx, origin, project, previous).await?
+    };
+    if selected {
+        for update in updates.iter().filter(|v| v["choice"] == "include") {
+            if !sources.iter().any(|s| s["id"] == update["id"]) {
+                sources.push(json!({"id":update["id"],"kind":"file","revision":update["revision"],"title":update["title"],"eligible":true,"reason":""}));
+            }
+        }
+    }
+    sources.retain(|s| {
+        !updates
+            .iter()
+            .any(|u| s["kind"] == "file" && s["id"] == u["id"] && u["choice"] == "skip")
+    });
+    for source in &mut sources {
+        if updates.iter().any(|u| {
+            source["kind"] == "file"
+                && source["id"] == u["id"]
+                && u["read"] != true
+                && u["choice"] != "include"
+        }) {
+            source["request_only"] = json!(true);
+        }
+    }
+    if matches!(current["role"].as_str(), Some("manager" | "editor")) && current["archived"] != true
+    {
+        let linked=sqlx::query("INSERT INTO project_collection_links(project_id,kind,resource_id) VALUES($1,'conversation',$2) ON CONFLICT DO NOTHING").bind(project).bind(conversation).execute(tx.connection()).await?.rows_affected()>0;
+        if linked {
+            sqlx::query(
+                "UPDATE project_collections SET revision=revision+1,updated=now() WHERE id=$1",
+            )
+            .bind(project)
+            .execute(tx.connection())
+            .await?;
+            project_collections::changed(tx, project, project).await?;
+        }
+    }
+    let current = project_collections::current(tx, project).await?;
+    let metadata = json!({"title":current["title"],"notes":current["notes"],"purpose":parent["metadata"]["purpose"].as_str().unwrap_or("conversation")});
+    sqlx::query("INSERT INTO project_chat_contexts(task_id,project_id,project_revision,metadata,sources,selected,initial_files) VALUES($1,$2,$3,$4,$5,$6,$7)").bind(id).bind(project).bind(current["revision"].as_i64().ok_or_else(invalid)? as i32).bind(Json(metadata)).bind(Json(sources)).bind(selected).bind((!initial.is_null()).then_some(Json(initial))).execute(tx.connection()).await?;
+    if let Device::Desktop { id: device, .. } = tx.session.device {
+        let revision: i32 = sqlx::query_scalar("SELECT lumen_lock_project_chat_device($1,NULL)")
+            .bind(device)
+            .fetch_one(tx.connection())
+            .await
+            .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
+        sqlx::query("SELECT lumen_bind_project_chat_task($1,$2,$3,$4)")
+            .bind(id)
+            .bind(device)
+            .bind(revision)
+            .bind(origin)
+            .execute(tx.connection())
+            .await
+            .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
+    }
+    Ok(())
+}

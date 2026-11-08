@@ -301,6 +301,12 @@ pub(crate) async fn rerun(
         db.origin(),
     )
     .await?;
+    if let Some(scope) = crate::project_chat::lookup(&mut tx, id).await? {
+        let refs: Vec<crate::task_sources::Source> =
+            serde_json::from_value(selected["attachments"].clone()).map_err(|_| invalid())?;
+        crate::project_chat::inputs(&mut tx, id, db.origin(), &refs).await?;
+        crate::project_chat::inherit(&mut tx, fresh, &scope, &refs, db.origin()).await?;
+    }
     let title = routine
         .as_ref()
         .map_or(&old["title"], |r| &r["name"])

@@ -67,9 +67,7 @@ async fn access(
     match scope {
         Access::Settings => provider::browser(db, headers, method).await,
         Access::Paired => Ok(db.begin_device(headers, "tasks").await?),
-        Access::Task => Ok(db
-            .begin(headers, method, crate::access::Scope::Area("tasks"))
-            .await?),
+        Access::Task => crate::task_create::admission(db, headers).await,
     }
 }
 struct Models {
