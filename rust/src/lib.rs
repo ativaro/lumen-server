@@ -25,6 +25,7 @@ mod file_save;
 mod file_storage;
 mod file_upload;
 pub mod file_write;
+mod inbox_metadata;
 mod memory_cache;
 mod memory_model;
 mod memory_rank;

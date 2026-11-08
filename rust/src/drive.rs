@@ -155,6 +155,7 @@ pub(crate) fn public_row(SqlJson(mut row): SqlJson<Value>) -> Value {
     // PostgreSQL trims fractional trailing zeros; the existing JSON contract keeps six digits.
     for key in [
         "created",
+        "checked_at",
         "updated",
         "processed_at",
         "analyzed_at",

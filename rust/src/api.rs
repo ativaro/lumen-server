@@ -59,6 +59,14 @@ pub fn router(database: Database) -> Router {
     Router::new()
         .route("/readyz", get(ready))
         .route(
+            "/api/inbox/tasks",
+            get(crate::inbox_metadata::tasks).head(not_allowed),
+        )
+        .route(
+            "/api/inbox/accounts",
+            get(crate::inbox_metadata::accounts).head(not_allowed),
+        )
+        .route(
             "/api/calendar/local",
             get(crate::calendar_read::list).head(not_allowed),
         )
