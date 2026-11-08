@@ -24,6 +24,34 @@
  handle @code_stream {
   reverse_proxy lumen-proxy-api:8000
  }
+ @native_memory_get {
+  method GET HEAD
+  path_regexp native_memory_get ^(/api/memory/(preferences|review|learning-status|search|search-status)|/api/knowledge-permissions|/api/persona|/api/search|/api/tasks/[^/]+/(sources|proposals)|/bridge/memories(/[^/]+)?|/bridge/knowledge-context|/bridge/persona|/bridge/memory-learning/[^/]+)$
+ }
+ handle @native_memory_get {
+  reverse_proxy lumen-proxy-api:8090
+ }
+ @native_memory_post {
+  method POST
+  path_regexp native_memory_post ^(/api/memory/(permissions|search-setup)|/api/tasks/[^/]+/proposals|/api/proposals/[^/]+/(approve|undo)|/bridge/memories/([^/]+|context/validate)|/bridge/knowledge-context/validate|/bridge/memory-learning)$
+ }
+ handle @native_memory_post {
+  reverse_proxy lumen-proxy-api:8090
+ }
+ @native_memory_put {
+  method PUT
+  path_regexp native_memory_put ^(/api/memory/preferences|/api/knowledge-permissions|/api/persona)$
+ }
+ handle @native_memory_put {
+  reverse_proxy lumen-proxy-api:8090
+ }
+ @native_memory_delete {
+  method DELETE
+  path_regexp native_memory_delete ^(/api/proposals/[^/]+)$
+ }
+ handle @native_memory_delete {
+  reverse_proxy lumen-proxy-api:8090
+ }
  @native_conversations_get {
   method GET
   path_regexp native_conversations_get ^(/api/provider|/api/provider/models|/bridge/models|/api/context/sources|/api/context/folders/[^/]+/sources|/api/conversations|/api/conversations/[^/]+|/bridge/conversations|/api/events|/api/events/stream|/api/mobile/events/stream|/api/tasks|/api/tasks/[^/]+|/api/tasks/[^/]+/(events|history|handoffs)|/bridge/tasks/[^/]+|/bridge/tasks/[^/]+/(history|handoff|approvals)|/bridge/task-receipts/[^/]+)$
