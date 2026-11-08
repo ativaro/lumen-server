@@ -88,6 +88,7 @@ pub(crate) enum Read {
     Folders,
     Headers(crate::mail_transport::HeaderPage),
     Message(crate::mail_transport::MessagePage),
+    Change(crate::mail_transport::Change),
 }
 
 pub(crate) async fn request(
@@ -176,6 +177,20 @@ pub(crate) async fn request_as(
         token
     };
     let username = cfg["username"].as_str().ok_or_else(invalid)?;
+    let mut held = if matches!(&operation, Read::Change(_)) {
+        Some(principal.begin(db).await?)
+    } else {
+        None
+    };
+    if let Some(tx) = held.as_mut() {
+        let (current, _, current_target) = state(tx, id).await?;
+        if current["config_cipher"] != row["config_cipher"] || current_target != target {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Die Kontoanbindung wurde geändert. Bitte erneut laden.",
+            ));
+        }
+    }
     let result = match operation {
         Read::Folders => {
             crate::mail_transport::folders(&target, username, &password, !provider.is_empty())
@@ -185,12 +200,19 @@ pub(crate) async fn request_as(
             crate::mail_transport::headers(&target, username, &password, !provider.is_empty(), page)
                 .await?
         }
+        Read::Change(value) => {
+            crate::mail_transport::change(&target, username, &password, !provider.is_empty(), value)
+                .await?
+        }
         Read::Message(page) => {
             crate::mail_transport::message(&target, username, &password, !provider.is_empty(), page)
                 .await?
         }
     };
-    let mut tx = principal.begin(db).await?;
+    let mut tx = match held {
+        Some(tx) => tx,
+        None => principal.begin(db).await?,
+    };
     let (current, _, current_target) = state(&mut tx, id).await?;
     if current["config_cipher"] != row["config_cipher"] || current_target != target {
         return Err(ApiError(

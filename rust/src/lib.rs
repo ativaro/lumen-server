@@ -41,6 +41,7 @@ mod file_storage;
 mod file_upload;
 pub mod file_write;
 mod inbox_metadata;
+mod mail_actions;
 mod mail_body;
 mod mail_folders;
 mod mail_headers;

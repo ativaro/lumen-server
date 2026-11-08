@@ -68,23 +68,50 @@ def imap_server(request, monkeypatch, tmp_path):
                         stream = contexts[int(state['wrong_certificate'])].wrap_socket(stream, server_side=True)
                         reader = stream.makefile('rb')
                     elif verb == b'CAPABILITY':
-                        stream.sendall(b'* CAPABILITY IMAP4rev1 STARTTLS\r\n' + tag + b' OK capability\r\n')
+                        stream.sendall(b'* CAPABILITY IMAP4rev1 STARTTLS'+(b' MOVE UIDPLUS' if state.get('allow_move') else b'')+b'\r\n' + tag + b' OK capability\r\n')
                     elif verb == b'LOGIN':
                         assert isinstance(stream, ssl.SSLSocket)
                         assert b'synthetic-user' in command and SECRET.encode() in command
                         state['logins'] += 1
                         stream.sendall(tag + (b' NO rejected\r\n' if state['reject'] else b' OK login\r\n'))
                     elif verb in (b'EXAMINE', b'SELECT'):
-                        assert verb == b'EXAMINE'
+                        assert verb == b'EXAMINE' or state.get('allow_write')
                         selected_folder=command.split(b' ',1)[1].decode().strip(chr(34))
-                        stream.sendall(b'* FLAGS (\\Seen \\Flagged)\r\n* 40 EXISTS\r\n* OK [UIDVALIDITY 7] stable\r\n'+tag+b' OK [READ-ONLY] selected\r\n')
+                        validity=b'8' if state.get('allow_move') and selected_folder!='INBOX' else b'7'
+                        stream.sendall(b'* FLAGS (\\Seen \\Flagged)\r\n* 40 EXISTS\r\n* OK [UIDVALIDITY '+validity+b'] stable\r\n'+tag+b' OK selected\r\n')
                     elif command.upper().startswith(b'UID SEARCH '):
                         messages=state['read_mail'](selected_folder) if 'read_mail' in state else {uid:{'header':raw,'structure':state.get('bodystructure'),'parts':state.get('body_parts',{})} for uid,raw in state.get('messages',{}).items()}
                         ids=sorted(messages)
+                        exact=re.search(rb'^UID SEARCH UID ([0-9,]+)$',command)
+                        if exact:ids=[v for v in ids if v in {int(n) for n in exact[1].split(b',')}]
                         before=re.search(rb'UID 1:(\d+)',command)
                         if before:
                             ids=[v for v in ids if v<=int(before[1])]
                         stream.sendall(b'* SEARCH '+b' '.join(str(v).encode() for v in ids)+b'\r\n'+tag+b' OK searched\r\n')
+                    elif command.upper().startswith(b'UID STORE '):
+                        assert state.get('allow_write')
+                        state['changes']=state.get('changes',0)+1
+                        if state.get('store_delay'):time.sleep(state['store_delay'])
+                        ids=[int(v) for v in command.split(b' ',4)[2].split(b',')]
+                        for uid in ids:
+                            current=state.setdefault('flags',{}).get((selected_folder,uid),b'\\Seen' if uid%2 else b'\\Flagged')
+                            flag=b'\\Seen' if b'\\Seen' in command else b'\\Flagged'
+                            flags=set(current.split());flags.add(flag) if b'+FLAGS' in command else flags.discard(flag)
+                            state['flags'][(selected_folder,uid)]=b' '.join(sorted(flags))
+                        if state.get('disconnect_after_change'):return
+                        stream.sendall(tag+b' OK stored\r\n')
+                    elif command.upper().startswith(b'UID MOVE '):
+                        assert state.get('allow_write') and state.get('allow_move')
+                        state['changes']=state.get('changes',0)+1
+                        ids=[int(v) for v in command.split(b' ',3)[2].split(b',')]
+                        destination=command.split(b' ',3)[3].decode().strip(chr(34))
+                        source=state['mailboxes'].setdefault(selected_folder,{})
+                        dest=state['mailboxes'].setdefault(destination,{})
+                        for uid in ids:dest[uid+100]=source.pop(uid)
+                        if state.get('disconnect_after_change'):return
+                        mapping=b' '.join([b'8',b','.join(str(v).encode() for v in ids),b','.join(str(v+100).encode() for v in ids)])
+                        if state.get('invalid_mapping'):mapping=b'8 999 100'
+                        stream.sendall(tag+b' OK [COPYUID '+mapping+b'] moved\r\n')
                     elif command.upper().startswith(b'UID FETCH '):
                         state['fetches']=state.get('fetches',0)+1
                         ids=[int(v) for v in command.split(b' ',3)[2].split(b',')]
@@ -98,7 +125,7 @@ def imap_server(request, monkeypatch, tmp_path):
                             state.setdefault('calls',[]).append({'uid':uid,'folder':selected_folder})
                             if uid not in messages:
                                 continue
-                            flags=b'\\Seen' if uid%2 else b'\\Flagged'
+                            flags=state.get('flags',{}).get((selected_folder,uid),b'\\Seen' if uid%2 else b'\\Flagged')
                             actual=999999 if state.get('wrong_uid') else uid
                             payload=b'* 1 FETCH (UID '+str(actual).encode()+b' FLAGS ('+flags+b')'
                             if b'HEADER.FIELDS' in command:

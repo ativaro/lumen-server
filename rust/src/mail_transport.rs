@@ -532,6 +532,124 @@ async fn login<T: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug>(
     .map_err(|_| unavailable())
 }
 
+#[derive(Clone)]
+pub(crate) struct Change {
+    pub folder: String,
+    pub validity: u32,
+    pub uids: Vec<u32>,
+    pub action: String,
+    pub destination: Option<String>,
+}
+fn uid_values(
+    values: &[async_imap::imap_proto::rfc4315::UidSetMember],
+) -> Result<Vec<u32>, ApiError> {
+    use async_imap::imap_proto::rfc4315::UidSetMember;
+    let mut out = Vec::new();
+    for value in values {
+        let (start, end) = match value {
+            UidSetMember::Uid(v) => (*v, *v),
+            UidSetMember::UidRange(v) => (*v.start(), *v.end()),
+        };
+        if start == 0
+            || end == 0
+            || start.abs_diff(end) > 200
+            || out.len() + start.abs_diff(end) as usize + 1 > 200
+        {
+            return Err(unavailable());
+        }
+        if start <= end {
+            out.extend(start..=end);
+        } else {
+            out.extend((end..=start).rev());
+        }
+    }
+    if out.iter().collect::<std::collections::HashSet<_>>().len() != out.len() {
+        return Err(unavailable());
+    }
+    Ok(out)
+}
+pub(crate) async fn change(
+    target: &Value,
+    username: &str,
+    password: &str,
+    oauth: bool,
+    mut value: Change,
+) -> Result<Value, ApiError> {
+    use async_imap::imap_proto::{Response, ResponseCode, Status};
+    credentials(username, password)?;
+    let folder = mailbox_name(&value.folder)?;
+    value.uids.sort_unstable();
+    if value.validity == 0
+        || value.uids.is_empty()
+        || value.uids.len() > 200
+        || value.uids[0] == 0
+        || value.uids.windows(2).any(|v| v[0] == v[1])
+        || !matches!(
+            value.action.as_str(),
+            "read" | "unread" | "star" | "unstar" | "move"
+        )
+    {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Ungültige Nachrichtenaktion.",
+        ));
+    }
+    let destination = if value.action == "move" {
+        let target = value.destination.as_deref().ok_or_else(unavailable)?;
+        if target == value.folder {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "Quell- und Zielordner sind gleich.",
+            ));
+        }
+        Some(mailbox_name(target)?)
+    } else {
+        if value.destination.is_some() {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "Zielordner nur beim Verschieben verwenden.",
+            ));
+        }
+        None
+    };
+    tokio::time::timeout(Duration::from_secs(30),async{
+        let mut session=login(connect(target).await?,username,password,oauth).await?;
+        let selected=session.select(folder).await.map_err(|_|unavailable())?;
+        if selected.uid_validity!=Some(value.validity){return Err(ApiError(StatusCode::CONFLICT,"Das Postfach wurde erneuert. Bitte neu laden."));}
+        let sequence=value.uids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+        let mut found=session.uid_search(format!("UID {sequence}")).await.map_err(|_|unavailable())?.into_iter().collect::<Vec<_>>();found.sort_unstable();
+        if found!=value.uids{return Err(ApiError(StatusCode::CONFLICT,"Die Nachrichtenauswahl wurde geändert."));}
+        if let Some(destination)=destination {
+            let capabilities=session.capabilities().await.map_err(|_|unavailable())?;
+            if !capabilities.has_str("MOVE") || !capabilities.has_str("UIDPLUS"){return Err(ApiError(StatusCode::CONFLICT,"Der Mailserver bestätigt keine sichere Verschiebung. Bitte im Mailprogramm verschieben."));}
+            let command=format!("UID MOVE {sequence} \"{}\"",destination.replace('\\',"\\\\").replace('"',"\\\""));
+            let requested=session.run_command(command).await.map_err(|_|unavailable())?;
+            let mut mapping=None;
+            for _ in 0..1000 {
+                let response=session.read_response().await.map_err(|_|unavailable())?.ok_or_else(unavailable)?;
+                let (code,done)=match response.parsed(){
+                    Response::Done{tag,status,outcome}=>{if *tag!=requested || *status!=Status::Ok{return Err(unavailable());}(outcome.code.as_ref(),true)},
+                    Response::Data{outcome,..}=>(outcome.code.as_ref(),false),_ => (None,false)
+                };
+                if let Some(ResponseCode::CopyUid(validity,from,to))=code {
+                    let from=uid_values(from)?;let to=uid_values(to)?;
+                    let mut checked=from.clone();checked.sort_unstable();
+                    if *validity==0 || checked!=value.uids || from.len()!=to.len() || mapping.is_some(){return Err(unavailable());}
+                    mapping=Some(json!({"folder":value.destination,"validity":validity,"uids":from.into_iter().zip(to).collect::<std::collections::BTreeMap<_,_>>()}));
+                }
+                if done{return mapping.ok_or_else(unavailable);}
+            }
+            Err(unavailable())
+        }else{
+            let flag=if matches!(value.action.as_str(),"read"|"unread"){r"(\Seen)"}else{r"(\Flagged)"};
+            let command=if matches!(value.action.as_str(),"read"|"star"){"+FLAGS.SILENT"}else{"-FLAGS.SILENT"};
+            let mut response=session.uid_store(&sequence,format!("{command} {flag}")).await.map_err(|_|unavailable())?;
+            let mut count=0;while response.try_next().await.map_err(|_|unavailable())?.is_some(){count+=1;if count>200{return Err(unavailable());}}
+            Ok(json!({"folder":value.folder,"validity":value.validity,"uids":value.uids.iter().map(|id|(*id,*id)).collect::<std::collections::BTreeMap<_,_>>()}))
+        }
+    }).await.map_err(|_|unavailable())?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
