@@ -1,5 +1,6 @@
 pub mod access;
 pub mod api;
+mod automation_policy;
 mod calendar_accounts;
 mod calendar_dav;
 mod calendar_events;
@@ -23,10 +24,10 @@ mod code_condition;
 mod code_content;
 mod code_context;
 mod code_flow;
-mod code_result;
 mod code_library;
 mod code_mail;
 mod code_plan;
+mod code_result;
 mod code_source;
 mod code_tree;
 mod code_v3;
@@ -186,6 +187,7 @@ mod project_view;
 mod proposal_api;
 pub mod queue;
 mod reader_marks;
+mod routine_jobs;
 pub mod sync_job;
 mod task_access;
 mod task_api;
@@ -219,8 +221,8 @@ mod notification_tool;
 mod notifications;
 mod passwords;
 mod project_reminders;
-mod routines;
 mod routine_clock;
+mod routines;
 
 mod project_file_updates;
 

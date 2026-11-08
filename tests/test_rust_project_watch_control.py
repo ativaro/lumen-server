@@ -10,7 +10,12 @@ from server.db import connection
 from test_project_watch import setup_watch
 from test_rust_api import rust_server as rust_server
 from test_rust_mail_folders import imap_server as imap_server
-from rust_tool_fixture import running, invoke_project_tool
+from rust_tool_fixture import running, invoke_project_tool, drive_tools as drive_tools
+
+
+@pytest.fixture(autouse=True)
+def native_tools(drive_tools):
+    yield
 
 
 def command(project,revision,**values):

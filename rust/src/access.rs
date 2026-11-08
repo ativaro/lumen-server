@@ -19,6 +19,7 @@ mod photo_locked;
 mod photo_producer;
 mod photo_publish;
 mod project;
+mod routine_jobs;
 mod share;
 mod tool;
 pub(crate) use tool::ToolCall;

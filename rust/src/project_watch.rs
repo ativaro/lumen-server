@@ -143,6 +143,53 @@ struct Selection {
     sources: Vec<Value>,
 }
 
+pub(crate) async fn capture_background(
+    db: &Database,
+    routine: &Value,
+) -> Result<(Value, Vec<Value>), ApiError> {
+    let actor = crate::automation_policy::id(routine, "user_id")?;
+    let project = routine["project_id"]
+        .as_str()
+        .map(|s| s.parse::<Uuid>().map_err(|_| invalid()))
+        .transpose()?;
+    let mut tx = db.mcp_actor(actor).await?;
+    let revision = if let Some(project) = project {
+        let row = project_collections::current(&mut tx, project).await?;
+        if !matches!(row["role"].as_str(), Some("manager" | "editor")) {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Mitdenken benötigt weiterhin Bearbeitungsrechte am Projekt.",
+            ));
+        }
+        sqlx::query_scalar::<_, i32>(
+            "SELECT revision FROM project_items WHERE id=$1 AND project_id=$1",
+        )
+        .bind(project)
+        .fetch_one(tx.connection())
+        .await?
+    } else {
+        0
+    };
+    let config = parse_config(
+        json!({"revision":routine["revision"],"project_revision":revision,
+        "enabled":true,"source_ids":routine["source_ids"],"prompt":routine["prompt"],
+        "timezone":routine["timezone"],"quiet_start":routine["quiet_start"],"quiet_end":routine["quiet_end"],
+        "interval_minutes":routine["interval_minutes"],"preparation":routine["preparation"]}),
+    )?;
+    tx.commit().await?;
+    let remote = ExternalSnapshots::read(
+        db,
+        crate::mail_folders::Principal::Observation(actor, project),
+        project,
+        &config,
+    )
+    .await?;
+    let mut tx = db.mcp_actor(actor).await?;
+    let selection = selected_sources(&mut tx, project, &config, false, Some(&remote), None).await?;
+    tx.commit().await?;
+    Ok((selection.snapshot, selection.sources))
+}
+
 struct ExternalSnapshots {
     db: Database,
     values: std::collections::HashMap<String, crate::mcp_watch::Capture>,
@@ -1241,7 +1288,7 @@ fn point(value: &Value) -> Result<Option<Timestamp>, ApiError> {
         .map(|v| v.parse().map_err(|_| invalid()))
         .transpose()
 }
-fn timestamp(time: Timestamp, zone: jiff::tz::TimeZone) -> String {
+pub(crate) fn timestamp(time: Timestamp, zone: jiff::tz::TimeZone) -> String {
     let value = time.to_zoned(zone);
     let civil = value.datetime().to_string();
     let civil = if let Some((whole, fraction)) = civil.split_once('.') {

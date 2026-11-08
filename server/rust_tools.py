@@ -112,14 +112,15 @@ def _photo_diagnostics(raw, task):
 
 
 def _run(name, invocation, *, mode="tool"):
-    if mode == 'tool' and name in ('lumen_project_watch_propose','lumen_observation_propose'):
+    if mode == 'routine-jobs' or mode == 'tool' and name in ('lumen_project_watch_propose','lumen_observation_propose'):
         from .mcp_gateway import base_url
         from .service_access import service_cipher
         import httpx
-        ticket=service_cipher().encrypt(json.dumps(dict(purpose='source-proposal',**invocation)).encode()).decode()
+        path, purpose, timeout = ('routine-job', 'routine-job', 75) if mode == 'routine-jobs' else ('source-proposal', 'source-proposal', 40)
+        ticket=service_cipher().encrypt(json.dumps({**invocation, 'purpose': purpose}).encode()).decode()
         try:
-            with httpx.Client(timeout=40,trust_env=False,follow_redirects=False) as client:
-                with client.stream('POST',base_url()+'/api/internal/source-proposal',headers={'Authorization':'Bearer '+ticket}) as response:
+            with httpx.Client(timeout=timeout,trust_env=False,follow_redirects=False) as client:
+                with client.stream('POST',base_url()+'/api/internal/'+path,headers={'Authorization':'Bearer '+ticket}) as response:
                     raw=bytearray()
                     for part in response.iter_bytes():
                         if len(raw)+len(part)>1024*1024:

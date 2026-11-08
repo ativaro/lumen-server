@@ -8,7 +8,12 @@ from test_auth import account
 from test_projects import collection
 from test_project_watch import setup_watch
 from test_rust_api import rust_server as rust_server, auth
-from rust_tool_fixture import running, invoke_project_tool
+from rust_tool_fixture import running, invoke_project_tool, drive_tools as drive_tools
+
+
+@pytest.fixture(autouse=True)
+def native_tools(drive_tools):
+    yield
 
 
 def test_native_watch_configuration_matches_budget_and_quiet_review(rust_server):

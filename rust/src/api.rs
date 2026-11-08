@@ -482,6 +482,10 @@ pub fn router(database: Database) -> Router {
             get(crate::project_code::preview).head(not_allowed),
         )
         .route(
+            "/api/internal/routine-job",
+            axum::routing::post(crate::routine_jobs::internal),
+        )
+        .route(
             "/api/internal/source-proposal",
             axum::routing::post(crate::tool::proposal),
         )
