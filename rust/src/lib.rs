@@ -214,6 +214,7 @@ mod notification_delivery;
 mod notification_preferences;
 mod notifications;
 mod project_reminders;
+mod routines;
 
 mod project_file_updates;
 

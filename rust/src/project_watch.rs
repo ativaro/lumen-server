@@ -1267,7 +1267,7 @@ fn timestamp(time: Timestamp, zone: jiff::tz::TimeZone) -> String {
 fn utc(time: Timestamp) -> String {
     timestamp(time, jiff::tz::TimeZone::UTC)
 }
-async fn budget(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
+pub(crate) async fn budget(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
     let max = crate::photo_submit::limit("LUMEN_AUTOMATIC_MODEL_MAX", 512)?;
     let default = crate::photo_submit::limit("LUMEN_AUTOMATIC_MODEL_BUDGET", 96)?;
     if !(1..=4096).contains(&max) || !(1..=4096).contains(&default) {

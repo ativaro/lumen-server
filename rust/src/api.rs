@@ -59,6 +59,12 @@ pub fn router(database: Database) -> Router {
     Router::new()
         .route("/readyz", get(ready))
         .route(
+            "/api/automation-budget",
+            get(crate::routines::read_budget)
+                .put(crate::routines::change_budget)
+                .head(not_allowed),
+        )
+        .route(
             "/api/notifications/preferences",
             get(crate::notification_preferences::read)
                 .put(crate::notification_preferences::change)
