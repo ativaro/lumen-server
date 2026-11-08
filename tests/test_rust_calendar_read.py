@@ -99,6 +99,58 @@ def test_calendar_public_metadata_keeps_source_private_to_creator(rust_server):
         assert 'source_id' not in result and '_secret' not in result
 
 
+def test_calendar_list_shares_archive_names_and_no_admin_bypass(rust_server):
+    owner, _ = account()
+    reader, recipient = account()
+    stranger, admin = account()
+    calendar = owner.post('/api/calendar/local', json={'id': str(uuid4()), 'title': 'Shared list'}).json()
+    path = '/api/calendar/local'
+    base = path + '/' + calendar['id']
+    with connection() as db:
+        db.execute('UPDATE users SET admin=true WHERE id=%s', (admin['id'],))
+    for client in (owner, reader, stranger):
+        same(rust_server, client, path, {})
+    invite = owner.post(base + '/shares', json={'email': recipient['email'], 'role': 'reader', 'revision': 1}).json()
+    assert same(rust_server, reader, path, {})[0]['role'] == 'invited'
+    reader.post(base + '/membership', json={'grant_id': invite['id'], 'action': 'accept'}).raise_for_status()
+    assert same(rust_server, reader, path, {})[0]['role'] == 'reader'
+    owner.put(base, json={'revision': 1, 'title': 'Archived', 'archived': True}).raise_for_status()
+    for client in (owner, reader, stranger):
+        assert same(rust_server, client, path, {}) == []
+        archived = same(rust_server, client, path, {'include_archived': 'true'})
+        assert len(archived) == int(client is owner)
+    same(rust_server, owner, path, {'include_archived': '1'})
+    assert rust_server.get(path, params={'include_archived': 'maybe'}, headers=auth(owner)).status_code == 422
+    assert rust_server.get(path, params={'workspace': 'retired'}, headers=auth(owner)).status_code == 410
+
+
+@pytest.mark.parametrize('surface', ['mobile', 'desktop_inbox'])
+def test_calendar_device_grant_is_live_for_lists_and_events(rust_server, surface):
+    if surface == 'mobile':
+        from test_mobile_scopes import paired_mobile
+        owner, user, client, identity = paired_mobile()
+    else:
+        from test_desktop_app_session import paired, web, EXCHANGE
+        from test_desktop_app_scopes import app_ticket
+        owner, user, device, native = paired()
+        identity = device['id']
+        access = '/api/devices/' + identity + '/data-access'
+        owner.put(access, json={'areas': ['inbox'], 'revision': owner.get(access).json()['revision']}).raise_for_status()
+        client = web()
+        response = client.post(EXCHANGE, json=app_ticket(native, user, device, 'inbox'))
+        response.raise_for_status()
+        client.headers['X-Lumen-CSRF'] = response.json()['csrf']
+    calendar = owner.post('/api/calendar/local', json={'id': str(uuid4()), 'title': 'Device access'}).json()
+    path = '/api/calendar/local'
+    query = {'start': '2026-10-01', 'end': '2026-11-01'}
+    same(rust_server, client, path, {})
+    same(rust_server, client, path + '/' + calendar['id'] + '/events', query)
+    access = '/api/devices/' + identity + '/data-access'
+    owner.put(access, json={'areas': [], 'revision': owner.get(access).json()['revision']}).raise_for_status()
+    assert rust_server.get(path, headers=auth(client)).status_code in (401, 403)
+    assert rust_server.get(path + '/' + calendar['id'] + '/events', params=query, headers=auth(client)).status_code in (401, 403)
+
+
 @pytest.mark.parametrize('zone,day', [
     ('America/New_York', '2026-03-07'), ('Europe/Zurich', '2026-10-24'),
     ('Australia/Lord_Howe', '2026-10-03'), ('Pacific/Apia', '2011-12-29'),

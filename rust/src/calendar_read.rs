@@ -37,6 +37,77 @@ pub(crate) async fn guard(tx: &mut RequestTransaction, id: Uuid) -> Result<(), A
     }
 }
 
+pub(crate) async fn calendars(
+    tx: &mut RequestTransaction,
+    include_archived: bool,
+) -> Result<Vec<Value>, ApiError> {
+    sqlx::query("SELECT lumen_lock_inbox_task($1)")
+        .bind(crate::task_read::device(tx))
+        .execute(tx.connection())
+        .await
+        .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
+    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',c.id,'owner_id',c.owner_id,'title',c.title,'revision',c.revision,'archived',c.archived,'created',c.created,'updated',c.updated,'role',CASE WHEN c.owner_id=lumen_uid() THEN 'owner' ELSE lumen_calendar_role(c.id) END,'grant_id',m.id,'invited_role',m.role) FROM inbox_calendars c LEFT JOIN inbox_calendar_members m ON m.calendar_id=c.id AND m.recipient_id=lumen_uid() WHERE NOT c.archived OR ($1 AND c.owner_id=lumen_uid()) ORDER BY c.created,c.id").bind(include_archived).fetch_all(tx.connection()).await?;
+    let ids = rows
+        .iter()
+        .map(|row| {
+            row.0["owner_id"]
+                .as_str()
+                .and_then(|s| s.parse::<Uuid>().ok())
+                .ok_or_else(invalid)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    // Lookup names only for owners of calendars already admitted by the current RLS scope.
+    sqlx::query("RESET ROLE").execute(tx.connection()).await?;
+    let names: std::collections::HashMap<Uuid, String> =
+        sqlx::query_as("SELECT id,name FROM users WHERE id=ANY($1)")
+            .bind(&ids)
+            .fetch_all(tx.connection())
+            .await?
+            .into_iter()
+            .collect();
+    sqlx::query("SET LOCAL ROLE lumen_app")
+        .execute(tx.connection())
+        .await?;
+    Ok(rows
+        .into_iter()
+        .zip(ids)
+        .map(|(row, id)| {
+            let mut row = crate::drive::public_row(row);
+            row["owner_name"] = json!(names.get(&id).map(String::as_str).unwrap_or(""));
+            row
+        })
+        .collect())
+}
+
+#[derive(Default, Deserialize)]
+pub(crate) struct CalendarList {
+    #[serde(default)]
+    include_archived: Option<String>,
+}
+
+pub(crate) async fn list(
+    State(db): State<Database>,
+    Query(input): Query<CalendarList>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Result<Json<Value>, ApiError> {
+    crate::api::reject_retired_scope(&uri)?;
+    let mut tx = db
+        .begin(&headers, &Method::GET, Scope::Area("inbox"))
+        .await?;
+    let include_archived = match input.include_archived {
+        Some(value) => crate::drive_edit::boolean(
+            &json!({"include_archived":value}),
+            "include_archived",
+            None,
+        )?,
+        None => false,
+    };
+    let values = calendars(&mut tx, include_archived).await?;
+    tx.commit().await?;
+    Ok(Json(json!(values)))
+}
+
 fn public(row: &Value, payload: &Value, actor: Uuid) -> Result<Value, ApiError> {
     let mut result = payload
         .as_object()
