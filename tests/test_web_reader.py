@@ -26,6 +26,8 @@ def dns(monkeypatch, *addresses):
         "::1",
         "fe80::1",
         "fc00::1",
+        "fec0::1",
+        "feff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
         "::ffff:127.0.0.1",
         "224.0.0.1",
         "64:ff9b::a00:1",

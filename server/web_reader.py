@@ -25,6 +25,7 @@ def public_address(parsed):
             not address.is_global
             or address.is_multicast
             or address.is_reserved
+            or getattr(address, "is_site_local", False)
             or any(
                 address in network for network in TRANSITION_NETWORKS if address.version == network.version
             )
