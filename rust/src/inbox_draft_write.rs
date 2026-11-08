@@ -269,13 +269,36 @@ async fn save(
         }
     }
     let mut tx = inbox_drafts::begin(db, headers, method, uri).await?;
+    let (result, _) = store(
+        &mut tx,
+        Input {
+            body,
+            images: input.images,
+            valid: input.valid,
+        },
+        update,
+        forwarded,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(result))
+}
+
+async fn store(
+    tx: &mut RequestTransaction,
+    input: Input,
+    update: bool,
+    forwarded: Value,
+) -> Result<(Value, bool), ApiError> {
+    let body = input.body;
+    crate::inbox_metadata::lock(tx).await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("mail:{}", tx.session.id))
         .execute(tx.connection())
         .await?;
-    crate::inbox_messages::account(&mut tx, body.account_id).await?;
+    crate::inbox_messages::account(tx, body.account_id).await?;
     let account:SqlJson<Value>=sqlx::query_scalar("SELECT jsonb_build_object('data_owner',to_jsonb(data_owner),'preferences',preferences) FROM mail_accounts WHERE id=$1").bind(body.account_id).fetch_one(tx.connection()).await?;
-    let old = inbox_drafts::optional(&mut tx, body.id, true).await?;
+    let old = inbox_drafts::optional(tx, body.id, true).await?;
     if let Some(row) = &old {
         if !update
             || row["state"] == "pending"
@@ -288,8 +311,7 @@ async fn save(
                 return Err(conflict());
             }
             let result = inbox_drafts::public(row.clone(), true)?;
-            tx.commit().await?;
-            return Ok(Json(result));
+            return Ok((result, false));
         }
         if row["revision"] != body.revision || row["state"] != "pending" {
             return Err(conflict());
@@ -303,9 +325,10 @@ async fn save(
     } else if update {
         return Err(ApiError(StatusCode::NOT_FOUND, "Entwurf nicht gefunden."));
     }
+    let created = old.is_none();
     let empty = json!({});
     let old = old.as_ref().unwrap_or(&empty);
-    let mut details = source_headers(&mut tx, old, &body).await?;
+    let mut details = source_headers(tx, old, &body).await?;
     for id in input.images {
         let id = id.to_string();
         if old["details"]["image_types"].get(&id).is_none()
@@ -373,6 +396,23 @@ async fn save(
             .bind(body.id).bind(body.account_id).bind(SqlJson(json!(body.recipients))).bind(body.subject).bind(body.body).bind(SqlJson(Value::Object(details))).fetch_optional(tx.connection()).await?.ok_or_else(conflict)?
     };
     let result = inbox_drafts::public(changed.0, true)?;
-    tx.commit().await?;
-    Ok(Json(result))
+    Ok((result, created))
+}
+
+pub(crate) async fn create_in(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    mut arguments: Value,
+) -> Result<(Value, bool), ApiError> {
+    if arguments.as_object().ok_or_else(invalid)?.keys().any(|k| {
+        !matches!(
+            k.as_str(),
+            "account_id" | "recipients" | "subject" | "body" | "cc" | "bcc" | "source_id"
+        )
+    }) {
+        return Err(invalid());
+    }
+    arguments["id"] = json!(id);
+    let input = Input::parse(arguments)?;
+    store(tx, input, false, Value::Null).await
 }

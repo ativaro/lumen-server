@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 use std::io::{Read, Write};
 use uuid::Uuid;
 
+const INPUT_LIMIT: usize = 1024 * 1024;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Task {
@@ -114,7 +116,7 @@ pub(crate) async fn authorize(
     database: &Database,
     input: &[u8],
 ) -> Result<(crate::access::ToolCall, Option<Uuid>), ApiError> {
-    if input.len() > 256 * 1024 {
+    if input.len() > INPUT_LIMIT {
         return Err(invalid());
     }
     let invocation: Invocation = serde_json::from_slice(input).map_err(|_| invalid())?;
@@ -140,7 +142,7 @@ pub(crate) async fn authorize(
 }
 
 async fn execute(input: &[u8]) -> Result<Value, ApiError> {
-    if input.len() > 256 * 1024 {
+    if input.len() > INPUT_LIMIT {
         return Err(invalid());
     }
     let database = Database::connect(
@@ -171,6 +173,9 @@ async fn execute_with(
         ));
     }
     let result = match call.name.as_str() {
+        "lumen_inbox_draft" => {
+            crate::inbox_draft_tool::create(&mut call, operation.ok_or_else(invalid)?).await?
+        }
         "lumen_tasks_list" => {
             empty(&call.arguments)?;
             let destination = call.destination.clone();
@@ -367,7 +372,7 @@ pub(crate) async fn proposal(
 pub async fn run() -> std::io::Result<()> {
     let mut input = Vec::new();
     std::io::stdin()
-        .take(256 * 1024 + 1)
+        .take(INPUT_LIMIT as u64 + 1)
         .read_to_end(&mut input)?;
     let marks = matches!(serde_json::from_slice::<Invocation>(&input),Ok(Invocation::Reader(r)) if r.name=="lumen_reader_marks");
     let reply =

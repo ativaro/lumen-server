@@ -6,6 +6,7 @@ from server import assistant_tools as tools, mail_search, mcp
 from test_assistant_tools import task_for
 from test_auth import account
 from test_inbox import setup, SECRET
+from rust_tool_fixture import running, receipt
 
 
 @pytest.fixture(autouse=True)
@@ -21,7 +22,7 @@ def mailbox(monkeypatch, tmp_path):
             sender='Lea <lea@example.test>', to='owner@example.test', message_id='<offer@example.test>')],
             next=None, limited=False)
     monkeypatch.setattr(mail_search, 'search', search)
-    task = task_for(user)
+    task = running(client, user)
     rows = tools.invoke(task, 'lumen_inbox_search', dict(account_id=cfg['id'], filters=dict(sender='lea@example.test')), uuid4())
     return client, user, cfg, task, rows['messages'][0]
 
@@ -46,8 +47,9 @@ def test_normal_tools_search_thread_labels_and_exact_reply(monkeypatch, tmp_path
         tools.invoke(task, 'lumen_inbox_organize', dict(message_id=reference,
             changes=dict(revision=row['reference_revision'], labels=[])), uuid4())
     assert stale.value.status_code == 409
-    draft = tools.invoke(task, 'lumen_inbox_draft', dict(account_id=cfg['id'], recipients=['lea@example.test'],
-        cc=['cc@example.test'], bcc=['bcc@example.test'], source_id=reference, subject='Re: Offer', body='Noch nicht gesendet'), uuid4())
+    arguments = dict(account_id=cfg['id'], recipients=['lea@example.test'],
+        cc=['cc@example.test'], bcc=['bcc@example.test'], source_id=reference, subject='Re: Offer', body='Noch nicht gesendet')
+    draft = tools.invoke(task, 'lumen_inbox_draft', arguments, receipt(task, 'lumen_inbox_draft', arguments))
     assert draft['state'] == 'pending' and str(draft['source_id']) == str(reference)
     assert draft['cc'] == ['cc@example.test'] and draft['bcc'] == ['bcc@example.test']
     assert client.get('/api/inbox/drafts/'+str(draft['id'])).json()['body'] == 'Noch nicht gesendet'

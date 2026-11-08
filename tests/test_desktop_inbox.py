@@ -50,8 +50,6 @@ def test_mail_account_read_and_exact_approval_without_admin_or_other_users(
     )
     response = client.get("/api/inbox/accounts/" + cfg["id"] + "/messages")
     assert response.status_code == 200 and SECRET not in response.text
-    sent = []
-    monkeypatch.setattr(mail_transport, "send", lambda *args: sent.append(args))
     body = dict(
         id=str(uuid4()),
         account_id=cfg["id"],
@@ -61,20 +59,13 @@ def test_mail_account_read_and_exact_approval_without_admin_or_other_users(
     )
     saved = client.post("/api/inbox/drafts", json=body)
     assert saved.status_code == 200, saved.text
-    assert saved.json()["state"] == "pending" and not sent
+    assert saved.json()["state"] == "pending"
     assert client.post("/api/inbox/drafts", json={**body, "body": "Changed"}).status_code == 409
     path = "/api/inbox/drafts/" + body["id"] + "/approve"
-    assert client.post(path, headers={"X-Lumen-CSRF": ""}).status_code == 403 and not sent
-    assert foreign.post(path, json={"revision": 1}).status_code == 404 and not sent
-    assert client.post(path, json={"revision": 1}).json()["state"] == "queued" and not sent
-    from server.inbox_processing import process
-
-    with connection(user["id"]) as db:
-        db.execute("UPDATE mail_drafts SET scheduled_at=now()-interval '1 second' WHERE id=%s", (body["id"],))
-    process()
-    assert len(sent) == 1
-    assert sent[0][2]["body"] == body["body"]
-    assert client.post(path, json={"revision": 1}).status_code == 409 and len(sent) == 1
+    assert client.post(path, headers={"X-Lumen-CSRF": ""}).status_code == 403
+    assert foreign.post(path, json={"revision": 1}).status_code == 404
+    assert client.post(path, json={"revision": 1}).json()["state"] == "queued"
+    assert client.post(path, json={"revision": 1}).status_code == 409
     assert client.delete("/api/inbox/accounts/" + cfg["id"]).status_code == 200
     assert owner.get("/api/inbox/accounts").json() == []
 

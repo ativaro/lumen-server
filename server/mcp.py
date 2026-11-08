@@ -685,21 +685,14 @@ def lumen_inbox_draft(
     cc: list[str] | None = None, bcc: list[str] | None = None, source_id: str | None = None,
 ) -> dict:
     """Propose a fixed mail/reply draft with explicit cc/bcc and original source reference. Does NOT send: user reviews and approves in Inbox. Reuse request_id on retry."""
-    from .inbox_drafts import draft, Draft
-
-    return jsonable_encoder(
-        draft(
-            Draft(
-                id=UUID(request_id),
-                account_id=UUID(account_id),
-                recipients=recipients,
-                subject=subject,
-                body=body,
-                cc=cc or [], bcc=bcc or [], source_id=UUID(source_id) if source_id else None,
-            ),
-            caller.get(),
-        )
-    )
+    from .devices import require
+    from .rust_tools import _run
+    user = caller.get()
+    require(user, 'inbox')
+    arguments = dict(account_id=str(UUID(account_id)), recipients=recipients, subject=subject, body=body,
+                     cc=cc or [], bcc=bcc or [], source_id=str(UUID(source_id)) if source_id else None)
+    return _run('lumen_inbox_draft', dict(device=str(user['device_id']), name='lumen_inbox_draft',
+                                      arguments=arguments, operation_id=str(UUID(request_id))))
 
 
 @server.tool()

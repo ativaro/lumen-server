@@ -21,6 +21,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     if arguments == ["inbox-send"] {
         return lumen_backend::inbox_send::run().await;
     }
+    if arguments == ["inbox-draft"] {
+        return lumen_backend::inbox_draft_tool::run().await;
+    }
     if arguments == ["memory-learning"] {
         return lumen_backend::memory_learner::run().await;
     }

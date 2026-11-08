@@ -25,7 +25,7 @@ def execute(task, name, arguments, call_id, *, observation_guard=None):
 
     if task.get("id") and name in ("lumen_wait", "lumen_tasks_list", "lumen_conversation_read"):
         return task_context(task, name, arguments)
-    mode = "note-create" if name == "lumen_notes_create" else "document-read" if name in ("lumen_files_read", "lumen_files_describe", "lumen_project_source_read", "lumen_project_source_describe") else "pdf-export" if name == "lumen_drive_pdf_export" else "tool"
+    mode = "inbox-draft" if name == "lumen_inbox_draft" else "note-create" if name == "lumen_notes_create" else "document-read" if name in ("lumen_files_read", "lumen_files_describe", "lumen_project_source_read", "lumen_project_source_describe") else "pdf-export" if name == "lumen_drive_pdf_export" else "tool"
     if not task.get("id"):
         from .assistant_tools import TOOLS
 
@@ -57,12 +57,12 @@ def execute(task, name, arguments, call_id, *, observation_guard=None):
             _target_access(db, device, {"kind": "note"})
         invocation = dict(task=str(task["id"]), call=str(call_id), generation=task["generation"])
         if observation_guard is not None:
-            if mode != "note-create":
+            if mode not in ("note-create", "inbox-draft"):
                 raise HTTPException(422, "Ungültige Werkzeugparameter.")
             invocation["guard"] = observation_guard
         if mode == "document-read":
             invocation["attachment"] = next((ref for ref in task.get("attachments", []) if ref["kind"] == "file" and str(ref["id"]) == arguments["id"]), None)
-        if mode not in ("document-read", "pdf-export", "text-transform", "note-create"):
+        if mode not in ("document-read", "pdf-export", "text-transform", "note-create", "inbox-draft"):
             return _run(name, invocation, mode=mode)
     # Source reads release task locks during I/O so cancellation can commit.
     result = _run(name, invocation, mode=mode)
@@ -72,8 +72,10 @@ def execute(task, name, arguments, call_id, *, observation_guard=None):
     return result
 
 
-def observation_snapshot(task, call_id):
-    result = _run("lumen_notes_create", dict(task=str(task["id"]), call=str(call_id), generation=task["generation"]), mode="note-watch")
+def observation_snapshot(task, call_id, name="lumen_notes_create"):
+    invocation = dict(task=str(task["id"]), call=str(call_id), generation=task["generation"])
+    if name == "lumen_inbox_draft": invocation["capture"] = True
+    result = _run(name, invocation, mode="inbox-draft" if name == "lumen_inbox_draft" else "note-watch")
     if not isinstance(result, str) or len(result) != 64 or any(c not in "0123456789abcdef" for c in result):
         raise RuntimeError("Invalid observation snapshot")
     return result
@@ -172,7 +174,7 @@ def _run(name, invocation, *, mode="tool"):
         env["LUMEN_DATABASE_URL"] = database_url(env["LUMEN_DATABASE_URL"])
         from .desktop_app_session import origin
         env["LUMEN_ORIGIN"] = origin()
-    if mode in ("photo-publish", "photo-import", "document-index", "document-read", "pdf-export", "text-transform", "compose-pdf", "note-create", "note-watch"):
+    if mode in ("photo-publish", "photo-import", "document-index", "document-read", "pdf-export", "text-transform", "compose-pdf", "note-create", "note-watch", "inbox-draft"):
         invocation = {**invocation, "parent": os.getpid()}
     if mode in ("document-index", "document-read", "pdf-export", "compose-pdf"):
         env.update(LUMEN_READER_PYTHON=os.getenv("LUMEN_READER_PYTHON", sys.executable if mode in ("pdf-export", "compose-pdf") else str(Path(sys.prefix)/"bin/python")),
@@ -185,7 +187,7 @@ def _run(name, invocation, *, mode="tool"):
         if "LUMEN_SOURCE_ROOTS" in os.environ:
             env["LUMEN_SOURCE_ROOTS"] = os.environ["LUMEN_SOURCE_ROOTS"]
     encoded = json.dumps(invocation).encode()
-    if len(encoded) > (4 * 1024 * 1024 if mode == 'learning-session' else 8 * 1024 * 1024 if mode == "compose-pdf" else 256 * 1024 if mode == "paired-tasks" else 1024 * 1024 if mode in ("memory-learning", "photo-publish", "document-read") else 256 * 1024 if mode == "text-transform" else 256 * 1024 if mode == "tool" and name in ("lumen_project_create", "lumen_project_update", "lumen_project_task_update", "lumen_project_watch_propose") else 8192):
+    if len(encoded) > (4 * 1024 * 1024 if mode == 'learning-session' else 8 * 1024 * 1024 if mode == "compose-pdf" else 256 * 1024 if mode == "paired-tasks" else 1024 * 1024 if mode in ("memory-learning", "photo-publish", "document-read") or mode == "tool" and name == "lumen_inbox_draft" else 256 * 1024 if mode == "text-transform" else 256 * 1024 if mode == "tool" and name in ("lumen_project_create", "lumen_project_update", "lumen_project_task_update", "lumen_project_watch_propose") else 8192):
         raise HTTPException(422, "Ungültige Werkzeugparameter.")
     with tempfile.TemporaryFile() as output, (tempfile.TemporaryFile() if mode == "photo-publish" else nullcontext()) as diagnostics:
         subprocess.run(

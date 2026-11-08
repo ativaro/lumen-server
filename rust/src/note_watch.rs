@@ -35,6 +35,36 @@ fn identities(value: &Value, key: &str) -> Result<Uuid, ApiError> {
         .ok_or_else(invalid)
 }
 impl Watch {
+    pub fn permits_mail(&self, arguments: &Value) -> bool {
+        self.preparation["mail_drafts"] == true
+            && self.sources.as_array().is_some_and(|sources| {
+                sources.iter().any(|source| {
+                    if source["kind"] != "inbox" || source["account_id"] != arguments["account_id"]
+                    {
+                        return false;
+                    }
+                    let identity = Uuid::new_v5(
+                        &Uuid::NAMESPACE_URL,
+                        format!("lumen:project-watch:{}", source).as_bytes(),
+                    )
+                    .to_string();
+                    self.snapshot["external"]
+                        .as_array()
+                        .is_some_and(|external| {
+                            external.iter().any(|item| {
+                                item["id"] == identity
+                                    && item["entries"].as_array().is_some_and(|entries| {
+                                        entries.iter().any(|entry| {
+                                            entry["id"].is_string()
+                                                && entry["id"] == arguments["source_id"]
+                                        })
+                                    })
+                            })
+                        })
+                })
+            })
+    }
+
     pub async fn load(call: &mut ToolCall) -> Result<Option<Self>, ApiError> {
         let task = call.task_id().ok_or_else(invalid)?;
         let row=sqlx::query("SELECT t.watch_snapshot,r.id,r.user_id,r.enabled,r.revision,t.routine_revision,r.project_id,r.preparation,r.source_ids FROM tasks t LEFT JOIN routines r ON r.id=t.routine_id WHERE t.id=$1")

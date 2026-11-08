@@ -50,6 +50,7 @@ mod inbox_accounts;
 mod inbox_attachment_upload;
 mod inbox_attachments;
 mod inbox_download;
+pub mod inbox_draft_tool;
 mod inbox_draft_write;
 mod inbox_drafts;
 mod inbox_drive;

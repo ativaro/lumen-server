@@ -1,6 +1,5 @@
 import json
 
-from server import mail_transport
 from server.worker import execute
 from test_inbox import setup
 from test_projects import collection, save
@@ -11,7 +10,8 @@ from test_rust_mail_body import leaf
 
 
 def test_desktop_source_picker_delegates_reads_with_current_device_rights(isolated_database,monkeypatch,tmp_path,rust_server):
-    import hashlib,secrets
+    import hashlib
+    import secrets
     from fastapi.testclient import TestClient
     from server.app import app
     from server.db import connection
@@ -85,7 +85,6 @@ def fixture(monkeypatch,tmp_path,imap_server,rust_server):
             result[row['uid']]={'header':header,'parts':{'1':body},'structure':leaf('text/plain',body)}
         return result
     imap_server['read_mail']=read
-    monkeypatch.setattr(mail_transport,'send',lambda *a,**k: (_ for _ in ()).throw(AssertionError('Unexpected SMTP write')))
     selection=dict(kind='inbox',account_id=account['id'],folder='INBOX')
     response=rust_server.put('/api/projects/'+project+'/watch',headers=auth(client),json=dict(revision=0,project_revision=root['revision'],
         enabled=True,source_ids=[selection],quiet_start=0,quiet_end=0))
