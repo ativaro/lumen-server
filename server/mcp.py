@@ -679,8 +679,12 @@ def lumen_inbox_organize(message_id: str, changes: dict) -> dict:
 @server.tool()
 def lumen_inbox_rule_prepare(request_id: str, name: str, plan: dict) -> dict:
     """Create a PAUSED mail-triggered v3 Code automation shared by Inbox and Code. Discover actual capabilities and mail source IDs first. Reuse request_id for retry. Does not activate or send mail."""
-    from .inbox_rules import create, Rule
-    return jsonable_encoder(create(Rule(id=UUID(request_id),name=name,plan=plan),caller.get()))
+    from .devices import require
+    from .rust_tools import _run
+    user=caller.get()
+    require(user,'inbox')
+    return _run('lumen_inbox_rule_prepare',dict(device=str(user['device_id']),name='lumen_inbox_rule_prepare',
+                operation_id=str(UUID(request_id)),arguments=dict(name=name,plan=plan)))
 
 
 @server.tool()

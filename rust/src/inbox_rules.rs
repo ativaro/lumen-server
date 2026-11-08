@@ -12,178 +12,20 @@ use serde::Deserialize;
 use serde_json::Value;
 use uuid::Uuid;
 
-fn fields(value: &Value, allowed: &[&str]) -> Result<(), ApiError> {
-    if value
-        .as_object()
-        .is_none_or(|v| v.keys().any(|k| !allowed.contains(&k.as_str())))
-    {
-        return Err(invalid());
-    }
-    Ok(())
-}
-fn reference(v: &Value) -> Result<(), ApiError> {
-    fields(v, &["id", "kind", "revision", "mode"])?;
-    v["id"]
-        .as_str()
-        .and_then(|s| s.parse::<Uuid>().ok())
-        .ok_or_else(invalid)?;
-    if !matches!(v["kind"].as_str(), Some("note" | "file" | "conversation"))
-        || v["revision"].as_i64().is_none_or(|v| v < 1)
-        || v.get("mode")
-            .is_some_and(|v| !matches!(v.as_str(), Some("copy" | "reference")))
-    {
-        return Err(invalid());
-    }
-    Ok(())
-}
-fn project(v: &Value) -> Result<(), ApiError> {
-    fields(v, &["project_id", "revision"])?;
-    if let Some(id) = v.get("project_id") {
-        let id = id.as_str().ok_or_else(invalid)?;
-        if !id.is_empty() {
-            id.parse::<Uuid>().map_err(|_| invalid())?;
-        }
-    }
-    if v.get("revision")
-        .is_some_and(|v| v.as_i64().is_none_or(|v| v < 0))
-    {
-        return Err(invalid());
-    }
-    Ok(())
-}
-pub(crate) fn plan(value: Value) -> Result<Value, ApiError> {
+use crate::code_source::{fields, project, reference};
+
+fn checked_plan(value: Value) -> Result<Value, ApiError> {
     let plan = crate::code_plan::parse(&value.to_string())?;
     if plan["version"] != 3 {
         return Err(invalid());
     }
     let source = crate::code_plan::config(&plan["nodes"][0])?;
-    let kind = source["kind"].as_str().ok_or_else(invalid)?;
-    let allowed = match kind {
-        "message" => &[
-            "kind",
-            "text",
-            "sender",
-            "recipient",
-            "subject",
-            "attachment_names",
-            "has_attachment",
-            "trigger",
-            "blocks",
-        ][..],
-        "calendar" => &["kind", "text", "subject", "trigger", "blocks"][..],
-        _ => return Err(invalid()),
-    };
-    fields(&source, allowed)?;
-    for (key, v) in source.as_object().ok_or_else(invalid)? {
-        if matches!(key.as_str(), "kind" | "trigger" | "blocks") {
-            continue;
-        }
-        if key == "has_attachment" {
-            if !v.is_boolean() {
-                return Err(invalid());
-            }
-        } else if v
-            .as_str()
-            .is_none_or(|v| v.chars().count() > 8000 || v.contains('\0'))
-        {
-            return Err(invalid());
-        }
-    }
-    if let Some(blocks) = source.get("blocks") {
-        crate::code_content::validate(blocks)?;
-    }
-    let trigger = &source["trigger"];
-    if trigger["kind"] != kind {
-        return Err(invalid());
-    }
-    fields(
-        trigger,
-        if kind == "message" {
-            &["kind", "account_id", "mailbox", "sender", "sample"]
-        } else {
-            &[
-                "kind",
-                "account_id",
-                "calendar",
-                "calendar_id",
-                "timezone",
-                "event",
-                "minutes",
-                "sample",
-            ]
-        },
-    )?;
-    for key in ["account_id", "calendar_id"] {
-        if let Some(v) = trigger.get(key) {
-            let v = v.as_str().ok_or_else(invalid)?;
-            if !v.is_empty() {
-                v.parse::<Uuid>().map_err(|_| invalid())?;
-            }
-        }
-    }
-    for key in ["mailbox", "sender", "calendar", "event"] {
-        if let Some(v) = trigger.get(key)
-            && v.as_str()
-                .is_none_or(|s| s.chars().count() > 2000 || s.chars().any(|c| c < ' '))
-        {
-            return Err(invalid());
-        }
-    }
-    if kind == "calendar" {
-        if trigger["calendar_id"]
-            .as_str()
-            .is_some_and(|s| !s.is_empty())
-            && ["account_id", "calendar"]
-                .iter()
-                .any(|key| trigger[*key].as_str().is_some_and(|s| !s.is_empty()))
-        {
-            return Err(invalid());
-        }
-        if trigger
-            .get("event")
-            .is_some_and(|v| !matches!(v.as_str(), Some("created" | "changed" | "upcoming")))
-            || trigger
-                .get("minutes")
-                .is_some_and(|v| v.as_i64().is_none_or(|n| !(0..=10080).contains(&n)))
-        {
-            return Err(invalid());
-        }
-        if let Some(zone) = trigger.get("timezone") {
-            jiff::tz::TimeZone::get(zone.as_str().ok_or_else(invalid)?).map_err(|_| invalid())?;
-        }
-    }
-    if let Some(sample) = trigger.get("sample").filter(|v| !v.is_null()) {
-        let keys = if kind == "message" {
-            &["uid", "validity"]
-        } else {
-            &["uid", "start"]
-        };
-        fields(sample, keys)?;
-        if sample.as_object().is_none_or(|v| v.len() != 2) {
-            return Err(invalid());
-        }
-        if kind == "message" {
-            if sample["uid"]
-                .as_u64()
-                .is_none_or(|n| n == 0 || n > u32::MAX as u64)
-                || sample["validity"]
-                    .as_str()
-                    .is_none_or(|s| s.is_empty() || !s.bytes().all(|c| c.is_ascii_digit()))
-            {
-                return Err(invalid());
-            }
-        } else if keys
-            .iter()
-            .any(|k| sample[*k].as_str().is_none_or(|s| s.chars().count() > 500))
-        {
-            return Err(invalid());
-        }
-    }
+    crate::code_source::validate(&source)?;
     for node in plan["nodes"].as_array().ok_or_else(invalid)?.iter().skip(1) {
         let raw = node["config"].as_str().ok_or_else(invalid)?;
         match node["kind"].as_str() {
             Some("mail_action") => {
-                if kind != "message" {
+                if source["trigger"]["kind"] != "message" {
                     return Err(invalid());
                 }
                 crate::code_mail::validate_draft(&crate::code_plan::config(node)?)?;
@@ -226,6 +68,17 @@ pub(crate) fn plan(value: Value) -> Result<Value, ApiError> {
     Ok(plan)
 }
 
+pub(crate) fn plan(value: Value) -> Result<Value, ApiError> {
+    let result = checked_plan(value)?;
+    let source = crate::code_plan::config(&result["nodes"][0])?;
+    if !matches!(source["kind"].as_str(), Some("message" | "calendar"))
+        || source["trigger"]["kind"] != source["kind"]
+    {
+        return Err(invalid());
+    }
+    Ok(result)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Rule {
@@ -238,6 +91,101 @@ pub(crate) struct Rule {
 pub(crate) async fn create_in(tx: &mut RequestTransaction, body: Rule) -> Result<Value, ApiError> {
     let plan = plan(body.plan)?;
     crate::code_library::insert_automation(tx, body.id, &body.name, "", &plan, &body.policy).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskAutomation {
+    id: Uuid,
+    revision: i64,
+    name: String,
+    plan: Value,
+    #[serde(default)]
+    policy: String,
+}
+
+async fn task_in(tx: &mut RequestTransaction, body: TaskAutomation) -> Result<Value, ApiError> {
+    if body.revision < 1 {
+        return Err(invalid());
+    }
+    let plan = checked_plan(body.plan)?;
+    if crate::code_plan::config(&plan["nodes"][0])?
+        .get("trigger")
+        .is_none()
+    {
+        return Err(invalid());
+    }
+    crate::code_library::insert_automation(tx, body.id, &body.name, "", &plan, &body.policy).await
+}
+
+pub(crate) async fn task_plan(
+    State(db): State<Database>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let (headers, value, slot) = crate::notes::input(
+        &db,
+        request,
+        512 * 1024,
+        Some(Scope::Area("inbox")),
+        "inbox",
+    )
+    .await?;
+    let body: TaskAutomation = serde_json::from_value(value).map_err(|_| invalid())?;
+    crate::telemetry::owned_request(async move {
+        let _slot = slot;
+        let mut tx = begin(&db, &headers, &Method::POST).await?;
+        let value = task_in(&mut tx, body).await?;
+        tx.commit().await?;
+        Ok(value)
+    })
+    .await
+    .map(Json)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Preparation {
+    name: String,
+    plan: Value,
+    #[serde(default)]
+    policy: String,
+}
+
+pub(crate) async fn prepare(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    arguments: Value,
+) -> Result<Value, ApiError> {
+    let body: Preparation = serde_json::from_value(arguments).map_err(|_| invalid())?;
+    let plan = checked_plan(body.plan)?;
+    let source = crate::code_plan::config(&plan["nodes"][0])?;
+    if source["blocks"]
+        .as_array()
+        .is_some_and(|v| v.iter().any(|b| b["kind"] == "inbox_tasks"))
+    {
+        task_in(
+            tx,
+            TaskAutomation {
+                id,
+                revision: 1,
+                name: body.name,
+                plan,
+                policy: body.policy,
+            },
+        )
+        .await
+    } else {
+        create_in(
+            tx,
+            Rule {
+                id,
+                name: body.name,
+                plan,
+                policy: body.policy,
+            },
+        )
+        .await
+    }
 }
 pub(crate) async fn begin(
     db: &Database,

@@ -490,6 +490,10 @@ pub fn router(database: Database) -> Router {
             get(crate::inbox_templates::tasks).head(not_allowed),
         )
         .route(
+            "/api/inbox/task-automations",
+            axum::routing::post(crate::inbox_rules::task_plan),
+        )
+        .route(
             "/api/inbox/drive",
             get(crate::inbox_drive::browse).head(not_allowed),
         )

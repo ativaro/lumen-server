@@ -991,12 +991,8 @@ def lumen_inbox_organize(task, user, call_id, message_id: UUID, changes: Organiz
 @tool()
 def lumen_inbox_rule_prepare(task, user, call_id, name: Title, plan: dict, policy:Literal['','read','inbox_tasks']=''):
     """Create a PAUSED Inbox Code automation (mail, calendar or scheduled personal tasks), visible as the same rule in Inbox. policy read limits model tools to reading Lumen content; inbox_tasks additionally permits personal Inbox task creation. Discover current Code capabilities, mail account, opaque folder IDs and a real mail sample first. Supply a complete v3 plan; no guessed IDs. Never activates or sends mail. Test and activation use the normal Code tools."""
-    from .inbox_rules import create,Rule,task_plan,TaskAutomation
-    from .code_blocks import parse
-    source=json.loads(parse(plan)['nodes'][0]['config'])
-    if any(b.get('kind')=='inbox_tasks' for b in source.get('blocks',[])):
-        return task_plan(TaskAutomation(id=call_id,revision=1,name=name,plan=plan,policy=policy),user)
-    return create(Rule(id=call_id,name=name,plan=plan,policy=policy),user)
+    from .rust_tools import execute
+    return execute(task, 'lumen_inbox_rule_prepare', dict(name=name,plan=plan,policy=policy),call_id)
 
 
 @tool()

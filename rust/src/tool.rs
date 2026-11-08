@@ -178,6 +178,14 @@ async fn execute_with(
         ));
     }
     let result = match call.name.as_str() {
+        "lumen_inbox_rule_prepare" => {
+            crate::inbox_rules::prepare(
+                &mut call.request,
+                operation.ok_or_else(invalid)?,
+                call.arguments.clone(),
+            )
+            .await?
+        }
         "lumen_inbox_rule_templates" => {
             crate::inbox_templates::tool(&mut call.request, call.arguments.clone()).await?
         }

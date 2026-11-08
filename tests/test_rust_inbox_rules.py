@@ -128,3 +128,72 @@ def test_native_templates_share_content_with_existing_editor(drive_tools, rust_s
     _, limited=connect(owner,user,['inbox'])
     assert rust_server.get('/api/inbox/rule-templates',headers=auth(limited)).status_code==403
     assert owner.get('/api/inbox/rules').json()['items']==[]
+
+
+def test_native_task_plan_and_rule_tools_keep_one_paused_entry(drive_tools,rust_server):
+    from server import assistant_tools,mcp
+    from server.devices import token_user
+    from test_project_sync import paired
+    owner,user=account()
+    template=rust_server.get('/api/inbox/task-templates?identity=task_day',headers=auth(owner)).json()
+    body=dict(id=str(uuid4()),revision=1,name='Daily tasks',plan=template['plan'],policy='read')
+    saved=rust_server.post('/api/inbox/task-automations',headers=auth(owner),json=body)
+    assert saved.status_code==200,saved.text
+    value=saved.json()
+    assert json.loads(value['definition']['flow'])==body['plan']
+    assert rust_server.post('/api/inbox/task-automations',headers=auth(owner),json=body).json()==value
+    task=running(owner,user)
+    args=dict(name='Prepared daily tasks',plan=template['plan'],policy='inbox_tasks')
+    call=receipt(task,'lumen_inbox_rule_prepare',args)
+    prepared=assistant_tools.invoke(task,'lumen_inbox_rule_prepare',args,call)
+    assert assistant_tools.invoke(task,'lumen_inbox_rule_prepare',args,call)==prepared
+    _,device=paired(owner,['inbox','code'])
+    token=mcp.caller.set(token_user(device['token']))
+    try:
+        request_id=str(uuid4());mail=rule()
+        result=mcp.lumen_inbox_rule_prepare(request_id,'MCP mail rule',mail['plan'])
+        assert mcp.lumen_inbox_rule_prepare(request_id,'MCP mail rule',mail['plan'])==result
+    finally:mcp.caller.reset(token)
+    with connection(user['id']) as db:
+        assert db.execute('SELECT count(*) n FROM code_library').fetchone()['n']==3
+        assert not db.execute('SELECT 1 FROM code_block_triggers WHERE enabled').fetchone()
+        assert db.execute('SELECT count(*) n FROM tasks').fetchone()['n']==1
+
+
+@pytest.mark.parametrize('fault',['missing_trigger','manual','bad_time','bad_zone','bad_day','interval','extra','bad_block'])
+def test_native_task_plan_rejects_invalid_clock_and_sources(rust_server,fault):
+    owner,_=account()
+    template=rust_server.get('/api/inbox/task-templates?identity=task_day',headers=auth(owner)).json()
+    source=json.loads(template['plan']['nodes'][0]['config'])
+    if fault=='missing_trigger':del source['trigger']
+    elif fault=='manual':source['trigger']['clock']['kind']='manual'
+    elif fault=='bad_time':source['trigger']['clock']['time']='25:00'
+    elif fault=='bad_zone':source['trigger']['timezone']='Missing/Zone'
+    elif fault=='bad_day':source['trigger']['clock']['days']=[9]
+    elif fault=='interval':source['trigger']['clock']['minutes']=1
+    elif fault=='extra':source['trigger']['unlimited']=True
+    else:source['blocks']=[dict(kind='inbox_tasks',scope='all-private-accounts')]
+    template['plan']['nodes'][0]['config']=json.dumps(source)
+    body=dict(id=str(uuid4()),revision=1,name='Invalid task plan',plan=template['plan'])
+    assert rust_server.post('/api/inbox/task-automations',headers=auth(owner),json=body).status_code==422
+    assert owner.post('/api/inbox/task-automations',json=body).status_code==422
+
+
+@pytest.mark.parametrize('source',[
+    dict(kind='file',ref=None,trigger=dict(kind='file')),
+    dict(kind='file',ref=None,trigger=dict(kind='folder',folder_id='',revision=0,event='any',recursive=True)),
+    dict(kind='file',ref=None,trigger=dict(kind='note',event='changed')),
+    dict(kind='project',project_id='',revision=0,trigger=dict(kind='project',event='task_created')),
+    dict(kind='text',text='',trigger=dict(kind='service',service_id='',revision=0,event='',sample_id='')),
+    dict(kind='calendar',text='',trigger=dict(kind='calendar',account_id='',calendar='',timezone='Europe/Zurich',event='upcoming',minutes=30)),
+    dict(kind='message',text='',trigger=dict(kind='message',account_id='',mailbox='INBOX')),
+])
+def test_native_generic_task_plans_preserve_existing_source_contract(rust_server,source):
+    owner,_=account()
+    body=dict(id=str(uuid4()),revision=1,name='Unconfigured editable plan',plan=plan(source,node('notify')))
+    saved=owner.post('/api/inbox/task-automations',json=body)
+    assert saved.status_code==200,saved.text
+    result=rust_server.post('/api/inbox/task-automations',headers=auth(owner),json=body)
+    assert result.status_code==200,result.text
+    assert result.json()==saved.json()
+    assert not owner.get('/api/code-library/'+result.json()['id']+'/block-trigger').json()['enabled']

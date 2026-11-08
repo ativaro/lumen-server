@@ -2790,7 +2790,7 @@
       "private": true,
       "writes": true,
       "external": false,
-      "native": false,
+      "native": true,
       "description": "Create a PAUSED Inbox Code automation (mail, calendar or scheduled personal tasks), visible as the same rule in Inbox. policy read limits model tools to reading Lumen content; inbox_tasks additionally permits personal Inbox task creation. Discover current Code capabilities, mail account, opaque folder IDs and a real mail sample first. Supply a complete v3 plan; no guessed IDs. Never activates or sends mail. Test and activation use the normal Code tools.",
       "inputSchema": {
         "additionalProperties": false,

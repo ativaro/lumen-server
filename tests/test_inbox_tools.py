@@ -79,6 +79,7 @@ def test_rule_tool_is_paused_idempotent_and_preserves_source(monkeypatch, tmp_pa
     from test_code_block_v3 import node, plan
     source=dict(kind='message',text='',trigger=dict(kind='message',account_id=cfg['id'],mailbox='INBOX',sample=dict(uid=row['uid'],validity=str(row['validity']))))
     values=dict(name='Angebot',plan=plan(source,node('mail_action',json.dumps(dict(action='label',label='Angebot')))))
+    request=receipt(task,'lumen_inbox_rule_prepare',values)
     first=tools.invoke(task,'lumen_inbox_rule_prepare',values,request)
     second=tools.invoke(task,'lumen_inbox_rule_prepare',values,request)
     assert first['id']==second['id']
