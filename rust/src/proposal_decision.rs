@@ -57,7 +57,7 @@ pub(crate) async fn reply(
     if !tx.session.capabilities.iter().any(|c| c == "approvals") {
         return Err(crate::access::Error::Scope.into());
     }
-    let result = apply(&db, &mut tx, task, id, decision.allow, None).await?;
+    let result = apply(&db, &mut tx, task, id, decision.allow, None, false).await?;
     tx.commit().await?;
     Ok(Json(result))
 }
@@ -69,7 +69,16 @@ pub(crate) async fn automatic_memory(
     id: Uuid,
     generation: i32,
 ) -> Result<Value, ApiError> {
-    apply(db, tx, task, id, true, Some(Automatic::Memory(generation))).await
+    apply(
+        db,
+        tx,
+        task,
+        id,
+        true,
+        Some(Automatic::Memory(generation)),
+        false,
+    )
+    .await
 }
 
 pub(crate) async fn finish(
@@ -96,7 +105,16 @@ pub(crate) async fn finish(
         sqlx::query("SAVEPOINT automatic_note")
             .execute(tx.connection())
             .await?;
-        let result = apply(db, tx, task_id, id, true, Some(Automatic::Note(generation))).await;
+        let result = apply(
+            db,
+            tx,
+            task_id,
+            id,
+            true,
+            Some(Automatic::Note(generation)),
+            false,
+        )
+        .await;
         match result {
             Ok(value) if !value.is_null() => {
                 applied += 1;
@@ -200,6 +218,7 @@ pub(crate) async fn apply(
     id: Uuid,
     allow: bool,
     automatic: Option<Automatic>,
+    wait_for_target: bool,
 ) -> Result<Value, ApiError> {
     let visible: SqlJson<Value> =
         sqlx::query_scalar("SELECT to_jsonb(p) FROM proposals p WHERE id=$1 AND task_id=$2")
@@ -230,6 +249,14 @@ pub(crate) async fn apply(
     keys.sort();
     keys.dedup();
     for key in keys {
+        // Only a fresh HTTP transaction may wait; workers can already hold source locks.
+        if wait_for_target {
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+                .bind(format!("memory-sync:{key}"))
+                .execute(tx.connection())
+                .await?;
+            continue;
+        }
         let acquired: bool =
             sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1,0))")
                 .bind(format!("memory-sync:{key}"))

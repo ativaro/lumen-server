@@ -19,6 +19,9 @@ pub(crate) fn digit(ch: char) -> bool {
 pub(crate) fn whitespace(ch: char) -> bool {
     ch.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&ch)
 }
+pub(crate) fn printable(ch: char) -> bool {
+    !contains(data::NON_PRINTABLE, ch)
+}
 pub(crate) fn tag_fold(value: &str) -> String {
     value.nfc().default_case_fold().collect()
 }
@@ -34,6 +37,20 @@ pub(crate) fn search_fold(value: &str) -> String {
 mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
+
+    #[test]
+    fn printable_names_match_all_python_unicode_scalars() {
+        let mut digest = Sha256::new();
+        for ch in (0..=0x10ffff).filter_map(char::from_u32) {
+            digest.update([u8::from(printable(ch))]);
+        }
+        let actual: String = digest
+            .finalize()
+            .iter()
+            .map(|value| format!("{value:02x}"))
+            .collect();
+        assert_eq!(actual, data::PRINTABLE_DIGEST);
+    }
 
     #[test]
     fn all_unicode_scalars_match_independent_python_reference() {

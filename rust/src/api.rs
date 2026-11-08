@@ -107,6 +107,16 @@ pub fn router(database: Database) -> Router {
             get(crate::memory_sources::listing).head(not_allowed),
         )
         .route(
+            "/api/persona",
+            get(crate::persona::read)
+                .put(crate::persona::save)
+                .head(not_allowed),
+        )
+        .route(
+            "/bridge/persona",
+            get(crate::persona::bridge).head(not_allowed),
+        )
+        .route(
             "/api/tasks/{id}/proposals",
             get(crate::proposal_api::listing)
                 .post(crate::proposal_api::create)

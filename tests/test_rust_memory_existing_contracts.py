@@ -40,9 +40,21 @@ from test_proposals import (
     test_exact_note_revision_and_double_approval,
     test_memory_requires_user_approval_and_expired_revoked_changes_fail,
 )
+from test_personas import (
+    test_personal_profile_permissions_validation_and_conflicts,
+    test_kate_profile_keeps_identity_overrides_and_style_boundaries,
+)
+from test_persona_bridge import (
+    test_persona_account_default_is_current_private_and_independent_of_memory,
+    test_mobile_persona_uses_account_revision_and_tasks_scope,
+)
 
 # Imported scenarios retain their original assertions, including worker callbacks.
 EXISTING = (
+    test_personal_profile_permissions_validation_and_conflicts,
+    test_kate_profile_keeps_identity_overrides_and_style_boundaries,
+    test_persona_account_default_is_current_private_and_independent_of_memory,
+    test_mobile_persona_uses_account_revision_and_tasks_scope,
     test_exact_note_revision_and_double_approval,
     test_memory_requires_user_approval_and_expired_revoked_changes_fail,
     test_settings_are_private_revision_bound_and_gate_retrieval,
@@ -75,7 +87,7 @@ def native_routes(monkeypatch, request):
 
     def route(self, method, url, **kwargs):
         nonlocal native
-        if not re.fullmatch(r'(/api/(memory/(preferences|review|permissions|learning-status)|knowledge-permissions|tasks/[0-9a-f-]+/(sources|proposals)|proposals/[0-9a-f-]+(/(approve|undo))?)|/bridge/(memory-learning(/[0-9a-f-]+)?|memories(/[0-9a-f-]+|/context(/validate)?)?|knowledge-context(/validate)?))(\?.*)?', str(url)):
+        if not re.fullmatch(r'(/api/(persona|memory/(preferences|review|permissions|learning-status)|knowledge-permissions|tasks/[0-9a-f-]+/(sources|proposals)|proposals/[0-9a-f-]+(/(approve|undo))?)|/bridge/(persona|memory-learning(/[0-9a-f-]+)?|memories(/[0-9a-f-]+|/context(/validate)?)?|knowledge-context(/validate)?))(\?.*)?', str(url)):
             return original(self, method, url, **kwargs)
         if native is None:
             native = request.getfixturevalue('rust_server')

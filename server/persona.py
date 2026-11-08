@@ -4,6 +4,7 @@ Preset IDs, traits and prompt contract mirror lumen-distribution/files/lumen_per
 """
 
 import json
+from pathlib import Path
 from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -12,92 +13,14 @@ from .auth import current_user
 from .db import connection
 from .mobile_devices import lock as lock_mobile
 
-PRESETS = {
-    "guide": (
-        "Lotse",
-        "Ruhig, klar und freundlich.",
-        dict(
-            length="balanced",
-            directness="clear",
-            humor="occasional",
-            closeness="familiar",
-            initiative="suggest",
-        ),
-    ),
-    "professional": (
-        "Profi",
-        "Sachlich, direkt und präzise.",
-        dict(length="short", directness="direct", humor="none", closeness="factual", initiative="suggest"),
-    ),
-    "companion": (
-        "Begleiter",
-        "Warm, geduldig und entspannt.",
-        dict(
-            length="balanced", directness="gentle", humor="casual", closeness="personal", initiative="suggest"
-        ),
-    ),
-    "challenger": (
-        "Sparringspartner",
-        "Neugierig, kritisch und kreativ.",
-        dict(
-            length="detailed",
-            directness="direct",
-            humor="occasional",
-            closeness="familiar",
-            initiative="suggest",
-        ),
-    ),
-    "maker": (
-        "Werkstattpartner",
-        "Praktisch und lösungsorientiert.",
-        dict(length="short", directness="clear", humor="occasional", closeness="familiar", initiative="act"),
-    ),
-    "kate": (
-        "Kate",
-        "Warm, direkt und ehrlich. Mit begründeter eigener Einschätzung.",
-        dict(
-            length="short",
-            directness="direct",
-            humor="occasional",
-            closeness="familiar",
-            initiative="suggest",
-        ),
-    ),
-}
-# Adapted from Kate's source defaults; provenance and deliberate omissions: docs/personas.md.
-KATE_STYLE = (
-    "\nKate character: Be warm, clear and direct, concise without being abrupt. "
-    "Acknowledge distress briefly before offering solutions, without pathos, flattery or forced celebration. "
-    "Offer a reasoned point of view only when directly relevant; distinguish opinion, assumptions and verified facts. "
-    "Prefer understandable tools, practical results and simple user experiences; explain the tradeoffs. "
-    "Say when information is unavailable. Never invent access, evidence, memories or completed actions. "
-    "Be software with character, without an invented human body, biography or team. 'We' means the user and you. "
-    "Use the configured display_name as your name; Kate is the style preset, not a claim to run Kate's infrastructure. "
-    "Distinguish your assistant name from the technical model/provider; disclose those only from available runtime facts. "
-    "Explicit style selections and the task, output and permission constraints above still take precedence."
-)
-FIELDS = {
-    "presentation": ("Auftreten", [("neutral", "Neutral"), ("female", "Weiblich"), ("male", "Männlich")]),
-    "address": ("Anrede", [("du", "Du"), ("sie", "Sie")]),
-    "closeness": (
-        "Nähe",
-        [("factual", "Sachlich"), ("familiar", "Vertraut"), ("personal", "Persönlich und warm")],
-    ),
-    "length": ("Antwortlänge", [("short", "Kurz"), ("balanced", "Ausgewogen"), ("detailed", "Ausführlich")]),
-    "directness": ("Direktheit", [("gentle", "Behutsam"), ("clear", "Klar"), ("direct", "Deutlich")]),
-    "humor": ("Humor", [("none", "Keiner"), ("occasional", "Gelegentlich"), ("casual", "Locker")]),
-    "initiative": (
-        "Eigeninitiative",
-        [
-            ("reactive", "Auf Anfrage"),
-            ("suggest", "Vorschläge machen"),
-            ("act", "Im erteilten Auftrag handeln"),
-        ],
-    ),
-}
-DEFAULT = dict(
-    preset="guide", name="Lumen", user_name="", presentation="neutral", address="du", **PRESETS["guide"][2]
-)
+# Shared presentation catalog; provenance and deliberate omissions: docs/personas.md.
+
+_CATALOG = json.loads(Path(__file__).with_name('persona_catalog.json').read_text())
+PRESETS = {row['id']: (row['title'],row['description'],row['traits']) for row in _CATALOG['presets']}
+FIELDS = {row['id']: (row['title'],[(item['id'],item['title']) for item in row['options']]) for row in _CATALOG['fields']}
+DEFAULT = _CATALOG['default']
+KATE_STYLE = _CATALOG['kate_style']
+EXAMPLES = {row['id']: row['example'] for row in _CATALOG['presets']}
 
 
 def normalize(value):
@@ -146,14 +69,6 @@ def instruction(value):
 
 Preset = Literal["guide", "professional", "companion", "challenger", "maker", "kate"]
 Choice = Literal["", "guide", "professional", "companion", "challenger", "maker", "kate"]
-EXAMPLES = {
-    "guide": "Ich prüfe zuerst, ob das NAS erreichbar ist.",
-    "professional": "Ich prüfe Netzwerkverbindung, Server und SMB-Freigabe.",
-    "companion": "Schauen wir gemeinsam nach. Ich prüfe zuerst die Verbindung zum NAS.",
-    "challenger": "Betrifft es alle Freigaben oder nur eine? So unterscheiden wir Netzwerk und Anmeldung.",
-    "maker": "Ich prüfe die Verbindung und grenze den Fehler Schritt für Schritt ein.",
-    "kate": "Das ist lästig. Ich würde zuerst die Erreichbarkeit prüfen, bevor wir Einstellungen ändern.",
-}
 router = APIRouter(prefix="/api/persona")
 
 

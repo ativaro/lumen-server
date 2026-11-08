@@ -526,7 +526,7 @@ are not enabled. Existing cache databases and their journaling remain in place.
 
 Native Notes tag processing uses Saphyr Parser 0.3.3 (MIT OR Apache-2.0),
 Caseless 0.2.2 (MIT), and Unicode Normalization 0.1.24 (MIT OR Apache-2.0).
-Unicode 16 matches the existing Notes identity contract; the generated word/digit
+Unicode 16 matches the existing Notes identity contract; the generated word/digit/printability
 ranges are derived from that version, not the compiler's newer Unicode tables.
 Original package notices and the Unicode License V3 are included in the Rust
 manifest. The Unicode license also applies to those generated property ranges.

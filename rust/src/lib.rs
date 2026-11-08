@@ -99,6 +99,7 @@ mod note_unicode;
 mod note_watch;
 mod notes;
 pub mod pdf_codec;
+mod persona;
 mod photo_albums;
 mod photo_analysis_publish;
 mod photo_batches;

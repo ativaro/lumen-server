@@ -116,6 +116,7 @@ pub(crate) async fn approve(
         id,
         true,
         None,
+        true,
     )
     .await?;
     tx.commit().await?;
