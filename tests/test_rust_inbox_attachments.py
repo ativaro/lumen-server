@@ -4,6 +4,7 @@ from io import BytesIO
 from uuid import uuid4
 
 from PIL import Image
+import pytest
 from server.db import connection
 from test_auth import account
 from test_inbox import setup
@@ -98,3 +99,86 @@ def test_missing_encryption_header_never_releases_ciphertext(inbox_target, reque
         )
     reply = native.get(path, headers=auth(owner))
     assert reply.status_code == 503 and b"LUMOBJ01" not in reply.content
+
+
+def test_native_upload_is_encrypted_exact_and_idempotent(inbox_target, request, monkeypatch, tmp_path):
+    import hashlib
+
+    owner, user, draft, attach, path, value, native = prepared(request, monkeypatch, tmp_path)
+    identity = str(uuid4())
+    path = "/api/inbox/drafts/" + draft["id"] + "/attachments/" + identity
+    raw = bytes(range(256)) * 1200
+    query = {"revision": value["revision"], "name": "Native.bin", "size": len(raw)}
+    result = native.post(path, headers=auth(owner), params=query, content=raw)
+    assert result.status_code == 200, result.text
+    assert result.json()["revision"] == value["revision"] + 1
+    assert owner.get(path).content == native.get(path, headers=auth(owner)).content == raw
+    assert native.post(path, headers=auth(owner), params=query, content=raw).json() == result.json()
+    assert native.post(path, headers=auth(owner), params=query, content=raw[::-1]).status_code == 409
+    assert owner.post(path, params=query, content=raw).json() == result.json()
+    with connection() as db:
+        row = db.execute("SELECT * FROM inbox_draft_attachments WHERE id=%s", (identity,)).fetchone()
+        stored = db.execute(
+            "SELECT * FROM storage_objects WHERE target_id=%s AND key=%s",
+            (row["target_id"], row["object_key"]),
+        ).fetchone()
+        assert row["ready"] and row["sha256"] == hashlib.sha256(raw).hexdigest()
+        assert bytes(stored["header"]).startswith(b"LUMOBJ01")
+        assert not db.execute(
+            "SELECT 1 FROM storage_gc WHERE target_id=%s AND key=%s", (row["target_id"], row["object_key"])
+        ).fetchone()
+
+
+@pytest.mark.parametrize("format", ["PNG", "JPEG", "GIF", "WEBP"])
+def test_native_inline_upload_uses_bounded_image_decoder(
+    inbox_target, request, monkeypatch, tmp_path, format
+):
+    owner, user, draft, attach, path, value, native = prepared(request, monkeypatch, tmp_path)
+    output = BytesIO()
+    Image.new("RGB", (4, 3), "red").save(output, format=format)
+    raw = output.getvalue()
+    identity = str(uuid4())
+    path = "/api/inbox/drafts/" + draft["id"] + "/attachments/" + identity
+    result = native.post(
+        path,
+        headers=auth(owner),
+        params={"revision": value["revision"], "name": "photo.bin", "size": len(raw), "inline": True},
+        content=raw,
+    )
+    assert result.status_code == 200, result.text
+    image = next(item for item in result.json()["attachments"] if item["id"] == identity)
+    assert image["inline"] and image["content_type"] == "image/" + format.lower()
+    assert native.get(path, headers=auth(owner), params={"preview": True}).content == raw
+    body = {
+        **draft,
+        "revision": result.json()["revision"],
+        "body_html": f'<p>Photo</p><img src="cid:{identity}@lumen.invalid">',
+    }
+    assert native.put("/api/inbox/drafts/" + draft["id"], headers=auth(owner), json=body).status_code == 200
+
+
+def test_bad_or_unapproved_uploads_never_publish(inbox_target, request, monkeypatch, tmp_path):
+    owner, user, draft, attach, path, value, native = prepared(request, monkeypatch, tmp_path)
+    identity = str(uuid4())
+    path = "/api/inbox/drafts/" + draft["id"] + "/attachments/" + identity
+    query = {"revision": value["revision"], "name": "file.bin", "size": 4}
+    assert (
+        native.post(
+            path, headers={**auth(owner), "X-Lumen-CSRF": "wrong"}, params=query, content=b"data"
+        ).status_code
+        == 403
+    )
+    assert native.post(path, headers=auth(owner), params=query, content=b"dat").status_code == 400
+    assert native.post(path, headers=auth(owner), params=query, content=b"extra").status_code == 413
+    assert (
+        native.post(path, headers=auth(owner), params={**query, "size": 2**63 - 1}, content=b"").status_code
+        == 507
+    )
+    assert (
+        native.post(path, headers=auth(owner), params={**query, "inline": True}, content=b"data").status_code
+        == 422
+    )
+    foreign, _ = account()
+    assert native.post(path, headers=auth(foreign), params=query, content=b"data").status_code == 404
+    with connection(user["id"]) as db:
+        assert not db.execute("SELECT 1 FROM inbox_draft_attachments WHERE id=%s", (identity,)).fetchone()

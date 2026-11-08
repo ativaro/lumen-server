@@ -478,6 +478,7 @@ pub fn router(database: Database) -> Router {
         .route(
             "/api/inbox/drafts/{identity}/attachments/{attachment}",
             get(crate::file_content::inbox_attachment)
+                .post(crate::inbox_attachment_upload::upload)
                 .delete(crate::inbox_attachments::remove)
                 .head(not_allowed),
         )

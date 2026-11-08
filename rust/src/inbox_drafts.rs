@@ -121,6 +121,16 @@ pub(crate) async fn optional(
     Ok(row.map(|v| v.0))
 }
 
+pub(crate) async fn active(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
+    let row = record(tx, id, false).await?;
+    let account = row["account_id"]
+        .as_str()
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(invalid)?;
+    crate::inbox_messages::account(tx, account).await?;
+    record(tx, id, true).await
+}
+
 #[derive(Deserialize)]
 pub(crate) struct Page {
     before: Option<Uuid>,

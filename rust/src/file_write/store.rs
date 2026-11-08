@@ -78,8 +78,7 @@ pub async fn put(
     dedicated: bool,
 ) -> Result<(), ApiError> {
     let mut phase = std::time::Instant::now();
-    // Upload keys are immutable IDs; other internal key families qualify with their owning domain.
-    if uuid::Uuid::parse_str(key).is_err() {
+    if !valid_key(key) {
         return Err(CHANGED);
     }
     let options = sqlx::postgres::PgConnectOptions::from_str(url)
@@ -245,6 +244,16 @@ pub async fn put(
     result
 }
 
+fn valid_key(key: &str) -> bool {
+    uuid::Uuid::parse_str(key).is_ok()
+        || key.strip_prefix("inbox-attachment-").is_some_and(|id| {
+            id.len() == 32
+                && id
+                    .bytes()
+                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        })
+}
+
 async fn s3_create(
     store: &object_store::aws::AmazonS3,
     path: &object_store::path::Path,
@@ -408,4 +417,25 @@ async fn complete(
         return Err(UNAVAILABLE);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::valid_key;
+
+    #[test]
+    fn accepts_only_immutable_object_keys() {
+        assert!(valid_key("72c6193c-a953-4082-b6de-93c6548f8338"));
+        assert!(valid_key(
+            "inbox-attachment-72c6193ca9534082b6de93c6548f8338"
+        ));
+        for key in [
+            "inbox-attachment-",
+            "inbox-attachment-../private",
+            "inbox-attachment-72c6193c-a953-4082-b6de-93c6548f8338",
+            "inbox-attachment-72C6193CA9534082B6DE93C6548F8338",
+        ] {
+            assert!(!valid_key(key), "{key}");
+        }
+    }
 }

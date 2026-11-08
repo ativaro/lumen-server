@@ -7,6 +7,22 @@ use super::{Database, RequestTransaction};
 use crate::{api::ApiError, file_upload::Owner};
 
 impl Database {
+    pub(crate) async fn write_inbox_attachment(
+        &self,
+        target: &str,
+        id: Uuid,
+        source: std::fs::File,
+    ) -> Result<(), ApiError> {
+        crate::file_write::put(
+            &self.storage_url,
+            target,
+            &format!("inbox-attachment-{}", id.simple()),
+            source,
+            true,
+            true,
+        )
+        .await
+    }
     pub(crate) fn upload_slot(&self) -> Result<tokio::sync::OwnedSemaphorePermit, ApiError> {
         // Leave pool capacity for readers and each publisher's separate committed GC marker.
         self.upload_slots.clone().try_acquire_owned().map_err(|_| {
