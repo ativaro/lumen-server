@@ -10,7 +10,7 @@ def test_shared_skill_catalogue_is_public_fixed_and_matches_native_bytes():
     response = client.get('/api/skills/index.json')
     assert response.status_code == 200
     rows = response.json()['skills']
-    assert [row['name'] for row in rows] == ['lumen-service-access', 'lumen-memory', 'lumen-audio', 'lumen-project-tasks', 'lumen-documents', 'lumen-inbox']
+    assert [row['name'] for row in rows] == ['lumen-memory', 'lumen-audio', 'lumen-service-access', 'lumen-project-tasks', 'lumen-documents', 'lumen-inbox', 'lumen-browser']
     for row in rows:
         assert row['files'] == ['SKILL.md']
         response = client.get('/api/skills/' + row['name'] + '/SKILL.md')
@@ -35,7 +35,7 @@ def test_skill_route_cannot_read_unpublished_files_or_write():
 def test_shared_app_and_code_skill_operations_exist_in_the_current_contracts():
     import re
     from server import assistant_tools, mcp
-    names = ('lumen-memory', 'lumen-audio', 'lumen-project-tasks', 'lumen-documents', 'lumen-inbox', 'lumen-code')
+    names = ('lumen-memory', 'lumen-audio', 'lumen-project-tasks', 'lumen-documents', 'lumen-inbox', 'lumen-code', 'lumen-browser')
     for name in names:
         text=(Path('server/skills') / name / 'SKILL.md').read_text()
         operations=set(re.findall(r'\b(lumen_[a-z_]+)\b', text))

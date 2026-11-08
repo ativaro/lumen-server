@@ -1,11 +1,12 @@
 """Public product instructions, not user skills, data or credentials."""
 from hashlib import sha256
+import json
 from pathlib import Path
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response
 
 router = APIRouter(prefix='/api/skills')
-SHARED = ('lumen-service-access', 'lumen-memory', 'lumen-audio', 'lumen-project-tasks', 'lumen-documents', 'lumen-inbox')
+SHARED = tuple(json.loads(Path(__file__).with_name('native_skills.json').read_text())['normal'])
 ROOT = Path(__file__).with_name('skills')
 
 

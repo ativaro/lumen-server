@@ -71,8 +71,8 @@ def test_stock_opencode_discovers_native_vault_connection(monkeypatch,tmp_path,p
     binary=Path(os.environ['LUMEN_TEST_OPENCODE_BIN'])
     with binary.open('rb') as stream:
         assert hashlib.file_digest(stream,'sha256').hexdigest()=='f623adf34f0d6f3d288ca279e6d9ad5a8366e9a1008ef2a1661a940a25ece20d'
-    if not engine.ENGINE_SDK.is_dir():
-        monkeypatch.setattr(engine,'ENGINE_SDK',Path(__file__).parents[1]/'deploy/engine-sdk')
+    if not Path(os.getenv('LUMEN_ENGINE_SDK','/usr/local/lib/lumen-engine-sdk')).is_dir():
+        monkeypatch.setenv('LUMEN_ENGINE_SDK',str(Path(__file__).parents[1]/'deploy/engine-sdk'))
     monkeypatch.setenv('LUMEN_OPENCODE_BIN',str(binary))
     monkeypatch.setenv('LUMEN_DATA',str(tmp_path/'engine-data'))
     monkeypatch.setenv('LUMEN_VAULT_CONNECTOR_URL',str(rust_server.base_url).rstrip('/'))

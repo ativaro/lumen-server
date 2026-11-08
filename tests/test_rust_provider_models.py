@@ -31,6 +31,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("Authorization") != expected:
             self.send_response(401); self.end_headers(); return
         if self.path == "/global/health": data = {"healthy": True}
+        elif self.path == "/session/status": data = {"ses_fixture": {"type": "idle"}}
         elif self.path.endswith("/message"):
             info = {"role": "assistant", "time": {"completed": 1}}
             if provider == "deadline":
@@ -54,7 +55,10 @@ class Handler(BaseHTTPRequestHandler):
             assert body["permission"] == [{"permission": "*", "pattern": "*", "action": "deny"}]
             data = {"id": "ses_fixture"}
         else:
-            assert body["parts"] == [{"type": "text", "text": "Reply with only OK."}]
+            if provider == "worker":
+                assert "Native worker acceptance" in body["parts"][0]["text"]
+            else:
+                assert body["parts"] == [{"type": "text", "text": "Reply with only OK."}]
             data = None
         content = json.dumps(data).encode()
         self.send_response(200); self.send_header("Content-Length", str(len(content))); self.end_headers(); self.wfile.write(content)

@@ -48,7 +48,7 @@ class Process:
 
 @pytest.fixture
 def engines(monkeypatch, tmp_path, engine_sdk):
-    state = SimpleNamespace(children=[], maximum=0, failure=None, health=200, configs=[], requests=[])
+    state = SimpleNamespace(children=[], maximum=0, failure=None, health=200, starts=[], requests=[])
     binary = tmp_path / 'synthetic-engine'
     binary.touch()
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
@@ -58,10 +58,10 @@ def engines(monkeypatch, tmp_path, engine_sdk):
     monkeypatch.setattr(e, '_lock', threading.Lock())
 
     def spawn(command, **kwargs):
-        import json
-        state.configs.append(json.loads(kwargs['env']['OPENCODE_CONFIG_CONTENT']))
-        child = Process(command[2])
-        assert Path(kwargs['env']['HOME']) == child.root == kwargs['cwd']
+        assert command[-1] == 'engine-start'
+        assert 'OPENCODE_CONFIG_CONTENT' not in kwargs['env'] and 'LUMEN_DATABASE_URL' not in kwargs['env']
+        child = Process(tmp_path / 'synthetic-runtime' / str(len(state.children)))
+        child.url = 'http://127.0.0.1:'+str(19000+len(state.children))
         state.children.append(child)
         state.maximum = max(state.maximum, sum(p.alive for p in state.children))
         return child
@@ -100,6 +100,15 @@ def engines(monkeypatch, tmp_path, engine_sdk):
 
     monkeypatch.setattr(e.httpx, 'get', get)
     monkeypatch.setattr(e.httpx, 'Client', lambda **kwargs: real_client(transport=transport, **kwargs))
+    def ready(process, payload, check):
+        import json
+        state.starts.append(json.loads(payload))
+        check()
+        if process.poll() is not None or not e.httpx.get(process.url+'/global/health').is_success:
+            raise RuntimeError('Die KI-Engine antwortet nicht rechtzeitig.')
+        check()
+        return process.url, 'synthetic-password'
+    monkeypatch.setattr(e.engine_bootstrap, 'ready', ready)
     return state
 
 
@@ -115,7 +124,7 @@ def test_real_get_then_setup_handlers_keep_only_one_short_lived_child(engines):
     assert response.status_code == 200, response.text
     assert e.load_config(user['id'])['model'] == 'opencode/free'
     assert len(engines.children) == 2 and engines.maximum == 1
-    assert all(p.root.parts[-2:] == ('account', 'setup') for p in engines.children)
+    assert all(s['runtime'] == {'native': None, 'vision': False} for s in engines.starts)
     assert all(p.calls == ['terminate', ('wait', 5)] for p in engines.children)
     assert not e._processes and not e._setup_users
 
@@ -466,12 +475,10 @@ def test_image_engine_isolated_from_chat_and_setup_and_uses_stock_provider(engin
     e.engine('synthetic', candidate={'provider': 'opencode', 'model': 'opencode/free'})
     e.engine('synthetic', candidate={'provider': 'google', 'model': 'google/gemini', 'api_key': 'image-secret', 'base_url': ''}, profile='vision')
     assert len(e._processes) == 2 and all(p.alive for p in engines.children)
-    assert engines.children[1].root.parts[-2:] == ('account', 'vision')
-    cfg = engines.configs[1]
-    assert cfg['provider']['google']['options'] == {'apiKey': 'image-secret'}
-    assert 'npm' not in cfg['provider']['google'] and cfg['enabled_providers'] == ['google']
-    assert cfg['permission'] == {'*': 'deny'} and 'mcp' not in cfg
-    assert cfg['provider']['google']['models']['gemini']['modalities']['input'] == ['text', 'image']
+    assert engines.children[1].root != engines.children[0].root
+    start = engines.starts[1]
+    assert start['runtime'] == {'native': None, 'vision': True}
+    assert start['config'] == {'provider':'google','model':'google/gemini','api_key':'image-secret','base_url':''}
     assert e.start_setup('synthetic')
     e.finish_setup('synthetic')
     assert len(e._processes) == 1 and engines.children[1].alive

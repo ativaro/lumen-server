@@ -302,7 +302,7 @@ def test_native_failed_start_removes_process_and_profile(monkeypatch, tmp_path, 
             return 126
 
     monkeypatch.setattr(engine.subprocess, "Popen", lambda *args, **kwargs: Failed())
-    with pytest.raises(RuntimeError, match="Engine-Isolation"):
+    with pytest.raises(RuntimeError, match="KI-Engine"):
         native_tools.run(task, "", lambda: None, None)
     assert not engine._processes
     assert not list(tmp_path.glob("engines/*/*/native/*"))

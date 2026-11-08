@@ -283,15 +283,22 @@ impl Engine {
             )
         })?;
         let data = PathBuf::from(std::env::var_os("LUMEN_DATA").ok_or(FAILED)?);
-        let base = data
-            .join("engines")
-            .join(user.to_string())
-            .join(if runtime.is_some() {
-                "account/runtime"
-            } else {
-                "account/setup"
-            });
+        let user = user.to_string();
+        let mut base = data;
         private_dir(&base)?;
+        for component in [
+            "engines",
+            user.as_str(),
+            "account",
+            if runtime.is_some() {
+                "runtime"
+            } else {
+                "setup"
+            },
+        ] {
+            base.push(component);
+            private_dir(&base)?;
+        }
         let root = tempfile::Builder::new()
             .prefix("probe-")
             .tempdir_in(&base)

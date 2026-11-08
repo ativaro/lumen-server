@@ -36,6 +36,14 @@ a tool, update its declaration and run `tests/test_tool_contract.py`, which chec
 every schema and description against the registered handlers. Per-request schema
 constraints use copies so they cannot change another user's catalogue.
 
+The worker starts OpenCode through `lumen-backend engine-start`. The private
+stdin carries its provider configuration; the child environment omits database
+and server credentials. Rust prepares an isolated, temporary profile, owns the
+OpenCode process, and removes that profile after reaping it. A parent-death signal
+also stops OpenCode when its native controller is killed. Ordinary shared skills
+come from `server/native_skills.json`; the learning skill is separately checked
+against the shared Desktop/Server learning contract and is not published there.
+
 Connected desktops use `lumen_server_tools()` for a compact, permission-filtered
 overview and `lumen_server_tools(names=["lumen_app_diagnose"])` for the complete
 schemas of up to eight selected tools. The overview intentionally omits schemas
