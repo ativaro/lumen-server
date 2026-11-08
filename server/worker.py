@@ -258,29 +258,20 @@ def execute(task_id, generation=1):
                         'for that goal instead of guessing it. Historical executions are never replayed by this source change. '
                         'Earlier turn/call details require a successful current conversation-reader permission check.')
         if task.get("watch_snapshot"):
-            from .project_watch import validate as validate_watch
+            from .rust_tools import _run
 
-            with connection(task["actor_id"]) as db:
-                context, watch_sources = validate_watch(db, task, content=True)
-            observed = json.loads(context)
-            with connection(task['actor_id']) as db:
-                history = db.execute('SELECT key,feedback,active,snoozed_until,title,detail,next_step,evidence FROM routine_findings WHERE routine_id=%s ORDER BY updated DESC LIMIT 100', (task['routine_id'],)).fetchall()
-                available = {(source['kind'], str(source['id'])) for source in watch_sources}
-                observed['previous_feedback'] = []
-                for index,item in enumerate(history):
-                    previous = {key:item[key] for key in ('key','feedback','active','snoozed_until')}
-                    if index < 5 and item['evidence'] and all((ref['kind'],str(ref['id'])) in available for ref in item['evidence']):
-                        previous.update({key:item[key] for key in ('title','detail','next_step')})
-                    observed['previous_feedback'].append(previous)
-                task['_watch_feedback'] = db.execute('SELECT key,feedback,snoozed_until FROM routine_findings WHERE routine_id=%s ORDER BY key', (task['routine_id'],)).fetchall()
-                from .observation_tools import previous_preparation, results
-                prior = previous_preparation(db, task)
-                if prior:
-                    observed['existing_preparations'] = results(db,prior['id'])
-                    observed['existing_preparations_current'] = prior['watch_snapshot'] == task['watch_snapshot']
-            observed['observation_time'] = datetime.now(timezone.utc).isoformat()
-            observed['scheduled_review_at'] = task['watch_review_at'].isoformat() if task.get('watch_review_at') else None
-            context = json.dumps(observed, ensure_ascii=False, default=str)
+            try:
+                watched = _run('routines', dict(operation='context', task=str(task['id']),
+                    generation=task['generation']), mode='routine-jobs')
+            except HTTPException as error:
+                # Native context errors are fixed, bounded user messages, without provider bodies.
+                raise RuntimeError(error.detail) from None
+            observed = watched['context']
+            watch_sources = observed['sources']
+            task['_watch_feedback'] = [dict(item, snoozed_until=(
+                datetime.fromisoformat(item['snoozed_until']) if item['snoozed_until'] else None))
+                for item in watched['feedback']]
+            context = json.dumps(observed, ensure_ascii=False)
         evaluation = None
         audio = None
         photo_result = None

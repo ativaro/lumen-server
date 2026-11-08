@@ -65,10 +65,9 @@ def test_watch_rejects_another_users_file(isolated_database, monkeypatch, tmp_pa
 def test_partial_file_cannot_publish_a_full_comparison(isolated_database, monkeypatch, tmp_path):
     monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
     client,user,project,root,note,routine=setup_watch()
-    original=upload(client,b'Long document.\n')
+    original=upload(client,b'Long document.\n' * 6000)
     response=configure(client,project,root,routine,original)
     assert response.status_code==200,response.text
-    monkeypatch.setattr('server.context.read',lambda *a,**k:dict(title='Long',text='Only a part',next_offset=100))
     called=[]
     monkeypatch.setattr('server.worker.respond',lambda *a:called.append(True))
     task=due(response.json())[0];execute(task['id'])

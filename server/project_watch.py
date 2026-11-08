@@ -2,7 +2,6 @@
 
 import json
 from contextlib import nullcontext
-from difflib import SequenceMatcher
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Literal
 from uuid import UUID, uuid4, uuid5
@@ -264,7 +263,7 @@ def check_control_receipt(db, receipt, user):
     control_access(db, user, identity=args.get('id'), project_id=args.get('project_id'), sources=args['action'] == 'schedule')
 
 
-def capture(db, project_id, source_ids, *, content=True, previous=None, expected=None, refresh=True, goal=None):
+def capture(db, project_id, source_ids, *, content=True, expected=None, refresh=True, goal=None):
     rows = []
     if project_id is not None:
         if collection(db, project_id)["role"] not in ("manager", "editor"):
@@ -316,11 +315,6 @@ def capture(db, project_id, source_ids, *, content=True, previous=None, expected
                                   version=f['version'], sha256=f['sha256']) for f in files]
     if content:
         from .context import read
-        for old in (previous or {}).get('files', []):
-            current = next((f for f in snapshot.get('files', []) if f['anchor_id'] == old['anchor_id']), None)
-            if current and current['sha256'] != old['sha256']:
-                sources.append(dict(id=old['id'], anchor_id=old['anchor_id'], kind='file',
-                                    revision=old['version'], previous=True))
         for source in sources:
             if source['kind'] != 'file':
                 continue
@@ -336,8 +330,7 @@ def capture(db, project_id, source_ids, *, content=True, previous=None, expected
         snapshot['external'] = []
         for selection in selected_external:
             saved = next((item for item in (expected or {}).get('external', []) if item['id'] == external.identity(selection)), None)
-            old = next((item for item in (previous or {}).get('external', []) if item['id'] == external.identity(selection)), None)
-            state, values = external.capture(db, user, selection, project_id=project_id, expected=saved, previous=old, refresh=refresh, content=content)
+            state, values = external.capture(db, user, selection, project_id=project_id, expected=saved, refresh=refresh, content=content)
             snapshot['external'].append(state)
             sources.extend(values)
     context = json.dumps(
@@ -356,56 +349,16 @@ def capture(db, project_id, source_ids, *, content=True, previous=None, expected
     return snapshot, context, sources
 
 
-def validate(db, task, *, content=False, refresh=False):
+def validate(db, task, *, refresh=False):
     routine = db.execute("SELECT project_id,source_ids,prompt FROM routines WHERE id=%s", (task["routine_id"],)).fetchone()
     if not routine:
         raise RuntimeError("Projektprüfung nicht mehr verfügbar.")
-    previous = None
-    if content:
-        from .observation_tools import preparation_revision
-        row = db.execute("""SELECT watch_snapshot FROM tasks WHERE routine_id=%s AND state='completed'
-            AND routine_revision BETWEEN %s AND %s
-            AND created<(SELECT created FROM tasks WHERE id=%s) ORDER BY created DESC LIMIT 1""",
-            (task['routine_id'], preparation_revision(db, task), task['routine_revision'], task['id'])).fetchone()
-        previous = row['watch_snapshot'] if row else None
-    snapshot, context, sources = capture(db, routine["project_id"], routine["source_ids"],
-                                         content=content, previous=previous, expected=task['watch_snapshot'], refresh=refresh, goal=routine['prompt'])
+    snapshot, _, _ = capture(db, routine["project_id"], routine["source_ids"],
+                            content=False, expected=task['watch_snapshot'], refresh=refresh, goal=routine['prompt'])
     if snapshot != task["watch_snapshot"]:
         raise RuntimeError(
             "Quellen oder Projekt wurden inzwischen geändert. Die nächste Prüfung verwendet die neue Fassung."
         )
-    if content and previous and previous != snapshot:
-        # Compare only revisions this observation already processed, within its current grant.
-        observed = json.loads(context)
-        observed['sources_changed'] = True
-        current = {n['id']: n['revision'] for n in snapshot['notes']}
-        changed = [n for n in previous.get('notes', []) if n['id'] in current and n['revision'] != current[n['id']]]
-        if changed:
-            versions = db.execute("""SELECT v.document_id AS id,v.revision,left(v.body,3000) AS old_body,
-                left(d.body,3000) AS current_body,(length(v.body)>3000 OR length(d.body)>3000) AS truncated
-                FROM jsonb_to_recordset(%s) AS prior(id uuid,revision int)
-                JOIN note_versions v ON (v.document_id,v.revision)=(prior.id,prior.revision)
-                JOIN documents d ON d.id=v.document_id AND d.ai_allowed AND NOT d.deleted
-                ORDER BY v.document_id""", (Jsonb(changed),)).fetchall()
-            space = min(12000, max(0,60000 - len(context) - 200))
-            observed['note_changes'] = []
-            for version in versions:
-                # Describe differences using only current text. Deleted words stay out of model context.
-                old, new = version['old_body'].split(), version['current_body'].split()
-                additions, removed = [], 0
-                for tag, a, b, start, end in SequenceMatcher(None, old, new).get_opcodes():
-                    if tag != 'equal':
-                        removed += b - a
-                        if end > start:
-                            additions.append(' '.join(new[start:end]))
-                change = dict(id=str(version['id']), previous_revision=version['revision'],
-                              current_additions=additions, removed_words=removed, truncated=version['truncated'])
-                size = len(json.dumps(change, ensure_ascii=False)) + 2
-                if size <= space:
-                    observed['note_changes'].append(change)
-                    space -= size
-        context = json.dumps(observed, ensure_ascii=False, default=str)
-    return context, sources
 
 
 @router.get("/api/projects/{project_id}/watch")

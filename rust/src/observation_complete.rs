@@ -59,12 +59,12 @@ pub(crate) async fn complete(
     if routine["enabled"] != true || routine["revision"] != seed["task"]["routine_revision"] {
         return Err(ended());
     }
-    let (snapshot, sources) =
-        crate::project_watch::capture_result_sources(db, &seed["task"], routine).await?;
+    let (snapshot, context, _) =
+        crate::project_watch::capture_context(db, &seed["task"], routine).await?;
     if snapshot != seed["task"]["watch_snapshot"] {
         return Err(ended());
     }
-    let evaluation = crate::observation_result::verify(raw, &sources, received)?;
+    let evaluation = crate::observation_result::verify(raw, &context["sources"], received)?;
     let _publication = crate::routine_jobs::PUBLICATIONS.lock().await;
     let _gate = db.routine_gate().await?;
     let actor = policy::id(&seed["task"], "actor_id")?;
@@ -160,7 +160,10 @@ async fn findings(
     Ok(changed)
 }
 
-async fn preparations(tx: &mut RequestTransaction, task: Uuid) -> Result<Vec<Value>, ApiError> {
+pub(crate) async fn preparations(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+) -> Result<Vec<Value>, ApiError> {
     let calls:Vec<(String,Json<Value>)>=sqlx::query_as("SELECT name,result FROM assistant_tool_calls WHERE task_id=$1 AND state='completed' AND name IN ('lumen_notes_create','lumen_inbox_draft') ORDER BY created,id")
         .bind(task).fetch_all(tx.connection()).await?;
     let mut entries = BTreeMap::new();

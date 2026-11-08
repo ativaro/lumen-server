@@ -412,10 +412,10 @@ pub(crate) async fn read(
     Ok(json!({"items":items,"next":if rows.len()>200{last}else{None}}))
 }
 
-pub(crate) async fn snapshot(
+pub(crate) async fn capture(
     tx: &mut RequestTransaction,
     selection: &Value,
-) -> Result<Value, ApiError> {
+) -> Result<(Value, Value), ApiError> {
     let id = selection["calendar_id"]
         .as_str()
         .and_then(|s| s.parse::<Uuid>().ok())
@@ -486,7 +486,11 @@ pub(crate) async fn snapshot(
         &Uuid::NAMESPACE_URL,
         format!("lumen:project-watch:{selection}").as_bytes(),
     );
-    Ok(json!({"id":anchor,"sha256":digest,"entries":ids}))
+    let revision = i64::from_str_radix(&digest[..12], 16).map_err(|_| invalid())? + 1;
+    Ok((
+        json!({"id":anchor,"sha256":digest,"entries":ids}),
+        json!({"id":id,"kind":"calendar","anchor_id":anchor,"title":format!("Kalender: {start} – {end}"),"revision":revision,"body":body}),
+    ))
 }
 
 #[derive(Deserialize)]

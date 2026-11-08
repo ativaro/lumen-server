@@ -141,12 +141,19 @@ struct Selection {
     ids: Vec<Value>,
     snapshot: Value,
     sources: Vec<Value>,
+    context: Value,
+    external_sources: Vec<Value>,
 }
 
 pub(crate) async fn capture_background(
     db: &Database,
     routine: &Value,
 ) -> Result<(Value, Vec<Value>), ApiError> {
+    let selected = capture_selection(db, routine).await?;
+    Ok((selected.snapshot, selected.sources))
+}
+
+async fn capture_selection(db: &Database, routine: &Value) -> Result<Selection, ApiError> {
     let actor = crate::automation_policy::id(routine, "user_id")?;
     let project = routine["project_id"]
         .as_str()
@@ -187,15 +194,18 @@ pub(crate) async fn capture_background(
     let mut tx = db.mcp_actor(actor).await?;
     let selection = selected_sources(&mut tx, project, &config, false, Some(&remote), None).await?;
     tx.commit().await?;
-    Ok((selection.snapshot, selection.sources))
+    Ok(selection)
 }
 
-pub(crate) async fn capture_result_sources(
+pub(crate) async fn capture_context(
     db: &Database,
     task: &Value,
     routine: &Value,
-) -> Result<(Value, Value), ApiError> {
-    let (snapshot, mut sources) = capture_background(db, routine).await?;
+) -> Result<(Value, Value, Option<Value>), ApiError> {
+    let selection = capture_selection(db, routine).await?;
+    let (snapshot, mut sources, mut context) =
+        (selection.snapshot, selection.sources, selection.context);
+    sources.extend(selection.external_sources);
     let actor = crate::automation_policy::id(task, "actor_id")?;
     let id = crate::automation_policy::id(task, "id")?;
     let mut tx = db.mcp_actor(actor).await?;
@@ -208,7 +218,7 @@ pub(crate) async fn capture_result_sources(
         .unwrap_or(revision);
     let previous: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT watch_snapshot FROM tasks WHERE routine_id=$1 AND state='completed' AND routine_revision BETWEEN $2 AND $3 AND created<(SELECT created FROM tasks WHERE id=$4) ORDER BY created DESC LIMIT 1")
         .bind(crate::automation_policy::id(task,"routine_id")?).bind(lower).bind(revision).bind(id).fetch_optional(tx.connection()).await?;
-    if let Some(previous) = previous {
+    if let Some(previous) = &previous {
         for old in previous.0["files"].as_array().into_iter().flatten() {
             if let Some(current) = snapshot["files"]
                 .as_array()
@@ -263,26 +273,65 @@ pub(crate) async fn capture_result_sources(
         {
             return Err(ApiError(
                 StatusCode::CONFLICT,
-                "Diese Datei liefert keinen vollständigen lesbaren Inhalt für die Beobachtung.",
+                "Diese Datei liefert innerhalb des Lesebudgets keinen vollständigen lesbaren Inhalt für die Beobachtung.",
             ));
         }
         source["body"] = content["text"].clone();
         source["title"] = content["title"].clone();
     }
+    for source in sources.iter_mut().filter(|s| s["kind"] == "inbox_task") {
+        let (current, location) =
+            crate::inbox_tasks::body_snapshot(&mut tx, crate::automation_policy::id(source, "id")?)
+                .await?;
+        if current["revision"] != source["revision"] || current["trashed"] == true {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Die beobachtete Aufgabe wurde inzwischen geändert.",
+            ));
+        }
+        tx.commit().await?;
+        let body = crate::inbox_tasks::read_body(&current, location).await?;
+        source["body"] = json!(crate::file_upload::python_json(
+            &json!({"title":current["title"],"body":body,"done":current["done"],"due":current["due"]})
+        ));
+        tx = db.mcp_actor(actor).await?;
+    }
+    for source in sources.iter_mut().filter(|s| s["kind"] == "calendar") {
+        let prior = previous
+            .as_ref()
+            .and_then(|p| p.0["external"].as_array())
+            .and_then(|entries| entries.iter().find(|e| e["id"] == source["anchor_id"]));
+        let current = snapshot["external"]
+            .as_array()
+            .and_then(|entries| entries.iter().find(|e| e["id"] == source["anchor_id"]))
+            .ok_or_else(invalid)?;
+        let absent = prior
+            .into_iter()
+            .flat_map(|p| p["entries"].as_array().into_iter().flatten())
+            .filter(|id| {
+                current["entries"]
+                    .as_array()
+                    .is_some_and(|entries| !entries.contains(id))
+            })
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>();
+        if !absent.is_empty() {
+            source["body"] = json!(format!(
+                "{}\nNicht mehr im gewählten Zeitraum vorhanden: {}",
+                source["body"].as_str().ok_or_else(invalid)?,
+                absent.join(", ")
+            ));
+        }
+    }
     tx.commit().await?;
-    if sources
-        .iter()
-        .filter_map(|s| s["body"].as_str())
-        .map(|s| s.chars().count())
-        .sum::<usize>()
-        > 60000
-    {
+    context["sources"] = json!(sources);
+    if crate::file_upload::python_json(&context).chars().count() > 60000 {
         return Err(ApiError(
             StatusCode::CONFLICT,
             "Die Quellen überschreiten das Lesebudget der Beobachtung.",
         ));
     }
-    Ok((snapshot, json!(sources)))
+    Ok((snapshot, context, previous.map(|v| v.0)))
 }
 
 struct ExternalSnapshots {
@@ -552,6 +601,7 @@ async fn selected_sources(
         ));
     }
     let mut external = vec![];
+    let mut external_sources = vec![];
     let mut calendars = std::collections::HashSet::new();
     for selection in config.source_ids.iter().filter(|v| v.is_object()) {
         if !allowed(if selection["kind"] == "mcp" {
@@ -575,7 +625,9 @@ async fn selected_sources(
                 if control_only {
                     control_external(tx, project, selection).await?;
                 } else {
-                    external.push(crate::calendar_read::snapshot(tx, selection).await?);
+                    let (snapshot, source) = crate::calendar_read::capture(tx, selection).await?;
+                    external.push(snapshot);
+                    external_sources.push(source);
                 }
             }
             Some("inbox_task") => {
@@ -587,12 +639,12 @@ async fn selected_sources(
                     .bind(crate::task_read::device(tx))
                     .execute(tx.connection())
                     .await?;
-                let row: Option<(String, bool, i32, String)> =
-                    sqlx::query_as("SELECT state,trashed,revision,body_sha256 FROM inbox_tasks WHERE id=$1 FOR SHARE")
+                let row: Option<(String, bool, i32, String, String)> =
+                    sqlx::query_as("SELECT state,trashed,revision,body_sha256,title FROM inbox_tasks WHERE id=$1 FOR SHARE")
                         .bind(id)
                         .fetch_optional(tx.connection())
                         .await?;
-                let (state, trashed, revision, sha256) =
+                let (state, trashed, revision, sha256, title) =
                     row.ok_or(ApiError(StatusCode::NOT_FOUND, "Aufgabe nicht gefunden."))?;
                 if state != "ready" || trashed {
                     return Err(ApiError(
@@ -611,6 +663,7 @@ async fn selected_sources(
                     .as_bytes(),
                 );
                 external.push(json!({"id":key,"task_id":id,"revision":revision,"sha256":sha256}));
+                external_sources.push(json!({"id":id,"kind":"inbox_task","anchor_id":key,"title":title,"revision":revision}));
             }
             Some("mcp" | "inbox") if !control_only && expected.is_some() => {
                 let identity = Uuid::new_v5(
@@ -793,6 +846,8 @@ async fn selected_sources(
         ids,
         snapshot,
         sources,
+        context,
+        external_sources,
     })
 }
 

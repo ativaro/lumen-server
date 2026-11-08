@@ -61,23 +61,28 @@ pub(crate) async fn internal(
         "probe" => {
             input.id.is_some() && input.revision.is_some_and(|r| r > 0) && input.now.is_none()
         }
-        "complete" | "fail" => {
+        "complete" | "fail" | "context" => {
             input.id.is_none()
                 && input.revision.is_none()
                 && input.now.is_none()
                 && input.occurrence.is_none()
                 && input.task.is_some()
                 && input.generation.is_some_and(|g| g > 0)
-                && input.content_sha256.as_ref().is_some_and(|h| {
-                    h.len() == 64
-                        && h.bytes()
-                            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-                })
+                && if input.operation == "context" {
+                    input.content_sha256.is_none()
+                } else {
+                    input.content_sha256.as_ref().is_some_and(|h| {
+                        h.len() == 64
+                            && h.bytes()
+                                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                    })
+                }
         }
         _ => false,
     };
     if !valid
         || !completion
+            && input.operation != "context"
             && (input.task.is_some()
                 || input.generation.is_some()
                 || input.content_sha256.is_some())
@@ -138,6 +143,14 @@ pub(crate) async fn internal(
         tokio::time::timeout(std::time::Duration::from_secs(270), async {
             if input.operation == "tick" {
                 return tick(&db, now).await.map(|count| json!({"queued":count}));
+            }
+            if input.operation == "context" {
+                return crate::observation_context::read(
+                    &db,
+                    input.task.ok_or_else(invalid)?,
+                    input.generation.ok_or_else(invalid)?,
+                )
+                .await;
             }
             if let Some(result) = result {
                 if input.operation == "fail" {
