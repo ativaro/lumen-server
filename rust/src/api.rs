@@ -472,6 +472,16 @@ pub fn router(database: Database) -> Router {
                 .head(not_allowed),
         )
         .route(
+            "/api/inbox/rules",
+            get(crate::inbox_rules::list)
+                .post(crate::inbox_rules::create)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/inbox/rules/{id}",
+            get(crate::inbox_rules::detail).head(not_allowed),
+        )
+        .route(
             "/api/inbox/drive",
             get(crate::inbox_drive::browse).head(not_allowed),
         )

@@ -9,6 +9,12 @@ use sqlx::types::Json;
 use uuid::Uuid;
 
 pub(crate) fn validate(value: &Value) -> Result<&str, ApiError> {
+    validate_with(value, true)
+}
+pub(crate) fn validate_draft(value: &Value) -> Result<&str, ApiError> {
+    validate_with(value, false)
+}
+fn validate_with(value: &Value, bound: bool) -> Result<&str, ApiError> {
     let action = value["action"].as_str().ok_or_else(invalid)?;
     let fields: &[&str] = match action {
         "move" => &["action", "folder"],
@@ -27,9 +33,10 @@ pub(crate) fn validate(value: &Value) -> Result<&str, ApiError> {
     match action {
         "label" => {
             let label = value["label"].as_str().ok_or_else(invalid)?;
-            if label.trim().is_empty()
-                || label.chars().count() > 100
-                || label.chars().any(char::is_control)
+            if (bound || !label.is_empty())
+                && (label.trim().is_empty()
+                    || label.chars().count() > 100
+                    || label.chars().any(char::is_control))
             {
                 return Err(invalid());
             }
@@ -42,14 +49,20 @@ pub(crate) fn validate(value: &Value) -> Result<&str, ApiError> {
             return Err(invalid());
         }
         "move" => {
-            crate::mail_transport::mailbox_name(value["folder"].as_str().ok_or_else(invalid)?)?;
+            let folder = value["folder"].as_str().ok_or_else(invalid)?;
+            if bound || !folder.is_empty() {
+                crate::mail_transport::mailbox_name(folder)?;
+            }
         }
         "project" => {
-            value["project_id"]
-                .as_str()
-                .and_then(|v| v.parse::<Uuid>().ok())
-                .ok_or_else(invalid)?;
-            if value["revision"].as_i64().is_none_or(|v| v < 1) {
+            let id = value["project_id"].as_str().ok_or_else(invalid)?;
+            if bound || !id.is_empty() {
+                id.parse::<Uuid>().map_err(|_| invalid())?;
+            }
+            if value["revision"]
+                .as_i64()
+                .is_none_or(|v| v < i64::from(bound))
+            {
                 return Err(invalid());
             }
         }
