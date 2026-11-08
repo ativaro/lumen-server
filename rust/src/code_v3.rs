@@ -19,7 +19,16 @@ pub(crate) fn initial(plan: &Value, input: &str) -> Result<Value, ApiError> {
     ) || source.get("trigger").is_some_and(|v| {
         !matches!(
             v["kind"].as_str(),
-            Some("note" | "folder" | "file" | "project" | "clock")
+            Some(
+                "note"
+                    | "folder"
+                    | "file"
+                    | "project"
+                    | "clock"
+                    | "service"
+                    | "calendar"
+                    | "message"
+            )
         )
     }) {
         return Err(invalid());
@@ -183,6 +192,10 @@ pub(crate) async fn advance(
                 let source=crate::code_plan::config(&node)?;let now=jiff::Zoned::now().with_time_zone(jiff::tz::TimeZone::get(source["trigger"]["timezone"].as_str().unwrap_or("Europe/Zurich")).map_err(|_|invalid())?);
                 output=json!({"weekday":now.weekday().to_monday_zero_offset(),"hour":now.hour(),"success":true});
                 for key in ["text","sender","recipient","subject","attachment_names","has_attachment"]{if let Some(v)=source.get(key){output[key]=v.clone();}}
+                if let Some(remote)=run["value"].get("remote_input") {
+                    output=remote.clone();let now=jiff::Zoned::now().with_time_zone(jiff::tz::TimeZone::UTC);
+                    output["weekday"]=json!(now.weekday().to_monday_zero_offset());output["hour"]=json!(now.hour());output["success"]=json!(true);
+                }
                 if source.get("blocks").is_some(){
                     let value=prepared.ok_or_else(invalid)??;
                     let contents=value["contents"].as_object().ok_or_else(invalid)?;
@@ -442,6 +455,18 @@ pub(crate) async fn capture(
         },
     )
     .await?;
+    let binding = crate::code_workflow::event_binding(
+        tx,
+        &source,
+        crate::code_content::Principal {
+            device: crate::task_read::device(tx),
+            bound: proof.device.is_some(),
+        },
+    )
+    .await?;
+    if !binding.is_null() && value["remote_binding"] != binding {
+        return Err(crate::code_content::changed());
+    }
     if source["kind"] == "project" {
         let id = project_id(&source)?;
         value["project_events"] = json!({id.to_string():project_event(tx,id).await?});
@@ -486,6 +511,18 @@ pub(crate) async fn guard(
         },
     )
     .await?;
+    let binding = crate::code_workflow::event_binding(
+        tx,
+        &source,
+        crate::code_content::Principal {
+            device: crate::task_read::device(tx),
+            bound: proof.device.is_some(),
+        },
+    )
+    .await?;
+    if !binding.is_null() && run["value"]["remote_binding"] != binding {
+        return Err(crate::code_content::changed());
+    }
     if source["kind"] == "project" {
         let id = project_id(&source)?;
         if run["value"]["project_events"][id.to_string()] != project_event(tx, id).await?

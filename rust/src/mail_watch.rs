@@ -33,7 +33,7 @@ pub(crate) struct Capture {
     pub sources: Vec<Value>,
 }
 
-async fn fetch(
+pub(crate) async fn fetch(
     db: &Database,
     principal: Principal<'_>,
     id: Uuid,

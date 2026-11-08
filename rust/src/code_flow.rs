@@ -31,6 +31,7 @@ pub(crate) async fn start(
     proof: &CodeTask,
     input: &str,
     key: &str,
+    remote: Option<&Value>,
 ) -> Result<Value, ApiError> {
     if std::env::var("LUMEN_CODE_EVENTS").is_ok_and(|v| v != "true") {
         return Err(ApiError(
@@ -82,6 +83,11 @@ pub(crate) async fn start(
         value["desktop_code_revision"] = json!(revision);
     }
     if value["plan"]["version"] == 3 {
+        if let Some(remote) = remote {
+            value["remote_input"] = remote["data"].clone();
+            value["remote_proof"] = remote["proof"].clone();
+            value["remote_binding"] = remote["binding"].clone();
+        }
         crate::code_v3::capture(tx, &mut value, proof).await?;
     }
     let run:SqlJson<Value>=sqlx::query_scalar("INSERT INTO code_block_runs(id,owner_id,entry_id,entry_revision,idempotency_key,testing,value) VALUES($1,$2,$3,$4,$5,false,$6) RETURNING to_jsonb(code_block_runs)").bind(Uuid::new_v4()).bind(tx.session.id).bind(proof.entry).bind(proof.revision).bind(key).bind(SqlJson(value)).fetch_one(tx.connection()).await?;
@@ -387,13 +393,15 @@ async fn audience(tx: &mut RequestTransaction, run: &Value, project: Uuid) -> Re
             nodes.push(json!({"kind":"manual","config":json!({"kind":"project","project_id":id}).to_string()}));
         }
     }
-    if run["value"]["contents"]["groups"]
-        .as_array()
-        .is_some_and(|groups| {
-            groups.iter().any(|g| {
-                g["kind"] == "inbox_tasks" && g["items"].as_array().is_some_and(|v| !v.is_empty())
+    if !run["value"]["remote_proof"].is_null()
+        || run["value"]["contents"]["groups"]
+            .as_array()
+            .is_some_and(|groups| {
+                groups.iter().any(|g| {
+                    g["kind"] == "inbox_tasks"
+                        && g["items"].as_array().is_some_and(|v| !v.is_empty())
+                })
             })
-        })
     {
         let own:bool=sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM (SELECT user_id FROM project_collection_members WHERE project_id=$1 UNION SELECT owner_id FROM project_collections WHERE id=$1) recipient WHERE recipient.user_id<>lumen_uid())").bind(project).fetch_one(tx.connection()).await?;
         if !own {

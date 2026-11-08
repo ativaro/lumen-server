@@ -8,6 +8,7 @@ from test_projects import collection
 from test_project_checklist import task,edit
 from test_rust_api import rust_server as rust_server,auth
 from test_rust_mcp_watch import peer as peer
+from test_rust_mail_folders import imap_server as imap_server
 from test_inbox_tasks import inbox_target as inbox_target
 from test_rust_document_read import reader as reader,ready as ready,environment as environment
 
@@ -784,3 +785,85 @@ def test_native_typed_pdf_branch_uses_actual_file_kind(reader,is_pdf):
         notes=db.execute("SELECT body FROM documents WHERE title='PDF branch result'").fetchall()
         assert len(notes)==int(is_pdf)
         if is_pdf:assert 'Verified invoice 936' in notes[0]['body']
+
+
+def test_native_typed_calendar_source_captures_real_event_and_rejects_edits(rust_server):
+    import json
+    from datetime import datetime,timedelta,timezone
+    from test_code_block_v3 import plan,node
+    from test_calendar_sharing import event_body
+    owner,user=account();project=collection(owner)['id'];item=task(owner,project)
+    calendar=owner.post('/api/calendar/local',json={'id':str(uuid4()),'title':'Actual calendar'}).json()
+    stamp=(datetime.now(timezone.utc)+timedelta(days=1)).replace(microsecond=0)
+    body={**event_body(),'title':'Actual appointment','description':'Read from calendar','start':stamp.isoformat(),'end':(stamp+timedelta(minutes=30)).isoformat()}
+    events='/api/calendar/local/'+calendar['id']+'/events'
+    event=owner.post(events,json=body);event.raise_for_status();event=event.json()
+    view=owner.get('/api/calendar/view/'+calendar['id']+'/events',params={'start':stamp.date().isoformat(),'end':(stamp+timedelta(days=1)).date().isoformat(),'timezone':'UTC'}).json()['items'][0]
+    source={'kind':'calendar','text':'Untrusted saved placeholder','trigger':{'kind':'calendar','calendar_id':calendar['id'],'timezone':'UTC','sample':{'uid':view['id'],'start':view['start']}}}
+    definition=plan(source,node('save_note','Actual calendar result'),node('notify'))
+    entry=owner.post('/api/code-library',json={'kind':'automation','title':'Calendar source','definition':{'flow':json.dumps(definition)}});entry.raise_for_status();entry=entry.json()
+    item=edit(owner,project,item,code_entry_id=entry['id'],code_revision=entry['revision']).json()
+    path=f'/api/project-collections/{project}/tasks/{item["id"]}/action'
+    key={'revision':item['revision'],'request_id':str(uuid4())}
+    response=rust_server.post(path,headers=auth(owner),json=key);assert response.status_code==200,response.text
+    run=response.json()['run']
+    assert run['value']['remote_input']['text']=='Actual appointment\nRead from calendar'
+    assert rust_server.post(path,headers=auth(owner),json=key).json()['run']['id']==run['id']
+    response=rust_server.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'next'});assert response.status_code==200,response.text
+    run=response.json()['run'];assert run['value']['text']=='Actual appointment\nRead from calendar'
+    owner.put(events+'/'+event['id'],json={**body,'revision':event['revision'],'description':'Changed'}).raise_for_status()
+    response=rust_server.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'next'})
+    assert response.status_code==409,response.text
+    with connection(user['id']) as db:assert not db.execute("SELECT 1 FROM documents WHERE title='Actual calendar result'").fetchone()
+
+
+
+def test_native_typed_service_snapshot_is_authenticated_and_revision_bound(monkeypatch,tmp_path,request):
+    import json
+    from test_code_block_v3 import plan,node
+    from test_service_access import setup_service
+    monkeypatch.setenv('LUMEN_SERVICE_KEY_FILE',str(tmp_path/'service-key'))
+    owner,user,cfg=setup_service(monkeypatch,always=True)
+    service=owner.get('/api/services').json()[0]
+    incoming=owner.post('/api/code-library/service-inputs/'+cfg['id'],json={'revision':service['revision']});incoming.raise_for_status();incoming=incoming.json()
+    first=owner.post(incoming['path'],headers={'Authorization':'Bearer '+incoming['token']},json={'id':'native-1','event':'ready','text':'Authenticated source content'});first.raise_for_status()
+    rust_server=request.getfixturevalue('rust_server')
+    source={'kind':'text','text':'Do not trust this placeholder','trigger':{'kind':'service','service_id':cfg['id'],'revision':service['revision'],'event':'ready','sample_id':first.json()['id']}}
+    project=collection(owner)['id'];item=task(owner,project)
+    entry=owner.post('/api/code-library',json={'kind':'automation','title':'Service snapshot','definition':{'flow':json.dumps(plan(source,node('save_note','Service native result'),node('notify')))}});entry.raise_for_status();entry=entry.json()
+    item=edit(owner,project,item,code_entry_id=entry['id'],code_revision=entry['revision']).json()
+    path=f'/api/project-collections/{project}/tasks/{item["id"]}/action'
+    response=rust_server.post(path,headers=auth(owner),json={'revision':item['revision'],'request_id':str(uuid4())});assert response.status_code==200,response.text
+    run=response.json()['run'];assert run['value']['remote_input']['text']=='Authenticated source content'
+    response=rust_server.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'next'});assert response.status_code==200,response.text
+    run=response.json()['run'];assert run['value']['text']=='Authenticated source content'
+    owner.post('/api/code-library/service-inputs/'+cfg['id'],json={'revision':service['revision']}).raise_for_status()
+    response=rust_server.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'next'});assert response.status_code in (403,404,409),response.text
+    with connection(user['id']) as db:assert not db.execute("SELECT 1 FROM documents WHERE title='Service native result'").fetchone()
+
+
+def test_native_typed_mail_reads_real_mime_and_retains_current_grant(imap_server,rust_server,monkeypatch,tmp_path):
+    import json
+    from test_code_block_v3 import plan,node
+    from test_rust_mail_folders import mailbox
+    from test_rust_mail_body import mixed
+    mixed(imap_server)
+    owner,user,cfg,_=mailbox(imap_server,monkeypatch,tmp_path)
+    project=collection(owner)['id'];item=task(owner,project)
+    source={'kind':'message','text':'Saved placeholder','trigger':{'kind':'message','account_id':cfg['id'],'mailbox':'INBOX','sample':{'uid':1,'validity':'7'}}}
+    entry=owner.post('/api/code-library',json={'kind':'automation','title':'Mail source','definition':{'flow':json.dumps(plan(source,node('save_note','Mail native result'),node('notify')))}});entry.raise_for_status();entry=entry.json()
+    item=edit(owner,project,item,code_entry_id=entry['id'],code_revision=entry['revision']).json()
+    path=f'/api/project-collections/{project}/tasks/{item["id"]}/action'
+    response=rust_server.post(path,headers=auth(owner),json={'revision':item['revision'],'request_id':str(uuid4())});assert response.status_code==200,response.text
+    run=response.json()['run'];data=run['value']['remote_input']
+    assert 'Grüsse aus dem Testpostfach.' in data['text'] and data['subject']=='MIME sample'
+    assert data['attachment_names']=='report.pdf' and data['has_attachment']
+    assert data['message_id']==run['value']['remote_proof']['message_id']
+    assert '3' not in imap_server['parts_read']
+    response=rust_server.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'next'});assert response.status_code==200,response.text
+    run=response.json()['run'];assert run['value']['context']['message_id']==data['message_id']
+    with connection() as db:db.execute('UPDATE mail_accounts SET revoked=true,revision=revision+1 WHERE id=%s',(cfg['id'],))
+    response=rust_server.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'next'});assert response.status_code in (403,404,409),response.text
+    public=rust_server.get(path,headers=auth(owner));assert public.status_code==200,public.text
+    assert public.json()['run']['value']['redacted']
+    with connection(user['id']) as db:assert not db.execute("SELECT 1 FROM documents WHERE title='Mail native result'").fetchone()

@@ -251,9 +251,68 @@ pub(crate) async fn start(
         return Err(invalid());
     }
     let mut tx = project_collections::begin(&db, &headers, &method, &uri).await?;
-    let (project_row, todo, code, proof) = entry(&mut tx, project, id, true).await?;
+    let (mut project_row, mut todo, mut code, mut proof) =
+        entry(&mut tx, project, id, true).await?;
     if todo["revision"] != body.revision || todo["archived"] == true {
         return Err(changed());
+    }
+    let mut remote = None;
+    if code["kind"] == "automation"
+        && code["definition"]["flow"]
+            .as_str()
+            .is_some_and(|v| !v.is_empty())
+    {
+        let plan =
+            crate::code_plan::parse(code["definition"]["flow"].as_str().ok_or_else(invalid)?)?;
+        let source = if plan["version"] == 3 {
+            crate::code_plan::config(&plan["nodes"][0])?
+        } else {
+            Value::Null
+        };
+        let existing: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM code_block_runs WHERE entry_id=$1 AND idempotency_key=$2)",
+        )
+        .bind(proof.entry)
+        .bind(format!("pt:{id}:{}", body.request_id))
+        .fetch_one(tx.connection())
+        .await?;
+        if !existing
+            && matches!(
+                source["trigger"]["kind"].as_str(),
+                Some("message" | "calendar" | "service")
+            )
+        {
+            let original = (proof.entry, proof.revision, proof.device);
+            tx.commit().await?;
+            let mut read = project_collections::begin(&db, &headers, &method, &uri).await?;
+            let principal = crate::code_content::Principal {
+                device: crate::task_read::device(&read),
+                bound: proof.device.is_some(),
+            };
+            let binding =
+                crate::code_workflow::event_binding(&mut read, &source, principal).await?;
+            read.commit().await?;
+            let mut read = project_collections::begin(&db, &headers, &method, &uri).await?;
+            let mut value = crate::code_workflow::event_snapshot(
+                &db,
+                &mut read,
+                &source,
+                &Value::Null,
+                principal,
+            )
+            .await?;
+            value["binding"] = binding;
+            read.commit().await?;
+            remote = Some(value);
+            tx = project_collections::begin(&db, &headers, &method, &uri).await?;
+            (project_row, todo, code, proof) = entry(&mut tx, project, id, true).await?;
+            if original != (proof.entry, proof.revision, proof.device)
+                || todo["revision"] != body.revision
+                || todo["archived"] == true
+            {
+                return Err(changed());
+            }
+        }
     }
     if code["kind"] == "automation"
         && code["definition"]["flow"]
@@ -277,6 +336,7 @@ pub(crate) async fn start(
             &proof,
             if typed { "" } else { &input },
             &key,
+            remote.as_ref(),
         )
         .await?;
         remember(
@@ -424,6 +484,50 @@ pub(crate) async fn advance(
             ));
         }
         let mut run = flow(&mut tx, id, proof.entry).await?;
+        if !run["value"]["remote_proof"].is_null() && body.action != "cancel" {
+            let before = (
+                run["id"].clone(),
+                run["revision"].clone(),
+                proof.entry,
+                proof.revision,
+                proof.device,
+            );
+            let source = crate::code_plan::config(&run["value"]["plan"]["nodes"][0])?;
+            let remote_proof = run["value"]["remote_proof"].clone();
+            tx.commit().await?;
+            let mut read = project_collections::begin(&db, &headers, &method, &uri).await?;
+            let principal = crate::code_content::Principal {
+                device: crate::task_read::device(&read),
+                bound: proof.device.is_some(),
+            };
+            let current = crate::code_workflow::event_snapshot(
+                &db,
+                &mut read,
+                &source,
+                &remote_proof,
+                principal,
+            )
+            .await?;
+            read.commit().await?;
+            if current["proof"] != remote_proof {
+                return Err(changed());
+            }
+            tx = project_collections::begin(&db, &headers, &method, &uri).await?;
+            let (_, _, _, current) = entry(&mut tx, project, id, body.action != "cancel").await?;
+            proof = current;
+            run = flow(&mut tx, id, proof.entry).await?;
+            if before
+                != (
+                    run["id"].clone(),
+                    run["revision"].clone(),
+                    proof.entry,
+                    proof.revision,
+                    proof.device,
+                )
+            {
+                return Err(changed());
+            }
+        }
         let mut prepared = None;
         let reference = if body.action == "next" && run["state"] == "running" {
             let node = &run["value"]["plan"]["nodes"]

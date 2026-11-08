@@ -173,13 +173,13 @@ pub(crate) async fn local_source(
     Ok(())
 }
 
-async fn event_source(
+pub(crate) async fn event_snapshot(
     db: &Database,
     tx: &mut RequestTransaction,
     source: &Value,
     proof: &Value,
     principal: Principal,
-) -> Result<(), ApiError> {
+) -> Result<Value, ApiError> {
     let chosen = &source["trigger"];
     match chosen["kind"].as_str() {
         Some("service") => {
@@ -200,11 +200,9 @@ async fn event_source(
             {
                 return Err(changed());
             }
-            if !proof.is_null()
-                && *proof != json!({"kind":"service","signature":code_content::signature(&event)})
-            {
-                return Err(changed());
-            }
+            return Ok(
+                json!({"data":{"text":event["payload"]["text"],"event":event["event"]},"proof":{"kind":"service","signature":code_content::signature(&event)}}),
+            );
         }
         Some("note") => {
             local_source(tx, source, principal).await?;
@@ -215,54 +213,59 @@ async fn event_source(
         Some("message") => {
             principal.area(tx, "inbox").await?;
             let account = identity(&chosen["account_id"])?;
-            let message = identity(&proof["message_id"])?;
-            if proof["kind"] != "message" {
-                return Err(changed());
-            }
-            let row:Option<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('folder',folder,'uid',uid,'validity',validity) FROM inbox_message_states WHERE id=$1 AND account_id=$2").bind(message).bind(account).fetch_optional(tx.connection()).await?;
-            let row = row.ok_or_else(changed)?.0;
-            if row["folder"] != chosen["mailbox"] {
-                return Err(changed());
-            }
-            let uid = row["uid"]
-                .as_u64()
-                .and_then(|v| u32::try_from(v).ok())
-                .ok_or_else(changed)?;
-            let validity = row["validity"]
-                .as_u64()
-                .and_then(|v| u32::try_from(v).ok())
-                .ok_or_else(changed)?;
-            let (check, _, mut mail) = crate::mail_folders::request_as(
+            let (uid, validity, message) = if proof.is_null() {
+                let uid = chosen["sample"]["uid"]
+                    .as_u64()
+                    .and_then(|v| u32::try_from(v).ok())
+                    .ok_or_else(invalid)?;
+                let validity = chosen["sample"]["validity"]
+                    .as_str()
+                    .and_then(|v| v.parse::<u32>().ok())
+                    .ok_or_else(invalid)?;
+                (uid, validity, None)
+            } else {
+                let message = identity(&proof["message_id"])?;
+                let row:Option<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('folder',folder,'uid',uid,'validity',validity) FROM inbox_message_states WHERE id=$1 AND account_id=$2").bind(message).bind(account).fetch_optional(tx.connection()).await?;
+                let row = row.ok_or_else(changed)?.0;
+                if proof["kind"] != "message" || row["folder"] != chosen["mailbox"] {
+                    return Err(changed());
+                }
+                let uid = row["uid"]
+                    .as_u64()
+                    .and_then(|v| u32::try_from(v).ok())
+                    .ok_or_else(changed)?;
+                let validity = row["validity"]
+                    .as_u64()
+                    .and_then(|v| u32::try_from(v).ok())
+                    .ok_or_else(changed)?;
+                (uid, validity, Some(message))
+            };
+            let (_, mut mail) = crate::mail_watch::fetch(
                 db,
                 crate::mail_folders::Principal::Observation(tx.session.id, None),
                 account,
                 crate::mail_folders::Read::Message(crate::mail_transport::MessagePage {
-                    folder: row["folder"].as_str().ok_or_else(changed)?.to_owned(),
+                    folder: chosen["mailbox"].as_str().ok_or_else(changed)?.to_owned(),
                     uid,
                     validity,
                 }),
             )
             .await?;
-            check.commit().await?;
             if mail["truncated"] == true {
                 return Err(changed());
             }
-            mail["reference_id"] = json!(message);
+            if let Some(message) = message {
+                mail["reference_id"] = json!(message);
+            }
+            let message = identity(&mail["reference_id"])?;
             let attachments = mail["attachments"].as_array().ok_or_else(changed)?;
             let data = json!({"message_id":message,"text":mail["body"],"sender":mail["sender"],"subject":mail["subject"],"recipient":mail["to"],"attachment_names":attachments.iter().map(|v|v["name"].as_str().unwrap_or("")).collect::<Vec<_>>().join("\n"),"has_attachment":!attachments.is_empty()});
-            if proof["signature"]
-                != json!(code_content::signature(
-                    &json!({"validity":mail["validity"],"uid":uid,"data":data})
-                ))
-            {
-                return Err(changed());
-            }
+            return Ok(
+                json!({"data":data,"proof":{"kind":"message","message_id":message,"signature":code_content::signature(&json!({"validity":mail["validity"],"uid":uid,"data":data}))}}),
+            );
         }
         Some("calendar") => {
             principal.area(tx, "inbox").await?;
-            if proof["kind"] != "calendar" {
-                return Err(changed());
-            }
             let id = chosen["calendar_id"]
                 .as_str()
                 .map(|_| identity(&chosen["calendar_id"]))
@@ -351,15 +354,81 @@ async fn event_source(
                 }
                 after = Some(next);
             }
-            if proof["signature"] != json!(code_content::signature(&sample.ok_or_else(changed)?)) {
-                return Err(changed());
-            }
+            let sample = sample.ok_or_else(changed)?;
+            let text = format!(
+                "{}\n{}",
+                sample["title"].as_str().ok_or_else(changed)?,
+                sample["description"].as_str().unwrap_or("")
+            );
+            return Ok(
+                json!({"data":{"text":text,"subject":sample["title"],"start":sample["start"],"end":sample["end"],"location":sample["location"].as_str().unwrap_or(""),"attendees":sample["attendees"].as_array().cloned().unwrap_or_default(),"calendar_id":sample["calendar_id"].as_str().unwrap_or(""),"event_id":sample["id"].as_str().unwrap_or("")},"proof":{"kind":"calendar","signature":code_content::signature(&sample)}}),
+            );
         }
         _ => {
             if !proof.is_null() {
                 return Err(changed());
             }
         }
+    }
+    Ok(Value::Null)
+}
+
+pub(crate) async fn event_binding(
+    tx: &mut RequestTransaction,
+    source: &Value,
+    principal: Principal,
+) -> Result<Value, ApiError> {
+    let chosen = &source["trigger"];
+    match chosen["kind"].as_str() {
+        Some("message") => {
+            principal.area(tx, "inbox").await?;
+            let (row, _, target) =
+                crate::mail_folders::state(tx, identity(&chosen["account_id"])?).await?;
+            Ok(json!({"account":row["id"],"revision":row["revision"],"target":target["revision"]}))
+        }
+        Some("calendar") => {
+            principal.area(tx, "inbox").await?;
+            if chosen["calendar_id"].is_string() {
+                let id = identity(&chosen["calendar_id"])?;
+                if let Some(row) = crate::calendar_view::collection(tx, id).await? {
+                    Ok(
+                        json!({"calendar":id,"account":row["account_id"],"revision":row["account_revision"],"path":row["path"]}),
+                    )
+                } else {
+                    crate::calendar_read::guard(tx, id).await?;
+                    let event=query(tx,"SELECT jsonb_build_object('revision',revision,'payload',payload) FROM inbox_calendar_events WHERE id=$1 AND NOT coalesce((payload->>'_trashed')::boolean,false)",identity(&chosen["sample"]["uid"])?).await?;
+                    Ok(json!({"calendar":id,"event":code_content::signature(&event)}))
+                }
+            } else {
+                let (row, _, target) =
+                    crate::calendar_remote::state(tx, identity(&chosen["account_id"])?).await?;
+                Ok(
+                    json!({"account":row["id"],"revision":row["revision"],"target":target["revision"]}),
+                )
+            }
+        }
+        Some("service") => {
+            principal.area(tx, "services").await?;
+            query(tx,"SELECT jsonb_build_object('revision',s.revision,'input_revision',i.revision,'service_revision',i.service_revision) FROM service_access s JOIN code_service_inputs i ON i.service_id=s.id WHERE s.id=$1 AND s.user_id=lumen_uid() AND NOT s.revoked",identity(&chosen["service_id"])?).await
+        }
+        _ => Ok(Value::Null),
+    }
+}
+
+async fn event_source(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    source: &Value,
+    proof: &Value,
+    principal: Principal,
+) -> Result<(), ApiError> {
+    let current = event_snapshot(db, tx, source, proof, principal).await?;
+    if current.is_null() {
+        if !proof.is_null() {
+            return Err(changed());
+        }
+    } else if !proof.is_null() && current["proof"] != *proof {
+        return Err(changed());
     }
     Ok(())
 }

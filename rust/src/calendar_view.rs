@@ -38,7 +38,10 @@ async fn cache_lock(tx: &mut RequestTransaction) -> Result<(), ApiError> {
         .await?;
     Ok(())
 }
-async fn collection(tx: &mut RequestTransaction, id: Uuid) -> Result<Option<Value>, ApiError> {
+pub(crate) async fn collection(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+) -> Result<Option<Value>, ApiError> {
     let row:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(c)||jsonb_build_object('provider',a.provider,'connection_error',a.connection_error) FROM calendar_external_collections c JOIN calendar_accounts a ON a.id=c.account_id WHERE c.id=$1 AND c.active AND NOT a.revoked AND c.account_revision=a.revision FOR SHARE OF c,a").bind(id).fetch_optional(tx.connection()).await?;
     let Some(row) = row else { return Ok(None) };
     let account = row.0["account_id"]
