@@ -99,6 +99,23 @@ def peer(request, monkeypatch, tmp_path):
                 self.reply(200,dict(issuer='https://wrong.invalid' if state.get('wrong_issuer') else state['origin'],authorization_endpoint=state['origin']+'/authorize',token_endpoint=state['origin']+'/token',registration_endpoint=state['origin']+'/register',response_types_supported=['code'],code_challenge_methods_supported=['S256'],scopes_supported=['read','offline_access'],authorization_response_iss_parameter_supported=True))
             else:
                 self.reply(404,{})
+        def do_PATCH(self):
+            assert self.path == '/api/item/1'
+            assert self.headers.get('Authorization') == 'Bearer synthetic-mcp-secret'
+            body=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            state.setdefault('service_writes',[]).append(body)
+            state['call_ready'].set()
+            if state.get('block_call'):
+                assert state['call_release'].wait(5)
+            if state.get('service_drop'):
+                self.connection.shutdown(socket.SHUT_RDWR)
+                self.connection.close()
+                return
+            if state.get('service_redirect'):
+                self.reply(302,{},[('Location',state['origin']+'/must-not-follow')])
+                return
+            self.reply(state.get('service_status',200),{'ok':True,'secret':'synthetic-mcp-secret','number':12,'body':body})
+
         def do_POST(self):
             if self.path=='/register' and state.get('oauth'):
                 body=json.loads(self.rfile.read(int(self.headers['Content-Length'])))

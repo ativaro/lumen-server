@@ -115,6 +115,10 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::proposal_decision::reply),
         )
         .route(
+            "/bridge/tasks/{task}/approvals/call/{id}",
+            axum::routing::post(crate::service_decision::reply),
+        )
+        .route(
             "/bridge/tasks/{id}/approvals",
             get(crate::task_approvals::list).head(not_allowed),
         )

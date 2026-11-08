@@ -241,3 +241,7 @@ Betriebssystem-Reset oder automatische Wiederholung bei unklarem Ergebnis.
   Eigene ausdrücklich bestätigte Notizrevisionen bleiben als Folgeschritte nutzbar;
   manuelle Fremdänderungen, entzogene Quellen und beendete MCP-Freigaben sperren
   die Übernahme. Die Prüfung wiederholt keinen externen Werkzeugaufruf.
+  Auftragsgebundene Dienstfreigaben reservieren den bestätigten Aufruf vor dem
+  HTTPS-Zugriff. Nach einem Browserabbruch wird dessen Ergebnis weiterhin
+  protokolliert. Ein unklarer Schreibausgang bleibt `uncertain` und wird nicht
+  automatisch wiederholt; ein noch wartender Auftrag wird genau einmal fortgesetzt.

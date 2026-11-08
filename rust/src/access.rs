@@ -330,6 +330,33 @@ async fn reset(connection: &mut PgConnection) -> Result<(), sqlx::Error> {
 }
 
 impl Database {
+    /// Settle only an already reserved action, including after its receiving device was revoked.
+    pub(crate) async fn settle_service_call(
+        &self,
+        actor: Uuid,
+        call: Uuid,
+        task: Uuid,
+        state: &str,
+        status: Option<i32>,
+        result: serde_json::Value,
+    ) -> Result<serde_json::Value, crate::api::ApiError> {
+        use sqlx::types::Json;
+        if !matches!(state, "completed" | "failed" | "uncertain") {
+            return Err(crate::api::invalid());
+        }
+        let mut tx = self.transaction().await?;
+        let row:Option<Json<serde_json::Value>>=sqlx::query_scalar("WITH finished AS (UPDATE service_calls SET state=$4,status_code=$5,result=$6 WHERE id=$1 AND user_id=$2 AND task_id=$3 AND state='executing' RETURNING *), resumed AS (UPDATE tasks t SET state='queued',generation=t.generation+1,revision=t.revision+1,lease_until=NULL,updated=now() FROM finished c WHERE t.id=c.task_id AND t.actor_id=c.user_id AND t.state='waiting_approval' AND t.generation=c.task_generation RETURNING t.id,t.data_owner), unqueued AS (UPDATE outbox o SET queued=false FROM resumed t WHERE o.task_id=t.id), notified AS (INSERT INTO events(data_owner,kind,payload) SELECT data_owner,'task.changed',jsonb_build_object('id',id) FROM resumed) SELECT to_jsonb(finished) FROM finished")
+            .bind(call).bind(actor).bind(task).bind(state).bind(status).bind(Json(result)).fetch_optional(&mut *tx).await?;
+        let row = row
+            .ok_or(crate::api::ApiError(
+                axum::http::StatusCode::CONFLICT,
+                "Die Dienstanfrage wurde bereits abgeschlossen.",
+            ))?
+            .0;
+        tx.commit().await?;
+        Ok(row)
+    }
+
     pub(crate) async fn pdf_read_slot(&self) -> Result<Option<PdfReadSlot>, Error> {
         let mut tx = self.transaction().await?;
         for key in [86249067_i64, 86249068_i64] {

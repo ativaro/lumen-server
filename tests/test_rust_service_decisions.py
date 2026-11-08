@@ -1,0 +1,188 @@
+"""Actual TLS writes are isolated to the local peer; approval cannot duplicate them."""
+
+from concurrent.futures import ThreadPoolExecutor
+import time
+from uuid import uuid4
+
+import httpx
+import pytest
+
+from server import service_access
+from server.db import connection
+from test_auth import account
+from test_rust_api import rust_server as rust_server
+from test_rust_mcp_watch import peer as peer
+
+
+def prepared(peer, *, read=False):
+    owner, user = account()
+    config = dict(
+        id=str(uuid4()),
+        title="Native service approval",
+        origin=peer["origin"],
+        token_secret="synthetic-mcp-secret",
+        always_on=True,
+        operations=[
+            dict(id="change", title="Confirmed update", path="/api/item/1", method="GET" if read else "PATCH")
+        ],
+    )
+    response = owner.post("/api/services", json=config)
+    assert response.status_code == 200, response.text
+    response = owner.post(
+        "/api/tasks",
+        json=dict(
+            prompt="Perform the confirmed change", service_ids=[config["id"]], idempotency_key=str(uuid4())
+        ),
+    )
+    assert response.status_code == 200, response.text
+    with connection() as db:
+        task = db.execute(
+            "UPDATE tasks SET state='running',lease_until=now()+interval '1 minute' WHERE id=%s RETURNING *",
+            (response.json()["id"],),
+        ).fetchone()
+    if read:
+        # The persisted state if execution stopped between reserving a read and sending it.
+        with connection() as db:
+            call = db.execute(
+                "INSERT INTO service_calls(id,service_id,user_id,data_owner,service_revision,operation,body,task_id,task_generation) SELECT %s,id,user_id,data_owner,revision,'change','{}',%s,%s FROM service_access WHERE id=%s RETURNING *",
+                (uuid4(), task["id"], task["generation"], config["id"]),
+            ).fetchone()
+    else:
+        call = service_access.propose(
+            config["id"],
+            service_access.Call(id=uuid4(), operation="change", body={"value": 7}),
+            dict(id=user["id"], task_id=task["id"], generation=task["generation"]),
+        )
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='waiting_approval',lease_until=NULL WHERE id=%s", (task["id"],))
+    device = owner.post(
+        "/api/devices", json=dict(name="Approval receiver", capabilities=["tasks", "approvals", "services"])
+    ).json()
+    return owner, user, config, task, call, device, {"Authorization": "Bearer " + device["token"]}
+
+
+def path(task, call):
+    return f"/bridge/tasks/{task['id']}/approvals/call/{call['id']}"
+
+
+def test_native_service_failed_read_is_not_reported_as_uncertain_write(peer, rust_server):
+    owner, user, config, task, call, device, headers = prepared(peer, read=True)
+    result = rust_server.post(path(task, call), headers=headers, json={"allow": True})
+    assert result.status_code == 200, result.text
+    assert result.json()["state"] == "failed" and result.json()["status_code"] == 405
+    assert peer["metadata_requests"] == ["/api/item/1"] and not peer.get("service_writes")
+
+
+def test_native_service_approval_writes_once_redacts_and_resumes(peer, rust_server):
+    owner, user, config, task, call, device, headers = prepared(peer)
+    answer = rust_server.post(path(task, call), headers=headers, json={"allow": True})
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["state"] == "completed" and answer.json()["result"]["secret"] == "[redacted]"
+    assert answer.json()["result"]["number"] == 12
+    assert "synthetic-mcp-secret" not in answer.text
+    assert peer["service_writes"] == [{"value": 7}]
+    assert rust_server.post(path(task, call), headers=headers, json={"allow": True}).status_code == 409
+    assert len(peer["service_writes"]) == 1
+    with connection() as db:
+        current = db.execute("SELECT state,generation FROM tasks WHERE id=%s", (task["id"],)).fetchone()
+        assert current == dict(state="queued", generation=task["generation"] + 1)
+        assert (
+            db.execute("SELECT queued FROM outbox WHERE task_id=%s", (task["id"],)).fetchone()["queued"]
+            is False
+        )
+
+
+def test_native_service_decline_has_no_external_effect_and_needs_capabilities(peer, rust_server):
+    owner, user, config, task, call, device, headers = prepared(peer)
+    limited = owner.post(
+        "/api/devices", json=dict(name="No service permission", capabilities=["tasks", "approvals"])
+    ).json()
+    assert (
+        rust_server.post(
+            path(task, call), headers={"Authorization": "Bearer " + limited["token"]}, json={"allow": False}
+        ).status_code
+        == 403
+    )
+    assert (
+        rust_server.post(path({"id": uuid4()}, call), headers=headers, json={"allow": False}).status_code
+        == 404
+    )
+    response = rust_server.post(path(task, call), headers=headers, json={"allow": False})
+    assert response.status_code == 200 and response.json() == {"ok": True}, response.text
+    assert not peer.get("service_writes")
+    with connection() as db:
+        assert (
+            db.execute("SELECT state FROM service_calls WHERE id=%s", (call["id"],)).fetchone()["state"]
+            == "declined"
+        )
+        assert (
+            db.execute("SELECT state FROM tasks WHERE id=%s", (task["id"],)).fetchone()["state"] == "queued"
+        )
+
+
+@pytest.mark.parametrize("mutation", ["expiry", "revision", "generation", "cancel", "device"])
+def test_native_service_changed_authority_never_reaches_peer(peer, rust_server, mutation):
+    owner, user, config, task, call, device, headers = prepared(peer)
+    with connection() as db:
+        if mutation == "expiry":
+            db.execute(
+                "UPDATE service_calls SET expires=now()-interval '1 second' WHERE id=%s", (call["id"],)
+            )
+        if mutation == "revision":
+            db.execute("UPDATE service_access SET revision=revision+1 WHERE id=%s", (config["id"],))
+        if mutation == "generation":
+            db.execute("UPDATE tasks SET generation=generation+1 WHERE id=%s", (task["id"],))
+        if mutation == "cancel":
+            db.execute("UPDATE tasks SET state='cancelled' WHERE id=%s", (task["id"],))
+        if mutation == "device":
+            db.execute("UPDATE devices SET revoked=true WHERE id=%s", (device["id"],))
+    answer = rust_server.post(path(task, call), headers=headers, json={"allow": True})
+    assert answer.status_code in (401, 403, 409), answer.text
+    assert not peer.get("service_writes")
+
+
+@pytest.mark.parametrize("failure", ["service_drop", "service_redirect"])
+def test_native_service_uncertain_write_is_not_repeated(peer, rust_server, failure):
+    owner, user, config, task, call, device, headers = prepared(peer)
+    peer[failure] = True
+    answer = rust_server.post(path(task, call), headers=headers, json={"allow": True})
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["state"] == "uncertain"
+    assert len(peer["service_writes"]) == 1
+    assert rust_server.post(path(task, call), headers=headers, json={"allow": True}).status_code == 409
+    assert len(peer["service_writes"]) == 1
+    assert "/must-not-follow" not in peer.get("metadata_requests", [])
+
+
+def test_native_service_concurrent_approval_has_one_winner(peer, rust_server):
+    owner, user, config, task, call, device, headers = prepared(peer)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        answers = list(
+            pool.map(
+                lambda _: rust_server.post(path(task, call), headers=headers, json={"allow": True}), range(2)
+            )
+        )
+    assert sorted(r.status_code for r in answers) == [200, 409], [(r.status_code, r.text) for r in answers]
+    assert len(peer["service_writes"]) == 1
+
+
+def test_native_service_finishes_after_receiving_client_disconnects(peer, rust_server):
+    owner, user, config, task, call, device, headers = prepared(peer)
+    peer["block_call"] = True
+    try:
+        with pytest.raises(httpx.ReadTimeout):
+            rust_server.post(path(task, call), headers=headers, json={"allow": True}, timeout=0.2)
+        assert peer["call_ready"].wait(2)
+    finally:
+        peer["call_release"].set()
+    end = time.monotonic() + 3
+    while True:
+        with connection() as db:
+            state = db.execute("SELECT state FROM service_calls WHERE id=%s", (call["id"],)).fetchone()[
+                "state"
+            ]
+        if state == "completed":
+            break
+        assert time.monotonic() < end, state
+        time.sleep(0.02)
+    assert len(peer["service_writes"]) == 1
