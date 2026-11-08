@@ -5,6 +5,7 @@ mod calendar_dav;
 mod calendar_events;
 mod calendar_ical;
 mod calendar_oauth;
+mod calendar_proposals;
 mod calendar_provider;
 mod calendar_read;
 mod calendar_recurrence;

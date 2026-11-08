@@ -721,6 +721,26 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::calendar_series::undo),
         )
         .route(
+            "/api/calendar/local/{identity}/proposals",
+            axum::routing::post(crate::calendar_proposals::propose_local),
+        )
+        .route(
+            "/api/calendar/local/{identity}/events/{event}/proposals",
+            axum::routing::post(crate::calendar_proposals::propose_change),
+        )
+        .route(
+            "/api/calendar/proposals",
+            get(crate::calendar_proposals::list).head(not_allowed),
+        )
+        .route(
+            "/api/calendar/proposals/{identity}/approve",
+            axum::routing::post(crate::calendar_proposals::approve),
+        )
+        .route(
+            "/api/calendar/proposals/{identity}/decline",
+            axum::routing::post(crate::calendar_proposals::decline),
+        )
+        .route(
             "/api/calendar/local/{identity}/trash",
             get(crate::calendar_events::trash).head(not_allowed),
         )
