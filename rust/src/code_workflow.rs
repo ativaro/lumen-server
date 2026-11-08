@@ -1,0 +1,455 @@
+//! A live Code child keeps its saved entry, step, device and source permissions.
+use crate::{
+    access::RequestTransaction,
+    api::{ApiError, invalid},
+    code_content::{self, Principal},
+};
+use axum::http::StatusCode;
+use serde_json::{Value, json};
+use sqlx::types::Json;
+use std::collections::{BTreeMap, BTreeSet};
+use uuid::Uuid;
+
+fn changed() -> ApiError {
+    code_content::changed()
+}
+fn identity(v: &Value) -> Result<Uuid, ApiError> {
+    v.as_str()
+        .ok_or_else(invalid)?
+        .parse()
+        .map_err(|_| invalid())
+}
+fn config(node: &Value) -> Result<Value, ApiError> {
+    serde_json::from_str(node["config"].as_str().ok_or_else(invalid)?).map_err(|_| invalid())
+}
+fn run_id(key: &str) -> Option<Uuid> {
+    let mut fields = key.split(':');
+    if fields.next()? != "block" {
+        return None;
+    }
+    let id = fields.next()?.parse().ok()?;
+    fields.next()?;
+    Some(id)
+}
+async fn query(
+    tx: &mut RequestTransaction,
+    sql: &'static str,
+    id: Uuid,
+) -> Result<Value, ApiError> {
+    let row: Option<Json<Value>> = sqlx::query_scalar(sql)
+        .bind(id)
+        .fetch_optional(tx.connection())
+        .await?;
+    Ok(row.ok_or_else(changed)?.0)
+}
+async fn source(
+    tx: &mut RequestTransaction,
+    principal: Principal,
+    value: &Value,
+) -> Result<(), ApiError> {
+    let kind = value["kind"].as_str().ok_or_else(invalid)?;
+    let id = identity(&value["id"])?;
+    match kind {
+        "file" => {
+            principal.area(tx, "artifacts").await?;
+            if principal.bound {
+                let area:Option<String>=sqlx::query_scalar("SELECT CASE WHEN purpose='user' THEN CASE WHEN lumen_photo_contains(data_owner,folder_id) THEN 'photos' ELSE 'drive' END ELSE 'artifacts' END FROM files WHERE id=$1 AND NOT trashed").bind(id).fetch_optional(tx.connection()).await?;
+                principal.area(tx, &area.ok_or_else(changed)?).await?;
+            }
+        }
+        "note" => principal.area(tx, "memory").await?,
+        "conversation" => principal.area(tx, "tasks").await?,
+        _ => return Err(invalid()),
+    }
+    let revision = value["revision"]
+        .as_i64()
+        .filter(|v| *v > 0)
+        .ok_or_else(invalid)?;
+    crate::project_source::check(
+        tx,
+        None,
+        &crate::project_source::Source {
+            id,
+            kind: kind.into(),
+            revision: json!(revision),
+        },
+        revision,
+    )
+    .await?;
+    Ok(())
+}
+async fn folder(
+    tx: &mut RequestTransaction,
+    source: &Value,
+) -> Result<Option<(Uuid, Value)>, ApiError> {
+    let trigger = &source["trigger"];
+    if trigger["kind"] != "folder" {
+        return Ok(None);
+    }
+    let folder = identity(&trigger["folder_id"])?;
+    let row=query(tx,"SELECT jsonb_build_object('revision',revision,'owner',lumen_data_key(data_owner)) FROM file_folders WHERE id=$1 AND NOT trashed",folder).await?;
+    if row["revision"] != trigger["revision"] {
+        return Err(changed());
+    }
+    let file = identity(&source["ref"]["id"])?;
+    let folders = if trigger["recursive"] == true {
+        let ids:Vec<Uuid>=sqlx::query_scalar("WITH RECURSIVE selected AS (SELECT id FROM file_folders WHERE id=$1 AND NOT trashed UNION SELECT f.id FROM file_folders f JOIN selected s ON f.parent_id=s.id WHERE NOT f.trashed) SELECT id FROM selected LIMIT 1001").bind(folder).fetch_all(tx.connection()).await?;
+        if ids.len() > 1000 {
+            return Err(ApiError(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Zu viele Unterordner.",
+            ));
+        }
+        ids
+    } else {
+        vec![folder]
+    };
+    let row:Option<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'family',family,'revision',version,'file_revision',revision,'sha256',sha256) FROM files WHERE id=$1 AND lumen_data_key(data_owner)=$2 AND folder_id=ANY($3) AND purpose='user' AND current AND NOT trashed").bind(file).bind(row["owner"].as_str().ok_or_else(invalid)?).bind(&folders).fetch_optional(tx.connection()).await?;
+    let row = row.ok_or_else(changed)?.0;
+    if row["revision"] != source["ref"]["revision"] {
+        return Err(changed());
+    }
+    Ok(Some((folder, row)))
+}
+async fn project_state(tx: &mut RequestTransaction, id: Uuid) -> Result<String, ApiError> {
+    let rows:Vec<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',i.id,'kind',i.kind,'done',i.done,'task_id',CASE WHEN i.kind!='manual' THEN r.id ELSE NULL END,'state',CASE WHEN i.kind='manual' THEN CASE WHEN i.done THEN 'completed' ELSE 'open' END ELSE coalesce(r.state,'open') END) FROM project_items i LEFT JOIN LATERAL (SELECT id,state FROM lumen_project_run_states(i.project_id) WHERE item_id=i.id) r ON true WHERE i.project_id=$1 AND i.kind NOT IN ('project','initiative') AND NOT i.archived ORDER BY i.id").bind(id).fetch_all(tx.connection()).await?;
+    Ok(code_content::signature(&Value::Array(
+        rows.into_iter().map(|r| r.0).collect(),
+    )))
+}
+
+async fn event_source(
+    tx: &mut RequestTransaction,
+    source: &Value,
+    proof: &Value,
+    principal: Principal,
+) -> Result<(), ApiError> {
+    let chosen = &source["trigger"];
+    match chosen["kind"].as_str() {
+        Some("service") => {
+            principal.area(tx, "services").await?;
+            let service = identity(&chosen["service_id"])?;
+            let row:Option<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('revision',s.revision,'input_revision',i.revision,'input_service_revision',i.service_revision,'service',to_jsonb(s)||jsonb_build_object('data_owner',lumen_data_key(s.data_owner))) FROM service_access s JOIN code_service_inputs i ON i.service_id=s.id WHERE s.id=$1 AND s.user_id=lumen_uid() AND NOT s.revoked FOR SHARE OF s,i").bind(service).fetch_optional(tx.connection()).await?;
+            let row = row.ok_or_else(changed)?.0;
+            if row["revision"] != chosen["revision"]
+                || row["input_service_revision"] != chosen["revision"]
+                || crate::service_config::config(&row["service"])?["kind"] == "remote_mcp"
+            {
+                return Err(changed());
+            }
+            let event:Option<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'event',event,'payload',payload,'input_revision',input_revision) FROM code_service_events WHERE id=$1 AND service_id=$2 AND service_revision=$3 AND input_revision=$4").bind(identity(&chosen["sample_id"])?).bind(service).bind(chosen["revision"].as_i64().ok_or_else(invalid)? as i32).bind(row["input_revision"].as_i64().ok_or_else(invalid)? as i32).fetch_optional(tx.connection()).await?;
+            let event = event.ok_or_else(changed)?.0;
+            if chosen["event"].as_str().is_some_and(|s| !s.is_empty())
+                && chosen["event"] != event["event"]
+            {
+                return Err(changed());
+            }
+            if !proof.is_null()
+                && *proof != json!({"kind":"service","signature":code_content::signature(&event)})
+            {
+                return Err(changed());
+            }
+        }
+        Some("note") => {
+            if source["ref"]["kind"] != "note" {
+                return Err(changed());
+            }
+            if !chosen["project_id"].is_null() {
+                let project = identity(&chosen["project_id"])?;
+                principal.area(tx, "projects").await?;
+                crate::project_collections::current(tx, project).await?;
+                let linked:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project_collection_links WHERE project_id=$1 AND kind='note' AND resource_id=$2)").bind(project).bind(identity(&source["ref"]["id"])?).fetch_one(tx.connection()).await?;
+                if !linked {
+                    return Err(changed());
+                }
+            } else if chosen["event"] == "created" {
+                return Err(changed());
+            }
+            if !proof.is_null() {
+                return Err(changed());
+            }
+        }
+        // These sources require the native remote snapshot reader, never metadata-only approval.
+        Some("message" | "calendar") => return Err(changed()),
+        _ => {
+            if !proof.is_null() {
+                return Err(changed());
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn sources(
+    tx: &mut RequestTransaction,
+    item: &Value,
+    run: &Value,
+    principal: Principal,
+) -> Result<(), ApiError> {
+    let value = &run["value"];
+    let plan = &value["plan"];
+    let nodes = plan["nodes"]
+        .as_array()
+        .filter(|v| !v.is_empty() && v.len() <= 200)
+        .ok_or_else(invalid)?;
+    let start = config(&nodes[0])?;
+    let mut projects = BTreeMap::<Uuid, bool>::new();
+    let mut refs = Vec::new();
+    let mut areas = BTreeSet::new();
+    principal.area(tx, "tasks").await?;
+    for node in nodes {
+        let kind = node["kind"].as_str().ok_or_else(invalid)?;
+        if kind == "read_file" {
+            refs.push(config(node)?);
+        }
+        if kind == "manual" && start["kind"] == "file" && !start["ref"].is_null() {
+            refs.push(start["ref"].clone());
+        }
+        match kind {
+            "manual" if start["kind"] == "project" => {
+                projects
+                    .entry(identity(&start["project_id"])?)
+                    .or_insert(false);
+            }
+            "project_note" | "create_task" => {
+                projects.insert(identity(&config(node)?["project_id"])?, true);
+            }
+            "mail_action" => {
+                areas.insert("inbox");
+                let v = config(node)?;
+                if v["action"] == "attachments" {
+                    areas.insert("drive");
+                }
+                if v["action"] == "project" {
+                    projects.insert(identity(&v["project_id"])?, true);
+                }
+            }
+            "save_note" => {
+                areas.insert("notes");
+            }
+            "save_file" => {
+                areas.insert("artifacts");
+            }
+            "notify" => {
+                areas.insert("notifications");
+            }
+            "tool" => {
+                let tool = config(node)?;
+                let current=query(tx,"SELECT jsonb_build_object('kind',kind,'archived',archived,'revision',revision) FROM code_library WHERE id=$1 FOR SHARE",identity(&tool["id"])?).await?;
+                if current["archived"] == true
+                    || current["kind"] != "tool"
+                    || current["revision"] != tool["revision"]
+                {
+                    return Err(changed());
+                }
+            }
+            _ => {}
+        }
+    }
+    for area in areas {
+        principal.area(tx, area).await?;
+    }
+    let bound_folder = folder(tx, &start).await?;
+    for r in refs {
+        source(tx, principal, &r).await?;
+    }
+    for (id, write) in projects {
+        principal.area(tx, "projects").await?;
+        let current = crate::project_collections::current(tx, id).await?;
+        if current["archived"] == true
+            || write && !matches!(current["role"].as_str(), Some("manager" | "editor"))
+        {
+            return Err(changed());
+        }
+        for node in nodes {
+            let kind = node["kind"].as_str().ok_or_else(invalid)?;
+            if !(matches!(kind, "project_note" | "create_task" | "mail_action")
+                || kind == "manual" && start["kind"] == "project")
+            {
+                continue;
+            }
+            let v = config(node)?;
+            if v["project_id"] != json!(id) {
+                continue;
+            }
+            if kind == "create_task" {
+                let parent:Option<Uuid>=sqlx::query_scalar("SELECT id FROM project_items WHERE id=$1 AND project_id=$2 AND kind='initiative' AND NOT archived").bind(identity(&v["parent_id"])?).bind(id).fetch_optional(tx.connection()).await?;
+                if parent.is_none() {
+                    return Err(changed());
+                }
+            } else {
+                let expected = value["project_revisions"]
+                    .get(id.to_string())
+                    .unwrap_or(&v["revision"]);
+                if current["revision"] != *expected {
+                    return Err(changed());
+                }
+            }
+        }
+    }
+    if let Some(blocks) = start.get("blocks") {
+        let contents = &value["contents"];
+        if contents.is_null() {
+            return Err(changed());
+        }
+        let resolved = code_content::resolve(
+            tx,
+            principal,
+            blocks,
+            &contents["since"],
+            &contents["until"],
+            contents["zone"].as_str().ok_or_else(invalid)?,
+        )
+        .await?;
+        if resolved["signature"] != contents["signature"] {
+            return Err(changed());
+        }
+    }
+    if !value["project_events"].is_null() {
+        let actual = if start["kind"] == "project" {
+            let id = identity(&start["project_id"])?;
+            let latest:i64=sqlx::query_scalar("SELECT coalesce(max(id),0) FROM events WHERE project_id=$1 AND kind='project.changed'").bind(id).fetch_one(tx.connection()).await?;
+            json!({id.to_string():latest})
+        } else {
+            json!({})
+        };
+        if value["project_events"] != actual {
+            return Err(changed());
+        }
+    }
+    if !value["project_metadata"].is_null() {
+        let actual = if start["kind"] == "project" {
+            let id = identity(&start["project_id"])?;
+            json!({id.to_string():project_state(tx,id).await?})
+        } else {
+            json!({})
+        };
+        if value["project_metadata"] != actual {
+            return Err(changed());
+        }
+    }
+    event_source(tx, &start, &value["remote_proof"], principal).await?;
+    if value["event"]["background"] == true {
+        let trigger=query(tx,"SELECT jsonb_build_object('enabled',enabled,'entry_revision',entry_revision,'revision',revision,'device_id',device_id,'device_revision',device_revision,'desktop_bound',desktop_bound) FROM code_block_triggers WHERE entry_id=$1 FOR SHARE",identity(&run["entry_id"])?).await?;
+        if trigger["enabled"] != true || trigger["entry_revision"] != run["entry_revision"] {
+            return Err(changed());
+        }
+        if principal.bound
+            && (trigger["desktop_bound"] != true
+                || trigger["device_id"] != value["device_id"]
+                || trigger["device_revision"] != value["desktop_code_revision"]
+                || trigger["revision"] != value["event"]["trigger_revision"])
+        {
+            return Err(changed());
+        }
+        if value["event"]["kind"] == "folder" {
+            let (folder, file) = bound_folder.ok_or_else(changed)?;
+            let observed = &value["event"]["observed"];
+            if observed["folder_id"] != json!(folder)
+                || file
+                    .as_object()
+                    .ok_or_else(invalid)?
+                    .iter()
+                    .any(|(k, v)| observed[k] != *v)
+            {
+                return Err(changed());
+            }
+        }
+    }
+    if item["archived"] == true || item["revision"] != run["entry_revision"] {
+        return Err(changed());
+    }
+    Ok(())
+}
+
+pub(crate) async fn task(tx: &mut RequestTransaction, task: &Value) -> Result<(), ApiError> {
+    if task["rerun_of"].is_null()
+        && !task["idempotency_key"]
+            .as_str()
+            .is_some_and(|k| k.starts_with("block:"))
+    {
+        return Ok(());
+    }
+    let id = identity(&task["id"])?;
+    let direct = task["idempotency_key"].as_str().and_then(run_id);
+    let keys:Vec<String>=sqlx::query_scalar("WITH RECURSIVE lineage AS (SELECT id,rerun_of,idempotency_key FROM tasks WHERE id=$1 UNION SELECT t.id,t.rerun_of,t.idempotency_key FROM tasks t JOIN lineage l ON t.id=l.rerun_of) SELECT idempotency_key FROM lineage LIMIT 1001").bind(id).fetch_all(tx.connection()).await?;
+    if keys.len() > 1000 {
+        return Err(changed());
+    }
+    let mut runs = BTreeSet::new();
+    for key in keys {
+        if let Some(id) = run_id(&key) {
+            runs.insert(id);
+        }
+    }
+    let mut bound = Vec::new();
+    for identity in runs {
+        let run:Option<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'owner_id',owner_id,'entry_id',entry_id,'entry_revision',entry_revision,'state',state,'cursor',cursor,'testing',testing,'value',value) FROM code_block_runs WHERE id=$1 AND owner_id=lumen_uid()").bind(identity).fetch_optional(tx.connection()).await?;
+        let Some(Json(run)) = run else {
+            return Err(changed());
+        };
+        bound.push(run);
+    }
+    if bound.len() > 1 {
+        return Err(changed());
+    }
+    let Some(run) = bound.pop() else {
+        return Ok(());
+    };
+    if run["value"]["device_id"].as_str() != task["tool_device_id"].as_str() {
+        return Err(changed());
+    }
+    let item=query(tx,"SELECT jsonb_build_object('id',id,'archived',archived,'revision',revision,'definition',definition) FROM code_library WHERE id=$1 FOR SHARE",identity(&run["entry_id"])?).await?;
+    let current=query(tx,"SELECT jsonb_build_object('id',id,'owner_id',owner_id,'entry_id',entry_id,'entry_revision',entry_revision,'state',state,'cursor',cursor,'testing',testing,'value',value) FROM code_block_runs WHERE id=$1 FOR SHARE",identity(&run["id"])?).await?;
+    if current != run || run["state"] == "cancelled" {
+        return Err(changed());
+    }
+    if direct.is_some() {
+        let nodes = run["value"]["plan"]["nodes"]
+            .as_array()
+            .ok_or_else(invalid)?;
+        let positions = nodes
+            .iter()
+            .enumerate()
+            .filter(|(i, n)| {
+                matches!(n["kind"].as_str(), Some("agent" | "tool"))
+                    && run["value"]["steps"][*i]["task_id"] == task["id"]
+            })
+            .map(|(i, _)| i)
+            .collect::<Vec<_>>();
+        let cursor = run["cursor"].as_u64().ok_or_else(invalid)? as usize;
+        if positions != [cursor] || run["state"] != "running" || run["testing"] == true {
+            return Err(changed());
+        }
+    }
+    if item["definition"]["assistant_policy"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty())
+    {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Dieser Ablauf erlaubt keine externen Dienstwerkzeuge.",
+        ));
+    }
+    let principal = Principal {
+        device: task["tool_device_id"]
+            .as_str()
+            .map(str::parse)
+            .transpose()
+            .map_err(|_| invalid())?,
+        bound: run["value"].get("desktop_code_revision").is_some(),
+    };
+    if principal.bound {
+        let revision = run["value"]["desktop_code_revision"]
+            .as_i64()
+            .filter(|v| *v > 0 && *v <= i64::from(i32::MAX))
+            .ok_or_else(changed)?;
+        sqlx::query("SELECT lumen_lock_code_workflow_device($1,$2)")
+            .bind(principal.device.ok_or_else(changed)?)
+            .bind(revision as i32)
+            .execute(tx.connection())
+            .await
+            .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
+    }
+    sources(tx, &item, &run, principal).await
+}

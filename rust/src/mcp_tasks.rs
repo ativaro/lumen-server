@@ -120,7 +120,7 @@ async fn authorize(db: &Database, ticket: &Ticket) -> Result<Access, ApiError> {
         'id',id,'data_owner',lumen_data_key(data_owner),'generation',generation,'state',state,'live',lease_until>clock_timestamp(),
         'kind',kind,'target',target,'tools_enabled',tools_enabled,'service_refs',service_refs,'routine_id',routine_id,
         'routine_revision',routine_revision,'manual_run',manual_run,'idempotency_key',idempotency_key,'tool_device_id',tool_device_id,
-        'parent_id',parent_id,'context_ids',context_ids,'attachments',attachments,'media_file',media_file,'photo_import_id',photo_import_id,
+        'parent_id',parent_id,'rerun_of',rerun_of,'context_ids',context_ids,'attachments',attachments,'media_file',media_file,'photo_import_id',photo_import_id,
         'prompt',CASE WHEN idempotency_key LIKE 'cr:%' THEN prompt ELSE NULL END)
         FROM tasks WHERE id=$1 AND actor_id=lumen_uid() FOR SHARE"#)
         .bind(ticket.task_id).fetch_optional(tx.connection()).await?;
@@ -218,12 +218,7 @@ async fn authorize(db: &Database, ticket: &Ticket) -> Result<Access, ApiError> {
     if let Some(id) = task["routine_id"].as_str() {
         routine(&mut tx, &task, &cfg, id.parse().map_err(|_| denied())?).await?;
     }
-    if task["idempotency_key"]
-        .as_str()
-        .is_some_and(|s| s.starts_with("block:"))
-    {
-        return Err(denied());
-    }
+    crate::code_workflow::task(&mut tx, &task).await?;
     if let Some(device) = task["tool_device_id"]
         .as_str()
         .and_then(|s| s.parse::<Uuid>().ok())
@@ -232,11 +227,7 @@ async fn authorize(db: &Database, ticket: &Ticket) -> Result<Access, ApiError> {
         if project.is_some() {
             areas.push("projects");
         }
-        let valid:Option<Uuid>=sqlx::query_scalar("SELECT id FROM devices WHERE id=$1 AND user_id=lumen_uid() AND NOT revoked AND $2::text[] <@ capabilities FOR SHARE")
-            .bind(device).bind(areas).fetch_optional(tx.connection()).await?;
-        if valid.is_none() {
-            return Err(denied());
-        }
+        crate::code_content::device(&mut tx, device, &areas).await?;
     }
     crate::service_config::approved(&mut tx, row["origin"].as_str().ok_or_else(denied)?).await?;
     let grant = if ticket.purpose == "vault-mcp" {

@@ -20,6 +20,12 @@ from server import service_access, mcp_oauth
 from server.db import connection
 from test_project_collections import create
 from test_rust_api import rust_server as rust_server, auth
+from test_inbox_tasks import inbox_target as inbox_target
+
+@pytest.fixture(autouse=True)
+def isolated_case(isolated_database):
+    # All storage and native-runtime fixtures must bind the same disposable database.
+    yield
 
 
 @pytest.fixture(params=['modern', 'handshake'])
@@ -344,3 +350,157 @@ def test_stored_task_proxy_reuses_native_transport_and_oauth(peer, rust_server):
     assert result.status_code == 200, result.text
     assert peer['refreshes'] == 1
     assert store.read()['tokens']['refresh_token'] == 'synthetic-refresh'
+
+
+@pytest.mark.parametrize('selection', ['text', 'note', 'note_event', 'tasks', 'changes', 'file', 'folder', 'inbox_tasks', 'conversation', 'project', 'service_event'])
+def test_native_code_child_keeps_saved_source_and_cursor(peer, rust_server, selection, inbox_target):
+    from test_code_block_v3 import node, plan
+    from test_code_runtime_v3 import entry, start, advance
+    from test_code_content_api import project_tasks
+    owner, user, _, service = configured(peer)
+    note = None
+    task_source = None
+    file_source = None
+    inbox_source = None
+    conversation = None
+    service_input = None
+    if selection == 'text':
+        source = dict(kind='text', text='Synthetic input')
+    elif selection in ('note', 'note_event'):
+        note = owner.post('/api/documents', json=dict(operation_id=str(uuid4()), title='Übung 🦀', body='Selected input', ai_allowed=True)).json()
+        source = dict(kind='text', blocks=[dict(kind='sources', scope='selected', refs=[dict(kind='note', id=note['id'])])])
+        if selection == 'note_event':
+            source = dict(kind='file',ref=dict(kind='note',id=note['id'],revision=note['revision']),trigger=dict(kind='note',event='changed'))
+    elif selection == 'folder':
+        from test_code_folder_triggers import folder, upload, source as folder_source
+        target=folder(owner,'Selected folder')
+        file_source=upload(owner,target,'Selected.txt',b'Immutable selected content')
+        source=folder_source(target,file_source)
+    elif selection == 'file':
+        file_source = owner.post('/api/files', files={'file': ('Source.txt', b'Approved content', 'text/plain')}).json()
+        source = dict(kind='text', blocks=[dict(kind='sources', scope='selected', refs=[dict(kind='file', id=file_source['id'])])])
+    elif selection == 'inbox_tasks':
+        reply = owner.post('/api/inbox/tasks', json=dict(operation_id=str(uuid4()), title='Synthetic reminder', due='2026-11-15'))
+        reply.raise_for_status()
+        inbox_source = reply.json()
+        source = dict(kind='text', blocks=[dict(kind='inbox_tasks',scope='selected',ids=[inbox_source['id']])])
+    elif selection == 'conversation':
+        from test_native_tools import running
+        conversation = running(owner, user)
+        with connection(user['id']) as db:
+            db.execute("UPDATE tasks SET state='completed',result='Reviewed input',conversation_id=id WHERE id=%s", (conversation['id'],))
+        source = dict(kind='text', blocks=[dict(kind='conversations', scope='all', ids=[str(conversation['id'])])])
+    elif selection == 'service_event':
+        incoming = owner.post('/api/services',json=dict(id=str(uuid4()),title='Incoming event',origin=peer['origin'],token_secret='synthetic-event-secret',always_on=True,operations=[dict(id='state',title='Read state',path='/state')]))
+        incoming.raise_for_status()
+        incoming=incoming.json()
+        setup = owner.post('/api/code-library/service-inputs/'+incoming['id'],json={'revision':incoming['revision']})
+        setup.raise_for_status()
+        event = owner.post(setup.json()['path'],headers={'Authorization':'Bearer '+setup.json()['token']},json={'id':'synthetic-event','event':'ready','text':'Selected input'})
+        event.raise_for_status()
+        source = dict(kind='text',trigger=dict(kind='service',service_id=incoming['id'],revision=incoming['revision'],sample_id=event.json()['id'],event='ready'))
+        service_input = incoming['id']
+    else:
+        project, tasks = project_tasks(owner)
+        task_source = tasks[0]
+        source = dict(kind='project',project_id=project,revision=owner.get('/api/project-collections/'+project).json()['project']['revision']) if selection=='project' else dict(kind='text', blocks=[dict(kind=selection, project_id=project, scope='selected' if selection=='tasks' else 'new', ids=[task_source['id']] if selection=='tasks' else [])])
+    item = entry(owner, plan(source, node('agent', 'Use the selected service.')))
+    url, run, _ = start(owner, item, False)
+    run = advance(owner, url, run)
+    run = advance(owner, url, run)
+    identity = run['value']['steps'][1]['task_id']
+    with connection(user['id']) as db:
+        task = db.execute("UPDATE tasks SET state='running',generation=1,lease_until=now()+interval '2 minutes' WHERE id=%s RETURNING *", (identity,)).fetchone()
+        # Match the existing caller's authority before the native relay checks it again.
+        from server.remote_mcp import authority
+        authority(db, task)
+    token = service_access.service_cipher().encrypt(json.dumps(dict(purpose='remote-mcp', user_id=str(user['id']), task_id=identity, generation=1, connection_id=service['id'], revision=service['revision'])).encode()).decode()
+    headers = {'Authorization': 'Bearer '+token}
+    path = '/api/internal/remote-mcp/'+service['id']
+    result = rust_server.head(path, headers=headers)
+    assert result.status_code == 204, result.text
+    with connection(user['id']) as db:
+        if note:
+            db.execute('UPDATE documents SET ai_allowed=false,revision=revision+1 WHERE id=%s', (note['id'],))
+        elif file_source:
+            db.execute('UPDATE files SET trashed=true WHERE id=%s', (file_source['id'],))
+        elif inbox_source:
+            db.execute('UPDATE inbox_tasks SET done=true,revision=revision+1 WHERE id=%s', (inbox_source['id'],))
+        elif conversation:
+            db.execute('UPDATE tasks SET dismissed=true WHERE id=%s', (conversation['id'],))
+        elif service_input:
+            db.execute('UPDATE code_service_inputs SET revision=revision+1 WHERE service_id=%s', (service_input,))
+        elif task_source:
+            db.execute('UPDATE project_items SET done=true,revision=revision+1,updated=clock_timestamp() WHERE id=%s', (task_source['id'],))
+        else:
+            db.execute("UPDATE code_block_runs SET state='paused' WHERE id=%s", (run['id'],))
+    assert rust_server.head(path, headers=headers).status_code in (403, 409)
+
+
+def test_code_policy_never_acquires_external_mcp(peer, rust_server):
+    from test_code_block_v3 import node, plan
+    from test_code_runtime_v3 import start, advance
+    owner, user, _, service = configured(peer)
+    result = owner.post('/api/code-library', json=dict(kind='automation', title='Read-only local sources', definition=dict(assistant_policy='read', flow=json.dumps(plan(dict(kind='text',text='Synthetic input'),node('agent','Read selected data.'))))))
+    result.raise_for_status()
+    url, run, _ = start(owner, result.json(), False)
+    run = advance(owner, url, run)
+    run = advance(owner, url, run)
+    identity = run['value']['steps'][1]['task_id']
+    with connection(user['id']) as db:
+        db.execute("UPDATE tasks SET state='running',generation=1,lease_until=now()+interval '2 minutes' WHERE id=%s", (identity,))
+    token = service_access.service_cipher().encrypt(json.dumps(dict(purpose='remote-mcp',user_id=str(user['id']),task_id=identity,generation=1,connection_id=service['id'],revision=service['revision'])).encode()).decode()
+    assert rust_server.head('/api/internal/remote-mcp/'+service['id'],headers={'Authorization':'Bearer '+token}).status_code == 403
+    assert not peer['methods']
+    with connection(user['id']) as db:
+        db.execute("UPDATE tasks SET state='completed',result='Local-only result' WHERE id=%s", (identity,))
+    original=owner.get('/api/tasks/'+identity).json()
+    rerun=owner.post('/api/tasks/'+identity+'/rerun',json=dict(revision=original['revision'],request_id=str(uuid4())))
+    rerun.raise_for_status()
+    repeated=rerun.json()['id']
+    with connection(user['id']) as db:
+        db.execute("UPDATE tasks SET state='running',generation=1,lease_until=now()+interval '2 minutes' WHERE id=%s", (repeated,))
+    token=service_access.service_cipher().encrypt(json.dumps(dict(purpose='remote-mcp',user_id=str(user['id']),task_id=repeated,generation=1,connection_id=service['id'],revision=service['revision'])).encode()).decode()
+    assert rust_server.head('/api/internal/remote-mcp/'+service['id'],headers={'Authorization':'Bearer '+token}).status_code==403
+
+
+@pytest.mark.parametrize('change', ['revoke', 'restore', 'rerun'])
+def test_native_code_device_binding_survives_only_the_original_grant(peer, rust_server, change):
+    from test_desktop_code_delegation import environment
+    from test_code_block_v3 import node, plan
+    from test_code_runtime_v3 import entry, start, advance
+    owner, user, device, native, code, actor = environment(('code','tasks','services','notes'))
+    result = owner.post('/api/services/mcp', json=dict(id=str(uuid4()),revision=0,title='MCP grant',url=peer['origin']+'/mcp',headers={'Authorization':'Bearer synthetic-mcp-secret'},allow_tools=True))
+    result.raise_for_status()
+    service = result.json()
+    item = entry(code, plan(dict(kind='text',text='Selected input'),node('agent','Use selected service.')))
+    url, run, _ = start(code, item, False)
+    run = advance(code,url,run)
+    run = advance(code,url,run)
+    identity = run['value']['steps'][1]['task_id']
+    with connection(user['id']) as db:
+        db.execute("UPDATE tasks SET state='running',generation=1,lease_until=now()+interval '2 minutes' WHERE id=%s",(identity,))
+    def header(identity):
+        token = service_access.service_cipher().encrypt(json.dumps(dict(purpose='remote-mcp',user_id=str(user['id']),task_id=str(identity),generation=1,connection_id=service['id'],revision=service['revision'])).encode()).decode()
+        return {'Authorization':'Bearer '+token}
+    path='/api/internal/remote-mcp/'+service['id']
+    assert rust_server.head(path,headers=header(identity)).status_code==204
+    if change=='rerun':
+        with connection(user['id']) as db:
+            db.execute("UPDATE tasks SET state='completed',result='Done' WHERE id=%s",(identity,))
+        original=owner.get('/api/tasks/'+identity).json()
+        result=owner.post('/api/tasks/'+identity+'/rerun',json={'revision':original['revision'],'request_id':str(uuid4())})
+        result.raise_for_status()
+        identity=result.json()['id']
+        with connection(user['id']) as db:
+            db.execute("UPDATE tasks SET state='running',generation=1,lease_until=now()+interval '2 minutes' WHERE id=%s",(identity,))
+        # A browser rerun has no authority to borrow the original device's saved grant.
+        assert rust_server.head(path,headers=header(identity)).status_code==409
+        return
+    path_permissions='/api/devices/'+device['id']+'/data-access'
+    current=owner.get(path_permissions).json()
+    revoked=owner.put(path_permissions,json={'areas':['notes'],'revision':current['revision']})
+    revoked.raise_for_status()
+    if change=='restore':
+        owner.put(path_permissions,json={'areas':['code','tasks','services','notes'],'revision':revoked.json()['revision']}).raise_for_status()
+    assert rust_server.head(path,headers=header(identity)).status_code in (403,409)

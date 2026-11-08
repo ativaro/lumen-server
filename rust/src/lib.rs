@@ -2,6 +2,8 @@ pub mod access;
 pub mod api;
 mod calendar_read;
 mod calendar_recurrence;
+mod code_content;
+mod code_workflow;
 pub mod compose_pdf;
 pub mod document_export;
 mod document_index;
