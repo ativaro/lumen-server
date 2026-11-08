@@ -31,6 +31,10 @@ def test_desktop_source_picker_delegates_reads_with_current_device_rights(isolat
     assert web.get(path+'?kind=tasks').status_code==200
     assert web.get(path+'?kind=services').status_code==200
     assert rust_server.get('/api/projects/'+project+'/watch/mcp/00000000-0000-4000-8000-000000000001/tools',headers=auth(web)).status_code==404
+    for kind in ('accounts','calendars','tasks','services'):
+        actual=rust_server.get(path,headers=auth(web),params={'kind':kind})
+        assert actual.status_code==200,actual.text
+        assert actual.json()==web.get(path,params={'kind':kind}).json()
     assert web.get('/api/inbox/accounts').status_code==403
     other,_=new_account();foreign=collection(other)['id']
     assert web.get('/api/projects/'+foreign+'/watch/source-options?kind=accounts').status_code==404
@@ -38,20 +42,26 @@ def test_desktop_source_picker_delegates_reads_with_current_device_rights(isolat
     assert web.get(path+'?kind=accounts').status_code==403
     assert web.get(path+'?kind=calendars').status_code==403
     assert web.get(path+'?kind=tasks').status_code==403
+    for kind in ('accounts','calendars','tasks'):
+        assert rust_server.get(path,headers=auth(web),params={'kind':kind}).status_code==403
     with connection() as db:db.execute("UPDATE devices SET capabilities=array_remove(capabilities,'services') WHERE id=%s",(device['id'],))
     assert web.get(path+'?kind=services').status_code==403
+    assert rust_server.get(path,headers=auth(web),params={'kind':'services'}).status_code==403
     assert rust_server.get('/api/projects/'+project+'/watch/mcp/00000000-0000-4000-8000-000000000001/tools',headers=auth(web)).status_code==403
 
 
-def test_mobile_project_picker_retains_inbox_permissions(isolated_database):
+def test_mobile_project_picker_retains_inbox_permissions(isolated_database,rust_server):
     from test_mobile_scopes import paired_mobile
     owner,user,mobile,device=paired_mobile()
     project=collection(owner)['id'];path='/api/projects/'+project+'/watch/source-options'
     assert mobile.get(path+'?kind=accounts').status_code==200
+    assert rust_server.get(path,headers=auth(mobile),params={'kind':'accounts'}).status_code==200
     access='/api/devices/'+device+'/data-access';current=owner.get(access).json()
     owner.put(access,json={'areas':['projects','tasks'],'revision':current['revision']}).raise_for_status()
     assert mobile.get(path+'?kind=accounts').status_code==403
     assert mobile.get(path+'?kind=calendars').status_code==403
+    for kind in ('accounts','calendars'):
+        assert rust_server.get(path,headers=auth(mobile),params={'kind':kind}).status_code==403
 
 
 def fixture(monkeypatch,tmp_path):

@@ -287,6 +287,10 @@ pub fn router(database: Database) -> Router {
             get(crate::mounted_sources::options).head(not_allowed),
         )
         .route(
+            "/api/projects/{project}/watch/source-options",
+            get(crate::project_watch_sources::options).head(not_allowed),
+        )
+        .route(
             "/api/sources",
             get(crate::mounted_sources::list)
                 .post(crate::mounted_sources::attach)

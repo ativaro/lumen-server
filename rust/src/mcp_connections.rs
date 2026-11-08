@@ -1,6 +1,6 @@
 //! Public connection metadata follows the same native grant owner as the transport.
 use crate::{
-    access::{Database, Scope},
+    access::{Database, RequestTransaction, Scope},
     api::{ApiError, invalid},
     mcp_grants, service_config,
 };
@@ -22,6 +22,15 @@ pub(crate) async fn list(
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("services"))
         .await?;
+    let result = values(&db, &mut tx).await?;
+    tx.commit().await?;
+    Ok(Json(json!(result)))
+}
+
+pub(crate) async fn values(
+    db: &Database,
+    tx: &mut RequestTransaction,
+) -> Result<Vec<Value>, ApiError> {
     let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'user_id',user_id,'data_owner',lumen_data_key(data_owner),'title',title,'origin',origin,'revision',revision,'config_cipher',config_cipher) FROM service_access WHERE user_id=lumen_uid() AND NOT revoked ORDER BY created LIMIT 51").fetch_all(tx.connection()).await?;
     if rows.len() > 50 {
         return Err(ApiError(
@@ -29,7 +38,7 @@ pub(crate) async fn list(
             "Zu viele Dienstzugänge. Bitte die gespeicherten Verbindungen prüfen.",
         ));
     }
-    let allowed = service_config::allowed(&mut tx).await?;
+    let allowed = service_config::allowed(tx).await?;
     let mut values = Vec::new();
     for SqlJson(row) in rows {
         let cfg = service_config::config(&row)?;
@@ -49,7 +58,6 @@ pub(crate) async fn list(
         }
         values.push(value);
     }
-    tx.commit().await?;
     for value in &mut values {
         if value["credential_source"] != "vault" {
             continue;
@@ -60,11 +68,11 @@ pub(crate) async fn list(
             .parse::<Uuid>()
             .map_err(|_| invalid())?;
         let revision = value["revision"].as_i64().ok_or_else(invalid)?;
-        match mcp_grants::live(&db, id, revision).await {
+        match mcp_grants::live(db, id, revision).await {
             Ok(grant) => value["grant_expires"] = json!(grant.expires),
             Err(error) if [401, 403, 404, 409].contains(&error.0.as_u16()) => {}
             Err(error) => return Err(error),
         }
     }
-    Ok(Json(json!(values)))
+    Ok(values)
 }

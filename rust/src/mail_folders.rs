@@ -96,9 +96,37 @@ pub(crate) async fn request(
     id: Uuid,
     operation: Read,
 ) -> Result<(RequestTransaction, Value, Value), ApiError> {
-    let tx = db
-        .begin(headers, &Method::GET, Scope::Area("inbox"))
-        .await?;
+    request_as(db, Principal::Inbox(headers), id, operation).await
+}
+
+pub(crate) enum Principal<'a> {
+    Inbox(&'a HeaderMap),
+    Project(&'a HeaderMap, Uuid),
+}
+impl Principal<'_> {
+    async fn begin(&self, db: &Database) -> Result<RequestTransaction, ApiError> {
+        match self {
+            Self::Inbox(headers) => Ok(db
+                .begin(headers, &Method::GET, Scope::Area("inbox"))
+                .await?),
+            Self::Project(headers, project) => {
+                let mut tx = db
+                    .begin(headers, &Method::GET, Scope::Area("projects"))
+                    .await?;
+                crate::project_watch_sources::guard(&mut tx, *project, "inbox").await?;
+                Ok(tx)
+            }
+        }
+    }
+}
+
+pub(crate) async fn request_as(
+    db: &Database,
+    principal: Principal<'_>,
+    id: Uuid,
+    operation: Read,
+) -> Result<(RequestTransaction, Value, Value), ApiError> {
+    let tx = principal.begin(db).await?;
     let actor = tx.session.id;
     tx.commit().await?;
     let _slot = tokio::time::timeout(std::time::Duration::from_secs(5), MAIL_IO.acquire())
@@ -110,9 +138,7 @@ pub(crate) async fn request(
             )
         })?
         .map_err(|_| invalid())?;
-    let mut tx = db
-        .begin(headers, &Method::GET, Scope::Area("inbox"))
-        .await?;
+    let mut tx = principal.begin(db).await?;
     let (row, cfg, target) = state(&mut tx, id).await?;
     tx.commit().await?;
     let _guard = db.mail_read_guard(actor).await?.ok_or(ApiError(
@@ -123,9 +149,7 @@ pub(crate) async fn request(
     let password = if provider.is_empty() {
         cfg["password"].as_str().ok_or_else(invalid)?.to_owned()
     } else {
-        let mut tx = db
-            .begin(headers, &Method::GET, Scope::Area("inbox"))
-            .await?;
+        let mut tx = principal.begin(db).await?;
         let (current, _, current_target) = state(&mut tx, id).await?;
         if current["config_cipher"] != row["config_cipher"] || current_target != target {
             return Err(ApiError(
@@ -152,9 +176,7 @@ pub(crate) async fn request(
                 .await?
         }
     };
-    let mut tx = db
-        .begin(headers, &Method::GET, Scope::Area("inbox"))
-        .await?;
+    let mut tx = principal.begin(db).await?;
     let (current, _, current_target) = state(&mut tx, id).await?;
     if current["config_cipher"] != row["config_cipher"] || current_target != target {
         return Err(ApiError(

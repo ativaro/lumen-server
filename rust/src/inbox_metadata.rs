@@ -30,7 +30,7 @@ pub(crate) async fn account_values(tx: &mut RequestTransaction) -> Result<Vec<Va
 pub(crate) struct TasksQuery {
     trash: Option<String>,
     #[serde(default)]
-    offset: i64,
+    pub(crate) offset: i64,
     status: Option<String>,
     #[serde(default)]
     search: String,
