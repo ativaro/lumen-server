@@ -23,8 +23,9 @@ def engine_sdk(monkeypatch, tmp_path):
     (plugin / 'dist').mkdir(parents=True)
     (plugin / 'package.json').write_text(json.dumps({'version': '1.18.34'}))
     (plugin / 'dist/index.js').write_text('export {};\n')
+    packaged = Path('/usr/local/lib/lumen-engine-sdk') if os.getenv('LUMEN_TEST_INSTALLED_PHOTOS') == '1' else Path(__file__).parents[1] / 'deploy/engine-sdk'
     for name in ('package.json', 'package-lock.json'):
-        shutil.copyfile(Path(__file__).parents[1] / 'deploy/engine-sdk' / name, sdk / name)
+        shutil.copyfile(packaged / name, sdk / name)
     monkeypatch.setenv('LUMEN_ENGINE_SDK', str(sdk))
     return sdk
 
