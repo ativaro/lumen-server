@@ -500,6 +500,23 @@ pub fn router(database: Database) -> Router {
                 .head(not_allowed),
         )
         .route(
+            "/api/inbox/contacts",
+            get(crate::inbox_contacts::list)
+                .post(crate::inbox_contacts::create)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/inbox/contacts/{id}",
+            get(crate::inbox_contacts::read)
+                .put(crate::inbox_contacts::edit)
+                .delete(crate::inbox_contacts::remove)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/inbox/contacts/{id}/restore",
+            axum::routing::post(crate::inbox_contacts::restore),
+        )
+        .route(
             "/api/inbox/destinations",
             get(crate::inbox_handoffs::destinations).head(not_allowed),
         )

@@ -1,0 +1,78 @@
+"""The existing private address book contract through the native HTTP owner."""
+from concurrent.futures import ThreadPoolExecutor
+from uuid import uuid4
+
+import httpx
+import pytest
+from starlette.testclient import TestClient
+
+import test_inbox_contacts as cases
+from test_auth import account
+from test_rust_api import auth, rust_server as rust_server
+
+pytestmark = pytest.mark.usefixtures("isolated_database")
+
+
+@pytest.fixture
+def native_contacts(rust_server, monkeypatch):
+    original = TestClient.request
+
+    def request(client, method, url, **kwargs):
+        if str(url).startswith("/api/inbox/contacts") and not str(url).startswith("/api/inbox/contacts/discovered"):
+            headers = httpx.Headers(client.headers)
+            if cookie := client.cookies.get("lumen_session"):
+                headers["Cookie"] = "lumen_session=" + cookie
+            headers.update(kwargs.get("headers") or {})
+            return rust_server.request(method, url, headers=headers, **{
+                k: v for k, v in kwargs.items() if k in ("json", "params", "data", "content")
+            })
+        return original(client, method, url, **kwargs)
+
+    monkeypatch.setattr(TestClient, "request", request)
+
+
+def test_existing_contact_lifecycle(native_contacts):
+    cases.test_contacts_are_sorted_and_trashed_without_losing_content()
+
+
+def test_existing_contact_pagination(native_contacts):
+    cases.test_contact_pagination_keeps_name_order_and_private_cursor()
+
+
+def test_existing_phone_only_and_stored_payload(native_contacts):
+    cases.test_phone_only_contact_and_legacy_payload_are_supported()
+
+
+def test_existing_paired_grant_revocation(native_contacts, monkeypatch, tmp_path):
+    cases.test_paired_inbox_contact_read_write_and_restore(monkeypatch, tmp_path)
+
+
+def test_native_contact_keeps_the_complete_valid_note(rust_server):
+    owner, _ = account()
+    body = {**cases.person(), "note": "\x01" * 12000}
+    path = "/api/inbox/contacts"
+    result = rust_server.post(path, headers=auth(owner), json=body)
+    assert result.status_code == 200 and result.json()["note"] == body["note"], result.text
+    assert rust_server.post(path, headers=auth(owner), json={**body, "id": str(uuid4()), "note": body["note"] + "x"}).status_code == 422
+
+
+def test_native_contacts_keep_validation_revision_and_identity(rust_server):
+    owner, _ = account()
+    stranger, _ = account()
+    path = "/api/inbox/contacts"
+    body = {**cases.person("  Zoë 👋  "), "note": "  Notes\n  "}
+    response = rust_server.post(path, headers=auth(owner), json=body)
+    assert response.status_code == 200, response.text
+    row = response.json()
+    assert row["name"] == "Zoë 👋" and row["note"] == "Notes"
+    assert rust_server.post(path, headers=auth(owner), json=body).json() == row
+    url = path + "/" + body["id"]
+    assert rust_server.get(url, headers=auth(stranger)).status_code == 404
+    assert rust_server.put(url, headers=auth(owner), json={**row, "id": str(uuid4())}).status_code == 422
+    for extra in ({"name": " "}, {"name": "x" * 201}, {"phone": "\0"}, {"email": "X <x@example.test>"}, {"owner_id": str(uuid4())}):
+        assert rust_server.post(path, headers=auth(owner), json={**body, **extra, "id": str(uuid4())}).status_code == 422
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda name: rust_server.put(url, headers=auth(owner), json={**row, "name": name}), ("One", "Two")))
+    assert sorted(r.status_code for r in results) == [200, 409]
+    assert rust_server.post(path, headers={**auth(owner), "X-Lumen-CSRF": ""}, json={**body, "id": str(uuid4())}).status_code == 403
+    assert rust_server.get(path, headers=auth(owner), params={"search": "x" * 301}).status_code == 422

@@ -224,7 +224,7 @@ impl Preferences {
         serde_json::to_value(self).map_err(|_| invalid())
     }
 }
-async fn begin(
+pub(crate) async fn begin(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,
