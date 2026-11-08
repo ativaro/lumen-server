@@ -246,12 +246,16 @@ pub async fn put(
 
 fn valid_key(key: &str) -> bool {
     uuid::Uuid::parse_str(key).is_ok()
-        || key.strip_prefix("inbox-attachment-").is_some_and(|id| {
-            id.len() == 32
-                && id
-                    .bytes()
-                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-        })
+        || ["inbox-attachment-", "inbox-edit-", "inbox-"]
+            .iter()
+            .any(|prefix| {
+                key.strip_prefix(prefix).is_some_and(|id| {
+                    id.len() == 32
+                        && id
+                            .bytes()
+                            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+                })
+            })
 }
 
 async fn s3_create(
@@ -429,11 +433,16 @@ mod key_tests {
         assert!(valid_key(
             "inbox-attachment-72c6193ca9534082b6de93c6548f8338"
         ));
+        assert!(valid_key("inbox-72c6193ca9534082b6de93c6548f8338"));
+        assert!(valid_key("inbox-edit-72c6193ca9534082b6de93c6548f8338"));
         for key in [
             "inbox-attachment-",
             "inbox-attachment-../private",
             "inbox-attachment-72c6193c-a953-4082-b6de-93c6548f8338",
             "inbox-attachment-72C6193CA9534082B6DE93C6548F8338",
+            "inbox-../private",
+            "inbox-edit-72c6193c-a953-4082-b6de-93c6548f8338",
+            "inbox-72c6193ca9534082b6de93c6548f8338/extra",
         ] {
             assert!(!valid_key(key), "{key}");
         }

@@ -613,7 +613,24 @@ pub fn router(database: Database) -> Router {
         )
         .route(
             "/api/inbox/tasks",
-            get(crate::inbox_metadata::tasks).head(not_allowed),
+            get(crate::inbox_metadata::tasks)
+                .post(crate::inbox_tasks::create)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/inbox/tasks/{identity}",
+            get(crate::inbox_tasks::read)
+                .put(crate::inbox_tasks::edit)
+                .patch(crate::inbox_tasks::status)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/inbox/tasks/{identity}/content",
+            get(crate::inbox_tasks::content).head(not_allowed),
+        )
+        .route(
+            "/api/inbox/tasks/{identity}/automation",
+            axum::routing::post(crate::inbox_rules::task_automation),
         )
         .route(
             "/api/inbox/oauth/launch/{ticket}",

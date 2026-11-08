@@ -84,6 +84,7 @@ mod inbox_search;
 pub mod inbox_send;
 mod inbox_sync;
 pub mod inbox_sync_job;
+mod inbox_tasks;
 mod inbox_templates;
 mod knowledge_permissions;
 pub mod learning_session;

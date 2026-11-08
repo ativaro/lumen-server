@@ -104,7 +104,11 @@ struct TaskAutomation {
     policy: String,
 }
 
-async fn task_in(tx: &mut RequestTransaction, body: TaskAutomation) -> Result<Value, ApiError> {
+async fn task_in(
+    tx: &mut RequestTransaction,
+    body: TaskAutomation,
+    task: Option<Uuid>,
+) -> Result<Value, ApiError> {
     if body.revision < 1 {
         return Err(invalid());
     }
@@ -115,12 +119,52 @@ async fn task_in(tx: &mut RequestTransaction, body: TaskAutomation) -> Result<Va
     {
         return Err(invalid());
     }
-    crate::code_library::insert_automation(tx, body.id, &body.name, "", &plan, &body.policy).await
+    let description = if let Some(id) = task {
+        let row = crate::inbox_tasks::row(tx, id).await?;
+        if row["revision"] != body.revision || row["trashed"] == true || row["state"] != "ready" {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Aufgabe inzwischen geändert oder nicht mehr verfügbar. Bitte neu laden.",
+            ));
+        }
+        format!(
+            "Erstellt aus Inbox-Aufgabe „{}“ (Fassung {}).",
+            row["title"].as_str().ok_or_else(invalid)?,
+            body.revision
+        )
+    } else {
+        String::new()
+    };
+    crate::code_library::insert_automation(
+        tx,
+        body.id,
+        &body.name,
+        &description,
+        &plan,
+        &body.policy,
+    )
+    .await
 }
 
 pub(crate) async fn task_plan(
     State(db): State<Database>,
     request: Request,
+) -> Result<Json<Value>, ApiError> {
+    task_write(db, request, None).await
+}
+
+pub(crate) async fn task_automation(
+    State(db): State<Database>,
+    Path(id): Path<Uuid>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    task_write(db, request, Some(id)).await
+}
+
+async fn task_write(
+    db: Database,
+    request: Request,
+    task: Option<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
     let (headers, value, slot) = crate::notes::input(
         &db,
@@ -134,7 +178,7 @@ pub(crate) async fn task_plan(
     crate::telemetry::owned_request(async move {
         let _slot = slot;
         let mut tx = begin(&db, &headers, &Method::POST).await?;
-        let value = task_in(&mut tx, body).await?;
+        let value = task_in(&mut tx, body, task).await?;
         tx.commit().await?;
         Ok(value)
     })
@@ -172,6 +216,7 @@ pub(crate) async fn prepare(
                 plan,
                 policy: body.policy,
             },
+            None,
         )
         .await
     } else {

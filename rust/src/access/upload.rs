@@ -7,6 +7,14 @@ use super::{Database, RequestTransaction};
 use crate::{api::ApiError, file_upload::Owner};
 
 impl Database {
+    pub(crate) async fn write_inbox_task(
+        &self,
+        target: &str,
+        key: &str,
+        source: std::fs::File,
+    ) -> Result<(), ApiError> {
+        crate::file_write::put(&self.storage_url, target, key, source, false, true).await
+    }
     pub(crate) async fn write_inbox_attachment(
         &self,
         target: &str,
