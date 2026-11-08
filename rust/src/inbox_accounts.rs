@@ -189,3 +189,92 @@ pub(crate) async fn edit(
         Ok(Json(result))
     }).await
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewAccount {
+    id: Uuid,
+    title: String,
+    address: String,
+    username: String,
+    password: String,
+    imap_target: Uuid,
+    smtp_target: Uuid,
+    store_credentials: bool,
+    #[serde(default)]
+    preferences: Preferences,
+}
+pub(crate) async fn create(
+    State(db): State<Database>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let uri = request.uri().clone();
+    let (headers, value, slot) =
+        crate::notes::input(&db, request, 100000, Some(Scope::Area("inbox")), "inbox").await?;
+    let body: NewAccount = serde_json::from_value(value).map_err(|_| invalid())?;
+    if !body.store_credentials
+        || body.title.is_empty()
+        || body.title.chars().count() > 100
+        || body.title.contains('\0')
+    {
+        return Err(invalid());
+    }
+    crate::inbox_identity::address(&body.address)?;
+    login(&body.username, 300)?;
+    login(&body.password, 4000)?;
+    let preferences = body.preferences.value()?;
+    crate::telemetry::owned_request(async move {
+        let _slot=slot;let mut tx=begin(&db,&headers,&Method::POST,&uri).await?;
+        let actor=tx.session.id;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))").bind(format!("mail:{actor}")).execute(tx.connection()).await?;
+        sqlx::query("SELECT lumen_lock_data_owner(ROW(lumen_uid(),NULL)::lumen_data_owner,true)").execute(tx.connection()).await?;
+        target(&mut tx,body.imap_target,"imap").await?;target(&mut tx,body.smtp_target,"smtp").await?;
+        let config=json!({"id":body.id,"title":body.title,"address":body.address,"username":body.username,"password":body.password,"imap_target":body.imap_target,"smtp_target":body.smtp_target,"user_id":actor,"data_owner":actor});
+        let existing:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(a) FROM mail_accounts a WHERE id=$1 FOR UPDATE").bind(body.id).fetch_optional(tx.connection()).await?;
+        if let Some(old)=existing {
+            if old.0["revoked"]==true || old.0["preferences"]!=preferences || crate::service_config::decrypt(old.0["config_cipher"].as_str().ok_or_else(invalid)?)?!=config {return Err(ApiError(StatusCode::CONFLICT,"Diese Konto-ID wurde bereits anders verwendet."));}
+            let result=public(old.0);tx.commit().await?;return Ok(Json(result));
+        }
+        let count:i64=sqlx::query_scalar("SELECT count(*) FROM mail_accounts WHERE user_id=lumen_uid() AND NOT revoked").fetch_one(tx.connection()).await?;
+        if count>=10 {return Err(ApiError(StatusCode::CONFLICT,"Maximal zehn Mailkonten."));}
+        let row:SqlJson<Value>=sqlx::query_scalar("INSERT INTO mail_accounts(id,user_id,data_owner,title,address,config_cipher,imap_target,smtp_target,preferences) VALUES($1,lumen_uid(),ROW(lumen_uid(),NULL)::lumen_data_owner,$2,$3,$4,$5,$6,$7) RETURNING to_jsonb(mail_accounts)")
+            .bind(body.id).bind(&body.title).bind(&body.address).bind(crate::service_config::encrypt(&config)?).bind(body.imap_target).bind(body.smtp_target).bind(SqlJson(preferences)).fetch_one(tx.connection()).await?;
+        tx.commit().await?;Ok(Json(public(row.0)))
+    }).await
+}
+pub(crate) async fn revoke(
+    State(db): State<Database>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Result<Json<Value>, ApiError> {
+    crate::telemetry::owned_request(async move {
+        let mut tx=begin(&db,&headers,&Method::DELETE,&uri).await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))").bind(format!("mail-account-edit:{id}")).execute(tx.connection()).await?;
+        let present:Option<Uuid>=sqlx::query_scalar("SELECT id FROM mail_accounts WHERE id=$1 AND user_id=lumen_uid() AND NOT revoked FOR UPDATE").bind(id).fetch_optional(tx.connection()).await?;
+        if present.is_none(){return Err(ApiError(StatusCode::NOT_FOUND,"Mailkonto nicht gefunden."));}
+        sqlx::query("UPDATE mail_accounts SET revoked=true,config_cipher='' WHERE id=$1").bind(id).execute(tx.connection()).await?;
+        sqlx::query("DELETE FROM inbox_oauth_tokens WHERE account_id=$1").bind(id).execute(tx.connection()).await?;
+        sqlx::query("UPDATE mail_drafts SET state='declined',approved_revision=NULL,scheduled_at=NULL,revision=revision+1,detail='Mailkonto entfernt. Diese Nachricht wird nicht versendet.' WHERE account_id=$1 AND state IN ('pending','queued','scheduled')").bind(id).execute(tx.connection()).await?;
+        tx.commit().await?;Ok(Json(json!({"ok":true})))
+    }).await
+}
+pub(crate) async fn targets(
+    State(db): State<Database>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = begin(&db, &headers, &Method::GET, &uri).await?;
+    sqlx::query("RESET ROLE").execute(tx.connection()).await?;
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(
+        "SELECT to_jsonb(t) FROM mail_targets t WHERE NOT revoked ORDER BY protocol,host,port",
+    )
+    .fetch_all(tx.connection())
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!(
+        rows.into_iter()
+            .map(crate::drive::public_row)
+            .collect::<Vec<_>>()
+    )))
+}

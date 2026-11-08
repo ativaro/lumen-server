@@ -1,5 +1,6 @@
 """Inbox account and sync metadata use current authority without mail I/O."""
 import pytest
+from uuid import uuid4
 
 from server.db import connection
 from test_auth import account
@@ -104,3 +105,25 @@ def test_account_settings_require_current_desktop_grant(request, monkeypatch, tm
     owner.put('/api/devices/' + device['id'] + '/permissions', json={'capabilities': []}).raise_for_status()
     assert native.get(path, headers=auth(desktop)).status_code == 403
     assert native.post('/api/inbox/accounts/' + config['id'] + '/sync', headers=auth(desktop)).status_code == 403
+
+
+def test_native_manual_account_is_idempotent_and_revoke_stops_queued_draft(request, monkeypatch, tmp_path):
+    owner, user, config, native = prepared(request, monkeypatch, tmp_path)
+    config = {**config,'id':str(uuid4())}
+    response = native.post('/api/inbox/accounts',headers=auth(owner),json=config)
+    assert response.status_code == 200, response.text
+    assert SECRET not in response.text and 'synthetic-user' not in response.text
+    assert native.post('/api/inbox/accounts',headers=auth(owner),json=config).json() == response.json()
+    assert native.post('/api/inbox/accounts',headers=auth(owner),json={**config,'password':'different'}).status_code == 409
+    assert native.post('/api/inbox/accounts',headers=auth(owner),json={**config,'id':str(uuid4()),'password':'bad\n'}).status_code == 422
+    assert native.get('/api/inbox/targets',headers=auth(owner)).json() == owner.get('/api/inbox/targets').json()
+    draft = owner.post('/api/inbox/drafts',json={'id':str(uuid4()),'account_id':config['id'],'recipients':['to@example.test'],'subject':'Pending','body':'Body'})
+    assert draft.status_code == 200, draft.text
+    other, _ = account()
+    path = '/api/inbox/accounts/'+config['id']
+    assert native.delete(path,headers=auth(other)).status_code == 404
+    assert native.delete(path,headers=auth(owner)).status_code == 200
+    assert native.get(path+'/settings',headers=auth(owner)).status_code == 404
+    with connection(user['id']) as db:
+        assert db.execute('SELECT config_cipher FROM mail_accounts WHERE id=%s',(config['id'],)).fetchone()['config_cipher'] == ''
+        assert db.execute('SELECT state FROM mail_drafts WHERE id=%s',(draft.json()['id'],)).fetchone()['state'] == 'declined'

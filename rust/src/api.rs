@@ -496,8 +496,18 @@ pub fn router(database: Database) -> Router {
                 .head(not_allowed),
         )
         .route(
+            "/api/inbox/accounts/{identity}",
+            axum::routing::delete(crate::inbox_accounts::revoke),
+        )
+        .route(
+            "/api/inbox/targets",
+            get(crate::inbox_accounts::targets).head(not_allowed),
+        )
+        .route(
             "/api/inbox/accounts",
-            get(crate::inbox_metadata::accounts).head(not_allowed),
+            get(crate::inbox_metadata::accounts)
+                .post(crate::inbox_accounts::create)
+                .head(not_allowed),
         )
         .route(
             "/api/calendar/local",
