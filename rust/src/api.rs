@@ -63,6 +63,14 @@ pub fn router(database: Database) -> Router {
             get(crate::provider_models::get).head(not_allowed),
         )
         .route(
+            "/api/provider/vision",
+            axum::routing::put(crate::provider_models::image),
+        )
+        .route(
+            "/api/provider/vision/models",
+            axum::routing::post(crate::provider_models::image),
+        )
+        .route(
             "/api/provider/setup",
             axum::routing::post(crate::provider_models::setup),
         )

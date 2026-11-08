@@ -24,6 +24,7 @@ provider = next(iter(cfg.get("provider", {"fixture": {}})))
 root = Path(os.environ["HOME"])
 (root / "pid").write_text(str(os.getpid()))
 (root / "environment.json").write_text(json.dumps(dict(os.environ)))
+picture = False
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args): pass
     def do_GET(self):
@@ -38,7 +39,12 @@ class Handler(BaseHTTPRequestHandler):
                 time.sleep(19)
                 info["time"] = {}
             if provider == "reject": info["error"] = {"message": "private upstream rejection"}
-            data = [{"info": info, "parts": [{"type": "text", "text": "OK"}]}]
+            text = "OK"
+            if picture:
+                if provider == "slowimage": time.sleep(1.3)
+                info["finish"] = "stop"
+                text = json.dumps({"left":"blue" if provider == "wrongimage" else "red","right":"blue"})
+            data = [{"info": info, "parts": [{"type": "text", "text": text}]}]
         elif self.path == "/config/providers":
             if provider == "slow": time.sleep(1.3)
             if provider == "malformed": data = {"providers": "not a catalogue"}
@@ -50,6 +56,7 @@ class Handler(BaseHTTPRequestHandler):
         content = json.dumps(data).encode()
         self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(content))); self.end_headers(); self.wfile.write(content)
     def do_POST(self):
+        global picture
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))) or b"null")
         if self.path == "/session":
             assert body["permission"] == [{"permission": "*", "pattern": "*", "action": "deny"}]
@@ -57,7 +64,12 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path.endswith("/abort"):
             data = None
         else:
-            if provider == "worker":
+            if body.get("agent") == "lumen-image":
+                picture = True
+                assert body["parts"][1]["type"] == "file" and body["parts"][1]["mime"] == "image/jpeg"
+                assert body["parts"][1]["url"].startswith("data:image/jpeg;base64,")
+                (root / "image-prompt.json").write_text(json.dumps(body))
+            elif provider == "worker":
                 assert "Native worker acceptance" in body["parts"][0]["text"]
             else:
                 assert body["parts"] == [{"type": "text", "text": "Reply with only OK."}]

@@ -81,6 +81,15 @@ impl Probe {
         candidate: Option<provider::Configuration>,
         scope: Access,
     ) -> Result<Self, ApiError> {
+        Self::prepared(db, headers, candidate, scope, None).await
+    }
+    async fn prepared(
+        db: Database,
+        headers: HeaderMap,
+        mut candidate: Option<provider::Configuration>,
+        scope: Access,
+        image: Option<bool>,
+    ) -> Result<Self, ApiError> {
         let mut tx = access(
             &db,
             &headers,
@@ -94,11 +103,29 @@ impl Probe {
         .await?;
         let user = tx.session.id;
         let (_, previous) = provider::config(&mut tx, false).await?;
-        let cfg = if let Some(body) = candidate {
-            provider::prepare(&mut tx, body, &previous).await?
+        if image == Some(true)
+            && let Some(body) = candidate.as_mut()
+        {
+            body.provider = provider::text(&previous, "provider").to_owned();
+            if body.provider.is_empty() {
+                body.provider = "opencode".into();
+            }
+            body.api_key = provider::text(&previous, "api_key").to_owned();
+            body.base_url = provider::text(&previous, "base_url").to_owned();
+        }
+        let base = if image == Some(false) {
+            provider::image_config(&previous)
         } else {
             previous.clone()
         };
+        let mut cfg = if let Some(body) = candidate {
+            provider::prepare(&mut tx, body, &base).await?
+        } else {
+            base
+        };
+        if image.is_some() {
+            cfg.as_object_mut().unwrap().remove("vision");
+        }
         tx.commit().await?;
         let active = Active::new(user)?;
         Ok(Self {
@@ -401,4 +428,150 @@ impl crate::engine_response::Observer for Probe {
     async fn text(&self, _text: &str) -> Result<(), ApiError> {
         Ok(())
     }
+}
+
+pub(crate) async fn image(
+    State(db): State<Database>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    use base64::Engine as _;
+    reject_retired_scope(request.uri())?;
+    let save = request.method() == Method::PUT;
+    let (headers, value, slot) = crate::notes::input(
+        &db,
+        request,
+        32 * 1024,
+        Some(crate::access::Scope::Profile),
+        "tasks",
+    )
+    .await?;
+    let use_main = crate::drive_edit::boolean(&value, "use_main", Some(false))?;
+    let mut value = value;
+    value["clear_key"] = json!(crate::drive_edit::boolean(
+        &value,
+        "clear_key",
+        Some(false)
+    )?);
+    let body: provider::Configuration =
+        serde_json::from_value(value).map_err(|_| crate::api::invalid())?;
+    drop(slot);
+    let probe = Probe::prepared(db, headers, Some(body), Access::Settings, Some(use_main)).await?;
+    if !save {
+        if provider::anonymous(&probe.cfg) {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "Der anonyme OpenCode-Zugang ist derzeit deaktiviert.",
+            ));
+        }
+        return Ok(Json(json!(probe.models(true).await?.rows)));
+    }
+    let mut selected = probe.cfg.clone();
+    if provider::text(&selected, "model").is_empty() {
+        selected = json!({});
+    } else {
+        if provider::anonymous(&selected) {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "Der anonyme OpenCode-Zugang ist derzeit deaktiviert.",
+            ));
+        }
+        let model = provider::text(&selected, "model");
+        let provider_id = provider::text(&selected, "provider");
+        let model_id = model
+            .strip_prefix(&format!("{provider_id}/"))
+            .filter(|s| !s.is_empty())
+            .ok_or_else(crate::api::invalid)?;
+        let pixels = base64::engine::general_purpose::STANDARD
+            .encode(include_bytes!("../assets/vision-check.jpg"));
+        let mut engine = crate::engine_process::Engine::spawn_runtime(
+            probe.user,
+            &selected,
+            &crate::engine_process::Runtime {
+                native: None,
+                vision: true,
+            },
+        )?;
+        let setup = crate::engine_session::Setup {
+            title: "Lumen image analysis".into(),
+            native: false,
+            learning: false,
+            ephemeral: true,
+            remote: vec![],
+            usage: false,
+        };
+        let mut payload = json!({"agent":"lumen-image","model":{"providerID":provider_id,"modelID":model_id},"parts":[
+            {"type":"text","text":"What are the dominant colors of the left and right halves? Reply only as JSON with keys left and right, using one English color word for each."},
+            {"type":"file","mime":"image/jpeg","url":format!("data:image/jpeg;base64,{pixels}")}]});
+        let result = async {
+            probe.wait(engine.ready()).await?;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
+            let session = probe
+                .wait(crate::engine_session::create(
+                    &engine,
+                    &setup,
+                    &mut payload,
+                    deadline,
+                    &probe,
+                ))
+                .await?;
+            let path = format!(
+                "/session/{}",
+                percent_encoding::utf8_percent_encode(&session, percent_encoding::NON_ALPHANUMERIC)
+            );
+            let result =
+                crate::engine_response::response(&engine, &path, payload, deadline, false, &probe)
+                    .await;
+            crate::engine_session::finish(&engine, &session, &setup, true, &probe).await;
+            result
+        }
+        .await;
+        engine.close().await;
+        let message = result?;
+        probe.check().await?;
+        let text = message["parts"]
+            .as_array()
+            .map(|rows| {
+                rows.iter()
+                    .filter(|r| r["type"] == "text")
+                    .filter_map(|r| r["text"].as_str())
+                    .collect::<String>()
+            })
+            .unwrap_or_default();
+        let text = text.to_lowercase();
+        let text = text
+            .trim()
+            .strip_prefix("```json")
+            .or_else(|| text.trim().strip_prefix("```"))
+            .unwrap_or(text.trim())
+            .trim()
+            .trim_end_matches("```")
+            .trim();
+        if text.len() > 12000
+            || message["info"]["error"].is_object()
+            || message["info"]["finish"] != "stop"
+            || serde_json::from_str::<Value>(text).ok()
+                != Some(json!({"left":"red","right":"blue"}))
+        {
+            return Err(ApiError(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Das Modell hat die Bildprüfung nicht bestanden. Die bisherige Auswahl bleibt erhalten.",
+            ));
+        }
+        selected["verified_at"] = json!(jiff::Timestamp::now().to_string());
+    }
+    probe.check().await?;
+    let mut tx = provider::browser(&probe.db, &probe.headers, &Method::PUT).await?;
+    let (exists, previous) = provider::config(&mut tx, true).await?;
+    if previous != probe.previous {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Die KI-Anbindung wurde inzwischen geändert. Bitte neu laden.",
+        ));
+    }
+    let mut cfg = previous;
+    cfg["vision"] = selected.clone();
+    cfg.as_object_mut().unwrap().remove("vision_model");
+    provider::store(&mut tx, &cfg, exists).await?;
+    tx.commit().await?;
+    Ok(Json(provider::public_image(&selected)))
 }

@@ -20,13 +20,13 @@ const ANONYMOUS: &str = "Der anonyme OpenCode-Zugang ist derzeit deaktiviert. Bi
 #[derive(Deserialize)]
 pub(crate) struct Configuration {
     #[serde(default = "default_provider")]
-    provider: String,
+    pub provider: String,
     #[serde(default)]
-    api_key: String,
+    pub api_key: String,
     #[serde(default)]
     model: String,
     #[serde(default)]
-    base_url: String,
+    pub base_url: String,
     #[serde(default)]
     clear_key: bool,
 }
@@ -62,7 +62,7 @@ pub(crate) fn image_config(cfg: &Value) -> Value {
     }
     json!({})
 }
-fn public_image(cfg: &Value) -> Value {
+pub(crate) fn public_image(cfg: &Value) -> Value {
     json!({"provider":text(cfg,"provider"),"base_url":text(cfg,"base_url"),"model":text(cfg,"model"),"has_key":!text(cfg,"api_key").is_empty(),"configured":!text(cfg,"model").is_empty() && !anonymous(cfg)})
 }
 

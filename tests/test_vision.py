@@ -1,3 +1,4 @@
+from engine_transport_fixture import engine_wire as engine_wire
 import base64
 from contextlib import contextmanager
 import io
@@ -25,12 +26,14 @@ def test_expert_uses_selected_sdk_provider_and_never_the_chat_key(monkeypatch):
         if request.url.path == '/session':
             assert json.loads(request.content)['permission'] == [{'permission': '*', 'pattern': '*', 'action': 'deny'}]
             return httpx.Response(200, json={'id': 'synthetic'})
-        if request.url.path.endswith('/message'):
+        if request.url.path.endswith('/prompt_async'):
             body = json.loads(request.content)
             assert body['agent'] == 'lumen-image' and body['model'] == {'providerID': 'google', 'modelID': 'gemini-test'}
             assert body['parts'][1] == {'type': 'file', 'mime': 'image/jpeg', 'url': 'data:image/jpeg;base64,' + IMAGE['data']}
             assert CFG['api_key'] not in request.content.decode() and EXPERT['api_key'] not in request.content.decode()
-            return httpx.Response(200, json={'info': {'role': 'assistant', 'time': {'completed': 1}, 'finish': 'stop'}, 'parts': [{'type': 'text', 'text': 'Visible red shape'}]})
+            return httpx.Response(204)
+        if request.url.path.endswith('/message'):
+            return httpx.Response(200, json=[{'info': {'role': 'assistant', 'time': {'completed': 1}, 'finish': 'stop'}, 'parts': [{'type': 'text', 'text': 'Visible red shape'}]}])
         assert request.url.path in ('/session/synthetic/abort', '/session/synthetic')
         return httpx.Response(200, json=True)
     transport = httpx.MockTransport(handle)
@@ -95,15 +98,17 @@ def test_image_credentials_are_independent_and_only_explicitly_copied(monkeypatc
 
 
 def test_project_expert_cannot_use_global_drive_reader(monkeypatch):
-    from server import project_chat
+    from server import rust_tools
     monkeypatch.setattr(engine, 'load_config', lambda user: CFG)
     monkeypatch.setattr(vision, 'infer', lambda *args, **kw: 'Source detail')
     scoped = Mock(return_value=dict(_image=IMAGE, evidence={'revision': 1}, source={'kind': 'file', 'revision': 1}))
-    monkeypatch.setattr(project_chat, 'read', scoped)
+    monkeypatch.setattr(rust_tools, 'execute', scoped)
     monkeypatch.setattr(assistant_tools, 'lumen_files_read', Mock(side_effect=AssertionError('Global source used')))
     identity = uuid4()
     assistant_tools.lumen_project_source_describe({}, dict(id=uuid4()), uuid4(), identity, 1, 'Question')
-    assert scoped.call_count == 2 and scoped.call_args.args[2] == dict(id=str(identity), kind='file', revision=1, mode='reference')
+    assert scoped.call_count == 2
+    assert scoped.call_args.args[1] == 'lumen_project_source_describe'
+    assert scoped.call_args.args[2] == dict(id=str(identity), revision=1, question='Question', page=1, user_request=None)
     schema = assistant_tools.TOOLS['lumen_project_source_describe']['model']
     with pytest.raises(ValueError):
         schema(id=identity, revision=1, question='Q', actor_id=str(uuid4()))

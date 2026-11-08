@@ -61,6 +61,13 @@ run in Python. Accepted tool callbacks finish independently of a disconnected
 HTTP caller, preserving the existing durable receipt and retry checks.
 The transport follows the [MCP Streamable HTTP specification](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports).
 
+Image-provider preview and setup use the same native provider probe and admission
+limit as text models. Saving an image model checks a fixed red/blue image through
+its own isolated profile, then compares the original provider configuration before
+writing the existing encrypted row. Failure or revocation leaves that row intact.
+Document image questions use the common native response/session path and retain
+the source reader's before/after authority checks.
+
 Connected desktops use `lumen_server_tools()` for a compact, permission-filtered
 overview and `lumen_server_tools(names=["lumen_app_diagnose"])` for the complete
 schemas of up to eight selected tools. The overview intentionally omits schemas

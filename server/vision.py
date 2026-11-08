@@ -1,9 +1,7 @@
 """An explicitly configured image expert; source authority remains with the caller."""
-import asyncio
 import base64
 import io
 import json
-import time
 from datetime import datetime, timezone
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
@@ -30,7 +28,7 @@ def public_config(cfg):
 
 
 def infer(cfg, image, question, *, user_id, check=lambda: None):
-    from .engine import (engine, assistant_messages, session_response, provider_origin_allowed,
+    from .engine import (engine, assistant_messages, provider_origin_allowed,
                          anonymous_opencode, ANONYMOUS_OPENCODE_DISABLED)
     model = cfg.get("model", "")
     if not cfg.get("provider") or not model.startswith(cfg["provider"] + "/") or model == cfg["provider"] + "/":
@@ -48,20 +46,20 @@ def infer(cfg, image, question, *, user_id, check=lambda: None):
     try:
         check()
         url, password = engine(user_id, candidate=cfg, profile="vision")
-        with httpx.Client(base_url=url, auth=("opencode", password), timeout=10) as client:
-            response = client.post("/session", json={"title": "Lumen image analysis", "permission": [
-                {"permission": "*", "pattern": "*", "action": "deny"}]})
-            response.raise_for_status()
-            session = response.json()["id"]
-        # Normal OpenCode FilePartInput/provider adapters, not a provider-specific HTTP API.
-        # https://opencode.ai/docs/server/#messages
-        response = asyncio.run(session_response(url, password, session, {
+        from .engine_transport import response as native_response
+
+        def current():
+            check()
+            if cfg.get("base_url") and not provider_origin_allowed(cfg["base_url"]):
+                raise RuntimeError("Die Adresse des Bildmodells ist nicht mehr freigegeben.")
+
+        message = native_response(url, password, {
             "agent": "lumen-image", "model": {"providerID": cfg["provider"], "modelID": model.removeprefix(cfg["provider"] + "/")},
             "parts": [{"type": "text", "text": question},
                       {"type": "file", "mime": "image/jpeg", "url": "data:image/jpeg;base64," + image["data"]}],
-        }, check, cfg, deadline=time.monotonic() + 90, delete_session=True))
-        response.raise_for_status()
-        info, text = next(assistant_messages([response.json()]))
+        }, current, title="Lumen image analysis", ephemeral=True, seconds=90,
+            on_session=lambda _: current())
+        info, text = next(assistant_messages([message]))
         if info.get("error") or not info.get("time", {}).get("completed") or info.get("finish") != "stop" or not text.strip() or len(text) > 12000:
             raise ValueError("Incomplete image response")
         return text.strip()
