@@ -138,6 +138,7 @@ mod task_rerun;
 mod task_sources;
 mod telemetry;
 pub mod tool;
+mod tool_contract;
 pub mod translate;
 mod vault_catalogue;
 
@@ -159,6 +160,9 @@ mod service_config;
 
 mod project_question;
 
+mod conversation_context;
 mod project_tool;
+mod proposal_decision;
+mod proposal_sources;
 mod provider;
 mod provider_models;

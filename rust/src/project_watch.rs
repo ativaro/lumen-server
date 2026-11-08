@@ -1012,6 +1012,86 @@ async fn control_external(
     Ok(())
 }
 
+async fn control_sources(
+    tx: &mut RequestTransaction,
+    project: Option<Uuid>,
+    row: &Value,
+) -> Result<(), ApiError> {
+    let root = if let Some(project) = project {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(format!("project:{project}"))
+            .execute(tx.connection())
+            .await?;
+        let root: i32 =
+            sqlx::query_scalar("SELECT revision FROM project_items WHERE id=$1 AND project_id=$1")
+                .bind(project)
+                .fetch_optional(tx.connection())
+                .await?
+                .ok_or_else(invalid)?;
+        root
+    } else {
+        0
+    };
+    let mut config = row.clone();
+    config
+        .as_object_mut()
+        .ok_or_else(invalid)?
+        .retain(|key, _| {
+            [
+                "revision",
+                "enabled",
+                "source_ids",
+                "prompt",
+                "timezone",
+                "quiet_start",
+                "quiet_end",
+                "interval_minutes",
+                "preparation",
+            ]
+            .contains(&key.as_str())
+        });
+    config["project_revision"] = json!(root);
+    selected_sources(tx, project, &parse_config(config)?, true, None, None).await?;
+    Ok(())
+}
+
+pub(crate) async fn control_receipt(
+    tx: &mut RequestTransaction,
+    receipt: &Value,
+) -> Result<(), ApiError> {
+    if receipt["state"] != "completed"
+        || !matches!(
+            receipt["name"].as_str(),
+            Some("lumen_observation_control" | "lumen_project_watch_control")
+        )
+    {
+        return Ok(());
+    }
+    let args = &receipt["arguments"];
+    let parse = |value: &Value| {
+        value
+            .as_str()
+            .map(|s| s.parse::<Uuid>().map_err(|_| invalid()))
+            .transpose()
+    };
+    let project = parse(&args["project_id"])?;
+    let identity = parse(&args["id"])?;
+    let row:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(r) FROM routines r WHERE user_id=lumen_uid() AND watch_project AND (($1::uuid IS NULL AND id=$2 AND project_id IS NULL) OR project_id=$1) FOR SHARE").bind(project).bind(identity).fetch_optional(tx.connection()).await?;
+    let row = row
+        .ok_or(ApiError(
+            StatusCode::NOT_FOUND,
+            "Beobachtung nicht gefunden.",
+        ))?
+        .0;
+    if let Some(project) = project {
+        project_collections::writable(tx, project).await?;
+    }
+    if args["action"] == "schedule" {
+        control_sources(tx, project, &row).await?;
+    }
+    Ok(())
+}
+
 pub(crate) async fn control(
     call: &mut crate::access::ToolCall,
     project: Option<Uuid>,
@@ -1078,42 +1158,7 @@ pub(crate) async fn control(
                 "Die Beobachtung ist pausiert. Eine Wiedervorlage aktiviert sie nicht.",
             ));
         }
-        let root = if let Some(project) = project {
-            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-                .bind(format!("project:{project}"))
-                .execute(tx.connection())
-                .await?;
-            let root: i32 = sqlx::query_scalar(
-                "SELECT revision FROM project_items WHERE id=$1 AND project_id=$1",
-            )
-            .bind(project)
-            .fetch_optional(tx.connection())
-            .await?
-            .ok_or_else(invalid)?;
-            root
-        } else {
-            0
-        };
-        let mut config = row.clone();
-        config
-            .as_object_mut()
-            .ok_or_else(invalid)?
-            .retain(|key, _| {
-                [
-                    "revision",
-                    "enabled",
-                    "source_ids",
-                    "prompt",
-                    "timezone",
-                    "quiet_start",
-                    "quiet_end",
-                    "interval_minutes",
-                    "preparation",
-                ]
-                .contains(&key.as_str())
-            });
-        config["project_revision"] = json!(root);
-        selected_sources(tx, project, &parse_config(config)?, true, None, None).await?;
+        control_sources(tx, project, &row).await?;
     }
     let saved:SqlJson<Value>=sqlx::query_scalar("UPDATE routines SET enabled=$2,next_review_at=$3::text::timestamptz,next_run=CASE WHEN $3::text IS NULL THEN next_run ELSE least(next_run,$3::text::timestamptz) END,revision=revision+1 WHERE id=$1 RETURNING to_jsonb(routines)").bind(id).bind(review.is_some()).bind(review.map(utc)).fetch_one(tx.connection()).await?;
     if review.is_some() {

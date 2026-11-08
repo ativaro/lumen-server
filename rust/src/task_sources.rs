@@ -187,7 +187,7 @@ async fn file_row(
     source_file(tx, source, destination, origin).await
 }
 
-async fn source_file(
+pub(crate) async fn source_file(
     tx: &mut RequestTransaction,
     source: &Source,
     destination: &Owner,

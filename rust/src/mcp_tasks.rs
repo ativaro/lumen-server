@@ -116,6 +116,20 @@ struct Access {
 
 async fn authorize(db: &Database, ticket: &Ticket) -> Result<Access, ApiError> {
     let mut tx = db.mcp_actor(ticket.user_id).await?;
+    let (connection, config, grant) = check(db, ticket, &mut tx).await?;
+    Ok(Access {
+        transaction: tx,
+        connection,
+        config,
+        grant,
+    })
+}
+
+async fn check(
+    db: &Database,
+    ticket: &Ticket,
+    tx: &mut RequestTransaction,
+) -> Result<(Value, Value, Option<Arc<grants::Grant>>), ApiError> {
     let task:Option<Json<Value>>=sqlx::query_scalar(r#"SELECT jsonb_build_object(
         'id',id,'data_owner',lumen_data_key(data_owner),'generation',generation,'state',state,'live',lease_until>clock_timestamp(),
         'kind',kind,'target',target,'tools_enabled',tools_enabled,'service_refs',service_refs,'routine_id',routine_id,
@@ -151,7 +165,7 @@ async fn authorize(db: &Database, ticket: &Ticket) -> Result<Access, ApiError> {
         .bind(crate::file_upload::Owner(ticket.user_id, None).sql())
         .execute(tx.connection())
         .await?;
-    let (row, cfg) = grants::service(&mut tx, ticket.connection_id, false).await?;
+    let (row, cfg) = grants::service(tx, ticket.connection_id, false).await?;
     if row["revision"] != ticket.revision
         || cfg["enabled"] != true
         || cfg["allow_tools"] != true
@@ -192,8 +206,7 @@ async fn authorize(db: &Database, ticket: &Ticket) -> Result<Access, ApiError> {
             return Err(denied());
         }
         if let Some(project) = item["project_id"].as_str() {
-            crate::project_collections::current(&mut tx, project.parse().map_err(|_| denied())?)
-                .await?;
+            crate::project_collections::current(tx, project.parse().map_err(|_| denied())?).await?;
         }
     } else if let Some(project) = project {
         if task["routine_id"].is_string() {
@@ -205,7 +218,7 @@ async fn authorize(db: &Database, ticket: &Ticket) -> Result<Access, ApiError> {
             .execute(tx.connection())
             .await
             .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
-        let row = crate::project_collections::current(&mut tx, project).await?;
+        let row = crate::project_collections::current(tx, project).await?;
         if row["archived"] == true
             || !matches!(row["role"].as_str(), Some("manager" | "editor"))
             || cfg["project_ids"]
@@ -216,9 +229,9 @@ async fn authorize(db: &Database, ticket: &Ticket) -> Result<Access, ApiError> {
         }
     }
     if let Some(id) = task["routine_id"].as_str() {
-        routine(&mut tx, &task, &cfg, id.parse().map_err(|_| denied())?).await?;
+        routine(tx, &task, &cfg, id.parse().map_err(|_| denied())?).await?;
     }
-    crate::code_workflow::task(db, &mut tx, &task).await?;
+    crate::code_workflow::task(db, tx, &task).await?;
     if let Some(device) = task["tool_device_id"]
         .as_str()
         .and_then(|s| s.parse::<Uuid>().ok())
@@ -227,9 +240,9 @@ async fn authorize(db: &Database, ticket: &Ticket) -> Result<Access, ApiError> {
         if project.is_some() {
             areas.push("projects");
         }
-        crate::code_content::device(&mut tx, device, &areas).await?;
+        crate::code_content::device(tx, device, &areas).await?;
     }
-    crate::service_config::approved(&mut tx, row["origin"].as_str().ok_or_else(denied)?).await?;
+    crate::service_config::approved(tx, row["origin"].as_str().ok_or_else(denied)?).await?;
     let grant = if ticket.purpose == "vault-mcp" {
         Some(grants::live(db, ticket.connection_id, i64::from(ticket.revision)).await?)
     } else {
@@ -237,17 +250,76 @@ async fn authorize(db: &Database, ticket: &Ticket) -> Result<Access, ApiError> {
     };
     if grant.is_none() {
         grants::prune_task_scopes(
-            &mut tx,
+            tx,
             &format!("stored:{}:{}", ticket.connection_id, ticket.revision),
         )
         .await?;
     }
-    Ok(Access {
-        transaction: tx,
-        connection: row,
-        config: cfg,
-        grant,
-    })
+    Ok((row, cfg, grant))
+}
+
+pub(crate) async fn receipt(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    task: &Value,
+    row: &Value,
+) -> Result<(), ApiError> {
+    let meta = row["source_revisions"]["_remote_mcp"]
+        .as_object()
+        .ok_or_else(denied)?;
+    if meta.len() != 6
+        || [
+            "id",
+            "revision",
+            "origin",
+            "generation",
+            "tool",
+            "request_hash",
+        ]
+        .iter()
+        .any(|k| !meta.contains_key(*k))
+        || meta["generation"].as_i64().is_none()
+        || meta["revision"].as_i64().is_none()
+        || row["actor_id"] != task["actor_id"]
+        || row["data_owner"] != task["data_owner"]
+    {
+        return Err(denied());
+    }
+    let connection_id = meta["id"]
+        .as_str()
+        .and_then(|v| v.parse::<Uuid>().ok())
+        .ok_or_else(denied)?;
+    let (service, cfg) = grants::service(tx, connection_id, false).await?;
+    if service["revision"] != meta["revision"]
+        || service["origin"] != meta["origin"]
+        || service["data_owner"] != crate::photo_publish::owner(task)?.key()
+    {
+        return Err(denied());
+    }
+    let ticket = Ticket {
+        purpose: if cfg["vault_ref"].is_object() {
+            "vault-mcp"
+        } else {
+            "remote-mcp"
+        }
+        .into(),
+        user_id: tx.session.id,
+        task_id: task["id"]
+            .as_str()
+            .and_then(|v| v.parse().ok())
+            .ok_or_else(denied)?,
+        generation: task["generation"]
+            .as_i64()
+            .and_then(|v| i32::try_from(v).ok())
+            .ok_or_else(denied)?,
+        connection_id,
+        revision: meta["revision"]
+            .as_i64()
+            .and_then(|v| i32::try_from(v).ok())
+            .ok_or_else(denied)?,
+    };
+    check(db, &ticket, tx).await?;
+    Ok(())
 }
 
 struct TaskAuthority {

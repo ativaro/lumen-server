@@ -10,6 +10,7 @@ WORKDIR /build
 COPY LICENSE ./LICENSE
 COPY rust ./rust
 COPY server/media_models.json ./server/media_models.json
+COPY server/tool_contract.json ./server/tool_contract.json
 COPY server/plugins/lumen-continuity.mjs ./server/plugins/lumen-continuity.mjs
 RUN cargo build --release --locked --manifest-path rust/Cargo.toml && \
     mkdir /rust-notices && \

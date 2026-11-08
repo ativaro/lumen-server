@@ -236,3 +236,8 @@ Betriebssystem-Reset oder automatische Wiederholung bei unklarem Ergebnis.
   standardmäßig ausgeschaltete Fähigkeit `approvals` erlaubt native Bestätigung
   konkreter Notizvorschläge; Dienstfreigaben erfordern zusätzlich `services`.
   Die bestehenden Prüfungen für Revision, Ablauf und wiederholte Bestätigung gelten.
+  Die native Vorschlagsbestätigung prüft außerdem die ursprünglichen Code-Geräte-
+  und Quellenrechte, aufgezeichnete Gesprächsbeiträge und noch gültige MCP-Zugänge.
+  Eigene ausdrücklich bestätigte Notizrevisionen bleiben als Folgeschritte nutzbar;
+  manuelle Fremdänderungen, entzogene Quellen und beendete MCP-Freigaben sperren
+  die Übernahme. Die Prüfung wiederholt keinen externen Werkzeugaufruf.

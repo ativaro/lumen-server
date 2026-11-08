@@ -1,0 +1,468 @@
+//! Approval rechecks the producing Code device and the sources recorded by its tools.
+use crate::{
+    access::{Database, Device, RequestTransaction},
+    api::{ApiError, invalid},
+    file_upload::Owner,
+    task_sources::Source,
+};
+use axum::http::StatusCode;
+use serde_json::{Value, json};
+use sqlx::{Row, types::Json};
+use std::collections::{BTreeMap, BTreeSet};
+use uuid::Uuid;
+
+fn denied() -> ApiError {
+    ApiError(
+        StatusCode::FORBIDDEN,
+        "Eine verwendete Quelle ist nicht mehr freigegeben.",
+    )
+}
+fn changed() -> ApiError {
+    ApiError(
+        StatusCode::CONFLICT,
+        "Eine verwendete Quelle wurde geändert. Die aktuelle Fassung erneut lesen.",
+    )
+}
+fn id(value: &Value) -> Result<Uuid, ApiError> {
+    value
+        .as_str()
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(invalid)
+}
+async fn memory_enabled(tx: &mut RequestTransaction) -> Result<(), ApiError> {
+    let enabled: Option<bool> = sqlx::query_scalar(
+        "SELECT enabled FROM memory_preferences WHERE user_id=lumen_uid() FOR SHARE",
+    )
+    .fetch_optional(tx.connection())
+    .await?;
+    let enabled = if let Some(enabled) = enabled {
+        enabled
+    } else {
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM documents WHERE kind='memory' AND confirmed AND NOT deleted)").fetch_one(tx.connection()).await?
+    };
+    if enabled { Ok(()) } else { Err(denied()) }
+}
+async fn area(tx: &mut RequestTransaction, device: Uuid, name: &str) -> Result<(), ApiError> {
+    sqlx::query("SELECT lumen_lock_code_area($1,$2)").bind(device).bind(name).execute(tx.connection()).await.map_err(|e|crate::task_read::policy(e,"Eine verwendete Quelle ist für das ursprüngliche Code-Gerät nicht mehr freigegeben."))?;
+    Ok(())
+}
+
+async fn documents(
+    tx: &mut RequestTransaction,
+    ids: &[Uuid],
+    destination: &Owner,
+) -> Result<Vec<Value>, ApiError> {
+    if ids.is_empty() {
+        return Ok(vec![]);
+    }
+    let rows:Vec<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',d.id,'data_owner',d.data_owner,'kind',d.kind,'revision',d.revision) FROM documents d WHERE id=ANY($1) AND NOT deleted AND (kind!='note' OR ai_allowed) AND (kind!='memory' OR (confirmed AND coalesce((SELECT enabled FROM memory_preferences WHERE user_id=lumen_uid()),EXISTS(SELECT 1 FROM documents WHERE kind='memory' AND confirmed AND NOT deleted)) AND (coalesce((SELECT solutions FROM memory_preferences WHERE user_id=lumen_uid()),true) OR memory_meta->>'kind' IS DISTINCT FROM 'solution'))) FOR SHARE").bind(ids).fetch_all(tx.connection()).await?;
+    if rows.len() != ids.iter().collect::<BTreeSet<_>>().len() {
+        return Err(denied());
+    }
+    let mut result = Vec::with_capacity(rows.len());
+    for Json(row) in rows {
+        if row["kind"] == "memory" {
+            memory_enabled(tx).await?;
+        }
+        let owner = crate::photo_publish::owner(&row)?;
+        sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner)")
+            .bind(owner.sql())
+            .execute(tx.connection())
+            .await
+            .map_err(|e| {
+                crate::task_read::policy(e, "Eine verwendete Quelle ist nicht mehr freigegeben.")
+            })?;
+        crate::task_read::audience(tx, &owner.sql(), &destination.sql()).await?;
+        result.push(row);
+    }
+    Ok(result)
+}
+
+async fn revision(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+    row: &Value,
+    expected: i64,
+) -> Result<(), ApiError> {
+    if row["revision"] == expected {
+        return Ok(());
+    }
+    if expected < 1 || expected > i64::from(i32::MAX) {
+        return Err(changed());
+    }
+    let accepted:bool=sqlx::query_scalar("WITH RECURSIVE accepted(revision,title,body) AS (SELECT $1::int,NULL::text,NULL::text UNION SELECT p.document_revision+CASE WHEN p.state='undone' THEN 2 ELSE 1 END,CASE WHEN p.state='undone' THEN p.before->>'title' ELSE p.title END,CASE WHEN p.state='undone' THEN p.before->>'body' ELSE p.body END FROM proposals p JOIN accepted a ON p.document_revision=a.revision WHERE p.task_id=$2 AND p.document_id=$3 AND p.author_id=lumen_uid() AND p.applied_by=lumen_uid() AND p.operation='remember' AND (p.state='applied' OR p.state='undone' AND p.before->>'kind'='note')) SELECT EXISTS(SELECT 1 FROM documents d JOIN accepted a ON a.revision=d.revision AND a.title=d.title AND a.body=d.body WHERE d.id=$3 AND NOT d.deleted)").bind(expected as i32).bind(task).bind(id(&row["id"])?).fetch_one(tx.connection()).await?;
+    if accepted { Ok(()) } else { Err(changed()) }
+}
+
+async fn direct(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    task: &Value,
+    device: Uuid,
+    destination: &Owner,
+    origins: &BTreeMap<Uuid, Uuid>,
+) -> Result<(), ApiError> {
+    let ids: Vec<Uuid> =
+        serde_json::from_value(task["context_ids"].clone()).map_err(|_| invalid())?;
+    for row in documents(tx, &ids, destination).await? {
+        area(
+            tx,
+            device,
+            match row["kind"].as_str() {
+                Some("note") => "memory",
+                Some("memory") => "memory_sync",
+                Some("project") => "projects",
+                _ => return Err(invalid()),
+            },
+        )
+        .await?;
+    }
+    let refs: Vec<Source> =
+        serde_json::from_value(task["attachments"].clone()).map_err(|_| invalid())?;
+    for mut source in refs {
+        source.normalize()?;
+        area(
+            tx,
+            device,
+            match source.kind.as_str() {
+                "note" => "memory",
+                "file" => "artifacts",
+                _ => "tasks",
+            },
+        )
+        .await?;
+        if source.kind == "file" {
+            let purpose: Option<(String, bool)> = sqlx::query_as(
+                "SELECT purpose,lumen_photo_contains(data_owner,folder_id) FROM files WHERE id=$1",
+            )
+            .bind(source.id)
+            .fetch_optional(tx.connection())
+            .await?;
+            if let Some((purpose, photo)) = purpose {
+                area(
+                    tx,
+                    device,
+                    if photo || purpose == "photo_locked" {
+                        "photos"
+                    } else {
+                        match purpose.as_str() {
+                            "note_asset" => "notes",
+                            "task_result" => "artifacts",
+                            "context" => "tasks",
+                            _ => "drive",
+                        }
+                    },
+                )
+                .await?;
+            }
+        }
+        if source.mode == "copy" {
+            continue;
+        }
+        if source.kind == "note" {
+            let row = documents(tx, &[source.id], destination)
+                .await?
+                .pop()
+                .ok_or_else(denied)?;
+            if row["kind"] != "note" {
+                return Err(denied());
+            }
+            revision(
+                tx,
+                origins.get(&source.id).copied().unwrap_or(id(&task["id"])?),
+                &row,
+                source.revision.as_i64().ok_or_else(invalid)?,
+            )
+            .await?;
+        } else if source.kind == "file" {
+            crate::task_sources::source_file(tx, &source, destination, db.origin()).await?;
+        } else {
+            crate::task_sources::validate(tx, &[source], &[], destination, db.origin()).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn resources(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    kind: &str,
+    ids: &[Uuid],
+    device: Uuid,
+    destination: &Owner,
+) -> Result<(), ApiError> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let query = match kind {
+        "file" => {
+            "SELECT id,data_owner::text AS owner,purpose FROM files WHERE id=ANY($1) AND NOT trashed FOR SHARE"
+        }
+        "drive_file" => {
+            "SELECT id,data_owner::text AS owner,purpose FROM files WHERE id=ANY($1) AND purpose='user' AND current AND NOT trashed FOR SHARE"
+        }
+        "task" | "media_result" => {
+            "SELECT id,data_owner::text AS owner,'' AS purpose FROM tasks WHERE id=ANY($1) AND NOT dismissed FOR SHARE"
+        }
+        "routine" => {
+            "SELECT id,data_owner::text AS owner,'' AS purpose FROM routines WHERE id=ANY($1) FOR SHARE"
+        }
+        "household" => {
+            "SELECT id,data_owner::text AS owner,'' AS purpose FROM household WHERE id=ANY($1) FOR SHARE"
+        }
+        "folder" => {
+            "SELECT id,data_owner::text AS owner,'' AS purpose FROM file_folders WHERE id=ANY($1) FOR SHARE"
+        }
+        _ => return Err(invalid()),
+    };
+    if kind == "drive_file" {
+        area(tx, device, "drive").await?;
+    }
+    let rows = sqlx::query(query)
+        .bind(ids)
+        .fetch_all(tx.connection())
+        .await?;
+    if rows.len() != ids.len() {
+        return Err(denied());
+    }
+    for row in rows {
+        let owner: String = row.try_get("owner")?;
+        let personal = destination.1.is_none() && destination.0 == tx.session.id;
+        if !(personal
+            && (kind == "folder"
+                || matches!(kind, "file" | "drive_file")
+                    && row.try_get::<String, _>("purpose")? == "user"))
+        {
+            crate::task_read::audience(tx, &owner, &destination.sql()).await?;
+        }
+        if kind == "media_result" {
+            let id: Uuid = row.try_get("id")?;
+            crate::task_read::result_area(tx, id, db.origin(), "tasks").await?;
+            crate::task_read::audio_sources(tx, id).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn code_revision(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+    entry: Uuid,
+    expected: i64,
+) -> Result<(), ApiError> {
+    if expected < 1 || expected > i64::from(i32::MAX) {
+        return Err(changed());
+    }
+    let valid:bool=sqlx::query_scalar("WITH RECURSIVE accepted(revision) AS (SELECT $1::int UNION SELECT (c.result->>'revision')::int FROM assistant_tool_calls c JOIN accepted a ON (c.result->>'previous_revision')::int=a.revision WHERE c.task_id=$2 AND c.actor_id=lumen_uid() AND c.name='lumen_code_prepare' AND c.state='completed' AND c.result->>'id'=$3 AND (c.result->>'revision')::int=a.revision+1) SELECT EXISTS(SELECT 1 FROM code_library e JOIN accepted a ON a.revision=e.revision WHERE e.id=$4 AND NOT e.archived)").bind(expected as i32).bind(task).bind(entry.to_string()).bind(entry).fetch_one(tx.connection()).await?;
+    if valid { Ok(()) } else { Err(changed()) }
+}
+
+async fn reads(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    task: &Value,
+    device: Uuid,
+    destination: &Owner,
+    current: &Value,
+    policy: &str,
+) -> Result<Vec<Value>, ApiError> {
+    let task_id = id(&task["id"])?;
+    let rows:Vec<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('name',name,'sources',sources,'source_revisions',source_revisions,'state',state,'arguments',arguments,'actor_id',actor_id,'data_owner',data_owner) FROM assistant_tool_calls c WHERE task_id=$1 ORDER BY created,id FOR SHARE").bind(task_id).fetch_all(tx.connection()).await?;
+    let mut quoted = Vec::new();
+    for Json(row) in rows {
+        let revisions = row["source_revisions"].as_object().ok_or_else(invalid)?;
+        if revisions.contains_key("_remote_mcp") {
+            crate::mcp_tasks::receipt(db, tx, current, &row).await?;
+            continue;
+        }
+        let name = row["name"].as_str().ok_or_else(invalid)?;
+        let spec = crate::tool_contract::get(name)?;
+        if !policy.is_empty() {
+            let local = matches!(
+                spec["capability"].as_str(),
+                Some("inbox" | "projects" | "drive" | "artifacts")
+            );
+            let read = matches!(
+                name,
+                "lumen_notes_search" | "lumen_notes_read" | "lumen_tool_read" | "lumen_wait"
+            );
+            if !(spec["writes"] == false && (local || read)
+                || policy == "inbox_tasks" && name == "lumen_inbox_task_create")
+            {
+                return Err(denied());
+            }
+        }
+        if name.starts_with("lumen_memory_") {
+            memory_enabled(tx).await?;
+        }
+        area(tx, device, spec["capability"].as_str().ok_or_else(invalid)?).await?;
+        crate::project_watch::control_receipt(tx, &row).await?;
+        if spec["private"] == true {
+            crate::task_read::audience(tx, &Owner(tx.session.id, None).sql(), &destination.sql())
+                .await?;
+        }
+        let ids: Vec<Uuid> =
+            serde_json::from_value(row["sources"].clone()).map_err(|_| invalid())?;
+        for document in documents(tx, &ids, destination).await? {
+            let key = document["id"].as_str().ok_or_else(invalid)?;
+            revision(
+                tx,
+                task_id,
+                &document,
+                revisions
+                    .get(key)
+                    .and_then(Value::as_i64)
+                    .ok_or_else(changed)?,
+            )
+            .await?;
+        }
+        for kind in [
+            "file",
+            "drive_file",
+            "task",
+            "media_result",
+            "routine",
+            "household",
+            "folder",
+        ] {
+            let prefix = format!("{kind}:");
+            let ids = revisions
+                .keys()
+                .filter_map(|s| s.strip_prefix(&prefix))
+                .map(|s| s.parse::<Uuid>().map_err(|_| invalid()))
+                .collect::<Result<Vec<_>, _>>()?;
+            resources(db, tx, kind, &ids, device, destination).await?;
+        }
+        for (key, value) in revisions {
+            if let Some(entry) = key.strip_prefix("code_entry:") {
+                code_revision(
+                    tx,
+                    task_id,
+                    entry.parse().map_err(|_| invalid())?,
+                    value.as_i64().ok_or_else(changed)?,
+                )
+                .await?;
+            } else if key == "_conversation" {
+                for reference in value.as_array().ok_or_else(invalid)? {
+                    let source:Option<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',t.id,'data_owner',t.data_owner,'actor_id',t.actor_id,'kind',t.kind,'conversation_id',t.conversation_id,'generation',t.generation,'context_revision',t.context_revision) FROM tasks t JOIN tasks origin ON origin.id=$2 WHERE t.id=$1 AND t.kind='assistant' AND NOT t.dismissed AND t.conversation_id=origin.conversation_id AND t.data_owner=origin.data_owner AND (t.created,t.id)<=(origin.created,origin.id) FOR SHARE OF t").bind(id(&reference["id"])?).bind(task_id).fetch_optional(tx.connection()).await?;
+                    let source = source.ok_or_else(denied)?.0;
+                    if source["context_revision"] != reference["revision"]
+                        || source["generation"] != reference["generation"]
+                    {
+                        return Err(changed());
+                    }
+                    crate::task_read::result_area(tx, id(&source["id"])?, db.origin(), "tasks")
+                        .await?;
+                    quoted.push(source);
+                }
+            } else if key.starts_with('_') || key.starts_with("project-source:") {
+                return Err(denied());
+            }
+        }
+    }
+    Ok(quoted)
+}
+
+async fn context(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    task: &Value,
+    device: Uuid,
+    destination: &Owner,
+) -> Result<(), ApiError> {
+    let current = task;
+    let policy = if let Some(key) = task["idempotency_key"]
+        .as_str()
+        .filter(|s| s.starts_with("block:"))
+    {
+        let run = key
+            .split(':')
+            .nth(1)
+            .and_then(|s| s.parse::<Uuid>().ok())
+            .ok_or_else(invalid)?;
+        sqlx::query_scalar::<_,Option<String>>("SELECT e.definition->>'assistant_policy' FROM code_block_runs r JOIN code_library e ON e.id=r.entry_id WHERE r.id=$1 AND r.owner_id=lumen_uid() FOR SHARE OF r,e").bind(run).fetch_optional(tx.connection()).await?.flatten().unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let mut pending = vec![task.clone()];
+    let mut receipts = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    while let Some(task) = pending.pop() {
+        if !seen.insert(id(&task["id"])?) {
+            continue;
+        }
+        if seen.len() > 1000 {
+            return Err(ApiError(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Der Gesprächskontext ist zu groß. Bitte ein neues Gespräch beginnen.",
+            ));
+        }
+        let selection = crate::conversation_context::load(tx, &task).await?;
+        let mut inherited = task.clone();
+        inherited["context_ids"] = json!(selection.ids);
+        inherited["attachments"] = json!(selection.refs.iter().map(|(s, _)| s).collect::<Vec<_>>());
+        let origins = selection
+            .refs
+            .iter()
+            .filter(|(s, _)| s.kind == "note")
+            .map(|(s, o)| (s.id, *o))
+            .collect();
+        direct(db, tx, &inherited, device, destination, &origins).await?;
+        for row in selection.rows {
+            let records = row["context_sources"].as_array().ok_or_else(invalid)?;
+            let ids = records
+                .iter()
+                .map(|r| id(&r["id"]))
+                .collect::<Result<Vec<_>, _>>()?;
+            for document in documents(tx, &ids, destination).await? {
+                let record = records
+                    .iter()
+                    .find(|r| r["id"] == document["id"])
+                    .ok_or_else(invalid)?;
+                revision(
+                    tx,
+                    id(&row["id"])?,
+                    &document,
+                    record["revision"].as_i64().ok_or_else(invalid)?,
+                )
+                .await?;
+            }
+            if receipts.insert(id(&row["id"])?) {
+                pending.extend(reads(db, tx, &row, device, destination, current, &policy).await?);
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn validate(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    task: &Value,
+) -> Result<(), ApiError> {
+    let device = id(&task["tool_device_id"])?;
+    if id(&task["actor_id"])? != tx.session.id {
+        return Err(denied());
+    }
+    area(tx, device, "tasks").await?;
+    let actor = tx.session.id;
+    sqlx::query("RESET ROLE").execute(tx.connection()).await?;
+    let caps = sqlx::query_scalar::<_, Vec<String>>(
+        "SELECT capabilities FROM devices WHERE id=$1 AND user_id=$2 AND NOT revoked FOR SHARE",
+    )
+    .bind(device)
+    .bind(actor)
+    .fetch_optional(tx.connection())
+    .await;
+    sqlx::query("SET LOCAL ROLE lumen_app")
+        .execute(tx.connection())
+        .await?;
+    let caps = caps?.ok_or_else(denied)?;
+    let previous = std::mem::replace(&mut tx.session.device, Device::Paired(device));
+    let previous_caps = std::mem::replace(&mut tx.session.capabilities, caps);
+    let destination = crate::photo_publish::owner(task)?;
+    let result = context(db, tx, task, device, &destination).await;
+    tx.session.device = previous;
+    tx.session.capabilities = previous_caps;
+    result
+}

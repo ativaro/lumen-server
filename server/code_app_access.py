@@ -1,5 +1,6 @@
 """Explicit Code automation delegation to its original paired device and grant revision."""
 from contextlib import contextmanager
+from contextvars import ContextVar
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -7,6 +8,7 @@ from psycopg.errors import InsufficientPrivilege
 
 # Persisted key retained for existing runs; the locked device row decides Mobile/Desktop.
 REVISION = 'desktop_code_revision'
+_source_checks = ContextVar('code_source_checks', default=frozenset())
 
 
 def device(db, user, revision=None):
@@ -272,6 +274,19 @@ def _tool_task(db,identity,*,hold_task=True):
 
 
 def _tool_sources(db,task):
+    # Nested conversation readers re-enter this exact proof; its outer check owns the source walk.
+    key = (id(db), str(task['id']), task['generation'])
+    active = _source_checks.get()
+    if key in active:
+        return
+    token = _source_checks.set(active | {key})
+    try:
+        _check_tool_sources(db, task)
+    finally:
+        _source_checks.reset(token)
+
+
+def _check_tool_sources(db,task):
     source_access(db,{'device_id':task['tool_device_id']},task['context_ids'],task['attachments'])
     from .context import sources,validate
     sources(db,task['context_ids'],destination=task['data_owner'])
