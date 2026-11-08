@@ -104,7 +104,7 @@ async fn copy(
                 validity,
             },
             part,
-            output,
+            output: crate::mail_transport::AttachmentOutput::File(output),
             limit: crate::file_upload::quota()?,
         }),
     )

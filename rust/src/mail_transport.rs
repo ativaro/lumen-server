@@ -865,10 +865,17 @@ pub(crate) async fn change(
     }).await.map_err(|_|unavailable())?
 }
 
+pub(crate) enum AttachmentOutput {
+    File(std::fs::File),
+    Stream {
+        head: tokio::sync::oneshot::Sender<Value>,
+        chunks: tokio::sync::mpsc::Sender<Result<Vec<u8>, std::io::Error>>,
+    },
+}
 pub(crate) struct AttachmentPage {
     pub message: MessagePage,
     pub part: usize,
-    pub output: std::fs::File,
+    pub output: AttachmentOutput,
     pub limit: u64,
 }
 pub(crate) async fn attachment<G, F>(
@@ -903,9 +910,17 @@ where
             if response.try_next().await.map_err(|_|unavailable())?.is_some(){return Err(unavailable());}part
         };
         if part.size as u64>page.limit{return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE,"Der Anhang überschreitet das Dateibudget."));}
-        let reserve=page.output.try_clone().map_err(|_|unavailable())?;
-        crate::file_copy::reserve(&reserve,part.size as u64)?;
-        let mut output=tokio::fs::File::from_std(page.output);
+        let (mut output,reserve,chunks)=match page.output {
+            AttachmentOutput::File(file)=>{
+                let reserve=file.try_clone().map_err(|_|unavailable())?;
+                crate::file_copy::reserve(&reserve,part.size as u64)?;
+                (Some(tokio::fs::File::from_std(file)),Some(reserve),None)
+            },
+            AttachmentOutput::Stream{head,chunks}=>{
+                head.send(json!({"name":if part.name.is_empty(){"attachment"}else{&part.name},"size":part.size})).map_err(|_|unavailable())?;
+                (None,None,Some(chunks))
+            },
+        };
         let (mut offset,mut carry,mut written,mut digest)=(0usize,Vec::new(),0usize,Sha256::new());
         while offset<part.size {
             guard().await?;let amount=(part.size-offset).min(256*1024);session.get_mut().remaining=amount+65536;
@@ -918,19 +933,45 @@ where
                 let raw=row.section(&path).filter(|v|!v.is_empty() && v.len()<=amount).ok_or_else(unavailable)?.to_vec();
                 if response.try_next().await.map_err(|_|unavailable())?.is_some(){return Err(unavailable());}Ok::<_,ApiError>(raw)
             }).await.map_err(|_|unavailable())??;
+            guard().await?;
             offset+=raw.len();carry.extend(raw);
             let boundary=match part.encoding {async_imap::imap_proto::ContentEncoding::Base64=>{carry.retain(|v|!v.is_ascii_whitespace());carry.len()/4*4},async_imap::imap_proto::ContentEncoding::QuotedPrintable if offset<part.size=>{let end=carry.iter().rposition(|v|*v==b'\n').map_or(0,|v|v+1);if end==0 && carry.len()>512*1024{return Err(unavailable());}end},_=>carry.len()};
             if boundary>0 {
                 let bytes=crate::mail_body::decode_bytes(&part,&carry[..boundary],false)?;carry.drain(..boundary);
                 written+=bytes.len();if written as u64>page.limit || written>part.size{return Err(unavailable());}
-                crate::file_copy::reserve(&reserve,bytes.len() as u64)?;
-                output.write_all(&bytes).await.map_err(|_|unavailable())?;digest.update(&bytes);
+                if let Some(reserve)=&reserve {crate::file_copy::reserve(reserve,bytes.len() as u64)?;}
+                digest.update(&bytes);write_attachment(&mut output,&chunks,bytes).await?;
             }
         }
-        if !carry.is_empty(){let bytes=crate::mail_body::decode_bytes(&part,&carry,false)?;written+=bytes.len();if written as u64>page.limit || written>part.size{return Err(unavailable());}crate::file_copy::reserve(&reserve,bytes.len() as u64)?;output.write_all(&bytes).await.map_err(|_|unavailable())?;digest.update(&bytes);}
-        guard().await?;output.flush().await.map_err(|_|unavailable())?;
+        if !carry.is_empty(){
+            let bytes=crate::mail_body::decode_bytes(&part,&carry,false)?;written+=bytes.len();
+            if written as u64>page.limit || written>part.size{return Err(unavailable());}
+            if let Some(reserve)=&reserve {crate::file_copy::reserve(reserve,bytes.len() as u64)?;}
+            digest.update(&bytes);write_attachment(&mut output,&chunks,bytes).await?;
+        }
+        guard().await?;
+        if let Some(output)=&mut output {output.flush().await.map_err(|_|unavailable())?;}
         Ok(json!({"name":if part.name.is_empty(){"attachment"}else{&part.name},"mime":part.mime,"size":written,"sha256":digest.finalize().iter().map(|v|format!("{v:02x}")).collect::<String>()}))
     }).await.map_err(|_|unavailable())?
+}
+
+async fn write_attachment(
+    output: &mut Option<tokio::fs::File>,
+    chunks: &Option<tokio::sync::mpsc::Sender<Result<Vec<u8>, std::io::Error>>>,
+    bytes: Vec<u8>,
+) -> Result<(), ApiError> {
+    use tokio::io::AsyncWriteExt;
+    if let Some(output) = output {
+        output.write_all(&bytes).await.map_err(|_| unavailable())?;
+    } else {
+        chunks
+            .as_ref()
+            .ok_or_else(unavailable)?
+            .send(Ok(bytes))
+            .await
+            .map_err(|_| unavailable())?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
