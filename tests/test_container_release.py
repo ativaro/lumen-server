@@ -79,3 +79,57 @@ def test_native_backend_package_resolves_with_private_shared_scratch(tmp_path,mo
     assert volume['driver_opts']['type']=='tmpfs'
     for name in ('worker','web'):
         assert services[name]['depends_on']['native-backend']['condition']=='service_healthy'
+
+
+@pytest.mark.skipif(not __import__('os').getenv('LUMEN_CADDY_TEST_IMAGE'),reason='Explicit pinned gateway image required')
+def test_project_routes_reach_native_gateway(tmp_path):
+    import asyncio
+    import os
+    import re
+    import socket
+    import subprocess
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+    from uuid import uuid4
+    import httpx
+    from scripts.backend_inventory import registered_entries,assign_ownership
+    root=Path(__file__).resolve().parents[1]
+    entries=assign_ownership(asyncio.run(registered_entries()),json.loads((root/'tasks/backend-ownership.json').read_text()))
+    routes=[e['id'].split(':',1) for e in entries if e['kind']=='http' and e['group']=='projects']
+    assert len(routes)>=70
+    servers=[]
+    for label in ('native','python'):
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200);self.end_headers();self.wfile.write(self.server.marker)
+            do_POST=do_PUT=do_PATCH=do_DELETE=do_GET
+            def log_message(self,*args):pass
+        server=ThreadingHTTPServer(('127.0.0.1',0),Handler);server.marker=label.encode();servers.append(server)
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+    with socket.socket() as port:
+        port.bind(('127.0.0.1',0));number=port.getsockname()[1]
+    cfg=(root/'deploy/Caddyfile').read_text().replace('{$LUMEN_ORIGIN}',f'http://127.0.0.1:{number}').replace(' tls {$LUMEN_TLS:internal}\n','')
+    for server,old in zip(servers,('lumen-proxy-api:8090','lumen-proxy-api:8000')):
+        cfg=cfg.replace(old,'127.0.0.1:'+str(server.server_port))
+    name='lumen-r12-gateway-'+uuid4().hex[:10]
+    try:
+        with (tmp_path/'gateway.log').open('wb') as log:
+            process=subprocess.Popen(['docker','run','--rm','-i','--name',name,'--network','host','--read-only','--tmpfs','/tmp:rw,size=32m','-e','XDG_DATA_HOME=/tmp/caddy','--entrypoint','caddy',os.environ['LUMEN_CADDY_TEST_IMAGE'],'run','--config','/dev/stdin','--adapter','caddyfile'],stdin=subprocess.PIPE,stdout=log,stderr=log)
+            process.stdin.write(cfg.encode());process.stdin.close()
+            with httpx.Client(base_url=f'http://127.0.0.1:{number}',trust_env=False,timeout=3) as client:
+                deadline=time.monotonic()+10
+                while True:
+                    assert process.poll() is None,'Gateway exited'
+                    try:
+                        client.get('/api/status');break
+                    except httpx.ConnectError:
+                        assert time.monotonic()<deadline;time.sleep(.02)
+                for method,path in routes:
+                    path=re.sub(r'\{[^}]+\}',str(uuid4()),path)
+                    assert client.request(method,path).text=='native',(method,path)
+                for method,path,expected in [('GET','/api/services/mcp','native'),('POST','/api/services/mcp','python'),('POST','/api/internal/source-proposal','native'),('POST','/api/services/mcp/'+str(uuid4())+'/oauth','native'),('GET','/api/status','python')]:
+                    assert client.request(method,path).text==expected,(method,path)
+    finally:
+        subprocess.run(['docker','rm','-f',name],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=False,timeout=15)
+        for server in servers:server.shutdown();server.server_close()
