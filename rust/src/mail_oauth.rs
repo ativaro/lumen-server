@@ -54,7 +54,12 @@ pub(crate) fn registration(provider: &str) -> Result<(String, String, String), A
     Ok((client, secret, tenant))
 }
 
-fn refreshed(value: &Value, old: &Value, scope: &str, now: f64) -> Result<Value, ApiError> {
+pub(crate) fn refreshed(
+    value: &Value,
+    old: &Value,
+    scope: &str,
+    now: f64,
+) -> Result<Value, ApiError> {
     if let Some(granted) = value.get("scope") {
         let granted = granted
             .as_str()
@@ -64,7 +69,11 @@ fn refreshed(value: &Value, old: &Value, scope: &str, now: f64) -> Result<Value,
         if scope
             .split_whitespace()
             .filter(|s| !matches!(*s, "openid" | "email" | "profile" | "offline_access"))
-            .any(|s| !granted.contains(s))
+            .any(|s| {
+                !granted.contains(s)
+                    && !(s == "https://graph.microsoft.com/Calendars.ReadWrite"
+                        && granted.contains("Calendars.ReadWrite"))
+            })
         {
             return Err(ApiError(
                 StatusCode::CONFLICT,
@@ -119,36 +128,49 @@ pub(crate) async fn refresh_for(
     tenant: &str,
     scope: &str,
 ) -> Result<Value, ApiError> {
-    let url = match provider {
-        "google" => "https://oauth2.googleapis.com/token".into(),
-        "microsoft" => format!("https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token"),
+    let value = provider_json(provider, Some(&json!({"grant_type":"refresh_token","refresh_token":cfg["refresh_token"],"client_id":client,"client_secret":secret,"scope":scope})), tenant).await?;
+    refreshed(
+        &value,
+        cfg,
+        scope,
+        jiff::Timestamp::now().as_millisecond() as f64 / 1000.0,
+    )
+}
+
+pub(crate) async fn provider_json(
+    provider: &str,
+    form: Option<&Value>,
+    tenant: &str,
+) -> Result<Value, ApiError> {
+    let url = match (provider, form.is_some()) {
+        ("google", true) => "https://oauth2.googleapis.com/token".to_owned(),
+        ("microsoft", true) => {
+            format!("https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token")
+        }
+        ("google", false) => "https://www.googleapis.com/oauth2/v3/certs".to_owned(),
+        ("microsoft", false) => {
+            "https://login.microsoftonline.com/common/discovery/v2.0/keys".to_owned()
+        }
         _ => return Err(invalid()),
     };
-    let body = form_urlencoded::Serializer::new(String::new())
-        .extend_pairs([
-            ("grant_type", "refresh_token"),
-            (
-                "refresh_token",
-                cfg["refresh_token"].as_str().ok_or_else(denied)?,
-            ),
-            ("client_id", client),
-            ("client_secret", secret),
-            ("scope", scope),
-        ])
-        .finish();
     let http = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(15))
         .build()
         .map_err(|_| denied())?;
-    let response = http
-        .post(url)
-        .header("content-type", "application/x-www-form-urlencoded")
-        .body(body)
-        .send()
-        .await
-        .map_err(|_| denied())?;
+    let request = if let Some(form) = form {
+        let mut body = form_urlencoded::Serializer::new(String::new());
+        for (key, value) in form.as_object().ok_or_else(invalid)? {
+            body.append_pair(key, value.as_str().ok_or_else(invalid)?);
+        }
+        http.post(url)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(body.finish())
+    } else {
+        http.get(url)
+    };
+    let response = request.send().await.map_err(|_| denied())?;
     if response.status() != reqwest::StatusCode::OK {
         return Err(denied());
     }
@@ -161,13 +183,11 @@ pub(crate) async fn refresh_for(
         }
         bytes.extend_from_slice(&chunk);
     }
-    let value = serde_json::from_slice::<Value>(&bytes).map_err(|_| denied())?;
-    refreshed(
-        &value,
-        cfg,
-        scope,
-        jiff::Timestamp::now().as_millisecond() as f64 / 1000.0,
-    )
+    let value = crate::mcp_frames::json(&bytes).map_err(|_| denied())?;
+    if !value.is_object() {
+        return Err(denied());
+    }
+    Ok(value)
 }
 
 pub(crate) async fn access_token(

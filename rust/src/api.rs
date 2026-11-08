@@ -448,6 +448,42 @@ pub fn router(database: Database) -> Router {
             get(crate::inbox_metadata::tasks).head(not_allowed),
         )
         .route(
+            "/api/inbox/oauth/launch/{ticket}",
+            get(crate::inbox_oauth::launch).head(not_allowed),
+        )
+        .route(
+            "/api/inbox/oauth/callback/{provider}",
+            get(crate::inbox_oauth::callback_return).head(not_allowed),
+        )
+        .route(
+            "/api/inbox/oauth/returned",
+            get(crate::inbox_oauth::returned).head(not_allowed),
+        )
+        .route(
+            "/api/inbox/oauth/providers",
+            get(crate::inbox_oauth::providers).head(not_allowed),
+        )
+        .route(
+            "/api/inbox/oauth/ready",
+            get(crate::inbox_oauth::ready).head(not_allowed),
+        )
+        .route(
+            "/api/inbox/oauth/{provider}/start",
+            axum::routing::post(crate::inbox_oauth::start),
+        )
+        .route(
+            "/api/inbox/oauth/flows/{id}",
+            get(crate::inbox_oauth::status).head(not_allowed),
+        )
+        .route(
+            "/api/inbox/oauth/flows/{id}/confirm",
+            axum::routing::post(crate::inbox_oauth_confirm::confirm),
+        )
+        .route(
+            "/api/inbox/oauth/flows/{id}/cancel",
+            axum::routing::post(crate::inbox_oauth::cancel),
+        )
+        .route(
             "/api/inbox/accounts/{identity}/settings",
             get(crate::inbox_accounts::settings)
                 .patch(crate::inbox_accounts::edit)

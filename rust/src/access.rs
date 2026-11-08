@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 mod compose_pdf;
 mod document_index;
+mod inbox_oauth;
 mod photo_import;
 mod photo_locked;
 mod photo_producer;
