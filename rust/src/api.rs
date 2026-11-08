@@ -460,6 +460,10 @@ pub fn router(database: Database) -> Router {
             get(crate::inbox_download::download).head(not_allowed),
         )
         .route(
+            "/api/inbox/messages/{identity}/images/{index}",
+            get(crate::inbox_images::image).head(not_allowed),
+        )
+        .route(
             "/api/inbox/accounts/{identity}/messages",
             get(crate::mail_messages::headers).head(not_allowed),
         )

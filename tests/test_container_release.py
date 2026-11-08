@@ -82,7 +82,7 @@ def test_native_backend_package_resolves_with_private_shared_scratch(tmp_path,mo
 
 
 @pytest.mark.skipif(not __import__('os').getenv('LUMEN_CADDY_TEST_IMAGE'),reason='Explicit pinned gateway image required')
-@pytest.mark.parametrize("group", ["projects", "conversations"])
+@pytest.mark.parametrize("group", ["projects", "conversations", "inbox-read"])
 def test_native_routes_reach_gateway(tmp_path, group):
     import asyncio
     import os
@@ -98,7 +98,15 @@ def test_native_routes_reach_gateway(tmp_path, group):
     root=Path(__file__).resolve().parents[1]
     entries=assign_ownership(asyncio.run(registered_entries()),json.loads((root/'tasks/backend-ownership.json').read_text()))
     routes=[e['id'].split(':',1) for e in entries if e['kind']=='http' and e['group']==group]
-    assert len(routes)>=(70 if group=='projects' else 35)
+    if group=='inbox-read':
+        routes=[(method,path) for method,path in routes if '/chat' not in path and '/analyses' not in path
+                and '/source-attachments/' not in path and not path.endswith('/copy')
+                and (method,path) not in [('POST','/api/inbox/targets'),('DELETE','/api/inbox/targets/{identity}')]]
+        routes += [('GET',path) for path in ['/api/inbox/organized','/api/inbox/labels','/api/inbox/messages/{identity}',
+                   '/api/inbox/messages/{identity}/reference','/api/inbox/messages/{identity}/thread','/api/inbox/messages/{identity}/images/{index}']]
+        assert len(routes)==29
+    else:
+        assert len(routes)>=(70 if group=='projects' else 35)
     if group=='conversations':
         routes += [('POST','/api/devices/{id}/open-artifact'),('POST','/bridge/tasks'),('GET','/bridge/task-receipts/{id}'),('PUT','/api/provider/vision'),('POST','/api/provider/vision/models')]
     servers=[]
@@ -131,7 +139,7 @@ def test_native_routes_reach_gateway(tmp_path, group):
                 for method,path in routes:
                     path=re.sub(r'\{[^}]+\}',str(uuid4()),path)
                     assert client.request(method,path).text=='native',(method,path)
-                for method,path,expected in [('GET','/api/services/mcp','native'),('POST','/api/services/mcp','python'),('POST','/api/internal/source-proposal','native'),('POST','/api/services/mcp/'+str(uuid4())+'/oauth','native'),('GET','/api/status','python'),('GET','/api/tasks/'+str(uuid4())+'/proposals','python'),('GET','/api/tasks/'+str(uuid4())+'/tools','python')]:
+                for method,path,expected in [('GET','/api/services/mcp','native'),('POST','/api/services/mcp','python'),('POST','/api/internal/source-proposal','native'),('POST','/api/services/mcp/'+str(uuid4())+'/oauth','native'),('GET','/api/status','python'),('GET','/api/tasks/'+str(uuid4())+'/proposals','native'),('GET','/api/tasks/'+str(uuid4())+'/tools','python'),('POST','/api/inbox/targets','python'),('GET','/api/inbox/accounts/'+str(uuid4())+'/contacts','python'),('POST','/api/inbox/drafts','python')]:
                     assert client.request(method,path).text==expected,(method,path)
     finally:
         subprocess.run(['docker','rm','-f',name],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=False,timeout=15)

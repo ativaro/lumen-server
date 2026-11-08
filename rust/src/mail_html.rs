@@ -56,7 +56,7 @@ impl TokenSink for Sink {
     }
 }
 
-fn image_url(raw: &str) -> Option<String> {
+pub(crate) fn image_url(raw: &str) -> Option<String> {
     if raw.chars().count() > 2048 || raw.chars().any(|c| c < '!' || c == '\u{7f}') {
         return None;
     }

@@ -24,6 +24,34 @@
  handle @code_stream {
   reverse_proxy lumen-proxy-api:8000
  }
+ @native_inbox_get {
+  method GET
+  path_regexp native_inbox_get ^(/api/inbox/accounts|/api/inbox/accounts/[^/]+/folders|/api/inbox/accounts/[^/]+/messages|/api/inbox/accounts/[^/]+/messages/[^/]+|/api/inbox/accounts/[^/]+/messages/[^/]+/attachments/[^/]+|/api/inbox/accounts/[^/]+/search|/api/inbox/accounts/[^/]+/settings|/api/inbox/accounts/[^/]+/sync|/api/inbox/oauth/callback/[^/]+|/api/inbox/oauth/flows/[^/]+|/api/inbox/oauth/launch/[^/]+|/api/inbox/oauth/providers|/api/inbox/oauth/ready|/api/inbox/oauth/returned|/api/inbox/targets|/api/inbox/organized|/api/inbox/labels|/api/inbox/messages/[^/]+|/api/inbox/messages/[^/]+/reference|/api/inbox/messages/[^/]+/thread|/api/inbox/messages/[^/]+/images/[^/]+)$
+ }
+ handle @native_inbox_get {
+  reverse_proxy lumen-proxy-api:8090
+ }
+ @native_inbox_post {
+  method POST
+  path_regexp native_inbox_post ^(/api/inbox/accounts|/api/inbox/accounts/[^/]+/check|/api/inbox/accounts/[^/]+/sync|/api/inbox/oauth/flows/[^/]+/cancel|/api/inbox/oauth/flows/[^/]+/confirm|/api/inbox/oauth/[^/]+/start)$
+ }
+ handle @native_inbox_post {
+  reverse_proxy lumen-proxy-api:8090
+ }
+ @native_inbox_patch {
+  method PATCH
+  path_regexp native_inbox_patch ^(/api/inbox/accounts/[^/]+/settings)$
+ }
+ handle @native_inbox_patch {
+  reverse_proxy lumen-proxy-api:8090
+ }
+ @native_inbox_delete {
+  method DELETE
+  path_regexp native_inbox_delete ^(/api/inbox/accounts/[^/]+)$
+ }
+ handle @native_inbox_delete {
+  reverse_proxy lumen-proxy-api:8090
+ }
  @native_memory_get {
   method GET HEAD
   path_regexp native_memory_get ^(/api/memory/(preferences|review|learning-status|search|search-status)|/api/knowledge-permissions|/api/persona|/api/search|/api/tasks/[^/]+/(sources|proposals)|/bridge/memories(/[^/]+)?|/bridge/knowledge-context|/bridge/persona|/bridge/memory-learning/[^/]+)$
