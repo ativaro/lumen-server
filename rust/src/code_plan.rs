@@ -347,7 +347,7 @@ async fn project_label(
         row["title"].as_str().ok_or_else(invalid)?
     ))
 }
-async fn source_label(
+pub(crate) async fn source_label(
     tx: &mut RequestTransaction,
     value: &Value,
     principal: Principal,

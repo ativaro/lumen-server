@@ -112,6 +112,58 @@ pub(crate) async fn preview(
         json!({"revision":row["state_revision"],"call":detail}),
     ))
 }
+
+pub(crate) async fn run_source(
+    State(db): State<Database>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Result<Json<Value>, ApiError> {
+    let id = crate::notifications::identity(&id)?;
+    let mut tx = crate::notification_preferences::begin(&db, &headers, &Method::GET, &uri).await?;
+    capability(&tx, "code")?;
+    capability(&tx, "tasks")?;
+    crate::code_library::authority(&mut tx).await?;
+    let row = crate::notifications::owned(&mut tx, id, false).await?;
+    if row["origin"]["kind"] != "code_run" {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "Kein Durchlauf zugeordnet.",
+        ));
+    }
+    let run_id = row["origin"]["id"]
+        .as_str()
+        .and_then(|v| v.parse::<Uuid>().ok())
+        .ok_or_else(invalid)?;
+    let run: SqlJson<Value> = sqlx::query_scalar(
+        "SELECT to_jsonb(r) FROM code_block_runs r WHERE id=$1 AND owner_id=lumen_uid() FOR SHARE",
+    )
+    .bind(run_id)
+    .fetch_optional(tx.connection())
+    .await?
+    .ok_or(ApiError(
+        StatusCode::NOT_FOUND,
+        "Durchlauf nicht mehr vorhanden.",
+    ))?;
+    crate::code_library::entry(
+        &mut tx,
+        run.0["entry_id"]
+            .as_str()
+            .and_then(|v| v.parse().ok())
+            .ok_or_else(invalid)?,
+    )
+    .await?;
+    let checked = crate::code_flow::public(&db, &mut tx, run.0).await?;
+    if checked["value"]["redacted"] == true {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Die Quellen dieses Ergebnisses sind nicht mehr freigegeben.",
+        ));
+    }
+    let result = json!({"id":checked["id"],"entry_id":checked["entry_id"],"state":checked["state"],"updated":checked["updated"],"result":checked["value"]["text"].as_str().unwrap_or("")});
+    tx.commit().await?;
+    Ok(Json(result))
+}
 #[derive(Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 enum Choice {

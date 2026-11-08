@@ -390,6 +390,7 @@ async fn publish(
                 .map_err(|_| invalid())?["version"]
                 == 3;
         let run = crate::code_flow::start(
+            db,
             tx,
             &code,
             &proof,
@@ -491,7 +492,7 @@ pub(crate) async fn result_value(
         .fetch_optional(tx.connection())
         .await?
         .ok_or(ApiError(StatusCode::NOT_FOUND, "Durchlauf nicht gefunden."))?;
-        let run = crate::code_flow::public(tx, run.0, &proof).await?;
+        let run = crate::code_flow::public(db, tx, run.0).await?;
         return Ok(json!({"kind":"flow","run":run}));
     }
     proof.check(tx, task).await?;
@@ -725,7 +726,7 @@ pub(crate) async fn advance(
                 proof = current;
                 run = flow(&mut tx, id, proof.entry).await?;
                 if result.as_ref().is_ok_and(|v| v["state"] == "sending") {
-                    let public = crate::code_flow::public(&mut tx, run, &proof).await?;
+                    let public = crate::code_flow::public(&db, &mut tx, run).await?;
                     tx.commit().await?;
                     return Ok(Json(json!({"kind":"flow","run":public})));
                 }

@@ -26,6 +26,7 @@ pub(crate) async fn preview(
     Ok(json!({"labels":labels,"writes":false}))
 }
 pub(crate) async fn start(
+    db: &Database,
     tx: &mut RequestTransaction,
     code: &Value,
     proof: &CodeTask,
@@ -53,7 +54,7 @@ pub(crate) async fn start(
         {
             return Err(conflict());
         }
-        return public(tx, old.0, proof).await;
+        return public(db, tx, old.0).await;
     }
     let plan = crate::code_plan::parse(code["definition"]["flow"].as_str().ok_or_else(invalid)?)?;
     crate::code_plan::labels(tx, &plan, proof).await?;
@@ -97,23 +98,16 @@ pub(crate) async fn start(
     Ok(crate::drive::public_row(run))
 }
 pub(crate) async fn public(
+    db: &Database,
     tx: &mut RequestTransaction,
     mut run: Value,
-    proof: &CodeTask,
 ) -> Result<Value, ApiError> {
-    original(tx, &run).await?;
     sqlx::query("SAVEPOINT code_result_sources")
         .execute(tx.connection())
         .await?;
-    let result = if run["value"]["plan"]["version"] == 3 {
-        crate::code_v3::guard(tx, &run, proof)
-            .await
-            .map(|_| Vec::new())
-    } else {
-        crate::code_plan::labels(tx, &run["value"]["plan"], proof).await
-    };
+    let result = crate::code_result::check(db, tx, &run).await;
     match result {
-        Ok(_) => {
+        Ok(()) => {
             sqlx::query("RELEASE SAVEPOINT code_result_sources")
                 .execute(tx.connection())
                 .await?;
