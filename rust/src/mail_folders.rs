@@ -15,16 +15,25 @@ use uuid::Uuid;
 // Leave database capacity for the authority check after network I/O.
 static MAIL_IO: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
-pub(crate) async fn state(
+pub(crate) async fn account(
     tx: &mut RequestTransaction,
     id: Uuid,
-) -> Result<(Value, Value, Value), ApiError> {
+    write: bool,
+) -> Result<(Value, Value), ApiError> {
     sqlx::query("SELECT lumen_lock_inbox_task($1)")
         .bind(crate::task_read::device(tx))
         .execute(tx.connection())
         .await
         .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
-    let row:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(a)||jsonb_build_object('data_owner',lumen_data_key(a.data_owner)) FROM mail_accounts a WHERE id=$1 AND user_id=lumen_uid() AND NOT revoked FOR SHARE").bind(id).fetch_optional(tx.connection()).await?;
+    let query = if write {
+        "SELECT to_jsonb(a)||jsonb_build_object('data_owner',lumen_data_key(a.data_owner)) FROM mail_accounts a WHERE id=$1 AND user_id=lumen_uid() AND NOT revoked FOR UPDATE"
+    } else {
+        "SELECT to_jsonb(a)||jsonb_build_object('data_owner',lumen_data_key(a.data_owner)) FROM mail_accounts a WHERE id=$1 AND user_id=lumen_uid() AND NOT revoked FOR SHARE"
+    };
+    let row: Option<SqlJson<Value>> = sqlx::query_scalar(query)
+        .bind(id)
+        .fetch_optional(tx.connection())
+        .await?;
     let row = row
         .ok_or(ApiError(StatusCode::NOT_FOUND, "Mailkonto nicht gefunden."))?
         .0;
@@ -51,6 +60,14 @@ pub(crate) async fn state(
             "Ungültige Anmeldemethode des Mailkontos.",
         ));
     }
+    Ok((row, cfg))
+}
+
+pub(crate) async fn state(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+) -> Result<(Value, Value, Value), ApiError> {
+    let (row, cfg) = account(tx, id, false).await?;
     let target = row["imap_target"]
         .as_str()
         .and_then(|s| s.parse::<Uuid>().ok())

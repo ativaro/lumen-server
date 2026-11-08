@@ -448,6 +448,18 @@ pub fn router(database: Database) -> Router {
             get(crate::inbox_metadata::tasks).head(not_allowed),
         )
         .route(
+            "/api/inbox/accounts/{identity}/settings",
+            get(crate::inbox_accounts::settings)
+                .patch(crate::inbox_accounts::edit)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/inbox/accounts/{identity}/sync",
+            get(crate::inbox_sync::status)
+                .post(crate::inbox_sync::request)
+                .head(not_allowed),
+        )
+        .route(
             "/api/inbox/accounts",
             get(crate::inbox_metadata::accounts).head(not_allowed),
         )
