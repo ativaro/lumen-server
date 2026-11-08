@@ -115,6 +115,7 @@ async fn entry(
             for node in nodes {
                 if let Ok(config) = crate::code_plan::config(node)
                     && (matches!(node["kind"].as_str(), Some("create_task" | "project_note"))
+                        || node["kind"] == "mail_action" && config["action"] == "project"
                         || node["kind"] == "manual" && config["kind"] == "project")
                     && let Some(id) = config["project_id"]
                         .as_str()

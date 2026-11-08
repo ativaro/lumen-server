@@ -156,24 +156,68 @@ pub(crate) async fn web_link(
         body.url.split_once(':').ok_or_else(invalid)?.1
     );
     crate::telemetry::owned_request(async move {
-        let _slot=slot;let mut tx=project_collections::begin(&db,&headers,&method,&uri).await?;
-        let current=project_collections::writable(&mut tx,id).await?;
-        let saved:Option<(Uuid,String,String)>=sqlx::query_as("SELECT owner_id,title,url FROM project_web_links WHERE id=$1").bind(body.id).fetch_optional(tx.connection()).await?;
-        if let Some((owner,title,url))=saved {
-            let linked:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project_collection_links WHERE project_id=$1 AND kind='url' AND resource_id=$2)").bind(id).bind(body.id).fetch_one(tx.connection()).await?;
-            if owner!=tx.session.id || title!=body.title || url!=body.url || !linked { return Err(ApiError(StatusCode::CONFLICT,"Linkkennung bereits verwendet.")); }
-            tx.commit().await?;return Ok(current);
+        let _slot = slot;
+        let mut tx = project_collections::begin(&db, &headers, &method, &uri).await?;
+        let result = save_web_link(&mut tx, id, body.id, revision, &body.title, &body.url).await?;
+        tx.commit().await?;
+        Ok(result)
+    })
+    .await
+    .map(Json)
+}
+
+pub(crate) async fn save_web_link(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    link: Uuid,
+    revision: i64,
+    title: &str,
+    url: &str,
+) -> Result<Value, ApiError> {
+    let current = project_collections::writable(tx, id).await?;
+    let saved: Option<(Uuid, String, String)> =
+        sqlx::query_as("SELECT owner_id,title,url FROM project_web_links WHERE id=$1")
+            .bind(link)
+            .fetch_optional(tx.connection())
+            .await?;
+    if let Some((owner, saved_title, saved_url)) = saved {
+        let linked:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project_collection_links WHERE project_id=$1 AND kind='url' AND resource_id=$2)").bind(id).bind(link).fetch_one(tx.connection()).await?;
+        if owner != tx.session.id || saved_title != title || saved_url != url || !linked {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Linkkennung bereits verwendet.",
+            ));
         }
-        if current["revision"].as_i64()!=Some(revision) || current["archived"]==true { return Err(ApiError(StatusCode::CONFLICT,"Projekt inzwischen geändert. Bitte neu laden.")); }
-        let inserted:Option<Uuid>=sqlx::query_scalar("INSERT INTO project_web_links(id,data_owner,owner_id,title,url) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING id")
-            .bind(body.id).bind(crate::file_upload::Owner(tx.session.id,None).sql()).bind(tx.session.id).bind(body.title).bind(body.url).fetch_optional(tx.connection()).await?;
-        if inserted.is_none() { return Err(ApiError(StatusCode::CONFLICT,"Linkkennung nicht verfügbar.")); }
-        sqlx::query("INSERT INTO project_collection_links(project_id,kind,resource_id) VALUES($1,'url',$2)").bind(id).bind(body.id).execute(tx.connection()).await?;
-        sqlx::query("UPDATE project_collections SET revision=revision+1,updated=now() WHERE id=$1").bind(id).execute(tx.connection()).await?;
-        project_collections::changed(&mut tx,id,id).await?;
-        let result=project_collections::current(&mut tx,id).await?;
-        tx.commit().await?;Ok(result)
-    }).await.map(Json)
+        return Ok(current);
+    }
+    if current["revision"].as_i64() != Some(revision) || current["archived"] == true {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Projekt inzwischen geändert. Bitte neu laden.",
+        ));
+    }
+    let inserted:Option<Uuid>=sqlx::query_scalar("INSERT INTO project_web_links(id,data_owner,owner_id,title,url) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING id")
+            .bind(link).bind(crate::file_upload::Owner(tx.session.id,None).sql()).bind(tx.session.id).bind(title).bind(url).fetch_optional(tx.connection()).await?;
+    if inserted.is_none() {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Linkkennung nicht verfügbar.",
+        ));
+    }
+    sqlx::query(
+        "INSERT INTO project_collection_links(project_id,kind,resource_id) VALUES($1,'url',$2)",
+    )
+    .bind(id)
+    .bind(link)
+    .execute(tx.connection())
+    .await?;
+    sqlx::query("UPDATE project_collections SET revision=revision+1,updated=now() WHERE id=$1")
+        .bind(id)
+        .execute(tx.connection())
+        .await?;
+    project_collections::changed(tx, id, id).await?;
+    let result = project_collections::current(tx, id).await?;
+    Ok(result)
 }
 
 pub(crate) async fn anchored(

@@ -869,7 +869,7 @@ def test_native_typed_mail_reads_real_mime_and_retains_current_grant(imap_server
     with connection(user['id']) as db:assert not db.execute("SELECT 1 FROM documents WHERE title='Mail native result'").fetchone()
 
 
-@pytest.mark.parametrize('action',[{'action':'label','label':'Important source'},{'action':'snooze','minutes':30},{'action':'reply'}])
+@pytest.mark.parametrize('action',[{'action':'label','label':'Important source'},{'action':'snooze','minutes':30},{'action':'reply'},{'action':'project'}])
 def test_native_mail_flow_local_effects_keep_source_and_do_not_send(imap_server,rust_server,monkeypatch,tmp_path,action):
     import json
     from test_code_block_v3 import plan,node
@@ -877,6 +877,7 @@ def test_native_mail_flow_local_effects_keep_source_and_do_not_send(imap_server,
     from test_rust_mail_body import mixed
     mixed(imap_server);owner,user,cfg,_=mailbox(imap_server,monkeypatch,tmp_path)
     project=collection(owner)['id'];item=task(owner,project)
+    if action['action']=='project':action={**action,'project_id':project,'revision':owner.get('/api/project-collections/'+project).json()['project']['revision']}
     source={'kind':'message','trigger':{'kind':'message','account_id':cfg['id'],'mailbox':'INBOX','sample':{'uid':1,'validity':'7'}}}
     definition=plan(source,node('mail_action',action),node('notify'))
     entry=owner.post('/api/code-library',json={'kind':'automation','title':'Mail effect','definition':{'flow':json.dumps(definition)}});entry.raise_for_status();entry=entry.json()
@@ -896,6 +897,10 @@ def test_native_mail_flow_local_effects_keep_source_and_do_not_send(imap_server,
         assert row['folder']=='INBOX'
         if action['action']=='label':assert row['metadata']['labels']==['Important source']
         elif action['action']=='snooze':assert row['snoozed_until'] is not None
+        elif action['action']=='project':
+            links=db.execute("SELECT w.title,w.url FROM project_web_links w JOIN project_collection_links l ON l.resource_id=w.id WHERE l.project_id=%s",(project,)).fetchall()
+            assert len(links)==1 and links[0]['title']=='MIME sample'
+            assert 'app=inbox&mail='+str(row['id']) in links[0]['url']
         else:
             drafts=db.execute('SELECT * FROM mail_drafts').fetchall();assert len(drafts)==1
             assert drafts[0]['state']=='pending' and drafts[0]['recipients']==['sender@example.test']

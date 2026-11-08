@@ -85,6 +85,7 @@ fn recipients(raw: &str, own: &str) -> Result<Vec<String>, ApiError> {
     Ok(result)
 }
 pub(crate) async fn perform(
+    db: &crate::access::Database,
     tx: &mut RequestTransaction,
     run: &mut Value,
     node: &Value,
@@ -151,6 +152,34 @@ pub(crate) async fn perform(
         "snooze" => {
             sqlx::query("UPDATE inbox_message_states SET snoozed_until=now()+$2*interval '1 minute',revision=revision+1,updated=now() WHERE id=$1").bind(id).bind(config["minutes"].as_i64().ok_or_else(invalid)? as f64).execute(tx.connection()).await?;
             json!({"id":id,"action":action})
+        }
+        "project" => {
+            let project = config["project_id"]
+                .as_str()
+                .and_then(|v| v.parse::<Uuid>().ok())
+                .ok_or_else(invalid)?;
+            let revision = run["value"]["project_revisions"]
+                .get(project.to_string())
+                .unwrap_or(&config["revision"])
+                .as_i64()
+                .ok_or_else(invalid)?;
+            let link = Uuid::new_v5(&id, token.to_string().as_bytes());
+            let title = row.0["metadata"]["subject"]
+                .as_str()
+                .filter(|v| !v.is_empty())
+                .unwrap_or("Mail aus Lumen Inbox")
+                .chars()
+                .take(200)
+                .collect::<String>();
+            let url = format!("{}/?app=inbox&mail={id}", db.origin().trim_end_matches('/'));
+            let current =
+                crate::project_links::save_web_link(tx, project, link, revision, &title, &url)
+                    .await?;
+            if run["value"]["project_revisions"].is_null() {
+                run["value"]["project_revisions"] = json!({});
+            }
+            run["value"]["project_revisions"][project.to_string()] = current["revision"].clone();
+            json!({"id":project,"mode":"link","url":format!("{}/?app=projects&project={project}",db.origin().trim_end_matches('/'))})
         }
         "reply" => {
             let body = previous["text"].as_str().unwrap_or("");

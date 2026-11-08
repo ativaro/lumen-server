@@ -222,7 +222,7 @@ pub(crate) async fn advance(
                     output["project_event"]=json!(project_event(tx,id).await?);output["project_metadata"]=snapshot["signature"].clone();
                 }
             }
-            "mail_action"=>output=crate::code_mail::perform(tx,&mut run,&node,&previous).await?,
+            "mail_action"=>output=crate::code_mail::perform(db,tx,&mut run,&node,&previous).await?,
             "read_file"=>{for (key,value) in file_context(tx,&crate::code_plan::config(&node)?,prepared).await?.as_object().ok_or_else(invalid)?{output[key]=value.clone();}}
 
             "agent"|"tool"=>{
@@ -485,7 +485,10 @@ pub(crate) async fn guard(
 ) -> Result<(), ApiError> {
     let mut plan = run["value"]["plan"].clone();
     for node in plan["nodes"].as_array_mut().ok_or_else(invalid)? {
-        if node["kind"] == "project_note" || node["kind"] == "manual" {
+        if node["kind"] == "project_note"
+            || node["kind"] == "manual"
+            || node["kind"] == "mail_action"
+        {
             let mut config = crate::code_plan::config(node)?;
             if let Some(id) = config["project_id"].as_str()
                 && let Some(revision) = run["value"]["project_revisions"].get(id)
