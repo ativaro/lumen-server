@@ -9,10 +9,20 @@ from fastapi.encoders import jsonable_encoder
 from starlette.responses import JSONResponse
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
-from .devices import token_user, sync, task, send_task, complete, Result, cancel
+from .devices import token_user, sync, task
 from .jobs import TaskRequest
 
 caller = ContextVar("paired_device")
+_bearer = ContextVar("paired_mcp_bearer")
+
+
+def _native_task(method, arguments):
+    from .rust_tools import _run
+
+    bearer = _bearer.get(None)
+    if bearer is None:
+        raise HTTPException(401, "Aktuelle MCP-Anmeldung fehlt.")
+    return _run(method, dict(parent=os.getpid(), bearer=bearer, method=method, arguments=arguments), mode="paired-tasks")
 server = MCPServer(
     "Lumen Server",
     version="0.1.0",
@@ -110,27 +120,25 @@ def lumen_server_submit(
         context_ids=context_ids or [],
         attachments=attachments,
     )
-    return jsonable_encoder(send_task(body, user))
+    return _native_task("submit", body.model_dump(mode="json", exclude_unset=True))
 
 
 @server.tool()
 def lumen_server_task(task_id: str) -> dict:
     """Read status and result of a private server task."""
-    return jsonable_encoder(task(UUID(task_id), caller.get()))
+    return _native_task("task", dict(task_id=str(UUID(task_id))))
 
 
 @server.tool()
 def lumen_server_cancel(task_id: str) -> dict:
     """Cancel a paired private server task and prevent further execution steps."""
-    return jsonable_encoder(cancel(UUID(task_id), caller.get()))
+    return _native_task("cancel", dict(task_id=str(UUID(task_id))))
 
 
 @server.tool()
 def lumen_server_complete(task_id: str, revision: int, result: str, generation: int = 1) -> dict:
     """Report a desktop result after the local task actually completed, using its revision."""
-    return complete(
-        UUID(task_id), Result(result=result, revision=revision, generation=generation), caller.get()
-    )
+    return _native_task("complete", dict(task_id=str(UUID(task_id)), result=result, revision=revision, generation=generation))
 
 
 @server.tool()
@@ -354,9 +362,11 @@ class PairedMCP:
         except HTTPException as e:
             return await JSONResponse({"detail": e.detail}, status_code=e.status_code)(scope, receive, send)
         marker = caller.set(user)
+        credential = _bearer.set(token)
         try:
             await transport(scope, receive, send)
         finally:
+            _bearer.reset(credential)
             caller.reset(marker)
 
 

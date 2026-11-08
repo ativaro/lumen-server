@@ -65,9 +65,9 @@ async fn execute(db: &Database, input: Input) -> Result<Value, ApiError> {
         }
         let (mut tx, task) = current(db, &input, false).await?;
         let destination = crate::photo_publish::owner(&task)?.sql();
-        let rows:Vec<Json<Value>>=sqlx::query_scalar("WITH source AS (SELECT lumen_data_destinations() AS owner) SELECT jsonb_build_object('id',id,'title',title,'state',state,'kind',kind,'created',created,'updated',updated) FROM tasks WHERE NOT dismissed AND data_owner IN (SELECT owner FROM source WHERE NOT EXISTS (SELECT 1 FROM lumen_data_members($1::text::lumen_data_owner) recipient WHERE NOT EXISTS (SELECT 1 FROM lumen_data_members(source.owner) allowed WHERE allowed.user_id=recipient.user_id))) ORDER BY created DESC LIMIT 50").bind(destination).fetch_all(tx.connection()).await?;
+        let result = recent(&mut tx, &destination).await?;
         tx.commit().await?;
-        return Ok(json!(rows.into_iter().map(|r| r.0).collect::<Vec<_>>()));
+        return Ok(result);
     }
     if input.name != "lumen_wait" || input.arguments.as_object().is_none_or(|v| v.len() != 1) {
         return Err(invalid());
@@ -87,6 +87,14 @@ async fn execute(db: &Database, input: Input) -> Result<Value, ApiError> {
         tokio::time::sleep(Duration::from_secs_f64((seconds - elapsed).min(0.25))).await;
     }
 }
+pub(crate) async fn recent(
+    tx: &mut RequestTransaction,
+    destination: &str,
+) -> Result<Value, ApiError> {
+    let rows: Vec<Json<Value>> = sqlx::query_scalar("WITH source AS (SELECT lumen_data_destinations() AS owner) SELECT jsonb_build_object('id',id,'title',title,'state',state,'kind',kind,'created',created,'updated',updated) FROM tasks WHERE NOT dismissed AND data_owner IN (SELECT owner FROM source WHERE NOT EXISTS (SELECT 1 FROM lumen_data_members($1::text::lumen_data_owner) recipient WHERE NOT EXISTS (SELECT 1 FROM lumen_data_members(source.owner) allowed WHERE allowed.user_id=recipient.user_id))) ORDER BY created DESC LIMIT 50").bind(destination).fetch_all(tx.connection()).await?;
+    Ok(json!(rows.into_iter().map(|r| r.0).collect::<Vec<_>>()))
+}
+
 pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::KILL))?;
     let mut raw = vec![];

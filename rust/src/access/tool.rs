@@ -54,7 +54,8 @@ impl Database {
         } else {
             matches!(
                 name.as_str(),
-                "lumen_files_search"
+                "lumen_tasks_list"
+                    | "lumen_files_search"
                     | "lumen_drive_search"
                     | "lumen_files_versions"
                     | "lumen_drive_folders"
@@ -355,6 +356,7 @@ impl ToolCall {
 
 fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static str]), ApiError> {
     Ok(match tool {
+        "lumen_tasks_list" => ("tasks", false, &["tasks"]),
         "lumen_observations_list"
         | "lumen_observation_read"
         | "lumen_observation_propose"

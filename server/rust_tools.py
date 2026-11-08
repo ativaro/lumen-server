@@ -17,7 +17,7 @@ def execute(task, name, arguments, call_id, *, observation_guard=None):
     from .desktop_app_tasks import lock
     from .service_tasks import guard
 
-    if name in ("lumen_wait", "lumen_tasks_list", "lumen_conversation_read"):
+    if task.get("id") and name in ("lumen_wait", "lumen_tasks_list", "lumen_conversation_read"):
         return _run(name, dict(parent=os.getpid(), name=name, task=str(task['id']), generation=task['generation'],
                     device=str(task['tool_device_id']) if task.get('tool_device_id') else None,
                     arguments=arguments), mode="task-context")
@@ -172,7 +172,7 @@ def _run(name, invocation, *, mode="tool"):
         if "LUMEN_SOURCE_ROOTS" in os.environ:
             env["LUMEN_SOURCE_ROOTS"] = os.environ["LUMEN_SOURCE_ROOTS"]
     encoded = json.dumps(invocation).encode()
-    if len(encoded) > (8 * 1024 * 1024 if mode == "compose-pdf" else 1024 * 1024 if mode in ("photo-publish", "document-read") else 256 * 1024 if mode == "text-transform" else 256 * 1024 if mode == "tool" and name in ("lumen_project_create", "lumen_project_update", "lumen_project_task_update", "lumen_project_watch_propose") else 8192):
+    if len(encoded) > (8 * 1024 * 1024 if mode == "compose-pdf" else 256 * 1024 if mode == "paired-tasks" else 1024 * 1024 if mode in ("photo-publish", "document-read") else 256 * 1024 if mode == "text-transform" else 256 * 1024 if mode == "tool" and name in ("lumen_project_create", "lumen_project_update", "lumen_project_task_update", "lumen_project_watch_propose") else 8192):
         raise HTTPException(422, "Ungültige Werkzeugparameter.")
     with tempfile.TemporaryFile() as output, (tempfile.TemporaryFile() if mode == "photo-publish" else nullcontext()) as diagnostics:
         subprocess.run(
@@ -182,14 +182,14 @@ def _run(name, invocation, *, mode="tool"):
             stderr=diagnostics if diagnostics is not None else subprocess.DEVNULL,
             env=env,
             check=True,
-            timeout=40 if mode == "task-context" else None if mode == "photo-import" else 420 if mode in ("pdf-export", "compose-pdf") else 275 if mode in ("document-index", "document-read") else 260 if name == "lumen_drive_copy" or mode == "photo-publish" else 20,
+            timeout=40 if mode in ("task-context", "paired-tasks") else None if mode == "photo-import" else 420 if mode in ("pdf-export", "compose-pdf") else 275 if mode in ("document-index", "document-read") else 260 if name == "lumen_drive_copy" or mode == "photo-publish" else 20,
         )
         if diagnostics is not None:
             diagnostics.seek(0)
             _photo_diagnostics(diagnostics.read(16385), invocation.get("task"))
         output.seek(0)
         # 1,000 marks, two 4,000-character fields, including JSON control-character escaping.
-        limit = 52 * 1024 * 1024 if name == "lumen_reader_marks" else 4 * 1024 * 1024 + 4096 if mode == "compose-pdf" else 2 * 1024 * 1024 if name in ("lumen_notes_propose_edit", "lumen_notes_propose_connections") else 1024 * 1024
+        limit = 2 * 1024 * 1024 if mode == "paired-tasks" else 52 * 1024 * 1024 if name == "lumen_reader_marks" else 4 * 1024 * 1024 + 4096 if mode == "compose-pdf" else 2 * 1024 * 1024 if name in ("lumen_notes_propose_edit", "lumen_notes_propose_connections") else 1024 * 1024
         raw = output.read(limit + 1)
     if len(raw) > limit:
         raise RuntimeError("Native tool response exceeds its bound")

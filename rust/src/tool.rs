@@ -171,6 +171,11 @@ async fn execute_with(
         ));
     }
     let result = match call.name.as_str() {
+        "lumen_tasks_list" => {
+            empty(&call.arguments)?;
+            let destination = call.destination.clone();
+            crate::task_context::recent(&mut call.request, &destination).await?
+        }
         "lumen_project_task_update"
         | "lumen_project_task_remind"
         | "lumen_project_task_archive"

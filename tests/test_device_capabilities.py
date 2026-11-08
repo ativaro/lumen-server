@@ -34,6 +34,7 @@ def test_device_rights_are_independent_and_revoked_live():
     from server.devices import token_user
 
     marker = mcp.caller.set(token_user(pair["token"]))
+    credential = mcp._bearer.set(pair["token"])
     try:
         assert mcp.lumen_server_cancel(task["id"])["state"] == "cancelled"
         owner.put(endpoint, json={"capabilities": []})
@@ -44,6 +45,7 @@ def test_device_rights_are_independent_and_revoked_live():
             mcp.lumen_server_task(task["id"])
         assert denied.value.status_code == 403
     finally:
+        mcp._bearer.reset(credential)
         mcp.caller.reset(marker)
     assert native.get("/bridge/tasks/" + task["id"]).status_code == 403
     assert native.post("/bridge/backup-complete").status_code == 403

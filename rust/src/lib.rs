@@ -176,4 +176,5 @@ mod tool_proxy;
 
 mod context_api;
 
+pub mod paired_tasks;
 pub mod task_context;
