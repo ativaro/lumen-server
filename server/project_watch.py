@@ -8,7 +8,7 @@ from typing import Annotated, Literal
 from uuid import UUID, uuid4, uuid5
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 from psycopg.types.json import Jsonb
 
 from .auth import current_user
@@ -568,7 +568,7 @@ class Evaluation(BaseModel):
     model_config = ConfigDict(extra="forbid")
     summary: str = Field(max_length=16000)
     findings: list[Suggestion] = Field(max_length=5)
-    next_review_at: ReviewTime | None = None
+    next_review_at: datetime | None = None
 
 
 class ChangeReview(Evaluation):
@@ -596,14 +596,15 @@ def review_change(task, observed, sources, check, respond):
     for attempt in range(2):
         try:
             check()
-            decision = ChangeReview.model_validate_json(respond(request, context, check, None))
-            if not (decision.new_attention_reason or '').strip():
-                active = {item['key'] for item in observed['previous_feedback'] if item['active']}
-                decision.findings = [item for item in decision.findings if item.key in active]
-            result = decision.model_dump_json(exclude={'new_preparation_reason','new_attention_reason'})
-            parse(result, sources)
-            return result, (decision.new_preparation_reason or '').strip() if decision.findings else None
-        except (StructuredResponseError, ValidationError, InvalidEvidence):
+            from .rust_tools import _run
+            decision = _run('observation-result', dict(operation='review',
+                raw=respond(request, context, check, None), sources=_result_sources(sources),
+                feedback=[dict(key=item['key'], active=item['active']) for item in observed['previous_feedback']]),
+                mode='observation-result')
+            return json.dumps(decision['evaluation']), decision['new_preparation_reason']
+        except (StructuredResponseError, HTTPException) as error:
+            if isinstance(error, HTTPException) and error.status_code != 422:
+                raise
             if attempt:
                 raise
             request['prompt'] += " Use the required schema and cite only exact current evidence."
@@ -645,28 +646,23 @@ def instruction(*, preparing=False):
     )
 
 
+def _result_sources(sources):
+    return [dict(id=str(row['id']), kind=row.get('kind', 'note'), revision=row['revision'],
+                 body=row['body'], anchor_id=str(row['anchor_id']) if row.get('anchor_id') else None,
+                 connection_id=str(row['connection_id']) if row.get('connection_id') else None)
+            for row in sources]
+
+
 def parse(text, sources):
+    from .rust_tools import _run
     try:
-        result = Evaluation.model_validate(json.loads(text))
-        by_id = {(n.get("kind", "note"), str(n["id"])): n for n in sources}
-        if len({f.key for f in result.findings}) != len(result.findings):
-            raise ValueError()
-        for item in result.findings:
-            if not any(item.key.startswith(str(by_id.get((e.kind, str(e.id)), {}).get('anchor_id', e.id)) + ":") for e in item.evidence):
-                raise ValueError()
-            for source in item.evidence:
-                original = by_id.get((source.kind, str(source.id)))
-                if not original or source.revision != original["revision"] or source.quote not in original["body"]:
-                    raise ValueError()
-                if source.kind == 'mcp':
-                    source.connection_id = UUID(original['connection_id'])
-                elif source.connection_id is not None:
-                    raise ValueError()
-        return result
-    except (ValueError, TypeError):
-        raise InvalidEvidence(
-            "Die Projektprüfung enthält keine gültigen Quellenbelege. Es wurde kein Vorschlag veröffentlicht."
-        ) from None
+        value = _run('observation-result', dict(operation='evaluate', raw=text,
+                    sources=_result_sources(sources)), mode='observation-result')
+        return Evaluation.model_validate(value)
+    except HTTPException as error:
+        if error.status_code != 422:
+            raise
+        raise InvalidEvidence(error.detail) from None
 
 
 def lock_sources(db, task, routine):
