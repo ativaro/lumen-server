@@ -31,13 +31,17 @@ struct Intent {
     parent_id: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     persona_choice: Option<String>,
+    #[serde(default)]
+    context_ids: Vec<Uuid>,
+    #[serde(default)]
+    attachments: Vec<crate::task_sources::Source>,
 }
 fn assistant() -> String {
     "assistant".into()
 }
 
 impl Intent {
-    fn validate(&self) -> Result<(), ApiError> {
+    fn validate(&mut self) -> Result<(), ApiError> {
         if !(1..=20000).contains(&self.prompt.chars().count())
             || !(1..=128).contains(&self.idempotency_key.chars().count())
             || !matches!(
@@ -50,15 +54,25 @@ impl Intent {
                     "" | "guide" | "professional" | "companion" | "challenger" | "maker" | "kate"
                 )
             })
+            || self.context_ids.len() > 20
+            || self.attachments.len() > 20
         {
             return Err(invalid());
+        }
+        for reference in &mut self.attachments {
+            reference.normalize()?;
         }
         Ok(())
     }
     fn fingerprint(&self, owner: &Owner, legacy: Option<Uuid>) -> Result<String, ApiError> {
         let mut value = serde_json::to_value(self).map_err(|_| invalid())?;
         value["target"] = json!("server");
-        value["context_ids"] = json!([]);
+        if self.attachments.is_empty() {
+            value
+                .as_object_mut()
+                .ok_or_else(invalid)?
+                .remove("attachments");
+        }
         if let Some(legacy) = legacy {
             // Previously approved immutable receipt preimages retain their original field name.
             value["workspace_id"] = json!(legacy);
@@ -137,6 +151,17 @@ async fn submit(
         return Ok(id);
     }
     crate::translate::limits(tx, &owner).await?;
+    let attachments = tokio::time::timeout(
+        std::time::Duration::from_secs(14),
+        crate::task_sources::prepare(tx, &intent.attachments, &intent.context_ids, &owner, origin),
+    )
+    .await
+    .map_err(|_| {
+        ApiError(
+            StatusCode::GATEWAY_TIMEOUT,
+            "Das Lesen dieser Auswahl dauert zu lange. Bitte weniger Quellen auswählen.",
+        )
+    })??;
     let id = Uuid::new_v4();
     let mut conversation = id;
     let mut persona = intent.persona_choice.clone().unwrap_or_default();
@@ -172,10 +197,12 @@ async fn submit(
         }
     }
     let hash = intent.fingerprint(&owner, None)?;
-    sqlx::query("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,target,context_ids,idempotency_key,request_hash,parent_id,conversation_id,attachments,service_refs,speech_language,persona_choice,tools_enabled,tool_device_id,photo_background,dismissed) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,$6,'server','[]',$7,$8,$9,$10,'[]','[]','auto',$11,$12,$13,false,false)")
+    sqlx::query("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,target,context_ids,idempotency_key,request_hash,parent_id,conversation_id,attachments,service_refs,speech_language,persona_choice,tools_enabled,tool_device_id,photo_background,dismissed) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,$6,'server',$14,$7,$8,$9,$10,$15,'[]','auto',$11,$12,$13,false,false)")
         .bind(id).bind(owner.sql()).bind(actor).bind(intent.prompt.chars().take(100).collect::<String>()).bind(&intent.prompt).bind(&intent.kind)
         .bind(&intent.idempotency_key).bind(hash).bind(intent.parent_id).bind(conversation).bind(persona).bind(intent.kind=="assistant").bind(task_read::device(tx))
+        .bind(sqlx::types::Json(&intent.context_ids)).bind(sqlx::types::Json(attachments))
         .execute(tx.connection()).await?;
+    task_read::audio_sources(tx, id).await?;
     sqlx::query("INSERT INTO outbox(task_id) VALUES($1)")
         .bind(id)
         .execute(tx.connection())
@@ -197,7 +224,7 @@ pub(crate) async fn create(
         "tasks",
     )
     .await?;
-    let intent: Intent = serde_json::from_value(value).map_err(|_| invalid())?;
+    let mut intent: Intent = serde_json::from_value(value).map_err(|_| invalid())?;
     intent.validate()?;
     drop(slot);
     let mut tx = db

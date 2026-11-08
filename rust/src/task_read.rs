@@ -346,7 +346,7 @@ pub(crate) async fn result_area(
         .map_err(|e| policy(e, DENIED))
 }
 
-async fn audience(
+pub(crate) async fn audience(
     request: &mut RequestTransaction,
     source: &str,
     destination: &str,

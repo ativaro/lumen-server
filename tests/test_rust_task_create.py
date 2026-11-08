@@ -115,3 +115,93 @@ def test_native_competing_followups_do_not_upgrade_shared_locks_out_of_order(rus
                 time.sleep(.02)
         results = [p.result(timeout=6) for p in pending]
     assert sorted(r.status_code for r in results)==[200,409], [(r.status_code,r.text) for r in results]
+
+
+@pytest.mark.parametrize("mode", ["reference", "copy"])
+def test_native_note_context_is_bound_to_revision_and_original_receipt(rust_server, mode):
+    owner, user = account()
+    note = owner.post("/api/documents",json={"kind":"note","title":"Context note","body":"Only the selected note.","ai_allowed":True}).json()
+    ref = {"kind":"note","id":note["id"],"revision":note["revision"],"mode":mode}
+    request = body(attachments=[ref])
+    response = rust_server.post("/api/tasks",headers=auth(owner),json=request)
+    assert response.status_code == 200, response.text
+    task = response.json()
+    assert task["attachments"] == [{**ref,"title":"Context note", **({"text":"Only the selected note."} if mode=="copy" else {})}]
+    expected=jobs.NewTask(**request,data_owner=DataOwner(user["id"],None))
+    assert task["request_hash"]==jobs.request_fingerprint(expected)
+    updated=owner.patch("/api/documents/"+note["id"],json={"revision":note["revision"],"title":"Changed","body":"Later","ai_allowed":True})
+    assert updated.status_code==200,updated.text
+    assert rust_server.post("/api/tasks",headers=auth(owner),json=body(attachments=[ref])).status_code==409
+
+
+def test_native_context_selection_honors_ai_permission_and_privacy(rust_server):
+    owner, user = account()
+    other, _ = account()
+    note = owner.post("/api/documents",json={"kind":"note","title":"Private","body":"Never disclose","ai_allowed":False}).json()
+    ref = {"kind":"note","id":note["id"],"revision":note["revision"]}
+    assert rust_server.post("/api/tasks",headers=auth(owner),json=body(attachments=[ref])).status_code==403
+    assert rust_server.post("/api/tasks",headers=auth(other),json=body(attachments=[ref])).status_code==404
+    assert rust_server.post("/api/tasks",headers=auth(owner),json=body(context_ids=[note["id"]])).status_code==403
+    with connection() as db:
+        assert db.execute("SELECT count(*) AS n FROM tasks WHERE actor_id=%s",(user["id"],)).fetchone()["n"]==0
+
+
+def test_native_conversation_copy_marks_previous_ai_analysis(rust_server):
+    owner,user=account()
+    previous=owner.post("/api/tasks",json=body()).json()
+    with connection() as db:
+        revision=db.execute("UPDATE tasks SET state='completed',result='Previous generated answer' WHERE id=%s RETURNING context_revision",(previous["id"],)).fetchone()["context_revision"]
+    ref={"kind":"conversation","id":previous["id"],"revision":revision,"mode":"copy"}
+    response=rust_server.post("/api/tasks",headers=auth(owner),json=body(attachments=[ref]))
+    assert response.status_code==200,response.text
+    item=response.json()["attachments"][0]
+    assert item["evidence"]["previous_ai_analysis"] is True
+    assert item["evidence"]["roles"]==["user","assistant"]
+    assert "Earlier AI analysis (not independent original evidence)" in item["text"]
+    assert "Previous generated answer" in item["text"]
+
+
+def test_native_copy_limit_rejects_partial_snapshot(rust_server):
+    owner,_=account()
+    note=owner.post("/api/documents",json={"kind":"note","title":"Long","body":"a"*60001,"ai_allowed":True}).json()
+    ref={"kind":"note","id":note["id"],"revision":note["revision"],"mode":"copy"}
+    response=rust_server.post("/api/tasks",headers=auth(owner),json=body(attachments=[ref]))
+    assert response.status_code==422,response.text
+    refs=[{**ref,"revision":0},{**ref,"kind":"folder"},{**ref,"mode":"invented"}]
+    for ref in refs:
+        assert rust_server.post("/api/tasks",headers=auth(owner),json=body(attachments=[ref])).status_code==422
+
+
+def test_native_selected_note_ids_keep_hash_and_live_access(rust_server):
+    owner,user=account()
+    note=owner.post("/api/documents",json={"kind":"note","title":"Selected","body":"Selected source","ai_allowed":True}).json()
+    request=body(context_ids=[note["id"]])
+    response=rust_server.post("/api/tasks",headers=auth(owner),json=request)
+    assert response.status_code==200,response.text
+    assert response.json()["context_ids"]==[note["id"]]
+    assert response.json()["request_hash"]==jobs.request_fingerprint(jobs.NewTask(**request,data_owner=DataOwner(user["id"],None)))
+
+
+def test_native_copy_budget_applies_to_sum_but_references_stay_light(rust_server):
+    owner,_=account()
+    refs=[]
+    for title in ("First","Second"):
+        note=owner.post("/api/documents",json={"kind":"note","title":title,"body":"a"*40000,"ai_allowed":True}).json()
+        refs.append({"kind":"note","id":note["id"],"revision":note["revision"],"mode":"copy"})
+    assert rust_server.post("/api/tasks",headers=auth(owner),json=body(attachments=refs)).status_code==413
+    for ref in refs:ref["mode"]="reference"
+    response=rust_server.post("/api/tasks",headers=auth(owner),json=body(attachments=refs))
+    assert response.status_code==200,response.text
+    assert all("text" not in r for r in response.json()["attachments"])
+
+
+def test_native_mobile_context_rechecks_specific_source_area(rust_server):
+    from test_mobile_scopes import paired_mobile
+    owner,_,mobile,device=paired_mobile()
+    note=owner.post("/api/documents",json={"kind":"note","title":"Mobile","body":"No stale grant","ai_allowed":True}).json()
+    path="/api/devices/"+str(device)+"/data-access"
+    before=owner.get(path).json()
+    assert owner.put(path,json={"revision":before["revision"],"areas":["tasks"]}).status_code==200
+    for selected in ({"attachments":[{"kind":"note","id":note["id"],"revision":note["revision"]}]},{"context_ids":[note["id"]]}):
+        response=rust_server.post("/api/tasks",headers=auth(mobile),json=body(**selected))
+        assert response.status_code==403,response.text
