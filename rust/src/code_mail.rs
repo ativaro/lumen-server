@@ -1,0 +1,267 @@
+//! Mail workflow effects retain the original private reference and draft boundary.
+use crate::{
+    access::RequestTransaction,
+    api::{ApiError, invalid},
+};
+use axum::http::StatusCode;
+use caseless::Caseless;
+use serde_json::{Value, json};
+use sqlx::types::Json;
+use uuid::Uuid;
+
+pub(crate) fn validate(value: &Value) -> Result<&str, ApiError> {
+    let action = value["action"].as_str().ok_or_else(invalid)?;
+    let fields: &[&str] = match action {
+        "move" => &["action", "folder"],
+        "label" => &["action", "label"],
+        "snooze" => &["action", "minutes"],
+        "project" => &["action", "project_id", "revision"],
+        "important" | "read" | "unread" | "reply" | "attachments" => &["action"],
+        _ => return Err(invalid()),
+    };
+    if value
+        .as_object()
+        .is_none_or(|v| v.len() != fields.len() || fields.iter().any(|key| !v.contains_key(*key)))
+    {
+        return Err(invalid());
+    }
+    match action {
+        "label" => {
+            let label = value["label"].as_str().ok_or_else(invalid)?;
+            if label.trim().is_empty()
+                || label.chars().count() > 100
+                || label.chars().any(char::is_control)
+            {
+                return Err(invalid());
+            }
+        }
+        "snooze"
+            if value["minutes"]
+                .as_i64()
+                .is_none_or(|v| !(1..=43200).contains(&v)) =>
+        {
+            return Err(invalid());
+        }
+        "move" => {
+            crate::mail_transport::mailbox_name(value["folder"].as_str().ok_or_else(invalid)?)?;
+        }
+        "project" => {
+            value["project_id"]
+                .as_str()
+                .and_then(|v| v.parse::<Uuid>().ok())
+                .ok_or_else(invalid)?;
+            if value["revision"].as_i64().is_none_or(|v| v < 1) {
+                return Err(invalid());
+            }
+        }
+        _ => {}
+    }
+    Ok(action)
+}
+fn recipients(raw: &str, own: &str) -> Result<Vec<String>, ApiError> {
+    if raw.chars().any(char::is_control) || raw.len() > 12000 {
+        return Err(invalid());
+    }
+    let raw = format!("To: {raw}\r\n\r\n");
+    let parsed = mail_parser::MessageParser::new()
+        .parse(raw.as_bytes())
+        .ok_or_else(invalid)?;
+    let mut result = Vec::new();
+    if let Some(list) = parsed.to() {
+        for address in list.mailboxes().filter_map(|v| v.address()) {
+            if valid_address(address)
+                && !address.eq_ignore_ascii_case(own)
+                && !result
+                    .iter()
+                    .any(|v: &String| v.eq_ignore_ascii_case(address))
+            {
+                result.push(address.to_owned());
+            }
+        }
+    }
+    if result.len() > 100 {
+        return Err(invalid());
+    }
+    Ok(result)
+}
+pub(crate) async fn perform(
+    tx: &mut RequestTransaction,
+    run: &mut Value,
+    node: &Value,
+    previous: &Value,
+) -> Result<Value, ApiError> {
+    let config = crate::code_plan::config(node)?;
+    let action = validate(&config)?.to_owned();
+    let id = run["value"]["remote_proof"]["message_id"]
+        .as_str()
+        .and_then(|v| v.parse::<Uuid>().ok())
+        .ok_or(ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Eine tatsächlich eingegangene Mail als Quelle auswählen.",
+        ))?;
+    let row: Json<Value> =
+        sqlx::query_scalar("SELECT to_jsonb(m) FROM inbox_message_states m WHERE id=$1")
+            .bind(id)
+            .fetch_optional(tx.connection())
+            .await?
+            .ok_or(ApiError(
+                StatusCode::NOT_FOUND,
+                "Originalnachricht nicht gefunden.",
+            ))?;
+    let account = row.0["account_id"]
+        .as_str()
+        .and_then(|v| v.parse::<Uuid>().ok())
+        .ok_or_else(invalid)?;
+    let (account, _, _) = crate::mail_folders::state(tx, account).await?;
+    let row: Json<Value> =
+        sqlx::query_scalar("SELECT to_jsonb(m) FROM inbox_message_states m WHERE id=$1 FOR UPDATE")
+            .bind(id)
+            .fetch_one(tx.connection())
+            .await?;
+    let token = crate::code_flow::token(run, node)?;
+    let effect = match action.as_str() {
+        "label" => {
+            let mut labels = row.0["metadata"]["labels"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let label = json!(config["label"].as_str().ok_or_else(invalid)?.trim());
+            if !labels.contains(&label) {
+                labels.push(label);
+            }
+            if labels.len() > 20 {
+                return Err(invalid());
+            }
+            let mut folded = std::collections::HashSet::new();
+            for label in &labels {
+                if !folded.insert(
+                    label
+                        .as_str()
+                        .ok_or_else(invalid)?
+                        .chars()
+                        .default_case_fold()
+                        .collect::<String>(),
+                ) {
+                    return Err(invalid());
+                }
+            }
+            sqlx::query("UPDATE inbox_message_states SET metadata=metadata||$2,revision=revision+1,updated=now() WHERE id=$1").bind(id).bind(Json(json!({"labels":labels}))).execute(tx.connection()).await?;
+            json!({"id":id,"action":action})
+        }
+        "snooze" => {
+            sqlx::query("UPDATE inbox_message_states SET snoozed_until=now()+$2*interval '1 minute',revision=revision+1,updated=now() WHERE id=$1").bind(id).bind(config["minutes"].as_i64().ok_or_else(invalid)? as f64).execute(tx.connection()).await?;
+            json!({"id":id,"action":action})
+        }
+        "reply" => {
+            let body = previous["text"].as_str().unwrap_or("");
+            if body.chars().count() > 60000 || body.contains('\0') {
+                return Err(invalid());
+            }
+            let headers = &row.0["metadata"];
+            let raw = headers["reply_to"]
+                .as_str()
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| headers["sender"].as_str().unwrap_or(""));
+            let recipients = recipients(raw, account["address"].as_str().ok_or_else(invalid)?)?;
+            let subject = format!("Re: {}", headers["subject"].as_str().unwrap_or(""))
+                .chars()
+                .take(200)
+                .collect::<String>();
+            if subject.contains(['\r', '\n', '\0']) {
+                return Err(invalid());
+            }
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+                .bind(format!("mail:{}", tx.session.id))
+                .execute(tx.connection())
+                .await?;
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM mail_drafts WHERE created>now()-interval '1 day'",
+            )
+            .fetch_one(tx.connection())
+            .await?;
+            if count >= 100 {
+                return Err(ApiError(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "Maximal 100 Entwürfe pro Tag.",
+                ));
+            }
+            let mut details = json!({"source_id":id,"forwarded":null,"attachments":[],"attachment_sources":{},"image_types":{},"inline_images":{},"cc":[],"bcc":[],"body_html":null,"recipient_text":null,"recipients_valid":true,"sender_name":account["preferences"]["sender_name"].as_str().unwrap_or("")});
+            let message = headers["message_id"].as_str().unwrap_or("");
+            if valid_message_id(message) {
+                let refs = headers["references"]
+                    .as_str()
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .filter(|v| valid_message_id(v))
+                    .collect::<Vec<_>>();
+                let first = refs.len().saturating_sub(19);
+                details["in_reply_to"] = json!(message);
+                details["references"] = json!([&refs[first..], &[message]].concat().join(" "));
+            }
+            sqlx::query("INSERT INTO mail_drafts(id,user_id,data_owner,account_id,recipients,subject,body,details) SELECT $1,lumen_uid(),a.data_owner,a.id,$3,$4,$5,$6 FROM mail_accounts a WHERE a.id=$2 AND NOT a.revoked").bind(token).bind(account["id"].as_str().and_then(|v|v.parse::<Uuid>().ok()).ok_or_else(invalid)?).bind(Json(json!(recipients))).bind(subject).bind(body).bind(Json(details)).execute(tx.connection()).await?;
+            json!({"id":token,"action":action,"state":"pending"})
+        }
+        _ => return Err(invalid()),
+    };
+    let mut output = previous.clone();
+    output["effect"] = effect;
+    output["effect"]["kind"] = json!("mail_action");
+    Ok(output)
+}
+fn valid_message_id(value: &str) -> bool {
+    value.len() <= 902
+        && value.starts_with('<')
+        && value.ends_with('>')
+        && value.len() > 2
+        && !value[1..value.len() - 1]
+            .chars()
+            .any(|v| v.is_control() || v.is_whitespace() || v == '<' || v == '>')
+}
+
+fn valid_address(value: &str) -> bool {
+    if value.len() > 254
+        || value
+            .bytes()
+            .any(|v| !(33..=126).contains(&v) || b"<>,;:\"\\".contains(&v))
+    {
+        return false;
+    }
+    let Some((name, host)) = value.split_once('@') else {
+        return false;
+    };
+    !name.is_empty()
+        && !host.contains('@')
+        && host
+            .split_once('.')
+            .is_some_and(|(a, b)| !a.is_empty() && !b.is_empty())
+}
+pub(crate) fn folder_label(value: &str) -> Result<String, ApiError> {
+    let name = crate::mail_transport::mailbox_name(value)?;
+    serde_json::to_string(&name).map_err(|_| invalid())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reply_addresses_preserve_groups_and_reject_header_injection() {
+        assert_eq!(
+            recipients(
+                "Group: Me <me@example.test>, Other <other@example.test>;",
+                "ME@example.test"
+            )
+            .ok(),
+            Some(vec!["other@example.test".into()])
+        );
+        assert!(
+            recipients(
+                "a@example.test\r\nBcc: other@example.test",
+                "own@example.test"
+            )
+            .is_err()
+        );
+        assert!(!valid_address("unicode☀@example.test"));
+        assert!(!valid_address("address@localhost"));
+        assert!(!valid_message_id("<bad\u{1}id>"));
+    }
+}

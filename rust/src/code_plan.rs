@@ -147,6 +147,24 @@ pub(crate) async fn labels_with_contents(
                 };
                 crate::code_context::label(contents)?
             }
+            "manual" if plan["version"] == 3 && config(node)?["trigger"]["kind"] == "message" => {
+                let source = config(node)?;
+                principal.area(tx, "inbox").await?;
+                let id = source["trigger"]["account_id"]
+                    .as_str()
+                    .and_then(|v| v.parse::<Uuid>().ok())
+                    .ok_or_else(invalid)?;
+                let (row, _, _) = crate::mail_folders::state(tx, id).await?;
+                let folder = crate::code_mail::folder_label(
+                    source["trigger"]["mailbox"].as_str().ok_or_else(invalid)?,
+                )?;
+                format!(
+                    "{} · {} · {}",
+                    row["title"].as_str().ok_or_else(invalid)?,
+                    folder,
+                    source["trigger"]["sample"]["uid"]
+                )
+            }
             "manual" if plan["version"] == 3 && config(node)?["kind"] == "project" => {
                 project_label(tx, &config(node)?, principal, false).await?
             }
@@ -156,6 +174,55 @@ pub(crate) async fn labels_with_contents(
             }
             "read_file" => {
                 source_label(tx, &config(node)?, principal, plan["version"] == 3).await?
+            }
+            "mail_action" => {
+                let value = config(node)?;
+                principal.area(tx, "inbox").await?;
+                let action = crate::code_mail::validate(&value)?;
+                if config(&plan["nodes"][0])?["trigger"]["kind"] != "message" {
+                    return Err(invalid());
+                }
+                if action == "attachments" {
+                    principal.area(tx, "drive").await?;
+                }
+                let name = match action {
+                    "move" => "In Ordner verschieben",
+                    "label" => "Label hinzufügen",
+                    "important" => "Wichtig markieren",
+                    "read" => "Als gelesen markieren",
+                    "unread" => "Als ungelesen markieren",
+                    "snooze" => "Später vorlegen",
+                    "reply" => "Antwortentwurf vorbereiten",
+                    "attachments" => "Anhänge in Drive ablegen",
+                    "project" => "Im Projekt verknüpfen",
+                    _ => return Err(invalid()),
+                };
+                match action {
+                    "label" => format!("{name} · {}", value["label"].as_str().ok_or_else(invalid)?),
+                    "snooze" => format!("{name} · {} min", value["minutes"]),
+                    "move" => format!(
+                        "{name} · {}",
+                        crate::code_mail::folder_label(
+                            value["folder"].as_str().ok_or_else(invalid)?
+                        )?
+                    ),
+                    "project" => {
+                        principal.area(tx, "projects").await?;
+                        let id = value["project_id"]
+                            .as_str()
+                            .and_then(|v| v.parse::<Uuid>().ok())
+                            .ok_or_else(invalid)?;
+                        let row = crate::project_collections::current(tx, id).await?;
+                        if row["revision"] != value["revision"]
+                            || !matches!(row["role"].as_str(), Some("manager" | "editor"))
+                            || row["archived"] == true
+                        {
+                            return Err(invalid());
+                        }
+                        format!("{name} · {}", row["title"].as_str().ok_or_else(invalid)?)
+                    }
+                    _ => name.into(),
+                }
             }
             "tool" => {
                 let row = tool(tx, &config(node)?).await?;

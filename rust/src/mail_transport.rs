@@ -433,7 +433,7 @@ pub(crate) async fn message(
     }).await.map_err(|_|unavailable())?
 }
 
-fn mailbox_name(identity: &str) -> Result<String, ApiError> {
+pub(crate) fn mailbox_name(identity: &str) -> Result<String, ApiError> {
     use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
     let invalid = || ApiError(StatusCode::BAD_REQUEST, "Ungültige Ordnerkennung.");
     if identity.is_empty() || identity.len() > 1400 {

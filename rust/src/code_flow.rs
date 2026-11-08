@@ -365,7 +365,7 @@ pub(crate) async fn advance(
     save(tx, run).await
 }
 
-fn token(run: &Value, node: &Value) -> Result<Uuid, ApiError> {
+pub(crate) fn token(run: &Value, node: &Value) -> Result<Uuid, ApiError> {
     let id = run["id"]
         .as_str()
         .and_then(|v| v.parse::<Uuid>().ok())

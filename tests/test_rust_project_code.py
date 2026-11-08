@@ -867,3 +867,37 @@ def test_native_typed_mail_reads_real_mime_and_retains_current_grant(imap_server
     public=rust_server.get(path,headers=auth(owner));assert public.status_code==200,public.text
     assert public.json()['run']['value']['redacted']
     with connection(user['id']) as db:assert not db.execute("SELECT 1 FROM documents WHERE title='Mail native result'").fetchone()
+
+
+@pytest.mark.parametrize('action',[{'action':'label','label':'Important source'},{'action':'snooze','minutes':30},{'action':'reply'}])
+def test_native_mail_flow_local_effects_keep_source_and_do_not_send(imap_server,rust_server,monkeypatch,tmp_path,action):
+    import json
+    from test_code_block_v3 import plan,node
+    from test_rust_mail_folders import mailbox
+    from test_rust_mail_body import mixed
+    mixed(imap_server);owner,user,cfg,_=mailbox(imap_server,monkeypatch,tmp_path)
+    project=collection(owner)['id'];item=task(owner,project)
+    source={'kind':'message','trigger':{'kind':'message','account_id':cfg['id'],'mailbox':'INBOX','sample':{'uid':1,'validity':'7'}}}
+    definition=plan(source,node('mail_action',action),node('notify'))
+    entry=owner.post('/api/code-library',json={'kind':'automation','title':'Mail effect','definition':{'flow':json.dumps(definition)}});entry.raise_for_status();entry=entry.json()
+    item=edit(owner,project,item,code_entry_id=entry['id'],code_revision=entry['revision']).json()
+    path=f'/api/project-collections/{project}/tasks/{item["id"]}/action'
+    expected=owner.get(path+'/preview');expected.raise_for_status()
+    preview=rust_server.get(path+'/preview',headers=auth(owner));assert preview.status_code==200,preview.text
+    assert preview.json()==expected.json()
+    response=rust_server.post(path,headers=auth(owner),json={'revision':item['revision'],'request_id':str(uuid4())});assert response.status_code==200,response.text
+    run=response.json()['run']
+    for _ in range(3):
+        response=rust_server.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'next'});assert response.status_code==200,response.text
+        run=response.json()['run'];assert run['state']!='failed',[v['error'] for v in run['value']['steps']]
+    assert run['state']=='completed'
+    with connection(user['id']) as db:
+        row=db.execute('SELECT * FROM inbox_message_states WHERE id=%s',(run['value']['remote_proof']['message_id'],)).fetchone()
+        assert row['folder']=='INBOX'
+        if action['action']=='label':assert row['metadata']['labels']==['Important source']
+        elif action['action']=='snooze':assert row['snoozed_until'] is not None
+        else:
+            drafts=db.execute('SELECT * FROM mail_drafts').fetchall();assert len(drafts)==1
+            assert drafts[0]['state']=='pending' and drafts[0]['recipients']==['sender@example.test']
+            assert 'Grüsse aus dem Testpostfach.' in drafts[0]['body']
+            assert drafts[0]['details']['source_id']==str(row['id'])
