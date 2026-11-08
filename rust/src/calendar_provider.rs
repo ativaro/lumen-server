@@ -1,4 +1,5 @@
-//! Bounded, same-origin Google Calendar and Microsoft Graph reads.
+//! Bounded, same-origin Google Calendar and Microsoft Graph transport.
+mod write;
 use crate::api::ApiError;
 use axum::http::StatusCode;
 use futures_util::StreamExt;
@@ -413,6 +414,34 @@ mod tests {
                     .unwrap_or_else(|_| panic!("provider events rejected"))
             ),
             fixture["events"]
+        );
+        for case in fixture["preparations"].as_array().unwrap() {
+            let value = client
+                .prepare(&case["values"])
+                .await
+                .unwrap_or_else(|_| panic!("provider preparation rejected"));
+            assert_eq!(value, case["expected"]);
+            assert!(matches!(
+                client
+                    .apply(&value)
+                    .await
+                    .unwrap_or_else(|_| panic!("provider write rejected")),
+                200 | 201
+            ));
+        }
+        for path in ["recurring", "invited"] {
+            let mut value = fixture["preparations"][1]["values"].clone();
+            value["path"] = json!(path);
+            assert!(client.prepare(&value).await.is_err());
+        }
+        let mut value = fixture["preparations"][1]["expected"].clone();
+        value["path"] = json!("rejected");
+        assert_eq!(
+            client
+                .apply(&value)
+                .await
+                .unwrap_or_else(|_| panic!("provider conflict rejected")),
+            412
         );
         for fault in [
             "redirect",

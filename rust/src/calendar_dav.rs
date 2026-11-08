@@ -10,6 +10,7 @@ use std::time::Duration;
 const DAV: &str = "DAV:";
 const CAL: &str = "urn:ietf:params:xml:ns:caldav";
 const LIMIT: usize = 4 * 1024 * 1024;
+mod write;
 fn invalid() -> ApiError {
     ApiError(
         StatusCode::BAD_GATEWAY,

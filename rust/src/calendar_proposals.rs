@@ -10,7 +10,7 @@ use axum::{
     extract::{Path, State},
     http::{HeaderMap, Method, StatusCode, Uri},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlJson;
@@ -135,6 +135,182 @@ pub(crate) async fn prepare_local(
         .bind(id).bind(owner.sql()).bind(calendar).bind(digest).bind(SqlJson(payload)).fetch_optional(tx.connection()).await?.ok_or(conflict)?;
     Ok(public(row.0))
 }
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct External {
+    id: Uuid,
+    account_id: Uuid,
+    source_id: Option<Uuid>,
+    calendar: String,
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    etag: String,
+    title: String,
+    start: Value,
+    end: Value,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    location: String,
+}
+impl External {
+    fn normalize(mut self) -> Result<Self, ApiError> {
+        let (start, _, first, day) = crate::calendar_series::occurrence(&self.start)?;
+        let (end, _, last, last_day) = crate::calendar_series::occurrence(&self.end)?;
+        if day != last_day
+            || last <= first
+            || self.calendar.is_empty()
+            || self.calendar.chars().count() > 2000
+            || self.path.chars().count() > 2000
+            || self.etag.chars().count() > 500
+            || self.title.is_empty()
+            || self.title.chars().count() > 500
+            || self.description.chars().count() > 12000
+            || self.location.chars().count() > 500
+            || [&self.title, &self.description, &self.location]
+                .iter()
+                .any(|s| s.contains('\0'))
+            || !self.path.is_empty()
+                && (!(self.etag.starts_with('"') || self.etag.starts_with("W/\""))
+                    || !self.etag.ends_with('"')
+                    || self.etag.chars().any(|c| c < ' ' || c == '\u{7f}'))
+        {
+            return Err(invalid());
+        }
+        self.start = start;
+        self.end = end;
+        Ok(self)
+    }
+}
+pub(crate) async fn propose_external(
+    State(db): State<Database>,
+    headers: HeaderMap,
+    uri: Uri,
+    Json(body): Json<External>,
+) -> Result<Json<Value>, ApiError> {
+    let body = body.normalize()?;
+    let raw = serde_json::to_value(&body).map_err(|_| invalid())?;
+    let digest = Sha256::digest(serde_json::to_vec(&body).map_err(|_| invalid())?)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    let mut tx = shared::begin(&db, &headers, &Method::POST, &uri).await?;
+    let (account, cfg, target) = crate::calendar_remote::state(&mut tx, body.account_id).await?;
+    if let Some(source) = body.source_id {
+        crate::inbox_messages::reference(&mut tx, source, false).await?;
+    }
+    lock(&mut tx).await?;
+    let old: Option<SqlJson<Value>> = sqlx::query_scalar(
+        "SELECT to_jsonb(p) FROM calendar_proposals p WHERE id=$1 AND user_id=lumen_uid()",
+    )
+    .bind(body.id)
+    .fetch_optional(tx.connection())
+    .await?;
+    if let Some(old) = old {
+        if old.0["request_hash"] != digest {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Diese Vorschlags-ID wurde bereits anders verwendet.",
+            ));
+        }
+        let value = public(old.0);
+        tx.commit().await?;
+        return Ok(Json(value));
+    }
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM calendar_proposals WHERE user_id=lumen_uid() AND created>now()-interval '1 day'").fetch_one(tx.connection()).await?;
+    if count >= 100 {
+        return Err(ApiError(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Maximal 100 Terminvorschläge pro Tag.",
+        ));
+    }
+    let token = if target.is_null() {
+        Some(crate::calendar_oauth::access_token(&mut tx, &account).await?)
+    } else {
+        None
+    };
+    let actor = tx.session.id;
+    tx.commit().await?;
+    let _slot = crate::calendar_remote::slot().await?;
+    let _guard = db
+        .source_read_guard("calendar", actor)
+        .await?
+        .ok_or(ApiError(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Eine Kalenderanfrage läuft bereits.",
+        ))?;
+    let mut payload = tokio::time::timeout(std::time::Duration::from_secs(35), async {
+        if let Some(token) = token {
+            crate::calendar_provider::Client::new(
+                account["provider"].as_str().ok_or_else(invalid)?,
+                token,
+            )
+            .await?
+            .prepare(&raw)
+            .await
+        } else {
+            crate::calendar_dav::Client::new(&target, &cfg)
+                .await?
+                .prepare(cfg["path"].as_str().ok_or_else(invalid)?, &raw)
+                .await
+        }
+    })
+    .await
+    .map_err(|_| {
+        ApiError(
+            StatusCode::GATEWAY_TIMEOUT,
+            "Der Kalender antwortet nicht rechtzeitig.",
+        )
+    })??;
+    let mut tx = shared::begin(&db, &headers, &Method::POST, &uri).await?;
+    let (current, _, destination) = crate::calendar_remote::state(&mut tx, body.account_id).await?;
+    if current["revision"] != account["revision"]
+        || current["config_cipher"] != account["config_cipher"]
+        || destination != target
+    {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Kalenderkonto inzwischen geändert. Erneut laden.",
+        ));
+    }
+    if let Some(source) = body.source_id {
+        crate::inbox_messages::reference(&mut tx, source, false).await?;
+        payload["source_id"] = json!(source);
+    }
+    payload["account_revision"] = current["revision"].clone();
+    lock(&mut tx).await?;
+    let old: Option<SqlJson<Value>> = sqlx::query_scalar(
+        "SELECT to_jsonb(p) FROM calendar_proposals p WHERE id=$1 AND user_id=lumen_uid()",
+    )
+    .bind(body.id)
+    .fetch_optional(tx.connection())
+    .await?;
+    if let Some(old) = old {
+        if old.0["request_hash"] != digest {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Diese Vorschlags-ID wurde bereits anders verwendet.",
+            ));
+        }
+        let value = public(old.0);
+        tx.commit().await?;
+        return Ok(Json(value));
+    }
+    let count:i64=sqlx::query_scalar("SELECT count(*) FROM calendar_proposals WHERE user_id=lumen_uid() AND created>now()-interval '1 day'").fetch_one(tx.connection()).await?;
+    if count >= 100 {
+        return Err(ApiError(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Maximal 100 Terminvorschläge pro Tag.",
+        ));
+    }
+    let row:SqlJson<Value>=sqlx::query_scalar("INSERT INTO calendar_proposals(id,user_id,data_owner,account_id,request_hash,payload) VALUES($1,lumen_uid(),$2::text::lumen_data_owner,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING to_jsonb(calendar_proposals)")
+        .bind(body.id).bind(crate::file_upload::Owner(actor,None).sql()).bind(body.account_id).bind(digest).bind(SqlJson(payload)).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::CONFLICT,"Diese Vorschlags-ID wurde bereits anders verwendet."))?;
+    let value = public(row.0);
+    tx.commit().await?;
+    Ok(Json(value))
+}
 pub(crate) async fn propose_local(
     State(db): State<Database>,
     Path(calendar): Path<Uuid>,
@@ -218,6 +394,16 @@ pub(crate) async fn approve(
     headers: HeaderMap,
     uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
+    crate::telemetry::owned_request(approve_action(db, id, headers, uri))
+        .await
+        .map(Json)
+}
+async fn approve_action(
+    db: Database,
+    id: Uuid,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Result<Value, ApiError> {
     let mut tx = shared::begin(&db, &headers, &Method::POST, &uri).await?;
     crate::inbox_metadata::lock(&mut tx).await?;
     let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(p) FROM calendar_proposals p WHERE id=$1 AND user_id=lumen_uid() AND state='pending' AND expires>now() FOR UPDATE")
@@ -228,6 +414,85 @@ pub(crate) async fn approve(
             "Dieser Vorschlag ist nicht mehr offen.",
         ))?
         .0;
+    if crate::drive_edit::id(&row, "native_calendar_id")?.is_none() {
+        let account_id = crate::drive_edit::id(&row, "account_id")?.ok_or_else(invalid)?;
+        let (account, cfg, target) = crate::calendar_remote::state(&mut tx, account_id).await?;
+        if row["payload"]
+            .get("account_revision")
+            .is_some_and(|v| *v != account["revision"])
+        {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Kalenderkonto inzwischen geändert. Erneut vorbereiten.",
+            ));
+        }
+        if let Some(source) = crate::drive_edit::id(&row["payload"], "source_id")? {
+            crate::inbox_messages::reference(&mut tx, source, false).await?;
+        }
+        let actor = tx.session.id;
+        let token = if target.is_null() {
+            Some(crate::calendar_oauth::access_token(&mut tx, &account).await?)
+        } else {
+            None
+        };
+        let _slot = crate::calendar_remote::slot().await?;
+        let _guard = db
+            .source_read_guard("calendar", actor)
+            .await?
+            .ok_or(ApiError(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Eine Kalenderanfrage läuft bereits.",
+            ))?;
+        sqlx::query("UPDATE calendar_proposals SET state='sending',started=now() WHERE id=$1")
+            .bind(id)
+            .execute(tx.connection())
+            .await?;
+        tx.commit().await?;
+        let effect = async {
+            let mut proof = shared::begin(&db, &headers, &Method::POST, &uri).await?;
+            sqlx::query("SET LOCAL idle_in_transaction_session_timeout='45s'")
+                .execute(proof.connection())
+                .await?;
+            let (current, _, destination) =
+                crate::calendar_remote::state(&mut proof, account_id).await?;
+            if current["revision"] != account["revision"]
+                || current["config_cipher"] != account["config_cipher"]
+                || destination != target
+            {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "Kalenderkonto inzwischen geändert. Erneut laden.",
+                ));
+            }
+            if let Some(source) = crate::drive_edit::id(&row["payload"], "source_id")? {
+                crate::inbox_messages::reference(&mut proof, source, false).await?;
+            }
+            let code = if let Some(token) = token {
+                crate::calendar_provider::Client::new(
+                    account["provider"].as_str().ok_or_else(invalid)?,
+                    token,
+                )
+                .await?
+                .apply(&row["payload"])
+                .await?
+            } else {
+                crate::calendar_dav::Client::new(&target, &cfg)
+                    .await?
+                    .apply(cfg["path"].as_str().ok_or_else(invalid)?, &row["payload"])
+                    .await?
+            };
+            proof.commit().await?;
+            Ok::<_, ApiError>(code)
+        };
+        let status = match tokio::time::timeout(std::time::Duration::from_secs(35), effect).await {
+            Ok(Ok(200 | 201 | 204)) => "accepted",
+            Ok(Ok(403 | 404 | 409 | 412)) => "conflict",
+            Ok(Err(error)) if matches!(error.0.as_u16(), 403 | 404 | 409 | 412) => "conflict",
+            _ => "uncertain",
+        };
+        db.calendar_outcome(id, actor, status).await?;
+        return Ok(json!({"id":id,"state":status}));
+    }
     let calendar = crate::drive_edit::id(&row, "native_calendar_id")?.ok_or_else(invalid)?;
     if let Some(source) = crate::drive_edit::id(&row["payload"], "source_id")? {
         crate::inbox_messages::reference(&mut tx, source, false).await?;
@@ -248,5 +513,5 @@ pub(crate) async fn approve(
         .execute(tx.connection())
         .await?;
     tx.commit().await?;
-    Ok(Json(json!({"id":id,"state":"accepted"})))
+    Ok(json!({"id":id,"state":"accepted"}))
 }

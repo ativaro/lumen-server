@@ -41,7 +41,7 @@ const MISSING: ApiError = ApiError(
 );
 const CHANGED: ApiError = ApiError(StatusCode::CONFLICT, "Die Serie wurde inzwischen geändert.");
 
-fn occurrence(value: &Value) -> Result<(Value, String, Timestamp, bool), ApiError> {
+pub(crate) fn occurrence(value: &Value) -> Result<(Value, String, Timestamp, bool), ApiError> {
     if value.as_str().is_some_and(|s| s.len() == 10) {
         let date: Date = value
             .as_str()

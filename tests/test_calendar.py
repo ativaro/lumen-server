@@ -32,7 +32,9 @@ def test_calendar_private_conditional_approval(monkeypatch, tmp_path):
     assert owner.post("/api/calendar/accounts", json=cfg).status_code == 200
     assert owner.post("/api/calendar/accounts", json={**cfg, "password": "changed"}).status_code == 409
     assert other.get("/api/calendar/accounts").json() == []
-    monkeypatch.setattr(dav, "collections", lambda *args: [{"path": "/cal/", "name": "Personal", "writable": None}])
+    monkeypatch.setattr(
+        dav, "collections", lambda *args: [{"path": "/cal/", "name": "Personal", "writable": None}]
+    )
     assert other.get("/api/calendar/accounts/" + cfg["id"] + "/calendars").status_code == 404
     p = dict(
         id=str(uuid4()),
@@ -150,9 +152,9 @@ def dav_server(monkeypatch, tmp_path):
     from cryptography.hazmat.primitives.asymmetric import rsa
     from server import service_access
 
-    with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as probe:
-        probe.connect(('192.0.2.1',9))
-        host=probe.getsockname()[0]
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.connect(("192.0.2.1", 9))
+        host = probe.getsockname()[0]
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, host)])
     cert = (
@@ -163,7 +165,9 @@ def dav_server(monkeypatch, tmp_path):
         .serial_number(x509.random_serial_number())
         .not_valid_before(datetime.now(timezone.utc) - timedelta(minutes=1))
         .not_valid_after(datetime.now(timezone.utc) + timedelta(days=1))
-        .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address(host))]), critical=False)
+        .add_extension(
+            x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address(host))]), critical=False
+        )
         .sign(key, hashes.SHA256())
     )
     certfile, keyfile = tmp_path / "cert.pem", tmp_path / "key.pem"
@@ -177,41 +181,61 @@ def dav_server(monkeypatch, tmp_path):
     writes = []
     ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:fixture\r\nDTSTART:20261006T100000Z\r\nDTEND:20261006T110000Z\r\nRECURRENCE-ID:20261006T100000Z\r\nSUMMARY:Expanded occurrence\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
 
-    data={"ics":ics,"requests":[],"ready":threading.Event(),"release":threading.Event()}
+    data = {"ics": ics, "requests": [], "ready": threading.Event(), "release": threading.Event()}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
 
         def do_GET(self):
-            data['requests'].append(('GET',self.path,b''))
-            handler=data.get('get_handler')
+            data["requests"].append(("GET", self.path, b""))
+            handler = data.get("get_handler")
             if handler is None:
                 self.send_error(404)
                 return
-            status,headers,body=handler(self.path,self.headers)
+            status, headers, body = handler(self.path, self.headers)
             self.send_response(status)
-            for key,value in headers.items():self.send_header(key,value)
-            self.send_header('Content-Length',str(len(body)))
+            for key, value in headers.items():
+                self.send_header(key, value)
+            self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+
+        def provider_write(self):
+            body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            data["requests"].append((self.command, self.path, body))
+            handler = data.get("request_handler")
+            if handler is None:
+                self.send_error(404)
+                return
+            status, headers, result = handler(self.command, self.path, self.headers, body)
+            self.send_response(status)
+            for key, value in headers.items():
+                self.send_header(key, value)
+            self.send_header("Content-Length", str(len(result)))
+            self.end_headers()
+            self.wfile.write(result)
+
+        do_POST = provider_write
+        do_PATCH = provider_write
 
         def respond(self, body, status=207):
             assert (
                 self.headers["Authorization"]
                 == "Basic " + base64.b64encode(b"fixture:synthetic-dav-key").decode()
             )
-            body=data.get("response_override",body)
-            status=data.get("status",status)
+            body = data.get("response_override", body)
+            status = data.get("status", status)
             self.send_response(status)
-            if "location" in data:self.send_header("Location",data["location"])
+            if "location" in data:
+                self.send_header("Location", data["location"])
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
 
         def do_PROPFIND(self):
-            body=self.rfile.read(int(self.headers["Content-Length"]))
-            data["requests"].append(("PROPFIND",self.path,body))
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            data["requests"].append(("PROPFIND", self.path, body))
             props = {
                 "/dav": (
                     "<d:current-user-principal><d:href>/principal</d:href></d:current-user-principal>",
@@ -240,10 +264,11 @@ def dav_server(monkeypatch, tmp_path):
             from xml.sax.saxutils import escape
 
             body = self.rfile.read(int(self.headers["Content-Length"]))
-            data["requests"].append(("REPORT",self.path,body))
+            data["requests"].append(("REPORT", self.path, body))
             if data.get("blocked"):
                 data["ready"].set()
-                if not data["release"].wait(5):return
+                if not data["release"].wait(5):
+                    return
             assert b'<c:expand start="' in body
             self.respond(
                 (
@@ -257,7 +282,22 @@ def dav_server(monkeypatch, tmp_path):
             writes.append(
                 (self.headers.get("If-Match"), self.rfile.read(int(self.headers["Content-Length"])))
             )
-            self.respond(b"", 204 if self.headers.get("If-Match") == '"one"' else 412)
+            data.setdefault("write_conditions", []).append(
+                {"match": self.headers.get("If-Match"), "create": self.headers.get("If-None-Match")}
+            )
+            if data.get("drop_put_response"):
+                self.close_connection = True
+                self.connection.close()
+                return
+            self.respond(
+                b"",
+                data.get(
+                    "put_status",
+                    204
+                    if self.headers.get("If-Match") == '"one"' or self.headers.get("If-None-Match") == "*"
+                    else 412,
+                ),
+            )
 
     httpd = ThreadingHTTPServer((host, 0), Handler)
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -269,9 +309,9 @@ def dav_server(monkeypatch, tmp_path):
     monkeypatch.setattr(service_access, "resolve", lambda _: host)
     monkeypatch.setattr(service_access.ssl, "create_default_context", lambda *args, **kwargs: verified)
     target = {"host": host, "port": httpd.server_port}
-    monkeypatch.setenv("SSL_CERT_FILE",str(certfile))
+    monkeypatch.setenv("SSL_CERT_FILE", str(certfile))
     try:
-        yield {"target":target,"cfg":cfg,"writes":writes,"data":data}
+        yield {"target": target, "cfg": cfg, "writes": writes, "data": data}
     finally:
         data["release"].set()
         httpd.shutdown()
@@ -279,10 +319,9 @@ def dav_server(monkeypatch, tmp_path):
         thread.join(timeout=2)
 
 
-
 def test_real_tls_discovery_expansion_and_etag(dav_server):
-    target,cfg,writes,data=(dav_server[k] for k in ("target","cfg","writes","data"))
-    ics=data["ics"]
+    target, cfg, writes, data = (dav_server[k] for k in ("target", "cfg", "writes", "data"))
+    ics = data["ics"]
     assert dav.collections(target, cfg) == [{"path": "/cal/", "name": "Personal", "writable": None}]
     result = dav.events(target, cfg, "/cal/", date(2026, 10, 1), date(2026, 11, 1))
     assert result[0]["recurring"] and result[0]["title"] == "Expanded occurrence"
@@ -291,6 +330,7 @@ def test_real_tls_discovery_expansion_and_etag(dav_server):
     with pytest.raises(Exception):
         dav.request({**target, "host": "wrong.test"}, cfg, "PROPFIND", "/dav", b"")
     assert len(writes) == 2
+
 
 def test_device_permission_and_uncertain_not_replayed(monkeypatch, tmp_path):
     from server.devices import token_user

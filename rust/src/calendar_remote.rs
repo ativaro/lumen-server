@@ -12,6 +12,18 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 static IO: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+pub(crate) async fn slot() -> Result<tokio::sync::SemaphorePermit<'static>, ApiError> {
+    let busy = || {
+        ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Die Kalender sind gerade ausgelastet.",
+        )
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), IO.acquire())
+        .await
+        .map_err(|_| busy())?
+        .map_err(|_| busy())
+}
 pub(crate) async fn state(
     tx: &mut RequestTransaction,
     id: Uuid,
@@ -71,15 +83,7 @@ pub(crate) async fn read(
     let tx = principal.begin(db).await?;
     let actor = tx.session.id;
     tx.commit().await?;
-    let _slot = tokio::time::timeout(std::time::Duration::from_secs(5), IO.acquire())
-        .await
-        .map_err(|_| {
-            ApiError(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Die Kalender sind gerade ausgelastet.",
-            )
-        })?
-        .map_err(|_| invalid())?;
+    let _slot = slot().await?;
     let mut current = principal.begin(db).await?;
     let (row, cfg, target) = state(&mut current, id).await?;
     let provider_token = if target.is_null() {

@@ -533,6 +533,36 @@ impl Database {
         Ok(acquired.then_some(tx))
     }
 
+    /// Finish only an already claimed calendar effect after its browser disconnects.
+    pub(crate) async fn calendar_outcome(
+        &self,
+        id: Uuid,
+        actor: Uuid,
+        state: &str,
+    ) -> Result<(), crate::api::ApiError> {
+        if !matches!(state, "accepted" | "conflict" | "uncertain") {
+            return Err(crate::api::invalid());
+        }
+        let mut tx = self.transaction().await?;
+        let changed = sqlx::query(
+            "UPDATE calendar_proposals SET state=$3 WHERE id=$1 AND user_id=$2 AND state='sending'",
+        )
+        .bind(id)
+        .bind(actor)
+        .bind(state)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if changed != 1 {
+            return Err(crate::api::ApiError(
+                axum::http::StatusCode::CONFLICT,
+                "Das Kalenderergebnis wurde inzwischen geändert.",
+            ));
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     async fn connect_with_limit(url: &str, origin: &str, limit: u32) -> Result<Self, Error> {
         let options = sqlx::postgres::PgConnectOptions::from_str(url)?.disable_statement_logging();
         let pool = PgPoolOptions::new()

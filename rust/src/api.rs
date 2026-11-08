@@ -730,7 +730,9 @@ pub fn router(database: Database) -> Router {
         )
         .route(
             "/api/calendar/proposals",
-            get(crate::calendar_proposals::list).head(not_allowed),
+            get(crate::calendar_proposals::list)
+                .post(crate::calendar_proposals::propose_external)
+                .head(not_allowed),
         )
         .route(
             "/api/calendar/proposals/{identity}/approve",
