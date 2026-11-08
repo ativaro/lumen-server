@@ -58,6 +58,10 @@ impl IntoResponse for Error {
 pub fn router(database: Database) -> Router {
     Router::new()
         .route("/readyz", get(ready))
+        .route(
+            "/api/mobile/events/stream",
+            get(crate::mobile_events::stream).head(not_allowed),
+        )
         .route("/api/events", get(crate::events::list).head(not_allowed))
         .route(
             "/api/events/stream",

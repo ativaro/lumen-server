@@ -34,16 +34,26 @@ fn cursor(raw: Option<&String>) -> Result<i64, ApiError> {
         .and_then(|n| (n >= 0).then_some(n).ok_or_else(invalid))
 }
 
-async fn barrier(tx: &mut RequestTransaction) -> Result<(), ApiError> {
-    let keys: Vec<String> = sqlx::query_scalar("SELECT lumen_data_key(data_owner) FROM (SELECT lumen_data_destinations() AS data_owner) d ORDER BY lumen_data_key(data_owner)")
+pub(crate) async fn keys(tx: &mut RequestTransaction) -> Result<Vec<String>, ApiError> {
+    let mut keys: Vec<String> = sqlx::query_scalar("SELECT lumen_data_key(data_owner) FROM (SELECT lumen_data_destinations() AS data_owner) d ORDER BY lumen_data_key(data_owner)")
         .fetch_all(tx.connection()).await?;
-    for key in keys {
+    let projects: Vec<String> =
+        sqlx::query_scalar("SELECT 'project:'||id::text FROM project_collections ORDER BY id")
+            .fetch_all(tx.connection())
+            .await?;
+    keys.extend(projects);
+    Ok(keys)
+}
+
+pub(crate) async fn barrier(tx: &mut RequestTransaction) -> Result<Vec<String>, ApiError> {
+    let keys = keys(tx).await?;
+    for key in &keys {
         sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))")
             .bind(key)
             .execute(tx.connection())
             .await?;
     }
-    Ok(())
+    Ok(keys)
 }
 
 async fn rows(db: &Database, headers: &HeaderMap, after: i64) -> Result<Vec<Value>, ApiError> {
@@ -121,16 +131,6 @@ pub(crate) async fn stream(
     let mut tx = begin(&db, &headers).await?;
     if tail && after == 0 {
         barrier(&mut tx).await?;
-        let keys: Vec<String> =
-            sqlx::query_scalar("SELECT 'project:'||id::text FROM project_collections ORDER BY id")
-                .fetch_all(tx.connection())
-                .await?;
-        for key in keys {
-            sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))")
-                .bind(key)
-                .execute(tx.connection())
-                .await?;
-        }
         after = sqlx::query_scalar("SELECT coalesce(max(id),0) FROM events")
             .fetch_one(tx.connection())
             .await?;

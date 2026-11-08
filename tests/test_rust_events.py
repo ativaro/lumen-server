@@ -153,3 +153,35 @@ def test_native_stream_rejects_bad_headers(rust_server, last):
     owner, _ = account()
     response = rust_server.get("/api/events/stream", headers={**auth(owner), "Last-Event-ID": last})
     assert response.status_code == 400, response.text
+
+
+def test_project_writer_cannot_be_skipped_by_a_later_account_event(rust_server):
+    import threading
+    import time
+
+    owner, user = account()
+    project = owner.post("/api/project-collections", json=dict(id=str(uuid4()), title="Writer fence")).json()
+    entered, release = threading.Event(), threading.Event()
+
+    def write():
+        from server.project_collections import changed
+
+        with connection(user["id"]) as db:
+            changed(db, project["id"], {"id": project["id"]})
+            entered.set()
+            assert release.wait(3)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        writing = pool.submit(write)
+        assert entered.wait(2)
+        publish(user)
+        reading = pool.submit(rust_server.get, "/api/events", headers=auth(owner))
+        time.sleep(0.05)
+        try:
+            assert not reading.done()
+        finally:
+            release.set()
+        writing.result(timeout=2)
+        result = reading.result(timeout=2)
+    assert result.status_code == 200, result.text
+    assert [row["kind"] for row in result.json()][-2:] == ["project.changed", "test.native"]
