@@ -93,8 +93,10 @@ def test_window_near_maximum_year_still_reaches_provider(calendar_account,rust_s
     assert reply.status_code==200,reply.text
 
 
-def test_code_caldav_event_proof_reads_original_and_rejects_change(calendar_account,rust_server):
+@pytest.mark.parametrize('collection_view',[False,True])
+def test_code_caldav_event_proof_reads_original_and_rejects_change(calendar_account,rust_server,collection_view):
     import json
+    from datetime import datetime,timedelta,timezone
     from server import service_access
     from test_code_block_v3 import node,plan
     from test_code_runtime_v3 import entry,start,advance
@@ -104,7 +106,16 @@ def test_code_caldav_event_proof_reads_original_and_rejects_change(calendar_acco
         db.execute("INSERT INTO service_origins(origin,approved_by,purpose) VALUES(%s,%s,'service')",(origin,user['id']))
     service=owner.post('/api/services/mcp',json={'id':str(uuid4()),'revision':0,'title':'Code calendar gate','url':origin+'/mcp','headers':{},'allow_tools':True})
     service.raise_for_status();service=service.json()
-    source={'kind':'calendar','trigger':{'kind':'calendar','account_id':account['id'],'calendar':'/cal/','event':'upcoming','minutes':0,'sample':{'uid':'fixture','start':'2026-10-06T10:00:00+00:00'}}}
+    day=(datetime.now(timezone.utc)+timedelta(days=1)).date()
+    peer['data']['ics']=peer['data']['ics'].replace('20261006',day.strftime('%Y%m%d'))
+    trigger={'kind':'calendar','account_id':account['id'],'calendar':'/cal/','event':'upcoming','minutes':0,'sample':{'uid':'fixture','start':day.isoformat()+'T10:00:00+00:00'}}
+    if collection_view:
+        owner.post('/api/calendar/accounts/'+account['id']+'/sync').raise_for_status()
+        selected=next(row for row in owner.get('/api/calendar/overview').json() if row.get('account_id')==account['id'])
+        view=owner.get('/api/calendar/view/'+selected['id']+'/events',params={'start':day.isoformat(),'end':(day+timedelta(days=1)).isoformat(),'timezone':'UTC'})
+        view.raise_for_status();sample=view.json()['items'][0]
+        trigger={'kind':'calendar','calendar_id':selected['id'],'event':'upcoming','minutes':0,'timezone':'UTC','sample':{'uid':sample['id'],'start':sample['start']}}
+    source={'kind':'calendar','trigger':trigger}
     item=entry(owner,plan(source,node('agent','Use the actual appointment.')))
     url,run,_=start(owner,item,False)
     run=advance(owner,url,run);run=advance(owner,url,run)

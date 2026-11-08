@@ -257,13 +257,17 @@ async fn event_source(
                 let page = if let Some(items) = remote.take() {
                     json!({"items":items,"next":null})
                 } else {
-                    crate::calendar_read::read(
-                        tx,
+                    crate::calendar_view::read(
+                        db,
+                        crate::mail_folders::Principal::Observation(tx.session.id, None),
                         id.ok_or_else(invalid)?,
-                        start,
-                        end,
-                        after,
-                        &zone,
+                        crate::calendar_view::Window {
+                            start: start.to_string(),
+                            end: end.to_string(),
+                            after,
+                            timezone: zone.iana_name().unwrap_or("UTC").into(),
+                            fresh: Some("true".into()),
+                        },
                     )
                     .await?
                 };
