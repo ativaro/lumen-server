@@ -51,7 +51,7 @@ def test_native_forward_part_and_retry(inbox_target, imap_server, request, monke
     assert (
         native.post(path, headers=auth(owner), json={**payload, "source_id": str(uuid4())}).status_code == 409
     )
-    assert native.post(path.replace("/0", "/1000"), headers=auth(owner), json=payload).status_code == 404
+    assert native.post(path.rsplit("/", 1)[0] + "/1000", headers=auth(owner), json=payload).status_code == 404
 
 
 def test_source_moved_during_download_is_not_published(
