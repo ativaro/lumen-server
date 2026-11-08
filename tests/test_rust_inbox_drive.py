@@ -81,6 +81,9 @@ def test_native_drive_attachment_preserves_bytes_provenance_and_retry(
     device, desktop = connect(owner, user, ["inbox", "drive"])
     _, denied = connect(owner, user, ["inbox"])
     native = request.getfixturevalue("rust_server")
+    content = native.get("/api/files/" + source["id"] + "/content", headers=auth(owner))
+    assert content.status_code == 200, content.text
+    assert content.content == raw
     path = "/api/inbox/drafts/" + draft["id"] + "/drive-attachments/" + source["id"]
     body = {"operation_id": str(uuid4()), "revision": 1, "file_revision": source["revision"]}
     assert native.post(path, headers=auth(denied), json=body).status_code == 403
