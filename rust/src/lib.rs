@@ -63,6 +63,7 @@ mod inbox_messages;
 mod inbox_metadata;
 mod inbox_oauth;
 mod inbox_oauth_confirm;
+mod inbox_preferences;
 mod inbox_rules;
 mod inbox_search;
 pub mod inbox_send;

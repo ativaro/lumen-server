@@ -494,6 +494,12 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::inbox_rules::task_plan),
         )
         .route(
+            "/api/inbox/preferences",
+            get(crate::inbox_preferences::read)
+                .put(crate::inbox_preferences::save)
+                .head(not_allowed),
+        )
+        .route(
             "/api/inbox/drive",
             get(crate::inbox_drive::browse).head(not_allowed),
         )
