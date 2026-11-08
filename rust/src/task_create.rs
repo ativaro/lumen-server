@@ -369,20 +369,7 @@ async fn submit_to(
             ));
         }
     }
-    for key in [
-        format!("task-user:{actor}"),
-        format!("task-owner:{}", owner.key()),
-    ] {
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-            .bind(key)
-            .execute(tx.connection())
-            .await?;
-    }
-    sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner,true)")
-        .bind(owner.sql())
-        .execute(tx.connection())
-        .await
-        .map_err(|e| task_read::policy(e, "Dieser Inhalt ist nicht zum Bearbeiten freigegeben."))?;
+    lock_submission(tx, &owner).await?;
     if let Some(parent) = intent.parent_id {
         // Serialize writers before acquiring a parent read lock that will be upgraded below.
         task_read::result_area(tx, parent, origin, "tasks").await?;
@@ -623,6 +610,43 @@ pub(crate) async fn inbox_discussion(
         .execute(tx.connection())
         .await?;
     Ok(id)
+}
+
+pub(crate) async fn lock_submission(
+    tx: &mut RequestTransaction,
+    owner: &Owner,
+) -> Result<(), ApiError> {
+    for key in [
+        format!("task-user:{}", tx.session.id),
+        format!("task-owner:{}", owner.key()),
+    ] {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(key)
+            .execute(tx.connection())
+            .await?;
+    }
+    sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner,true)")
+        .bind(owner.sql())
+        .execute(tx.connection())
+        .await
+        .map_err(|e| task_read::policy(e, "Dieser Inhalt ist nicht zum Bearbeiten freigegeben."))?;
+    Ok(())
+}
+
+pub(crate) async fn notification_reply(
+    tx: &mut RequestTransaction,
+    parent: Option<Uuid>,
+    prompt: String,
+    key: String,
+    origin: &str,
+) -> Result<Uuid, ApiError> {
+    let mut value = json!({"prompt":prompt,"idempotency_key":key});
+    if let Some(parent) = parent {
+        value["parent_id"] = json!(parent);
+    }
+    let mut intent: Intent = serde_json::from_value(value).map_err(|_| invalid())?;
+    intent.validate()?;
+    submit(tx, &intent, origin, &json!([])).await
 }
 
 pub(crate) async fn create(

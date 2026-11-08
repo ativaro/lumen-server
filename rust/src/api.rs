@@ -59,6 +59,10 @@ pub fn router(database: Database) -> Router {
     Router::new()
         .route("/readyz", get(ready))
         .route(
+            "/api/notifications/{id}/reply",
+            axum::routing::post(crate::notification_actions::reply),
+        )
+        .route(
             "/api/notifications",
             get(crate::notifications::page).head(not_allowed),
         )

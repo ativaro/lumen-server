@@ -210,6 +210,7 @@ mod mounted_sources;
 mod project_runs;
 mod project_schedule;
 
+mod notification_actions;
 mod notification_delivery;
 mod notification_preferences;
 mod notification_sources;
