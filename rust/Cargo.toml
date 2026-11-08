@@ -38,6 +38,7 @@ caseless = "=0.2.2"
 speedate = "=0.17.0"
 form_urlencoded = "=1.2.2"
 jiff = { version = "=0.2.39", default-features = false, features = ["std", "tzdb-zoneinfo", "tz-system"] }
+croner = { version = "=4.0.3", default-features = false, features = ["jiff"] }
 async-imap = { version = "=0.12.0", default-features = false, features = ["runtime-tokio"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
 rustls-native-certs = "=0.8.5"

@@ -8,10 +8,449 @@ use axum::{
     extract::{Path, Request, State},
     http::{HeaderMap, Method, StatusCode, Uri},
 };
-use serde::Deserialize;
+use jiff::{SignedDuration, Timestamp};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
 use uuid::Uuid;
+
+#[derive(Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+struct Routine {
+    name: String,
+    kind: String,
+    prompt: String,
+    trigger: String,
+    interval_minutes: i32,
+    cron: String,
+    timezone: String,
+    service_ids: Vec<Uuid>,
+    source_ids: Vec<Uuid>,
+    quiet_start: i32,
+    quiet_end: i32,
+}
+impl Default for Routine {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            kind: "summary".into(),
+            prompt: String::new(),
+            trigger: "interval".into(),
+            interval_minutes: 1440,
+            cron: "0 9 * * *".into(),
+            timezone: "Europe/Zurich".into(),
+            service_ids: vec![],
+            source_ids: vec![],
+            quiet_start: 22,
+            quiet_end: 7,
+        }
+    }
+}
+impl Routine {
+    fn parse(value: Value, now: Timestamp) -> Result<Self, ApiError> {
+        let body: Self = serde_json::from_value(value).map_err(|_| invalid())?;
+        if body.name.is_empty()
+            || body.name.chars().count() > 100
+            || body.prompt.chars().count() > 20000
+            || !matches!(
+                body.kind.as_str(),
+                "summary" | "backup_check" | "assistant" | "household_check"
+            )
+            || !matches!(
+                body.trigger.as_str(),
+                "interval" | "schedule" | "document.changed" | "file.created"
+            )
+            || !(15..=525600).contains(&body.interval_minutes)
+            || body.cron.chars().count() > 100
+            || body.timezone.chars().count() > 80
+            || body.source_ids.len() > 20
+            || body.service_ids.len() > 5
+            || !(0..=23).contains(&body.quiet_start)
+            || !(0..=23).contains(&body.quiet_end)
+            || body.kind == "household_check" && !body.source_ids.is_empty()
+            || body.kind != "assistant" && !body.service_ids.is_empty()
+        {
+            return Err(invalid());
+        }
+        let zone = jiff::tz::TimeZone::get(&body.timezone).map_err(|_| invalid())?;
+        let cron = crate::routine_clock::cron(&body.cron)?;
+        if body.trigger == "schedule" {
+            let first = cron
+                .find_next_occurrence(&now.to_zoned(zone), false)
+                .map_err(|_| invalid())?;
+            let second = cron
+                .find_next_occurrence(&first, false)
+                .map_err(|_| invalid())?;
+            if first.timestamp().duration_until(second.timestamp()) < SignedDuration::from_secs(900)
+            {
+                return Err(ApiError(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "Mindestens 15 Minuten Abstand wählen.",
+                ));
+            }
+        }
+        Ok(body)
+    }
+    fn value(&self) -> Result<Value, ApiError> {
+        serde_json::to_value(self).map_err(|_| invalid())
+    }
+}
+
+fn missing() -> ApiError {
+    ApiError(StatusCode::NOT_FOUND, "Routine nicht gefunden.")
+}
+fn changed() -> ApiError {
+    ApiError(
+        StatusCode::CONFLICT,
+        "Routine inzwischen geändert. Bitte neu laden.",
+    )
+}
+
+async fn sources(
+    tx: &mut RequestTransaction,
+    body: &Routine,
+    owner: &str,
+) -> Result<Value, ApiError> {
+    if body.kind == "backup_check" && owner != crate::file_upload::Owner(tx.session.id, None).sql()
+    {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Sicherungsberichte sind nur für das eigene Konto verfügbar.",
+        ));
+    }
+    if body.kind == "household_check" {
+        source_area(tx, "household").await?;
+    }
+    let mut ids = body.source_ids.clone();
+    ids.sort_unstable();
+    ids.dedup();
+    if !ids.is_empty() {
+        source_area(tx, "notes").await?;
+        let rows:Vec<(Uuid,String)>=sqlx::query_as("SELECT id,data_owner::text FROM documents WHERE id=ANY($1) AND kind='note' AND ai_allowed AND NOT deleted ORDER BY id FOR SHARE")
+            .bind(&ids).fetch_all(tx.connection()).await?;
+        if rows.len() != ids.len() {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Ein gewählter Kontext ist nicht mehr für Lumen freigegeben.",
+            ));
+        }
+        for (_, source) in rows {
+            sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner)")
+                .bind(&source)
+                .execute(tx.connection())
+                .await
+                .map_err(|e| crate::task_read::policy(e, "Eine Quellenfreigabe wurde entzogen."))?;
+            crate::task_read::audience(tx, &source, owner).await?;
+        }
+    }
+    let mut refs = vec![];
+    if !body.service_ids.is_empty() {
+        source_area(tx, "services").await?;
+    }
+    for id in &body.service_ids {
+        if refs.iter().any(|r: &Value| r["id"] == id.to_string()) {
+            continue;
+        }
+        let (row, cfg) = crate::service_access::owned(tx, *id).await?;
+        if cfg["always_on"] != true {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Serveraufträge benötigen ausdrücklich dauerhaft freigegebene Dienste.",
+            ));
+        }
+        let source = crate::file_upload::Owner(
+            row["owner_user_id"]
+                .as_str()
+                .and_then(|v| v.parse().ok())
+                .ok_or_else(invalid)?,
+            row["owner_project_id"]
+                .as_str()
+                .map(str::parse)
+                .transpose()
+                .map_err(|_| invalid())?,
+        )
+        .sql();
+        crate::task_read::audience(tx, &source, owner).await?;
+        refs.push(json!({"id":id,"revision":row["revision"]}));
+    }
+    Ok(json!(refs))
+}
+
+async fn source_area(tx: &mut RequestTransaction, area: &str) -> Result<(), ApiError> {
+    use crate::access::Device;
+    if matches!(tx.session.device, Device::Browser | Device::Worker) {
+        return Ok(());
+    }
+    if !tx.session.capabilities.iter().any(|v| v == area) {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Diese Gerätefähigkeit ist nicht freigegeben.",
+        ));
+    }
+    if let Device::Mobile(id) = tx.session.device {
+        sqlx::query("SELECT lumen_lock_mobile($1,$2)")
+            .bind(id)
+            .bind(area)
+            .execute(tx.connection())
+            .await
+            .map_err(|e| {
+                crate::task_read::policy(e, "Diese Gerätefähigkeit ist nicht freigegeben.")
+            })?;
+    }
+    Ok(())
+}
+
+async fn writable(tx: &mut RequestTransaction, id: Uuid) -> Result<(Value, String), ApiError> {
+    sqlx::query("SELECT lumen_lock_data_owner(data_owner) FROM routines WHERE id=$1")
+        .bind(id)
+        .execute(tx.connection())
+        .await
+        .map_err(|e| crate::task_read::policy(e, "Die Routine ist nicht mehr freigegeben."))?;
+    let row:Option<(SqlJson<Value>,String,String)>=sqlx::query_as("SELECT to_jsonb(r),data_owner::text,lumen_data_role(data_owner) FROM routines r WHERE id=$1 FOR UPDATE")
+        .bind(id).fetch_optional(tx.connection()).await?;
+    let (row, owner, role) = row.ok_or_else(missing)?;
+    if !matches!(role.as_str(), "manager" | "editor") {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Diese Routine ist nur zum Lesen freigegeben.",
+        ));
+    }
+    Ok((row.0, owner))
+}
+
+async fn save_value(
+    tx: &mut RequestTransaction,
+    id: Option<Uuid>,
+    body: Routine,
+    revision: Option<i64>,
+) -> Result<Value, ApiError> {
+    let owner = if let Some(id) = id {
+        let (old, owner) = writable(tx, id).await?;
+        if old["code_plan"].as_object().is_some_and(|v| !v.is_empty()) {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Diesen Ablauf unter Code & Automation bearbeiten.",
+            ));
+        }
+        if old["revision"].as_i64() != revision
+            || !old["project_item_id"].is_null()
+            || old["watch_project"] == true
+        {
+            return Err(changed());
+        }
+        owner
+    } else {
+        crate::file_upload::Owner(tx.session.id, None).sql()
+    };
+    let refs = sources(tx, &body, &owner).await?;
+    let user = tx.session.id;
+    let (sql, id) = if let Some(id) = id {
+        (
+            "UPDATE routines SET name=$4,kind=$5,prompt=$6,trigger=$7,interval_minutes=$8,cron=$9,timezone=$10,quiet_start=$11,quiet_end=$12,source_ids=$13,service_refs=$14,revision=revision+1,enabled=false WHERE id=$1 AND lumen_uid()=$2 AND data_owner=$3::text::lumen_data_owner RETURNING to_jsonb(routines)",
+            id,
+        )
+    } else {
+        (
+            "INSERT INTO routines(id,user_id,data_owner,name,kind,prompt,trigger,interval_minutes,cron,timezone,quiet_start,quiet_end,source_ids,service_refs) VALUES($1,$2,$3::text::lumen_data_owner,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING to_jsonb(routines)",
+            Uuid::new_v4(),
+        )
+    };
+    let row: SqlJson<Value> = sqlx::query_scalar(sql)
+        .bind(id)
+        .bind(user)
+        .bind(owner)
+        .bind(&body.name)
+        .bind(&body.kind)
+        .bind(&body.prompt)
+        .bind(&body.trigger)
+        .bind(body.interval_minutes)
+        .bind(&body.cron)
+        .bind(&body.timezone)
+        .bind(body.quiet_start)
+        .bind(body.quiet_end)
+        .bind(SqlJson(json!(body.source_ids)))
+        .bind(SqlJson(refs))
+        .fetch_optional(tx.connection())
+        .await?
+        .ok_or_else(changed)?;
+    let mut row = public(row.0);
+    row["can_write"] = json!(true);
+    Ok(row)
+}
+
+async fn save(db: Database, request: Request, id: Option<Uuid>) -> Result<Json<Value>, ApiError> {
+    let method = request.method().clone();
+    let (headers, mut value, _slot) = crate::notes::input(
+        &db,
+        request,
+        256 * 1024,
+        Some(Scope::Area("tasks")),
+        "tasks",
+    )
+    .await?;
+    let revision = if id.is_some() {
+        Some(
+            value
+                .as_object_mut()
+                .and_then(|v| v.remove("revision"))
+                .and_then(|v| v.as_i64())
+                .filter(|v| *v >= 1)
+                .ok_or_else(invalid)?,
+        )
+    } else {
+        None
+    };
+    let body = tokio::task::spawn_blocking(move || Routine::parse(value, Timestamp::now()))
+        .await
+        .map_err(|_| invalid())??;
+    let mut tx = db.begin(&headers, &method, Scope::Area("tasks")).await?;
+    let value = save_value(&mut tx, id, body, revision).await?;
+    tx.commit().await?;
+    Ok(Json(value))
+}
+pub(crate) async fn create(
+    State(db): State<Database>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    save(db, request, None).await
+}
+pub(crate) async fn edit(
+    State(db): State<Database>,
+    Path(id): Path<Uuid>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    save(db, request, Some(id)).await
+}
+
+pub(crate) async fn preview(
+    State(db): State<Database>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let method = request.method().clone();
+    let (headers, value, _slot) = crate::notes::input(
+        &db,
+        request,
+        256 * 1024,
+        Some(Scope::Area("tasks")),
+        "tasks",
+    )
+    .await?;
+    let body = tokio::task::spawn_blocking(move || Routine::parse(value, Timestamp::now()))
+        .await
+        .map_err(|_| invalid())??;
+    let mut tx = db.begin(&headers, &method, Scope::Area("tasks")).await?;
+    let owner = crate::file_upload::Owner(tx.session.id, None).sql();
+    let refs = sources(&mut tx, &body, &owner).await?;
+    let budget = crate::project_watch::budget(&mut tx).await?;
+    let row = body.value()?;
+    let mut now = Timestamp::now();
+    let mut dates = vec![];
+    for _ in 0..3 {
+        now = crate::routine_clock::next(&row, now)?.ok_or_else(invalid)?;
+        now = crate::routine_clock::quiet(&row, now)?.unwrap_or(now);
+        dates.push(crate::calendar_recurrence::iso(now, jiff::tz::Offset::UTC));
+    }
+    tx.commit().await?;
+    Ok(Json(
+        json!({"next_runs":dates,"kind":body.kind,"writes":false,"service_refs":refs,"daily_budget":if body.kind=="assistant"{budget["limit"].clone()}else{Value::Null},"max_parallel":1,"location":"server"}),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Enabled {
+    enabled: bool,
+    revision: i64,
+}
+
+pub(crate) async fn enable(
+    State(db): State<Database>,
+    Path(id): Path<Uuid>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let method = request.method().clone();
+    let (headers, value, _slot) =
+        crate::notes::input(&db, request, 4096, Some(Scope::Area("tasks")), "tasks").await?;
+    let body: Enabled = serde_json::from_value(value).map_err(|_| invalid())?;
+    if body.revision < 1 {
+        return Err(invalid());
+    }
+    let mut tx = db.begin(&headers, &method, Scope::Area("tasks")).await?;
+    let (row, owner) = writable(&mut tx, id).await?;
+    if !row["project_item_id"].is_null() || row["watch_project"] == true {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Diese Automation wird in Projekte verwaltet.",
+        ));
+    }
+    if row["revision"].as_i64() != Some(body.revision) {
+        return Err(changed());
+    }
+    if body.enabled {
+        let archived:Vec<bool>=sqlx::query_scalar("SELECT archived FROM code_library WHERE definition->>'routine_id'=$1 ORDER BY id FOR UPDATE").bind(id.to_string()).fetch_all(tx.connection()).await?;
+        if archived.iter().any(|v| *v) {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Der Code-Eintrag liegt im Papierkorb. Zuerst wiederherstellen.",
+            ));
+        }
+        let refs = row["service_refs"].as_array().ok_or_else(invalid)?;
+        let service_ids = refs
+            .iter()
+            .map(|r| {
+                r["id"]
+                    .as_str()
+                    .and_then(|v| v.parse().ok())
+                    .ok_or_else(invalid)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let cfg = Routine {
+            kind: row["kind"].as_str().ok_or_else(invalid)?.into(),
+            source_ids: serde_json::from_value(row["source_ids"].clone()).map_err(|_| invalid())?,
+            service_ids,
+            ..Routine::default()
+        };
+        if sources(&mut tx, &cfg, &owner).await? != row["service_refs"] {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Dienstfreigabe geändert. Bitte die Routine bearbeiten und erneut prüfen.",
+            ));
+        }
+    }
+    let next = crate::routine_clock::next(&row, Timestamp::now())?;
+    if body.enabled && row["code_plan"]["clock"]["kind"] == "once" && next.is_none() {
+        return Err(ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Bitte eine zukünftige Startzeit wählen.",
+        ));
+    }
+    sqlx::query("UPDATE routines SET enabled=$2,next_run=$3::text::timestamptz,project_error='',revision=revision+1,last_event=(SELECT COALESCE(max(id),0) FROM events) WHERE id=$1")
+        .bind(id).bind(body.enabled).bind(next.map(|v|v.to_string())).execute(tx.connection()).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"ok":true})))
+}
+
+pub(crate) async fn delete(
+    State(db): State<Database>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = begin(&db, &headers, &Method::DELETE, &uri).await?;
+    let (row, _) = writable(&mut tx, id).await?;
+    if !row["project_item_id"].is_null() || row["watch_project"] == true {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Diese Automation wird in Projekte verwaltet.",
+        ));
+    }
+    sqlx::query("DELETE FROM routines WHERE id=$1")
+        .bind(id)
+        .execute(tx.connection())
+        .await?;
+    tx.commit().await?;
+    Ok(Json(json!({"ok":true})))
+}
 
 pub(crate) async fn begin(
     db: &Database,

@@ -220,6 +220,7 @@ mod notifications;
 mod passwords;
 mod project_reminders;
 mod routines;
+mod routine_clock;
 
 mod project_file_updates;
 

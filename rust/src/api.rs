@@ -60,7 +60,19 @@ pub fn router(database: Database) -> Router {
         .route("/readyz", get(ready))
         .route(
             "/api/routines",
-            get(crate::routines::list).head(not_allowed),
+            get(crate::routines::list)
+                .post(crate::routines::create)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/routines/preview",
+            axum::routing::post(crate::routines::preview),
+        )
+        .route(
+            "/api/routines/{id}",
+            axum::routing::put(crate::routines::edit)
+                .patch(crate::routines::enable)
+                .delete(crate::routines::delete),
         )
         .route(
             "/api/routines/{id}/history",
