@@ -149,14 +149,16 @@ def execute(task_id, generation=1):
             project_chat.validate(db,task,task_ids=source_task_ids)
             if not app_bound:
                 validate_reads(db, task, source_task_ids)
-            if task.get("watch_snapshot"):
-                from .project_watch import validate as validate_watch
-
-                validate_watch(db, task)
             if task.get("routine_id") or task["kind"] in ("radio_script", "meeting_summary"):
                 from .routines import validate_sources
 
                 validate_sources(db, task["context_ids"], destination=task["data_owner"])
+        if task.get('watch_snapshot'):
+            from .rust_tools import _run
+            try:
+                _run('routines',dict(operation='check',task=str(task['id']),generation=generation),mode='routine-jobs')
+            except HTTPException as error:
+                raise RuntimeError(error.detail) from None
         if task['kind'] == 'assistant':
             from .rust_tools import task_context
             task_context(task, 'memory_sources_check', source_task_ids)

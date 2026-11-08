@@ -77,6 +77,49 @@ pub(crate) async fn permissions(
     Ok(json!({"preparation":preparation,"tools":tools}))
 }
 
+async fn fenced(
+    db: &Database,
+    id: Uuid,
+    generation: i32,
+    seed: &Value,
+    snapshot: &Value,
+    references: &[Value],
+) -> Result<(RequestTransaction, Value), ApiError> {
+    let task = &seed["task"];
+    let routine = &seed["routine"];
+    let mut tx = db.mcp_actor(policy::id(task, "actor_id")?).await?;
+    let project = routine["project_id"]
+        .as_str()
+        .map(str::parse::<Uuid>)
+        .transpose()
+        .map_err(|_| invalid())?;
+    crate::project_watch::validate_snapshot(db, &mut tx, project, routine, snapshot).await?;
+    crate::mail_watch::validate_references(&mut tx, references).await?;
+    let current: Option<Json<Value>> = sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t JOIN routines r ON r.id=t.routine_id WHERE t.id=$1 AND t.generation=$2 AND t.actor_id=lumen_uid() AND t.state='running' AND NOT t.dismissed AND t.lease_until>clock_timestamp() AND r.enabled AND r.revision=t.routine_revision AND t.routine_revision=$3 FOR SHARE OF t,r")
+        .bind(id).bind(generation).bind(task["routine_revision"].as_i64().ok_or_else(invalid)?).fetch_optional(tx.connection()).await?;
+    let current = current.ok_or_else(ended)?.0;
+    if current["watch_snapshot"] != *snapshot {
+        return Err(ended());
+    }
+    crate::task_control::original(db, &mut tx, id, &current, db.origin(), true).await?;
+    Ok((tx, current))
+}
+
+pub(crate) async fn check(db: &Database, id: Uuid, generation: i32) -> Result<Value, ApiError> {
+    let seed = running(db, id, generation).await?;
+    let (tx, _) = fenced(
+        db,
+        id,
+        generation,
+        &seed,
+        &seed["task"]["watch_snapshot"],
+        &[],
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(json!({"current":true}))
+}
+
 pub(crate) async fn read(db: &Database, id: Uuid, generation: i32) -> Result<Value, ApiError> {
     let seed = running(db, id, generation).await?;
     let task = &seed["task"];
@@ -87,21 +130,7 @@ pub(crate) async fn read(db: &Database, id: Uuid, generation: i32) -> Result<Val
     if snapshot != task["watch_snapshot"] {
         return Err(ended());
     }
-    let mut tx = db.mcp_actor(policy::id(task, "actor_id")?).await?;
-    let project = routine["project_id"]
-        .as_str()
-        .map(str::parse::<Uuid>)
-        .transpose()
-        .map_err(|_| invalid())?;
-    crate::project_watch::validate_snapshot(db, &mut tx, project, routine, &snapshot).await?;
-    crate::mail_watch::validate_references(&mut tx, &references).await?;
-    let current: Option<Json<Value>> = sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t JOIN routines r ON r.id=t.routine_id WHERE t.id=$1 AND t.generation=$2 AND t.actor_id=lumen_uid() AND t.state='running' AND NOT t.dismissed AND t.lease_until>clock_timestamp() AND r.enabled AND r.revision=t.routine_revision AND t.routine_revision=$3 FOR SHARE OF t,r")
-        .bind(id).bind(generation).bind(task["routine_revision"].as_i64().ok_or_else(invalid)?).fetch_optional(tx.connection()).await?;
-    let current = current.ok_or_else(ended)?.0;
-    if current["watch_snapshot"] != snapshot {
-        return Err(ended());
-    }
-    crate::task_control::original(db, &mut tx, id, &current, db.origin(), true).await?;
+    let (mut tx, current) = fenced(db, id, generation, &seed, &snapshot, &references).await?;
     if let Some(previous) = previous.filter(|v| *v != snapshot) {
         context["sources_changed"] = json!(true);
         note_changes(&mut tx, &mut context, &snapshot, &previous).await?;

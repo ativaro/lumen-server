@@ -63,14 +63,17 @@ pub(crate) async fn internal(
         "probe" => {
             input.id.is_some() && input.revision.is_some_and(|r| r > 0) && input.now.is_none()
         }
-        "complete" | "fail" | "context" | "permissions" | "prepare" => {
+        "complete" | "fail" | "context" | "permissions" | "prepare" | "check" => {
             input.id.is_none()
                 && input.revision.is_none()
                 && input.now.is_none()
                 && input.occurrence.is_none()
                 && input.task.is_some()
                 && input.generation.is_some_and(|g| g > 0)
-                && if matches!(input.operation.as_str(), "context" | "permissions") {
+                && if matches!(
+                    input.operation.as_str(),
+                    "context" | "permissions" | "check"
+                ) {
                     input.content_sha256.is_none()
                 } else {
                     input.content_sha256.as_ref().is_some_and(|h| {
@@ -97,7 +100,7 @@ pub(crate) async fn internal(
         || !completion
             && !matches!(
                 input.operation.as_str(),
-                "context" | "permissions" | "prepare"
+                "context" | "permissions" | "prepare" | "check"
             )
             && (input.task.is_some()
                 || input.generation.is_some()
@@ -172,6 +175,14 @@ pub(crate) async fn internal(
         tokio::time::timeout(std::time::Duration::from_secs(270), async {
             if input.operation == "tick" {
                 return tick(&db, now).await.map(|count| json!({"queued":count}));
+            }
+            if input.operation == "check" {
+                return crate::observation_context::check(
+                    &db,
+                    input.task.ok_or_else(invalid)?,
+                    input.generation.ok_or_else(invalid)?,
+                )
+                .await;
             }
             if input.operation == "context" {
                 return crate::observation_context::read(
