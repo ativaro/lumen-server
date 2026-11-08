@@ -138,6 +138,24 @@ fn call(state: &mut State, name: &str, arguments: Value) -> Result<Value, &'stat
     Ok(json!({"submitted":state.items.as_ref().map_or(0,Vec::len),"state":"pending_validation"}))
 }
 
+pub(crate) fn accepted(
+    context: Value,
+    solutions: bool,
+    items: Value,
+) -> Result<Vec<Value>, crate::api::ApiError> {
+    let mut state = State {
+        context: serde_json::from_value(context).map_err(|_| crate::api::invalid())?,
+        solutions,
+        read: true,
+        calls: 0,
+        items: None,
+        accepted: None,
+    };
+    call(&mut state, "lumen_memory_learn", json!({"memories":items}))
+        .map_err(|_| crate::api::invalid())?;
+    state.accepted.ok_or_else(crate::api::invalid)
+}
+
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::KILL))?;
     let mut raw = Vec::new();

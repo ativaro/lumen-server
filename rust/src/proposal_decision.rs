@@ -52,9 +52,19 @@ pub(crate) async fn reply(
     if !tx.session.capabilities.iter().any(|c| c == "approvals") {
         return Err(crate::access::Error::Scope.into());
     }
-    let result = apply(&db, &mut tx, task, id, decision.allow).await?;
+    let result = apply(&db, &mut tx, task, id, decision.allow, None).await?;
     tx.commit().await?;
     Ok(Json(result))
+}
+
+pub(crate) async fn automatic_memory(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    task: Uuid,
+    id: Uuid,
+    generation: i32,
+) -> Result<Value, ApiError> {
+    apply(db, tx, task, id, true, Some(generation)).await
 }
 
 async fn apply(
@@ -63,6 +73,7 @@ async fn apply(
     task: Uuid,
     id: Uuid,
     allow: bool,
+    automatic: Option<i32>,
 ) -> Result<Value, ApiError> {
     let visible: SqlJson<Value> =
         sqlx::query_scalar("SELECT to_jsonb(p) FROM proposals p WHERE id=$1 AND task_id=$2")
@@ -115,6 +126,25 @@ async fn apply(
             .await?
             .ok_or_else(missing)?;
     let task_row = task_row.0;
+    if let Some(generation) = automatic {
+        let settings = crate::memory_preferences::load(tx).await?;
+        if task_row["generation"] != generation
+            || task_row["state"] != "completed"
+            || task_row["memory_learning"] != "running"
+            || source_owner != Owner(tx.session.id, None)
+            || visible["operation"] != "remember"
+            || visible["memory_meta"]["automatic"] != true
+            || visible["before"]["kind"]
+                .as_str()
+                .is_some_and(|kind| kind != "memory")
+        {
+            return Err(changed());
+        }
+        if settings["enabled"] != true || settings["learn"] != true || settings["automatic"] != true
+        {
+            return Ok(Value::Null);
+        }
+    }
     crate::task_control::original(db, tx, task, &task_row, db.origin(), true).await?;
     let tool: bool = sqlx::query_scalar("SELECT lumen_lock_code_tool_task($1)")
         .bind(task)
@@ -174,8 +204,13 @@ async fn apply(
         ));
     }
     let review = &saved["before"]["review"];
+    if automatic.is_some() && review["manual"] == true {
+        return Ok(Value::Null);
+    }
     if let Err(error) = crate::task_read::audience(tx, &source_owner.sql(), &target.sql()).await
-        && (error.0 != StatusCode::FORBIDDEN || review["audience_expanded"] != true)
+        && (automatic.is_some()
+            || error.0 != StatusCode::FORBIDDEN
+            || review["audience_expanded"] != true)
     {
         return Err(ApiError(
             StatusCode::CONFLICT,
@@ -230,7 +265,7 @@ async fn apply(
         .as_str()
         .and_then(|s| s.parse::<Uuid>().ok())
         .ok_or_else(invalid)?;
-    sqlx::query("UPDATE proposals SET before=jsonb_set(before,'{decision}',jsonb_build_object('action','applied','at',now())),state='applied',applied_by=$1,document_id=$2,applied_automatically=false WHERE id=$3").bind(tx.session.id).bind(result_id).bind(id).execute(tx.connection()).await?;
+    sqlx::query("UPDATE proposals SET before=jsonb_set(before,'{decision}',jsonb_build_object('action','applied','at',now())),state='applied',applied_by=$1,document_id=$2,applied_automatically=$4 WHERE id=$3").bind(tx.session.id).bind(result_id).bind(id).bind(automatic.is_some()).execute(tx.connection()).await?;
     crate::drive_edit::event(
         tx,
         &target,

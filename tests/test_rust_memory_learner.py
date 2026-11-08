@@ -51,3 +51,51 @@ def test_native_learning_snapshot_does_not_survive_changed_source(drive_tools, m
     with pytest.raises(HTTPException) as refused:
         backend(task, 'check', prepared['proof'])
     assert refused.value.status_code == 409
+
+
+def item(title, *, path='', text=None, evidence='concise'):
+    return dict(title=title, text=text or title, evidence=evidence, path=path,
+                kind='preference', scope='global', correction=bool(path),
+                confirmed=False, source_answer='')
+
+
+def test_native_store_is_atomic_once_and_supports_own_successive_revisions(drive_tools):
+    owner, user = account()
+    settings = enable(owner)
+    owner.put('/api/memory/preferences', json={**settings, 'automatic': True}).raise_for_status()
+    task = completed(owner, user, 'Please keep replies concise.')
+    prepared = backend(task, 'prepare', {})
+    assert 'rows' not in prepared
+    assert backend(task, 'store', dict(proof=prepared['proof'], items=[item('Short replies')])) == {'saved': 1, 'pending': 0}
+    with pytest.raises(HTTPException) as replay:
+        backend(task, 'store', dict(proof=prepared['proof'], items=[item('Short replies')]))
+    assert replay.value.status_code == 409
+    memory = owner.get('/api/documents', params={'kind': 'memory'}).json()[0]
+    task = completed(owner, user, 'Please keep replies concise.')
+    prepared = backend(task, 'prepare', {})
+    assert backend(task, 'store', dict(proof=prepared['proof'], items=[
+        item('Short replies', path=memory['id'], text='First correction'),
+        item('Short replies', path=memory['id'], text='Final correction'),
+    ])) == {'saved': 2, 'pending': 0}
+    saved = owner.get('/api/documents/' + memory['id']).json()
+    assert saved['revision'] == 3 and saved['body'] == 'Final correction'
+    with connection(user['id']) as db:
+        assert db.execute("SELECT count(*) n FROM proposals WHERE task_id=%s AND state='applied' AND applied_automatically", (task['id'],)).fetchone()['n'] == 2
+
+
+@pytest.mark.parametrize('failure', ['evidence', 'revocation', 'source'])
+def test_native_store_does_not_leave_partial_proposals(drive_tools, failure):
+    owner, user = account()
+    settings = enable(owner)
+    memory = owner.post('/api/documents', json=dict(kind='memory', title='Old', body='Known', confirmed=True)).json()
+    task = completed(owner, user, 'Please keep replies concise.')
+    prepared = backend(task, 'prepare', {})
+    items = [item('Valid'), item('Invalid', evidence='not said')] if failure == 'evidence' else [item('Valid')]
+    if failure == 'revocation':
+        owner.put('/api/memory/preferences', json={**settings, 'learn': False}).raise_for_status()
+    if failure == 'source':
+        owner.delete('/api/documents/' + memory['id'], params={'revision': 1}).raise_for_status()
+    with pytest.raises(HTTPException) as refused:
+        backend(task, 'store', dict(proof=prepared['proof'], items=items))
+    assert refused.value.status_code == (422 if failure == 'evidence' else 409)
+    assert owner.get('/api/tasks/' + str(task['id']) + '/proposals').json() == []

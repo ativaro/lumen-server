@@ -60,6 +60,10 @@ async fn load(db: &Database, input: &Input) -> Result<(RequestTransaction, Value
         return Err(invalid());
     }
     let mut tx = db.task_context(input.task).await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("memory-learning:{}", input.task))
+        .execute(tx.connection())
+        .await?;
     let row:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t WHERE id=$1 AND actor_id=lumen_uid() AND generation=$2 AND tool_device_id IS NOT DISTINCT FROM $3 AND state='completed' AND NOT dismissed FOR SHARE")
         .bind(input.task).bind(input.generation).bind(input.device).fetch_optional(tx.connection()).await?.ok_or_else(changed)?;
     let task = row.0;
@@ -219,8 +223,7 @@ async fn prepare(db: &Database, input: &Input) -> Result<Value, ApiError> {
             .transpose()?,
         prompt_digest: hash(prompt),
     };
-    let result =
-        json!({"proof":proof,"candidates":candidates(&rows),"rows":rows,"context":context});
+    let result = json!({"proof":proof,"candidates":candidates(&rows),"context":context});
     tx.commit().await?;
     Ok(result)
 }
@@ -275,12 +278,180 @@ async fn verify(tx: &mut RequestTransaction, task: &Value, proof: &Proof) -> Res
     Ok(())
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Submission {
+    proof: Proof,
+    items: Value,
+}
+
+async fn store(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    input: &Input,
+    task: &Value,
+) -> Result<Value, ApiError> {
+    let submission: Submission =
+        serde_json::from_value(input.arguments.clone()).map_err(|_| invalid())?;
+    crate::memory_retrieval::lock_preferences(tx).await?;
+    verify(tx, task, &submission.proof).await?;
+    let ids: Vec<_> = submission
+        .proof
+        .sources
+        .iter()
+        .map(|source| source.id)
+        .collect();
+    let owners = sqlx::query("SELECT DISTINCT (data_owner).user_id AS owner,(data_owner).project_id AS project FROM documents WHERE id=ANY($1)")
+        .bind(&ids).fetch_all(tx.connection()).await?;
+    let mut boundaries = std::collections::BTreeMap::new();
+    let personal = Owner(tx.session.id, None);
+    boundaries.insert(personal.key(), personal.sql());
+    for row in owners {
+        let owner = Owner::row(&row)?;
+        boundaries.insert(owner.key(), owner.sql());
+    }
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("proposal-task:{}", input.task))
+        .execute(tx.connection())
+        .await?;
+    for (key, owner) in boundaries {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(format!("memory-sync:{key}"))
+            .execute(tx.connection())
+            .await?;
+        sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner,false)")
+            .bind(owner)
+            .execute(tx.connection())
+            .await?;
+    }
+    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',title,'body',body,'revision',revision,'memory_meta',memory_meta) FROM documents WHERE id=ANY($1) AND kind='memory' AND confirmed AND NOT deleted ORDER BY array_position($1,id) FOR SHARE")
+        .bind(&ids).fetch_all(tx.connection()).await?;
+    let mut rows: Vec<_> = rows.into_iter().map(|row| row.0).collect();
+    verify(tx, task, &submission.proof).await?;
+    let previous = if let Some(previous) = &submission.proof.previous {
+        let answer: String = sqlx::query_scalar("SELECT result FROM tasks WHERE id=$1 AND state='completed' AND NOT dismissed FOR SHARE")
+            .bind(previous.id).fetch_one(tx.connection()).await?;
+        if hash(&answer) != previous.digest {
+            return Err(changed());
+        }
+        json!({"id":previous.id,"answer":answer})
+    } else if task["kind"] == "memory_learning" {
+        let checkpoint: Value = serde_json::from_str(task["checkpoint"].as_str().unwrap_or("{}"))
+            .map_err(|_| invalid())?;
+        checkpoint
+            .get("previous_answer")
+            .cloned()
+            .unwrap_or_else(|| json!({}))
+    } else {
+        json!({})
+    };
+    let items = crate::learning_session::accepted(
+        json!({"user_message":task["prompt"],"existing":candidates(&rows),"previous_answer":previous}),
+        submission.proof.settings["solutions"] == true,
+        submission.items,
+    )?;
+    let mut saved = 0;
+    let mut pending = 0;
+    for item in items {
+        if item["scope"] != "global" {
+            continue;
+        }
+        let old = rows.iter().position(|row| row["id"] == item["path"]);
+        if item["path"] != ""
+            && old.is_none_or(|index| rows[index]["memory_meta"]["automatic"] != true)
+        {
+            continue;
+        }
+        if item["path"] == ""
+            && rows
+                .iter()
+                .any(|row| row["title"] == item["title"] || row["body"] == item["text"])
+        {
+            continue;
+        }
+        let digests = ["title", "text", "evidence"]
+            .map(|key| crate::memory_lifecycle::fingerprint(item[key].as_str().unwrap_or("")));
+        let forgotten: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM memory_forgotten WHERE digest=ANY($1))",
+        )
+        .bind(digests.as_slice())
+        .fetch_one(tx.connection())
+        .await?;
+        if forgotten {
+            continue;
+        }
+        let preview = crate::memory_proposals::create(
+            tx,
+            input.task,
+            crate::memory_proposals::Proposal {
+                operation: "remember".into(),
+                title: item["title"].as_str().ok_or_else(invalid)?.into(),
+                body: item["text"].as_str().ok_or_else(invalid)?.into(),
+                document_id: old
+                    .map(|index| {
+                        rows[index]["id"]
+                            .as_str()
+                            .ok_or_else(invalid)?
+                            .parse()
+                            .map_err(|_| invalid())
+                    })
+                    .transpose()?,
+                document_revision: old
+                    .map_or(0, |index| rows[index]["revision"].as_i64().unwrap_or(0)),
+                memory_meta: Some(crate::memory_sync::Metadata {
+                    kind: item["kind"].as_str().ok_or_else(invalid)?.into(),
+                    evidence: item["evidence"].as_str().ok_or_else(invalid)?.into(),
+                    automatic: true,
+                    correction: item["correction"] == true,
+                    verification: item["verification"].as_str().ok_or_else(invalid)?.into(),
+                    source: format!("Lumen conversation {}", input.task),
+                    ..Default::default()
+                }),
+                reason: String::new(),
+                manual_review: false,
+                related_notes: Vec::new(),
+            },
+        )
+        .await?;
+        let result = if submission.proof.settings["automatic"] == true {
+            crate::proposal_decision::automatic_memory(
+                db,
+                tx,
+                input.task,
+                preview["id"]
+                    .as_str()
+                    .ok_or_else(invalid)?
+                    .parse()
+                    .map_err(|_| invalid())?,
+                input.generation,
+            )
+            .await?
+        } else {
+            Value::Null
+        };
+        if result.is_null() {
+            pending += 1;
+        } else {
+            saved += 1;
+            if let Some(index) = old {
+                rows[index] = result;
+            } else {
+                rows.push(result);
+            }
+        }
+    }
+    sqlx::query("UPDATE tasks SET memory_learning='completed' WHERE id=$1 AND generation=$2 AND memory_learning='running'")
+        .bind(input.task).bind(input.generation).execute(tx.connection()).await?;
+    Ok(json!({"saved":saved,"pending":pending}))
+}
+
 async fn execute(db: &Database, input: &Input) -> Result<Value, ApiError> {
     if input.operation == "prepare" {
         return prepare(db, input).await;
     }
     let (mut tx, task) = load(db, input).await?;
     let result = match input.operation.as_str() {
+        "store" => store(db, &mut tx, input, &task).await?,
         "check" => {
             let proof: Proof =
                 serde_json::from_value(input.arguments.clone()).map_err(|_| invalid())?;

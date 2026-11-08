@@ -1,7 +1,6 @@
 """One native skill/tool learning pass after an opted-in personal conversation."""
 
 from .db import connection
-from .memory_preferences import load
 from .memory_agent import PROMPT
 from .native_learning import LearningSession
 
@@ -37,12 +36,9 @@ def learn(task):
     prepared = backend(task, 'prepare', {})
     if prepared is None:
         return
-    user = dict(id=task['actor_id'])
     settings = prepared['proof']['settings']
-    rows = prepared['rows']
     candidates = prepared['candidates']
     context = prepared['context']
-    device_version = prepared['proof']['device_revision']
 
     def check():
         backend(task, 'check', prepared['proof'])
@@ -72,68 +68,7 @@ def learn(task):
         check()
         if learning.items is None:
             raise ValueError("Learning tool was not called")
-        items = learning.accepted
-        from .proposals import Proposal, propose, apply
-        from .memory_sync import Metadata
-
-        for item in items:
-            if item["scope"] != "global":
-                continue  # Project mapping must be explicitly configured first.
-            old = next((r for r in rows if str(r["id"]) == item["path"]), None)
-            if item["path"] and (not old or not old["memory_meta"].get("automatic")):
-                continue
-            # Manual entries cannot be silently replaced or duplicated.
-            if not item["path"] and any(
-                r["title"] == item["title"] or r["body"] == item["text"] for r in rows
-            ):
-                continue
-            check()
-            with connection(user["id"]) as db:
-                device_revision(db, task, device_version)
-                db.execute(
-                    "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
-                    ("memory-preferences:" + str(user["id"]),),
-                )
-                if load(db) != settings:
-                    raise RuntimeError("Memory consent changed")
-                from .memory_lifecycle import fingerprint
-
-                if db.execute(
-                    "SELECT 1 FROM memory_forgotten WHERE digest=ANY(%s)",
-                    ([fingerprint(item[k]) for k in ("title", "text", "evidence")],),
-                ).fetchone():
-                    continue
-                preview = propose(
-                    task["id"],
-                    Proposal(
-                        title=item["title"],
-                        body=item["text"],
-                        document_id=old["id"] if old else None,
-                        document_revision=old["revision"] if old else 0,
-                        memory_meta=Metadata(
-                            kind=item["kind"],
-                            evidence=item["evidence"],
-                            automatic=True,
-                            correction=item["correction"],
-                            verification=item["verification"],
-                            source="Lumen conversation " + str(task["id"]),
-                        ),
-                    ),
-                    user,
-                )
-                if settings["automatic"]:
-                    saved = apply(preview["id"], user, generation=task["generation"])
-                    if saved is None:
-                        continue
-                    if old:
-                        old.update(
-                            body=saved["body"],
-                            title=saved["title"],
-                            revision=saved["revision"],
-                            memory_meta=saved["memory_meta"],
-                        )
-                    else:
-                        rows.append(saved)
+        backend(task, 'store', dict(proof=prepared['proof'], items=learning.items))
         state = "completed"
     except Exception as error:
         import logging
