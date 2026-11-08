@@ -42,7 +42,12 @@ async fn memory_enabled(tx: &mut RequestTransaction) -> Result<(), ApiError> {
     };
     if enabled { Ok(()) } else { Err(denied()) }
 }
-async fn area(tx: &mut RequestTransaction, device: Uuid, name: &str) -> Result<(), ApiError> {
+async fn area(
+    tx: &mut RequestTransaction,
+    device: Option<Uuid>,
+    name: &str,
+) -> Result<(), ApiError> {
+    let Some(device) = device else { return Ok(()) };
     sqlx::query("SELECT lumen_lock_code_area($1,$2)").bind(device).bind(name).execute(tx.connection()).await.map_err(|e|crate::task_read::policy(e,"Eine verwendete Quelle ist für das ursprüngliche Code-Gerät nicht mehr freigegeben."))?;
     Ok(())
 }
@@ -98,7 +103,7 @@ async fn direct(
     db: &Database,
     tx: &mut RequestTransaction,
     task: &Value,
-    device: Uuid,
+    device: Option<Uuid>,
     destination: &Owner,
     origins: &BTreeMap<Uuid, Uuid>,
 ) -> Result<(), ApiError> {
@@ -188,7 +193,7 @@ async fn resources(
     tx: &mut RequestTransaction,
     kind: &str,
     ids: &[Uuid],
-    device: Uuid,
+    device: Option<Uuid>,
     destination: &Owner,
 ) -> Result<(), ApiError> {
     if ids.is_empty() {
@@ -257,14 +262,19 @@ async fn code_revision(
     if valid { Ok(()) } else { Err(changed()) }
 }
 
+struct ReadScope {
+    policy: String,
+    project: Option<(Uuid, bool)>,
+}
+
 async fn reads(
     db: &Database,
     tx: &mut RequestTransaction,
     task: &Value,
-    device: Uuid,
+    device: Option<Uuid>,
     destination: &Owner,
     current: &Value,
-    policy: &str,
+    scope: &ReadScope,
 ) -> Result<Vec<Value>, ApiError> {
     let task_id = id(&task["id"])?;
     let rows:Vec<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('name',name,'sources',sources,'source_revisions',source_revisions,'state',state,'arguments',arguments,'actor_id',actor_id,'data_owner',data_owner) FROM assistant_tool_calls c WHERE task_id=$1 ORDER BY created,id FOR SHARE").bind(task_id).fetch_all(tx.connection()).await?;
@@ -277,6 +287,13 @@ async fn reads(
         }
         let name = row["name"].as_str().ok_or_else(invalid)?;
         let spec = crate::tool_contract::get(name)?;
+        if scope
+            .project
+            .is_some_and(|(_, research)| !crate::tool_contract::project(name, research))
+        {
+            return Err(denied());
+        }
+        let policy = scope.policy.as_str();
         if !policy.is_empty() {
             let local = matches!(
                 spec["capability"].as_str(),
@@ -355,7 +372,9 @@ async fn reads(
                         .await?;
                     quoted.push(source);
                 }
-            } else if key.starts_with('_') || key.starts_with("project-source:") {
+            } else if let Some(reference) = key.strip_prefix("project-source:") {
+                project_source(db, tx, current, task_id, reference, value).await?;
+            } else if key.starts_with('_') {
                 return Err(denied());
             }
         }
@@ -367,11 +386,11 @@ async fn context(
     db: &Database,
     tx: &mut RequestTransaction,
     task: &Value,
-    device: Uuid,
+    device: Option<Uuid>,
     destination: &Owner,
+    current: &Value,
 ) -> Result<(), ApiError> {
-    let current = task;
-    let policy = if let Some(key) = task["idempotency_key"]
+    let policy = if let Some(key) = current["idempotency_key"]
         .as_str()
         .filter(|s| s.starts_with("block:"))
     {
@@ -384,6 +403,9 @@ async fn context(
     } else {
         String::new()
     };
+    let project: Option<(Uuid, bool)> = sqlx::query_as("SELECT project_id,coalesce(metadata->>'purpose'='research',false) FROM project_chat_contexts WHERE task_id=$1")
+        .bind(id(&current["id"])?).fetch_optional(tx.connection()).await?;
+    let scope = ReadScope { policy, project };
     let mut pending = vec![task.clone()];
     let mut receipts = BTreeSet::new();
     let mut seen = BTreeSet::new();
@@ -398,6 +420,13 @@ async fn context(
             ));
         }
         let selection = crate::conversation_context::load(tx, &task).await?;
+        if let Some((project, _)) = scope.project {
+            let count: i64 = sqlx::query_scalar("SELECT count(*) FROM project_chat_contexts WHERE task_id=ANY($1) AND project_id=$2")
+                .bind(selection.rows.iter().map(|r|id(&r["id"])).collect::<Result<Vec<_>,_>>()?).bind(project).fetch_one(tx.connection()).await?;
+            if count != selection.rows.len() as i64 {
+                return Err(denied());
+            }
+        }
         let mut inherited = task.clone();
         inherited["context_ids"] = json!(selection.ids);
         inherited["attachments"] = json!(selection.refs.iter().map(|(s, _)| s).collect::<Vec<_>>());
@@ -428,7 +457,7 @@ async fn context(
                 .await?;
             }
             if receipts.insert(id(&row["id"])?) {
-                pending.extend(reads(db, tx, &row, device, destination, current, &policy).await?);
+                pending.extend(reads(db, tx, &row, device, destination, current, &scope).await?);
             }
         }
     }
@@ -444,7 +473,7 @@ pub(crate) async fn validate(
     if id(&task["actor_id"])? != tx.session.id {
         return Err(denied());
     }
-    area(tx, device, "tasks").await?;
+    area(tx, Some(device), "tasks").await?;
     let actor = tx.session.id;
     sqlx::query("RESET ROLE").execute(tx.connection()).await?;
     let caps = sqlx::query_scalar::<_, Vec<String>>(
@@ -461,7 +490,111 @@ pub(crate) async fn validate(
     let previous = std::mem::replace(&mut tx.session.device, Device::Paired(device));
     let previous_caps = std::mem::replace(&mut tx.session.capabilities, caps);
     let destination = crate::photo_publish::owner(task)?;
-    let result = context(db, tx, task, device, &destination).await;
+    let result = context(db, tx, task, Some(device), &destination, task).await;
+    tx.session.device = previous;
+    tx.session.capabilities = previous_caps;
+    result
+}
+
+async fn project_source(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    current: &Value,
+    task: Uuid,
+    reference: &str,
+    revision: &Value,
+) -> Result<(), ApiError> {
+    let (kind, source) = reference.split_once(':').ok_or_else(invalid)?;
+    let source: Uuid = source.parse().map_err(|_| invalid())?;
+    let contexts: Vec<Json<Value>> =
+        sqlx::query_scalar("SELECT to_jsonb(p) FROM project_chat_contexts p WHERE task_id=ANY($1)")
+            .bind(vec![task, id(&current["id"])?])
+            .fetch_all(tx.connection())
+            .await?;
+    let prior = contexts
+        .iter()
+        .find(|c| c.0["task_id"] == json!(task))
+        .ok_or_else(denied)?;
+    let now = contexts
+        .iter()
+        .find(|c| c.0["task_id"] == current["id"])
+        .ok_or_else(denied)?;
+    if prior.0["project_id"] != now.0["project_id"] {
+        return Err(denied());
+    }
+    let project = id(&prior.0["project_id"])?;
+    crate::project_collections::current(tx, project).await?;
+    let selected = prior.0["sources"]
+        .as_array()
+        .ok_or_else(invalid)?
+        .iter()
+        .find(|s| s["id"] == json!(source) && s["kind"] == kind && s["eligible"] == true)
+        .ok_or_else(denied)?;
+    if &selected["revision"] != revision {
+        return Err(changed());
+    }
+    let visible =
+        crate::project_tool::source_versions(tx, project, std::slice::from_ref(selected)).await?;
+    if visible
+        .get(&(kind.to_owned(), source))
+        .map(|v| i64::from(*v))
+        != revision.as_i64()
+    {
+        return Err(denied());
+    }
+    let reference: Source = serde_json::from_value(
+        json!({"id":source,"kind":kind,"revision":revision,"mode":"reference"}),
+    )
+    .map_err(|_| invalid())?;
+    crate::task_sources::validate(
+        tx,
+        &[reference],
+        &[],
+        &crate::photo_publish::owner(current)?,
+        db.origin(),
+    )
+    .await?;
+    Ok(())
+}
+
+/// Recheck original source context for selected turns, retaining the current task's authority.
+pub(crate) async fn conversation(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    current: &Value,
+    other: &[Value],
+) -> Result<(), ApiError> {
+    let device = current["tool_device_id"]
+        .as_str()
+        .map(str::parse::<Uuid>)
+        .transpose()
+        .map_err(|_| invalid())?;
+    let previous = std::mem::replace(&mut tx.session.device, Device::Worker);
+    let previous_caps = tx.session.capabilities.clone();
+    if let Some(device) = device {
+        sqlx::query("RESET ROLE").execute(tx.connection()).await?;
+        let row: Option<(String, Vec<String>)> = sqlx::query_as("SELECT kind,capabilities FROM devices WHERE id=$1 AND user_id=$2 AND NOT revoked FOR SHARE")
+            .bind(device).bind(tx.session.id).fetch_optional(tx.connection()).await?;
+        sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(tx.connection())
+            .await?;
+        let (kind, caps) = row.ok_or_else(denied)?;
+        tx.session.device = if kind == "mobile" {
+            Device::Mobile(device)
+        } else {
+            Device::Paired(device)
+        };
+        tx.session.capabilities = caps;
+    }
+    let destination = crate::photo_publish::owner(current)?;
+    let result = async {
+        context(db, tx, current, device, &destination, current).await?;
+        for task in other {
+            context(db, tx, task, device, &destination, current).await?;
+        }
+        Ok(())
+    }
+    .await;
     tx.session.device = previous;
     tx.session.capabilities = previous_caps;
     result

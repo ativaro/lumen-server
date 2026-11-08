@@ -17,7 +17,7 @@ def execute(task, name, arguments, call_id, *, observation_guard=None):
     from .desktop_app_tasks import lock
     from .service_tasks import guard
 
-    if name in ("lumen_wait", "lumen_tasks_list"):
+    if name in ("lumen_wait", "lumen_tasks_list", "lumen_conversation_read"):
         return _run(name, dict(parent=os.getpid(), name=name, task=str(task['id']), generation=task['generation'],
                     device=str(task['tool_device_id']) if task.get('tool_device_id') else None,
                     arguments=arguments), mode="task-context")

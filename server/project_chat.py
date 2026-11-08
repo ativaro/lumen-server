@@ -1,11 +1,14 @@
 """Persisted per-turn project context; model text cannot choose or widen its boundary."""
 import json
+from pathlib import Path
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 from .db import connection
 
 READ_TOOL = 'lumen_project_source_read'
-ALLOWED_TOOLS = {'lumen_conversation_read', 'lumen_project_read', READ_TOOL, 'lumen_project_source_describe', 'lumen_project_tasks', 'lumen_project_task_read', 'lumen_wait', 'lumen_project_watch_read', 'lumen_project_watch_propose', 'lumen_project_watch_control'}
+_CONTRACT = json.loads(Path(__file__).with_name("tool_contract.json").read_text())
+ALLOWED_TOOLS = frozenset(_CONTRACT["project_tools"])
+RESEARCH_TOOLS = frozenset(_CONTRACT["project_research_tools"])
 
 
 def lookup(db, identity):
@@ -190,7 +193,7 @@ def guard(task, name):
     if not scope:
         if name in (READ_TOOL,'lumen_project_source_describe'):raise HTTPException(403,'Dieses Werkzeug benötigt ein Projektgespräch.')
         return
-    if name not in ALLOWED_TOOLS and not (name in ('lumen_web_read','lumen_web_search') and scope['metadata'].get('purpose')=='research'):raise HTTPException(403,'Dieses Werkzeug liegt außerhalb des Projektkontexts.')
+    if name not in ALLOWED_TOOLS and not (name in RESEARCH_TOOLS and scope['metadata'].get('purpose')=='research'):raise HTTPException(403,'Dieses Werkzeug liegt außerhalb des Projektkontexts.')
     with connection(task['actor_id']) as db:current(db,scope)
 
 

@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 pub(crate) struct Selection {
     pub rows: Vec<Value>,
+    pub boundary: Option<Uuid>,
     pub refs: Vec<(Source, Uuid)>,
     pub ids: Vec<Uuid>,
 }
@@ -95,6 +96,11 @@ fn select(rows: Vec<Value>, calls: BTreeMap<Uuid, Vec<(Key, i64)>>) -> Result<Se
         }
     }
     Ok(Selection {
+        boundary: if start > 0 {
+            Some(uuid(&rows[start]["id"])?)
+        } else {
+            None
+        },
         rows: rows.into_iter().skip(start).collect(),
         refs: refs.into_values().collect(),
         ids: ids.into_iter().collect(),

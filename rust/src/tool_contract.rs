@@ -15,3 +15,13 @@ pub(crate) fn get(name: &str) -> Result<&'static Value, ApiError> {
         "Ein verwendetes Werkzeug ist nicht mehr verfügbar.",
     ))
 }
+
+pub(crate) fn project(name: &str, research: bool) -> bool {
+    CONTRACTS["project_tools"]
+        .as_array()
+        .is_some_and(|v| v.iter().any(|s| s == name))
+        || research
+            && CONTRACTS["project_research_tools"]
+                .as_array()
+                .is_some_and(|v| v.iter().any(|s| s == name))
+}

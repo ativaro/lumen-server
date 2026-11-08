@@ -53,6 +53,12 @@ async fn execute(db: &Database, input: Input) -> Result<Value, ApiError> {
     if input.generation < 1 {
         return Err(invalid());
     }
+    if input.name == "lumen_conversation_read" {
+        let (mut tx, task) = current(db, &input, false).await?;
+        let result = crate::conversation_read::execute(db, &mut tx, &task, input.arguments).await?;
+        tx.commit().await?;
+        return Ok(result);
+    }
     if input.name == "lumen_tasks_list" {
         if input.arguments != json!({}) {
             return Err(invalid());
