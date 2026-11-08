@@ -1,22 +1,14 @@
 """Native MCP transport bound to one server-owned task, never model-supplied identity."""
 
-import asyncio
-from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
+from contextlib import contextmanager
 from copy import deepcopy
 import json
 import secrets
-import socket
-import threading
 import time
 from uuid import uuid4, uuid5
 
-import anyio
 from mcp import types
-from mcp.server.lowlevel.server import Server
-from starlette.responses import Response
-from starlette.requests import Request
 from fastapi import HTTPException
-import uvicorn
 
 from . import assistant_tools
 
@@ -57,7 +49,7 @@ def binding(task, check, *, learning=None, provider=None):
         remote = deepcopy(remote_mcp.configuration(task))
     identity, token = uuid4(), secrets.token_urlsafe(32)
     stdio = None
-    stdio_transports = {}
+    host_check = None
     if task.get('_code_project') and task.get('_code_mode') == 'build':
         from .code_native_tools import runtime
         stdio = runtime(task, 'GET', 'stdio')
@@ -65,7 +57,6 @@ def binding(task, check, *, learning=None, provider=None):
     relay_routes = {"/remote/"+entry["url"].split(':',1)[1]:entry["url"].split(':',1)[0]
                     for entry in remote["entries"].values() if entry["url"].startswith(("vault-mcp:","remote-mcp:"))}
     failure = []
-    lock = asyncio.Lock()
     active = True
 
     def validate():
@@ -73,6 +64,8 @@ def binding(task, check, *, learning=None, provider=None):
         if not active or failure:
             raise RuntimeError("Native Werkzeugverbindung ist beendet oder fehlgeschlagen.")
         check()
+        if host_check:
+            host_check()
         if learning is None:
             remote_mcp.check(task, remote["refs"])
         if stdio and stdio['names'] and time.monotonic() - stdio_checked > 5:
@@ -128,160 +121,83 @@ def binding(task, check, *, learning=None, provider=None):
             raise RuntimeError("Unklarer Schreibausgang; Ergebnis zuerst prüfen.")
         return result
 
-    async def list_tools(ctx, params):
-        await anyio.to_thread.run_sync(validate)
-        if learning is not None:
-            from .memory_agent import TOOLS
-            return types.ListToolsResult(tools=[types.Tool(**row) for row in TOOLS])
-        rows = await anyio.to_thread.run_sync(assistant_tools.catalogue, task)
-        await anyio.to_thread.run_sync(validate)
-        return types.ListToolsResult(
-            tools=[
-                types.Tool(name=row["name"], description=row["description"], inputSchema=_tool_schema(row["inputSchema"]))
-                for row in rows
-            ]
-        )
-
-    async def call_tool(ctx, params):
-        async with lock:
+    def dispatch(operation, data):
+        if operation == "check":
             try:
-                result = await anyio.to_thread.run_sync(
-                    call, ctx.request_id, params.name, params.arguments or {}
-                )
-                return types.CallToolResult(
-                    content=source_content(params.name, result),
-                    isError=isinstance(result, dict) and ("error" in result or result.get("isError") is True),
-                )
-            except ValueError as error:
-                if learning is not None and learning.calls <= 6:
-                    return types.CallToolResult(content=[types.TextContent(type="text",text=str(error))],isError=True)
-                failure.append(True)
-                return types.CallToolResult(content=[types.TextContent(type="text",text="Lumen stopped this tool connection.")],isError=True)
-            except Exception as error:
-                if learning is not None:
-                    import logging
-                    import traceback
-                    frame=traceback.extract_tb(error.__traceback__)[-1]
-                    logging.getLogger(__name__).warning("memory.tool.failed: %s %s:%d",type(error).__name__,frame.name,frame.lineno)
-                failure.append(True)
-                return types.CallToolResult(
-                    content=[
-                        types.TextContent(
-                            type="text",
-                            text="Lumen stopped this tool connection. Check the task before retrying.",
-                        )
-                    ],
-                    isError=True,
-                )
-
-    server = Server("Lumen task tools", on_list_tools=list_tools, on_call_tool=call_tool)
-    transport = server.streamable_http_app(
-        stateless_http=True, json_response=True, max_request_body_size=65536
-    )
-    if stdio:
-        from .code_stdio import METHODS
-        handlers = {'on_list_tools':'tools/list', 'on_call_tool':'tools/call',
-                    'on_list_resources':'resources/list', 'on_list_resource_templates':'resources/templates/list',
-                    'on_read_resource':'resources/read', 'on_list_prompts':'prompts/list', 'on_get_prompt':'prompts/get'}
-        def callback(name, method):
-            async def forward(ctx, params):
-                await anyio.to_thread.run_sync(validate)
-                payload = dict(fingerprint=stdio['fingerprint'], method=method,
-                               params=params.model_dump(mode='json',by_alias=True,exclude_none=True) if params else {})
-                result = await anyio.to_thread.run_sync(runtime,task,'POST','stdio/'+str(identity)+'/'+name,payload)
-                await anyio.to_thread.run_sync(validate)
-                return METHODS[method][1].model_validate(result)
-            return forward
-        for name in stdio['names']:
-            relay = Server(name, **{key:callback(name,method) for key,method in handlers.items()})
-            stdio_transports['/stdio/'+name] = relay.streamable_http_app(
-                stateless_http=True,json_response=True,streamable_http_path='/stdio/'+name,max_request_body_size=65536)
-
-    @asynccontextmanager
-    async def lifespan(application):
-        async with AsyncExitStack() as stack:
-            for child in [transport, *stdio_transports.values()]:
-                await stack.enter_async_context(child.router.lifespan_context(child))
-            yield
-
-    from starlette.applications import Starlette
-    lifecycle = Starlette(lifespan=lifespan)
-
-    async def app(scope, receive, send):
-        if scope['type'] == 'lifespan':
-            await lifecycle(scope,receive,send)
-            return
-        if scope["type"] == "http":
-            headers = dict(scope["headers"])
-            authorized = secrets.compare_digest(headers.get(b"authorization", b""), ("Bearer " + token).encode())
-            if scope['path'].startswith('/model/') and provider is not None:
-                authorized |= any(secrets.compare_digest(headers.get(name, b''), token.encode())
-                                  for name in (b'x-api-key', b'api-key', b'x-goog-api-key'))
-            if not active or not authorized:
-                await Response(status_code=401)(scope, receive, send)
-                return
-            if scope['path'] in stdio_transports:
-                try:
-                    await anyio.to_thread.run_sync(validate)
-                    await stdio_transports[scope['path']](scope, receive, send)
-                except Exception:
-                    await Response(status_code=403)(scope,receive,send)
-                return
-            if scope['path'].startswith('/model/') and provider is not None:
-                from .code_model_proxy import forward
-                response = await forward(Request(scope, receive), provider, validate)
-                await response(scope, receive, send)
-                return
-            if scope["path"].startswith("/remote/"):
-                ref = next((r for r in remote["refs"] if scope["path"] == "/remote/"+r["id"]
-                            and scope["path"] in relay_routes), None)
-                if ref is None:
-                    await Response(status_code=403)(scope, receive, send)
-                    return
-                from .mcp_gateway import forward
-                try:
-                    response = await forward(Request(scope,receive), task, ref, validate, relay_routes[scope['path']])
-                except HTTPException as exc:
-                    response = Response(status_code=exc.status_code)
-                await response(scope, receive, send)
-                return
-        await transport(scope, receive, send)
-
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-        for entry in remote["entries"].values():
-            if entry["url"].startswith(("vault-mcp:","remote-mcp:")):
-                entry["url"] = f"http://127.0.0.1:{port}/remote/"+entry["url"].split(':',1)[1]
-                entry["headers"] = {"Authorization":"Bearer "+token}
-        for path in stdio_transports:
-            remote['entries']['s_'+path.rsplit('/',1)[1]] = dict(type='remote',url=f'http://127.0.0.1:{port}'+path,
-                headers={'Authorization':'Bearer '+token},enabled=True,oauth=False)
-        listener = uvicorn.Server(
-            uvicorn.Config(app, log_level="critical", access_log=False, timeout_graceful_shutdown=5)
-        )
-        thread = threading.Thread(target=listener.run, kwargs={"sockets": [sock]}, daemon=True)
-        thread.start()
+                validate()
+                return True
+            except HTTPException as error:
+                return {"status": error.status_code}
+            except Exception:
+                return False
+        if operation == "list":
+            validate()
+            if learning is not None:
+                from .memory_agent import TOOLS
+                rows = TOOLS
+            else:
+                rows = assistant_tools.catalogue(task)
+            tools = [dict(name=row["name"], description=row["description"],
+                          inputSchema=_tool_schema(row["inputSchema"])) for row in rows]
+            validate()
+            return {"tools": tools}
+        if operation == "stdio":
+            from .code_stdio import METHODS
+            validate()
+            if not stdio or data["name"] not in stdio["names"] or data["method"] not in METHODS:
+                raise RuntimeError("MCP-Ziel nicht freigegeben.")
+            result = runtime(task, 'POST', 'stdio/'+str(identity)+'/'+data['name'],
+                             dict(fingerprint=stdio['fingerprint'], method=data['method'], params=data['params']))
+            validate()
+            return METHODS[data["method"]][1].model_validate(result).model_dump(
+                mode="json", by_alias=True, exclude_none=True)
         try:
-            deadline = time.monotonic() + 10
-            while not listener.started:
-                if not thread.is_alive() or time.monotonic() > deadline:
-                    raise RuntimeError("Native Werkzeugverbindung konnte nicht starten.")
-                time.sleep(0.01)
-            yield dict(
-                id=str(identity), url=f"http://127.0.0.1:{port}/mcp", token=token, port=port, check=validate, learning=learning is not None,
-                remote_mcp=remote["entries"], remote_ports=remote["ports"],
-            )
-        finally:
-            active = False
-            if stdio and stdio['names']:
-                try:
-                    runtime(task,'DELETE','stdio/'+str(identity))
-                except Exception:
-                    import logging
-                    logging.getLogger(__name__).warning('MCP cleanup unavailable; the short task lease will expire.')
-            listener.should_exit = True
-            thread.join(timeout=10)
+            result = call(data["id"], data["name"], data["arguments"])
+            return dict(content=[item.model_dump(mode="json", exclude_none=True)
+                                 for item in source_content(data["name"], result)],
+                        isError=isinstance(result, dict) and ("error" in result or result.get("isError") is True))
+        except ValueError as error:
+            if learning is not None and learning.calls <= 6:
+                return dict(content=[dict(type="text", text=str(error))], isError=True)
+        except Exception as error:
+            if learning is not None:
+                import logging
+                import traceback
+                frame = traceback.extract_tb(error.__traceback__)[-1]
+                logging.getLogger(__name__).warning("memory.tool.failed: %s %s:%d", type(error).__name__, frame.name, frame.lineno)
+        failure.append(True)
+        return dict(content=[dict(type="text", text="Lumen stopped this tool connection. Check the task before retrying.")], isError=True)
+
+    from . import native_tool_host, mcp_gateway
+    relays = {}
+    for ref in remote["refs"]:
+        path = "/remote/" + ref["id"]
+        if path in relay_routes:
+            kind = relay_routes[path]
+            relays[ref["id"]] = dict(url=mcp_gateway.connector_url(ref["id"], kind),
+                                    token=mcp_gateway.ticket(task, ref, kind))
+    config = dict(token=token, remotes=relays, stdio=stdio['names'] if stdio else [],
+                  provider=dict(base_url=provider['base_url'], api_key=provider.get('api_key','')) if provider else None)
+    try:
+        with native_tool_host.start(config, dispatch) as (port, host_check):
+            for entry in remote["entries"].values():
+                if entry["url"].startswith(("vault-mcp:", "remote-mcp:")):
+                    entry["url"] = f"http://127.0.0.1:{port}/remote/" + entry["url"].split(':', 1)[1]
+                    entry["headers"] = {"Authorization": "Bearer " + token}
+            if stdio:
+                for name in stdio['names']:
+                    remote['entries']['s_'+name] = dict(type='remote', url=f'http://127.0.0.1:{port}/stdio/'+name,
+                        headers={'Authorization': 'Bearer '+token}, enabled=True, oauth=False)
+            yield dict(id=str(identity), url=f"http://127.0.0.1:{port}/mcp", token=token, port=port,
+                       check=validate, learning=learning is not None, remote_mcp=remote["entries"], remote_ports=remote["ports"])
+    finally:
+        active = False
+        if stdio and stdio['names']:
+            try:
+                runtime(task, 'DELETE', 'stdio/'+str(identity))
+            except Exception:
+                import logging
+                logging.getLogger(__name__).warning('MCP cleanup unavailable; the short task lease will expire.')
 
 
 def enabled(task):

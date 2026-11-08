@@ -1,83 +1,80 @@
-import asyncio
+"""Native model capability over verified synthetic TLS, without provider credentials in OpenCode."""
+
+import json
+
 import httpx
 import pytest
-from starlette.requests import Request
-from starlette.responses import Response
-from server import code_model_proxy
+
+from test_rust_mcp_watch import peer as peer
+from server import native_tools, remote_mcp
 
 
-def incoming(path, method='POST'):
-    async def receive():
-        return dict(type='http.request', body=b'{"model":"synthetic"}', more_body=False)
-    return Request(dict(type='http', scheme='http', server=('127.0.0.1', 1), path=path,
-        method=method, query_string=b'api-version=test&key=runtime-capability',
-        headers=[(b'authorization', b'Bearer runtime-capability'), (b'cookie', b'account-cookie'),
-                 (b'content-type', b'application/json')]), receive)
+@pytest.fixture
+def model(peer, monkeypatch):
+    monkeypatch.setattr(remote_mcp, "configuration", lambda task: dict(entries={}, refs=[], ports=[]))
+    peer["model_proxy"] = True
+    return peer
 
 
-def test_provider_key_stays_in_trusted_proxy_and_cookie_is_not_forwarded(monkeypatch):
-    observed = []
-    real_client = httpx.AsyncClient
-
-    async def upstream(request):
-        observed.append(request)
-        return httpx.Response(200, headers={'content-type': 'text/event-stream'}, content=b'data: model-result\n\n')
-
-    monkeypatch.setattr(code_model_proxy.httpx, 'AsyncClient', lambda **kwargs:
-        real_client(**kwargs, transport=httpx.MockTransport(upstream)))
-
-    async def run():
-        result = await code_model_proxy.forward(incoming('/model/chat/completions'),
-            dict(base_url='https://ollama.com/v1', api_key='server-only-synthetic-key'), lambda: None)
-        return b''.join([chunk async for chunk in result.body_iterator])
-    assert asyncio.run(run()) == b'data: model-result\n\n'
-    assert str(observed[0].url) == 'https://ollama.com/v1/chat/completions?api-version=test'
-    assert observed[0].headers['authorization'] == 'Bearer server-only-synthetic-key'
-    assert 'cookie' not in observed[0].headers
-    assert b'runtime-capability' not in observed[0].content
+def test_provider_key_stays_in_native_proxy_and_cookie_is_not_forwarded(model):
+    with native_tools.binding(
+        {}, lambda: None, provider=dict(base_url=model["origin"] + "/v1", api_key="server-only-key")
+    ) as native:
+        url = (
+            native["url"].removesuffix("/mcp") + "/model/chat/completions?api-version=test&key=runtime-token"
+        )
+        reply = httpx.post(
+            url, headers={"Authorization": "Bearer " + native["token"], "cookie": "private-cookie"}, json={}
+        )
+        assert reply.status_code == 200 and reply.json()["result"] == "model-result"
+    observed = model["model_requests"]
+    assert len(observed) == 1 and observed[0]["path"] == "/v1/chat/completions?api-version=test"
+    headers = {k.lower(): v for k, v in observed[0]["headers"].items()}
+    assert headers["authorization"] == "Bearer server-only-key"
+    assert "cookie" not in headers and native["token"] not in str(observed)
 
 
-def test_unresponsive_provider_is_bounded_and_connection_is_closed(monkeypatch):
-    real_client = httpx.AsyncClient
-    clients = []
-
-    async def upstream(request):
-        assert request.extensions['timeout'] == {'connect': 10, 'read': 180, 'write': 30, 'pool': 10}
-        raise httpx.ReadTimeout('synthetic private provider failure', request=request)
-
-    def client(**kwargs):
-        value = real_client(**kwargs, transport=httpx.MockTransport(upstream))
-        clients.append(value)
-        return value
-    monkeypatch.setattr(code_model_proxy.httpx, 'AsyncClient', client)
-    result = asyncio.run(code_model_proxy.forward(incoming('/model/responses'),
-        dict(base_url='https://provider.invalid/v1'), lambda: None))
-    assert result.status_code == 502 and clients[0].is_closed
-    assert b'private' not in result.body
+@pytest.mark.parametrize("status", [302, 401])
+def test_native_proxy_does_not_redirect_or_expose_error_credentials(model, status):
+    model.update(model_status=status, model_echo="server-only-key")
+    with native_tools.binding(
+        {}, lambda: None, provider=dict(base_url=model["origin"], api_key="server-only-key")
+    ) as native:
+        reply = httpx.post(
+            native["url"].removesuffix("/mcp") + "/model/responses",
+            headers={"Authorization": "Bearer " + native["token"]},
+            json={},
+        )
+        assert reply.status_code == status
+        assert "server-only-key" not in reply.text and "[redacted]" in reply.text
+        assert len(model["model_requests"]) == 1
 
 
-@pytest.mark.parametrize('path,method', [('/model/files', 'POST'), ('/model/responses', 'DELETE'),
-                                        ('/model/../keys', 'POST')])
-def test_inference_capability_cannot_manage_provider_account(path, method):
-    result = asyncio.run(code_model_proxy.forward(incoming(path, method), {}, lambda: None))
-    assert result.status_code == 403
+@pytest.mark.parametrize(
+    "path,method", [("/model/files", "POST"), ("/model/responses", "DELETE"), ("/model/../keys", "POST")]
+)
+def test_native_capability_cannot_manage_provider_account(model, path, method):
+    with native_tools.binding(
+        {}, lambda: None, provider=dict(base_url=model["origin"], api_key="server-only-key")
+    ) as native:
+        reply = httpx.request(
+            method,
+            native["url"].removesuffix("/mcp") + path,
+            headers={"Authorization": "Bearer " + native["token"]},
+            json={},
+        )
+        assert reply.status_code in (400, 403)
+    assert not model.get("model_requests")
 
 
-def test_native_provider_capability_authenticates_sdk_header_variants(monkeypatch):
-    from server import native_tools, remote_mcp
-    monkeypatch.setattr(remote_mcp, 'configuration', lambda task: {'entries':{},'refs':[],'ports':[]})
-    called = []
-
-    async def forward(request, provider, check):
-        check()
-        called.append(request.url.path)
-        return Response('synthetic-model-response')
-    monkeypatch.setattr(code_model_proxy, 'forward', forward)
-    with native_tools.binding({'_code_project': True}, lambda: None, provider={'test': True}) as native:
-        url = native['url'].removesuffix('/mcp') + '/model/messages'
-        with httpx.Client(timeout=5) as client:
-            for name in ('Authorization', 'x-api-key', 'api-key', 'x-goog-api-key'):
-                header = 'Bearer ' + native['token'] if name == 'Authorization' else native['token']
-                assert client.post(url, headers={name: header}, json={}).status_code == 200
-            assert client.post(url, headers={'x-api-key': 'wrong'}, json={}).status_code == 401
-    assert len(called) == 4
+def test_native_provider_capability_authenticates_sdk_header_variants(model):
+    with native_tools.binding(
+        {}, lambda: None, provider=dict(base_url=model["origin"], api_key="server-only-key")
+    ) as native:
+        url = native["url"].removesuffix("/mcp") + "/model/messages"
+        for name in ("Authorization", "x-api-key", "api-key", "x-goog-api-key"):
+            value = "Bearer " + native["token"] if name == "Authorization" else native["token"]
+            assert httpx.post(url, headers={name: value}, json={}).status_code == 200
+        assert httpx.post(url, headers={"x-api-key": "wrong"}, json={}).status_code == 401
+    assert len(model["model_requests"]) == 4
+    assert all("server-only-key" not in json.dumps(row["body"].decode()) for row in model["model_requests"])

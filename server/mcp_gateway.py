@@ -1,15 +1,10 @@
 """Opaque worker-to-native MCP forwarding; remote credentials and protocol state stay in Rust."""
-import asyncio
 import json
 import os
 from urllib.parse import urlsplit
 
 import httpx
-from anyio import CancelScope
 from fastapi import HTTPException
-from starlette.background import BackgroundTask
-from starlette.concurrency import run_in_threadpool
-from starlette.responses import Response, StreamingResponse
 
 from .service_access import service_cipher
 
@@ -61,48 +56,3 @@ def grant_status(task, ref):
 
 def ready(task, ref):
     return bool(grant_status(task, ref))
-
-
-async def forward(request, task, ref, validate, kind):
-    await run_in_threadpool(validate)
-    raw = bytearray()
-    try:
-        async with asyncio.timeout(10):
-            async for part in request.stream():
-                raw.extend(part)
-                if len(raw) > 1048576:
-                    raise HTTPException(413, 'MCP-Anfrage zu groß.')
-    except TimeoutError:
-        raise HTTPException(408, 'MCP-Anfrage nicht rechtzeitig empfangen.') from None
-    headers = {k: v for k, v in request.headers.items() if k.lower() in (
-        'content-type', 'accept', 'mcp-session-id', 'mcp-protocol-version', 'last-event-id', 'mcp-method', 'mcp-name')}
-    headers['Authorization'] = 'Bearer '+ticket(task, ref, kind)
-    client = httpx.AsyncClient(timeout=httpx.Timeout(125, connect=3), trust_env=False, follow_redirects=False)
-    try:
-        response = await client.send(client.build_request(request.method, connector_url(ref['id'], kind),
-                                                         headers=headers, content=bytes(raw)), stream=True)
-    except BaseException as error:
-        with CancelScope(shield=True):
-            await client.aclose()
-        if isinstance(error, httpx.HTTPError):
-            return Response('Die MCP-Verbindung ist nicht erreichbar.', status_code=502)
-        raise
-
-    async def close():
-        with CancelScope(shield=True):
-            try:
-                await response.aclose()
-            finally:
-                await client.aclose()
-
-    async def stream():
-        try:
-            async for chunk in response.aiter_bytes():
-                await run_in_threadpool(validate)
-                yield chunk
-        finally:
-            await close()
-
-    safe = {k: v for k, v in response.headers.items() if k.lower() in (
-        'content-type', 'mcp-session-id', 'mcp-protocol-version')}
-    return StreamingResponse(stream(), status_code=response.status_code, headers=safe, background=BackgroundTask(close))

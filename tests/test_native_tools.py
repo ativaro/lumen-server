@@ -291,17 +291,10 @@ def test_native_failed_start_removes_process_and_profile(monkeypatch, tmp_path, 
     monkeypatch.setenv("LUMEN_OPENCODE_BIN", str(binary))
     monkeypatch.setattr(engine, "load_config", lambda _: dict(provider="fixture", model="fixture/model"))
 
-    class Failed:
-        def poll(self):
-            return 126
-
-        def terminate(self):
-            pass
-
-        def wait(self, timeout=None):
-            return 126
-
-    monkeypatch.setattr(engine.subprocess, "Popen", lambda *args, **kwargs: Failed())
+    from server import engine_bootstrap
+    def failed(*args, **kwargs):
+        raise RuntimeError("KI-Engine nicht verfügbar")
+    monkeypatch.setattr(engine_bootstrap, "launch", failed)
     with pytest.raises(RuntimeError, match="KI-Engine"):
         native_tools.run(task, "", lambda: None, None)
     assert not engine._processes

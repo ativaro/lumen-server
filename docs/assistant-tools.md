@@ -52,6 +52,15 @@ process owns response deadlines, abort and ephemeral-session deletion; cancelled
 setup never submits source text or records unused token counters. No HTTP retry
 can resubmit a prompt automatically.
 
+`lumen-backend tool-host` serves the loopback MCP endpoint and the scoped
+remote-MCP, SSH-stdio and model capabilities. It validates bearer tokens and
+origins, bounds request bodies and concurrency, and closes upstream streams
+when their consumer disconnects. Private stdin/stdout callbacks invoke the
+existing domain handlers; HTTP/MCP framing and model/MCP forwarding no longer
+run in Python. Accepted tool callbacks finish independently of a disconnected
+HTTP caller, preserving the existing durable receipt and retry checks.
+The transport follows the [MCP Streamable HTTP specification](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports).
+
 Connected desktops use `lumen_server_tools()` for a compact, permission-filtered
 overview and `lumen_server_tools(names=["lumen_app_diagnose"])` for the complete
 schemas of up to eight selected tools. The overview intentionally omits schemas

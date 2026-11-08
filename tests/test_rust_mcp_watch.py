@@ -117,6 +117,12 @@ def peer(request, monkeypatch, tmp_path):
             self.reply(state.get('service_status',200),{'ok':True,'secret':'synthetic-mcp-secret','number':12,'body':body})
 
         def do_POST(self):
+            if state.get('model_proxy'):
+                raw = self.rfile.read(int(self.headers.get('Content-Length', '0')))
+                state.setdefault('model_requests', []).append(dict(path=self.path, headers=dict(self.headers), body=raw))
+                self.reply(state.get('model_status', 200), {'result': 'model-result', 'secret': state.get('model_echo', '')},
+                           [('Location', state['origin']+'/must-not-follow')] if state.get('model_status') == 302 else [])
+                return
             if self.path=='/register' and state.get('oauth'):
                 body=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
                 assert body['redirect_uris']==['http://testserver/api/services/mcp/oauth/callback']
