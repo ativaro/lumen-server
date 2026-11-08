@@ -28,6 +28,134 @@ struct Start {
     request_id: Uuid,
 }
 
+pub(crate) struct BackgroundPlan {
+    plan: Plan,
+    attachments: Value,
+}
+
+pub(crate) async fn capture_background(
+    db: &Database,
+    routine: &Value,
+) -> Result<BackgroundPlan, ApiError> {
+    let actor = crate::automation_policy::id(routine, "user_id")?;
+    let project = crate::automation_policy::id(routine, "project_id")?;
+    let item = crate::automation_policy::id(routine, "project_item_id")?;
+    let mut tx = db.mcp_actor(actor).await?;
+    sqlx::query("SELECT id FROM project_collections WHERE id=$1 FOR SHARE NOWAIT")
+        .bind(project)
+        .execute(tx.connection())
+        .await
+        .map_err(|error| {
+            if error
+                .as_database_error()
+                .and_then(|e| e.code())
+                .is_some_and(|c| c == "55P03")
+            {
+                ApiError(StatusCode::LOCKED, "Das Projekt wird gerade bearbeitet.")
+            } else {
+                error.into()
+            }
+        })?;
+    let access = project_collections::current(&mut tx, project).await?;
+    if !matches!(access["role"].as_str(), Some("manager" | "editor")) {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Dieses Projekt ist nur zum Lesen freigegeben.",
+        ));
+    }
+    let revision: i32 =
+        sqlx::query_scalar("SELECT revision FROM project_items WHERE id=$1 AND project_id=$2")
+            .bind(item)
+            .bind(project)
+            .fetch_one(tx.connection())
+            .await?;
+    let plan = plan(&mut tx, project, item, i64::from(revision), true).await?;
+    let headers = HeaderMap::new();
+    let method = Method::GET;
+    let uri = Uri::from_static("/api/projects");
+    let (tx, attachments) =
+        project_item_edit::prepare(db, tx, (&headers, &method, &uri), &plan.sources)
+            .await
+            .map_err(|error| match error {
+                crate::document_source::Error::Access(error) => error,
+                crate::document_source::Error::Decoder(code) => ApiError(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    crate::document_read::detail(code),
+                ),
+            })?;
+    tx.commit().await?;
+    Ok(BackgroundPlan {
+        plan,
+        attachments: json!(attachments),
+    })
+}
+
+pub(crate) async fn verify_background(
+    tx: &mut RequestTransaction,
+    routine: &Value,
+    prepared: &BackgroundPlan,
+) -> Result<(), ApiError> {
+    let project = crate::automation_policy::id(routine, "project_id")?;
+    let item = crate::automation_policy::id(routine, "project_item_id")?;
+    let revision: i32 =
+        sqlx::query_scalar("SELECT revision FROM project_items WHERE id=$1 AND project_id=$2")
+            .bind(item)
+            .bind(project)
+            .fetch_one(tx.connection())
+            .await?;
+    let current = plan(tx, project, item, i64::from(revision), true).await?;
+    if current.snapshot != prepared.plan.snapshot || current.prompt != prepared.plan.prompt {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Der Projektkontext wurde während des Lesens geändert. Bitte neu laden.",
+        ));
+    }
+    for source in &current.sources {
+        crate::project_source::check(
+            tx,
+            None,
+            &source.source(),
+            project_collections::revision(&source.revision)?,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn publish_background(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    routine: &Value,
+    prepared: BackgroundPlan,
+    occurrence: jiff::Timestamp,
+) -> Result<Uuid, ApiError> {
+    let project = crate::automation_policy::id(routine, "project_id")?;
+    let item = crate::automation_policy::id(routine, "project_item_id")?;
+    let current = prepared.plan;
+    let request = Uuid::new_v5(
+        &crate::automation_policy::id(routine, "id")?,
+        crate::project_watch::timestamp(occurrence, jiff::tz::TimeZone::UTC).as_bytes(),
+    );
+    let task = queue(
+        tx,
+        &current.prompt,
+        &current.sources,
+        &prepared.attachments,
+        &format!("project:{request}"),
+        db.origin(),
+        None,
+    )
+    .await?;
+    sqlx::query("INSERT INTO project_runs(task_id,project_id,item_id,request_id,snapshot) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING").bind(task).bind(project).bind(item).bind(request).bind(SqlJson(current.snapshot)).execute(tx.connection()).await?;
+    sqlx::query("UPDATE tasks SET routine_id=$1,routine_revision=$2 WHERE id=$3")
+        .bind(crate::automation_policy::id(routine, "id")?)
+        .bind(routine["revision"].as_i64().ok_or_else(invalid)? as i32)
+        .bind(task)
+        .execute(tx.connection())
+        .await?;
+    Ok(task)
+}
+
 pub(crate) async fn history(
     State(db): State<Database>,
     Path((project, id)): Path<(String, String)>,

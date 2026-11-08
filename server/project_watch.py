@@ -595,41 +595,12 @@ def unavailable(db, routine):
                ('Thema oder Quellen nicht mehr verfügbar. Auswahl prüfen und erneut aktivieren.', routine['id']))
 
 
-def probe(routine_id, revision):
-    with connection() as db:
-        routine = db.execute("SELECT * FROM routines WHERE id=%s AND revision=%s AND enabled AND watch_project",
-                             (routine_id, revision)).fetchone()
-    if not routine:
-        return
-    failed = None
-    try:
-        with connection(routine['user_id']) as scoped:
-            snapshot, _, sources = capture(scoped, routine['project_id'], routine['source_ids'], content=False, goal=routine['prompt'])
-    except (RuntimeError, HTTPException) as error:
-        failed = error
-    from .routines import quiet_until
-    with connection() as db:
-        # Serialize only publication with the scheduler, never the external read.
-        db.execute('SELECT pg_advisory_xact_lock(86249003)')
-        current = db.execute("""SELECT r.* FROM routines r JOIN users u ON u.id=r.user_id
-            WHERE r.id=%s AND r.revision=%s AND r.enabled AND r.watch_project AND u.active
-            AND lumen_data_actor_role(r.data_owner,r.user_id) IN ('manager','editor') FOR UPDATE OF r""",
-            (routine_id, revision)).fetchone()
-        if not current:
-            return
-        if failed:
-            if isinstance(failed, HTTPException) and failed.status_code >= 500:
-                db.execute("UPDATE routines SET project_error=%s WHERE id=%s",
-                           ('Eine Quelle ist vorübergehend nicht erreichbar. Die nächste Prüfung folgt im gewählten Intervall.', routine_id))
-            else:
-                unavailable(db, current)
-            return
-        db.execute("UPDATE routines SET project_error='' WHERE id=%s", (routine_id,))
-        if quiet_until(current, datetime.now(timezone.utc)):
-            return
-        if db.execute("SELECT 1 FROM tasks WHERE routine_id=%s AND state IN ('queued','running')", (routine_id,)).fetchone():
-            return
-        enqueue_evaluation(db, current, snapshot, sources, source_event(db, current), datetime.now(timezone.utc))
+def probe(routine_id, revision, occurrence=None):
+    from .rust_tools import _run
+    value = dict(operation='probe', id=str(routine_id), revision=revision)
+    if occurrence is not None:
+        value['occurrence'] = occurrence
+    return _run('routines', value, mode='routine-jobs')['task_id']
 
 
 def enqueue_evaluation(db, routine, snapshot, sources, latest, now=None):

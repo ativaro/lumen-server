@@ -116,7 +116,7 @@ def _run(name, invocation, *, mode="tool"):
         from .mcp_gateway import base_url
         from .service_access import service_cipher
         import httpx
-        path, purpose, timeout = ('routine-job', 'routine-job', 75) if mode == 'routine-jobs' else ('source-proposal', 'source-proposal', 40)
+        path, purpose, timeout = ('routine-job', 'routine-job', 275) if mode == 'routine-jobs' else ('source-proposal', 'source-proposal', 40)
         ticket=service_cipher().encrypt(json.dumps({**invocation, 'purpose': purpose}).encode()).decode()
         try:
             with httpx.Client(timeout=timeout,trust_env=False,follow_redirects=False) as client:

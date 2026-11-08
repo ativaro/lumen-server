@@ -11,9 +11,10 @@ from test_projects import save as save_project
 from test_project_watch import controlled_watch_model, due
 from test_rust_api import rust_server as rust_server, auth
 from test_rust_mcp_watch import peer as peer, configured
+from rust_tool_fixture import drive_tools as drive_tools
 
 @pytest.fixture(autouse=True)
-def isolated_case(isolated_database):
+def isolated_case(isolated_database, drive_tools):
     yield
 
 
@@ -43,14 +44,19 @@ def test_selected_mcp_read_changes_and_revocation(monkeypatch, peer, rust_server
     assert response.status_code==200,response.text
     routine=response.json()
     monkeypatch.setattr('server.worker.respond',controlled_watch_model(lambda *a:json.dumps(dict(summary='Nichts zu tun',findings=[])), attention='Der aktuelle Zustand weicht vom Sollwert ab.'))
-    task=due(routine)[0];execute(task['id']);assert client.get('/api/tasks/'+str(task['id'])).json()['state']=='completed'
+    task=due(routine)[0]
+    execute(task['id'])
+    assert client.get('/api/tasks/'+str(task['id'])).json()['state']=='completed'
     assert len(due(routine))==1
     state['value']='abweichend'
     def answer(task,context,check,progress):
-        check();source=next(s for s in json.loads(context)['sources'] if s['kind']=='mcp')
+        check()
+        source=next(s for s in json.loads(context)['sources'] if s['kind']=='mcp')
         return json.dumps(dict(summary='Abweichung',findings=[dict(key=source['anchor_id']+':status',title='Abweichung',detail='Sollwert prüfen.',next_step='Quelle ansehen.',evidence=[dict(kind='mcp',id=source['id'],revision=source['revision'],quote='abweichend')])]))
     monkeypatch.setattr('server.worker.respond',controlled_watch_model(answer, attention='Der aktuelle Zustand weicht vom Sollwert ab.'))
-    task=due(routine)[0];execute(task['id']);assert client.get('/api/tasks/'+str(task['id'])).json()['state']=='completed'
+    task=due(routine)[0]
+    execute(task['id'])
+    assert client.get('/api/tasks/'+str(task['id'])).json()['state']=='completed'
     path='/api/projects/'+project+'/suggestions'
     expected=client.get(path).json()
     assert expected[0]['evidence'][0]['kind']=='mcp'
@@ -62,7 +68,8 @@ def test_selected_mcp_read_changes_and_revocation(monkeypatch, peer, rust_server
 
     client.delete('/api/services/'+saved['id']).raise_for_status()
     assert rust_server.get(path,headers=auth(client)).json()==[]
-    before=len(calls);due(routine)
+    before=len(calls)
+    due(routine)
     assert not client.get('/api/projects/'+project+'/watch').json()['routine']['enabled']
     assert len(calls)==before and all(name.startswith('inspect_') for name in calls)
 
@@ -82,7 +89,8 @@ def test_missing_vault_grant_never_contacts_mcp(monkeypatch, peer, rust_server):
     client,user,saved,project,root,_,state,calls=fixture(monkeypatch,peer,rust_server)
     with connection(user['id']) as db:
         row=db.execute('SELECT * FROM service_access WHERE id=%s',(saved['id'],)).fetchone()
-        cfg=broker.config(row);cfg['vault_ref']={'entry_id':str(uuid4())}
+        cfg=broker.config(row)
+        cfg['vault_ref']={'entry_id':str(uuid4())}
         db.execute('UPDATE service_access SET config_cipher=%s WHERE id=%s',
                    (broker.service_cipher().encrypt(json.dumps(cfg).encode()).decode(),saved['id']))
     before=len(peer['methods'])
@@ -93,14 +101,16 @@ def test_missing_vault_grant_never_contacts_mcp(monkeypatch, peer, rust_server):
 def test_revoke_while_model_runs_blocks_publication(monkeypatch, peer, rust_server):
     client,user,saved,project,root,_,state,calls=fixture(monkeypatch,peer,rust_server)
     selector=dict(kind='mcp',connection_id=saved['id'],tool=peer['watch_tool'],arguments={})
-    response=rust_server.put('/api/projects/'+project+'/watch',headers=auth(client),json=dict(revision=0,project_revision=root['revision'],enabled=True,source_ids=[selector],quiet_start=0,quiet_end=0));response.raise_for_status()
+    response=rust_server.put('/api/projects/'+project+'/watch',headers=auth(client),json=dict(revision=0,project_revision=root['revision'],enabled=True,source_ids=[selector],quiet_start=0,quiet_end=0))
+    response.raise_for_status()
     def answer(task,context,check,progress):
         assert 'normal' in context
         client.delete('/api/services/'+saved['id']).raise_for_status()
         check()
         raise AssertionError('Revoked source remained accessible')
     monkeypatch.setattr('server.worker.respond',answer)
-    task=due(response.json())[0];execute(task['id'])
+    task=due(response.json())[0]
+    execute(task['id'])
     assert client.get('/api/tasks/'+str(task['id'])).json()['state']=='failed'
     assert client.get('/api/projects/'+project+'/suggestions').json()==[]
 

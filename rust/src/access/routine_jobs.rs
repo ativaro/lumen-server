@@ -1,12 +1,16 @@
 //! Global scheduler coordination exposes no arbitrary cross-account query path.
-use super::{Database, Error, Postgres, Transaction};
-use serde_json::Value;
+use super::{Database, Device, Error, Postgres, RequestTransaction, Transaction};
+use serde_json::{Value, json};
 use sqlx::types::Json;
 use uuid::Uuid;
 
 impl Database {
-    pub(crate) async fn watch_seed(&self, id: Uuid, revision: i32) -> Result<Option<Value>, Error> {
-        let row: Option<Json<Value>> = sqlx::query_scalar("SELECT to_jsonb(r) FROM routines r JOIN users u ON u.id=r.user_id WHERE r.id=$1 AND r.revision=$2 AND r.enabled AND r.watch_project AND u.active AND lumen_data_actor_role(r.data_owner,u.id) IN ('manager','editor')")
+    pub(crate) async fn routine_seed(
+        &self,
+        id: Uuid,
+        revision: i32,
+    ) -> Result<Option<Value>, Error> {
+        let row: Option<Json<Value>> = sqlx::query_scalar("SELECT to_jsonb(r) FROM routines r JOIN users u ON u.id=r.user_id WHERE r.id=$1 AND r.revision=$2 AND r.enabled AND (r.watch_project OR r.project_item_id IS NOT NULL) AND u.active AND lumen_data_actor_role(r.data_owner,u.id) IN ('manager','editor')")
             .bind(id).bind(revision).fetch_optional(&self.pool).await?;
         Ok(row.map(|v| v.0))
     }
@@ -17,5 +21,56 @@ impl Database {
             .execute(&mut *tx)
             .await?;
         Ok(tx)
+    }
+
+    pub(crate) async fn routine_schedule(
+        &self,
+        now: &str,
+    ) -> Result<Option<RoutineSchedule>, Error> {
+        let mut guard = self.transaction().await?;
+        let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(86249003)")
+            .fetch_one(&mut *guard)
+            .await?;
+        if !acquired {
+            return Ok(None);
+        }
+        let rows:Vec<Json<Value>> = sqlx::query_scalar("SELECT to_jsonb(r) FROM routines r JOIN users u ON u.id=r.user_id WHERE r.enabled AND u.active AND lumen_data_actor_role(r.data_owner,u.id) IN ('manager','editor') AND r.next_run<=$1::text::timestamptz ORDER BY r.next_run,r.id LIMIT 20")
+            .bind(now).fetch_all(&mut *guard).await?;
+        Ok(Some(RoutineSchedule {
+            _guard: guard,
+            rows: rows.into_iter().map(|v| v.0).collect(),
+        }))
+    }
+}
+
+pub(crate) struct RoutineSchedule {
+    _guard: Transaction<'static, Postgres>,
+    pub(crate) rows: Vec<Value>,
+}
+
+impl RequestTransaction {
+    pub(crate) async fn enqueue_routine_capture(
+        &mut self,
+        id: Uuid,
+        revision: i32,
+        occurrence: Option<String>,
+    ) -> Result<bool, Error> {
+        if self.session.device != Device::Worker {
+            return Err(Error::Scope);
+        }
+        let actor = self.session.id;
+        let mut arguments = json!({"routine_id":id,"revision":revision});
+        if let Some(occurrence) = occurrence {
+            arguments["occurrence"] = json!(occurrence);
+        }
+        sqlx::query("RESET ROLE").execute(self.connection()).await?;
+        let result=sqlx::query("INSERT INTO procrastinate_jobs(queue_name,task_name,priority,lock,queueing_lock,args) SELECT 'watch-sources','lumen.watch.capture',0,'watch:'||r.id::text,'watch:'||r.id::text||':'||r.revision::text,$4 FROM routines r WHERE r.id=$1 AND r.revision=$2 AND r.user_id=$3 AND r.enabled AND (r.watch_project OR r.project_item_id IS NOT NULL) AND lumen_data_actor_role(r.data_owner,$3) IN ('manager','editor') ON CONFLICT DO NOTHING")
+            .bind(id).bind(revision).bind(actor).bind(Json(arguments)).execute(self.connection()).await;
+        let restored = sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(self.connection())
+            .await;
+        let result = result?;
+        restored?;
+        Ok(result.rows_affected() > 0)
     }
 }

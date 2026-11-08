@@ -214,10 +214,16 @@ pub(crate) async fn content(
             Ok(value)
         } else if reading.supported || reading.format == "wav" {
             let location = tx.file_storage(source.id).await?;
+            let actor =
+                (tx.session.device == crate::access::Device::Worker).then_some(tx.session.id);
             tx.commit().await?;
             let result =
                 document_source::extract(db, location, &row, &reading, 0, None, resume).await;
-            tx = project_collections::begin(db, headers, method, uri).await?;
+            tx = if let Some(actor) = actor {
+                db.mcp_actor(actor).await?
+            } else {
+                project_collections::begin(db, headers, method, uri).await?
+            };
             result
         } else {
             Ok(

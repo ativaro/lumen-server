@@ -24,9 +24,9 @@ _wake_photo_scheduler = None
 
 
 @queue.task(name="lumen.watch.capture")
-def capture_watch(routine_id, revision):
+def capture_watch(routine_id, revision, occurrence=None):
     from .project_watch import probe
-    probe(routine_id, revision)
+    return probe(routine_id, revision, occurrence)
 
 
 @queue.task(name="lumen.inbox.process")
