@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
 
-async fn lock(tx: &mut RequestTransaction) -> Result<(), ApiError> {
+pub(crate) async fn lock(tx: &mut RequestTransaction) -> Result<(), ApiError> {
     sqlx::query("SELECT lumen_lock_inbox_task($1)")
         .bind(crate::task_read::device(tx))
         .execute(tx.connection())

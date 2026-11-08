@@ -464,6 +464,26 @@ pub fn router(database: Database) -> Router {
             get(crate::inbox_images::image).head(not_allowed),
         )
         .route(
+            "/api/inbox/drafts",
+            get(crate::inbox_drafts::list).head(not_allowed),
+        )
+        .route(
+            "/api/inbox/drafts/{identity}",
+            get(crate::inbox_drafts::read).head(not_allowed),
+        )
+        .route(
+            "/api/inbox/drafts/{identity}/decline",
+            axum::routing::post(crate::inbox_drafts::transition),
+        )
+        .route(
+            "/api/inbox/drafts/{identity}/restore",
+            axum::routing::post(crate::inbox_drafts::transition),
+        )
+        .route(
+            "/api/inbox/drafts/{identity}/cancel",
+            axum::routing::post(crate::inbox_drafts::transition),
+        )
+        .route(
             "/api/inbox/accounts/{identity}/messages",
             get(crate::mail_messages::headers).head(not_allowed),
         )

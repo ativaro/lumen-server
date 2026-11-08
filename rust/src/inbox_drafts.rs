@@ -1,0 +1,198 @@
+//! Private draft reads and revision-bound state changes, with no delivery side effects.
+use crate::{
+    access::{Database, RequestTransaction, Scope},
+    api::{ApiError, invalid},
+};
+use axum::{
+    Json,
+    extract::{Path, Query, Request, State},
+    http::{HeaderMap, Method, StatusCode, Uri},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::types::Json as SqlJson;
+use uuid::Uuid;
+
+pub(crate) fn public(row: Value, body: bool) -> Result<Value, ApiError> {
+    let row = crate::drive::public_row(SqlJson(row));
+    let mut result = serde_json::Map::new();
+    for key in [
+        "id",
+        "account_id",
+        "recipients",
+        "subject",
+        "state",
+        "revision",
+        "created",
+        "expires",
+        "scheduled_at",
+        "detail",
+    ] {
+        result.insert(key.into(), row[key].clone());
+    }
+    let details = &row["details"];
+    for key in ["cc", "bcc"] {
+        result.insert(
+            key.into(),
+            details.get(key).cloned().unwrap_or_else(|| json!([])),
+        );
+    }
+    result.insert("source_id".into(), details["source_id"].clone());
+    result.insert(
+        "sender_name".into(),
+        details
+            .get("sender_name")
+            .cloned()
+            .unwrap_or_else(|| json!("")),
+    );
+    let attachments = details["attachments"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .map(|item| {
+            let id = item["id"].as_str().ok_or_else(invalid)?;
+            let mut value = item.as_object().cloned().ok_or_else(invalid)?;
+            value.insert("content_type".into(), details["image_types"][id].clone());
+            value.insert(
+                "inline".into(),
+                json!(details["inline_images"][id].as_bool().unwrap_or(false)),
+            );
+            if let Some(source) = details["attachment_sources"].get(id) {
+                value.insert("source".into(), source.clone());
+            }
+            Ok(Value::Object(value))
+        })
+        .collect::<Result<Vec<_>, ApiError>>()?;
+    result.insert("attachments".into(), json!(attachments));
+    if body {
+        result.insert("body".into(), row["body"].clone());
+        result.insert("body_html".into(), details["body_html"].clone());
+        result.insert(
+            "forward".into(),
+            json!(
+                details["forwarded"]
+                    .as_object()
+                    .is_some_and(|v| !v.is_empty())
+            ),
+        );
+        result.insert("forwarded".into(), details["forwarded"].clone());
+        result.insert("recipient_text".into(), details["recipient_text"].clone());
+    }
+    Ok(Value::Object(result))
+}
+
+async fn begin(
+    db: &Database,
+    headers: &HeaderMap,
+    method: &Method,
+    uri: &Uri,
+) -> Result<RequestTransaction, ApiError> {
+    crate::api::reject_retired_scope(uri)?;
+    let mut tx = db.begin(headers, method, Scope::Area("inbox")).await?;
+    crate::inbox_metadata::lock(&mut tx).await?;
+    Ok(tx)
+}
+
+pub(crate) async fn record(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    write: bool,
+) -> Result<Value, ApiError> {
+    let query = if write {
+        "SELECT to_jsonb(d) FROM mail_drafts d WHERE id=$1 FOR UPDATE"
+    } else {
+        "SELECT to_jsonb(d) FROM mail_drafts d WHERE id=$1"
+    };
+    let row: Option<SqlJson<Value>> = sqlx::query_scalar(query)
+        .bind(id)
+        .fetch_optional(tx.connection())
+        .await?;
+    Ok(row
+        .ok_or(ApiError(StatusCode::NOT_FOUND, "Entwurf nicht gefunden."))?
+        .0)
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Page {
+    before: Option<Uuid>,
+}
+
+pub(crate) async fn list(
+    State(db): State<Database>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(page): Query<Page>,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = begin(&db, &headers, &Method::GET, &uri).await?;
+    sqlx::query("UPDATE mail_drafts SET state='uncertain',detail='Versand unklar. Im Postfach prüfen.' WHERE state='sending' AND started<now()-interval '2 minutes'").execute(tx.connection()).await?;
+    let before = if let Some(id) = page.before {
+        Some(
+            record(&mut tx, id, false).await?["created"]
+                .as_str()
+                .ok_or_else(invalid)?
+                .to_owned(),
+        )
+    } else {
+        None
+    };
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'account_id',account_id,'recipients',recipients,'subject',subject,'state',state,'revision',revision,'created',created,'expires',expires,'scheduled_at',scheduled_at,'detail',detail,'details',details-ARRAY['body_html','forwarded','recipient_text']) FROM mail_drafts WHERE ($1::uuid IS NULL OR (created,id)<($2::text::timestamptz,$1)) ORDER BY created DESC,id DESC LIMIT 100")
+        .bind(page.before).bind(before).fetch_all(tx.connection()).await?;
+    let values = rows
+        .into_iter()
+        .map(|v| public(v.0, false))
+        .collect::<Result<Vec<_>, _>>()?;
+    tx.commit().await?;
+    Ok(Json(json!(values)))
+}
+
+pub(crate) async fn read(
+    State(db): State<Database>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = begin(&db, &headers, &Method::GET, &uri).await?;
+    let result = public(record(&mut tx, id, false).await?, true)?;
+    tx.commit().await?;
+    Ok(Json(result))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Revision {
+    revision: i32,
+}
+
+pub(crate) async fn transition(
+    State(db): State<Database>,
+    Path(id): Path<Uuid>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let uri = request.uri().clone();
+    let (headers, value, slot) =
+        crate::notes::input(&db, request, 1000, Some(Scope::Area("inbox")), "inbox").await?;
+    let body: Revision = serde_json::from_value(value).map_err(|_| invalid())?;
+    if body.revision < 1 {
+        return Err(invalid());
+    }
+    crate::telemetry::owned_request(async move {
+        let _slot=slot;
+        let mut tx=begin(&db,&headers,&Method::POST,&uri).await?;
+        let restore=uri.path().ends_with("/restore");
+        let cancel=uri.path().ends_with("/cancel");
+        if restore {
+            let row=record(&mut tx,id,false).await?;
+            let account=row["account_id"].as_str().and_then(|v|v.parse().ok()).ok_or_else(invalid)?;
+            crate::inbox_messages::account(&mut tx,account).await?;
+        }
+        let row=record(&mut tx,id,true).await?;
+        let allowed=if restore {row["state"]=="declined"} else if cancel {row["state"]=="queued" || row["state"]=="scheduled"} else {row["state"]=="pending"};
+        if row["revision"]!=body.revision || !allowed {return Err(ApiError(StatusCode::CONFLICT,"Dieser Entwurf wurde inzwischen geändert. Bitte neu laden."));}
+        let changed: SqlJson<Value>=sqlx::query_scalar("UPDATE mail_drafts SET state=$2,revision=revision+1,approved_revision=NULL,scheduled_at=CASE WHEN $3 THEN NULL ELSE scheduled_at END,expires=CASE WHEN $4 THEN now()+interval '24 hours' ELSE expires END WHERE id=$1 RETURNING to_jsonb(mail_drafts)")
+            .bind(id).bind(if restore || cancel {"pending"} else {"declined"}).bind(cancel).bind(restore).fetch_one(tx.connection()).await?;
+        let result=public(changed.0,true)?;
+        tx.commit().await?;
+        Ok(Json(result))
+    }).await
+}

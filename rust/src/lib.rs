@@ -48,6 +48,7 @@ mod file_upload;
 pub mod file_write;
 mod inbox_accounts;
 mod inbox_download;
+mod inbox_drafts;
 mod inbox_identity;
 mod inbox_images;
 mod inbox_messages;
