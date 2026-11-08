@@ -6,12 +6,12 @@ use jiff::{
     civil::DateTime,
     tz::{AmbiguousOffset, TimeZone},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::types::Json;
 use std::collections::HashMap;
 
-#[derive(Clone, Copy, Default, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Mode {
     #[default]
@@ -19,7 +19,7 @@ pub(crate) enum Mode {
     Immediate,
     Digest,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Delivery {
     pub modes: HashMap<String, Mode>,
@@ -39,6 +39,31 @@ impl Default for Delivery {
         }
     }
 }
+impl Delivery {
+    pub(crate) fn check(&self) -> Result<(), ApiError> {
+        if self.timezone.chars().count() > 100
+            || ![self.quiet_from, self.quiet_until, self.digest_hour]
+                .iter()
+                .all(|v| (0..=23).contains(v))
+            || self.modes.keys().any(|v| {
+                !matches!(
+                    v.as_str(),
+                    "message"
+                        | "result"
+                        | "question"
+                        | "decision"
+                        | "suggestion"
+                        | "problem"
+                        | "reminder"
+                )
+            })
+            || TimeZone::get(&self.timezone).is_err()
+        {
+            return Err(crate::api::invalid());
+        }
+        Ok(())
+    }
+}
 fn unavailable() -> ApiError {
     ApiError(
         StatusCode::SERVICE_UNAVAILABLE,
@@ -54,8 +79,11 @@ pub(crate) async fn settings(tx: &mut RequestTransaction) -> Result<Delivery, Ap
     .bind(user)
     .fetch_optional(tx.connection())
     .await?;
-    serde_json::from_value(row.map(|v| v.0).unwrap_or_else(|| serde_json::json!({})))
-        .map_err(|_| unavailable())
+    let value: Delivery =
+        serde_json::from_value(row.map(|v| v.0).unwrap_or_else(|| serde_json::json!({})))
+            .map_err(|_| unavailable())?;
+    value.check().map_err(|_| unavailable())?;
+    Ok(value)
 }
 
 pub(crate) fn due(

@@ -211,6 +211,8 @@ mod project_runs;
 mod project_schedule;
 
 mod notification_delivery;
+mod notification_preferences;
+mod notifications;
 mod project_reminders;
 
 mod project_file_updates;

@@ -59,6 +59,26 @@ pub fn router(database: Database) -> Router {
     Router::new()
         .route("/readyz", get(ready))
         .route(
+            "/api/notifications/preferences",
+            get(crate::notification_preferences::read)
+                .put(crate::notification_preferences::change)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/notifications/delivery",
+            get(crate::notification_preferences::delivery)
+                .put(crate::notification_preferences::change_delivery)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/notifications/reminders",
+            axum::routing::post(crate::notifications::remind),
+        )
+        .route(
+            "/bridge/notifications/reminders",
+            axum::routing::post(crate::notifications::remind),
+        )
+        .route(
             "/bridge/memory-learning",
             axum::routing::post(crate::memory_learning::submit),
         )
