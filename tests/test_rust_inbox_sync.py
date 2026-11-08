@@ -1,11 +1,17 @@
 """Real TLS header sync through the private native worker entry point."""
 from concurrent.futures import ThreadPoolExecutor
 import sys
+import pytest
 
 from server.db import connection
 from server.inbox_sync import native
 from test_rust_mail_folders import imap_server as imap_server, mailbox
 from test_rust_mail_messages import messages
+
+
+@pytest.fixture(autouse=True)
+def isolated_case(isolated_database):
+    yield
 
 
 def test_native_sync_keeps_cursors_across_processes_and_uid_changes(imap_server, monkeypatch, tmp_path):
