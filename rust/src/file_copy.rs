@@ -345,7 +345,8 @@ pub(crate) async fn publish_copy(
     let owner = file_upload::Owner(user, None);
     let size = original["size"].as_i64().ok_or(CHANGED)?;
     let sha = original["sha256"].as_str().ok_or(CHANGED)?;
-    let source = id(original, "id")?.ok_or(CHANGED)?;
+    let source = id(original, "id")?;
+    // File-derived exports retain dedicated storage; small generated text keeps its existing storage policy.
     let mime = original["mime"].as_str().ok_or(CHANGED)?;
     tx.upload_quota(&owner, 0, file_upload::quota()?).await?;
     if let Some(old) =
@@ -363,7 +364,7 @@ pub(crate) async fn publish_copy(
             || old["sha256"] != sha
             || old["family"] != identity.to_string()
             || old["purpose"] != "user"
-            || old["saved_from"] != source.to_string()
+            || old["saved_from"] != json!(source)
             || id(&old, "folder_id")? != folder
         {
             return Err(ApiError(
@@ -374,7 +375,7 @@ pub(crate) async fn publish_copy(
         if !tx.copy_reservation(identity, size, sha).await? {
             return Err(CHANGED);
         }
-        let stored = Object::open(tx.file_storage(identity).await?, true).await?;
+        let stored = Object::open(tx.file_storage(identity).await?, source.is_some()).await?;
         verified(stored, &old, None, false).await?;
         return Ok(file_upload::public(old));
     }
@@ -384,7 +385,7 @@ pub(crate) async fn publish_copy(
     database.register_upload(&target, identity).await?;
     tx.upload_publication_lock(&target, identity).await?;
     database
-        .write_upload(&target, identity, pinned.into_std().await, true)
+        .write_upload(&target, identity, pinned.into_std().await, source.is_some())
         .await?;
     // Keep the existing immutable-file insert contract; the folder is set in the same transaction.
     let saved = insert(tx, identity, name, original, &target)

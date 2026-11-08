@@ -1,0 +1,213 @@
+//! Saved flat plans are validated before any source is read or action is admitted.
+use crate::{
+    access::RequestTransaction,
+    api::{ApiError, invalid},
+    code_content::Principal,
+    project_code::CodeTask,
+};
+use serde_json::{Value, json};
+use std::collections::HashSet;
+use uuid::Uuid;
+
+pub(crate) fn parse(raw: &str) -> Result<Value, ApiError> {
+    if raw.chars().count() > 30000 {
+        return Err(invalid());
+    }
+    let plan: Value = serde_json::from_str(raw).map_err(|_| invalid())?;
+    let object = plan.as_object().ok_or_else(invalid)?;
+    if object.len() != 2 || plan["version"] != 2 {
+        return Err(invalid());
+    }
+    let nodes = plan["nodes"]
+        .as_array()
+        .filter(|v| (2..=14).contains(&v.len()))
+        .ok_or_else(invalid)?;
+    let mut ids = HashSet::new();
+    let mut read = false;
+    for (index, node) in nodes.iter().enumerate() {
+        if node.as_object().is_none_or(|v| v.len() != 4) {
+            return Err(invalid());
+        }
+        let kind = node["kind"].as_str().ok_or_else(invalid)?;
+        if !matches!(
+            kind,
+            "manual"
+                | "read_file"
+                | "if_pdf"
+                | "ai"
+                | "approval"
+                | "save_file"
+                | "save_note"
+                | "create_task"
+                | "notify"
+        ) || (index == 0) != (kind == "manual")
+        {
+            return Err(invalid());
+        }
+        for (key, limit) in [("id", 32), ("title", 160), ("config", 4096)] {
+            let value = node[key].as_str().ok_or_else(invalid)?;
+            if value.chars().count() > limit
+                || value.contains('\0')
+                || key == "title" && value.trim().is_empty()
+            {
+                return Err(invalid());
+            }
+        }
+        let id = node["id"].as_str().ok_or_else(invalid)?;
+        if id.len() != 32
+            || !id
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+            || !ids.insert(id)
+        {
+            return Err(invalid());
+        }
+        read |= kind == "read_file";
+        if kind == "if_pdf" && (!read || !nodes[index + 1..].iter().any(|v| v["kind"] == "notify"))
+        {
+            return Err(invalid());
+        }
+    }
+    if crate::file_upload::python_json(&plan).chars().count() > 30000 {
+        return Err(invalid());
+    }
+    Ok(plan)
+}
+pub(crate) fn config(node: &Value) -> Result<Value, ApiError> {
+    serde_json::from_str(node["config"].as_str().ok_or_else(invalid)?).map_err(|_| invalid())
+}
+pub(crate) async fn labels(
+    tx: &mut RequestTransaction,
+    plan: &Value,
+    proof: &CodeTask,
+) -> Result<Vec<Value>, ApiError> {
+    let principal = Principal {
+        device: crate::task_read::device(tx),
+        bound: proof.device.is_some(),
+    };
+    let mut labels = vec![];
+    for node in plan["nodes"].as_array().ok_or_else(invalid)? {
+        let text = node["config"].as_str().ok_or_else(invalid)?;
+        let label = match node["kind"].as_str().ok_or_else(invalid)? {
+            "read_file" => {
+                let value = config(node)?;
+                if value.as_object().is_none_or(|v| {
+                    v.keys()
+                        .any(|k| !["id", "kind", "revision", "mode"].contains(&k.as_str()))
+                }) {
+                    return Err(invalid());
+                }
+                let kind = value["kind"]
+                    .as_str()
+                    .filter(|v| matches!(*v, "file" | "note"))
+                    .ok_or_else(invalid)?;
+                if value
+                    .get("mode")
+                    .is_some_and(|v| v != "copy" && v != "reference")
+                {
+                    return Err(invalid());
+                }
+                let revision = value["revision"]
+                    .as_i64()
+                    .filter(|v| *v > 0)
+                    .ok_or_else(invalid)?;
+                let id = value["id"]
+                    .as_str()
+                    .and_then(|s| s.parse::<Uuid>().ok())
+                    .ok_or_else(invalid)?;
+                principal.source(tx, kind, id).await?;
+                let row = crate::project_source::check(
+                    tx,
+                    None,
+                    &crate::project_source::Source {
+                        id,
+                        kind: kind.into(),
+                        revision: json!(revision),
+                    },
+                    revision,
+                )
+                .await?;
+                format!(
+                    "{} · v{revision}",
+                    row[if kind == "file" { "name" } else { "title" }]
+                        .as_str()
+                        .ok_or_else(invalid)?
+                )
+            }
+            "ai" if text.trim().is_empty() => return Err(invalid()),
+            "create_task" => {
+                let value = config(node)?;
+                if value.as_object().is_none_or(|v| v.len() != 2) {
+                    return Err(invalid());
+                }
+                let project = value["project_id"]
+                    .as_str()
+                    .and_then(|s| s.parse::<Uuid>().ok())
+                    .ok_or_else(invalid)?;
+                let parent = value["parent_id"]
+                    .as_str()
+                    .and_then(|s| s.parse::<Uuid>().ok())
+                    .ok_or_else(invalid)?;
+                principal.area(tx, "projects").await?;
+                let p = crate::project_collections::current(tx, project).await?;
+                if p["archived"] == true
+                    || !matches!(p["role"].as_str(), Some("manager" | "editor"))
+                {
+                    return Err(invalid());
+                }
+                let title:Option<String>=sqlx::query_scalar("SELECT title FROM project_items WHERE project_id=$1 AND id=$2 AND kind='initiative' AND NOT archived").bind(project).bind(parent).fetch_optional(tx.connection()).await?;
+                format!(
+                    "{} · {}",
+                    p["title"].as_str().ok_or_else(invalid)?,
+                    title.ok_or_else(invalid)?
+                )
+            }
+            "save_file" => {
+                if text.contains(['/', '\\'])
+                    || crate::file_upload::filename(text)? != text
+                    || !text.to_lowercase().ends_with(".txt")
+                {
+                    return Err(invalid());
+                }
+                principal.area(tx, "artifacts").await?;
+                format!("Persönliche Dateien · {text}")
+            }
+            "save_note" => {
+                principal.area(tx, "notes").await?;
+                format!(
+                    "Lumen Notes · {}",
+                    if text.is_empty() {
+                        node["title"].as_str().ok_or_else(invalid)?
+                    } else {
+                        text
+                    }
+                )
+            }
+            "notify" => {
+                if principal.bound {
+                    principal.area(tx, "notifications").await?;
+                }
+                "Persönliche Lumen-Benachrichtigungen".into()
+            }
+            _ => text.into(),
+        };
+        labels.push(json!(label));
+    }
+    Ok(labels)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rejects_duplicate_ids_and_a_pdf_branch_without_source() {
+        let raw = json!({"version":2,"nodes":[{"id":"0".repeat(32),"kind":"manual","title":"Start","config":""},{"id":"1".repeat(32),"kind":"notify","title":"Notify","config":""}]});
+        assert!(parse(&raw.to_string()).is_ok());
+        let mut bad = raw.clone();
+        bad["nodes"][1]["id"] = bad["nodes"][0]["id"].clone();
+        assert!(parse(&bad.to_string()).is_err());
+        bad = raw;
+        bad["nodes"][1]["kind"] = json!("if_pdf");
+        assert!(parse(&bad.to_string()).is_err());
+    }
+}

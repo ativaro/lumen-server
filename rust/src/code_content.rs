@@ -81,7 +81,7 @@ impl Principal {
         }
         Ok(())
     }
-    async fn source(
+    pub(crate) async fn source(
         &self,
         tx: &mut RequestTransaction,
         kind: &str,

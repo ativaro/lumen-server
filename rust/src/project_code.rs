@@ -89,12 +89,15 @@ async fn entry(
         ))?
         .parse::<Uuid>()
         .map_err(|_| invalid())?;
-    let item: SqlJson<Value> =
-        sqlx::query_scalar("SELECT to_jsonb(c) FROM code_library c WHERE id=$1 FOR SHARE")
-            .bind(code)
-            .fetch_optional(tx.connection())
-            .await?
-            .ok_or(ApiError(StatusCode::NOT_FOUND, "Eintrag nicht gefunden."))?;
+    let item: SqlJson<Value> = sqlx::query_scalar(if write {
+        "SELECT to_jsonb(c) FROM code_library c WHERE id=$1 FOR UPDATE"
+    } else {
+        "SELECT to_jsonb(c) FROM code_library c WHERE id=$1 FOR SHARE"
+    })
+    .bind(code)
+    .fetch_optional(tx.connection())
+    .await?
+    .ok_or(ApiError(StatusCode::NOT_FOUND, "Eintrag nicht gefunden."))?;
     let item = item.0;
     if item["archived"] == true
         || !matches!(item["kind"].as_str(), Some("tool" | "automation"))
@@ -102,7 +105,35 @@ async fn entry(
     {
         return Err(changed());
     }
-    let collection = project_collections::current(tx, project).await?;
+    let collection = if write {
+        // Lock all action destinations in order before any source or run row.
+        let mut projects = std::collections::BTreeSet::from([project]);
+        if let Some(raw) = item["definition"]["flow"].as_str()
+            && let Ok(plan) = serde_json::from_str::<Value>(raw)
+            && let Some(nodes) = plan["nodes"].as_array()
+        {
+            for node in nodes {
+                if matches!(node["kind"].as_str(), Some("create_task" | "project_note"))
+                    && let Ok(config) = crate::code_plan::config(node)
+                    && let Some(id) = config["project_id"]
+                        .as_str()
+                        .and_then(|v| v.parse::<Uuid>().ok())
+                {
+                    projects.insert(id);
+                }
+            }
+        }
+        let mut current = None;
+        for id in projects {
+            let row = project_collections::editable_or_current(tx, id).await?;
+            if id == project {
+                current = Some(row);
+            }
+        }
+        current.ok_or_else(invalid)?
+    } else {
+        project_collections::current(tx, project).await?
+    };
     if write && (collection["archived"] == true || collection["role"] == "reader") {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
@@ -149,12 +180,15 @@ pub(crate) async fn preview(
 ) -> Result<Json<Value>, ApiError> {
     crate::api::reject_retired_scope(&uri)?;
     let mut tx = project_collections::begin(&db, &headers, &Method::GET, &uri).await?;
-    let (_, todo, code, _) = entry(&mut tx, project, id, false).await?;
+    let (_, todo, code, proof) = entry(&mut tx, project, id, false).await?;
     if code["definition"]["flow"]
         .as_str()
         .is_some_and(|s| !s.is_empty())
     {
-        return Err(invalid());
+        let preview = crate::code_flow::preview(&mut tx, &code, &proof).await?;
+        let value = json!({"title":code["title"],"kind":code["kind"],"labels":preview["labels"],"input":format!("{}\n\n{}",todo["title"].as_str().ok_or_else(invalid)?,todo["notes"].as_str().ok_or_else(invalid)?)});
+        tx.commit().await?;
+        return Ok(Json(value));
     }
     let label = code["definition"]["prompt"]
         .as_str()
@@ -171,6 +205,17 @@ pub(crate) async fn preview(
 struct Start {
     revision: i64,
     request_id: Uuid,
+}
+async fn remember(
+    tx: &mut RequestTransaction,
+    project: Uuid,
+    id: Uuid,
+    entry: Uuid,
+    kind: &str,
+    run: Uuid,
+) -> Result<(), ApiError> {
+    sqlx::query("INSERT INTO project_task_actions(item_id,project_id,user_id,entry_id,kind,run_id) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(item_id,user_id) DO UPDATE SET entry_id=excluded.entry_id,kind=excluded.kind,run_id=excluded.run_id").bind(id).bind(project).bind(tx.session.id).bind(entry).bind(kind).bind(run).execute(tx.connection()).await?;
+    Ok(())
 }
 pub(crate) async fn start(
     State(db): State<Database>,
@@ -195,6 +240,34 @@ pub(crate) async fn start(
     let (project_row, todo, code, proof) = entry(&mut tx, project, id, true).await?;
     if todo["revision"] != body.revision || todo["archived"] == true {
         return Err(changed());
+    }
+    if code["kind"] == "automation"
+        && code["definition"]["flow"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    {
+        let input = format!(
+            "Projekt: {} ({project})\nAufgabe: {}\n\n{}",
+            project_row["title"].as_str().ok_or_else(invalid)?,
+            todo["title"].as_str().ok_or_else(invalid)?,
+            todo["notes"].as_str().ok_or_else(invalid)?
+        );
+        let key = format!("pt:{id}:{}", body.request_id);
+        let run = crate::code_flow::start(&mut tx, &code, &proof, &input, &key).await?;
+        remember(
+            &mut tx,
+            project,
+            id,
+            proof.entry,
+            "flow",
+            run["id"]
+                .as_str()
+                .and_then(|v| v.parse().ok())
+                .ok_or_else(invalid)?,
+        )
+        .await?;
+        tx.commit().await?;
+        return Ok(Json(json!({"kind":"flow","run":run})));
     }
     if code["kind"] != "tool" {
         return Err(invalid());
@@ -232,7 +305,7 @@ pub(crate) async fn start(
         .bind(proof.entry)
         .execute(tx.connection())
         .await?;
-    sqlx::query("INSERT INTO project_task_actions(item_id,project_id,user_id,entry_id,kind,run_id) VALUES($1,$2,$3,$4,'task',$5) ON CONFLICT(item_id,user_id) DO UPDATE SET entry_id=excluded.entry_id,kind=excluded.kind,run_id=excluded.run_id").bind(id).bind(project).bind(tx.session.id).bind(proof.entry).bind(task).execute(tx.connection()).await?;
+    remember(&mut tx, project, id, proof.entry, "task", task).await?;
     let run: SqlJson<Value> = sqlx::query_scalar(
         "SELECT to_jsonb(t)-'legacy_receipt_owner'-'photo_background' FROM tasks t WHERE id=$1",
     )
@@ -252,11 +325,24 @@ pub(crate) async fn result(
     crate::api::reject_retired_scope(&uri)?;
     let mut tx = project_collections::begin(&db, &headers, &Method::GET, &uri).await?;
     let (_, _, _, proof) = entry(&mut tx, project, id, false).await?;
-    let task:Option<Uuid>=sqlx::query_scalar("SELECT run_id FROM project_task_actions WHERE item_id=$1 AND user_id=lumen_uid() AND entry_id=$2 AND kind='task'").bind(id).bind(proof.entry).fetch_optional(tx.connection()).await?;
-    let task = task.ok_or(ApiError(
+    let saved:Option<(Uuid,String)>=sqlx::query_as("SELECT run_id,kind FROM project_task_actions WHERE item_id=$1 AND user_id=lumen_uid() AND entry_id=$2").bind(id).bind(proof.entry).fetch_optional(tx.connection()).await?;
+    let (task, kind) = saved.ok_or(ApiError(
         StatusCode::NOT_FOUND,
         "Kein eigener Durchlauf zugeordnet.",
     ))?;
+    if kind == "flow" {
+        let run: SqlJson<Value> = sqlx::query_scalar(
+            "SELECT to_jsonb(r) FROM code_block_runs r WHERE id=$1 AND entry_id=$2",
+        )
+        .bind(task)
+        .bind(proof.entry)
+        .fetch_optional(tx.connection())
+        .await?
+        .ok_or(ApiError(StatusCode::NOT_FOUND, "Durchlauf nicht gefunden."))?;
+        let run = crate::code_flow::public(&mut tx, run.0, &proof).await?;
+        tx.commit().await?;
+        return Ok(Json(json!({"kind":"flow","run":run})));
+    }
     proof.check(&mut tx, task).await?;
     let bound = if matches!(tx.session.device, Device::Desktop { .. }) {
         false
@@ -266,4 +352,76 @@ pub(crate) async fn result(
     let run = crate::task_read::public_row(&mut tx, task, bound).await?;
     tx.commit().await?;
     Ok(Json(json!({"kind":"task","run":run})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Advance {
+    revision: i64,
+    action: String,
+}
+pub(crate) async fn advance(
+    State(db): State<Database>,
+    Path((project, id)): Path<(Uuid, Uuid)>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let uri = request.uri().clone();
+    let method = request.method().clone();
+    let (headers, value, _slot) = crate::notes::input(
+        &db,
+        request,
+        16000,
+        Some(crate::access::Scope::Area("projects")),
+        "projects",
+    )
+    .await?;
+    let body: Advance = serde_json::from_value(value).map_err(|_| invalid())?;
+    crate::telemetry::owned_request(async move {
+    let mut tx = project_collections::begin(&db, &headers, &method, &uri).await?;
+    let (collection, todo, _, mut proof) = entry(&mut tx, project, id, body.action != "cancel").await?;
+    if body.action != "cancel"
+        && (collection["archived"] == true
+            || collection["role"] == "reader"
+            || todo["archived"] == true)
+    {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Diese Projektaufgabe darf keinen Ablauf fortsetzen.",
+        ));
+    }
+    let mut run=flow(&mut tx,id,proof.entry).await?;
+    let mut prepared=None;
+    if body.action=="next" && run["state"]=="running" && run["value"]["plan"]["nodes"][run["cursor"].as_u64().ok_or_else(invalid)? as usize]["kind"]=="read_file" {
+        if run["revision"]!=body.revision {return Err(ApiError(StatusCode::CONFLICT,"Durchlauf inzwischen geändert. Bitte neu laden."));}
+        crate::code_plan::labels(&mut tx,&run["value"]["plan"],&proof).await?;
+        let cursor=run["cursor"].as_u64().ok_or_else(invalid)? as usize;
+        let reference=crate::code_plan::config(&run["value"]["plan"]["nodes"][cursor])?;
+        let source=crate::project_source::Source {id:reference["id"].as_str().and_then(|v|v.parse().ok()).ok_or_else(invalid)?,kind:reference["kind"].as_str().ok_or_else(invalid)?.into(),revision:reference["revision"].clone()};
+        let read=crate::project_source::content(&db,tx,(&headers,&method,&uri),None,&source,false).await;
+        let value=match read {
+            Ok((done,value))=>{done.commit().await?;Ok(value)},
+            Err(crate::document_source::Error::Access(error))=>Err(error),
+            Err(crate::document_source::Error::Decoder(code))=>Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY,crate::document_read::detail(code))),
+        };
+        prepared=Some((run["id"].as_str().and_then(|v|v.parse().ok()).ok_or_else(invalid)?,value));
+        tx=project_collections::begin(&db,&headers,&method,&uri).await?;
+        let (_,_,_,current)=entry(&mut tx,project,id,true).await?;
+        proof=current;
+        run=flow(&mut tx,id,proof.entry).await?;
+    }
+    let run =
+        crate::code_flow::advance(&db, &mut tx, run, &proof, body.revision, &body.action,prepared).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"kind":"flow","run":run})))
+    }).await
+}
+
+async fn flow(tx: &mut RequestTransaction, item: Uuid, entry: Uuid) -> Result<Value, ApiError> {
+    let row:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(r) FROM code_block_runs r JOIN project_task_actions a ON a.run_id=r.id AND a.entry_id=r.entry_id WHERE a.item_id=$1 AND a.user_id=lumen_uid() AND a.entry_id=$2 AND a.kind='flow' FOR UPDATE OF r").bind(item).bind(entry).fetch_optional(tx.connection()).await?;
+    Ok(row
+        .ok_or(ApiError(
+            StatusCode::NOT_FOUND,
+            "Kein eigener Ablauf zugeordnet.",
+        ))?
+        .0)
 }

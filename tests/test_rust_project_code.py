@@ -7,6 +7,7 @@ from test_auth import account
 from test_projects import collection
 from test_project_checklist import task,edit
 from test_rust_api import rust_server as rust_server,auth
+from test_rust_document_read import reader as reader,ready as ready,environment as environment
 
 
 def test_native_project_tool_action_preserves_code_receipts_and_separate_completion(rust_server):
@@ -79,3 +80,145 @@ def test_native_project_tool_keeps_original_device_grant(rust_server,kind):
     assert rust_server.post(path,headers=auth(client),json=body).status_code in (401,403)
     with connection() as db:
         assert db.execute('SELECT count(*) n FROM tasks WHERE actor_id=%s',(user['id'],)).fetchone()['n']==1
+
+
+def test_native_project_flow_requires_approval_and_does_not_complete_the_todo(rust_server):
+    from test_code_blocks import make
+    owner,user=account();project=collection(owner)['id'];item=task(owner,project)
+    flow=make(owner,[('manual',''),('approval',''),('notify','')])
+    item=edit(owner,project,item,notes='Review this result.',code_entry_id=flow['id'],code_revision=flow['revision']).json()
+    path=f'/api/project-collections/{project}/tasks/{item["id"]}/action'
+    preview=rust_server.get(path+'/preview',headers=auth(owner))
+    assert preview.status_code==200,preview.text
+    assert preview.json()==owner.get(path+'/preview').json()
+    body={'revision':item['revision'],'request_id':str(uuid4())}
+    response=rust_server.post(path,headers=auth(owner),json=body)
+    assert response.status_code==200,response.text
+    run=response.json()['run'];assert response.json()['kind']=='flow'
+    assert owner.post(path,json=body).json()['run']['id']==run['id']
+    assert rust_server.get(path,headers=auth(owner)).json()==owner.get(path).json()
+    def step(action='next'):
+        nonlocal run
+        result=rust_server.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':action})
+        assert result.status_code==200,result.text
+        run=result.json()['run'];return run
+    step();assert step()['state']=='waiting_approval'
+    assert step()['state']=='waiting_approval'
+    step('approve');assert step()['state']=='completed'
+    assert not owner.get(path.removesuffix('/action')).json()['done']
+    with connection(user['id']) as db:
+        assert db.execute("SELECT count(*) n FROM notifications WHERE source_key LIKE 'code-notify:%%'").fetchone()['n']==1
+
+
+def test_native_project_flow_writes_once_and_preserves_todo(rust_server):
+    import json
+    from test_code_blocks import make
+    from test_projects import create
+    owner,user=account();project=collection(owner)['id'];item=task(owner,project)
+    parent=create(owner,project,project,'Next steps')
+    flow=make(owner,[('manual',''),('save_note','Evidence'),('save_file','evidence.txt'),('create_task',json.dumps({'project_id':project,'parent_id':parent['id']})),('notify','')])
+    item=edit(owner,project,item,notes='Concrete result',code_entry_id=flow['id'],code_revision=flow['revision']).json()
+    path=f'/api/project-collections/{project}/tasks/{item["id"]}/action'
+    response=rust_server.post(path,headers=auth(owner),json={'revision':item['revision'],'request_id':str(uuid4())})
+    assert response.status_code==200,response.text
+    run=response.json()['run']
+    for _ in range(5):
+        payload={'revision':run['revision'],'action':'next'}
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results=list(pool.map(lambda _:rust_server.post(path+'/advance',headers=auth(owner),json=payload),range(2)))
+        assert sorted(r.status_code for r in results)==[200,409],[(r.status_code,r.text) for r in results]
+        run=next(r.json()['run'] for r in results if r.status_code==200)
+        assert run['state']!='failed',[s['error'] for s in run['value']['steps'] if s['error']]
+    assert run['state']=='completed'
+    replay=rust_server.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'next'})
+    assert replay.status_code==200 and replay.json()['run']==run
+    with connection(user['id']) as db:
+        notes=db.execute("SELECT body FROM documents WHERE title='Evidence'").fetchall()
+        tasks=db.execute("SELECT notes,done FROM project_items WHERE title='create_task'").fetchall()
+        assert len(notes)==len(tasks)==1
+        assert 'Concrete result' in notes[0]['body'] and notes[0]['body']==tasks[0]['notes']
+        assert not tasks[0]['done']
+        files=db.execute("SELECT id,sha256,saved_from FROM files WHERE name='evidence.txt'").fetchall()
+        assert len(files)==1 and files[0]['saved_from'] is None
+    file=owner.get('/api/files/'+str(files[0]['id'])+'/content')
+    assert file.status_code==200,file.text
+    assert file.content.decode()==notes[0]['body']
+    assert owner.get(path.removesuffix('/action')).json()['done'] is False
+
+
+@pytest.mark.parametrize("branch",[False,True,"pdf"])
+def test_native_project_flow_reads_exact_source_and_fences_shared_output(reader,branch):
+    rust_server=reader[0]
+    import json
+    from test_code_blocks import make
+    from test_projects import create
+    owner,user=account();other,member=account();project=collection(owner)['id'];item=task(owner,project)
+    parent=create(owner,project,project,'Source result')
+    from test_resource_text import pdf
+    payload=('proof.pdf',pdf('Only these source bytes.'),'application/pdf') if branch=='pdf' else ('proof.txt',b'Only these source bytes.','text/plain')
+    file=owner.post('/api/files',files={'file':payload})
+    file.raise_for_status();file=file.json()
+    ref={'id':file['id'],'kind':'file','revision':file['version'],'mode':'reference'}
+    flow=make(owner,[('manual',''),('read_file',json.dumps(ref)),('if_pdf' if branch else 'approval',''),('create_task',json.dumps({'project_id':project,'parent_id':parent['id']})),('notify','')])
+    item=edit(owner,project,item,code_entry_id=flow['id'],code_revision=flow['revision']).json()
+    path=f'/api/project-collections/{project}/tasks/{item["id"]}/action'
+    response=rust_server.post(path,headers=auth(owner),json={'revision':item['revision'],'request_id':str(uuid4())})
+    assert response.status_code==200,response.text
+    run=response.json()['run']
+    def advance(action='next'):
+        nonlocal run
+        result=rust_server.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':action})
+        assert result.status_code==200,result.text
+        run=result.json()['run'];return run
+    advance();advance()
+    assert run['value']['text'].strip()=='Only these source bytes.',[s['error'] for s in run['value']['steps'] if s['error']]
+    if branch=="pdf":
+        advance();assert run["value"]["pdf"] is True
+        advance();assert advance()["state"]=="completed"
+        with connection(user["id"]) as db:assert db.execute("SELECT notes FROM project_items WHERE title='create_task'").fetchone()["notes"].strip()=="Only these source bytes."
+        return
+    if branch:
+        advance();assert run['value']['steps'][3]['state']=='skipped'
+        assert advance()['state']=='completed'
+        with connection(user['id']) as db:assert db.execute("SELECT count(*) n FROM project_items WHERE title='create_task'").fetchone()['n']==0
+        return
+    assert advance()['state']=='waiting_approval'
+    advance('approve')
+    with connection() as db:db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'reader')",(project,member['id']))
+    assert advance()['state']=='failed'
+    assert 'Projektmitglieder' in run['value']['steps'][3]['error']
+    with connection(user['id']) as db:assert db.execute("SELECT count(*) n FROM project_items WHERE title='create_task'").fetchone()['n']==0
+    with connection() as db:db.execute('DELETE FROM project_collection_members WHERE project_id=%s AND user_id=%s',(project,member['id']))
+    advance('resume');advance();assert advance()['state']=='completed'
+    with connection(user['id']) as db:assert db.execute("SELECT notes FROM project_items WHERE title='create_task'").fetchone()['notes']=='Only these source bytes.'
+    owner.patch('/api/files/'+file['id'],json={**{k:file[k] for k in ('name','revision','folder_id')},'trashed':True}).raise_for_status()
+    result=rust_server.get(path,headers=auth(owner));assert result.status_code==200,result.text
+    assert result.json()['run']['value']['redacted'] is True
+
+
+def test_independent_project_flows_do_not_upgrade_source_locks_together(rust_server):
+    import json
+    from test_code_blocks import make
+    owner,user=account()
+    note=owner.post('/api/documents',json={'title':'Input','body':'Shared input','ai_allowed':True}).json()
+    flows=[]
+    for n in range(2):
+        project=collection(owner)['id'];item=task(owner,project)
+        entry=make(owner,[('manual',''),('read_file',json.dumps({'kind':'note','id':note['id'],'revision':note['revision'],'mode':'reference'})),('save_note',f'Result {n}')])
+        item=edit(owner,project,item,code_entry_id=entry['id'],code_revision=entry['revision']).json()
+        path=f'/api/project-collections/{project}/tasks/{item["id"]}/action'
+        r=rust_server.post(path,headers=auth(owner),json={'revision':item['revision'],'request_id':str(uuid4())});assert r.status_code==200,r.text
+        run=r.json()['run']
+        for _ in range(2):
+            r=rust_server.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'next'})
+            assert r.status_code==200,r.text
+            run=r.json()['run']
+        assert run['value']['text']=='Shared input'
+        flows.append((path,run))
+    from threading import Barrier
+    barrier=Barrier(2)
+    def advance(pair):
+        path,run=pair;barrier.wait(timeout=5)
+        return rust_server.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'next'})
+    with ThreadPoolExecutor(max_workers=2) as pool:responses=list(pool.map(advance,flows))
+    assert all(r.status_code==200 and r.json()['run']['state']=='completed' for r in responses),[(r.status_code,r.text) for r in responses]

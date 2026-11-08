@@ -9,6 +9,8 @@ mod calendar_recurrence;
 mod calendar_remote;
 mod calendar_view;
 mod code_content;
+mod code_flow;
+mod code_plan;
 mod code_workflow;
 pub mod compose_pdf;
 pub mod document_export;
