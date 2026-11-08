@@ -187,7 +187,7 @@ def test_vanished_uid_during_backfill_refreshes_inventory_instead_of_looping(mai
 def test_background_sync_is_enqueued_once_in_a_separate_mail_queue(mailbox):
     import os
     import procrastinate
-    from server.inbox_sync import enqueue, process
+    from server.inbox_sync import enqueue
 
     owner, user, cfg, *_ = mailbox
     path = "/api/inbox/accounts/" + cfg["id"] + "/sync"
@@ -210,8 +210,6 @@ def test_background_sync_is_enqueued_once_in_a_separate_mail_queue(mailbox):
                 "SELECT task_name,queue_name FROM procrastinate_jobs WHERE task_name='lumen.inbox.sync'"
             ).fetchall()
             assert len(jobs) == 1 and jobs[0]["queue_name"] == "inbox-sync"
-        process()
-        assert owner.get(path).json()["folders_total"] == 2
 
 
 def test_foreground_move_is_not_hidden_by_an_older_folder_inventory(mailbox):

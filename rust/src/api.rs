@@ -452,6 +452,10 @@ pub fn router(database: Database) -> Router {
             get(crate::mail_actions::receipt).head(not_allowed),
         )
         .route(
+            "/api/inbox/accounts/{identity}/search",
+            get(crate::inbox_search::search).head(not_allowed),
+        )
+        .route(
             "/api/inbox/accounts/{identity}/messages",
             get(crate::mail_messages::headers).head(not_allowed),
         )

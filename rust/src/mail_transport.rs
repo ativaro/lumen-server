@@ -465,6 +465,24 @@ pub(crate) fn mailbox_name(identity: &str) -> Result<String, ApiError> {
     String::from_utf8(bytes).map_err(|_| invalid())
 }
 
+pub(crate) struct HeaderScan {
+    pub page: HeaderPage,
+    pub validity: Option<u32>,
+    pub batch_size: usize,
+    pub inventory: bool,
+    pub criteria: String,
+}
+impl HeaderScan {
+    pub(crate) fn simple(page: HeaderPage) -> Self {
+        Self {
+            page,
+            validity: None,
+            batch_size: 30,
+            inventory: false,
+            criteria: String::new(),
+        }
+    }
+}
 pub(crate) async fn headers(
     target: &Value,
     username: &str,
@@ -472,50 +490,239 @@ pub(crate) async fn headers(
     oauth: bool,
     page: HeaderPage,
 ) -> Result<Value, ApiError> {
+    scan(target, username, password, oauth, HeaderScan::simple(page)).await
+}
+pub(crate) async fn scan(
+    target: &Value,
+    username: &str,
+    password: &str,
+    oauth: bool,
+    scan: HeaderScan,
+) -> Result<Value, ApiError> {
     credentials(username, password)?;
-    let folder = mailbox_name(&page.folder)?;
-    if page.before.is_some_and(|n| n < 2)
-        || page.search.chars().count() > 300
-        || page.search.chars().any(|c| c < ' ')
+    validate_scan(&scan)?;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let mut session = login(connect(target).await?, username, password, oauth).await?;
+        scan_page(&mut session, &scan).await
+    })
+    .await
+    .map_err(|_| unavailable())?
+}
+fn validate_scan(scan: &HeaderScan) -> Result<(), ApiError> {
+    mailbox_name(&scan.page.folder)?;
+    if scan.page.before.is_some_and(|v| v < 2)
+        || scan.validity == Some(0)
+        || !(1..=200).contains(&scan.batch_size)
+        || scan.page.search.chars().count() > 300
+        || scan.page.search.chars().any(|c| c < ' ')
+        || scan.criteria.len() > 4000
+        || scan.criteria.contains(['\r', '\n', '\0'])
     {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
             "Ungültige Nachrichtensuche.",
         ));
     }
-    tokio::time::timeout(Duration::from_secs(30),async {
-        let mut session=login(connect(target).await?,username,password,oauth).await?;
-        let listing=if page.include_folders {Some(list(&mut session).await?)} else {None};
-        let mailbox=session.examine(folder).await.map_err(|_|unavailable())?;
-        let validity=mailbox.uid_validity.filter(|v|*v>0).ok_or_else(unavailable)?.to_string();
-        let mut query=page.before.map_or_else(||"ALL".to_owned(),|before|format!("UID 1:{}",before-1));
-        if !page.search.is_empty() {
-            query=format!("CHARSET UTF-8 {query} TEXT \"{}\"",page.search.replace('\\',"\\\\").replace('\"',"\\\""));
-        }
-        let found=session.uid_search(query).await.map_err(|_|unavailable())?;
-        if found.contains(&0) {return Err(unavailable());}
-        let mut ids=found.into_iter().filter(|id|page.before.is_none_or(|before|*id<before)).collect::<Vec<_>>();
-        ids.sort_unstable_by(|a,b|b.cmp(a));
-        let selected=ids.iter().take(30).copied().collect::<Vec<_>>();
-        let mut rows=std::collections::BTreeMap::new();
-        if !selected.is_empty() {
-            let query=selected.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
-            let mut fetched=session.uid_fetch(query,"(UID FLAGS BODY.PEEK[HEADER.FIELDS (SUBJECT FROM TO CC REPLY-TO DATE MESSAGE-ID IN-REPLY-TO REFERENCES)]<0.12000>)").await.map_err(|_|unavailable())?;
-            while let Some(row)=fetched.try_next().await.map_err(|_|unavailable())? {
-                let uid=row.uid.filter(|uid|selected.contains(uid)).ok_or_else(unavailable)?;
-                let mut value=crate::mail_headers::parse(row.header().ok_or_else(unavailable)?)?;
-                let flags=row.flags().collect::<Vec<_>>();
-                value["uid"]=json!(uid);value["validity"]=json!(validity);value["folder"]=json!(page.folder);
-                value["unread"]=json!(!flags.contains(&async_imap::types::Flag::Seen));
-                value["favorite"]=json!(flags.contains(&async_imap::types::Flag::Flagged));
-                if rows.insert(uid,value).is_some(){return Err(unavailable());}
+    Ok(())
+}
+async fn scan_page<T: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug>(
+    session: &mut async_imap::Session<T>,
+    scan: &HeaderScan,
+) -> Result<Value, ApiError> {
+    let page = &scan.page;
+    let folder = mailbox_name(&page.folder)?;
+    let listing = if page.include_folders {
+        Some(list(session).await?)
+    } else {
+        None
+    };
+    let mailbox = session.examine(folder).await.map_err(|_| unavailable())?;
+    let version = mailbox
+        .uid_validity
+        .filter(|v| *v > 0)
+        .ok_or_else(unavailable)?;
+    if scan.validity.is_some_and(|v| v != version) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Der Mailordner wurde erneuert. Suche erneut starten.",
+        ));
+    }
+    let validity = version.to_string();
+    let mut query = page.before.map_or_else(
+        || "ALL".to_owned(),
+        |before| format!("UID 1:{}", before - 1),
+    );
+    if !page.search.is_empty() {
+        query.push_str(&format!(
+            " TEXT \"{}\"",
+            page.search.replace('\\', "\\\\").replace('\"', "\\\"")
+        ));
+    }
+    if !scan.criteria.is_empty() {
+        query.push(' ');
+        query.push_str(&scan.criteria);
+    }
+    if !page.search.is_empty() || !scan.criteria.is_empty() {
+        query = format!("CHARSET UTF-8 {query}");
+    }
+    let found = session.uid_search(query).await.map_err(|_| unavailable())?;
+    if found.contains(&0) {
+        return Err(unavailable());
+    }
+    if scan.inventory && found.len() > 100000 {
+        return Err(ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Der Ordner übersteigt die Abgleichgrenze von 100000 Nachrichten.",
+        ));
+    }
+    let inventory = scan.inventory.then(|| {
+        let mut values = found.iter().copied().collect::<Vec<_>>();
+        values.sort_unstable();
+        values
+            .into_iter()
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>()
+    });
+    let mut ids = found
+        .into_iter()
+        .filter(|id| page.before.is_none_or(|before| *id < before))
+        .collect::<Vec<_>>();
+    ids.sort_unstable_by(|a, b| b.cmp(a));
+    let selected = ids
+        .iter()
+        .take(scan.batch_size)
+        .copied()
+        .collect::<Vec<_>>();
+    let mut rows = std::collections::BTreeMap::new();
+    if !selected.is_empty() {
+        let query = selected
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut fetched=session.uid_fetch(query,"(UID FLAGS BODY.PEEK[HEADER.FIELDS (SUBJECT FROM TO CC REPLY-TO DATE MESSAGE-ID IN-REPLY-TO REFERENCES)]<0.12000>)").await.map_err(|_|unavailable())?;
+        while let Some(row) = fetched.try_next().await.map_err(|_| unavailable())? {
+            let uid = row
+                .uid
+                .filter(|uid| selected.contains(uid))
+                .ok_or_else(unavailable)?;
+            let mut value = crate::mail_headers::parse(row.header().ok_or_else(unavailable)?)?;
+            let flags = row.flags().collect::<Vec<_>>();
+            value["uid"] = json!(uid);
+            value["validity"] = json!(validity);
+            value["folder"] = json!(page.folder);
+            value["unread"] = json!(!flags.contains(&async_imap::types::Flag::Seen));
+            value["favorite"] = json!(flags.contains(&async_imap::types::Flag::Flagged));
+            if rows.insert(uid, value).is_some() {
+                return Err(unavailable());
             }
         }
-        let messages=selected.iter().filter_map(|id|rows.remove(id)).collect::<Vec<_>>();
-        let mut result=json!({"messages":messages,"validity":validity,"before":if ids.len()>30{selected.last().copied()}else{None}});
-        if let Some(Value::Object(listing))=listing {result.as_object_mut().ok_or_else(unavailable)?.extend(listing);}
-        Ok(result)
-    }).await.map_err(|_|unavailable())?
+    }
+    let messages = selected
+        .iter()
+        .filter_map(|id| rows.remove(id))
+        .collect::<Vec<_>>();
+    let mut result = json!({"messages":messages,"validity":validity,"before":if ids.len()>scan.batch_size {selected.last().copied()}else{None}});
+    if let Some(values) = inventory {
+        result["inventory_uids"] = json!(values);
+    }
+    if let Some(Value::Object(listing)) = listing {
+        result
+            .as_object_mut()
+            .ok_or_else(unavailable)?
+            .extend(listing);
+    }
+    Ok(result)
+}
+pub(crate) async fn search(
+    target: &Value,
+    username: &str,
+    password: &str,
+    oauth: bool,
+    options: crate::inbox_search::Search,
+) -> Result<Value, ApiError> {
+    credentials(username, password)?;
+    let resume = options.resume()?;
+    let criteria = options.criteria()?;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let mut session = login(connect(target).await?, username, password, oauth).await?;
+        let mut listing = list(&mut session).await?;
+        let mut folders = listing["folders"]
+            .as_array()
+            .ok_or_else(unavailable)?
+            .iter()
+            .filter_map(|v| v["id"].as_str())
+            .filter(|v| options.folder.as_deref().is_none_or(|f| f == *v))
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        folders.sort();
+        let start = if let Some(ref cursor) = resume {
+            folders
+                .iter()
+                .position(|v| v == &cursor.folder)
+                .ok_or(ApiError(
+                    StatusCode::CONFLICT,
+                    "Die Ordnerliste wurde geändert. Suche erneut starten.",
+                ))?
+        } else {
+            0
+        };
+        let mut messages = Vec::new();
+        let mut next = Value::Null;
+        for index in start..(start + 5).min(folders.len()) {
+            let scan = HeaderScan {
+                page: HeaderPage {
+                    folder: folders[index].clone(),
+                    before: if index == start {
+                        resume.as_ref().and_then(|r| r.before)
+                    } else {
+                        None
+                    },
+                    search: options.query.clone(),
+                    include_folders: false,
+                },
+                validity: if index == start {
+                    resume.as_ref().and_then(|r| r.validity)
+                } else {
+                    None
+                },
+                batch_size: 30 - messages.len(),
+                inventory: false,
+                criteria: criteria.clone(),
+            };
+            validate_scan(&scan)?;
+            let page = scan_page(&mut session, &scan).await?;
+            messages.extend(
+                page["messages"]
+                    .as_array()
+                    .ok_or_else(unavailable)?
+                    .iter()
+                    .cloned(),
+            );
+            next = if !page["before"].is_null() {
+                json!([folders[index], page["before"], page["validity"]])
+            } else if index + 1 < folders.len() {
+                json!([folders[index + 1], null, null])
+            } else {
+                Value::Null
+            };
+            if !page["before"].is_null() || messages.len() >= 30 {
+                break;
+            }
+        }
+        listing["messages"] = json!(messages);
+        listing["next"] = if next.is_null() {
+            Value::Null
+        } else {
+            json!(
+                base64::engine::general_purpose::URL_SAFE_NO_PAD
+                    .encode(crate::file_upload::python_json(&next).as_bytes())
+            )
+        };
+        Ok(listing)
+    })
+    .await
+    .map_err(|_| unavailable())?
 }
 
 async fn login<T: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug>(

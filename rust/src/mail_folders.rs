@@ -104,6 +104,8 @@ pub(crate) async fn folders(
 pub(crate) enum Read {
     Folders,
     Headers(crate::mail_transport::HeaderPage),
+    Search(crate::inbox_search::Search),
+    Scan(crate::mail_transport::HeaderScan),
     Message(crate::mail_transport::MessagePage),
     Change(crate::mail_transport::Change),
     Attachment(crate::mail_transport::AttachmentPage),
@@ -225,6 +227,20 @@ pub(crate) async fn request_as(
     let result = match operation {
         Read::Folders => {
             crate::mail_transport::folders(&target, username, &password, !provider.is_empty())
+                .await?
+        }
+        Read::Search(options) => {
+            crate::mail_transport::search(
+                &target,
+                username,
+                &password,
+                !provider.is_empty(),
+                options,
+            )
+            .await?
+        }
+        Read::Scan(options) => {
+            crate::mail_transport::scan(&target, username, &password, !provider.is_empty(), options)
                 .await?
         }
         Read::Headers(page) => {

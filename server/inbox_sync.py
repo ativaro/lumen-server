@@ -289,24 +289,18 @@ def tick(identity, user):
                 )
 
 
+def native(operation, account=None):
+    import os
+    from .rust_tools import _run
+    return _run('inbox-sync', dict(parent=os.getpid(), operation=operation, account=str(account) if account else None), mode='inbox-sync')
+
+
 def process():
-    with connection() as db:
-        row = db.execute("""SELECT s.account_id,s.user_id FROM inbox_sync_state s JOIN mail_accounts a ON a.id=s.account_id
-         JOIN users u ON u.id=s.user_id LEFT JOIN inbox_preferences p ON p.owner_id=s.user_id
-         WHERE NOT a.revoked AND u.active AND s.next_due<=now()
-         AND (s.requested OR coalesce((p.payload->>'poll_minutes')::int,5)>0) ORDER BY s.next_due,s.account_id LIMIT 1""").fetchone()
-    if row:
-        tick(row["account_id"], {"id": row["user_id"]})
+    native('process')
 
 
 def enqueue(db, app):
-    db.execute("""INSERT INTO inbox_sync_state(account_id,user_id) SELECT a.id,a.user_id FROM mail_accounts a
-     JOIN users u ON u.id=a.user_id LEFT JOIN inbox_preferences p ON p.owner_id=a.user_id
-     WHERE NOT a.revoked AND u.active AND coalesce((p.payload->>'poll_minutes')::int,5)>0
-     AND NOT EXISTS(SELECT 1 FROM inbox_sync_state s WHERE s.account_id=a.id) ORDER BY a.id LIMIT 100 ON CONFLICT DO NOTHING""")
-    due = db.execute("""SELECT 1 FROM inbox_sync_state s JOIN mail_accounts a ON a.id=s.account_id JOIN users u ON u.id=s.user_id
-     LEFT JOIN inbox_preferences p ON p.owner_id=s.user_id WHERE s.next_due<=now() AND NOT a.revoked AND u.active
-     AND (s.requested OR coalesce((p.payload->>'poll_minutes')::int,5)>0) LIMIT 1""").fetchone()
+    due = native('enqueue')
     if (
         not due
         or db.execute(

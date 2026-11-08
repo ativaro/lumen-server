@@ -153,6 +153,12 @@ def _run(name, invocation, *, mode="tool"):
             "LUMEN_USER_TASKS_PER_HOUR",
             "LUMEN_EXTERNAL_CONTENT_ONLY",
             "LUMEN_SERVICE_KEY_FILE",
+            "SSL_CERT_FILE",
+            "LUMEN_INBOX_GOOGLE_CLIENT_ID",
+            "LUMEN_INBOX_GOOGLE_CLIENT_SECRET",
+            "LUMEN_INBOX_MICROSOFT_CLIENT_ID",
+            "LUMEN_INBOX_MICROSOFT_CLIENT_SECRET",
+            "LUMEN_INBOX_MICROSOFT_TENANT",
             "LUMEN_SERVICE_ORIGINS",
             "LUMEN_AUTOMATIC_MODEL_MAX",
             "LUMEN_AUTOMATIC_MODEL_BUDGET",
@@ -189,7 +195,7 @@ def _run(name, invocation, *, mode="tool"):
             stderr=diagnostics if diagnostics is not None else subprocess.DEVNULL,
             env=env,
             check=True,
-            timeout=40 if mode in ("task-context", "paired-tasks") else None if mode == "photo-import" else 420 if mode in ("pdf-export", "compose-pdf") else 275 if mode in ("document-index", "document-read") else 260 if name == "lumen_drive_copy" or mode == "photo-publish" else 20,
+            timeout=75 if mode == "inbox-sync" else 40 if mode in ("task-context", "paired-tasks") else None if mode == "photo-import" else 420 if mode in ("pdf-export", "compose-pdf") else 275 if mode in ("document-index", "document-read") else 260 if name == "lumen_drive_copy" or mode == "photo-publish" else 20,
         )
         if diagnostics is not None:
             diagnostics.seek(0)

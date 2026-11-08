@@ -77,9 +77,10 @@ def imap_server(request, monkeypatch, tmp_path):
                     elif verb in (b'EXAMINE', b'SELECT'):
                         assert verb == b'EXAMINE' or state.get('allow_write')
                         selected_folder=command.split(b' ',1)[1].decode().strip(chr(34))
-                        validity=b'8' if state.get('allow_move') and selected_folder!='INBOX' else b'7'
+                        validity=str(state.get('validity',8 if state.get('allow_move') and selected_folder!='INBOX' else 7)).encode()
                         stream.sendall(b'* FLAGS (\\Seen \\Flagged)\r\n* 40 EXISTS\r\n* OK [UIDVALIDITY '+validity+b'] stable\r\n'+tag+b' OK selected\r\n')
                     elif command.upper().startswith(b'UID SEARCH '):
+                        state.setdefault('searches',[]).append(command)
                         messages=state['read_mail'](selected_folder) if 'read_mail' in state else {uid:{'header':raw,'structure':state.get('bodystructure'),'parts':state.get('body_parts',{})} for uid,raw in state.get('messages',{}).items()}
                         ids=sorted(messages)
                         exact=re.search(rb'^UID SEARCH UID ([0-9,]+)$',command)
