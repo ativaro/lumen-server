@@ -307,7 +307,7 @@ async fn selected_sources(
     } else if config.prompt.as_ref().is_none_or(|s| s.trim().is_empty()) {
         return Err(invalid());
     }
-    let notes: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',title,'body',left(body,60001),'revision',revision,'kind','note') FROM documents WHERE id=ANY($1) AND kind='note' AND NOT deleted AND ai_allowed ORDER BY id").bind(&selected).fetch_all(tx.connection()).await?;
+    let notes: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',title,'body',CASE WHEN $2 THEN '' ELSE left(body,60001) END,'revision',revision,'kind','note') FROM documents WHERE id=ANY($1) AND kind='note' AND NOT deleted AND ai_allowed ORDER BY id").bind(&selected).bind(expected.is_some()).fetch_all(tx.connection()).await?;
     let files: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',f.id,'anchor_id',a.id,'family',f.family,'title',f.name,'revision',f.version,'sha256',f.sha256,'kind','file') FROM files a JOIN files f ON f.family=a.family AND f.data_owner=a.data_owner WHERE a.id=ANY($1) AND a.purpose='user' AND NOT a.trashed AND f.current AND f.purpose='user' AND NOT f.trashed ORDER BY a.id").bind(&selected).fetch_all(tx.connection()).await?;
     let archived = rows
         .iter()
@@ -799,23 +799,28 @@ async fn preview(
 pub(crate) async fn validate_snapshot(
     db: &Database,
     tx: &mut RequestTransaction,
-    project: Uuid,
+    project: Option<Uuid>,
     routine: &Value,
     expected: &Value,
 ) -> Result<(), ApiError> {
-    let row = project_collections::current(tx, project).await?;
-    if !matches!(row["role"].as_str(), Some("manager" | "editor")) {
-        return Err(ApiError(
-            StatusCode::FORBIDDEN,
-            "Mitdenken benötigt weiterhin Bearbeitungsrechte am Projekt.",
-        ));
-    }
-    let root = expected["project"]
-        .as_array()
-        .and_then(|rows| rows.iter().find(|row| row["id"] == json!(project)))
-        .ok_or_else(invalid)?;
+    let revision = if let Some(project) = project {
+        let row = project_collections::current(tx, project).await?;
+        if !matches!(row["role"].as_str(), Some("manager" | "editor")) {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Mitdenken benötigt weiterhin Bearbeitungsrechte am Projekt.",
+            ));
+        }
+        expected["project"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["id"] == json!(project)))
+            .ok_or_else(invalid)?["revision"]
+            .clone()
+    } else {
+        json!(0)
+    };
     let config = parse_config(json!({
-        "revision":0,"project_revision":root["revision"],"enabled":true,
+        "revision":0,"project_revision":revision,"enabled":true,
         "source_ids":routine["source_ids"],"prompt":routine["prompt"],
         "timezone":"UTC","quiet_start":0,"quiet_end":0
     }))?;
@@ -824,16 +829,9 @@ pub(crate) async fn validate_snapshot(
         values: Default::default(),
         mail: Default::default(),
     };
-    if selected_sources(
-        tx,
-        Some(project),
-        &config,
-        false,
-        Some(&remote),
-        Some(expected),
-    )
-    .await?
-    .snapshot
+    if selected_sources(tx, project, &config, false, Some(&remote), Some(expected))
+        .await?
+        .snapshot
         != *expected
     {
         return Err(ApiError(

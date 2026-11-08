@@ -212,6 +212,7 @@ mod project_schedule;
 
 mod notification_delivery;
 mod notification_preferences;
+mod notification_sources;
 mod notifications;
 mod project_reminders;
 mod routines;

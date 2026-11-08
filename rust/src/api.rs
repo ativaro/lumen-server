@@ -59,6 +59,36 @@ pub fn router(database: Database) -> Router {
     Router::new()
         .route("/readyz", get(ready))
         .route(
+            "/api/notifications",
+            get(crate::notifications::page).head(not_allowed),
+        )
+        .route(
+            "/bridge/notifications",
+            get(crate::notifications::page).head(not_allowed),
+        )
+        .route(
+            "/api/notifications/feed",
+            get(crate::notifications::feed).head(not_allowed),
+        )
+        .route(
+            "/api/notifications/{id}",
+            get(crate::notifications::single)
+                .post(crate::notifications::change)
+                .head(not_allowed),
+        )
+        .route(
+            "/bridge/notifications/{id}",
+            axum::routing::post(crate::notifications::change),
+        )
+        .route(
+            "/api/notifications/{id}/context",
+            get(crate::notifications::context).head(not_allowed),
+        )
+        .route(
+            "/bridge/notifications/{id}/context",
+            get(crate::notifications::context).head(not_allowed),
+        )
+        .route(
             "/api/automation-budget",
             get(crate::routines::read_budget)
                 .put(crate::routines::change_budget)

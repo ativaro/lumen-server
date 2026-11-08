@@ -8,6 +8,9 @@ from server.worker import execute
 from test_auth import account
 from test_project_watch import setup_watch, due, output, controlled_watch_model
 from test_rust_api import rust_server as rust_server, auth
+from rust_tool_fixture import drive_tools as drive_tools
+
+pytestmark = pytest.mark.usefixtures("drive_tools")
 
 
 def evaluated(monkeypatch):

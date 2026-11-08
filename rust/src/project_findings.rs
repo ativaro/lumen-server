@@ -61,7 +61,7 @@ pub(crate) async fn list(
     if let Err(error) = project_watch::validate_snapshot(
         &db,
         &mut tx,
-        project,
+        Some(project),
         &routine,
         &first.0["watch_snapshot"],
     )
@@ -124,7 +124,7 @@ async fn current(
             "Vorschlag inzwischen geändert. Bitte neu laden.",
         ))?
         .0;
-    project_watch::validate_snapshot(db, tx, project, routine, &row["watch_snapshot"])
+    project_watch::validate_snapshot(db, tx, Some(project), routine, &row["watch_snapshot"])
         .await
         .map_err(|error| {
             if error.0.is_client_error() {

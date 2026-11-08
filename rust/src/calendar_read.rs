@@ -288,7 +288,7 @@ pub(crate) fn public(row: &Value, payload: &Value, actor: Uuid) -> Result<Value,
     Ok(result.into())
 }
 
-fn occurrences(
+pub(crate) fn occurrences(
     row: &Value,
     actor: Uuid,
     start: Date,
