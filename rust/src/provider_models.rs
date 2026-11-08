@@ -19,6 +19,10 @@ use std::{
 use uuid::Uuid;
 
 static USERS: LazyLock<Mutex<HashSet<Uuid>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+const PROBE_TIMEOUT: ApiError = ApiError(
+    StatusCode::BAD_GATEWAY,
+    "Das Modell antwortet nicht rechtzeitig. Versuche es erneut oder wähle unter Erweitert ein anderes Modell.",
+);
 struct Active(Uuid);
 impl Active {
     fn new(id: Uuid) -> Result<Self, ApiError> {
@@ -45,6 +49,7 @@ struct Probe {
     user: Uuid,
     previous: Value,
     cfg: Value,
+    paired: bool,
     _active: Active,
 }
 struct Models {
@@ -56,17 +61,22 @@ impl Probe {
         db: Database,
         headers: HeaderMap,
         candidate: Option<provider::Configuration>,
+        paired: bool,
     ) -> Result<Self, ApiError> {
-        let mut tx = provider::browser(
-            &db,
-            &headers,
-            &if candidate.is_some() {
-                Method::POST
-            } else {
-                Method::GET
-            },
-        )
-        .await?;
+        let mut tx = if paired {
+            db.begin_device(&headers, "tasks").await?
+        } else {
+            provider::browser(
+                &db,
+                &headers,
+                &if candidate.is_some() {
+                    Method::POST
+                } else {
+                    Method::GET
+                },
+            )
+            .await?
+        };
         let user = tx.session.id;
         let (_, previous) = provider::config(&mut tx, false).await?;
         let cfg = if let Some(body) = candidate {
@@ -82,11 +92,16 @@ impl Probe {
             user,
             previous,
             cfg,
+            paired,
             _active: active,
         })
     }
     async fn check(&self) -> Result<(), ApiError> {
-        let mut tx = provider::browser(&self.db, &self.headers, &Method::GET).await?;
+        let mut tx = if self.paired {
+            self.db.begin_device(&self.headers, "tasks").await?
+        } else {
+            provider::browser(&self.db, &self.headers, &Method::GET).await?
+        };
         if tx.session.id != self.user {
             return Err(crate::access::Error::Scope.into());
         }
@@ -193,7 +208,7 @@ impl Probe {
                 self.wait(engine.request(Method::POST,&format!("{path}/prompt_async"),Some(json!({"model":{"providerID":provider,"modelID":model},"parts":[{"type":"text","text":"Reply with only OK."}]})))).await?;
                 let deadline = tokio::time::Instant::now()+Duration::from_secs(45);
                 while tokio::time::Instant::now()<deadline {
-                    let value = self.wait(engine.request(Method::GET,&format!("{path}/message"),None)).await?;
+                    let value = tokio::time::timeout_at(deadline,self.wait(engine.request(Method::GET,&format!("{path}/message"),None))).await.map_err(|_|PROBE_TIMEOUT)??;
                     for message in value.as_array().ok_or(FAILED)?.iter().rev() {
                         let info = &message["info"];
                         if info["role"]!="assistant" {continue;}
@@ -205,7 +220,7 @@ impl Probe {
                     }
                     self.wait(async {tokio::time::sleep(Duration::from_secs(1)).await; Ok(())}).await?;
                 }
-                Err(ApiError(StatusCode::BAD_GATEWAY,"Das Modell antwortet nicht rechtzeitig. Versuche es erneut oder wähle unter Erweitert ein anderes Modell."))
+                Err(PROBE_TIMEOUT)
             }.await;
             let _ = tokio::time::timeout(Duration::from_secs(5),engine.request(Method::DELETE,&path,None)).await;
             result
@@ -246,18 +261,28 @@ pub(crate) async fn get(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     reject_retired_scope(&uri)?;
-    let probe = Probe::new(db, headers, None).await?;
+    let paired = uri.path().starts_with("/bridge/");
+    let probe = Probe::new(db, headers, None, paired).await?;
     if probe.cfg.as_object().is_none_or(|c| c.is_empty()) || provider::anonymous(&probe.cfg) {
-        return Ok(Json(json!([])));
+        return Ok(Json(if paired {
+            json!({"selected":"","items":[]})
+        } else {
+            json!([])
+        }));
     }
-    Ok(Json(json!(probe.models(false).await?.rows)))
+    let rows = probe.models(false).await?.rows;
+    Ok(Json(if paired {
+        json!({"selected":provider::text(&probe.cfg,"model"),"items":rows})
+    } else {
+        json!(rows)
+    }))
 }
 pub(crate) async fn preview(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
     let (headers, body) = provider::input(&db, request).await?;
-    let probe = Probe::new(db, headers, Some(body)).await?;
+    let probe = Probe::new(db, headers, Some(body), false).await?;
     if provider::anonymous(&probe.cfg) {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
@@ -281,7 +306,7 @@ pub(crate) async fn setup(
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
     let (headers, body) = provider::input(&db, request).await?;
-    let probe = Probe::new(db, headers, Some(body)).await?;
+    let probe = Probe::new(db, headers, Some(body), false).await?;
     if provider::anonymous(&probe.cfg) {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,

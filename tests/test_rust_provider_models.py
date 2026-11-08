@@ -33,6 +33,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/global/health": data = {"healthy": True}
         elif self.path.endswith("/message"):
             info = {"role": "assistant", "time": {"completed": 1}}
+            if provider == "deadline":
+                time.sleep(19)
+                info["time"] = {}
             if provider == "reject": info["error"] = {"message": "private upstream rejection"}
             data = [{"info": info, "parts": [{"type": "text", "text": "OK"}]}]
         elif self.path == "/config/providers":
@@ -196,4 +199,42 @@ def test_native_setup_does_not_overwrite_a_concurrent_saved_change(runtime):
         response = pending.result(timeout=4)
         assert response.status_code == 409, response.text
     assert engine.load_config(user["id"]) == newest
+    assert not list(root.rglob("pid"))
+
+
+def test_native_bridge_models_use_current_paired_authority(runtime):
+    client, _ = runtime
+    owner, _ = configured()
+    device = owner.post("/api/devices", json={"name": "Model catalogue fixture", "capabilities": ["tasks"]}).json()
+    headers = {"Authorization": "Bearer " + device["token"]}
+    result = client.get("/bridge/models", headers=headers)
+    assert result.status_code == 200, result.text
+    assert result.json()["selected"] == "fixture/one"
+    assert {m["id"] for m in result.json()["items"]} == {"fixture/one", "fixture/paid", "fixture/notfree", "other/two"}
+    assert client.get("/bridge/models", headers=auth(owner)).status_code == 401
+    assert owner.delete("/api/devices/" + device["id"]).status_code == 200
+    assert client.get("/bridge/models", headers=headers).status_code == 401
+
+
+@pytest.mark.parametrize("part", ["package.json", "node_modules/@opencode-ai/plugin/package.json", "node_modules/@opencode-ai/plugin/dist/index.js"])
+def test_native_engine_missing_or_changed_sdk_never_starts(runtime, engine_sdk, part):
+    client, root = runtime
+    owner, _ = configured()
+    (engine_sdk / part).unlink()
+    response = client.get("/api/provider/models", headers=auth(owner))
+    assert response.status_code == 502, response.text
+    assert not list(root.rglob("pid"))
+
+
+def test_native_probe_deadline_covers_slow_incomplete_responses(runtime):
+    client, root = runtime
+    owner, user = configured("deadline")
+    previous = engine.load_config(user["id"])
+    started = time.monotonic()
+    response = client.post("/api/provider/setup", headers=auth(owner), json={"provider":"deadline","model":"one"}, timeout=70)
+    elapsed = time.monotonic() - started
+    assert response.status_code == 502, response.text
+    assert "nicht rechtzeitig" in response.text
+    assert 44 <= elapsed < 54, f"Probe exceeded total deadline and cleanup allowance: {elapsed:.2f}s"
+    assert engine.load_config(user["id"]) == previous
     assert not list(root.rglob("pid"))
