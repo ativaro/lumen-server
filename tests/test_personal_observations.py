@@ -5,8 +5,9 @@ from server.db import connection
 from server.project_watch_external import InboxTask, identity
 from server.worker import execute
 from test_auth import account
-from test_inbox_tasks import inbox_target, create
+from test_inbox_tasks import inbox_target as inbox_target, create
 from test_project_watch import due
+from test_rust_api import rust_server as rust_server
 
 
 def test_mobile_observation_routes_keep_source_scopes(isolated_database):
@@ -72,7 +73,7 @@ def test_selected_inbox_task_uses_real_body_and_current_revision(inbox_target, m
         assert db.execute('SELECT count(*) AS n FROM inbox_tasks').fetchone()['n'] == 1
 
 
-def test_personal_model_proposal_is_reviewed_without_creating_a_goal(isolated_database, monkeypatch, tmp_path):
+def test_personal_model_proposal_is_reviewed_without_creating_a_goal(isolated_database, monkeypatch, tmp_path,rust_server):
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS','false')
     client, user = account()

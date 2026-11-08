@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from test_auth import account
 from test_projects import save, collection
+from test_rust_api import rust_server as rust_server
 from server.db import connection
 from server.routines import tick
 from server.worker import execute
@@ -180,7 +181,7 @@ def test_silent_refresh_preserves_explicit_notification_decisions(isolated_datab
     assert not refreshed['push_pending']
 
 
-def test_model_prepares_watch_for_review_without_activating_it(isolated_database, monkeypatch, tmp_path):
+def test_model_prepares_watch_for_review_without_activating_it(isolated_database, monkeypatch, tmp_path,rust_server):
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')
     client, user, project_id, project, note, routine = setup_watch()

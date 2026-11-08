@@ -8,6 +8,7 @@ from server.db import connection
 from server import assistant_tools as tools
 from test_auth import account
 from test_project_collections import create
+from test_rust_api import rust_server as rust_server
 
 
 def setup():
@@ -25,7 +26,7 @@ def raw(identity):
     with connection() as db:return db.execute('SELECT * FROM tasks WHERE id=%s',(identity,)).fetchone()
 
 
-def test_watch_proposal_cannot_expand_project_conversation_sources(isolated_database):
+def test_watch_proposal_cannot_expand_project_conversation_sources(isolated_database,rust_server):
     client, user, project, note = setup()
     foreign = client.post('/api/documents', json=dict(title='Outside', body='Not part of this project.', ai_allowed=True)).json()
     task = raw(start(client, project).json()['task']['id'])
@@ -35,7 +36,7 @@ def test_watch_proposal_cannot_expand_project_conversation_sources(isolated_data
     assert error.value.status_code == 403
 
 
-def test_watch_proposal_can_use_an_actual_project_source(isolated_database):
+def test_watch_proposal_can_use_an_actual_project_source(isolated_database,rust_server):
     from test_projects import save
     client, user, project, note = setup()
     item = client.get('/api/projects/'+project['id']).json()['project']

@@ -9,6 +9,7 @@ from server import assistant_tools
 from server.db import connection
 from test_project_watch import setup_watch
 from test_rust_api import rust_server as rust_server
+from test_rust_mail_folders import imap_server as imap_server
 from rust_tool_fixture import running, invoke_project_tool
 
 
@@ -111,16 +112,19 @@ def test_project_app_can_reschedule_its_own_watch_without_lock_upgrade(rust_serv
     assert owner.get('/api/projects/'+project['id']+'/watch').json()['routine']['revision']==result['revision']
 
 
-def test_native_review_checks_mail_target_without_reading_mail(monkeypatch,tmp_path,rust_server):
+def test_native_review_checks_mail_target_without_reading_mail(monkeypatch,tmp_path,imap_server,rust_server):
     from test_project_watch_inbox import fixture
-    owner,user,account,project,messages,calls,routine=fixture(monkeypatch,tmp_path)
+    owner,user,account,project,messages,calls,routine=fixture(monkeypatch,tmp_path,imap_server,rust_server)
+    before=imap_server['logins']
     def forbidden(*args,**kwargs):
         raise AssertionError('A timing change must not read any mail')
     monkeypatch.setattr('server.mail_transport.inbox',forbidden)
     task=running(owner,user)
     saved=invoke_project_tool(task,'lumen_project_watch_control',command(project,routine['revision']),uuid4())
     assert saved['state']=='active'
+    assert imap_server['logins']==before
     owner.delete('/api/inbox/targets/'+account['imap_target']).raise_for_status()
     with pytest.raises(HTTPException) as denied:
         invoke_project_tool(task,'lumen_project_watch_control',command(project,saved['revision']),uuid4())
     assert denied.value.status_code==403
+    assert imap_server['logins']==before
