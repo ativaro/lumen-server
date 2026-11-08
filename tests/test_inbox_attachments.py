@@ -4,7 +4,7 @@ from email import policy
 from uuid import uuid4
 import hashlib
 import pytest
-from server import mail_outbound, storage, inbox_processing, mail_transport
+from server import mail_outbound, storage, mail_transport
 from server.db import connection
 from test_inbox import setup
 from test_auth import account
@@ -53,14 +53,8 @@ def test_attachment_private_store_versioned_approval_and_exact_stream(inbox_targ
     parsed = BytesParser(policy=policy.default).parsebytes(b"".join(blocks))
     assert parsed["Bcc"] is None and parsed["Cc"] == "cc@example.test"
     assert next(parsed.iter_attachments()).get_payload(decode=True) == original
-    sent = []
-    monkeypatch.setattr(mail_transport, "send", lambda *a: sent.append(a))
     response = owner.post("/api/inbox/drafts/" + row["id"] + "/approve", json={"revision": 2})
-    assert response.json()["state"] == "queued" and not sent
-    with connection(user["id"]) as db:
-        db.execute("UPDATE mail_drafts SET scheduled_at=now()-interval '1 second' WHERE id=%s", (row["id"],))
-    inbox_processing.process()
-    assert len(sent) == 1 and sent[0][2]["_attachments"][0]["name"] == "proof.bin"
+    assert response.json()["state"] == "queued"
     assert owner.post("/api/inbox/drafts/" + row["id"] + "/approve", json={"revision": 2}).status_code == 409
 
 

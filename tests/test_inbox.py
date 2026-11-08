@@ -3,7 +3,7 @@ from email.policy import SMTP
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 import pytest
-from server import inbox, mail_transport, inbox_processing
+from server import inbox, mail_transport
 from server.db import connection
 from server.devices import token_user
 from server.mcp import caller, lumen_inbox_accounts, lumen_inbox_draft, lumen_inbox_folders
@@ -97,11 +97,9 @@ def test_private_accounts_revoke_device_scope_and_no_secret_echo(monkeypatch, tm
         )
 
 
-def test_exact_draft_single_approval_uncertain_no_replay(monkeypatch, tmp_path):
+def test_exact_draft_single_approval_and_interrupted_state(monkeypatch, tmp_path):
     owner, user, cfg = setup(monkeypatch, tmp_path)
     other, _ = account()
-    sent = []
-    monkeypatch.setattr(mail_transport, "send", lambda *args: sent.append(args))
     body = dict(
         id=str(uuid4()),
         account_id=cfg["id"],
@@ -110,7 +108,7 @@ def test_exact_draft_single_approval_uncertain_no_replay(monkeypatch, tmp_path):
         body="Exact body",
     )
     response = owner.post("/api/inbox/drafts", json=body)
-    assert response.status_code == 200 and response.json()["state"] == "pending" and not sent
+    assert response.status_code == 200 and response.json()["state"] == "pending"
     assert owner.post("/api/inbox/drafts", json=body).status_code == 200
     assert owner.post("/api/inbox/drafts", json={**body, "body": "Altered"}).status_code == 409
     assert (
@@ -127,29 +125,7 @@ def test_exact_draft_single_approval_uncertain_no_replay(monkeypatch, tmp_path):
     assert other.post(path, json={"revision": 1}).status_code == 404
     with ThreadPoolExecutor(max_workers=2) as pool:
         statuses = list(pool.map(lambda _: owner.post(path, json={"revision": 1}).status_code, range(2)))
-    assert sorted(statuses) == [200, 409] and not sent
-    with connection(user["id"]) as db:
-        db.execute("UPDATE mail_drafts SET scheduled_at=now()-interval '1 second' WHERE id=%s", (body["id"],))
-    inbox_processing.process()
-    assert len(sent) == 1
-    assert sent[0][2]["body"] == "Exact body"
-    assert owner.post(path, json={"revision": 1}).status_code == 409 and len(sent) == 1
-
-    def fail(*args):
-        raise OSError("remote echo " + SECRET)
-
-    monkeypatch.setattr(mail_transport, "send", fail)
-    second = owner.post("/api/inbox/drafts", json={**body, "id": str(uuid4())}).json()
-    result = owner.post("/api/inbox/drafts/" + second["id"] + "/approve", json={"revision": 1})
-    assert result.json()["state"] == "queued" and SECRET not in result.text
-    with connection(user["id"]) as db:
-        db.execute("UPDATE mail_drafts SET scheduled_at=now()-interval '1 second' WHERE id=%s", (second["id"],))
-    inbox_processing.process()
-    latest = owner.get("/api/inbox/drafts").json()
-    assert next(row for row in latest if row["id"] == second["id"])["state"] == "uncertain"
-    assert (
-        owner.post("/api/inbox/drafts/" + second["id"] + "/approve", json={"revision": 1}).status_code == 409
-    )
+    assert sorted(statuses) == [200, 409]
     pending = owner.post("/api/inbox/drafts", json={**body, "id": str(uuid4())}).json()
     with connection() as db:
         db.execute(

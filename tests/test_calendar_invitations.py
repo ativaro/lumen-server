@@ -1,3 +1,4 @@
+from test_rust_api import rust_server as rust_server
 from uuid import UUID, uuid4
 from icalendar import Calendar
 from test_auth import account
@@ -13,7 +14,7 @@ def calendar(client):
     return "/api/calendar/local/" + value["id"]
 
 
-def test_invitation_prepares_private_reviewable_draft_and_preserves_uid(inbox_target, monkeypatch, tmp_path):
+def test_invitation_prepares_private_reviewable_draft_and_preserves_uid(inbox_target, monkeypatch, tmp_path, rust_server):
     client, user, cfg = setup(monkeypatch, tmp_path)
     path = calendar(client)
     event = event_body(attendees=["lea@example.test"])

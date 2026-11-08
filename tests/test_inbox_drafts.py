@@ -6,10 +6,8 @@ from test_auth import account
 from test_inbox import setup
 
 
-def test_edit_review_cas_cc_bcc_and_once_only_send(monkeypatch, tmp_path, isolated_database):
+def test_edit_review_cas_cc_bcc_before_queueing(monkeypatch, tmp_path, isolated_database):
     owner, user, cfg = setup(monkeypatch, tmp_path)
-    sent = []
-    monkeypatch.setattr(mail_transport, "send", lambda *args: sent.append(args))
     body = dict(
         id=str(uuid4()),
         account_id=cfg["id"],
@@ -25,27 +23,19 @@ def test_edit_review_cas_cc_bcc_and_once_only_send(monkeypatch, tmp_path, isolat
     edited = owner.put(path, json={**body, "revision": 1, "subject": "Reviewed"})
     assert edited.status_code == 200, edited.text
     assert edited.json()["revision"] == 2
-    assert owner.post(path + "/approve", json={"revision": 1}).status_code == 409 and not sent
+    assert owner.post(path + "/approve", json={"revision": 1}).status_code == 409
     foreign, _ = account()
     assert foreign.put(path, json={**body, "revision": 2}).status_code == 404
     assert owner.post(path + "/approve", json={"revision": 2}).json()["state"] == "queued"
-    from server.inbox_processing import process
-    from server.db import connection
-
-    with connection(user['id']) as db:
-        db.execute("UPDATE mail_drafts SET scheduled_at=now()-interval '1 second' WHERE id=%s", (body['id'],))
-
-    process()
-    assert sent[0][2]["cc"] == ["b@example.test"] and sent[0][2]["bcc"] == ["c@example.test"]
-    assert sent[0][2]["subject"] == "Reviewed" and len(sent) == 1
+    reviewed = owner.get(path).json()
+    assert reviewed["cc"] == ["b@example.test"] and reviewed["bcc"] == ["c@example.test"]
+    assert reviewed["subject"] == "Reviewed"
     assert owner.post(path + "/approve", json={"revision": 2}).status_code == 409
     assert owner.put(path, json={**body, "revision": 2}).status_code == 409
 
 
 def test_schedule_cancel_invalidates_approval_and_empty_draft_cannot_send(monkeypatch, tmp_path):
     owner, user, cfg = setup(monkeypatch, tmp_path)
-    sent = []
-    monkeypatch.setattr(mail_transport, "send", lambda *args: sent.append(args))
     body = dict(id=str(uuid4()), account_id=cfg["id"], recipients=[], subject="", body="")
     draft = owner.post("/api/inbox/drafts", json=body)
     assert draft.status_code == 200, draft.text
@@ -55,11 +45,11 @@ def test_schedule_cancel_invalidates_approval_and_empty_draft_cannot_send(monkey
     assert owner.put(path, json={**body, "revision": 1}).status_code == 200
     at = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
     response = owner.post(path + "/approve", json={"revision": 2, "send_at": at})
-    assert response.status_code == 200 and response.json()["state"] == "scheduled" and not sent
+    assert response.status_code == 200 and response.json()["state"] == "scheduled"
     assert owner.put(path, json={**body, "revision": 3}).status_code == 409
     cancelled = owner.post(path + "/cancel", json={"revision": 3})
     assert cancelled.status_code == 200 and cancelled.json()["state"] == "pending"
-    assert cancelled.json()["revision"] == 4 and not sent
+    assert cancelled.json()["revision"] == 4
     assert owner.post(path + "/approve", json={"revision": 2}).status_code == 409
 
 

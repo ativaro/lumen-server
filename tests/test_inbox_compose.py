@@ -1,3 +1,4 @@
+from test_rust_api import rust_server as rust_server
 from test_inbox_tasks import inbox_target as inbox_target
 from datetime import datetime, timezone
 from email import policy
@@ -35,7 +36,7 @@ def test_rich_draft_keeps_paragraphs_and_private_alternative(monkeypatch, tmp_pa
         assert owner.post('/api/inbox/drafts', json={**body, 'id': str(uuid4()), 'body_html': html}).status_code == 422
 
 
-def test_direct_send_has_real_undo_window_and_restore_keeps_draft(monkeypatch, tmp_path):
+def test_direct_send_has_real_undo_window_and_restore_keeps_draft(monkeypatch, tmp_path, rust_server):
     owner, user, cfg = setup(monkeypatch, tmp_path)
     body = dict(id=str(uuid4()), account_id=cfg['id'], recipients=['to@example.test'],
                 subject='Undo', body='Preserve this draft')
