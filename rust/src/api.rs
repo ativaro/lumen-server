@@ -897,6 +897,10 @@ pub fn router(database: Database) -> Router {
             get(crate::calendar_view::events).head(not_allowed),
         )
         .route(
+            "/api/calendar/view/{id}/events/{event}",
+            get(crate::calendar_read::detail).head(not_allowed),
+        )
+        .route(
             "/api/sources",
             get(crate::mounted_sources::list)
                 .post(crate::mounted_sources::attach)

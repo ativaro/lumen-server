@@ -28,6 +28,30 @@ pub(crate) async fn detail_guard(
     id: Uuid,
     occurrence: Option<&str>,
 ) -> Result<(), ApiError> {
+    detail_value(db, tx, calendar, id, occurrence).await?;
+    Ok(())
+}
+
+fn detail_window(day: Date) -> Result<(Date, Date), ApiError> {
+    let start = day
+        .checked_sub(jiff::Span::new().days(1))
+        .map_err(|_| invalid())?;
+    let end = day
+        .checked_add(jiff::Span::new().days(2))
+        .map_err(|_| invalid())?;
+    if start.year() < 1 || end.year() > 9999 {
+        return Err(invalid());
+    }
+    Ok((start, end))
+}
+
+async fn detail_value(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    calendar: Uuid,
+    id: Uuid,
+    occurrence: Option<&str>,
+) -> Result<Value, ApiError> {
     use jiff::{Timestamp, tz::Offset};
     let missing = || {
         ApiError(
@@ -44,19 +68,14 @@ pub(crate) async fn detail_guard(
     .await?;
     if let Some(day) = external {
         let date = day.parse::<Date>().map_err(|_| invalid())?;
+        let (start, end) = detail_window(date)?;
         let page = crate::calendar_view::read(
             db,
             crate::mail_folders::Principal::Observation(tx.session.id, None),
             calendar,
             crate::calendar_view::Window {
-                start: date
-                    .checked_sub(jiff::Span::new().days(1))
-                    .map_err(|_| invalid())?
-                    .to_string(),
-                end: date
-                    .checked_add(jiff::Span::new().days(2))
-                    .map_err(|_| invalid())?
-                    .to_string(),
+                start: start.to_string(),
+                end: end.to_string(),
                 after: None,
                 timezone: "UTC".into(),
                 fresh: Some("true".into()),
@@ -67,23 +86,27 @@ pub(crate) async fn detail_guard(
         crate::calendar_view::collection(tx, calendar)
             .await?
             .ok_or_else(missing)?;
-        return if page["items"].as_array().is_some_and(|rows| {
-            rows.iter().any(|row| {
-                row["id"] == json!(id)
-                    && occurrence
-                        .is_none_or(|key| row.get("occurrence_key").unwrap_or(&row["start"]) == key)
+        return page["items"]
+            .as_array()
+            .and_then(|rows| {
+                rows.iter()
+                    .find(|row| {
+                        row["id"] == json!(id)
+                            && occurrence.is_none_or(|key| {
+                                row.get("occurrence_key").unwrap_or(&row["start"]) == key
+                            })
+                    })
+                    .cloned()
             })
-        }) {
-            Ok(())
-        } else {
-            Err(missing())
-        };
+            .ok_or_else(missing);
     }
     guard(tx, calendar).await?;
     let row:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(e) FROM inbox_calendar_events e WHERE id=$1 AND calendar_id=$2 AND NOT coalesce((payload->>'_trashed')::boolean,false) FOR SHARE")
         .bind(id).bind(calendar).fetch_optional(tx.connection()).await?;
-    let row = row.ok_or_else(missing)?.0;
-    let Some(key) = occurrence else { return Ok(()) };
+    let row = crate::drive::public_row(row.ok_or_else(missing)?);
+    let Some(key) = occurrence else {
+        return public(&row, &row["payload"], tx.session.id);
+    };
     let (key, mut day) = if key.len() == 10 {
         let date = key.parse::<Date>().map_err(|_| invalid())?;
         (date.to_string(), date)
@@ -101,22 +124,38 @@ pub(crate) async fn detail_guard(
             .parse()
             .map_err(|_| invalid())?;
     }
-    let start = day
-        .checked_sub(jiff::Span::new().days(1))
-        .map_err(|_| invalid())?;
-    let end = day
-        .checked_add(jiff::Span::new().days(2))
-        .map_err(|_| invalid())?;
+    let (start, end) = detail_window(day)?;
     let zone = TimeZone::get(row["payload"]["timezone"].as_str().unwrap_or("UTC"))
         .map_err(|_| invalid())?;
-    if occurrences(&row, tx.session.id, start, end, &zone)?
-        .iter()
-        .any(|item| item.get("occurrence_key").unwrap_or(&item["start"]) == &key)
+    occurrences(&row, tx.session.id, start, end, &zone)?
+        .into_iter()
+        .find(|item| item.get("occurrence_key").unwrap_or(&item["start"]) == &key)
+        .ok_or_else(missing)
+}
+
+#[derive(Default, Deserialize)]
+pub(crate) struct DetailQuery {
+    occurrence: Option<String>,
+}
+
+pub(crate) async fn detail(
+    State(db): State<Database>,
+    Path((calendar, id)): Path<(Uuid, Uuid)>,
+    Query(query): Query<DetailQuery>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Result<Json<Value>, ApiError> {
+    if query
+        .occurrence
+        .as_ref()
+        .is_some_and(|s| s.chars().count() > 100)
     {
-        Ok(())
-    } else {
-        Err(missing())
+        return Err(invalid());
     }
+    let mut tx = crate::calendar_shared::begin(&db, &headers, &Method::GET, &uri).await?;
+    let value = detail_value(&db, &mut tx, calendar, id, query.occurrence.as_deref()).await?;
+    tx.commit().await?;
+    Ok(Json(value))
 }
 
 pub(crate) async fn calendars(
