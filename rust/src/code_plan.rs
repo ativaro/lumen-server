@@ -114,6 +114,14 @@ pub(crate) async fn labels(
     plan: &Value,
     proof: &CodeTask,
 ) -> Result<Vec<Value>, ApiError> {
+    labels_with_contents(tx, plan, proof, None).await
+}
+pub(crate) async fn labels_with_contents(
+    tx: &mut RequestTransaction,
+    plan: &Value,
+    proof: &CodeTask,
+    contents: Option<&Value>,
+) -> Result<Vec<Value>, ApiError> {
     let principal = Principal {
         device: crate::task_read::device(tx),
         bound: proof.device.is_some(),
@@ -122,6 +130,23 @@ pub(crate) async fn labels(
     for node in plan["nodes"].as_array().ok_or_else(invalid)? {
         let text = node["config"].as_str().ok_or_else(invalid)?;
         let label = match node["kind"].as_str().ok_or_else(invalid)? {
+            "manual" if plan["version"] == 3 && config(node)?.get("blocks").is_some() => {
+                let source = config(node)?;
+                if source["kind"] == "project" {
+                    project_label(tx, &source, principal, false).await?;
+                }
+                if source["kind"] == "file" {
+                    source_label(tx, &source["ref"], principal, true).await?;
+                }
+                let current;
+                let contents = if let Some(contents) = contents {
+                    contents
+                } else {
+                    current = crate::code_context::metadata(tx, plan, proof, None).await?;
+                    &current
+                };
+                crate::code_context::label(contents)?
+            }
             "manual" if plan["version"] == 3 && config(node)?["kind"] == "project" => {
                 project_label(tx, &config(node)?, principal, false).await?
             }

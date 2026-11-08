@@ -432,8 +432,11 @@ pub(crate) async fn advance(
                 Some(crate::code_plan::config(node)?)
             } else if node["kind"] == "manual" && run["value"]["plan"]["version"] == 3 {
                 let source = crate::code_plan::config(node)?;
-                (source["kind"] == "file" && source.get("blocks").is_none())
-                    .then(|| source["ref"].clone())
+                if source.get("blocks").is_some() {
+                    Some(json!({"blocks":source}))
+                } else {
+                    (source["kind"] == "file").then(|| source["ref"].clone())
+                }
             } else {
                 None
             }
@@ -452,23 +455,35 @@ pub(crate) async fn advance(
             } else {
                 crate::code_plan::labels(&mut tx, &run["value"]["plan"], &proof).await?;
             }
-            let source = crate::project_source::Source {
-                id: reference["id"]
-                    .as_str()
-                    .and_then(|v| v.parse().ok())
-                    .ok_or_else(invalid)?,
-                kind: reference["kind"].as_str().ok_or_else(invalid)?.into(),
-                revision: reference["revision"].clone(),
+            let read = if let Some(source) = reference.get("blocks") {
+                crate::code_context::read(
+                    &db,
+                    tx,
+                    (&headers, &method, &uri),
+                    &run["value"]["contents"],
+                    source,
+                )
+                .await
+                .map(|(tx, value)| (tx, json!({"contents":value})))
+            } else {
+                let source = crate::project_source::Source {
+                    id: reference["id"]
+                        .as_str()
+                        .and_then(|v| v.parse().ok())
+                        .ok_or_else(invalid)?,
+                    kind: reference["kind"].as_str().ok_or_else(invalid)?.into(),
+                    revision: reference["revision"].clone(),
+                };
+                crate::project_source::content(
+                    &db,
+                    tx,
+                    (&headers, &method, &uri),
+                    None,
+                    &source,
+                    false,
+                )
+                .await
             };
-            let read = crate::project_source::content(
-                &db,
-                tx,
-                (&headers, &method, &uri),
-                None,
-                &source,
-                false,
-            )
-            .await;
             let value = match read {
                 Ok((done, value)) => {
                     done.commit().await?;

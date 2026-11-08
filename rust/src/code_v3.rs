@@ -17,11 +17,13 @@ pub(crate) fn initial(plan: &Value, input: &str) -> Result<Value, ApiError> {
         source["kind"].as_str(),
         Some("text" | "message" | "calendar" | "file" | "project")
     ) || source.get("trigger").is_some()
-        || source.get("blocks").is_some()
     {
         return Err(invalid());
     }
     for (key, value) in source.as_object().ok_or_else(invalid)? {
+        if key == "blocks" {
+            continue;
+        }
         if key == "kind"
             || key == "ref" && source["kind"] == "file"
             || matches!(key.as_str(), "project_id" | "revision") && source["kind"] == "project"
@@ -177,7 +179,23 @@ pub(crate) async fn advance(
                 let source=crate::code_plan::config(&node)?;let now=jiff::Zoned::now().with_time_zone(jiff::tz::TimeZone::get("Europe/Zurich").map_err(|_|invalid())?);
                 output=json!({"weekday":now.weekday().to_monday_zero_offset(),"hour":now.hour(),"success":true});
                 for key in ["text","sender","recipient","subject","attachment_names","has_attachment"]{if let Some(v)=source.get(key){output[key]=v.clone();}}
-                if source["kind"]=="file" {for (key,value) in file_context(tx,&source["ref"],prepared).await?.as_object().ok_or_else(invalid)?{output[key]=value.clone();}}
+                if source.get("blocks").is_some(){
+                    let value=prepared.ok_or_else(invalid)??;
+                    let contents=value["contents"].as_object().ok_or_else(invalid)?;
+                    output["text"]=contents.get("text").ok_or_else(invalid)?.clone();
+                    output["content_signature"]=contents.get("signature").ok_or_else(invalid)?.clone();
+                    output["source_projects"]=contents.get("projects").ok_or_else(invalid)?.clone();
+                    let mut groups=contents.get("groups").ok_or_else(invalid)?.clone();
+                    for group in groups.as_array_mut().ok_or_else(invalid)? {if group["kind"]=="inbox_tasks" && group["items"].as_array().is_some_and(|v|v.len()>20){group["count"]=json!(group["items"].as_array().ok_or_else(invalid)?.len());group["items"]=json!([]);}}
+                    output["content_sources"]=groups;
+                    run["value"]["contents"]=value["contents"].clone();
+                    if source["kind"]=="file"{
+                        let id=source["ref"]["id"].as_str().and_then(|v|v.parse::<uuid::Uuid>().ok()).ok_or_else(invalid)?;
+                        let row:(String,i64)=sqlx::query_as("SELECT name,size FROM files WHERE id=$1 AND NOT trashed").bind(id).fetch_one(tx.connection()).await?;
+                        output["filename"]=json!(row.0);output["size"]=json!(row.1);
+                        output["extension"]=json!(std::path::Path::new(&row.0).extension().and_then(|v|v.to_str()).unwrap_or("").to_lowercase());
+                    }
+                }else if source["kind"]=="file" {for (key,value) in file_context(tx,&source["ref"],prepared).await?.as_object().ok_or_else(invalid)?{output[key]=value.clone();}}
                 if source["kind"]=="project" {
                     let id=project_id(&source)?;
                     let row=crate::project_collections::current(tx,id).await?;
@@ -259,6 +277,11 @@ pub(crate) async fn advance(
                     let revision:i32=sqlx::query_scalar("SELECT revision FROM project_collections WHERE id=$1").bind(id).fetch_one(tx.connection()).await?;
                     if run["value"]["project_revisions"].is_null(){run["value"]["project_revisions"]=json!({});}
                     run["value"]["project_revisions"][id.to_string()]=json!(revision);
+                    if run["value"]["contents"]["projects"].get(id.to_string()).is_some(){
+                        let old=run["value"]["contents"].clone();
+                        let mut current=crate::code_context::metadata(tx,&run["value"]["plan"],proof,Some(&old)).await?;
+                        current["text"]=old["text"].clone();run["value"]["contents"]=current;
+                    }
                     if run["value"]["project_events"].get(id.to_string()).is_some(){
                         run["value"]["project_events"][id.to_string()]=json!(project_event(tx,id).await?);
                         run["value"]["project_metadata"][id.to_string()]=crate::code_workflow::project_snapshot(tx,id).await?["signature"].clone();
@@ -396,12 +419,16 @@ async fn project_event(tx: &mut RequestTransaction, id: uuid::Uuid) -> Result<i6
 pub(crate) async fn capture(
     tx: &mut RequestTransaction,
     value: &mut Value,
+    proof: &CodeTask,
 ) -> Result<(), ApiError> {
     let source = crate::code_plan::config(&value["plan"]["nodes"][0])?;
     if source["kind"] == "project" {
         let id = project_id(&source)?;
         value["project_events"] = json!({id.to_string():project_event(tx,id).await?});
         value["project_metadata"] = json!({id.to_string():crate::code_workflow::project_snapshot(tx,id).await?["signature"]});
+    }
+    if source.get("blocks").is_some() {
+        value["contents"] = crate::code_context::metadata(tx, &value["plan"], proof, None).await?;
     }
     Ok(())
 }
@@ -422,7 +449,13 @@ pub(crate) async fn guard(
             }
         }
     }
-    crate::code_plan::labels(tx, &plan, proof).await?;
+    if let Some(contents) = run["value"].get("contents") {
+        let current = crate::code_context::metadata(tx, &plan, proof, Some(contents)).await?;
+        if current["signature"] != contents["signature"] {
+            return Err(crate::code_content::changed());
+        }
+    }
+    crate::code_plan::labels_with_contents(tx, &plan, proof, run["value"].get("contents")).await?;
     let source = crate::code_plan::config(&plan["nodes"][0])?;
     if source["kind"] == "project" {
         let id = project_id(&source)?;

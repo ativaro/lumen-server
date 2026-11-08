@@ -82,7 +82,7 @@ pub(crate) async fn start(
         value["desktop_code_revision"] = json!(revision);
     }
     if value["plan"]["version"] == 3 {
-        crate::code_v3::capture(tx, &mut value).await?;
+        crate::code_v3::capture(tx, &mut value, proof).await?;
     }
     let run:SqlJson<Value>=sqlx::query_scalar("INSERT INTO code_block_runs(id,owner_id,entry_id,entry_revision,idempotency_key,testing,value) VALUES($1,$2,$3,$4,$5,false,$6) RETURNING to_jsonb(code_block_runs)").bind(Uuid::new_v4()).bind(tx.session.id).bind(proof.entry).bind(proof.revision).bind(key).bind(SqlJson(value)).fetch_one(tx.connection()).await?;
     Ok(crate::drive::public_row(run))
@@ -374,12 +374,37 @@ fn token(run: &Value, node: &Value) -> Result<Uuid, ApiError> {
         .as_bytes(),
     ))
 }
-async fn audience(
-    tx: &mut RequestTransaction,
-    plan: &Value,
-    project: Uuid,
-) -> Result<(), ApiError> {
-    for node in plan["nodes"].as_array().ok_or_else(invalid)? {
+async fn audience(tx: &mut RequestTransaction, run: &Value, project: Uuid) -> Result<(), ApiError> {
+    let plan = &run["value"]["plan"];
+    let mut nodes = plan["nodes"].as_array().ok_or_else(invalid)?.clone();
+    if let Some(refs) = run["value"]["contents"]["refs"].as_array() {
+        for reference in refs {
+            nodes.push(json!({"kind":"read_file","config":reference.to_string()}));
+        }
+    }
+    if let Some(projects) = run["value"]["contents"]["projects"].as_object() {
+        for id in projects.keys() {
+            nodes.push(json!({"kind":"manual","config":json!({"kind":"project","project_id":id}).to_string()}));
+        }
+    }
+    if run["value"]["contents"]["groups"]
+        .as_array()
+        .is_some_and(|groups| {
+            groups.iter().any(|g| {
+                g["kind"] == "inbox_tasks" && g["items"].as_array().is_some_and(|v| !v.is_empty())
+            })
+        })
+    {
+        let own:bool=sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM (SELECT user_id FROM project_collection_members WHERE project_id=$1 UNION SELECT owner_id FROM project_collections WHERE id=$1) recipient WHERE recipient.user_id<>lumen_uid())").bind(project).fetch_one(tx.connection()).await?;
+        if !own {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Eine Quelle ist nicht für alle Projektmitglieder freigegeben.",
+            ));
+        }
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for node in &nodes {
         if node["kind"] == "manual" && plan["version"] == 3 {
             let source = crate::code_plan::config(node)?;
             if source["kind"] == "project" {
@@ -411,6 +436,9 @@ async fn audience(
             .as_str()
             .and_then(|v| v.parse::<Uuid>().ok())
             .ok_or_else(invalid)?;
+        if !seen.insert((source["kind"].as_str().ok_or_else(invalid)?.to_owned(), id)) {
+            continue;
+        }
         let sql = match source["kind"].as_str() {
             Some("file") => {
                 "SELECT NOT EXISTS(SELECT 1 FROM (SELECT user_id FROM project_collection_members WHERE project_id=$2 UNION SELECT owner_id FROM project_collections WHERE id=$2) recipient WHERE NOT EXISTS(SELECT 1 FROM lumen_data_members(f.data_owner) m WHERE m.user_id=recipient.user_id)) FROM files f WHERE f.id=$1 AND NOT f.trashed FOR SHARE"
@@ -420,6 +448,9 @@ async fn audience(
             }
             Some("conversation") => {
                 "SELECT NOT EXISTS(SELECT 1 FROM (SELECT user_id FROM project_collection_members WHERE project_id=$2 UNION SELECT owner_id FROM project_collections WHERE id=$2) recipient WHERE NOT EXISTS(SELECT 1 FROM lumen_data_members(f.data_owner) m WHERE m.user_id=recipient.user_id)) FROM tasks f WHERE f.id=$1 AND f.state='completed' AND NOT f.dismissed FOR SHARE"
+            }
+            Some("url") => {
+                "SELECT NOT EXISTS(SELECT 1 FROM (SELECT user_id FROM project_collection_members WHERE project_id=$2 UNION SELECT owner_id FROM project_collections WHERE id=$2) recipient WHERE NOT EXISTS(SELECT 1 FROM lumen_data_members(f.data_owner) m WHERE m.user_id=recipient.user_id)) FROM project_web_links f WHERE f.id=$1 FOR SHARE"
             }
             _ => return Err(invalid()),
         };
@@ -583,7 +614,7 @@ pub(crate) async fn perform(
                 .as_str()
                 .and_then(|v| v.parse::<Uuid>().ok())
                 .ok_or_else(invalid)?;
-            audience(tx, &run["value"]["plan"], project).await?;
+            audience(tx, run, project).await?;
             let current = crate::project_collections::current(tx, project).await?;
             let token = token(run, node)?;
             let notes = format!(
@@ -649,7 +680,7 @@ pub(crate) async fn perform(
                 .as_str()
                 .and_then(|v| v.parse::<Uuid>().ok())
                 .ok_or_else(invalid)?;
-            audience(tx, &run["value"]["plan"], project).await?;
+            audience(tx, run, project).await?;
             let token = token(run, node)?;
             let body = crate::project_items::Create {
                 id: token,

@@ -8,6 +8,7 @@ from test_projects import collection
 from test_project_checklist import task,edit
 from test_rust_api import rust_server as rust_server,auth
 from test_rust_mcp_watch import peer as peer
+from test_inbox_tasks import inbox_target as inbox_target
 from test_rust_document_read import reader as reader,ready as ready,environment as environment
 
 
@@ -489,7 +490,7 @@ def test_native_typed_project_source_tracks_own_writes_and_rejects_external_chan
 
 
 @pytest.mark.parametrize('shared_target',[False,True])
-@pytest.mark.parametrize('source_kind',['project','file','conversation'])
+@pytest.mark.parametrize('source_kind',['project','file','conversation','blocks'])
 def test_native_typed_project_note_preserves_audience_and_writes_once(reader,shared_target,source_kind):
     rust_server=reader[0]
     import json
@@ -500,7 +501,10 @@ def test_native_typed_project_note_preserves_audience_and_writes_once(reader,sha
     if shared_target:
         with connection() as db:db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'reader')",(target['id'],member['id']))
     selected={'kind':'project','project_id':source['id'],'revision':source['revision']}
-    if source_kind=='file':
+    if source_kind=='blocks':
+        source_note=owner.post('/api/documents',json={'title':'Private selected note','body':'Private project details','ai_allowed':True}).json()
+        selected={'kind':'text','blocks':[{'kind':'sources','scope':'selected','refs':[{'kind':'note','id':source_note['id']}]}]}
+    elif source_kind=='file':
         source_file=owner.post('/api/files',files={'file':('private.txt',b'Private project details','text/plain')}).json()
         selected={'kind':'file','ref':{'id':source_file['id'],'kind':'file','revision':source_file['version']}}
     elif source_kind=='conversation':
@@ -580,13 +584,18 @@ def test_native_typed_assistant_step_uses_tools_and_cancels_without_retry(rust_s
     with connection(user['id']) as db:assert db.execute('SELECT count(*) n FROM tasks').fetchone()['n']==1
 
 
-def test_native_project_agent_keeps_native_mcp_authority_until_cancel(peer,rust_server):
+@pytest.mark.parametrize("selected",["text","note"])
+def test_native_project_agent_keeps_native_mcp_authority_until_cancel(peer,rust_server,selected):
     import json
     from test_code_block_v3 import plan,node
     from test_rust_mcp_watch import configured
     from server.service_access import service_cipher
     owner,user,project,service=configured(peer);project=project['id'];item=task(owner,project)
-    definition=plan({'kind':'text','text':'Synthetic source'},node('agent','Use only the selected service.'),node('notify'))
+    source={'kind':'text','text':'Synthetic source'}
+    if selected=='note':
+        note=owner.post('/api/documents',json={'title':'Selected note','body':'Synthetic source','ai_allowed':True}).json()
+        source={'kind':'text','blocks':[{'kind':'sources','scope':'selected','refs':[{'id':note['id'],'kind':'note'}]}]}
+    definition=plan(source,node('agent','Use only the selected service.'),node('notify'))
     entry=owner.post('/api/code-library',json={'kind':'automation','title':'Native MCP flow','definition':{'flow':json.dumps(definition)}}).json()
     item=edit(owner,project,item,code_entry_id=entry['id'],code_revision=entry['revision']).json()
     path=f'/api/project-collections/{project}/tasks/{item["id"]}/action'
@@ -600,6 +609,9 @@ def test_native_project_agent_keeps_native_mcp_authority_until_cancel(peer,rust_
     ticket=service_cipher().encrypt(json.dumps({'purpose':'remote-mcp','user_id':str(user['id']),'task_id':child,'generation':1,'connection_id':service['id'],'revision':service['revision']}).encode()).decode()
     headers={'Authorization':'Bearer '+ticket};endpoint='/api/internal/remote-mcp/'+service['id']
     assert rust_server.head(endpoint,headers=headers).status_code==204
+    if selected=='note':
+        with connection() as db:db.execute('UPDATE documents SET ai_allowed=false,ai_override=false,revision=revision+1 WHERE id=%s',(note['id'],))
+        assert rust_server.head(endpoint,headers=headers).status_code==403
     r=rust_server.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'cancel'});assert r.status_code==200,r.text
     assert rust_server.head(endpoint,headers=headers).status_code==409
 
@@ -616,3 +628,104 @@ def test_project_code_rejects_invalid_revisions_without_starting(rust_server):
     for body in ({'revision':0,'action':'next'},{'revision':run['revision'],'action':'invalid'}):
         assert rust_server.post(path+'/advance',headers=auth(owner),json=body).status_code==422
     assert rust_server.get(path,headers=auth(owner)).json()['run']['revision']==run['revision']
+
+
+@pytest.mark.parametrize('source_kind',['text','note','tasks','inbox_tasks','conversation'])
+def test_native_typed_content_blocks_use_exact_selected_content(reader,source_kind,request):
+    import json
+    from test_code_block_v3 import plan,node
+    from server.code_content import resolve
+    rust=reader[0];owner,user=account();project=collection(owner)['id'];item=task(owner,project)
+    if source_kind=='text':
+        blocks=[{'kind':'text','text':'Explicit content 638'}]
+    elif source_kind=='note':
+        note=owner.post('/api/documents',json={'title':'Source note','body':'Exact note content 638','ai_allowed':True}).json()
+        blocks=[{'kind':'sources','scope':'selected','refs':[{'id':note['id'],'kind':'note'}]}]
+    elif source_kind=='tasks':
+        source_task=task(owner,project)
+        source_task=edit(owner,project,source_task,notes='Exact project task content 638').json()
+        blocks=[{'kind':'tasks','scope':'selected','project_id':project,'ids':[source_task['id']]}]
+    elif source_kind=='inbox_tasks':
+        from test_inbox_tasks import create as create_inbox_task
+        request.getfixturevalue('inbox_target')
+        personal=create_inbox_task(owner,{'operation_id':str(uuid4()),'title':'Exact inbox task 638','due':'2026-11-15'})
+        blocks=[{'kind':'inbox_tasks','scope':'selected','ids':[personal['id']]}]
+    else:
+        identity=str(uuid4())
+        with connection() as db:db.execute("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,result,kind,state,idempotency_key,request_hash,conversation_id) VALUES(%s,%s,%s,'Prior answer','Selected question','Exact conversation 638','assistant','completed',%s,'fixture',%s)",(identity,user['data_owner'],user['id'],identity,identity))
+        blocks=[{'kind':'conversations','scope':'all','ids':[identity]}]
+    definition=plan({'kind':'text','blocks':blocks},node('save_note','Block output'),node('notify'))
+    entry=owner.post('/api/code-library',json={'kind':'automation','title':'Selected blocks','definition':{'flow':json.dumps(definition)}}).json()
+    item=edit(owner,project,item,code_entry_id=entry['id'],code_revision=entry['revision']).json()
+    with connection(user['id']) as db:expected=resolve(db,blocks,user)['text']
+    path=f'/api/project-collections/{project}/tasks/{item["id"]}/action'
+    r=rust.post(path,headers=auth(owner),json={'revision':item['revision'],'request_id':str(uuid4())});assert r.status_code==200,r.text
+    run=r.json()['run']
+    for _ in range(3):
+        r=rust.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'next'});assert r.status_code==200,r.text
+        run=r.json()['run'];assert run['state']!='failed',[s['error'] for s in run['value']['steps'] if s['error']]
+    assert run['state']=='completed'
+    assert run['value']['text']==expected
+    with connection(user['id']) as db:assert db.execute("SELECT body FROM documents WHERE title='Block output'").fetchone()['body']==expected
+
+
+def test_native_content_preview_does_not_consume_the_new_conversation_window(reader):
+    import json
+    from test_code_block_v3 import plan,node
+    rust=reader[0];owner,user=account();project=collection(owner)['id'];item=task(owner,project);identity=str(uuid4())
+    with connection() as db:db.execute("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,result,kind,state,idempotency_key,request_hash,conversation_id) VALUES(%s,%s,%s,'Source conversation','Question','Answer','assistant','completed',%s,'fixture',%s)",(identity,user['data_owner'],user['id'],identity,identity))
+    definition=plan({'kind':'text','blocks':[{'kind':'conversations','scope':'new','ids':[identity]}]},node('notify'))
+    entry=owner.post('/api/code-library',json={'kind':'automation','title':'New conversation window','definition':{'flow':json.dumps(definition)}}).json()
+    item=edit(owner,project,item,code_entry_id=entry['id'],code_revision=entry['revision']).json()
+    path=f'/api/project-collections/{project}/tasks/{item["id"]}/action'
+    r=rust.post(path,headers=auth(owner),json={'revision':item['revision'],'request_id':str(uuid4())});assert r.status_code==200,r.text
+    run=r.json()['run']
+    for _ in range(2):
+        r=rust.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'next'});assert r.status_code==200,r.text
+        run=r.json()['run']
+    assert run['state']=='completed'
+    preview=rust.get(path+'/preview',headers=auth(owner));assert preview.status_code==200,preview.text
+    assert preview.json()==owner.get(path+'/preview').json()
+    r=rust.post(path,headers=auth(owner),json={'revision':item['revision'],'request_id':str(uuid4())});assert r.status_code==200,r.text
+    assert r.json()['run']['value']['contents']['groups'][0]['items']==[]
+
+
+def test_native_large_inbox_content_is_an_explicit_bounded_summary(reader,request):
+    import json
+    from test_code_block_v3 import plan,node
+    from test_inbox_tasks import create
+    request.getfixturevalue('inbox_target')
+    rust=reader[0];owner,user=account();project=collection(owner)['id'];item=task(owner,project)
+    for i in range(21):create(owner,{'operation_id':str(uuid4()),'title':f'Private item {i}'})
+    definition=plan({'kind':'text','blocks':[{'kind':'inbox_tasks','scope':'open'}]},node('notify'))
+    entry=owner.post('/api/code-library',json={'kind':'automation','title':'Bounded list','definition':{'flow':json.dumps(definition)}}).json()
+    item=edit(owner,project,item,code_entry_id=entry['id'],code_revision=entry['revision']).json()
+    path=f'/api/project-collections/{project}/tasks/{item["id"]}/action'
+    r=rust.post(path,headers=auth(owner),json={'revision':item['revision'],'request_id':str(uuid4())});assert r.status_code==200,r.text
+    run=r.json()['run']
+    r=rust.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'next'});assert r.status_code==200,r.text
+    run=r.json()['run'];assert run['state']!='failed',run['value']['steps'][0]['error']
+    summary=json.loads(run['value']['text']);assert summary['count']==21 and 'lumen_inbox_tasks' in summary['instruction']
+    assert 'Private item ' not in run['value']['text']
+    assert run['value']['context']['content_sources'][0]['items']==[]
+
+
+def test_native_block_project_snapshot_survives_only_its_own_task_write(rust_server):
+    import json
+    from test_code_block_v3 import plan,node
+    owner,user=account();project=collection(owner)['id'];item=task(owner,project)
+    source=task(owner,project);source=edit(owner,project,source,notes='Keep this selected input').json()
+    from test_projects import create
+    parent=create(owner,project,project,'Generated follow-up')
+    blocks=[{'kind':'tasks','scope':'selected','project_id':project,'ids':[source['id']]}]
+    definition=plan({'kind':'text','blocks':blocks},node('create_task',{'project_id':project,'parent_id':parent['id']}),node('notify'))
+    entry=owner.post('/api/code-library',json={'kind':'automation','title':'Task from selection','definition':{'flow':json.dumps(definition)}}).json()
+    item=edit(owner,project,item,code_entry_id=entry['id'],code_revision=entry['revision']).json()
+    path=f'/api/project-collections/{project}/tasks/{item["id"]}/action'
+    r=rust_server.post(path,headers=auth(owner),json={'revision':item['revision'],'request_id':str(uuid4())});assert r.status_code==200,r.text
+    run=r.json()['run']
+    for _ in range(3):
+        r=rust_server.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'next'});assert r.status_code==200,r.text
+        run=r.json()['run'];assert run['state']!='failed',[s['error'] for s in run['value']['steps'] if s['error']]
+    assert run['state']=='completed'
+    with connection(user['id']) as db:assert 'Keep this selected input' in db.execute("SELECT notes FROM project_items WHERE title='Synthetic' AND project_id=%s",(project,)).fetchone()['notes']
