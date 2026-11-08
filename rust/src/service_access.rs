@@ -160,7 +160,7 @@ fn name(value: &str, max: usize) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
-fn valid_path(value: &str) -> bool {
+pub(crate) fn valid_path(value: &str) -> bool {
     let Ok(decoded) = percent_encoding::percent_decode_str(value).decode_utf8() else {
         return false;
     };

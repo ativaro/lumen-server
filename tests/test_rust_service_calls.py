@@ -7,6 +7,7 @@ import httpx
 import pytest
 
 from server.db import connection
+from server import notifications
 from test_auth import account
 from test_rust_api import auth, rust_server as rust_server
 from test_rust_mcp_watch import peer as peer
@@ -146,3 +147,104 @@ def test_list_is_bounded_recovers_reservations_and_enforces_quota(peer, rust_ser
     with connection(user["id"]) as db:
         assert db.execute("SELECT state FROM service_calls WHERE id=%s", (body["id"],)).fetchone()["state"] == "uncertain"
     assert not peer.get("service_writes")
+
+
+def notice(peer, rust_server):
+    owner, user, config, body, call = propose(peer, rust_server)
+    with connection(user["id"]) as db:
+        identifier = notifications.publish(db, user["id"], user["data_owner"], "Review service action",
+                                          kind="decision", origin={"kind": "service_call", "id": body["id"]})
+    return owner, user, config, body, "/api/notifications/" + str(identifier) + "/decision"
+
+
+def test_notification_previews_without_writing_and_confirms_once(peer, rust_server):
+    owner, _, _, _, path = notice(peer, rust_server)
+    result = rust_server.get(path, headers=auth(owner))
+    assert result.status_code == 200, result.text
+    assert result.json()["call"]["can_approve"] is True and not peer.get("service_writes")
+    assert "synthetic-mcp-secret" not in result.text
+    body = {"revision": result.json()["revision"], "choice": "approve"}
+    first = rust_server.post(path, headers=auth(owner), json=body)
+    assert first.status_code == 200 and first.json()["notification"]["resolved"], first.text
+    second = rust_server.post(path, headers=auth(owner), json=body)
+    assert second.status_code == 200 and second.json()["state"] == "completed", second.text
+    assert peer["service_writes"] == [{"value": 8}]
+
+
+def test_notification_revision_and_current_service_can_be_declined(peer, rust_server):
+    owner, _, config, _, path = notice(peer, rust_server)
+    response = rust_server.get(path, headers=auth(owner))
+    revision = response.json()["revision"]
+    assert rust_server.post(path, headers=auth(owner), json={"revision": revision, "choice": "acknowledge"}).status_code == 409
+    rust_server.post("/api/services", headers=auth(owner), json={**config, "revision": 1, "title": "Changed"}).raise_for_status()
+    preview = rust_server.get(path, headers=auth(owner)).json()["call"]
+    assert preview["current"] is False and preview["can_approve"] is False and preview["body"] == {}
+    assert rust_server.post(path, headers=auth(owner), json={"revision": revision, "choice": "approve"}).status_code == 409
+    declined = rust_server.post(path, headers=auth(owner), json={"revision": revision, "choice": "decline"})
+    assert declined.status_code == 200 and declined.json()["notification"]["resolved"], declined.text
+    assert not peer.get("service_writes")
+
+
+def test_notification_checks_owner_and_mobile_permissions(peer, rust_server):
+    from test_mobile_push_reconnect import connect
+    owner, _, _, _, path = notice(peer, rust_server)
+    other, _ = account()
+    assert rust_server.get(path, headers=auth(other)).status_code == 404
+    assert rust_server.post(path, headers=auth(other), json={"revision": 1, "choice": "approve"}).status_code == 404
+    phone, device = connect(owner)
+    owner.put("/api/devices/" + device + "/permissions", json={"capabilities": ["notifications"]}).raise_for_status()
+    assert rust_server.get(path, headers=auth(phone)).status_code == 403
+    assert rust_server.post(path, headers=auth(phone), json={"revision": 1, "choice": "approve"}).status_code == 403
+    assert not peer.get("service_writes")
+
+
+def test_notification_stale_revision_does_not_write(peer, rust_server):
+    owner, _, _, _, path = notice(peer, rust_server)
+    base = path.removesuffix("/decision")
+    rust_server.post(base, headers=auth(owner), json={"revision": 1, "read": True}).raise_for_status()
+    assert rust_server.post(path, headers=auth(owner), json={"revision": 1, "choice": "approve"}).status_code == 409
+    assert not peer.get("service_writes")
+
+
+def test_notification_task_linked_action_resumes_existing_task(peer, rust_server):
+    from test_rust_service_decisions import prepared
+    owner, user, _, task, call, _, _ = prepared(peer)
+    with connection(user["id"]) as db:
+        identifier = notifications.publish(db, user["id"], user["data_owner"], "Review task action",
+                                          kind="decision", origin={"kind": "service_call", "id": str(call["id"])})
+    path = "/api/notifications/" + str(identifier) + "/decision"
+    preview = rust_server.get(path, headers=auth(owner))
+    assert preview.status_code == 200, preview.text
+    result = rust_server.post(path, headers=auth(owner), json={"revision": 1, "choice": "approve"})
+    assert result.status_code == 200 and result.json()["notification"]["resolved"], result.text
+    with connection(user["id"]) as db:
+        assert db.execute("SELECT state FROM tasks WHERE id=%s", (task["id"],)).fetchone()["state"] == "queued"
+    assert peer["service_writes"] == [{"value": 7}]
+
+
+@pytest.mark.parametrize("choice", ["approve", "acknowledge"])
+def test_uncertain_notification_is_not_replayed(peer, rust_server, choice):
+    owner, _, _, _, path = notice(peer, rust_server)
+    peer["service_drop"] = True
+    first = rust_server.post(path, headers=auth(owner), json={"revision": 1, "choice": "approve"})
+    assert first.status_code == 200 and first.json()["state"] == "uncertain", first.text
+    assert first.json()["notification"]["kind"] == "problem" and not first.json()["notification"]["resolved"]
+    again = rust_server.post(path, headers=auth(owner), json={"revision": 1, "choice": choice})
+    assert again.status_code == 200 and again.json()["state"] == "uncertain", again.text
+    assert peer["service_writes"] == [{"value": 8}]
+
+
+@pytest.mark.parametrize("path", ["/api/%00", "/%2fother.test"])
+def test_existing_invalid_operation_path_cannot_reach_transport(peer, rust_server, path):
+    from server.service_access import config as decrypt, service_cipher
+    import json
+    owner, user, config = service(peer, rust_server)
+    with connection(user["id"]) as db:
+        row = db.execute("SELECT * FROM service_access WHERE id=%s", (config["id"],)).fetchone()
+        cfg = decrypt(row)
+        cfg["operations"][1]["path"] = path
+        cipher = service_cipher().encrypt(json.dumps(cfg).encode()).decode()
+        db.execute("UPDATE service_access SET config_cipher=%s WHERE id=%s", (cipher, config["id"]))
+    response = rust_server.post("/api/services/" + config["id"] + "/calls", headers=auth(owner), json={"id": str(uuid4()), "operation": "status"})
+    assert response.status_code == 200 and response.json()["state"] == "failed", response.text
+    assert not peer.get("metadata_requests") and not peer.get("service_writes")

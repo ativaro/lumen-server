@@ -7,12 +7,170 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, Request, State},
-    http::StatusCode,
+    http::{HeaderMap, Method, StatusCode, Uri},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{Row, types::Json as SqlJson};
 use uuid::Uuid;
+
+fn capability(tx: &crate::access::RequestTransaction, area: &str) -> Result<(), ApiError> {
+    if !matches!(tx.session.device, Device::Browser | Device::Worker)
+        && !tx.session.capabilities.iter().any(|v| v == area)
+    {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Diese Funktion ist für das Gerät nicht freigegeben.",
+        ));
+    }
+    Ok(())
+}
+async fn review(
+    db: &Database,
+    tx: &mut crate::access::RequestTransaction,
+    id: i64,
+) -> Result<(Value, Value, Value), ApiError> {
+    let row = crate::notifications::owned(tx, id, false).await?;
+    if !matches!(row["kind"].as_str(), Some("decision" | "problem"))
+        || row["origin"]["kind"] != "service_call"
+    {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Diese Meldung enthält keine Dienstfreigabe.",
+        ));
+    }
+    capability(tx, "services")?;
+    let call_id = row["origin"]["id"]
+        .as_str()
+        .and_then(|v| v.parse::<Uuid>().ok())
+        .ok_or_else(invalid)?;
+    let call = crate::service_calls::owned(tx, call_id).await?;
+    let task = call["task_id"]
+        .as_str()
+        .map(str::parse::<Uuid>)
+        .transpose()
+        .map_err(|_| invalid())?;
+    if let Some(task) = task {
+        capability(tx, "tasks")?;
+        crate::task_read::result_area(tx, task, db.origin(), "tasks").await?;
+        let original: SqlJson<Value> = sqlx::query_scalar(
+            "SELECT to_jsonb(t) FROM tasks t WHERE id=$1 AND actor_id=lumen_uid() FOR SHARE",
+        )
+        .bind(task)
+        .fetch_optional(tx.connection())
+        .await?
+        .ok_or(ApiError(StatusCode::NOT_FOUND, "Auftrag nicht gefunden."))?;
+        crate::task_control::original(db, tx, task, &original.0, db.origin(), false).await?;
+    }
+    let (service, cfg) = crate::service_access::owned(
+        tx,
+        call["service_id"]
+            .as_str()
+            .and_then(|v| v.parse().ok())
+            .ok_or_else(invalid)?,
+    )
+    .await?;
+    let op = cfg["operations"]
+        .as_array()
+        .and_then(|v| v.iter().find(|v| v["id"] == call["operation"]));
+    let current = service["revision"] == call["service_revision"] && op.is_some();
+    let unlocked = crate::service_access::unlocked(&service, &cfg)?;
+    let origins = crate::service_config::allowed(tx).await?;
+    let can_approve = call["state"] == "pending"
+        && call["valid"] == true
+        && current
+        && unlocked
+        && origins.contains(service["origin"].as_str().ok_or_else(invalid)?);
+    if can_approve && let Some(task) = task {
+        crate::service_decision::authorize(db, tx, task, &call, "pending").await?;
+    }
+    let body = if current {
+        crate::service_decision::clean(
+            call["body"].clone(),
+            &crate::service_decision::secrets(&cfg)?,
+        )
+    } else {
+        json!({})
+    };
+    let detail = json!({"id":call["id"],"title":service["title"],"origin":service["origin"],"state":call["state"],
+        "method":if current{op.map(|v|v["method"].clone()).unwrap_or_default()}else{json!("")},
+        "path":if current{op.map(|v|v["path"].clone()).unwrap_or_default()}else{json!("")},
+        "body_text":serde_json::to_string_pretty(&body).map_err(|_|invalid())?,"body":body,"expires":call["expires"],"can_approve":can_approve,"unlocked":unlocked,"current":current});
+    Ok((row, call, detail))
+}
+pub(crate) async fn preview(
+    State(db): State<Database>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Result<Json<Value>, ApiError> {
+    let id = crate::notifications::identity(&id)?;
+    let mut tx = crate::notification_preferences::begin(&db, &headers, &Method::GET, &uri).await?;
+    let (row, _, detail) = review(&db, &mut tx, id).await?;
+    tx.commit().await?;
+    Ok(Json(
+        json!({"revision":row["state_revision"],"call":detail}),
+    ))
+}
+#[derive(Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Choice {
+    Approve,
+    Decline,
+    Acknowledge,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Decision {
+    revision: i64,
+    choice: Choice,
+}
+pub(crate) async fn decide(
+    State(db): State<Database>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let id = crate::notifications::identity(&id)?;
+    let method = request.method().clone();
+    let uri = request.uri().clone();
+    let (headers, value, slot) = crate::notes::input(
+        &db,
+        request,
+        8192,
+        Some(Scope::Area("notifications")),
+        "notifications",
+    )
+    .await?;
+    let body: Decision = serde_json::from_value(value).map_err(|_| invalid())?;
+    if body.revision < 1 {
+        return Err(invalid());
+    }
+    drop(slot);
+    crate::telemetry::owned_request(async move {
+        let mut tx=crate::notification_preferences::begin(&db,&headers,&method,&uri).await?;
+        let (row,call,detail)=review(&db,&mut tx,id).await?;
+        if call["state"]=="pending" && (row["state_revision"].as_i64()!=Some(body.revision) || body.choice==Choice::Acknowledge || body.choice==Choice::Approve && detail["can_approve"]!=true) {
+                return Err(ApiError(StatusCode::CONFLICT,"Die Anfrage ist geändert, abgelaufen oder gesperrt. Bitte erneut prüfen."));
+        }
+        tx.commit().await?;
+        let call_id=call["id"].as_str().and_then(|v|v.parse().ok()).ok_or_else(invalid)?;
+        if call["state"]=="pending" {
+            if body.choice==Choice::Approve {
+                crate::service_calls::execute(db.clone(),headers.clone(),uri.clone(),call_id,false).await?;
+            } else {
+                crate::service_calls::decline_action(&db,&headers,&uri,call_id).await?;
+            }
+        }
+        let mut tx=crate::notification_preferences::begin(&db,&headers,&method,&uri).await?;
+        let current=crate::service_calls::owned(&mut tx,call_id).await?;
+        let finished=matches!(current["state"].as_str(),Some("completed"|"declined"));
+        let updated:Option<SqlJson<Value>>=sqlx::query_scalar("UPDATE notifications SET resolved=$2,read=true,kind=$3 WHERE id=$1 AND user_id=lumen_uid() AND origin=$4 RETURNING to_jsonb(notifications)")
+            .bind(id).bind(finished).bind(if finished{"decision"}else{"problem"}).bind(SqlJson(&row["origin"])).fetch_optional(tx.connection()).await?;
+        let updated=match updated {Some(row)=>row,None=>SqlJson(crate::notifications::owned(&mut tx,id,false).await?)};
+        tx.commit().await?;
+        Ok(Json(json!({"state":current["state"],"notification":crate::notifications::public(updated)})))
+    }).await
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

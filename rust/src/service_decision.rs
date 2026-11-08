@@ -248,16 +248,7 @@ pub(crate) async fn send(cfg: &Value, call: &Value) -> Result<(u16, Value), ApiE
         .filter(|v| matches!(*v, "GET" | "POST" | "PATCH" | "PUT" | "DELETE"))
         .ok_or_else(invalid)?;
     let path = op["path"].as_str().ok_or_else(invalid)?;
-    let decoded = percent_encoding::percent_decode_str(path)
-        .decode_utf8()
-        .map_err(|_| invalid())?;
-    if !path.starts_with('/')
-        || path.starts_with("//")
-        || path.len() > 500
-        || decoded.contains(['#', '\\'])
-        || decoded.chars().any(char::is_whitespace)
-        || decoded.split('/').any(|p| matches!(p, "." | ".."))
-    {
+    if path.len() > 500 || !crate::service_access::valid_path(path) {
         return Err(invalid());
     }
     if method == "GET" && call["body"] != json!({}) {

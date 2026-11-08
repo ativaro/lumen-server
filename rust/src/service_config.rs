@@ -34,7 +34,10 @@ fn key(path: &Path) -> Result<fernet::Fernet, ApiError> {
 fn initialize(path: &Path) -> Result<(), ApiError> {
     use rustix::fs::{FlockOperation, Mode, OFlags, flock, open};
     use std::{io::Write, os::unix::fs::DirBuilderExt};
-    let parent = path.parent().ok_or_else(unavailable)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)

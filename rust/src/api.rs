@@ -93,6 +93,12 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::notification_actions::reply),
         )
         .route(
+            "/api/notifications/{id}/decision",
+            get(crate::notification_actions::preview)
+                .head(not_allowed)
+                .post(crate::notification_actions::decide),
+        )
+        .route(
             "/api/notifications",
             get(crate::notifications::page).head(not_allowed),
         )

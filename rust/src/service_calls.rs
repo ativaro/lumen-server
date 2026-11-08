@@ -233,7 +233,16 @@ pub(crate) async fn decline(
     headers: HeaderMap,
     uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = service_access::begin(&db, &headers, &Method::POST, &uri).await?;
+    decline_action(&db, &headers, &uri, id).await?;
+    Ok(Json(json!({"ok":true})))
+}
+pub(crate) async fn decline_action(
+    db: &Database,
+    headers: &HeaderMap,
+    uri: &Uri,
+    id: Uuid,
+) -> Result<(), ApiError> {
+    let mut tx = service_access::begin(db, headers, &Method::POST, uri).await?;
     let call = owned(&mut tx, id).await?;
     if let Some(task) = call["task_id"].as_str() {
         crate::task_read::result_area(
@@ -252,7 +261,7 @@ pub(crate) async fn decline(
         service_decision::resume(&mut tx, &call).await?;
     }
     tx.commit().await?;
-    Ok(Json(json!({"ok":true})))
+    Ok(())
 }
 pub(crate) async fn list(
     State(db): State<Database>,
