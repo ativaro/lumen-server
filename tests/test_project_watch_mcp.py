@@ -1,60 +1,45 @@
+"""Project observations use the actual native TLS transport and worker gateway."""
 import json
-import os
 from uuid import uuid4
 
-import httpx
 import pytest
-
-from fastapi import HTTPException
 from server import project_watch_mcp as watch, service_access as broker
 from server.db import connection
 from server.worker import execute
-from test_remote_mcp import setup, save, isolated as isolated
-from test_projects import collection, save as save_project
+from test_auth import account
+from test_projects import save as save_project
 from test_project_watch import controlled_watch_model, due
-from test_vault_mcp_transport import Harness
+from test_rust_api import rust_server as rust_server, auth
+from test_rust_mcp_watch import peer as peer, configured
+
+@pytest.fixture(autouse=True)
+def isolated_case(isolated_database):
+    yield
 
 
-def fixture(monkeypatch,service_name="Fixture"):
-    client,user,body=setup();body['title']=service_name;saved=save(client,body)
-    project=collection(client)['id']
-    root=client.get('/api/projects/'+project).json()['project']
-    root=save_project(client,project,root,goal='Abweichungen vom freigegebenen Sollwert melden.').json()
-    response=client.put('/api/services/mcp/'+saved['id']+'/projects',json=dict(revision=saved['revision'],project_ids=[project],allow_tools=True))
-    response.raise_for_status();saved=response.json()
-    h=Harness(monkeypatch);calls=[];state={'value':'normal'}
-    def handler(request):
-        value=json.loads(request.content);method=value['method'];reply=dict(jsonrpc='2.0',id=value.get('id'))
-        if method=='initialize':reply['result']=dict(protocolVersion=value['params']['protocolVersion'],capabilities=dict(tools={}),serverInfo=dict(name='Random fixture',version='1'))
-        elif method=='notifications/initialized':return httpx.Response(202)
-        elif method=='tools/list':reply['result']=dict(tools=[dict(name=name,description='Fixture',inputSchema=dict(type='object',properties={},additionalProperties=False),annotations=dict(readOnlyHint=read,destructiveHint=not read)) for name,read in [('inspect_'+saved['id'][:8],True),('write_'+saved['id'][:8],False)]])
-        elif method=='tools/call':
-            calls.append(value['params']['name']);reply['result']=dict(content=[dict(type='text',text=json.dumps(state))],isError=False)
-        else:reply['result']={}
-        if service_name=='Lieferübersicht':
-            return h.response(chunks=[b'event: message\ndata: '+json.dumps(reply).encode()+b'\n\n'],media='text/event-stream')
-        return h.response(reply)
-    h.handler=handler
-    post=httpx.post
-    def internal(url,**kwargs):
-        if url.endswith('/api/internal/project-watch-mcp'):
-            assert kwargs['headers']['Origin']==os.environ['LUMEN_ORIGIN']
-            return client.post('/api/internal/project-watch-mcp',headers=kwargs['headers'])
-        return post(url,**kwargs)
-    monkeypatch.setattr(httpx,'post',internal)
-    return client,user,saved,project,root,h,state,calls
+def fixture(monkeypatch, peer, rust_server, service_name="Fixture"):
+    client, user, project, saved = configured(peer)
+    project = project['id']
+    root = client.get('/api/projects/'+project).json()['project']
+    root = save_project(client,project,root,goal='Abweichungen vom freigegebenen Sollwert melden.').json()
+    peer['watch'] = {'value': 'normal'}
+    peer['watch_tool'] = 'inspect_'+saved['id'][:8]
+    peer['watch_calls'] = []
+    peer['sse'] = service_name == 'Lieferübersicht'
+    monkeypatch.setenv('LUMEN_VAULT_CONNECTOR_URL', str(rust_server.base_url).rstrip('/'))
+    return client, user, saved, project, root, peer, peer['watch'], peer['watch_calls']
 
 
 @pytest.mark.parametrize('service_name', ['Sensorstatus', 'Lieferübersicht'])
-def test_selected_mcp_read_changes_and_revocation(monkeypatch, service_name):
-    client,user,saved,project,root,h,state,calls=fixture(monkeypatch,service_name)
-    tools=client.get(f"/api/projects/{project}/watch/mcp/{saved['id']}/tools")
+def test_selected_mcp_read_changes_and_revocation(monkeypatch, peer, rust_server, service_name):
+    client,user,saved,project,root,_,state,calls=fixture(monkeypatch,peer,rust_server,service_name)
+    tools=rust_server.get(f"/api/projects/{project}/watch/mcp/{saved['id']}/tools", headers=auth(client))
     assert tools.status_code==200,tools.text
     assert len(tools.json())==1 and tools.json()[0]['name'].startswith('inspect_')
     selector=dict(kind='mcp',connection_id=saved['id'],tool=tools.json()[0]['name'],arguments={})
     observed=watch.read(user,project,watch.MCPSource.model_validate(selector),saved['revision'])
     assert json.loads(observed['text']) == {'value':'normal'}
-    response=client.put('/api/projects/'+project+'/watch',json=dict(revision=0,project_revision=root['revision'],enabled=True,source_ids=[selector],quiet_start=0,quiet_end=0))
+    response=rust_server.put('/api/projects/'+project+'/watch',headers=auth(client),json=dict(revision=0,project_revision=root['revision'],enabled=True,source_ids=[selector],quiet_start=0,quiet_end=0))
     assert response.status_code==200,response.text
     routine=response.json()
     monkeypatch.setattr('server.worker.respond',controlled_watch_model(lambda *a:json.dumps(dict(summary='Nichts zu tun',findings=[])), attention='Der aktuelle Zustand weicht vom Sollwert ab.'))
@@ -73,34 +58,33 @@ def test_selected_mcp_read_changes_and_revocation(monkeypatch, service_name):
     assert len(calls)==before and all(name.startswith('inspect_') for name in calls)
 
 
-def test_mcp_writer_foreign_target_and_invalid_ticket_never_called(monkeypatch):
-    client,user,saved,project,root,h,state,calls=fixture(monkeypatch)
-    selector=dict(kind='mcp',connection_id=saved['id'],tool='write_'+saved['id'][:8],arguments={})
-    response=client.put('/api/projects/'+project+'/watch',json=dict(revision=0,project_revision=root['revision'],enabled=True,source_ids=[selector]))
+def test_mcp_writer_foreign_target_and_invalid_ticket_never_called(monkeypatch, peer, rust_server):
+    client,user,saved,project,root,_,state,calls=fixture(monkeypatch,peer,rust_server)
+    selector=dict(kind='mcp',connection_id=saved['id'],tool='write_state',arguments={})
+    response=rust_server.put('/api/projects/'+project+'/watch',headers=auth(client),json=dict(revision=0,project_revision=root['revision'],enabled=True,source_ids=[selector]))
     assert response.status_code==403,response.text
     assert not calls
-    other,_,_=setup()
-    assert other.get(f"/api/projects/{project}/watch/mcp/{saved['id']}/tools").status_code==404
-    assert client.post('/api/internal/project-watch-mcp',headers={'Authorization':'Bearer invalid'}).status_code==403
+    other,_=account()
+    assert rust_server.get(f"/api/projects/{project}/watch/mcp/{saved['id']}/tools", headers=auth(other)).status_code==404
+    assert rust_server.post('/api/internal/project-watch-mcp',headers={'Authorization':'Bearer invalid'}).status_code==403
 
 
-def test_expired_vault_grant_never_contacts_mcp(monkeypatch):
-    client,user,saved,project,root,h,state,calls=fixture(monkeypatch)
-    with connection() as db:
+def test_missing_vault_grant_never_contacts_mcp(monkeypatch, peer, rust_server):
+    client,user,saved,project,root,_,state,calls=fixture(monkeypatch,peer,rust_server)
+    with connection(user['id']) as db:
         row=db.execute('SELECT * FROM service_access WHERE id=%s',(saved['id'],)).fetchone()
         cfg=broker.config(row);cfg['vault_ref']={'entry_id':str(uuid4())}
         db.execute('UPDATE service_access SET config_cipher=%s WHERE id=%s',
                    (broker.service_cipher().encrypt(json.dumps(cfg).encode()).decode(),saved['id']))
-    def expired(*args):raise HTTPException(409,'Expired fixture')
-    monkeypatch.setattr(watch.vault_mcp,'live',expired)
-    assert client.get(f"/api/projects/{project}/watch/mcp/{saved['id']}/tools").status_code==409
-    assert not h.calls and not calls
+    before=len(peer['methods'])
+    assert rust_server.get(f"/api/projects/{project}/watch/mcp/{saved['id']}/tools", headers=auth(client)).status_code==409
+    assert len(peer['methods'])==before and not calls
 
 
-def test_revoke_while_model_runs_blocks_publication(monkeypatch):
-    client,user,saved,project,root,h,state,calls=fixture(monkeypatch)
-    selector=dict(kind='mcp',connection_id=saved['id'],tool='inspect_'+saved['id'][:8],arguments={})
-    response=client.put('/api/projects/'+project+'/watch',json=dict(revision=0,project_revision=root['revision'],enabled=True,source_ids=[selector],quiet_start=0,quiet_end=0));response.raise_for_status()
+def test_revoke_while_model_runs_blocks_publication(monkeypatch, peer, rust_server):
+    client,user,saved,project,root,_,state,calls=fixture(monkeypatch,peer,rust_server)
+    selector=dict(kind='mcp',connection_id=saved['id'],tool=peer['watch_tool'],arguments={})
+    response=rust_server.put('/api/projects/'+project+'/watch',headers=auth(client),json=dict(revision=0,project_revision=root['revision'],enabled=True,source_ids=[selector],quiet_start=0,quiet_end=0));response.raise_for_status()
     def answer(task,context,check,progress):
         assert 'normal' in context
         client.delete('/api/services/'+saved['id']).raise_for_status()
@@ -112,16 +96,21 @@ def test_revoke_while_model_runs_blocks_publication(monkeypatch):
     assert client.get('/api/projects/'+project+'/suggestions').json()==[]
 
 
-def test_cancelled_stream_releases_relay_resources():
-    import asyncio
-    from types import SimpleNamespace
-    closed=[]
-    class Stream:
-        async def aclose(self):raise RuntimeError('stream closing failed')
-    class Resources:
-        async def close(self):closed.append(True)
-    async def run():
-        with pytest.raises(RuntimeError):
-            await watch.RelayStream(SimpleNamespace(body_iterator=Stream(),resources=Resources())).aclose()
-    asyncio.run(run())
-    assert closed==[True]
+def test_activation_releases_database_during_remote_read_and_rechecks_revocation(monkeypatch,peer,rust_server):
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    client,_,saved,project,root,_,_,_=fixture(monkeypatch,peer,rust_server)
+    selector=dict(kind='mcp',connection_id=saved['id'],tool=peer['watch_tool'],arguments={})
+    peer['block_call']=True
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending=pool.submit(rust_server.put,'/api/projects/'+project+'/watch',headers=auth(client),json=dict(revision=0,project_revision=root['revision'],enabled=True,source_ids=[selector]))
+        assert peer['call_ready'].wait(3)
+        started=time.monotonic()
+        try:
+            client.delete('/api/services/'+saved['id']).raise_for_status()
+            assert time.monotonic()-started < 1
+        finally:
+            peer['call_release'].set()
+        result=pending.result(timeout=5)
+    assert result.status_code in (403,404,409),result.text
+    assert client.get('/api/projects/'+project+'/watch').json()['routine'] is None

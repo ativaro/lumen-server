@@ -861,7 +861,7 @@ def lumen_vault_mcp_propose(task, user, call_id, entry_id: Title, title: Annotat
 def lumen_vault_mcp_status(task, user, call_id):
     """List owned Remote MCP connection labels, public origins and current session-grant expiry. No token, secret endpoint, or credentials. Vault refs with no grant need a new visible approval, not conversion to copied credentials. A grant is authorization, not evidence that remote discovery or an action succeeded."""
     from .remote_mcp import authority, connections
-    from .vault_mcp import grant_status
+    from .mcp_gateway import grant_status
     with connection(user["id"]) as db:
         authority(db, task)
     rows = connections(user)

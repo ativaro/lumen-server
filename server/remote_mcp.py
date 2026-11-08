@@ -102,12 +102,11 @@ def header_values(values):
 
 
 def metadata(row, cfg):
-    from .vault_mcp import expires
     return {**{key: row[key] for key in ("id", "title", "origin", "revision")},
             "enabled": cfg["enabled"], "has_headers": bool(cfg["headers"]),
             "allow_tools": cfg["allow_tools"], "allow_plaintext": cfg["allow_plaintext"],
             "credential_source": "vault" if cfg.get("vault_ref") else "stored",
-            "grant_expires": expires(row,cfg) if cfg.get("vault_ref") else None,
+            "grant_expires": None,
             "project_ids": cfg.get("project_ids", []),
             "code_ids": cfg.get("code_ids", []), "routine_ids": cfg.get("routine_ids", []),
             "oauth": cfg.get('oauth',False), "oauth_ready": bool(cfg.get('oauth_data',{}).get('tokens')),
@@ -239,9 +238,6 @@ def delegate(identity, revision, identities, allow_tools, user, area):
             cfg.update({field: selected, "revision": row["revision"] + 1})
             row = db.execute("UPDATE service_access SET config_cipher=%s,revision=%s WHERE id=%s RETURNING *",
                              (broker.service_cipher().encrypt(json.dumps(cfg).encode()).decode(), cfg["revision"], identity)).fetchone()
-    if changed:
-        from .vault_mcp import discard
-        discard(identity)
     return metadata(row, cfg)
 
 
@@ -340,7 +336,7 @@ def configuration(task):
         rows = db.execute("SELECT * FROM service_access WHERE user_id=%s AND NOT revoked ORDER BY id",
                           (user["id"],)).fetchall()
     result = dict(entries={}, refs=[], ports=[])
-    from .vault_mcp import ready
+    from .mcp_gateway import ready
     for row in rows:
         cfg = broker.config(row)
         if cfg.get("kind") != "remote_mcp" or not cfg["enabled"]:
@@ -382,40 +378,6 @@ def routine_delegated(task):
                    and context_allowed(cfg, user) for row in rows)
 
 
-async def forward(request, task, ref, validate):
-    """Reuse the credential-hiding transport for a task's stored connection."""
-    from starlette.concurrency import run_in_threadpool
-    from .vault_mcp_transport import relay
-
-    def credential():
-        validate()
-        with connection(task["actor_id"]) as db:
-            user = authority(db, task)
-            row = db.execute("SELECT * FROM service_access WHERE id=%s AND user_id=%s", (ref["id"],task["actor_id"])).fetchone()
-            if (not row or row["revision"] != ref["revision"] or row["origin"] != ref["origin"]
-                    or row["data_owner"] != task["data_owner"]):
-                raise HTTPException(409, "Diese Dienstverbindung wurde inzwischen geändert.")
-            cfg = broker.config(row)
-            if not context_allowed(cfg, user):
-                raise HTTPException(403, "Dieser Kontext ist nicht mehr für die MCP-Verbindung freigegeben.")
-            checked(row, cfg)
-            if cfg.get("vault_ref"):
-                raise HTTPException(403, "Diese Verbindung benötigt den Vault-Connector.")
-        return dict(url=cfg["url"], headers=cfg["headers"], allow_plaintext=cfg["allow_plaintext"],
-                    grant_id="stored:"+ref["id"]+":"+str(ref["revision"]),
-                    task_key=str(task["id"])+":"+str(task["generation"]), secrets=[], oauth=cfg.get('oauth',False))
-
-    async def check_live():
-        await run_in_threadpool(credential)
-
-    value = await run_in_threadpool(credential)
-    if value.pop('oauth'):
-        from .mcp_oauth import headers
-        value['headers']=await headers(ref['id'],{'id':task['actor_id']},ref['revision'])
-        await check_live()
-    from .remote_mcp_receipts import start
-    return await relay(request, {**value, "check": check_live, "receipt": lambda payload: start(task, ref, payload)})
-
 
 def check(task, refs):
     if not isinstance(refs, list) or len(refs) > LIMIT:
@@ -446,6 +408,6 @@ def check(task, refs):
             checked(row, cfg)
             if cfg.get("vault_ref"):
                 delegated.append(ref)
-    from .vault_mcp import ready
+    from .mcp_gateway import ready
     if any(not ready(task, ref) for ref in delegated):
         raise HTTPException(409, "Die Vault-Sitzungsfreigabe wurde beendet.")

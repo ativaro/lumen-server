@@ -195,9 +195,16 @@ pub(crate) async fn live(db: &Database, id: Uuid, revision: i64) -> Result<Arc<G
         return Err(ended());
     }
     let result = async {
-        let mut tx = db.grant_session(&grant.session_hash, grant.user).await.map_err(|error| {
-            if error==crate::access::Error::Database {ApiError::from(error)} else {ended()}
-        })?;
+        let mut tx = db
+            .grant_session(&grant.session_hash, grant.user)
+            .await
+            .map_err(|error| {
+                if error == crate::access::Error::Database {
+                    ApiError::from(error)
+                } else {
+                    ended()
+                }
+            })?;
         let (row, cfg) = service(&mut tx, id, false).await?;
         if row["revision"] != grant.revision || cfg["enabled"] != true || cfg["allow_tools"] != true
         {
@@ -206,15 +213,7 @@ pub(crate) async fn live(db: &Database, id: Uuid, revision: i64) -> Result<Arc<G
         let origin = row["origin"].as_str().ok_or_else(invalid)?;
         entry(&mut tx, &cfg["vault_ref"], origin).await?;
         service_config::approved(&mut tx, origin).await?;
-        let key=grant.nonce.to_string();
-        let candidates=crate::mcp_sessions::task_keys(&grants.sessions,&key).into_iter().filter(|value|value.split_once(':').is_some_and(|(id,generation)|id.parse::<Uuid>().is_ok()&&generation.parse::<i64>().is_ok())).collect::<std::collections::HashSet<_>>();
-        if !candidates.is_empty(){
-            let keys=candidates.iter().cloned().collect::<Vec<_>>();
-            let active:Vec<String>=sqlx::query_scalar("SELECT id::text||':'||generation::text FROM tasks WHERE actor_id=lumen_uid() AND state='running' AND lease_until>clock_timestamp() AND (id::text||':'||generation::text)=ANY($1)")
-                .bind(keys).fetch_all(tx.connection()).await?;
-            let active=active.into_iter().collect::<std::collections::HashSet<_>>();
-            crate::mcp_sessions::forget_tasks(&grants.sessions,&key,&candidates.difference(&active).cloned().collect());
-        }
+        prune_task_scopes(&mut tx, &grant.nonce.to_string()).await?;
         tx.commit().await?;
         let current = grants.get(id)?;
         if current.nonce != grant.nonce {
@@ -227,6 +226,34 @@ pub(crate) async fn live(db: &Database, id: Uuid, revision: i64) -> Result<Arc<G
         grants.discard(id, Some(grant.nonce), None);
     }
     result
+}
+
+/// Finished task generations must not keep remote session handles alive.
+pub(crate) async fn prune_task_scopes(
+    tx: &mut RequestTransaction,
+    key: &str,
+) -> Result<(), ApiError> {
+    let sessions = &hub().sessions;
+    let candidates = mcp_sessions::task_keys(sessions, key)
+        .into_iter()
+        .filter(|value| {
+            value.split_once(':').is_some_and(|(id, generation)| {
+                id.parse::<Uuid>().is_ok() && generation.parse::<i64>().is_ok()
+            })
+        })
+        .collect::<std::collections::HashSet<_>>();
+    if !candidates.is_empty() {
+        let keys = candidates.iter().cloned().collect::<Vec<_>>();
+        let active: Vec<String> = sqlx::query_scalar("SELECT id::text||':'||generation::text FROM tasks WHERE actor_id=lumen_uid() AND state='running' AND lease_until>clock_timestamp() AND (id::text||':'||generation::text)=ANY($1)")
+            .bind(keys).fetch_all(tx.connection()).await?;
+        let active = active.into_iter().collect::<std::collections::HashSet<_>>();
+        mcp_sessions::forget_tasks(
+            sessions,
+            key,
+            &candidates.difference(&active).cloned().collect(),
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]

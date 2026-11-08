@@ -1,4 +1,6 @@
 """Native MCP over a real local TLS peer; no provider or personal account access."""
+from server import mcp_gateway
+
 import ipaddress
 import json
 import socket
@@ -16,11 +18,32 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID, ExtendedKeyUsageOID
 
 from test_auth import account
-from server import service_access, mcp_oauth
+from server import service_access
 from server.db import connection
 from test_project_collections import create
 from test_rust_api import rust_server as rust_server, auth
 from test_inbox_tasks import inbox_target as inbox_target
+
+class OAuthFixture:
+    """Seed only synthetic encrypted provider responses; production storage is native."""
+    def __init__(self, identity, user, revision):
+        self.identity, self.user, self.revision = identity, user, revision
+
+    def read(self):
+        with connection(self.user['id']) as db:
+            row = db.execute('SELECT * FROM service_access WHERE id=%s', (self.identity,)).fetchone()
+        assert row['revision'] == self.revision
+        return service_access.config(row).get('oauth_data', {})
+
+    def write(self, value):
+        with connection(self.user['id']) as db:
+            row = db.execute('SELECT * FROM service_access WHERE id=%s FOR UPDATE', (self.identity,)).fetchone()
+            assert row['revision'] == self.revision
+            cfg = service_access.config(row)
+            cfg['oauth_data'] = value
+            db.execute('UPDATE service_access SET config_cipher=%s WHERE id=%s',
+                       (service_access.service_cipher().encrypt(json.dumps(cfg).encode()).decode(), self.identity))
+
 
 @pytest.fixture(autouse=True)
 def isolated_case(isolated_database):
@@ -64,11 +87,15 @@ def peer(request, monkeypatch, tmp_path):
             self.end_headers()
             self.wfile.write(payload)
         def do_GET(self):
+            state.setdefault('metadata_requests', []).append(self.path)
+            transient = state.get('discovery_failure')
             if not state.get('oauth'):
                 self.reply(405,{})
+            elif transient == 'unavailable' or (transient in ('resource','both') and self.path == '/.well-known/oauth-protected-resource') or (transient in ('authorization','both') and self.path == '/.well-known/oauth-authorization-server'):
+                self.reply(503,{})
             elif self.path.startswith('/.well-known/oauth-protected-resource'):
                 self.reply(200,dict(resource=state['origin']+'/mcp',authorization_servers=[state['origin']],scopes_supported=['read']))
-            elif self.path=='/.well-known/oauth-authorization-server':
+            elif self.path in ('/.well-known/oauth-authorization-server','/.well-known/openid-configuration'):
                 self.reply(200,dict(issuer='https://wrong.invalid' if state.get('wrong_issuer') else state['origin'],authorization_endpoint=state['origin']+'/authorize',token_endpoint=state['origin']+'/token',registration_endpoint=state['origin']+'/register',response_types_supported=['code'],code_challenge_methods_supported=['S256'],scopes_supported=['read','offline_access'],authorization_response_iss_parameter_supported=True))
             else:
                 self.reply(404,{})
@@ -134,11 +161,18 @@ def peer(request, monkeypatch, tmp_path):
                     {'name': 'write_state', 'inputSchema': {'type': 'object'}, 'annotations': {'readOnlyHint': False}},
                     {'name': 'ambiguous', 'inputSchema': {'type': 'object'}, 'annotations': {'readOnlyHint': True, 'destructiveHint': True}},
                 ]}
+                if 'watch' in state:
+                    result = {'tools': [
+                        {'name': state['watch_tool'], 'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False}, 'annotations': {'readOnlyHint': True}},
+                        {'name': 'write_state', 'inputSchema': {'type': 'object'}, 'annotations': {'readOnlyHint': False}},
+                    ]}
                 if state['reflect']:
                     result['tools'][0]['description'] = 'synthetic-mcp-secret'
             elif method == 'tools/call':
-                assert value['params']['name'] == 'read_state'
-                assert value['params']['arguments'] == {'limit': 2}
+                assert value['params']['name'] == state.get('watch_tool', 'read_state')
+                assert value['params']['arguments'] == ({} if 'watch' in state else {'limit': 2})
+                if 'watch' in state:
+                    state['watch_calls'].append(value['params']['name'])
                 if state['block_call']:
                     state['call_ready'].set()
                     if not state['call_release'].wait(4):
@@ -149,11 +183,15 @@ def peer(request, monkeypatch, tmp_path):
                     self.end_headers()
                     return
                 result = {'content': [{'type': 'text', 'text': 'Read synthetic state'}], 'structuredContent': {'count': 2}}
+                if 'watch' in state:
+                    result = {'content': [{'type': 'text', 'text': json.dumps(state['watch'])}], 'isError': False}
             else:
                 raise AssertionError(method)
             payload = json.dumps({'jsonrpc': '2.0', 'id': value['id'], **({'error': error} if error else {'result': result})}).encode()
+            if state.get('sse') and method != 'initialize':
+                payload = b'event: message\ndata: '+payload+b'\n\n'
             self.send_response(200)
-            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Type', 'text/event-stream' if state.get('sse') and method != 'initialize' else 'application/json')
             self.send_header('Content-Length', str(len(payload)))
             if method == 'initialize':
                 self.send_header('Mcp-Session-Id', 'private-session-handle')
@@ -242,7 +280,7 @@ def test_native_oauth_refresh_is_single_atomic_and_preserves_prior_scope(peer, r
     updated = owner.post('/api/services/mcp', json=dict(id=service['id'], revision=service['revision'], title='Synthetic OAuth', oauth=True, headers={}, allow_tools=True))
     assert updated.status_code == 200, updated.text
     service = updated.json()
-    store = mcp_oauth.Storage(service['id'], user, service['revision'])
+    store = OAuthFixture(service['id'], user, service['revision'])
     data = dict(tokens={'access_token': 'expired', 'token_type': 'Bearer', 'refresh_token': 'synthetic-refresh', 'scope': 'read'}, expires_at=time.time()-1,
                 client={'client_id': 'synthetic-client', 'token_endpoint_auth_method': 'none'},
                 metadata={'token_endpoint': peer['origin']+'/token'}, resource={'resource': peer['origin']})
@@ -282,12 +320,11 @@ def vault_connection(peer, rust_server, monkeypatch):
 
 @pytest.mark.usefixtures('vault_storage')
 def test_vault_task_proxy_preserves_receipts_and_refuses_uncertain_replay(peer, rust_server, monkeypatch):
-    from server import vault_mcp
     from server.engine import cipher
     from test_native_tools import running
     owner, user, identity = vault_connection(peer, rust_server, monkeypatch)
     task = running(owner, user)
-    token = vault_mcp.ticket(task, {'id': identity, 'revision': 1})
+    token = mcp_gateway.ticket(task, {'id': identity, 'revision': 1})
     headers = {'Authorization': 'Bearer '+token, 'Content-Type': 'application/json'}
     path = '/api/internal/vault-mcp/'+identity
     assert rust_server.head(path, headers=headers).status_code == 204
@@ -334,12 +371,11 @@ def test_vault_task_proxy_preserves_receipts_and_refuses_uncertain_replay(peer, 
 
 @pytest.mark.usefixtures('vault_storage')
 def test_vault_task_lifetime_and_routine_are_current(peer, rust_server, monkeypatch):
-    from server import vault_mcp
     from test_native_tools import running
     owner, user, identity = vault_connection(peer, rust_server, monkeypatch)
     path = '/api/internal/vault-mcp/'+identity
     task = running(owner, user)
-    token = vault_mcp.ticket(task, {'id': identity, 'revision': 1})
+    token = mcp_gateway.ticket(task, {'id': identity, 'revision': 1})
     assert rust_server.head(path, headers={'Authorization': 'Bearer '+token}).status_code == 204
     with connection(user['id']) as db:
         db.execute('UPDATE tasks SET generation=generation+1 WHERE id=%s', (task['id'],))
@@ -354,13 +390,13 @@ def test_vault_task_lifetime_and_routine_are_current(peer, rust_server, monkeypa
     task = running(owner, user)
     with connection(user['id']) as db:
         task = db.execute('UPDATE tasks SET routine_id=%s,routine_revision=%s,manual_run=true WHERE id=%s RETURNING *', (routine['id'], routine['revision'], task['id'])).fetchone()
-    token = vault_mcp.ticket(task, {'id': identity, 'revision': 3})
+    token = mcp_gateway.ticket(task, {'id': identity, 'revision': 3})
     assert rust_server.head(path, headers={'Authorization': 'Bearer '+token}).status_code == 204
     with connection(user['id']) as db:
         db.execute('UPDATE routines SET revision=revision+1 WHERE id=%s', (routine['id'],))
     assert rust_server.head(path, headers={'Authorization': 'Bearer '+token}).status_code in (403, 409)
     ordinary = running(owner, user)
-    token = vault_mcp.ticket(ordinary, {'id': identity, 'revision': 3})
+    token = mcp_gateway.ticket(ordinary, {'id': identity, 'revision': 3})
     owner.post('/api/auth/logout').raise_for_status()
     assert rust_server.head(path, headers={'Authorization': 'Bearer '+token}).status_code == 409
 
@@ -381,7 +417,7 @@ def test_stored_task_proxy_reuses_native_transport_and_oauth(peer, rust_server):
     changed = owner.post('/api/services/mcp', json=dict(id=service['id'], revision=service['revision'], title='Stored OAuth task', oauth=True, headers={}, allow_tools=True))
     assert changed.status_code == 200, changed.text
     service = changed.json()
-    store = mcp_oauth.Storage(service['id'], user, service['revision'])
+    store = OAuthFixture(service['id'], user, service['revision'])
     store.write(dict(tokens={'access_token': 'expired', 'token_type': 'Bearer', 'refresh_token': 'synthetic-refresh', 'scope': 'read'}, expires_at=time.time()-1,
                      client={'client_id': 'synthetic-client', 'token_endpoint_auth_method': 'none'}, metadata={'token_endpoint': peer['origin']+'/token'}))
     result = rust_server.post(path, headers=headers(service['revision']), json={**payload, 'id': 2})
@@ -542,3 +578,89 @@ def test_native_code_device_binding_survives_only_the_original_grant(peer, rust_
     if change=='restore':
         owner.put(path_permissions,json={'areas':['code','tasks','services','notes'],'revision':revoked.json()['revision']}).raise_for_status()
     assert rust_server.head(path,headers=header(identity)).status_code in (403,409)
+
+
+
+def test_worker_gateway_sends_only_ticket_to_native_transport(peer, rust_server, monkeypatch):
+    import httpx
+    from test_native_tools import running
+    from server import native_tools, remote_mcp
+    from uuid import UUID
+    owner, user, _, service = configured(peer)
+    task = running(owner, user)
+    monkeypatch.setenv('LUMEN_VAULT_CONNECTOR_URL', str(rust_server.base_url).rstrip('/'))
+    with native_tools.binding(task, lambda: None) as native:
+        remote=native['remote_mcp'][remote_mcp.alias(UUID(service['id']))]
+        assert peer['origin'] not in json.dumps(native['remote_mcp'])
+        assert 'synthetic-mcp-secret' not in json.dumps(native['remote_mcp'])
+        if peer['mode'] == 'handshake':
+            import asyncio
+            import httpx2
+            from mcp import ClientSession
+            from mcp.client.streamable_http import streamable_http_client
+            async def exercise():
+                async with httpx2.AsyncClient(headers=remote['headers'], trust_env=False, timeout=20) as client:
+                    async with streamable_http_client(remote['url'], http_client=client) as streams:
+                        async with ClientSession(streams[0], streams[1]) as session:
+                            await session.initialize()
+                            assert (await session.list_tools()).tools[0].name == 'read_state'
+                            reply = await session.call_tool('read_state', {'limit': 2})
+                            assert reply.structured_content == {'count': 2}
+            asyncio.run(exercise())
+            assert 'DELETE' in peer['methods']
+        before = peer['methods'].count('tools/call')
+        result=httpx.post(remote['url'],headers={**remote['headers'],'Content-Type':'application/json','Accept':'application/json'},json=dict(jsonrpc='2.0',id=50,method='tools/call',params=dict(name='read_state',arguments={'limit':2})),timeout=10,trust_env=False)
+        assert result.status_code==200,result.text
+        assert result.json()['result']['structuredContent']=={'count':2}
+        assert peer['methods'].count('tools/call')==before+1
+        owner.delete('/api/services/'+service['id']).raise_for_status()
+        result=httpx.post(remote['url'],headers={**remote['headers'],'Content-Type':'application/json','Accept':'application/json'},json=dict(jsonrpc='2.0',id=51,method='tools/call',params=dict(name='read_state',arguments={'limit':2})),timeout=10,trust_env=False)
+        assert result.status_code in (403,404,409)
+        assert peer['methods'].count('tools/call')==before+1
+
+
+def test_finished_stored_tasks_release_session_capacity(peer, rust_server):
+    from test_native_tools import running
+    peer['mode']='handshake'
+    owner,user,_,service=configured(peer)
+    path='/api/internal/remote-mcp/'+service['id']
+    old_aliases=[]
+    for index in range(18):
+        task=running(owner,user)
+        headers={'Authorization':'Bearer '+mcp_gateway.ticket(task,service,'remote-mcp'),'Content-Type':'application/json'}
+        response=rust_server.post(path,headers=headers,json=dict(jsonrpc='2.0',id=index,method='initialize',params=dict(protocolVersion='2025-11-25',capabilities={},clientInfo=dict(name='Fixture',version='1'))))
+        assert response.status_code==200,response.text
+        alias=response.headers['Mcp-Session-Id']
+        assert alias not in old_aliases and alias!='private-session-handle'
+        if old_aliases:
+            stale=rust_server.post(path,headers={**headers,'Mcp-Session-Id':old_aliases[-1]},json=dict(jsonrpc='2.0',id=100,method='tools/list'))
+            assert stale.status_code==409
+        old_aliases.append(alias)
+        with connection(user['id']) as db:
+            db.execute("UPDATE tasks SET state='completed' WHERE id=%s",(task['id'],))
+    assert len(old_aliases)==18
+
+
+def test_desktop_project_app_reads_only_with_live_services_grant(peer,rust_server):
+    import hashlib
+    import secrets
+    from fastapi.testclient import TestClient
+    from server.app import app
+    owner,user,project,service=configured(peer)
+    device=owner.post('/api/devices',json=dict(name='MCP project picker',capabilities=['projects','services'])).json()
+    native=TestClient(app,headers={'Authorization':'Bearer '+device['token']})
+    verifier=secrets.token_urlsafe(32)
+    ticket=native.post('/bridge/apps/session-ticket',json=dict(app='projects',challenge=hashlib.sha256(verifier.encode()).hexdigest())).json()
+    web=TestClient(app,headers={'Origin':'http://testserver'})
+    login=web.post('/api/auth/desktop/exchange',json=dict(app='projects',ticket=ticket['ticket'],verifier=verifier,user_id=str(user['id']),device_id=device['id']))
+    login.raise_for_status()
+    web.headers['X-Lumen-CSRF']=login.json()['csrf']
+    path=f"/api/projects/{project['id']}/watch/mcp/{service['id']}/tools"
+    result=rust_server.get(path,headers=auth(web))
+    assert result.status_code==200,result.text
+    assert result.json()[0]['name']=='read_state'
+    current=owner.get('/api/devices/'+device['id']+'/data-access').json()
+    owner.put('/api/devices/'+device['id']+'/data-access',json=dict(areas=['projects'],revision=current['revision'])).raise_for_status()
+    before=len(peer['methods'])
+    assert rust_server.get(path,headers=auth(web)).status_code==403
+    assert len(peer['methods'])==before

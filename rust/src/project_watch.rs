@@ -11,6 +11,7 @@ use axum::{
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlJson;
 use uuid::Uuid;
 
@@ -142,11 +143,45 @@ struct Selection {
     sources: Vec<Value>,
 }
 
+struct McpSnapshots {
+    db: Database,
+    values: std::collections::HashMap<String, crate::mcp_watch::Capture>,
+}
+impl McpSnapshots {
+    async fn read(
+        db: &Database,
+        headers: &HeaderMap,
+        project: Uuid,
+        config: &WatchConfig,
+    ) -> Result<Self, ApiError> {
+        let mut values = std::collections::HashMap::new();
+        if config.enabled {
+            if config.source_ids.len() > 20 {
+                return Err(invalid());
+            }
+            for selection in config.source_ids.iter().filter(|v| v["kind"] == "mcp") {
+                if values.contains_key(&selection.to_string()) {
+                    return Err(invalid());
+                }
+                values.insert(
+                    selection.to_string(),
+                    crate::mcp_watch::capture(db, headers, project, selection).await?,
+                );
+            }
+        }
+        Ok(Self {
+            db: db.clone(),
+            values,
+        })
+    }
+}
+
 async fn selected_sources(
     tx: &mut RequestTransaction,
     project: Option<Uuid>,
     config: &WatchConfig,
     control_only: bool,
+    mcp: Option<&McpSnapshots>,
 ) -> Result<Selection, ApiError> {
     let missing = || {
         ApiError(
@@ -375,9 +410,61 @@ async fn selected_sources(
                 }
                 let key = Uuid::new_v5(
                     &Uuid::NAMESPACE_URL,
-                    format!("lumen:project-watch:{selection}").as_bytes(),
+                    format!(
+                        "lumen:project-watch:{}",
+                        crate::file_upload::python_ascii(&crate::file_upload::python_compact(
+                            selection
+                        ))
+                    )
+                    .as_bytes(),
                 );
                 external.push(json!({"id":key,"task_id":id,"revision":revision,"sha256":sha256}));
+            }
+            Some("mcp") if !control_only => {
+                let project = project.ok_or_else(invalid)?;
+                let captured = mcp
+                    .and_then(|m| m.values.get(&selection.to_string()))
+                    .ok_or_else(missing)?;
+                let id = selection["connection_id"]
+                    .as_str()
+                    .and_then(|s| s.parse().ok())
+                    .ok_or_else(invalid)?;
+                let (row, cfg) = mcp_current(tx, project, id).await?;
+                if row["revision"] != captured.value["revision"] {
+                    return Err(missing());
+                }
+                if cfg["vault_ref"].is_object() {
+                    let grant = crate::mcp_grants::live(
+                        &mcp.ok_or_else(missing)?.db,
+                        id,
+                        row["revision"].as_i64().ok_or_else(invalid)?,
+                    )
+                    .await?;
+                    if Some(grant.nonce) != captured.nonce {
+                        return Err(missing());
+                    }
+                } else if captured.nonce.is_some() {
+                    return Err(missing());
+                }
+                let body = captured.value["text"].as_str().ok_or_else(invalid)?;
+                let digest: String = Sha256::digest(body.as_bytes())
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                let identity = Uuid::new_v5(
+                    &Uuid::NAMESPACE_URL,
+                    format!(
+                        "lumen:project-watch:{}",
+                        crate::file_upload::python_ascii(&crate::file_upload::python_compact(
+                            selection
+                        ))
+                    )
+                    .as_bytes(),
+                );
+                external.push(
+                    json!({"id":identity,"connection_revision":row["revision"],"sha256":digest}),
+                );
+                sources.push(json!({"id":identity,"kind":"mcp","anchor_id":identity,"connection_id":id,"title":captured.value["title"],"revision":i64::from_str_radix(&digest[..12],16).map_err(|_|invalid())?+1,"body":body}));
             }
             Some("inbox" | "mcp") if control_only => {
                 control_external(tx, project, selection).await?;
@@ -571,7 +658,7 @@ async fn preview(
             "Mitdenken wurde inzwischen geändert. Bitte neu lesen.",
         ));
     }
-    let selected = selected_sources(tx, Some(project), &config, false).await?;
+    let selected = selected_sources(tx, Some(project), &config, false, None).await?;
     config.source_ids = selected.ids;
     let sources = selected
         .sources
@@ -605,7 +692,7 @@ pub(crate) async fn validate_snapshot(
         "source_ids":routine["source_ids"],"prompt":routine["prompt"],
         "timezone":"UTC","quiet_start":0,"quiet_end":0
     }))?;
-    if selected_sources(tx, Some(project), &config, false)
+    if selected_sources(tx, Some(project), &config, false, None)
         .await?
         .snapshot
         != *expected
@@ -670,6 +757,74 @@ pub(crate) async fn read_proposal(
     Ok(Json(result))
 }
 
+async fn mcp_current(
+    tx: &mut RequestTransaction,
+    project: Uuid,
+    id: Uuid,
+) -> Result<(Value, Value), ApiError> {
+    let row:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(s)||jsonb_build_object('data_owner',lumen_data_key(s.data_owner)) FROM service_access s WHERE id=$1 AND user_id=lumen_uid() AND NOT revoked FOR SHARE").bind(id).fetch_optional(tx.connection()).await?;
+    let row = row
+        .ok_or(ApiError(
+            StatusCode::NOT_FOUND,
+            "Die MCP-Verbindung ist nicht verfügbar.",
+        ))?
+        .0;
+    if row["data_owner"] != json!(crate::file_upload::Owner(tx.session.id, None).key()) {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Die MCP-Verbindung ist nicht persönlich zugeordnet.",
+        ));
+    }
+    let cfg = crate::service_config::config(&row)?;
+    if cfg["kind"] != "remote_mcp" || cfg["enabled"] != true || cfg["allow_tools"] != true {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Diese Remote-MCP-Verbindung ist nicht mehr freigegeben.",
+        ));
+    }
+    if cfg["project_ids"]
+        .as_array()
+        .is_none_or(|ids| !ids.contains(&json!(project)))
+    {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Diesen Dienst zuerst ausdrücklich für das Projekt freigeben.",
+        ));
+    }
+    let origin = row["origin"].as_str().ok_or_else(invalid)?;
+    let configured = std::env::var("LUMEN_SERVICE_ORIGINS")
+        .unwrap_or_default()
+        .split(',')
+        .any(|v| v == origin);
+    sqlx::query("RESET ROLE").execute(tx.connection()).await?;
+    let listed: Option<String> = sqlx::query_scalar(
+        "SELECT origin FROM service_origins WHERE origin=$1 AND purpose='service' FOR SHARE",
+    )
+    .bind(origin)
+    .fetch_optional(tx.connection())
+    .await?;
+    sqlx::query("SET LOCAL ROLE lumen_app")
+        .execute(tx.connection())
+        .await?;
+    if !configured && listed.is_none() {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Dieses Dienstziel ist nicht mehr freigegeben.",
+        ));
+    }
+    crate::service_config::endpoint(
+        if cfg["vault_ref"].is_object() {
+            origin
+        } else {
+            cfg["url"].as_str().ok_or_else(invalid)?
+        },
+        origin,
+        cfg["allow_plaintext"] == true,
+    )
+    .await?;
+    Ok((row, cfg))
+}
+
 async fn control_external(
     tx: &mut RequestTransaction,
     project: Option<Uuid>,
@@ -709,62 +864,7 @@ async fn control_external(
             }
         }
         Some("mcp") => {
-            let project = project.ok_or_else(invalid)?;
-            let row:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(s)||jsonb_build_object('data_owner',lumen_data_key(s.data_owner)) FROM service_access s WHERE id=$1 AND user_id=lumen_uid() AND NOT revoked FOR SHARE").bind(id).fetch_optional(tx.connection()).await?;
-            let row = row
-                .ok_or(ApiError(
-                    StatusCode::NOT_FOUND,
-                    "Die MCP-Verbindung ist nicht verfügbar.",
-                ))?
-                .0;
-            if row["data_owner"] != json!(crate::file_upload::Owner(tx.session.id, None).key()) {
-                return Err(ApiError(
-                    StatusCode::FORBIDDEN,
-                    "Die MCP-Verbindung ist nicht persönlich zugeordnet.",
-                ));
-            }
-            let cfg = crate::service_config::config(&row)?;
-            if cfg["kind"] != "remote_mcp" || cfg["enabled"] != true || cfg["allow_tools"] != true {
-                return Err(ApiError(
-                    StatusCode::CONFLICT,
-                    "Diese Remote-MCP-Verbindung ist nicht mehr freigegeben.",
-                ));
-            }
-            if cfg["project_ids"]
-                .as_array()
-                .is_none_or(|ids| !ids.contains(&json!(project)))
-            {
-                return Err(ApiError(
-                    StatusCode::FORBIDDEN,
-                    "Diesen Dienst zuerst ausdrücklich für das Projekt freigeben.",
-                ));
-            }
-            let origin = row["origin"].as_str().ok_or_else(invalid)?;
-            let configured = std::env::var("LUMEN_SERVICE_ORIGINS")
-                .unwrap_or_default()
-                .split(',')
-                .any(|v| v == origin);
-            sqlx::query("RESET ROLE").execute(tx.connection()).await?;
-            let listed:Option<String>=sqlx::query_scalar("SELECT origin FROM service_origins WHERE origin=$1 AND purpose='service' FOR SHARE").bind(origin).fetch_optional(tx.connection()).await?;
-            sqlx::query("SET LOCAL ROLE lumen_app")
-                .execute(tx.connection())
-                .await?;
-            if !configured && listed.is_none() {
-                return Err(ApiError(
-                    StatusCode::FORBIDDEN,
-                    "Dieses Dienstziel ist nicht mehr freigegeben.",
-                ));
-            }
-            crate::service_config::endpoint(
-                if cfg["vault_ref"].is_object() {
-                    origin
-                } else {
-                    cfg["url"].as_str().ok_or_else(invalid)?
-                },
-                origin,
-                cfg["allow_plaintext"] == true,
-            )
-            .await?;
+            mcp_current(tx, project.ok_or_else(invalid)?, id).await?;
         }
         _ => return Err(invalid()),
     }
@@ -872,7 +972,7 @@ pub(crate) async fn control(
                 .contains(&key.as_str())
             });
         config["project_revision"] = json!(root);
-        selected_sources(tx, project, &parse_config(config)?, true).await?;
+        selected_sources(tx, project, &parse_config(config)?, true, None).await?;
     }
     let saved:SqlJson<Value>=sqlx::query_scalar("UPDATE routines SET enabled=$2,next_review_at=$3::text::timestamptz,next_run=CASE WHEN $3::text IS NULL THEN next_run ELSE least(next_run,$3::text::timestamptz) END,revision=revision+1 WHERE id=$1 RETURNING to_jsonb(routines)").bind(id).bind(review.is_some()).bind(review.map(utc)).fetch_one(tx.connection()).await?;
     if review.is_some() {
@@ -932,12 +1032,13 @@ pub(crate) async fn configure(
     let revision = project_collections::item_revision(&body.revision)?;
     crate::telemetry::owned_request(async move {
         let _slot=slot;
+        let mcp=tokio::time::timeout(std::time::Duration::from_secs(35),McpSnapshots::read(&db,&headers,project,&body)).await.map_err(|_|ApiError(StatusCode::GATEWAY_TIMEOUT,"Die MCP-Quellen antworten nicht rechtzeitig."))??;
         let mut tx=project_collections::begin(&db,&headers,&method,&uri).await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))").bind(format!("watch:{}:{project}",tx.session.id)).execute(tx.connection()).await?;
         let row:Option<(Uuid,i32)>=sqlx::query_as("SELECT id,revision FROM routines WHERE project_id=$1 AND user_id=lumen_uid() AND watch_project FOR UPDATE").bind(project).fetch_optional(tx.connection()).await?;
         project_collections::writable(&mut tx,project).await?;
         if i64::from(row.map(|(_,r)|r).unwrap_or(0))!=revision {return Err(ApiError(StatusCode::CONFLICT,"Mitdenken wurde inzwischen geändert. Bitte neu lesen."));}
-        let selected=if body.enabled {json!(selected_sources(&mut tx,Some(project),&body,false).await?.ids)} else {json!(body.source_ids)};
+        let selected=if body.enabled {json!(selected_sources(&mut tx,Some(project),&body,false,Some(&mcp)).await?.ids)} else {json!(body.source_ids)};
         let id=if let Some((id,_))=row {id}else{
             let id=Uuid::new_v4();
             sqlx::query("INSERT INTO routines(id,user_id,data_owner,project_id,name,kind,prompt,trigger,interval_minutes,cron,timezone,watch_project) VALUES($1,$2,$3::text::lumen_data_owner,$4,'Lumen Mitdenken','assistant','Prüfe die Auswirkungen auf das Projektziel.','document.changed',15,'0 9 * * *',$5,true)").bind(id).bind(tx.session.id).bind(crate::file_upload::Owner(tx.session.id,None).sql()).bind(project).bind(&body.timezone).execute(tx.connection()).await?;
@@ -1129,7 +1230,7 @@ async fn personal_preview(
             "Das Thema wurde inzwischen geändert.",
         ));
     }
-    let selected = selected_sources(tx, None, &config, false).await?;
+    let selected = selected_sources(tx, None, &config, false, None).await?;
     config.source_ids = selected.ids;
     let mut value = serde_json::to_value(config).map_err(|_| invalid())?;
     let fields = value.as_object_mut().ok_or_else(invalid)?;
@@ -1197,7 +1298,7 @@ pub(crate) async fn configure_personal(
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))").bind(format!("observation:{id}")).execute(tx.connection()).await?;
         let revision:Option<i32>=sqlx::query_scalar("SELECT revision FROM routines WHERE id=$1 AND user_id=lumen_uid() AND watch_project AND project_id IS NULL FOR UPDATE").bind(id).fetch_optional(tx.connection()).await?;
         if config.revision.as_i64()!=Some(i64::from(revision.unwrap_or(0))) {return Err(ApiError(StatusCode::CONFLICT,"Das Thema wurde inzwischen geändert. Bitte neu laden."))}
-        let sources=if config.enabled {selected_sources(&mut tx,None,&config,false).await?.ids} else {config.source_ids};
+        let sources=if config.enabled {selected_sources(&mut tx,None,&config,false,None).await?.ids} else {config.source_ids};
         if revision.is_none() {
             let saved:Option<Uuid>=sqlx::query_scalar("INSERT INTO routines(id,user_id,data_owner,name,kind,prompt,trigger,interval_minutes,cron,timezone,watch_project) VALUES($1,$2,$3::text::lumen_data_owner,$4,'assistant',$5,'document.changed',15,'0 9 * * *',$6,true) ON CONFLICT(id) DO NOTHING RETURNING id")
                 .bind(id).bind(tx.session.id).bind(crate::file_upload::Owner(tx.session.id,None).sql()).bind(title.trim()).bind(config.prompt.as_deref().ok_or_else(invalid)?.trim()).bind(&config.timezone).fetch_optional(tx.connection()).await?;

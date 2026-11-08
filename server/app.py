@@ -88,15 +88,12 @@ from .projects import router as projects_router
 from .project_collections import router as project_collections_router, bridge as project_collections_bridge
 from .project_material import router as project_material_router
 from .project_watch import router as project_watch_router
-from .project_watch_mcp import router as project_watch_mcp_router
 from .project_sync import router as project_sync_router
 from .translate import router as translate_router
 from .compose_pdf_jobs import router as compose_pdf_router
 from .reader import router as reader_router
 from .service_access import router as services_router
 from .remote_mcp import router as remote_mcp_router
-from .mcp_oauth import router as mcp_oauth_router
-from .vault_mcp import router as vault_mcp_router
 from .inbox import router as inbox_router
 from .calendar import router as calendar_router
 from .speech import router as speech_router
@@ -319,7 +316,6 @@ app.include_router(project_material_router)
 app.include_router(projects_router)
 app.include_router(project_tasks_router)
 app.include_router(project_watch_router)
-app.include_router(project_watch_mcp_router)
 app.include_router(translate_router)
 app.include_router(compose_pdf_router)
 
@@ -327,8 +323,6 @@ app.include_router(compose_pdf_router)
 app.include_router(reader_router)
 
 app.include_router(remote_mcp_router)
-app.include_router(mcp_oauth_router)
-app.include_router(vault_mcp_router)
 app.include_router(services_router)
 
 app.include_router(inbox_router)

@@ -108,19 +108,21 @@ impl Flow {
         tx.commit().await?;
         Ok(reply)
     }
-    async fn document(self: &Arc<Self>, url: &str) -> Result<Option<Value>, ApiError> {
+    async fn document(self: &Arc<Self>, url: &str) -> Result<(Option<Value>, bool), ApiError> {
         let mut headers = HeaderMap::new();
         headers.insert(
             "mcp-protocol-version",
             HeaderValue::from_static("2026-07-28"),
         );
         let reply = self.request(url, Method::GET, headers, None).await?;
-        if reply.status.is_server_error() || reply.status == StatusCode::TOO_MANY_REQUESTS {
-            return Err(tokens::denied());
-        }
-        Ok((reply.status == StatusCode::OK)
-            .then(|| crate::mcp_frames::json(&reply.body).ok())
-            .flatten())
+        let unavailable =
+            reply.status.is_server_error() || reply.status == StatusCode::TOO_MANY_REQUESTS;
+        Ok((
+            (reply.status == StatusCode::OK)
+                .then(|| crate::mcp_frames::json(&reply.body).ok())
+                .flatten(),
+            unavailable,
+        ))
     }
     async fn json(self: &Arc<Self>, url: &str, body: Value) -> Result<Value, ApiError> {
         let mut headers = HeaderMap::new();
@@ -211,13 +213,16 @@ impl Flow {
             return Err(tokens::denied());
         }
         let mut resource = Value::Null;
+        let mut resource_unavailable = false;
         let mut server = None;
         for candidate in protocol::discovery(
             url,
             challenge.get("resource_metadata").map(String::as_str),
             false,
         )? {
-            if let Some(value) = self.document(&candidate).await? {
+            let (value, unavailable) = self.document(&candidate).await?;
+            resource_unavailable |= unavailable;
+            if let Some(value) = value {
                 let Some(servers) = value["authorization_servers"]
                     .as_array()
                     .filter(|v| !v.is_empty() && v.len() <= 16)
@@ -235,16 +240,22 @@ impl Flow {
                 break;
             }
         }
+        if resource.is_null() && resource_unavailable {
+            return Err(tokens::denied());
+        }
         let expected = server.clone().unwrap_or(protocol::origin(url)?);
         let mut metadata = Value::Null;
+        let mut metadata_unavailable = false;
         for candidate in protocol::discovery(url, server.as_deref(), true)? {
-            if let Some(value) = self.document(&candidate).await? {
+            let (value, unavailable) = self.document(&candidate).await?;
+            metadata_unavailable |= unavailable;
+            if let Some(value) = value {
                 protocol::issuer(&value, &expected, server.is_none())?;
                 metadata = value;
                 break;
             }
         }
-        if server.is_some() && metadata.is_null() {
+        if (server.is_some() || metadata_unavailable) && metadata.is_null() {
             return Err(tokens::denied());
         }
         let scope = protocol::scopes(

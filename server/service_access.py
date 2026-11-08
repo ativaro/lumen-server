@@ -331,8 +331,6 @@ def revoke(identity: UUID, user=Depends(current_user)):
         db.execute(
             "UPDATE service_access SET revoked=true WHERE id=%s AND user_id=%s", (identity, user["id"])
         )
-    from .vault_mcp import discard
-    discard(identity)
     with _unlock_lock:
         for key in list(_unlocked):
             if key[0] == str(identity):

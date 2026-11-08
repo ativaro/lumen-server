@@ -209,10 +209,9 @@ def requests(user=Depends(current_user)):
     can_approve = bool(user.get('admin')) and not user.get('device_id') and not user.get('device_kind')
     result = [dict(r, target_approval_required=r['origin'] not in allowed, can_approve_target=can_approve)
               for r in rows if (r["scope"], r["version_id"], r["entry_id"]) in visible]
-    from .vault_mcp import request_expiry
     for row in result:
         if row['action'].get('kind') == 'mcp':
-            row['grant_expires'] = request_expiry(row, user)
+            row['grant_expires'] = None
     return result
 
 
@@ -347,12 +346,7 @@ async def approve(identity: UUID, request: Request, user=Depends(current_user)):
         raw[:] = b"\0" * len(raw)
     from starlette.concurrency import run_in_threadpool
 
-    with connection(user["id"]) as db:
-        row = db.execute("SELECT action FROM vault_use_requests WHERE id=%s", (identity,)).fetchone()
-    handler = execute
-    if row and row["action"].get("kind") == "mcp":
-        from .vault_mcp import approve as handler
-    return await run_in_threadpool(handler, identity, value, user)
+    return await run_in_threadpool(execute, identity, value, user)
 
 
 def execute(identity, value, user):

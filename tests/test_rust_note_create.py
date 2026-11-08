@@ -10,6 +10,8 @@ from test_observation_preparation import prepared_watch
 from test_project_watch import due
 from rust_tool_fixture import drive_tools as drive_tools, running, receipt
 from test_remote_mcp import isolated as isolated
+from test_rust_mcp_watch import peer as peer
+from test_rust_api import rust_server as rust_server
 
 
 def test_note_create_replays_one_receipt_and_preserves_current_data(drive_tools):
@@ -55,7 +57,7 @@ def test_changed_observation_cannot_publish_after_capture(drive_tools, monkeypat
 
 
 @pytest.mark.parametrize('kind', ['calendar', 'inbox', 'mcp'])
-def test_observation_note_uses_selected_external_source(drive_tools, monkeypatch, tmp_path, kind):
+def test_observation_note_uses_selected_external_source(drive_tools, monkeypatch, tmp_path, peer, rust_server, kind):
     if kind == 'calendar':
         from test_project_watch_calendar import fixture
         client, project, _, _, routine = fixture()
@@ -64,14 +66,15 @@ def test_observation_note_uses_selected_external_source(drive_tools, monkeypatch
         client, _, _, project, _, _, routine = fixture(monkeypatch, tmp_path)
     else:
         from test_project_watch_mcp import fixture
-        client, _, saved, project, root, _, _, _ = fixture(monkeypatch)
-        tools = client.get(f"/api/projects/{project}/watch/mcp/{saved['id']}/tools").json()
+        from test_rust_api import auth
+        client, _, saved, project, root, _, _, _ = fixture(monkeypatch, peer, rust_server)
+        tools = rust_server.get(f"/api/projects/{project}/watch/mcp/{saved['id']}/tools", headers=auth(client)).json()
         selector = dict(kind='mcp', connection_id=saved['id'], tool=tools[0]['name'], arguments={})
-        response = client.put(f'/api/projects/{project}/watch', json=dict(revision=0, project_revision=root['revision'], enabled=True, source_ids=[selector], quiet_start=0, quiet_end=0))
+        response = rust_server.put(f'/api/projects/{project}/watch', headers=auth(client), json=dict(revision=0, project_revision=root['revision'], enabled=True, source_ids=[selector], quiet_start=0, quiet_end=0))
         response.raise_for_status()
         routine = response.json()
     root = client.get(f'/api/projects/{project}').json()['project']
-    configured = client.put(f'/api/projects/{project}/watch', json=dict(revision=routine['revision'], project_revision=root['revision'], enabled=True, source_ids=routine['source_ids'], quiet_start=0, quiet_end=0, preparation=dict(note_collection='Prepared')))
+    configured = (rust_server if kind=='mcp' else client).put(f'/api/projects/{project}/watch', headers=auth(client) if kind=='mcp' else {}, json=dict(revision=routine['revision'], project_revision=root['revision'], enabled=True, source_ids=routine['source_ids'], quiet_start=0, quiet_end=0, preparation=dict(note_collection='Prepared')))
     configured.raise_for_status()
     task = due(configured.json())[0]
     decisions = iter([dict(action='tool', tool='lumen_notes_create', arguments=dict(title='Prepared source', body='Selected source checked.')), dict(action='answer', evaluation=dict(summary='Prepared', findings=[]))])

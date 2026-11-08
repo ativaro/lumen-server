@@ -238,10 +238,9 @@ def binding(task, check, *, learning=None, provider=None):
                 if ref is None:
                     await Response(status_code=403)(scope, receive, send)
                     return
-                from . import vault_mcp, remote_mcp
-                forward = vault_mcp.forward if relay_routes[scope['path']] == 'vault-mcp' else remote_mcp.forward
+                from .mcp_gateway import forward
                 try:
-                    response = await forward(Request(scope,receive), task, ref, validate)
+                    response = await forward(Request(scope,receive), task, ref, validate, relay_routes[scope['path']])
                 except HTTPException as exc:
                     response = Response(status_code=exc.status_code)
                 await response(scope, receive, send)
@@ -283,10 +282,6 @@ def binding(task, check, *, learning=None, provider=None):
                     logging.getLogger(__name__).warning('MCP cleanup unavailable; the short task lease will expire.')
             listener.should_exit = True
             thread.join(timeout=10)
-            from .vault_mcp_transport import forget_tasks
-            for ref in remote['refs']:
-                if relay_routes.get('/remote/'+ref['id']) == 'remote-mcp':
-                    forget_tasks('stored:'+ref['id']+':'+str(ref['revision']), {str(task['id'])+':'+str(task['generation'])})
 
 
 def enabled(task):

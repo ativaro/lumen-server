@@ -163,3 +163,27 @@ def test_failed_or_declined_code_keeps_existing_encrypted_configuration(peer, ru
         ]
     assert after == before
     assert peer.get("code_exchanges", 0) == (0 if decline else 1)
+
+
+@pytest.mark.parametrize('failure',['resource','authorization','both','unavailable'])
+def test_discovery_uses_verified_alternative_but_never_downgrades_an_outage(peer,rust_server,failure):
+    peer['discovery_failure']=failure
+    owner,_,identity=setup(peer)
+    rust_server.post('/api/services/mcp/'+identity+'/oauth',headers=auth(owner)).raise_for_status()
+    if failure=='unavailable':
+        deadline=time.monotonic()+8
+        while time.monotonic()<deadline:
+            value=rust_server.get('/api/services/mcp/'+identity+'/oauth',headers=auth(owner)).json()
+            if value['status']=='failed':
+                break
+            time.sleep(.02)
+        assert value['status']=='failed',value
+        assert peer.get('registrations',0)==peer.get('code_exchanges',0)==0
+    else:
+        value=wait(rust_server,owner,identity,'waiting')
+        assert urlsplit(value['url']).path=='/authorize'
+        assert peer['registrations']==1
+        if failure in ('resource','both'):
+            assert '/.well-known/oauth-protected-resource/mcp' in peer['metadata_requests']
+        if failure in ('authorization','both'):
+            assert '/.well-known/openid-configuration' in peer['metadata_requests']

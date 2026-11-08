@@ -44,19 +44,19 @@ async fn checked(
 ) -> Result<(RequestTransaction, Value, Value), ApiError> {
     let mut tx = match principal {
         Principal::Session(headers) => {
-            db.begin(headers, &Method::GET, Scope::Area("services"))
+            db.begin(headers, &Method::GET, Scope::Area("projects"))
                 .await?
         }
         Principal::Actor(actor) => db.mcp_actor(*actor).await?,
     };
-    if tx
-        .project_resource_grants()
-        .await?
-        .is_some_and(|v| !v.iter().any(|v| v == "projects"))
-    {
+    if tx.project_resource_grants().await?.is_some_and(|v| {
+        !["projects", "services"]
+            .iter()
+            .all(|area| v.iter().any(|v| v == area))
+    }) {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
-            "Dieses Gerät hat keinen Projektzugriff.",
+            "Dieses Gerät benötigt Projekt- und Dienstzugriff.",
         ));
     }
     let project_row = crate::project_collections::current(&mut tx, project).await?;
@@ -272,6 +272,38 @@ async fn observe(
                 "Die MCP-Quelle antwortet nicht rechtzeitig.",
             )
         })?
+}
+
+pub(crate) struct Capture {
+    pub value: Value,
+    pub nonce: Option<Uuid>,
+}
+
+pub(crate) async fn capture(
+    db: &Database,
+    headers: &HeaderMap,
+    project: Uuid,
+    selection: &Value,
+) -> Result<Capture, ApiError> {
+    let id = selection["connection_id"]
+        .as_str()
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(invalid)?;
+    let principal = Principal::Session(headers.clone());
+    let (row, cfg) = state(db, &principal, project, id, None).await?;
+    let revision = row["revision"].as_i64().ok_or_else(invalid)?;
+    let nonce = if cfg["vault_ref"].is_object() {
+        Some(grants::live(db, id, revision).await?.nonce)
+    } else {
+        None
+    };
+    let value = observe(db, &principal, project, id, Some(selection), Some(revision)).await?;
+    if let Some(nonce) = nonce
+        && grants::live(db, id, revision).await?.nonce != nonce
+    {
+        return Err(grants::ended());
+    }
+    Ok(Capture { value, nonce })
 }
 
 pub(crate) async fn tools(

@@ -235,6 +235,13 @@ async fn authorize(db: &Database, ticket: &Ticket) -> Result<Access, ApiError> {
     } else {
         None
     };
+    if grant.is_none() {
+        grants::prune_task_scopes(
+            &mut tx,
+            &format!("stored:{}:{}", ticket.connection_id, ticket.revision),
+        )
+        .await?;
+    }
     Ok(Access {
         transaction: tx,
         connection: row,
