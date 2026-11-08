@@ -18,6 +18,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     if arguments == ["inbox-sync"] {
         return lumen_backend::inbox_sync_job::run().await;
     }
+    if arguments == ["inbox-send"] {
+        return lumen_backend::inbox_send::run().await;
+    }
     if arguments == ["memory-learning"] {
         return lumen_backend::memory_learner::run().await;
     }

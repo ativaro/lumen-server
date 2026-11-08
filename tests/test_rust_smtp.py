@@ -39,7 +39,8 @@ def smtp_server(imap_server, tmp_path):
                     verb = line.split(b' ',1)[0].strip().upper()
                     state['verbs'].append(verb)
                     if verb == b'EHLO':
-                        stream.sendall(b'250-local\r\n250-STARTTLS\r\n250 '+(b'auth ' if state.get('lowercase') else b'AUTH ')+state['auth'].encode()+b'\r\n')
+                        size=(b'250-SIZE '+str(state.get('size',2000000)).encode()+b'\r\n') if state.get('delivery') else b''
+                        stream.sendall(b'250-local\r\n250-STARTTLS\r\n'+size+b'250 '+(b'auth ' if state.get('lowercase') else b'AUTH ')+state['auth'].encode()+b'\r\n')
                     elif verb == b'STARTTLS':
                         stream.sendall(b'220 ready\r\n')
                         reader.close()
@@ -74,6 +75,25 @@ def smtp_server(imap_server, tmp_path):
                             state['waiting'].set()
                             state['release'].wait(4)
                         stream.sendall(b'250 ok\r\n')
+                    elif state.get('delivery') and verb == b'MAIL':
+                        state.setdefault('senders',[]).append(line.strip())
+                        stream.sendall(b'250 sender ok\r\n')
+                    elif state.get('delivery') and verb == b'RCPT':
+                        state.setdefault('recipients',[]).append(line.strip())
+                        stream.sendall(b'550 recipient rejected\r\n' if state.get('reject_recipient') else b'250 recipient ok\r\n')
+                    elif state.get('delivery') and verb == b'DATA':
+                        stream.sendall(b'354 send content\r\n')
+                        chunks=[]; size=0
+                        while True:
+                            part=reader.readline(8193)
+                            if not part or part==b'.\r\n':break
+                            if part.startswith(b'..'):part=part[1:]
+                            size+=len(part)
+                            assert size<=2000000 and len(part)<=998
+                            chunks.append(part)
+                        state.setdefault('messages',[]).append(b''.join(chunks))
+                        if state.get('lost_reply'):return
+                        stream.sendall(b'250 accepted\r\n')
                     else:
                         raise AssertionError('The check must not send mail')
             except (OSError,ValueError):

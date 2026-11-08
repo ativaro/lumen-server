@@ -65,13 +65,17 @@ async fn command<T: AsyncBufRead + AsyncWrite + Unpin>(
     io: &mut T,
     value: &str,
 ) -> Result<(u16, Vec<String>), ApiError> {
-    if value.contains(['\r', '\n']) {
-        return Err(denied());
-    }
-    io.write_all(value.as_bytes()).await.map_err(|_| denied())?;
-    io.write_all(b"\r\n").await.map_err(|_| denied())?;
-    io.flush().await.map_err(|_| denied())?;
-    reply(io).await
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        if value.contains(['\r', '\n']) {
+            return Err(denied());
+        }
+        io.write_all(value.as_bytes()).await.map_err(|_| denied())?;
+        io.write_all(b"\r\n").await.map_err(|_| denied())?;
+        io.flush().await.map_err(|_| denied())?;
+        reply(io).await
+    })
+    .await
+    .map_err(|_| denied())?
 }
 async fn auth<T: AsyncBufRead + AsyncWrite + Unpin>(
     io: &mut T,
@@ -146,66 +150,82 @@ async fn auth<T: AsyncBufRead + AsyncWrite + Unpin>(
     }
     Ok(())
 }
+async fn connect(
+    target: &Value,
+    username: &str,
+    password: &str,
+    oauth: bool,
+) -> Result<
+    (
+        BufReader<tokio_rustls::client::TlsStream<TcpStream>>,
+        Vec<String>,
+    ),
+    ApiError,
+> {
+    crate::mail_transport::credentials(username, password)?;
+    let host = target["host"]
+        .as_str()
+        .filter(|v| {
+            !v.is_empty()
+                && v.len() <= 253
+                && v.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b".-:[]".contains(&b))
+        })
+        .ok_or_else(denied)?;
+    let port = target["port"]
+        .as_u64()
+        .and_then(|p| u16::try_from(p).ok())
+        .filter(|p| *p > 0)
+        .ok_or_else(denied)?;
+    let address = *crate::service_config::addresses(host.trim_matches(['[', ']']), port)
+        .await?
+        .first()
+        .ok_or_else(denied)?;
+    let socket = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        TcpStream::connect(address),
+    )
+    .await
+    .map_err(|_| denied())?
+    .map_err(|_| denied())?;
+    let starttls = match target["tls"].as_str() {
+        Some("ssl") => false,
+        Some("starttls") => true,
+        _ => return Err(denied()),
+    };
+    let socket = if starttls {
+        let mut plain = BufReader::new(socket);
+        if reply(&mut plain).await?.0 != 220
+            || command(&mut plain, "EHLO lumen").await?.0 != 250
+            || command(&mut plain, "STARTTLS").await?.0 != 220
+            || !plain.buffer().is_empty()
+        {
+            return Err(denied());
+        }
+        plain.into_inner()
+    } else {
+        socket
+    };
+    let mut io = BufReader::new(crate::mail_transport::secure(socket, host).await?);
+    if !starttls && reply(&mut io).await?.0 != 220 {
+        return Err(denied());
+    }
+    let (code, features) = command(&mut io, "EHLO lumen").await?;
+    if code != 250 {
+        return Err(denied());
+    }
+    auth(&mut io, &features, username, password, oauth).await?;
+    Ok((io, features))
+}
+
 pub(crate) async fn verify(
     target: &Value,
     username: &str,
     password: &str,
     oauth: bool,
 ) -> Result<(), ApiError> {
-    crate::mail_transport::credentials(username, password)?;
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        let host = target["host"]
-            .as_str()
-            .filter(|v| {
-                !v.is_empty()
-                    && v.len() <= 253
-                    && v.bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b".-:[]".contains(&b))
-            })
-            .ok_or_else(denied)?;
-        let port = target["port"]
-            .as_u64()
-            .and_then(|p| u16::try_from(p).ok())
-            .filter(|p| *p > 0)
-            .ok_or_else(denied)?;
-        let address = *crate::service_config::addresses(host.trim_matches(['[', ']']), port)
-            .await?
-            .first()
-            .ok_or_else(denied)?;
-        let socket = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            TcpStream::connect(address),
-        )
-        .await
-        .map_err(|_| denied())?
-        .map_err(|_| denied())?;
-        let starttls = match target["tls"].as_str() {
-            Some("ssl") => false,
-            Some("starttls") => true,
-            _ => return Err(denied()),
-        };
-        let socket = if starttls {
-            let mut plain = BufReader::new(socket);
-            if reply(&mut plain).await?.0 != 220
-                || command(&mut plain, "EHLO lumen").await?.0 != 250
-                || command(&mut plain, "STARTTLS").await?.0 != 220
-                || !plain.buffer().is_empty()
-            {
-                return Err(denied());
-            }
-            plain.into_inner()
-        } else {
-            socket
-        };
-        let mut io = BufReader::new(crate::mail_transport::secure(socket, host).await?);
-        if !starttls && reply(&mut io).await?.0 != 220 {
-            return Err(denied());
-        }
-        let (code, features) = command(&mut io, "EHLO lumen").await?;
-        if code != 250 {
-            return Err(denied());
-        }
-        auth(&mut io, &features, username, password, oauth).await?;
+        let (mut io, _) = connect(target, username, password, oauth).await?;
         if command(&mut io, "NOOP").await?.0 != 250 {
             return Err(denied());
         }
@@ -213,6 +233,85 @@ pub(crate) async fn verify(
     })
     .await
     .map_err(|_| denied())?
+}
+
+pub(crate) enum DeliveryError {
+    Refused(&'static str),
+    Uncertain,
+}
+impl From<ApiError> for DeliveryError {
+    fn from(_: ApiError) -> Self {
+        Self::Uncertain
+    }
+}
+
+pub(crate) async fn send<G, F>(
+    target: &Value,
+    credentials: (&str, &str, bool),
+    address: &str,
+    recipients: &[String],
+    mut message: crate::mail_outbound::Message,
+    mut progress: G,
+) -> Result<(), DeliveryError>
+where
+    G: FnMut() -> F,
+    F: std::future::Future<Output = Result<(), ApiError>>,
+{
+    use crate::mail_outbound::{Segment, encoded};
+    use sha2::{Digest, Sha256};
+    tokio::time::timeout(std::time::Duration::from_secs(600),async {
+        let (mut io,features)=tokio::time::timeout(std::time::Duration::from_secs(30),connect(target,credentials.0,credentials.1,credentials.2)).await.map_err(|_|DeliveryError::Uncertain)??;
+        let size=features.iter().find_map(|v|v.split_once(' ').filter(|(key,_)|key.eq_ignore_ascii_case("SIZE")).map(|(_,value)|value));
+        if size.and_then(|v|v.parse::<u64>().ok()).is_some_and(|v|v>0 && message.size>v){return Err(DeliveryError::Refused("Die Nachricht überschreitet das Größenlimit des Mailanbieters. Anhänge verkleinern oder als Link teilen und erneut prüfen."));}
+        let size_option=if size.is_some(){format!(" SIZE={}",message.size)}else{String::new()};
+        if command(&mut io,&format!("MAIL FROM:<{address}>{size_option}")).await?.0!=250{return Err(DeliveryError::Refused("Der Mailanbieter hat den Absender abgelehnt. Es wurde nichts versendet."));}
+        for recipient in recipients {
+            crate::inbox_identity::address(recipient)?;
+            if !matches!(command(&mut io,&format!("RCPT TO:<{recipient}>")).await?.0,250|251){return Err(DeliveryError::Refused("Mindestens ein Empfänger wurde abgelehnt. Es wurde nichts versendet."));}
+        }
+        progress().await?;
+        if command(&mut io,"DATA").await?.0!=354{return Err(DeliveryError::Refused("Der Mailanbieter hat die Übertragung abgelehnt. Es wurde nichts versendet."));}
+        let mut sent=0u64;
+        while let Some(segment)=message.segments.pop_front(){
+            progress().await?;
+            match segment {
+                Segment::Bytes(bytes)=>{block(&mut io,&bytes).await?;sent+=bytes.len() as u64;},
+                Segment::File(file)=>{
+                    let expected=file.row["size"].as_u64().ok_or_else(denied)?;
+                    let mut object=crate::file_storage::Object::open(file.location,true).await?;
+                    if object.size!=expected{return Err(DeliveryError::Uncertain);}
+                    let mut at=0;let mut carry=Vec::new();let mut digest=Sha256::new();
+                    while at<expected {
+                        progress().await?;
+                        let bytes=object.read(at,57*1024).await?;
+                        if bytes.is_empty() || at+bytes.len() as u64>expected {return Err(DeliveryError::Uncertain);}
+                        at+=bytes.len() as u64;digest.update(&bytes);carry.extend(bytes);
+                        let end=carry.len()/57*57;
+                        let encoded=encoded(&carry[..end]);block(&mut io,&encoded).await?;sent+=encoded.len() as u64;carry.drain(..end);
+                    }
+                    if !carry.is_empty(){let bytes=encoded(&carry);block(&mut io,&bytes).await?;sent+=bytes.len() as u64;}
+                    let sha=digest.finalize().iter().map(|v|format!("{v:02x}")).collect::<String>();
+                    if file.row["sha256"]!=sha {return Err(DeliveryError::Uncertain);}
+                }
+            }
+        }
+        if sent!=message.size{return Err(DeliveryError::Uncertain);}
+        progress().await?;
+        // All body data is MIME-base64; headers and delimiters cannot start a dot-only line.
+        block(&mut io,b".\r\n").await?;
+        if tokio::time::timeout(std::time::Duration::from_secs(30),reply(&mut io)).await.map_err(|_|DeliveryError::Uncertain)??.0!=250{return Err(DeliveryError::Uncertain);}
+        Ok(())
+    }).await.map_err(|_|DeliveryError::Uncertain)?
+}
+
+async fn block<T: AsyncWrite + Unpin>(io: &mut T, bytes: &[u8]) -> Result<(), DeliveryError> {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        io.write_all(bytes).await?;
+        io.flush().await
+    })
+    .await
+    .map_err(|_| DeliveryError::Uncertain)?
+    .map_err(|_| DeliveryError::Uncertain)
 }
 
 #[cfg(test)]

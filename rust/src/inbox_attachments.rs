@@ -16,6 +16,55 @@ use uuid::Uuid;
 
 const MISSING: ApiError = ApiError(StatusCode::NOT_FOUND, "Anhang nicht gefunden.");
 
+pub(crate) async fn files(
+    tx: &mut RequestTransaction,
+    draft: &Value,
+) -> Result<Vec<crate::mail_outbound::Attachment>, ApiError> {
+    let rows = selected(tx, draft).await?;
+    let ids = rows
+        .iter()
+        .map(|v| crate::drive_edit::id(v, "id")?.ok_or_else(invalid))
+        .collect::<Result<Vec<_>, ApiError>>()?;
+    sqlx::query("RESET ROLE").execute(tx.connection()).await?;
+    let locations=sqlx::query("SELECT a.id,a.target_id,a.object_key,a.size,t.kind,t.checked_at IS NOT NULL AS checked,t.config_cipher,o.header FROM inbox_draft_attachments a JOIN storage_targets t ON t.id=a.target_id JOIN storage_objects o ON o.target_id=a.target_id AND o.key=a.object_key WHERE a.id=ANY($1)")
+        .bind(&ids).fetch_all(tx.connection()).await?;
+    sqlx::query("SET LOCAL ROLE lumen_app")
+        .execute(tx.connection())
+        .await?;
+    let mut values = std::collections::BTreeMap::new();
+    for row in locations {
+        let header: Option<Vec<u8>> = row.try_get("header")?;
+        let size: i64 = row.try_get("size")?;
+        let header = header
+            .filter(|v| {
+                v.len() == 48
+                    && &v[..8] == b"LUMOBJ01"
+                    && u64::from_be_bytes(v[8..16].try_into().unwrap_or_default()) == size as u64
+            })
+            .ok_or(crate::file_storage::DAMAGED)?;
+        values.insert(
+            row.try_get::<Uuid, _>("id")?,
+            Location {
+                target: row.try_get("target_id")?,
+                kind: row.try_get("kind")?,
+                checked: row.try_get("checked")?,
+                config: row.try_get("config_cipher")?,
+                key: row.try_get("object_key")?,
+                header: Some(header),
+            },
+        );
+    }
+    rows.into_iter()
+        .map(|row| {
+            let id = crate::drive_edit::id(&row, "id")?.ok_or_else(invalid)?;
+            Ok(crate::mail_outbound::Attachment {
+                row,
+                location: values.remove(&id).ok_or(crate::file_storage::DAMAGED)?,
+            })
+        })
+        .collect()
+}
+
 pub(crate) async fn selected(
     tx: &mut RequestTransaction,
     draft: &Value,
