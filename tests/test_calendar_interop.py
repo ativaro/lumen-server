@@ -1,10 +1,24 @@
 from uuid import uuid4
-from fastapi.encoders import jsonable_encoder
+import pytest
+from rust_tool_fixture import drive_tools as drive_tools, running, invoke
+from server.devices import token_user
+from test_calendar import dav_server as dav_server
+from test_rust_calendar_remote import calendar_account as calendar_account
 
 from test_calendar_search import fixture
 from server import assistant_tools as tools, mcp
 from server.db import connection
 from server.inbox_chat import Scope, source
+
+
+@pytest.fixture(autouse=True)
+def native_calendar_environment(isolated_database, drive_tools):
+    pass
+
+
+def device_user(client):
+    device = client.post("/api/devices", json={"name":"Calendar interop", "capabilities":["inbox"]}).json()
+    return token_user(device["token"])
 
 
 def test_unified_calendar_tools_search_availability_and_scope():
@@ -14,7 +28,7 @@ def test_unified_calendar_tools_search_availability_and_scope():
     names = ("lumen_inbox_calendar_search", "lumen_inbox_calendar_availability")
     for name in names:
         assert tools.TOOLS[name]["private"]
-    token = mcp.caller.set(user)
+    token = mcp.caller.set(device_user(client))
     try:
         calendars = mcp.lumen_inbox_calendars()
         assert any(str(c["id"]) == identity for c in calendars)
@@ -69,25 +83,25 @@ def test_calendar_chat_links_to_exact_source_and_never_grants_project_access(iso
     )
 
 
-def test_connected_calendars_are_available_through_same_tools(monkeypatch, tmp_path, isolated_database):
-    from test_calendar_cache import source as connected
-
-    client, user, identity, calendar, state = connected(monkeypatch, tmp_path)
-    token = mcp.caller.set(user)
+def test_connected_calendars_are_available_through_same_tools(calendar_account):
+    client, user, saved, peer = calendar_account
+    peer['data']['ics'] = peer['data']['ics'].replace('20261006', '20261102')
+    client.post('/api/calendar/accounts/' + saved['id'] + '/sync').raise_for_status()
+    calendar = client.get('/api/calendar/overview').json()[0]['id']
+    token = mcp.caller.set(device_user(client))
     try:
-        assert any(str(row["id"]) == calendar for row in mcp.lumen_inbox_calendars())
-        page = mcp.lumen_inbox_calendar_events(calendar, "2026-11-01", "2026-11-03", timezone="Europe/Zurich")
-        assert page["items"][0]["title"] == "Private cached appointment"
-        value = mcp.lumen_inbox_read("calendar", str(page["items"][0]["id"]), calendar)
-        assert "Private cached appointment" in str(value)
+        assert any(str(row['id']) == calendar for row in mcp.lumen_inbox_calendars())
+        page = mcp.lumen_inbox_calendar_events(calendar, '2026-11-01', '2026-11-03', timezone='Europe/Zurich')
+        assert page['items'][0]['title'] == 'Expanded occurrence'
+        value = mcp.lumen_inbox_read('calendar', str(page['items'][0]['id']), calendar)
+        assert 'Expanded occurrence' in str(value)
     finally:
         mcp.caller.reset(token)
 
 
 def test_native_proposal_preserves_rule_reminder_and_requires_human_review():
     client, identity, event = fixture()
-    user = client.get("/api/me").json()["user"]
-    token = mcp.caller.set(user)
+    token = mcp.caller.set(device_user(client))
     try:
         proposal = mcp.lumen_inbox_calendar_propose(
             str(uuid4()),
@@ -150,17 +164,13 @@ def test_regular_tool_dispatch_preserves_validated_calendar_parameters():
 
     client, identity, event = fixture()
     user = dict(id=UUID(client.get("/api/me").json()["user"]["id"]))
-    task = dict(
-        id=uuid4(), actor_id=user["id"], data_owner=personal_owner(user), attachments=[], generation=1
-    )
+    task = running(client, {**user, "data_owner":personal_owner(user)})
     filters = dict(calendars=[identity], start="2026-11-02", end="2026-11-03", timezone="Europe/Zurich")
-    result = tools.invoke(
-        task, "lumen_inbox_calendar_search", dict(filters={**filters, "query": "Remote"}), uuid4()
-    )
+    result = invoke(task, "lumen_inbox_calendar_search", dict(filters={**filters, "query": "Remote"}))
     assert result["total"] == 1
-    free = tools.invoke(task, "lumen_inbox_calendar_availability", dict(filters=filters), uuid4())
+    free = invoke(task, "lumen_inbox_calendar_availability", dict(filters=filters))
     assert free["free"][0]["start"] == "2026-11-02T10:00:00+01:00"
-    proposal = tools.invoke(
+    proposal = invoke(
         task,
         "lumen_inbox_calendar_edit",
         dict(
@@ -171,7 +181,6 @@ def test_regular_tool_dispatch_preserves_validated_calendar_parameters():
                 event={**event, "revision": 1, "title": "Reviewed complete series"},
             ),
         ),
-        uuid4(),
     )
     assert proposal["state"] == "pending" and proposal["before"]["title"] == event["title"]
 
@@ -198,46 +207,14 @@ def test_whole_series_chat_does_not_reuse_a_single_occurrence_conversation(isola
     assert client.get(query + "&occurrence=2026-11-09T08%3A00%3A00%2B00%3A00").json()["id"] == first["id"]
 
 
-def test_regular_connected_edit_keeps_observed_path_and_etag(monkeypatch, tmp_path, isolated_database):
-    from test_calendar_cache import source as connected
-    from test_assistant_tools import task_for
-    from server import calendar_dav
-
-    client, user, identity, calendar, state = connected(monkeypatch, tmp_path)
-    observed = []
-
-    def prepare(target, credentials, body):
-        observed.append(body)
-        return dict(
-            before=dict(title="Old"),
-            after=jsonable_encoder(
-                {key: body[key] for key in ("title", "start", "end", "description", "location")}
-            ),
-            path=body["path"],
-            etag=body["etag"],
-            ics="Only synthetic",
-        )
-
-    monkeypatch.setattr(calendar_dav, "prepare", prepare)
-    from uuid import UUID
-
-    result = tools.invoke(
-        task_for(user),
-        "lumen_calendar_propose",
-        dict(
-            account_id=identity,
-            calendar="/dav",
-            title="A" * 300,
-            start="2026-11-02T10:00:00+01:00",
-            end="2026-11-02T11:00:00+01:00",
-            path="/dav/" + ("a" * 240) + ".ics",
-            etag='"observed"',
-        ),
-        uuid4(),
-    )
-    assert (
-        result["state"] == "pending"
-        and observed[0]["path"].endswith(".ics")
-        and observed[0]["etag"] == '"observed"'
-    )
-    assert observed[0]["account_id"] == UUID(identity)
+def test_regular_connected_edit_keeps_observed_path_and_etag(calendar_account):
+    client, user, saved, peer = calendar_account
+    original = 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:edit@example.test\r\nDTSTART:20261102T090000Z\r\nDTEND:20261102T100000Z\r\nSUMMARY:Old\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n'
+    peer['data']['get_handler'] = lambda path, headers: (200, {'ETag':'"observed"'}, original.encode())
+    path = '/cal/' + 'a' * 240 + '.ics'
+    result = invoke(running(client, user), 'lumen_calendar_propose', dict(account_id=saved['id'], calendar='/cal/', title='A' * 300, start='2026-11-02T10:00:00+01:00', end='2026-11-02T11:00:00+01:00', path=path, etag='"observed"'))
+    assert result['state'] == 'pending' and result['before']['title'] == 'Old'
+    with connection(user['id']) as db:
+        payload = db.execute('SELECT payload FROM calendar_proposals WHERE id=%s', (result['id'],)).fetchone()['payload']
+    assert payload['path'] == path and payload['etag'] == '"observed"'
+    assert not peer['writes']

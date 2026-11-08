@@ -42,6 +42,9 @@ impl Database {
             matches!(
                 name.as_str(),
                 "lumen_project_task_update"
+                    | "lumen_inbox_calendar_propose"
+                    | "lumen_inbox_calendar_edit"
+                    | "lumen_calendar_propose"
                     | "lumen_inbox_draft"
                     | "lumen_inbox_organize"
                     | "lumen_inbox_rule_prepare"
@@ -58,6 +61,13 @@ impl Database {
             matches!(
                 name.as_str(),
                 "lumen_tasks_list"
+                    | "lumen_inbox_calendars"
+                    | "lumen_calendar_accounts"
+                    | "lumen_calendars_list"
+                    | "lumen_calendar_events"
+                    | "lumen_inbox_calendar_events"
+                    | "lumen_inbox_calendar_search"
+                    | "lumen_inbox_calendar_availability"
                     | "lumen_inbox_rule_templates"
                     | "lumen_files_search"
                     | "lumen_drive_search"
@@ -111,7 +121,17 @@ impl Database {
             areas,
             !matches!(
                 name.as_str(),
-                "lumen_project_task_update"
+                "lumen_inbox_calendars"
+                    | "lumen_calendar_accounts"
+                    | "lumen_calendars_list"
+                    | "lumen_calendar_events"
+                    | "lumen_inbox_calendar_events"
+                    | "lumen_inbox_calendar_search"
+                    | "lumen_inbox_calendar_availability"
+                    | "lumen_inbox_calendar_propose"
+                    | "lumen_inbox_calendar_edit"
+                    | "lumen_calendar_propose"
+                    | "lumen_project_task_update"
                     | "lumen_project_task_remind"
                     | "lumen_project_task_archive"
                     | "lumen_project_task_action"
@@ -402,6 +422,16 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
             ("inbox", true, &["inbox"])
         }
         "lumen_inbox_rule_templates" => ("inbox", true, &["inbox"]),
+        "lumen_inbox_calendars"
+        | "lumen_calendar_accounts"
+        | "lumen_calendars_list"
+        | "lumen_calendar_events"
+        | "lumen_inbox_calendar_events"
+        | "lumen_inbox_calendar_search"
+        | "lumen_inbox_calendar_availability"
+        | "lumen_inbox_calendar_propose"
+        | "lumen_inbox_calendar_edit"
+        | "lumen_calendar_propose" => ("inbox", true, &["inbox"]),
         "lumen_files_read" | "lumen_files_describe" => ("artifacts", false, &["tasks"]),
         "lumen_drive_pdf_export" => ("drive", true, &["drive"]),
         "lumen_server_translate" => ("tasks", false, &["translate"]),

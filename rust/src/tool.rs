@@ -178,6 +178,26 @@ async fn execute_with(
         ));
     }
     let result = match call.name.as_str() {
+        "lumen_inbox_calendars"
+        | "lumen_calendar_accounts"
+        | "lumen_calendars_list"
+        | "lumen_calendar_events"
+        | "lumen_inbox_calendar_events"
+        | "lumen_inbox_calendar_search"
+        | "lumen_inbox_calendar_availability"
+        | "lumen_inbox_calendar_propose"
+        | "lumen_inbox_calendar_edit"
+        | "lumen_calendar_propose" => tokio::time::timeout(
+            std::time::Duration::from_secs(40),
+            crate::calendar_tool::execute(database, &mut call, operation),
+        )
+        .await
+        .map_err(|_| {
+            ApiError(
+                axum::http::StatusCode::GATEWAY_TIMEOUT,
+                "Die Kalenderanfrage hat zu lange gedauert.",
+            )
+        })??,
         "lumen_inbox_rule_prepare" => {
             crate::inbox_rules::prepare(
                 &mut call.request,

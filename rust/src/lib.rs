@@ -16,6 +16,7 @@ mod calendar_search;
 mod calendar_series;
 mod calendar_shared;
 mod calendar_timezone;
+mod calendar_tool;
 mod calendar_view;
 mod code_condition;
 mod code_content;

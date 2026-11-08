@@ -1,0 +1,120 @@
+"""Real task receipts and paired-device MCP calls share native calendar owners."""
+
+from uuid import uuid4
+
+import pytest
+from fastapi import HTTPException
+
+from rust_tool_fixture import drive_tools as drive_tools, running, receipt
+from server import assistant_tools, mcp
+from server.db import connection
+from server.devices import token_user
+from test_auth import account
+from test_calendar import dav_server as dav_server
+from test_calendar_sharing import event_body
+from test_rust_calendar_remote import calendar_account as calendar_account
+
+
+@pytest.fixture(autouse=True)
+def separate_database(isolated_database):
+    pass
+
+
+def invoke(task, name, arguments, call=None):
+    return assistant_tools.invoke(task, name, arguments, call or receipt(task, name, arguments))
+
+
+def test_native_calendar_task_read_search_and_reviewed_proposal(drive_tools):
+    owner, user = account()
+    identity = owner.post("/api/calendar/local", json={"id": str(uuid4()), "title": "Tool calendar"}).json()[
+        "id"
+    ]
+    event = event_body()
+    assert owner.post("/api/calendar/local/" + identity + "/events", json=event).status_code == 200
+    task = running(owner, user)
+    assert any(row["id"] == identity for row in invoke(task, "lumen_inbox_calendars", {}))
+    rows = invoke(
+        task,
+        "lumen_inbox_calendar_events",
+        {"calendar_id": identity, "start": "2026-10-01", "end": "2026-11-01"},
+    )
+    assert [row["id"] for row in rows["items"]] == [event["id"]]
+    filters = {"calendars": [identity], "start": "2026-10-01", "end": "2026-10-03"}
+    assert (
+        invoke(task, "lumen_inbox_calendar_search", {"filters": {**filters, "query": "missing"}})["total"]
+        == 0
+    )
+    assert invoke(task, "lumen_inbox_calendar_availability", {"filters": filters})["complete"]
+    args = {
+        "calendar_id": identity,
+        "title": "Reviewed task proposal",
+        "start": "2026-11-01T08:00:00Z",
+        "end": "2026-11-01T09:00:00Z",
+    }
+    call = receipt(task, "lumen_inbox_calendar_propose", args)
+    proposed = invoke(task, "lumen_inbox_calendar_propose", args, call)
+    assert proposed["state"] == "pending" and proposed["id"] == str(call)
+    assert invoke(task, "lumen_inbox_calendar_propose", args, call) == proposed
+    with connection(user["id"]) as db:
+        assert db.execute("SELECT count(*) n FROM inbox_calendar_events").fetchone()["n"] == 1
+    change = {
+        "calendar_id": identity,
+        "change": {"request_id": str(uuid4()), "event": {**event, "revision": 1, "title": "Reviewed edit"}},
+    }
+    edited = invoke(task, "lumen_inbox_calendar_edit", change)
+    assert edited["state"] == "pending" and edited["before"]["title"] == event["title"]
+    other, foreign = account()
+    denied = running(other, foreign)
+    with pytest.raises(HTTPException) as failure:
+        invoke(
+            denied,
+            "lumen_inbox_calendar_events",
+            {"calendar_id": identity, "start": "2026-10-01", "end": "2026-11-01"},
+        )
+    assert failure.value.status_code == 404
+
+
+def test_native_calendar_device_permissions_and_proposal_without_task(drive_tools):
+    owner, _ = account()
+    identity = owner.post(
+        "/api/calendar/local", json={"id": str(uuid4()), "title": "Device calendar"}
+    ).json()["id"]
+    device = owner.post("/api/devices", json={"name": "Calendar fixture", "capabilities": ["inbox"]}).json()
+    context = mcp.caller.set(token_user(device["token"]))
+    try:
+        assert [row["id"] for row in mcp.lumen_inbox_calendars()] == [identity]
+        proposed = mcp.lumen_inbox_calendar_propose(
+            str(uuid4()), identity, "From MCP", "2026-11-02", "2026-11-03"
+        )
+        assert proposed["state"] == "pending" and proposed["after"]["start"] == "2026-11-02"
+        assert mcp.lumen_inbox_calendar_events(identity, "2026-11-01", "2026-11-04")["items"] == []
+        owner.put(
+            "/api/devices/" + device["id"] + "/permissions", json={"capabilities": []}
+        ).raise_for_status()
+        with pytest.raises(HTTPException) as failure:
+            mcp.lumen_inbox_calendars()
+        assert failure.value.status_code == 403
+    finally:
+        mcp.caller.reset(context)
+
+
+def test_native_connected_tools_use_real_provider_and_leave_effect_pending(calendar_account, drive_tools):
+    owner, user, saved, peer = calendar_account
+    task = running(owner, user)
+    assert [row["id"] for row in invoke(task, "lumen_calendar_accounts", {})] == [saved["id"]]
+    calendars = invoke(task, "lumen_calendars_list", {"account_id": saved["id"]})
+    assert calendars[0]["path"] == "/cal/"
+    device = owner.post(
+        "/api/devices", json={"name": "Connected calendar fixture", "capabilities": ["inbox"]}
+    ).json()
+    context = mcp.caller.set(token_user(device["token"]))
+    try:
+        rows = mcp.lumen_calendar_events(saved["id"], "/cal/", "2026-10-01", "2026-11-01")
+        assert rows and rows[0]["title"] == "Expanded occurrence"
+        proposed = mcp.lumen_calendar_propose(
+            str(uuid4()), saved["id"], "/cal/", "Pending only", "2026-11-02", "2026-11-03"
+        )
+        assert proposed["state"] == "pending"
+        assert not peer["writes"]
+    finally:
+        mcp.caller.reset(context)

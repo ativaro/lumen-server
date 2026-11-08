@@ -1,4 +1,5 @@
 """Run the established series/undo contracts through the real native HTTP owner."""
+from rust_tool_fixture import drive_tools as drive_tools
 import httpx
 import pytest
 from starlette.testclient import TestClient
@@ -33,7 +34,7 @@ def native_calendar(rust_server, monkeypatch):
 
 
 @pytest.mark.parametrize("scenario", [name for name in vars(cases) if name.startswith("test_")])
-def test_existing_series_contract(scenario, native_calendar):
+def test_existing_series_contract(scenario, native_calendar, drive_tools):
     getattr(cases, scenario)()
 
 

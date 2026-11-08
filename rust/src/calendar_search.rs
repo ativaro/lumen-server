@@ -79,7 +79,7 @@ fn interval(event: &Value, zone: &TimeZone) -> Result<(Timestamp, Timestamp), Ap
 }
 async fn collect(
     db: &Database,
-    headers: &HeaderMap,
+    principal: Principal<'_>,
     range: &Range,
 ) -> Result<Vec<Value>, ApiError> {
     let mut calendars = range.calendars.clone();
@@ -91,7 +91,7 @@ async fn collect(
         loop {
             let page = crate::calendar_view::read(
                 db,
-                Principal::Inbox(headers),
+                principal,
                 id,
                 crate::calendar_view::Window {
                     start: range.start.to_string(),
@@ -196,12 +196,21 @@ pub(crate) async fn search(
         .await?
         .commit()
         .await?;
+    search_in(&db, Principal::Inbox(&headers), body)
+        .await
+        .map(Json)
+}
+pub(crate) async fn search_in(
+    db: &Database,
+    principal: Principal<'_>,
+    body: Search,
+) -> Result<Value, ApiError> {
     if body.offset > 20000 || body.query.chars().count() > 200 {
         return Err(invalid());
     }
     let range = range(body.calendars, &body.start, &body.end, body.timezone)?;
     let query = caseless::default_case_fold_str(body.query.trim());
-    let mut rows = collect(&db, &headers, &range).await?;
+    let mut rows = collect(db, principal, &range).await?;
     rows.retain(|v| {
         query.is_empty()
             || caseless::default_case_fold_str(&format!(
@@ -220,9 +229,9 @@ pub(crate) async fn search(
         .skip(body.offset)
         .take(100)
         .collect::<Vec<_>>();
-    Ok(Json(
+    Ok(
         json!({"items":items,"next":if total > stop { Some(stop) } else { None },"total":total,"complete":true}),
-    ))
+    )
 }
 
 #[derive(Deserialize)]
@@ -329,6 +338,15 @@ pub(crate) async fn availability(
         .await?
         .commit()
         .await?;
+    availability_in(&db, Principal::Inbox(&headers), body)
+        .await
+        .map(Json)
+}
+pub(crate) async fn availability_in(
+    db: &Database,
+    principal: Principal<'_>,
+    body: Availability,
+) -> Result<Value, ApiError> {
     let range = range(
         body.calendars.clone(),
         &body.start,
@@ -352,9 +370,9 @@ pub(crate) async fn availability(
     {
         return Err(invalid());
     }
-    let rows = collect(&db, &headers, &range).await?;
+    let rows = collect(db, principal, &range).await?;
     let free = free_windows(&rows, &range, &body, start, end)?;
-    Ok(Json(
+    Ok(
         json!({"free":free,"checked":range.calendars,"complete":true,"as_of":Timestamp::now().to_string()}),
-    ))
+    )
 }

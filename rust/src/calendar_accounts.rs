@@ -172,13 +172,17 @@ pub(crate) async fn list(
     uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = calendar_shared::begin(&db, &headers, &Method::GET, &uri).await?;
-    crate::inbox_metadata::lock(&mut tx).await?;
+    let rows = list_in(&mut tx).await?;
+    tx.commit().await?;
+    Ok(Json(json!(rows)))
+}
+pub(crate) async fn list_in(
+    tx: &mut crate::access::RequestTransaction,
+) -> Result<Vec<Value>, ApiError> {
+    crate::inbox_metadata::lock(tx).await?;
     let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(a) FROM calendar_accounts a WHERE user_id=lumen_uid() AND NOT revoked ORDER BY created")
         .fetch_all(tx.connection()).await?;
-    tx.commit().await?;
-    Ok(Json(json!(
-        rows.into_iter().map(|r| public(r.0)).collect::<Vec<_>>()
-    )))
+    Ok(rows.into_iter().map(|r| public(r.0)).collect())
 }
 pub(crate) async fn settings(
     State(db): State<Database>,

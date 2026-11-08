@@ -5,6 +5,7 @@ from icalendar import Calendar
 from server import calendar, calendar_dav as dav, inbox
 from server.db import connection
 from test_auth import account
+from rust_tool_fixture import drive_tools as drive_tools
 
 
 def test_calendar_private_conditional_approval(monkeypatch, tmp_path):
@@ -332,7 +333,7 @@ def test_real_tls_discovery_expansion_and_etag(dav_server):
     assert len(writes) == 2
 
 
-def test_device_permission_and_uncertain_not_replayed(monkeypatch, tmp_path):
+def test_device_permission_and_uncertain_not_replayed(monkeypatch, tmp_path, dav_server, drive_tools):
     from server.devices import token_user
     from server.mcp import caller, lumen_calendar_accounts, lumen_calendars, lumen_calendar_propose
 
@@ -340,18 +341,18 @@ def test_device_permission_and_uncertain_not_replayed(monkeypatch, tmp_path):
     owner, user = account()
     with connection() as db:
         db.execute("UPDATE users SET admin=true WHERE id=%s", (user["id"],))
-    monkeypatch.setattr(inbox, "resolve", lambda _: "192.0.2.1")
+    monkeypatch.setattr(inbox, "resolve", lambda _: dav_server["target"]["host"])
     target = owner.post(
-        "/api/inbox/targets", json=dict(host=uuid4().hex + ".test", port=443, protocol="caldav")
+        "/api/inbox/targets", json=dict(**dav_server["target"], protocol="caldav")
     ).json()
     identity = str(uuid4())
     cfg = dict(
         id=identity,
         title="Private",
         target_id=target["id"],
-        path="/",
-        username="fixture",
-        password="synthetic",
+        path="/dav",
+        username=dav_server["cfg"]["username"],
+        password=dav_server["cfg"]["password"],
         store_credentials=True,
     )
     assert owner.post("/api/calendar/accounts", json=cfg).status_code == 200

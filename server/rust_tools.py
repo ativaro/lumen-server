@@ -187,7 +187,8 @@ def _run(name, invocation, *, mode="tool"):
         if "LUMEN_SOURCE_ROOTS" in os.environ:
             env["LUMEN_SOURCE_ROOTS"] = os.environ["LUMEN_SOURCE_ROOTS"]
     encoded = json.dumps(invocation).encode()
-    if len(encoded) > (4 * 1024 * 1024 if mode == 'learning-session' else 8 * 1024 * 1024 if mode == "compose-pdf" else 256 * 1024 if mode == "paired-tasks" else 1024 * 1024 if mode in ("memory-learning", "photo-publish", "document-read") or mode == "tool" and name == "lumen_inbox_draft" else 32 * 1024 if mode == "tool" and name == "lumen_inbox_organize" else 256 * 1024 if mode == "text-transform" else 256 * 1024 if mode == "tool" and name in ("lumen_project_create", "lumen_project_update", "lumen_project_task_update", "lumen_project_watch_propose", "lumen_inbox_rule_prepare") else 8192):
+    calendar_call = name in {'lumen_inbox_calendar_search', 'lumen_inbox_calendars', 'lumen_calendar_events', 'lumen_calendars_list', 'lumen_inbox_calendar_events', 'lumen_calendar_accounts', 'lumen_calendar_propose', 'lumen_inbox_calendar_edit', 'lumen_inbox_calendar_availability', 'lumen_inbox_calendar_propose'}
+    if len(encoded) > (65536 if calendar_call else 4 * 1024 * 1024 if mode == 'learning-session' else 8 * 1024 * 1024 if mode == "compose-pdf" else 256 * 1024 if mode == "paired-tasks" else 1024 * 1024 if mode in ("memory-learning", "photo-publish", "document-read") or mode == "tool" and name == "lumen_inbox_draft" else 32 * 1024 if mode == "tool" and name == "lumen_inbox_organize" else 256 * 1024 if mode == "text-transform" else 256 * 1024 if mode == "tool" and name in ("lumen_project_create", "lumen_project_update", "lumen_project_task_update", "lumen_project_watch_propose", "lumen_inbox_rule_prepare") else 8192):
         raise HTTPException(422, "Ungültige Werkzeugparameter.")
     with tempfile.TemporaryFile() as output, (tempfile.TemporaryFile() if mode == "photo-publish" else nullcontext()) as diagnostics:
         subprocess.run(
@@ -197,7 +198,7 @@ def _run(name, invocation, *, mode="tool"):
             stderr=diagnostics if diagnostics is not None else subprocess.DEVNULL,
             env=env,
             check=True,
-            timeout=660 if mode == "inbox-send" else 75 if mode == "inbox-sync" else 40 if mode in ("task-context", "paired-tasks") else None if mode == "photo-import" else 420 if mode in ("pdf-export", "compose-pdf") else 275 if mode in ("document-index", "document-read") else 260 if name == "lumen_drive_copy" or mode == "photo-publish" else 20,
+            timeout=45 if calendar_call else 660 if mode == "inbox-send" else 75 if mode == "inbox-sync" else 40 if mode in ("task-context", "paired-tasks") else None if mode == "photo-import" else 420 if mode in ("pdf-export", "compose-pdf") else 275 if mode in ("document-index", "document-read") else 260 if name == "lumen_drive_copy" or mode == "photo-publish" else 20,
         )
         if diagnostics is not None:
             diagnostics.seek(0)

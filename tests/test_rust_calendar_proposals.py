@@ -1,4 +1,5 @@
 """Calendar proposals remain private, immutable and explicitly approved."""
+from rust_tool_fixture import drive_tools as drive_tools
 from uuid import uuid4
 from concurrent.futures import ThreadPoolExecutor
 
@@ -17,7 +18,7 @@ from server.db import connection
     "test_native_proposal_preserves_rule_reminder_and_requires_human_review",
     "test_native_edit_proposal_rechecks_revision_before_approval",
 ])
-def test_existing_local_proposal_contract(scenario, native_calendar):
+def test_existing_local_proposal_contract(scenario, native_calendar, drive_tools):
     getattr(cases, scenario)()
 
 

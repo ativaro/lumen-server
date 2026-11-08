@@ -190,13 +190,26 @@ pub(crate) async fn propose_external(
     uri: Uri,
     Json(body): Json<External>,
 ) -> Result<Json<Value>, ApiError> {
+    shared::begin(&db, &headers, &Method::POST, &uri)
+        .await?
+        .commit()
+        .await?;
+    prepare_external(&db, crate::mail_folders::Principal::Inbox(&headers), body)
+        .await
+        .map(Json)
+}
+pub(crate) async fn prepare_external(
+    db: &Database,
+    principal: crate::mail_folders::Principal<'_>,
+    body: External,
+) -> Result<Value, ApiError> {
     let body = body.normalize()?;
     let raw = serde_json::to_value(&body).map_err(|_| invalid())?;
     let digest = Sha256::digest(serde_json::to_vec(&body).map_err(|_| invalid())?)
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect::<String>();
-    let mut tx = shared::begin(&db, &headers, &Method::POST, &uri).await?;
+    let mut tx = principal.begin(db).await?;
     let (account, cfg, target) = crate::calendar_remote::state(&mut tx, body.account_id).await?;
     if let Some(source) = body.source_id {
         crate::inbox_messages::reference(&mut tx, source, false).await?;
@@ -217,7 +230,7 @@ pub(crate) async fn propose_external(
         }
         let value = public(old.0);
         tx.commit().await?;
-        return Ok(Json(value));
+        return Ok(value);
     }
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM calendar_proposals WHERE user_id=lumen_uid() AND created>now()-interval '1 day'").fetch_one(tx.connection()).await?;
     if count >= 100 {
@@ -264,7 +277,7 @@ pub(crate) async fn propose_external(
             "Der Kalender antwortet nicht rechtzeitig.",
         )
     })??;
-    let mut tx = shared::begin(&db, &headers, &Method::POST, &uri).await?;
+    let mut tx = principal.begin(db).await?;
     let (current, _, destination) = crate::calendar_remote::state(&mut tx, body.account_id).await?;
     if current["revision"] != account["revision"]
         || current["config_cipher"] != account["config_cipher"]
@@ -296,7 +309,7 @@ pub(crate) async fn propose_external(
         }
         let value = public(old.0);
         tx.commit().await?;
-        return Ok(Json(value));
+        return Ok(value);
     }
     let count:i64=sqlx::query_scalar("SELECT count(*) FROM calendar_proposals WHERE user_id=lumen_uid() AND created>now()-interval '1 day'").fetch_one(tx.connection()).await?;
     if count >= 100 {
@@ -309,7 +322,7 @@ pub(crate) async fn propose_external(
         .bind(body.id).bind(crate::file_upload::Owner(actor,None).sql()).bind(body.account_id).bind(digest).bind(SqlJson(payload)).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::CONFLICT,"Diese Vorschlags-ID wurde bereits anders verwendet."))?;
     let value = public(row.0);
     tx.commit().await?;
-    Ok(Json(value))
+    Ok(value)
 }
 pub(crate) async fn propose_local(
     State(db): State<Database>,
@@ -382,10 +395,10 @@ pub(crate) async fn propose_collection(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Change {
-    request_id: Uuid,
-    event: Event,
+    pub(crate) request_id: Uuid,
+    pub(crate) event: Event,
     #[serde(default)]
-    whole_series: bool,
+    pub(crate) whole_series: bool,
 }
 pub(crate) async fn propose_change(
     State(db): State<Database>,

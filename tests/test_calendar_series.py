@@ -1,4 +1,6 @@
 from uuid import uuid4
+import pytest
+from rust_tool_fixture import drive_tools as drive_tools
 
 from test_auth import account
 
@@ -212,15 +214,18 @@ def test_undo_cannot_discard_changes_to_a_following_series():
     assert len(values) == 4 and sum(e["title"] == "Changed after split" for e in values) == 3
 
 
+@pytest.mark.usefixtures("drive_tools")
 def test_calendar_read_tools_keep_the_direct_call_contract():
-    from server import assistant_tools as tools, mcp
-    from test_assistant_tools import task_for
+    from server import mcp
+    from server.devices import token_user
+    from rust_tool_fixture import running, invoke
 
     client, user, path, body = series()
     calendar = path.split("/")[4]
     arguments = dict(calendar_id=calendar, start="2026-10-01", end="2026-12-01")
-    assert len(tools.invoke(task_for(user), "lumen_inbox_calendar_events", arguments, uuid4())["items"]) == 4
-    context = mcp.caller.set(user)
+    assert len(invoke(running(client, user), "lumen_inbox_calendar_events", arguments)["items"]) == 4
+    device = client.post("/api/devices",json={"name":"Series interop","capabilities":["inbox"]}).json()
+    context = mcp.caller.set(token_user(device["token"]))
     try:
         assert len(mcp.lumen_inbox_calendar_events(**arguments)["items"]) == 4
     finally:

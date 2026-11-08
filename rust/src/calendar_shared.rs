@@ -55,7 +55,15 @@ pub(crate) async fn overview(
         None => false,
     };
     let mut tx = begin(&db, &headers, &Method::GET, &uri).await?;
-    let mut items = crate::calendar_read::calendars(&mut tx, archived).await?;
+    let items = overview_in(&mut tx, archived).await?;
+    tx.commit().await?;
+    Ok(Json(json!(items)))
+}
+pub(crate) async fn overview_in(
+    tx: &mut RequestTransaction,
+    archived: bool,
+) -> Result<Vec<Value>, ApiError> {
+    let mut items = crate::calendar_read::calendars(tx, archived).await?;
     let changes: Vec<(Uuid, SqlJson<Value>)> = sqlx::query_as("SELECT calendar_id,jsonb_build_object('count',count(*),'revision',coalesce(sum(revision),0),'latest',max(updated)) FROM inbox_calendar_events GROUP BY calendar_id")
         .fetch_all(tx.connection()).await?;
     let changes = changes
@@ -80,8 +88,7 @@ pub(crate) async fn overview(
             "owner_name":row["account_title"],"account_id":row["account_id"],"rights_known":row["rights_known"],
             "stamp":stamp(&json!([row["account_revision"],row["content_revision"],row["writable"],row["rights_known"],row["connection_error"]]))?}));
     }
-    tx.commit().await?;
-    Ok(Json(json!(items)))
+    Ok(items)
 }
 
 pub(crate) async fn guard(
