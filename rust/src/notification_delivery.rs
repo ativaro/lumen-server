@@ -160,6 +160,11 @@ pub(crate) async fn schedule(
     let (mode, ready) = due(prefs, kind, visible.max(Timestamp::now()))?;
     sqlx::query("UPDATE notifications SET push_pending=$2,push_after=$3::text::timestamptz,push_mode=$4 WHERE id=$1")
         .bind(id).bind(!matches!(mode,Mode::Inbox)).bind(ready.to_string()).bind(if matches!(mode,Mode::Digest){"digest"}else{"immediate"}).execute(tx.connection()).await?;
+    if !matches!(mode, Mode::Inbox) {
+        sqlx::query("SELECT pg_notify('lumen_push','')")
+            .execute(tx.connection())
+            .await?;
+    }
     Ok(())
 }
 

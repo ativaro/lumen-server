@@ -60,18 +60,22 @@ def rust_server(tmp_path, request,monkeypatch):
             return previous, process.pid
         client.rust_restart = restart
         client.rust_pid = lambda: process.pid
+        def stop():
+            if process.poll() is None:
+                process.send_signal(getattr(request, 'param', signal.SIGTERM))
+                try:
+                    process.wait(timeout=12)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=3)
+                    pytest.fail('Rust API did not terminate within its drain bound')
+        client.rust_stop = stop
         try:
             wait_ready()
             monkeypatch.setenv('LUMEN_VAULT_CONNECTOR_URL',str(client.base_url).rstrip('/'))
             yield client
         finally:
-            process.send_signal(getattr(request, 'param', signal.SIGTERM))
-            try:
-                process.wait(timeout=12)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=3)
-                pytest.fail('Rust API did not terminate within its drain bound')
+            stop()
             log.seek(0)
             assert url not in log.read(), 'Database credential exposed'
         assert process.returncode == 0

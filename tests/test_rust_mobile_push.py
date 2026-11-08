@@ -1,0 +1,380 @@
+"""Native mobile push registration, without real APNs keys, accounts or devices."""
+
+from concurrent.futures import ThreadPoolExecutor
+import os
+from pathlib import Path
+import subprocess
+from uuid import uuid4
+
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+
+from server.db import connection
+from server.engine import cipher
+from server.identity import digest
+from test_auth import account
+from test_vault_remote_unlock import mobile, encoded, private_key as private_key
+from test_rust_api import auth, rust_server as rust_server
+from test_rust_access import rust_test_database_url
+
+PATH = "/api/mobile/push"
+TOKEN = "abcdef01" * 8
+
+
+@pytest.fixture(autouse=True)
+def no_real_apns(monkeypatch):
+    for suffix in ("KEY_FILE", "KEY_ID", "TEAM_ID", "TOPIC", "ENVIRONMENT"):
+        monkeypatch.delenv("LUMEN_APNS_" + suffix, raising=False)
+
+
+@pytest.fixture
+def push_settings(monkeypatch, tmp_path):
+    key = ec.generate_private_key(ec.SECP256R1())
+    path = tmp_path / "apns.p8"
+    path.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+        )
+    )
+    path.chmod(0o600)
+    for suffix, value in {
+        "KEY_FILE": str(path),
+        "KEY_ID": "A123456789",
+        "TEAM_ID": "B123456789",
+        "TOPIC": "li.example.Lumen",
+        "ENVIRONMENT": "sandbox",
+    }.items():
+        monkeypatch.setenv("LUMEN_APNS_" + suffix, value)
+    return path
+
+
+@pytest.fixture
+def push_api(isolated_database, request, push_settings):
+    # The registration test never grants a live sender lease, even with synthetic provider settings.
+    with connection() as guard:
+        guard.execute("SELECT pg_advisory_lock(hashtextextended('lumen-vault-use-push',0))")
+        api = request.getfixturevalue("rust_server")
+        try:
+            yield api, push_settings
+        finally:
+            api.rust_stop()
+
+
+def test_absent_provider_and_web_session_cannot_enable_push(rust_server):
+    owner, user = account()
+    phone = mobile(user)
+    assert rust_server.get(PATH, headers=auth(phone)).json() == {
+        "available": False,
+        "enabled": False,
+        "revision": 0,
+    }
+    assert rust_server.put(PATH, headers=auth(phone), json={"token": TOKEN, "revision": 0}).status_code == 409
+    assert rust_server.get(PATH, headers=auth(owner)).status_code == 403
+    assert rust_server.delete(PATH, headers=auth(phone)).json() == {
+        "available": False,
+        "enabled": False,
+        "revision": 1,
+    }
+
+
+def test_registration_keeps_existing_cipher_and_session_contract(push_api):
+    api, _ = push_api
+    _, user = account()
+    phone = mobile(user)
+    response = api.put(PATH, headers=auth(phone), json={"token": TOKEN.upper(), "revision": 0})
+    assert response.status_code == 200, response.text
+    assert response.json() == {"available": True, "enabled": True, "revision": 1}
+    assert TOKEN not in response.text
+    with connection() as db:
+        value = db.execute(
+            "SELECT token_cipher FROM mobile_push_tokens WHERE user_id=%s", (user["id"],)
+        ).fetchone()["token_cipher"]
+    assert TOKEN not in value and cipher().decrypt(value.encode()).decode() == TOKEN
+    second = mobile(user)
+    assert api.get(PATH, headers=auth(second)).json()["enabled"] is False
+    assert api.put(PATH, headers=auth(phone), json={"token": TOKEN, "revision": 0}).status_code == 409
+    assert api.delete(PATH, headers=auth(phone)).json() == {
+        "available": True,
+        "enabled": False,
+        "revision": 2,
+    }
+    assert api.delete(PATH, headers=auth(phone)).json()["revision"] == 3
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"token": "x", "revision": 0},
+        {"token": "a" * 63, "revision": 0},
+        {"token": "a" * 65, "revision": 0},
+        {"token": "a" * 202, "revision": 0},
+        {"token": TOKEN, "revision": True},
+        {"token": TOKEN, "revision": "0"},
+        {"token": TOKEN, "revision": -1},
+        {"token": TOKEN, "revision": 0, "environment": "production"},
+    ],
+)
+def test_invalid_registration_never_writes_a_token(push_api, body):
+    api, _ = push_api
+    _, user = account()
+    phone = mobile(user)
+    assert api.put(PATH, headers=auth(phone), json=body).status_code == 422
+    with connection() as db:
+        assert db.execute("SELECT count(*) n FROM mobile_push_tokens").fetchone()["n"] == 0
+
+
+def test_key_permissions_are_checked_again_on_each_request(push_api):
+    api, path = push_api
+    _, user = account()
+    phone = mobile(user)
+    assert api.get(PATH, headers=auth(phone)).json()["available"]
+    path.chmod(0o644)
+    assert api.get(PATH, headers=auth(phone)).json()["available"] is False
+    assert api.put(PATH, headers=auth(phone), json={"token": TOKEN, "revision": 0}).status_code == 409
+    path.chmod(0o600)
+    assert api.put(PATH, headers=auth(phone), json={"token": TOKEN, "revision": 0}).status_code == 200
+
+
+def test_existing_bigint_revision_is_preserved_without_data_changes(push_api):
+    api, _ = push_api
+    _, user = account()
+    phone = mobile(user)
+    assert api.put(PATH, headers=auth(phone), json={"token": TOKEN, "revision": 0}).status_code == 200
+    revision = 2**32
+    with connection() as db:
+        db.execute("UPDATE mobile_push_tokens SET revision=%s WHERE user_id=%s", (revision, user["id"]))
+    assert api.get(PATH, headers=auth(phone)).json()["revision"] == revision
+    assert (
+        api.put(PATH, headers=auth(phone), json={"token": TOKEN, "revision": revision}).json()["revision"]
+        == revision + 1
+    )
+    assert api.delete(PATH, headers=auth(phone)).json()["revision"] == revision + 2
+
+
+def test_concurrent_registration_keeps_one_revision_and_secret(push_api):
+    api, _ = push_api
+    _, user = account()
+    phone = mobile(user)
+    headers = auth(phone)
+    tokens = [TOKEN, "12345678" * 8]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(
+            pool.map(
+                lambda value: api.put(PATH, headers=headers, json={"token": value, "revision": 0}), tokens
+            )
+        )
+    assert sorted(response.status_code for response in responses) == [200, 409]
+    accepted = tokens[next(i for i, response in enumerate(responses) if response.status_code == 200)]
+    with connection() as db:
+        row = db.execute(
+            "SELECT revision,token_cipher FROM mobile_push_tokens WHERE user_id=%s", (user["id"],)
+        ).fetchone()
+    assert row["revision"] == 1
+    assert cipher().decrypt(row["token_cipher"].encode()).decode() == accepted
+
+
+@pytest.mark.parametrize("revoke", ["notifications", "device", "user", "session", "mobile_grant"])
+def test_registration_rechecks_revocation_and_preserves_existing_cipher(push_api, revoke):
+    api, _ = push_api
+    _, user = account()
+    phone = mobile(user)
+    headers = auth(phone)
+    assert api.put(PATH, headers=headers, json={"token": TOKEN, "revision": 0}).status_code == 200
+    with connection() as db:
+        stored = db.execute("SELECT * FROM mobile_push_tokens WHERE user_id=%s", (user["id"],)).fetchone()
+        if revoke == "notifications":
+            db.execute(
+                "UPDATE devices SET capabilities=array_remove(capabilities,'notifications') WHERE id=%s",
+                (stored["device_id"],),
+            )
+        elif revoke == "device":
+            db.execute("UPDATE devices SET revoked=true WHERE id=%s", (stored["device_id"],))
+        elif revoke == "user":
+            db.execute("UPDATE users SET active=false WHERE id=%s", (user["id"],))
+        elif revoke == "session":
+            db.execute(
+                "UPDATE sessions SET expires=now()-interval '1 second' WHERE token_hash=%s",
+                (digest(phone.cookies["lumen_session"]),),
+            )
+        else:
+            db.execute(
+                "UPDATE sessions SET mobile_id=NULL WHERE token_hash=%s",
+                (digest(phone.cookies["lumen_session"]),),
+            )
+    assert api.put(PATH, headers=headers, json={"token": "12345678" * 8, "revision": 1}).status_code in (
+        401,
+        403,
+    )
+    assert api.delete(PATH, headers=headers).status_code in (401, 403)
+    with connection() as db:
+        assert (
+            db.execute("SELECT * FROM mobile_push_tokens WHERE user_id=%s", (user["id"],)).fetchone()
+            == stored
+        )
+
+
+def test_another_phone_cannot_change_existing_registration(push_api):
+    api, _ = push_api
+    _, user = account()
+    first, second = mobile(user), mobile(user)
+    assert api.put(PATH, headers=auth(first), json={"token": TOKEN, "revision": 0}).status_code == 200
+    assert api.delete(PATH, headers=auth(second)).status_code == 200
+    assert api.get(PATH, headers=auth(first)).json() == {"available": True, "enabled": True, "revision": 1}
+    _, outsider = account()
+    assert api.get(PATH, headers=auth(mobile(outsider))).json()["revision"] == 0
+
+
+@pytest.mark.parametrize("header", ["Origin", "X-Lumen-CSRF"])
+def test_push_writes_require_same_origin_and_csrf(push_api, header):
+    api, _ = push_api
+    _, user = account()
+    headers = auth(mobile(user))
+    headers[header] = "invalid"
+    assert api.put(PATH, headers=headers, json={"token": TOKEN, "revision": 0}).status_code == 403
+    assert api.delete(PATH, headers=headers).status_code == 403
+    with connection() as db:
+        assert db.execute("SELECT count(*) n FROM mobile_push_tokens").fetchone()["n"] == 0
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "accepted",
+        "digest",
+        "invalid",
+        "deferred",
+        "read",
+        "archived",
+        "quiet",
+        "expired",
+        "revoked",
+        "capability",
+        "session",
+        "default",
+        "new_revision",
+    ],
+)
+def test_native_sender_with_real_database_and_local_http2(push_api, case):
+    api, _ = push_api
+    _, user = account()
+    phone = mobile(user)
+    assert api.put(PATH, headers=auth(phone), json={"token": TOKEN, "revision": 0}).status_code == 200
+    with connection() as db:
+        device = db.execute(
+            "SELECT device_id FROM mobile_push_tokens WHERE user_id=%s", (user["id"],)
+        ).fetchone()["device_id"]
+        notice = db.execute(
+            "INSERT INTO notifications(user_id,data_owner,title,body,kind,push_pending,push_after,push_mode,proactive) VALUES(%s,%s,'Private subject','Private message','result',true,now()-interval '1 second',%s,%s) RETURNING id",
+            (
+                user["id"],
+                user["data_owner"],
+                "digest" if case == "digest" else "immediate",
+                case == "default",
+            ),
+        ).fetchone()["id"]
+        if case in ("read", "archived"):
+            db.execute("UPDATE notifications SET " + case + "=true WHERE id=%s", (notice,))
+        elif case == "quiet":
+            db.execute("UPDATE notifications SET push_after=now()+interval '1 hour' WHERE id=%s", (notice,))
+        elif case == "expired":
+            db.execute("UPDATE notifications SET push_after=now()-interval '25 hours' WHERE id=%s", (notice,))
+        elif case == "revoked":
+            db.execute("UPDATE devices SET revoked=true WHERE id=%s", (device,))
+        elif case == "capability":
+            db.execute(
+                "UPDATE devices SET capabilities=array_remove(capabilities,'notifications') WHERE id=%s",
+                (device,),
+            )
+        elif case == "session":
+            db.execute(
+                "UPDATE sessions SET expires=now()-interval '1 second' WHERE token_hash=%s",
+                (digest(phone.cookies["lumen_session"]),),
+            )
+        elif case == "digest":
+            db.execute(
+                "INSERT INTO notifications(user_id,data_owner,title,body,kind,push_pending,push_after,push_mode) SELECT user_id,data_owner,'Private second subject','Private second message',kind,true,push_after,push_mode FROM notifications WHERE id=%s",
+                (notice,),
+            )
+    run_native("database_delivery_contract", user=user["id"], device=device, notice=notice, case=case)
+
+
+def run_native(name, **values):
+    root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        [
+            "cargo",
+            "test",
+            "--locked",
+            "--quiet",
+            "--manifest-path",
+            str(root / "rust/Cargo.toml"),
+            "--lib",
+            "push_background::tests::" + name,
+            "--",
+            "--ignored",
+            "--exact",
+            "--nocapture",
+        ],
+        env={
+            **os.environ,
+            "LUMEN_DATABASE_URL": rust_test_database_url(),
+            **{"LUMEN_TEST_PUSH_" + key.upper(): str(value) for key, value in values.items()},
+        },
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "1 passed" in result.stdout
+
+
+@pytest.mark.parametrize("kind", ["use", "unlock", "both"])
+@pytest.mark.parametrize("case", ["valid", "expired", "version", "capability"])
+def test_native_vault_hints_are_bounded_and_recheck_authority(
+    push_api, vault_storage, private_key, monkeypatch, kind, case
+):
+    from test_vault_catalogue import setup, request
+
+    api, _ = push_api
+    owner, user, version, entry = setup(monkeypatch)
+    if kind in ("use", "both"):
+        identity = request(user, entry)["id"]
+    else:
+        identity = uuid4()
+    if kind in ("unlock", "both"):
+        # No token exists until after the legacy creation call; it cannot send a real hint.
+        response = owner.post(
+            "/api/vault/unlock-requests",
+            json={
+                "id": str(identity),
+                "version_id": version["version_id"],
+                "public_key": encoded(private_key.public_key()),
+            },
+        )
+        assert response.status_code == 200, response.text
+    phone = mobile(user)
+    assert api.put(PATH, headers=auth(phone), json={"token": TOKEN, "revision": 0}).status_code == 200
+    with connection() as db:
+        if case == "expired":
+            tables = (
+                ["vault_use_requests", "vault_unlock_requests"]
+                if kind == "both"
+                else ["vault_use_requests" if kind == "use" else "vault_unlock_requests"]
+            )
+            for table in tables:
+                db.execute(
+                    "UPDATE " + table + " SET expires=now()-interval '1 second' WHERE id=%s", (identity,)
+                )
+        elif case == "version":
+            db.execute("UPDATE vault_versions SET current=false WHERE user_id=%s", (user["id"],))
+        elif case == "capability":
+            db.execute(
+                "UPDATE devices SET capabilities=array_remove(capabilities,'vault_sync') WHERE user_id=%s",
+                (user["id"],),
+            )
+    run_native("vault_hint_contract", user=user["id"], identity=identity, kind=kind, case=case)
+
+
+def test_native_sender_leader_and_shutdown_use_existing_lock(isolated_database, push_settings):
+    run_native("leader_contract")

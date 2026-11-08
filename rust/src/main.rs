@@ -130,6 +130,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
         None => Router::new().route("/readyz", get(|| async { StatusCode::NO_CONTENT })),
     };
     let (stop, stopped) = oneshot::channel();
+    let (push_stop, push_stopped) = oneshot::channel();
+    let push = database.as_ref().map(|db| {
+        tokio::spawn(lumen_backend::push_background::run(
+            db.clone(),
+            push_stopped,
+        ))
+    });
     let serving = axum::serve(listener, router)
         .with_graceful_shutdown(async {
             let _ = stopped.await;
@@ -143,8 +150,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
         _ = interrupt.recv() => {},
     }
     let _ = stop.send(());
+    let _ = push_stop.send(());
     tokio::time::timeout(Duration::from_secs(10), async {
         (&mut serving).await?;
+        if let Some(push) = push {
+            push.await.map_err(std::io::Error::other)?;
+        }
         if let Some(database) = database {
             database.close().await;
         }

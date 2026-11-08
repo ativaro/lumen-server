@@ -1,0 +1,241 @@
+use super::*;
+use std::{env, sync::Arc};
+
+#[tokio::test]
+#[ignore = "Requires the existing isolated PostgreSQL runner and synthetic push fixture"]
+async fn database_delivery_contract() {
+    let user: Uuid = env::var("LUMEN_TEST_PUSH_USER").unwrap().parse().unwrap();
+    let device: Uuid = env::var("LUMEN_TEST_PUSH_DEVICE").unwrap().parse().unwrap();
+    let id: i64 = env::var("LUMEN_TEST_PUSH_NOTICE").unwrap().parse().unwrap();
+    let case = env::var("LUMEN_TEST_PUSH_CASE").unwrap();
+    let db = Database::connect(
+        &env::var("LUMEN_DATABASE_URL").unwrap(),
+        "http://testserver",
+    )
+    .await
+    .unwrap();
+    let status = match case.as_str() {
+        "invalid" => 410,
+        "deferred" => 503,
+        _ => 200,
+    };
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let (mut transport, mut captured, server) = crate::push_provider::testing_transport(
+        status,
+        "{}",
+        (case == "new_revision").then(|| gate.clone()),
+    )
+    .await;
+    if case == "new_revision" {
+        let sending = notify(&db, &mut transport, user, id);
+        tokio::pin!(sending);
+        tokio::select! {
+            request=captured.recv()=>{assert!(request.is_some());},
+            result=&mut sending=>panic!("Sender finished before the controlled provider reply: {}",result.is_ok()),
+        }
+        let mut tx = db.mcp_actor(user).await.unwrap();
+        sqlx::query("UPDATE notifications SET body='Newer result',push_after=clock_timestamp()+interval '1 hour' WHERE id=$1").bind(id).execute(tx.connection()).await.unwrap();
+        tx.commit().await.unwrap();
+        gate.notify_one();
+        sending.await.ok().unwrap();
+    } else {
+        notify(&db, &mut transport, user, id).await.ok().unwrap();
+        let sent = matches!(
+            case.as_str(),
+            "accepted" | "digest" | "invalid" | "deferred"
+        );
+        if sent {
+            let (headers, _, body) = captured.try_recv().unwrap();
+            let payload: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(payload["lumen_notification_id"], id.to_string());
+            assert!(!String::from_utf8(body).unwrap().contains("Private"));
+            if case == "digest" {
+                assert!(
+                    headers["apns-collapse-id"]
+                        .to_str()
+                        .unwrap()
+                        .starts_with("lumen-digest-")
+                );
+            }
+        } else {
+            assert!(captured.try_recv().is_err());
+        }
+    }
+    let mut tx = db.mcp_actor(user).await.unwrap();
+    let pending: bool = sqlx::query_scalar("SELECT push_pending FROM notifications WHERE id=$1")
+        .bind(id)
+        .fetch_one(tx.connection())
+        .await
+        .unwrap();
+    assert_eq!(pending, !matches!(case.as_str(), "accepted" | "digest"));
+    let cipher: Option<String> =
+        sqlx::query_scalar("SELECT token_cipher FROM mobile_push_tokens WHERE device_id=$1")
+            .bind(device)
+            .fetch_one(tx.connection())
+            .await
+            .unwrap();
+    assert_eq!(cipher.is_none(), case == "invalid");
+    if case == "digest" {
+        let total: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM notifications WHERE push_pending")
+                .fetch_one(tx.connection())
+                .await
+                .unwrap();
+        assert_eq!(total, 0);
+    }
+    tx.commit().await.unwrap();
+    notify(&db, &mut transport, user, id).await.ok().unwrap();
+    assert!(
+        captured.try_recv().is_err(),
+        "A completed, invalid or backed-off send must not repeat"
+    );
+    server.abort();
+    db.close().await;
+}
+
+#[tokio::test]
+#[ignore = "Requires the existing isolated PostgreSQL runner and synthetic push fixture"]
+async fn vault_hint_contract() {
+    let user: Uuid = env::var("LUMEN_TEST_PUSH_USER").unwrap().parse().unwrap();
+    let id: Uuid = env::var("LUMEN_TEST_PUSH_IDENTITY")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let kind = env::var("LUMEN_TEST_PUSH_KIND").unwrap();
+    let case = env::var("LUMEN_TEST_PUSH_CASE").unwrap();
+    let db = Database::connect(
+        &env::var("LUMEN_DATABASE_URL").unwrap(),
+        "http://testserver",
+    )
+    .await
+    .unwrap();
+    let (transport, mut captured, server) =
+        crate::push_provider::testing_transport(200, "", None).await;
+    let mut sender = Sender {
+        transport,
+        ..Default::default()
+    };
+    for _ in 0..3 {
+        sender.poll(&db).await.ok().unwrap();
+    }
+    if case == "valid" {
+        let kinds = if kind == "both" {
+            vec!["unlock", "use"]
+        } else {
+            vec![kind.as_str()]
+        };
+        for kind in kinds {
+            let (_, _, body) = captured.try_recv().unwrap();
+            let payload: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(
+                payload[format!("lumen_vault_{kind}_request")],
+                id.to_string()
+            );
+            assert!(!String::from_utf8(body).unwrap().contains("Synthetic API"));
+            assert!(sender.sent.contains_key(&(id, kind.to_owned())));
+        }
+        if kind == "both" {
+            let next = db.push_vault_candidates(id, "unlock").await.unwrap();
+            assert_eq!(next.len(), 1);
+            assert_eq!(next[0].0, id);
+            assert_eq!(next[0].2, "use");
+        }
+    }
+    assert!(captured.try_recv().is_err());
+    let mut tx = db.mcp_actor(user).await.unwrap();
+    let query = if kind == "use" {
+        "SELECT state FROM vault_use_requests WHERE id=$1"
+    } else {
+        "SELECT state FROM vault_unlock_requests WHERE id=$1"
+    };
+    let state: String = sqlx::query_scalar(query)
+        .bind(id)
+        .fetch_one(tx.connection())
+        .await
+        .unwrap();
+    assert_eq!(state, "pending");
+    tx.commit().await.unwrap();
+    server.abort();
+    db.close().await;
+}
+
+#[tokio::test]
+#[ignore = "Requires the existing isolated PostgreSQL runner and synthetic push fixture"]
+async fn leader_contract() {
+    let db = Database::connect(
+        &env::var("LUMEN_DATABASE_URL").unwrap(),
+        "http://testserver",
+    )
+    .await
+    .unwrap();
+    let (p1, mut a) = db.push_listener().await.unwrap();
+    let (p2, mut b) = db.push_listener().await.unwrap();
+    let query = "SELECT pg_try_advisory_lock(hashtextextended('lumen-vault-use-push',0))";
+    assert!(
+        sqlx::query_scalar::<_, bool>(query)
+            .fetch_one(&mut a)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !sqlx::query_scalar::<_, bool>(query)
+            .fetch_one(&mut b)
+            .await
+            .unwrap()
+    );
+    sqlx::query("SELECT pg_advisory_unlock_all()")
+        .execute(&mut a)
+        .await
+        .unwrap();
+    assert!(
+        sqlx::query_scalar::<_, bool>(query)
+            .fetch_one(&mut b)
+            .await
+            .unwrap()
+    );
+    sqlx::query("SELECT pg_advisory_unlock_all()")
+        .execute(&mut b)
+        .await
+        .unwrap();
+    let (stop, stopped) = oneshot::channel();
+    let task = tokio::spawn(run(db.clone(), stopped));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        if !sqlx::query_scalar::<_, bool>(query)
+            .fetch_one(&mut a)
+            .await
+            .unwrap()
+        {
+            break;
+        }
+        sqlx::query("SELECT pg_advisory_unlock_all()")
+            .execute(&mut a)
+            .await
+            .unwrap();
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "Native sender never acquired its leader lease"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(3), task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        sqlx::query_scalar::<_, bool>(query)
+            .fetch_one(&mut a)
+            .await
+            .unwrap()
+    );
+    sqlx::query("SELECT pg_advisory_unlock_all()")
+        .execute(&mut a)
+        .await
+        .unwrap();
+    drop(a);
+    drop(b);
+    p1.close().await;
+    p2.close().await;
+    db.close().await;
+}

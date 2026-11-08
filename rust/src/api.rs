@@ -59,6 +59,13 @@ pub fn router(database: Database) -> Router {
     Router::new()
         .route("/readyz", get(ready))
         .route(
+            "/api/mobile/push",
+            get(crate::mobile_push::status)
+                .put(crate::mobile_push::register)
+                .delete(crate::mobile_push::unregister)
+                .head(not_allowed),
+        )
+        .route(
             "/api/routines",
             get(crate::routines::list)
                 .post(crate::routines::create)

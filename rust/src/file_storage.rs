@@ -96,13 +96,18 @@ pub(crate) fn config(cipher: Option<&str>) -> Result<Value, ApiError> {
     let Some(cipher) = cipher.filter(|s| !s.is_empty()) else {
         return Ok(serde_json::json!({}));
     };
+    let plain = decrypt_secret(cipher)?;
+    serde_json::from_slice(&plain).map_err(|_| UNAVAILABLE)
+}
+
+pub(crate) fn decrypt_secret(cipher: &str) -> Result<zeroize::Zeroizing<Vec<u8>>, ApiError> {
     let key =
         base64::engine::general_purpose::URL_SAFE.encode(Sha256::digest(secret()?.as_bytes()));
     let plain = fernet::Fernet::new(&key)
         .ok_or(UNAVAILABLE)?
         .decrypt(cipher)
         .map_err(|_| UNAVAILABLE)?;
-    serde_json::from_slice(&plain).map_err(|_| UNAVAILABLE)
+    Ok(zeroize::Zeroizing::new(plain))
 }
 
 pub(crate) fn encrypt_config(raw: &[u8]) -> Result<String, ApiError> {
