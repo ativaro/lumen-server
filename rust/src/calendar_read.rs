@@ -1,0 +1,336 @@
+//! Calendar reads share one authorization fence with source observations.
+use crate::{
+    access::{Database, RequestTransaction, Scope},
+    api::{ApiError, invalid},
+    calendar_recurrence,
+};
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+    http::{HeaderMap, Method, StatusCode, Uri},
+};
+use jiff::{civil::Date, tz::TimeZone};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use sqlx::types::Json as SqlJson;
+use uuid::Uuid;
+
+pub(crate) async fn guard(tx: &mut RequestTransaction, id: Uuid) -> Result<(), ApiError> {
+    sqlx::query("SELECT lumen_lock_inbox_task($1)")
+        .bind(crate::task_read::device(tx))
+        .execute(tx.connection())
+        .await
+        .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
+    sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))")
+        .bind(format!("shared-calendar:{id}"))
+        .execute(tx.connection())
+        .await?;
+    let role:Option<String>=sqlx::query_scalar("SELECT CASE WHEN owner_id=lumen_uid() THEN 'owner' ELSE lumen_calendar_role(id) END FROM inbox_calendars WHERE id=$1 AND NOT archived").bind(id).fetch_optional(tx.connection()).await?;
+    match role.as_deref() {
+        Some("owner" | "editor" | "reader") => Ok(()),
+        Some("invited") => Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Bitte die Kalendereinladung zuerst annehmen.",
+        )),
+        _ => Err(ApiError(StatusCode::NOT_FOUND, "Kalender nicht verfügbar.")),
+    }
+}
+
+fn public(row: &Value, payload: &Value, actor: Uuid) -> Result<Value, ApiError> {
+    let mut result = payload
+        .as_object()
+        .ok_or_else(invalid)?
+        .iter()
+        .filter(|(k, _)| !k.starts_with('_'))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect::<serde_json::Map<_, _>>();
+    let creator = row["creator_id"] == json!(actor);
+    result.insert("can_invite".into(), json!(creator));
+    if !creator {
+        result.remove("source_id");
+    }
+    if let Some(responses) = payload["_responses"].as_object().filter(|r| !r.is_empty()) {
+        let mut entries = responses.iter().collect::<Vec<_>>();
+        entries.sort_by(|(a, _), (b, _)| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+        result.insert(
+            "responses".into(),
+            json!(
+                entries
+                    .into_iter()
+                    .map(
+                        |(email, value)| json!({"email":email,"status":value["response"]["status"]})
+                    )
+                    .collect::<Vec<_>>()
+            ),
+        );
+    }
+    if payload["_invitation"]
+        .as_object()
+        .is_some_and(|v| !v.is_empty())
+    {
+        result.insert(
+            "invitation".into(),
+            ["uid", "organizer", "sequence", "method"]
+                .into_iter()
+                .map(|k| (k.into(), payload["_invitation"][k].clone()))
+                .collect::<serde_json::Map<_, _>>()
+                .into(),
+        );
+    }
+    if payload["_series_parent"]
+        .as_str()
+        .is_some_and(|v| !v.is_empty())
+    {
+        result.insert("series_parent".into(), payload["_series_parent"].clone());
+    }
+    for key in ["id", "calendar_id", "revision", "created", "updated"] {
+        result.insert(key.into(), row[key].clone());
+    }
+    Ok(result.into())
+}
+
+fn occurrences(
+    row: &Value,
+    actor: Uuid,
+    start: Date,
+    end: Date,
+    zone: &TimeZone,
+) -> Result<Vec<Value>, ApiError> {
+    let spec = &row["payload"];
+    let event = public(row, spec, actor)?;
+    let mut result = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut push = |payload: &Value,
+                    instance: Value,
+                    exception: Option<(&str, &Value)>|
+     -> Result<(), ApiError> {
+        let mut value = public(row, payload, actor)?;
+        value
+            .as_object_mut()
+            .ok_or_else(invalid)?
+            .extend(instance.as_object().ok_or_else(invalid)?.clone());
+        if spec["repeat"].as_str().unwrap_or("none") != "none" {
+            value["series_start"] = event["start"].clone();
+            value["series_end"] = event["end"].clone();
+        }
+        value["is_exception"] = json!(exception.is_some());
+        if let Some((key, change)) = exception {
+            let seq = change["sequence"].as_i64().ok_or_else(invalid)?;
+            value["occurrence_key"] = json!(key);
+            value["series_sequence"] = json!(seq);
+            value["series_remaining"] = json!(
+                spec["recurrence"]["count"]
+                    .as_i64()
+                    .map(|count| count - seq + 1)
+            );
+            value["repeat"] = spec["repeat"].clone();
+            value["recurrence"] = spec["recurrence"].clone();
+        }
+        result.push(value);
+        if result.len() > 1000 {
+            return Err(too_large());
+        }
+        Ok(())
+    };
+    for instance in calendar_recurrence::expanded(spec, start, end, zone)? {
+        let key = instance["occurrence_key"]
+            .as_str()
+            .ok_or_else(invalid)?
+            .to_owned();
+        seen.insert(key.clone());
+        if let Some(change) = spec["_exceptions"].get(&key) {
+            if change["cancelled"] != true {
+                for replacement in
+                    calendar_recurrence::expanded(&change["event"], start, end, zone)?
+                {
+                    push(&change["event"], replacement, Some((&key, change)))?;
+                }
+            }
+        } else {
+            push(spec, instance, None)?;
+        }
+    }
+    // An exception moved into this window need not have its original date inside the window.
+    if let Some(exceptions) = spec["_exceptions"].as_object() {
+        for (key, change) in exceptions {
+            if !seen.contains(key) && change["cancelled"] != true {
+                for replacement in
+                    calendar_recurrence::expanded(&change["event"], start, end, zone)?
+                {
+                    push(&change["event"], replacement, Some((key, change)))?;
+                }
+            }
+        }
+    }
+    result.sort_by(|a, b| a["start"].as_str().cmp(&b["start"].as_str()));
+    Ok(result)
+}
+
+fn too_large() -> ApiError {
+    ApiError(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "Diese Serie enthält zu viel Inhalt. Bitte einen kürzeren Zeitraum wählen.",
+    )
+}
+
+pub(crate) async fn read(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    start: Date,
+    end: Date,
+    after: Option<Uuid>,
+    zone: &TimeZone,
+) -> Result<Value, ApiError> {
+    let (lower, upper) = calendar_recurrence::window(start, end, zone)?;
+    guard(tx, id).await?;
+    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'calendar_id',calendar_id,'creator_id',creator_id,'revision',revision,'created',created,'updated',updated,'payload',payload) FROM inbox_calendar_events WHERE calendar_id=$1 AND ((starts_at<$2::text::timestamptz AND (ends_at>$3::text::timestamptz OR payload->>'repeat' IN ('daily','weekly','monthly','yearly'))) OR COALESCE(payload->'_exceptions','{}'::jsonb)<>'{}'::jsonb) AND NOT coalesce((payload->>'_trashed')::boolean,false) AND NOT coalesce((payload->>'_closed')::boolean,false) AND ($4::uuid IS NULL OR id>$4) ORDER BY id LIMIT 201")
+        .bind(id).bind(upper.to_string()).bind(lower.to_string()).bind(after).fetch_all(tx.connection()).await?;
+    let mut items = Vec::new();
+    let mut size = 0;
+    let mut last = None;
+    for row in rows.iter().take(200) {
+        let row = crate::drive::public_row(row.clone());
+        let instances = match occurrences(&row, tx.session.id, start, end, zone) {
+            Err(e) if e.0 == StatusCode::PAYLOAD_TOO_LARGE && last.is_some() => {
+                return Ok(json!({"items":items,"next":last}));
+            }
+            other => other?,
+        };
+        let added = crate::file_upload::python_json(&json!(instances))
+            .chars()
+            .map(|c| if c.is_ascii() { 1 } else { c.len_utf16() * 6 })
+            .sum::<usize>();
+        if items.len() + instances.len() > 1000 || size + added > 4 * 1024 * 1024 {
+            if last.is_none() {
+                return Err(too_large());
+            }
+            return Ok(json!({"items":items,"next":last}));
+        }
+        size += added;
+        items.extend(instances);
+        last = row["id"].as_str().map(str::to_owned);
+    }
+    Ok(json!({"items":items,"next":if rows.len()>200{last}else{None}}))
+}
+
+pub(crate) async fn snapshot(
+    tx: &mut RequestTransaction,
+    selection: &Value,
+) -> Result<Value, ApiError> {
+    let id = selection["calendar_id"]
+        .as_str()
+        .and_then(|s| s.parse::<Uuid>().ok())
+        .ok_or_else(invalid)?;
+    let start = selection["start"]
+        .as_str()
+        .and_then(|s| s.parse::<Date>().ok())
+        .ok_or_else(invalid)?;
+    let end = selection["end"]
+        .as_str()
+        .and_then(|s| s.parse::<Date>().ok())
+        .ok_or_else(invalid)?;
+    let page = read(tx, id, start, end, None, &TimeZone::UTC).await?;
+    if !page["next"].is_null() {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Der Kalenderzeitraum enthält zu viele Termine. Bitte die Auswahl verkleinern.",
+        ));
+    }
+    let mut entries = page["items"]
+        .as_array()
+        .ok_or_else(invalid)?
+        .iter()
+        .map(|item| {
+            let mut entry = ["id", "title", "start", "end", "description", "location"]
+                .into_iter()
+                .map(|k| (k.to_owned(), item[k].clone()))
+                .collect::<serde_json::Map<_, _>>();
+            let mut attendees = item["attendees"].as_array().cloned().unwrap_or_default();
+            attendees.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+            let mut responses = item["responses"].as_array().cloned().unwrap_or_default();
+            responses.sort_by(|a, b| {
+                a["email"]
+                    .as_str()
+                    .cmp(&b["email"].as_str())
+                    .then_with(|| a["status"].as_str().cmp(&b["status"].as_str()))
+            });
+            entry.insert("attendees".into(), json!(attendees));
+            entry.insert("responses".into(), json!(responses));
+            entry.insert(
+                "invitation".into(),
+                ["uid", "organizer", "method"]
+                    .into_iter()
+                    .filter(|k| item["invitation"].get(k).is_some())
+                    .map(|k| (k.to_owned(), item["invitation"][k].clone()))
+                    .collect::<serde_json::Map<_, _>>()
+                    .into(),
+            );
+            Value::Object(entry)
+        })
+        .collect::<Vec<_>>();
+    entries.sort_by(|a, b| {
+        a["id"]
+            .as_str()
+            .cmp(&b["id"].as_str())
+            .then_with(|| a["start"].as_str().cmp(&b["start"].as_str()))
+    });
+    let ids = entries
+        .iter()
+        .filter_map(|v| v["id"].as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    let body = crate::file_upload::python_json(&json!(entries));
+    let digest = Sha256::digest(body.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    let anchor = Uuid::new_v5(
+        &Uuid::NAMESPACE_URL,
+        format!("lumen:project-watch:{selection}").as_bytes(),
+    );
+    Ok(json!({"id":anchor,"sha256":digest,"entries":ids}))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Window {
+    start: String,
+    end: String,
+    after: Option<Uuid>,
+    #[serde(default = "utc")]
+    timezone: String,
+}
+fn utc() -> String {
+    "UTC".into()
+}
+pub(crate) async fn events(
+    State(db): State<Database>,
+    Path(id): Path<Uuid>,
+    Query(input): Query<Window>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Result<Json<Value>, ApiError> {
+    crate::api::reject_retired_scope(&uri)?;
+    let mut tx = db
+        .begin(&headers, &Method::GET, Scope::Area("inbox"))
+        .await?;
+    if input.timezone.len() > 100 {
+        return Err(invalid());
+    }
+    let zone = TimeZone::get(&input.timezone).map_err(|_| {
+        ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Ungültige Anzeigezeitzone.",
+        )
+    })?;
+    let value = read(
+        &mut tx,
+        id,
+        input.start.parse().map_err(|_| invalid())?,
+        input.end.parse().map_err(|_| invalid())?,
+        input.after,
+        &zone,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(value))
+}

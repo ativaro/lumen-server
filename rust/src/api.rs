@@ -59,6 +59,10 @@ pub fn router(database: Database) -> Router {
     Router::new()
         .route("/readyz", get(ready))
         .route(
+            "/api/calendar/local/{identity}/events",
+            get(crate::calendar_read::events).head(not_allowed),
+        )
+        .route(
             "/api/project-collections",
             get(crate::project_collections::list)
                 .post(crate::project_collections::create)

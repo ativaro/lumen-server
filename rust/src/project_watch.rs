@@ -325,6 +325,7 @@ async fn selected_sources(
         ));
     }
     let mut external = vec![];
+    let mut calendars = std::collections::HashSet::new();
     for selection in config.source_ids.iter().filter(|v| v.is_object()) {
         if !allowed(if selection["kind"] == "mcp" {
             "services"
@@ -337,6 +338,19 @@ async fn selected_sources(
             ));
         }
         match selection["kind"].as_str() {
+            Some("calendar") => {
+                if !calendars.insert(selection["calendar_id"].clone()) {
+                    return Err(ApiError(
+                        StatusCode::CONFLICT,
+                        "Bitte je Kalender einen zusammenhängenden Beobachtungszeitraum wählen.",
+                    ));
+                }
+                if control_only {
+                    control_external(tx, project, selection).await?;
+                } else {
+                    external.push(crate::calendar_read::snapshot(tx, selection).await?);
+                }
+            }
             Some("inbox_task") => {
                 let id = selection["task_id"]
                     .as_str()
@@ -365,7 +379,7 @@ async fn selected_sources(
                 );
                 external.push(json!({"id":key,"task_id":id,"revision":revision,"sha256":sha256}));
             }
-            Some("calendar" | "inbox" | "mcp") if control_only => {
+            Some("inbox" | "mcp") if control_only => {
                 control_external(tx, project, selection).await?;
             }
             _ => return Err(missing()),
@@ -671,26 +685,7 @@ async fn control_external(
     .ok_or_else(invalid)?;
     match selection["kind"].as_str() {
         Some("calendar") => {
-            sqlx::query("SELECT lumen_lock_inbox_task($1)")
-                .bind(crate::task_read::device(tx))
-                .execute(tx.connection())
-                .await
-                .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
-            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-                .bind(format!("shared-calendar:{id}"))
-                .execute(tx.connection())
-                .await?;
-            let role:Option<String>=sqlx::query_scalar("SELECT CASE WHEN owner_id=lumen_uid() THEN 'owner' ELSE lumen_calendar_role(id) END FROM inbox_calendars WHERE id=$1 AND NOT archived").bind(id).fetch_optional(tx.connection()).await?;
-            match role.as_deref() {
-                Some("owner" | "editor" | "reader") => (),
-                Some("invited") => {
-                    return Err(ApiError(
-                        StatusCode::FORBIDDEN,
-                        "Bitte die Kalendereinladung zuerst annehmen.",
-                    ));
-                }
-                _ => return Err(ApiError(StatusCode::NOT_FOUND, "Kalender nicht verfügbar.")),
-            }
+            crate::calendar_read::guard(tx, id).await?;
         }
         Some("inbox") => {
             sqlx::query("SELECT lumen_lock_inbox_task($1)")
