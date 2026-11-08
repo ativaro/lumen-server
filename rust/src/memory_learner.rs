@@ -450,6 +450,16 @@ async fn store(
 }
 
 async fn execute(db: &Database, input: &Input) -> Result<Value, ApiError> {
+    if input.operation == "finish" {
+        let state = input
+            .arguments
+            .as_str()
+            .filter(|s| matches!(*s, "completed" | "failed"))
+            .ok_or_else(invalid)?;
+        db.settle_learning(input.task, input.generation, state)
+            .await?;
+        return Ok(json!({"ok":true}));
+    }
     if input.operation == "prepare" {
         return prepare(db, input).await;
     }
@@ -461,15 +471,6 @@ async fn execute(db: &Database, input: &Input) -> Result<Value, ApiError> {
                 serde_json::from_value(input.arguments.clone()).map_err(|_| invalid())?;
             verify(&mut tx, &task, &proof).await?;
             json!({"active":true})
-        }
-        "finish" => {
-            let state = input
-                .arguments
-                .as_str()
-                .filter(|s| matches!(*s, "completed" | "failed"))
-                .ok_or_else(invalid)?;
-            sqlx::query("UPDATE tasks SET memory_learning=$1 WHERE id=$2 AND generation=$3 AND memory_learning='running'").bind(state).bind(input.task).bind(input.generation).execute(tx.connection()).await?;
-            json!({"ok":true})
         }
         _ => return Err(invalid()),
     };

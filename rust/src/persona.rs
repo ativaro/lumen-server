@@ -100,7 +100,10 @@ async fn value(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
         .unwrap_or((json!({}), 0));
     Ok(json!({"profile":profile(&raw,false)?,"revision":revision}))
 }
-async fn mobile(tx: &mut RequestTransaction) -> Result<(), ApiError> {
+async fn account_access(tx: &mut RequestTransaction) -> Result<(), ApiError> {
+    if matches!(tx.session.device, Device::Desktop { .. }) {
+        return Err(crate::access::Error::Scope.into());
+    }
     if let Device::Mobile(id) = tx.session.device {
         sqlx::query("SELECT lumen_lock_mobile($1,'tasks')")
             .bind(id)
@@ -119,7 +122,7 @@ pub(crate) async fn read(
 ) -> Result<Json<Value>, ApiError> {
     crate::api::reject_retired_scope(&uri)?;
     let mut tx = db.begin(&headers, &Method::GET, Scope::Profile).await?;
-    mobile(&mut tx).await?;
+    account_access(&mut tx).await?;
     let mut result = value(&mut tx).await?;
     result["presets"] = catalog()["presets"].clone();
     result["fields"] = catalog()["fields"].clone();
@@ -157,7 +160,7 @@ pub(crate) async fn save(
         "Die Persona wurde inzwischen geändert. Lade den aktuellen Stand und vergleiche deine Änderungen."))?;
     let profile = profile(&body.profile, true)?;
     let mut tx = db.begin(&headers, &Method::PUT, Scope::Profile).await?;
-    mobile(&mut tx).await?;
+    account_access(&mut tx).await?;
     let actor = tx.session.id;
     let sql = if body.revision == 0 {
         "INSERT INTO persona_preferences(profile,user_id) SELECT $1,$2 WHERE $3=0 ON CONFLICT(user_id) DO NOTHING RETURNING profile,revision"

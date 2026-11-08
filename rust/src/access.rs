@@ -374,6 +374,20 @@ async fn reset(connection: &mut PgConnection) -> Result<(), sqlx::Error> {
 }
 
 impl Database {
+    /// Settle only the old learner's bookkeeping, even after its user/device was revoked.
+    pub(crate) async fn settle_learning(
+        &self,
+        task: Uuid,
+        generation: i32,
+        state: &str,
+    ) -> Result<(), Error> {
+        if generation < 1 || !matches!(state, "completed" | "failed") {
+            return Err(Error::Scope);
+        }
+        sqlx::query("UPDATE tasks SET memory_learning=$1 WHERE id=$2 AND generation=$3 AND kind IN ('assistant','memory_learning') AND memory_learning='running'")
+            .bind(state).bind(task).bind(generation).execute(&self.pool).await?;
+        Ok(())
+    }
     /// Settle only an already reserved action, including after its receiving device was revoked.
     pub(crate) async fn settle_service_call(
         &self,
