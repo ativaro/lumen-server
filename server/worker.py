@@ -507,30 +507,31 @@ def execute(task_id, generation=1):
             message = error.detail
         elif isinstance(error, RuntimeError):
             message = str(error)
-        with connection() as db:
-            failed = db.execute(
-                "UPDATE tasks SET state='failed',error=%s,updated=now() WHERE id=%s AND state='running' AND generation=%s RETURNING id",
-                (message[:300], task_id, generation),
-            ).fetchone()
-            if failed and task.get('inbox_notice'):
-                db.execute('UPDATE tasks SET dismissed=true,lease_until=NULL WHERE id=%s',(task_id,))
-            if failed and not task.get("photo_background") and not task.get("inbox_notice"):
-                from .notifications import observation_problem, publish
-                if task.get('watch_snapshot'):
-                    observation_problem(db, task, message[:300])
-                else:
+        if task.get('watch_snapshot'):
+            from .rust_tools import _run
+            _run('routines', dict(operation='fail', task=str(task_id), generation=generation,
+                error=message[:300].replace('\0', '\ufffd')), mode='routine-jobs')
+        else:
+            with connection() as db:
+                failed = db.execute(
+                    "UPDATE tasks SET state='failed',error=%s,updated=now() WHERE id=%s AND state='running' AND generation=%s RETURNING id",
+                    (message[:300], task_id, generation),
+                ).fetchone()
+                if failed and task.get('inbox_notice'):
+                    db.execute('UPDATE tasks SET dismissed=true,lease_until=NULL WHERE id=%s',(task_id,))
+                if failed and not task.get("photo_background") and not task.get("inbox_notice"):
+                    from .notifications import publish
                     publish(db, task['actor_id'], task['data_owner'], 'Lumen konnte den Auftrag nicht abschließen',
                             message[:300], kind='problem', key='task-problem:' + str(task_id), task_id=task_id,
                             origin={'kind':'task','id':str(task_id)}, attention=True)
-            if task.get("project_run") and not task.get("manual_run"):
-                db.execute(
-                    """UPDATE routines SET enabled=false,revision=revision+1,project_error=%s
-                    WHERE id=%s AND revision=%s AND EXISTS
-                    (SELECT 1 FROM tasks WHERE id=%s AND state='failed')""",
-                    (message[:300], task["routine_id"], task["routine_revision"], task_id),
-                )
-            event(db, task["data_owner"], "task.changed", {"id": str(task_id)})
-
+                if task.get("project_run") and not task.get("manual_run"):
+                    db.execute(
+                        """UPDATE routines SET enabled=false,revision=revision+1,project_error=%s
+                        WHERE id=%s AND revision=%s AND EXISTS
+                        (SELECT 1 FROM tasks WHERE id=%s AND state='failed')""",
+                        (message[:300], task["routine_id"], task["routine_revision"], task_id),
+                    )
+                event(db, task["data_owner"], "task.changed", {"id": str(task_id)})
     finally:
         if task["kind"] == "photo_edit":
             from .photo_edits import cleanup

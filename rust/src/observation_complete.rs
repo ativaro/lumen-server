@@ -285,3 +285,93 @@ async fn notification(
     }
     Ok(())
 }
+
+pub(crate) async fn fail(
+    db: &Database,
+    id: Uuid,
+    generation: i32,
+    message: &str,
+) -> Result<Value, ApiError> {
+    if message.chars().count() > 300 || message.contains('\0') {
+        return Err(invalid());
+    }
+    let _publication = crate::routine_jobs::PUBLICATIONS.lock().await;
+    let _gate = db.routine_gate().await?;
+    if let Some(failed) = db
+        .fail_inactive_observation(id, generation, message)
+        .await?
+    {
+        return Ok(json!({"failed":failed}));
+    }
+    let mut tx = db.task_context(id).await?;
+    let value:Option<Json<Value>>=sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t WHERE id=$1 AND actor_id=lumen_uid() AND generation=$2 AND kind='assistant' AND target='server' AND jsonb_typeof(watch_snapshot)='object' AND watch_snapshot!='{}'::jsonb FOR UPDATE")
+        .bind(id).bind(generation).fetch_optional(tx.connection()).await?;
+    let Some(Json(task)) = value else {
+        return Ok(json!({"failed":false}));
+    };
+    if task["state"] == "failed" {
+        return Ok(json!({"failed":true}));
+    }
+    if task["state"] != "running" {
+        return Ok(json!({"failed":false}));
+    }
+    tx.inherit_observation_origin(id, generation).await?;
+    sqlx::query("UPDATE tasks SET state='failed',error=$2,updated=now() WHERE id=$1")
+        .bind(id)
+        .bind(message)
+        .execute(tx.connection())
+        .await?;
+    if let Some(routine) = task["routine_id"].as_str() {
+        let occurrence = task["idempotency_key"]
+            .as_str()
+            .ok_or_else(invalid)?
+            .split(":retry:")
+            .next()
+            .ok_or_else(invalid)?;
+        let key = format!("watch-problem:{routine}:{}", digest(occurrence));
+        let previous: Option<(i64, String)> = sqlx::query_as(
+            "SELECT id,body FROM notifications WHERE user_id=$1 AND source_key=$2 FOR UPDATE",
+        )
+        .bind(tx.session.id)
+        .bind(&key)
+        .fetch_optional(tx.connection())
+        .await?;
+        let reference = json!({"kind":"task","id":id});
+        if let Some((notice, _)) = previous.filter(|(_, body)| body == message) {
+            sqlx::query("UPDATE notifications SET task_id=$2,origin=$3 WHERE id=$1")
+                .bind(notice)
+                .bind(id)
+                .bind(Json(reference))
+                .execute(tx.connection())
+                .await?;
+        } else {
+            use crate::notification_delivery::{self, Notice};
+            let prefs = notification_delivery::settings(&mut tx).await?;
+            notification_delivery::publish(
+                &mut tx,
+                Notice {
+                    task_id: Some(id),
+                    title: "Lumen konnte das Thema nicht prüfen",
+                    body: message,
+                    kind: "problem",
+                    key: &key,
+                    origin: reference,
+                    attention: true,
+                    proactive: false,
+                    visible: Timestamp::now(),
+                },
+                &prefs,
+            )
+            .await?;
+        }
+    }
+    crate::drive_edit::event(
+        &mut tx,
+        &crate::photo_publish::owner(&task)?,
+        "task.changed",
+        json!({"id":id}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(json!({"failed":true}))
+}

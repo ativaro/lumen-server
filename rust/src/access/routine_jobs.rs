@@ -5,12 +5,30 @@ use sqlx::types::Json;
 use uuid::Uuid;
 
 impl Database {
+    pub(crate) async fn fail_inactive_observation(
+        &self,
+        id: Uuid,
+        generation: i32,
+        message: &str,
+    ) -> Result<Option<bool>, Error> {
+        let mut tx = self.transaction().await?;
+        let state:Option<(bool,String)>=sqlx::query_as("SELECT u.active,t.state FROM tasks t JOIN users u ON u.id=t.actor_id WHERE t.id=$1 AND t.generation=$2 AND t.kind='assistant' AND t.target='server' AND jsonb_typeof(t.watch_snapshot)='object' AND t.watch_snapshot!='{}'::jsonb FOR SHARE OF u")
+            .bind(id).bind(generation).fetch_optional(&mut *tx).await?;
+        let Some((false, state)) = state else {
+            return Ok(None);
+        };
+        let changed=sqlx::query("UPDATE tasks SET state='failed',error=$3,updated=now() WHERE id=$1 AND generation=$2 AND state='running'")
+            .bind(id).bind(generation).bind(message).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(Some(changed.rows_affected() > 0 || state == "failed"))
+    }
+
     pub(crate) async fn observation_completion_seed(
         &self,
         id: Uuid,
         generation: i32,
     ) -> Result<Option<Value>, Error> {
-        let row: Option<Json<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('task',to_jsonb(t)||jsonb_build_object('lease_current',t.lease_until>clock_timestamp()),'routine',to_jsonb(r)) FROM tasks t JOIN routines r ON r.id=t.routine_id JOIN users u ON u.id=t.actor_id AND u.active WHERE t.id=$1 AND t.generation=$2 AND t.actor_id=r.user_id AND t.data_owner=r.data_owner AND t.kind='assistant' AND t.target='server' AND t.watch_snapshot IS NOT NULL AND r.watch_project AND lumen_data_actor_role(t.data_owner,t.actor_id) IN ('manager','editor')")
+        let row: Option<Json<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('task',to_jsonb(t)||jsonb_build_object('lease_current',t.lease_until>clock_timestamp()),'routine',to_jsonb(r)) FROM tasks t JOIN routines r ON r.id=t.routine_id JOIN users u ON u.id=t.actor_id AND u.active WHERE t.id=$1 AND t.generation=$2 AND t.actor_id=r.user_id AND t.data_owner=r.data_owner AND t.kind='assistant' AND t.target='server' AND jsonb_typeof(t.watch_snapshot)='object' AND t.watch_snapshot!='{}'::jsonb AND r.watch_project AND lumen_data_actor_role(t.data_owner,t.actor_id) IN ('manager','editor')")
             .bind(id).bind(generation).fetch_optional(&self.pool).await?;
         Ok(row.map(|v| v.0))
     }
@@ -67,7 +85,7 @@ impl RequestTransaction {
         if self.session.device != Device::Worker {
             return Err(Error::Scope);
         }
-        let value: Option<Json<Value>> = sqlx::query_scalar("SELECT coalesce(engine_trace->'automation_origin','[]'::jsonb) FROM tasks WHERE id=$1 AND generation=$2 AND actor_id=$3 AND watch_snapshot IS NOT NULL")
+        let value: Option<Json<Value>> = sqlx::query_scalar("SELECT coalesce(engine_trace->'automation_origin','[]'::jsonb) FROM tasks WHERE id=$1 AND generation=$2 AND actor_id=$3 AND jsonb_typeof(watch_snapshot)='object' AND watch_snapshot!='{}'::jsonb")
             .bind(id).bind(generation).bind(self.session.id).fetch_optional(self.connection()).await?;
         let origin: Vec<String> =
             serde_json::from_value(value.ok_or(Error::Scope)?.0).map_err(|_| Error::Scope)?;

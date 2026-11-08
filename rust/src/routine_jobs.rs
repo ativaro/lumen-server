@@ -55,13 +55,13 @@ pub(crate) async fn internal(
     if input.purpose != "routine-job" {
         return Err(denied());
     }
-    let completion = input.operation == "complete";
+    let completion = matches!(input.operation.as_str(), "complete" | "fail");
     let valid = match input.operation.as_str() {
         "tick" => input.id.is_none() && input.revision.is_none() && input.occurrence.is_none(),
         "probe" => {
             input.id.is_some() && input.revision.is_some_and(|r| r > 0) && input.now.is_none()
         }
-        "complete" => {
+        "complete" | "fail" => {
             input.id.is_none()
                 && input.revision.is_none()
                 && input.now.is_none()
@@ -100,11 +100,20 @@ pub(crate) async fn internal(
         struct Completion {
             result: String,
         }
-        Some(
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Failure {
+            error: String,
+        }
+        Some(if input.operation == "complete" {
             serde_json::from_slice::<Completion>(&body)
                 .map_err(|_| denied())?
-                .result,
-        )
+                .result
+        } else {
+            serde_json::from_slice::<Failure>(&body)
+                .map_err(|_| denied())?
+                .error
+        })
     } else {
         if !body.is_empty() {
             return Err(denied());
@@ -131,6 +140,15 @@ pub(crate) async fn internal(
                 return tick(&db, now).await.map(|count| json!({"queued":count}));
             }
             if let Some(result) = result {
+                if input.operation == "fail" {
+                    return crate::observation_complete::fail(
+                        &db,
+                        input.task.ok_or_else(invalid)?,
+                        input.generation.ok_or_else(invalid)?,
+                        &result,
+                    )
+                    .await;
+                }
                 return crate::observation_complete::complete(
                     &db,
                     input.task.ok_or_else(invalid)?,

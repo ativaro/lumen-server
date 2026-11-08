@@ -119,9 +119,10 @@ def _run(name, invocation, *, mode="tool"):
         import httpx
         path, purpose, timeout = ('routine-job', 'routine-job', 275) if mode == 'routine-jobs' else ('source-proposal', 'source-proposal', 40)
         payload = None
-        if mode == 'routine-jobs' and invocation.get('operation') == 'complete':
+        if mode == 'routine-jobs' and invocation.get('operation') in ('complete', 'fail'):
             invocation = dict(invocation)
-            payload = json.dumps({'result': invocation.pop('result')}).encode()
+            field = 'result' if invocation['operation'] == 'complete' else 'error'
+            payload = json.dumps({field: invocation.pop(field)}).encode()
             if len(payload) > 512 * 1024:
                 raise HTTPException(422, 'Das Beobachtungsergebnis ist zu groß.')
             invocation['content_sha256'] = hashlib.sha256(payload).hexdigest()

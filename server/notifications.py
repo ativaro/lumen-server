@@ -141,21 +141,6 @@ def proactive(db, task, evaluation, visible_after, summary=""):
     return identity
 
 
-def observation_problem(db, task, message):
-    import hashlib
-    occurrence = task['idempotency_key'].partition(':retry:')[0]
-    key = 'watch-problem:' + str(task['routine_id']) + ':' + hashlib.sha256(occurrence.encode()).hexdigest()
-    reference = {'kind': 'task', 'id': str(task['id'])}
-    existing = db.execute('SELECT id,body FROM notifications WHERE user_id=%s AND source_key=%s FOR UPDATE',
-                          (task['actor_id'], key)).fetchone()
-    if existing and existing['body'] == message:
-        db.execute('UPDATE notifications SET task_id=%s,origin=%s WHERE id=%s',
-                   (task['id'], Jsonb(reference), existing['id']))
-        return existing['id']
-    return publish(db, task['actor_id'], task['data_owner'], 'Lumen konnte das Thema nicht prüfen', message,
-                   kind='problem', key=key, task_id=task['id'], origin=reference, attention=True)
-
-
 class Reminder(BaseModel):
     model_config = ConfigDict(extra="forbid")
     title: str = Field(min_length=1, max_length=300)

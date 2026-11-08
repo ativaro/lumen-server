@@ -196,6 +196,7 @@ def test_late_database_failure_rolls_back_and_retry_reuses_artifact(probe):
 @pytest.mark.parametrize("role", [None, "reader"])
 def test_completion_cannot_outlive_project_membership(probe, role):
     from test_auth import account
+
     owner, _ = account()
     client, user, project, _, note, routine = setup_watch(owner=owner)
     identity = probe(routine)
@@ -218,4 +219,92 @@ def test_completion_cannot_outlive_project_membership(probe, role):
         complete(task, output(note))
     with connection() as db:
         assert db.execute("SELECT state FROM tasks WHERE id=%s", (identity,)).fetchone()["state"] == "running"
+        assert db.execute("SELECT count(*) n FROM notifications").fetchone()["n"] == 0
+
+
+def fail(task, message):
+    return _run(
+        "routines",
+        dict(operation="fail", task=str(task["id"]), generation=task["generation"], error=message),
+        mode="routine-jobs",
+    )
+
+
+def test_native_failure_commits_once_and_does_not_reopen_read_problem(probe):
+    _, _, _, _, routine, task = pending(probe)
+    assert fail(task, "Synthetic source failure.") == {"failed": True}
+    with connection() as db:
+        row = db.execute("SELECT id FROM notifications").fetchone()
+        assert row
+        db.execute("UPDATE notifications SET read=true WHERE id=%s", (row["id"],))
+        assert db.execute("SELECT state,error FROM tasks WHERE id=%s", (task["id"],)).fetchone() == dict(
+            state="failed", error="Synthetic source failure."
+        )
+    assert fail(task, "Synthetic source failure.") == {"failed": True}
+    retry = probe(routine)
+    with connection() as db:
+        next_task = db.execute(
+            "UPDATE tasks SET state='running',lease_until=now()+interval '1 minute' WHERE id=%s RETURNING *",
+            (retry,),
+        ).fetchone()
+    assert fail(next_task, "Synthetic source failure.") == {"failed": True}
+    with connection() as db:
+        rows = db.execute("SELECT id,read,task_id FROM notifications").fetchall()
+        assert len(rows) == 1 and rows[0]["read"] and rows[0]["task_id"] == next_task["id"]
+
+
+def test_failure_cannot_overwrite_completed_or_new_generation(probe):
+    _, _, _, note, _, task = pending(probe)
+    complete(task, output(note))
+    assert fail(task, "Late error.") == {"failed": False}
+    with connection() as db:
+        assert (
+            db.execute("SELECT state,error FROM tasks WHERE id=%s", (task["id"],)).fetchone()["state"]
+            == "completed"
+        )
+
+
+def test_failure_with_old_generation_cannot_touch_new_run(probe):
+    _, _, _, _, _, task = pending(probe)
+    with connection() as db:
+        db.execute("UPDATE tasks SET generation=generation+1 WHERE id=%s", (task["id"],))
+    assert fail(task, "Old generation failure.") == {"failed": False}
+    with connection() as db:
+        assert (
+            db.execute("SELECT state FROM tasks WHERE id=%s", (task["id"],)).fetchone()["state"] == "running"
+        )
+        assert db.execute("SELECT count(*) n FROM notifications").fetchone()["n"] == 0
+
+
+def test_disabled_account_stops_failed_job_without_notifying(probe):
+    _, user, _, _, _, task = pending(probe)
+    with connection() as db:
+        db.execute("UPDATE users SET active=false WHERE id=%s", (user["id"],))
+    assert fail(task, "Account stopped.") == {"failed": True}
+    assert fail(task, "Account stopped.") == {"failed": True}
+    with connection() as db:
+        assert (
+            db.execute("SELECT state FROM tasks WHERE id=%s", (task["id"],)).fetchone()["state"] == "failed"
+        )
+        assert db.execute("SELECT count(*) n FROM notifications").fetchone()["n"] == 0
+
+
+def test_failure_entry_does_not_change_an_ordinary_running_task(probe):
+    from test_auth import account
+    from uuid import uuid4
+
+    client, _ = account()
+    task = client.post(
+        "/api/tasks", json={"prompt": "Ordinary request", "idempotency_key": str(uuid4())}
+    ).json()
+    with connection() as db:
+        task = db.execute(
+            "UPDATE tasks SET state='running',lease_until=now()+interval '1 minute' WHERE id=%s RETURNING *",
+            (task["id"],),
+        ).fetchone()
+    assert fail(task, "Not an observation.") == {"failed": False}
+    with connection() as db:
+        assert (
+            db.execute("SELECT state FROM tasks WHERE id=%s", (task["id"],)).fetchone()["state"] == "running"
+        )
         assert db.execute("SELECT count(*) n FROM notifications").fetchone()["n"] == 0
