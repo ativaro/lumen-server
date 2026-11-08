@@ -30,6 +30,8 @@ def test_packaged_api_worker_uses_fixed_native_binary():
     task = running(client, user)
     args = {"name": "Packaged native tool"}
     call = receipt(task, "lumen_drive_create_folder", args)
+    expected_native=sorted(name for name,spec in tools.TOOLS.items() if spec['native'])
+    assert {'lumen_project_task_action','lumen_project_task_result'} <= set(expected_native)
     code = '''import json, os, sys
 from pathlib import Path
 from uuid import UUID
@@ -42,20 +44,18 @@ with connection() as db:
 proof = tools.invoke(task,'lumen_drive_create_folder',{'name':'Packaged native tool'},call)
 assert proof['id'] == str(call)
 assert tools.invoke(task,'lumen_drive_create_folder',{'name':'Packaged native tool'},call) == proof
-assert {name for name,spec in tools.TOOLS.items() if spec['native']} == {
-    'lumen_files_search','lumen_drive_search','lumen_files_read','lumen_files_versions',
-    'lumen_storage_usage','lumen_drive_folders','lumen_drive_create_folder','lumen_drive_pdf_export',
-    'lumen_drive_info','lumen_drive_edit','lumen_drive_copy'}
+assert sorted(name for name,spec in tools.TOOLS.items() if spec['native']) == json.loads(sys.argv[3])
 manifest=json.loads(Path('/app/lumen-photo-overlay.json').read_text())
 import hashlib
 assert all(hashlib.sha256((Path('/app')/p).read_bytes()).hexdigest()==h for p,h in manifest['files'].items())
+assert all(not (Path('/app')/p).exists() for p in manifest.get('removed',[]))
 print(proof['id'])'''
     environment = dict(os.environ, LUMEN_DATABASE_URL=rust_test_database_url())
     result = subprocess.run(["docker", "run", "--rm", "--network", "host", "--read-only", "--cpus", "2",
                              "--memory", "512m", "--memory-swap", "512m", "--pids-limit", "128", "--cap-drop", "ALL",
                              "--security-opt", "no-new-privileges", "--tmpfs", "/tmp:rw,size=16m", "-e", "LUMEN_DATABASE_URL",
                              "-e", "LUMEN_ORIGIN", "-e", "LUMEN_SECRET_KEY", "--entrypoint", "python", image, "-c", code,
-                             str(task['id']), str(call)], env=environment, text=True, capture_output=True, timeout=35)
+                             str(task['id']), str(call),json.dumps(expected_native)], env=environment, text=True, capture_output=True, timeout=35)
     assert result.returncode == 0, 'Installed dispatcher failed; no database diagnostics exposed'
     assert result.stdout.strip() == str(call)
     with connection(user['id']) as db:
