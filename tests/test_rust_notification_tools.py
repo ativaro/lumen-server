@@ -13,9 +13,8 @@ from test_auth import account
 pytestmark = pytest.mark.usefixtures("isolated_database", "drive_tools")
 
 
-def invoke(task, arguments):
-    return assistant_tools.invoke(task, "lumen_notification_send", arguments,
-                                  receipt(task, "lumen_notification_send", arguments))
+def invoke(task, arguments, name="lumen_notification_send", call_id=None):
+    return assistant_tools.invoke(task, name, arguments, call_id or receipt(task, name, arguments))
 
 
 def test_native_publication_updates_one_task_card_and_retains_read_state_on_retry():
@@ -84,3 +83,98 @@ def test_native_send_rejects_shared_conversation_disclosure():
     assert denied.value.status_code == 403
     with connection(user["id"]) as db:
         assert not db.execute("SELECT 1 FROM notifications").fetchone()
+
+
+def test_native_list_state_and_reminder_reuse_the_http_domain():
+    from datetime import datetime, timedelta, timezone
+    names = ("lumen_notifications_list", "lumen_notification_state", "lumen_notification_remind")
+    assert all(assistant_tools.TOOLS[name]["native"] for name in names)
+    owner, user = account()
+    task = running(owner, user)
+    message = invoke(task, {"kind": "result", "title": "Read me", "body": "One result"})
+    listed = invoke(task, {}, names[0])
+    assert listed["unread"] == 1 and listed["items"][0]["id"] == message["id"]
+    args = {"identity": message["id"], "revision": message["state_revision"], "read": True}
+    changed = invoke(task, args, names[1])
+    assert changed["read"] and invoke(task, args, names[1])["state_revision"] == changed["state_revision"]
+    due = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+    args = {"title": "Future reminder", "due": due}
+    call_id = receipt(task, names[2], args)
+    reminder = invoke(task, args, names[2], call_id)
+    assert invoke(task, args, names[2], call_id)["id"] == reminder["id"]
+    assert reminder["kind"] == "reminder" and reminder["snoozed_until"] is not None
+
+
+def test_native_mcp_reminder_and_snooze_need_only_notification_permission():
+    from datetime import datetime, timedelta, timezone
+    owner, user = account()
+    device = owner.post("/api/devices", json={"name": "Notifications only", "capabilities": ["notifications"]}).json()
+    marker = mcp.caller.set(token_user(device["token"]))
+    try:
+        key = str(uuid4())
+        due = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+        first = mcp.lumen_notification_remind("Remember this", due, key)
+        assert mcp.lumen_notification_remind("Changed retry", due, key)["id"] == first["id"]
+        listed = mcp.lumen_notifications_list()
+        assert listed["items"][0]["id"] == first["id"] and listed["unread"] == 0
+        changed = mcp.lumen_notification_state(first["id"], first["state_revision"], snoozed_until="now")
+        assert changed["snoozed_until"] is None
+        retry = mcp.lumen_notification_state(first["id"], first["state_revision"], snoozed_until="now")
+        assert retry["state_revision"] == changed["state_revision"]
+        assert mcp.lumen_notifications_list()["unread"] == 1
+        with connection() as db:
+            db.execute("UPDATE devices SET capabilities=ARRAY[]::text[] WHERE id=%s", (device["id"],))
+        for action in [lambda: mcp.lumen_notifications_list(),
+                       lambda: mcp.lumen_notification_state(first["id"], changed["state_revision"], read=True),
+                       lambda: mcp.lumen_notification_remind("Denied", due, str(uuid4()))]:
+            with pytest.raises(HTTPException) as denied:
+                action()
+            assert denied.value.status_code == 403
+    finally:
+        mcp.caller.reset(marker)
+
+
+def test_native_tool_page_is_ascending_bounded_and_private():
+    from server import notifications
+    owner, user = account()
+    _, other = account()
+    with connection(user["id"]) as db:
+        ids = [notifications.publish(db, user["id"], user["data_owner"], f"Message {i}") for i in range(105)]
+    with connection(other["id"]) as db:
+        notifications.publish(db, other["id"], other["data_owner"], "Foreign")
+    task = running(owner, user)
+    first = invoke(task, {}, "lumen_notifications_list")
+    assert [v["id"] for v in first["items"]] == ids[:100]
+    assert first["next"] == ids[99] and first["unread"] == 105
+    second = invoke(task, {"after": first["next"]}, "lumen_notifications_list")
+    assert [v["id"] for v in second["items"]] == ids[100:] and second["next"] is None
+    from server import rust_tools
+    bad_call = receipt(task, "lumen_notifications_list", {"after": -1})
+    with pytest.raises(HTTPException) as invalid:
+        rust_tools._run("lumen_notifications_list", dict(task=str(task["id"]), call=str(bad_call), generation=task["generation"]))
+    assert invalid.value.status_code == 422
+
+
+def test_native_state_does_not_accept_an_empty_change_or_approve_a_decision():
+    from server import notifications
+    owner, user = account()
+    task = running(owner, user)
+    with connection(user["id"]) as db:
+        notification = notifications.publish(db, user["id"], user["data_owner"], "Requires actual approval",
+                                             kind="decision", task_id=task["id"], origin={"kind": "task", "id": str(task["id"])})
+    for args in [{"identity": notification, "revision": 1},
+                 {"identity": notification, "revision": 1, "read": None},
+                 {"identity": notification, "revision": 1, "snoozed_until": "2035-01-01T12:00:00Z"}]:
+        with pytest.raises(HTTPException) as invalid:
+            invoke(task, args, "lumen_notification_state")
+        assert invalid.value.status_code == 422
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='waiting_approval' WHERE id=%s", (task["id"],))
+    device = owner.post("/api/devices", json={"name": "Reader", "capabilities": ["notifications"]}).json()
+    marker = mcp.caller.set(token_user(device["token"]))
+    try:
+        with pytest.raises(HTTPException) as denied:
+            mcp.lumen_notification_state(notification, 1, resolved=True)
+        assert denied.value.status_code == 409
+    finally:
+        mcp.caller.reset(marker)

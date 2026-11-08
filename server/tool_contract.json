@@ -3675,7 +3675,7 @@
       "private": true,
       "writes": true,
       "external": false,
-      "native": false,
+      "native": true,
       "description": "Schedule a personal Lumen reminder at an ISO 8601 timestamp with timezone. Ask for an unclear time; do not infer it.",
       "inputSchema": {
         "additionalProperties": false,
@@ -3745,7 +3745,7 @@
       "private": true,
       "writes": true,
       "external": false,
-      "native": false,
+      "native": true,
       "description": "Change your own notification. Read its current revision first. For snoozing, pass snoozed_until as an ISO 8601 timestamp with timezone within one year; pass 'now' to clear snoozing, omit to preserve it. Reuse the exact timestamp on retries. Does not change its task.",
       "inputSchema": {
         "additionalProperties": false,
@@ -3823,7 +3823,7 @@
       "private": true,
       "writes": false,
       "external": false,
-      "native": false,
+      "native": true,
       "description": "Read your Lumen notifications and their read/archive/snooze state. No other applications' desktop notifications.",
       "inputSchema": {
         "additionalProperties": false,

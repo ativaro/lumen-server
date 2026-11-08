@@ -69,6 +69,16 @@ pub(crate) async fn remind(
         "notifications",
     )
     .await?;
+    let mut tx = crate::notification_preferences::begin(&db, &headers, &method, &uri).await?;
+    let result = remind_value(&mut tx, value).await?;
+    tx.commit().await?;
+    Ok(Json(result))
+}
+
+pub(crate) async fn remind_value(
+    tx: &mut RequestTransaction,
+    value: Value,
+) -> Result<Value, ApiError> {
     let body: Reminder = serde_json::from_value(value).map_err(|_| invalid())?;
     let due: Timestamp = body.due.parse().map_err(|_| invalid())?;
     let now = Timestamp::now();
@@ -80,7 +90,6 @@ pub(crate) async fn remind(
     {
         return Err(invalid());
     }
-    let mut tx = crate::notification_preferences::begin(&db, &headers, &method, &uri).await?;
     let user = tx.session.id;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!(
@@ -96,21 +105,19 @@ pub(crate) async fn remind(
     .fetch_optional(tx.connection())
     .await?;
     if let Some(row) = existing {
-        tx.commit().await?;
-        return Ok(Json(public(row)));
+        return Ok(public(row));
     }
-    let prefs = crate::notification_delivery::settings(&mut tx).await?;
+    let prefs = crate::notification_delivery::settings(tx).await?;
     let row:SqlJson<Value>=sqlx::query_scalar("INSERT INTO notifications(user_id,data_owner,title,snoozed_until,reminder_key,kind) VALUES(lumen_uid(),$1::text::lumen_data_owner,$2,$3::text::timestamptz,$4,'reminder') RETURNING to_jsonb(notifications)")
         .bind(crate::file_upload::Owner(user,None).sql()).bind(body.title).bind(due.to_string())
         .bind(body.idempotency_key).fetch_one(tx.connection()).await?;
     let id = row.0["id"].as_i64().ok_or_else(invalid)?;
-    crate::notification_delivery::schedule(&mut tx, id, "reminder", due, &prefs).await?;
+    crate::notification_delivery::schedule(tx, id, "reminder", due, &prefs).await?;
     let row = sqlx::query_scalar("SELECT to_jsonb(n) FROM notifications n WHERE id=$1")
         .bind(id)
         .fetch_one(tx.connection())
         .await?;
-    tx.commit().await?;
-    Ok(Json(public(row)))
+    Ok(public(row))
 }
 
 pub(crate) fn identity(value: &str) -> Result<i64, ApiError> {
@@ -160,6 +167,20 @@ pub(crate) async fn page(
     }
     let descending = !uri.path().starts_with("/bridge/");
     let mut tx = crate::notification_preferences::begin(&db, &headers, &Method::GET, &uri).await?;
+    let result = page_value(&db, &mut tx, after, descending).await?;
+    tx.commit().await?;
+    Ok(Json(result))
+}
+
+pub(crate) async fn page_value(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    after: i64,
+    descending: bool,
+) -> Result<Value, ApiError> {
+    if after < 0 {
+        return Err(invalid());
+    }
     let mut statement = sqlx::QueryBuilder::new(
         "SELECT jsonb_build_object('id',id,'task_id',task_id,'title',left(title,300),'body',left(body,2000),'created',created,'updated',updated,'read',read,'archived',archived,'resolved',resolved,'kind',kind,'origin',origin,'snoozed_until',snoozed_until,'state_revision',state_revision,'attention',attention,'proactive',proactive) FROM notifications WHERE user_id=lumen_uid() AND id",
     );
@@ -184,7 +205,7 @@ pub(crate) async fn page(
     } else {
         None
     };
-    crate::notification_sources::decorate(&db, &mut tx, &mut rows).await?;
+    crate::notification_sources::decorate(db, tx, &mut rows).await?;
     let mut unread:i64=sqlx::query_scalar("SELECT count(*) FROM notifications WHERE user_id=lumen_uid() AND visible_after<=now() AND NOT read AND NOT archived AND NOT resolved AND coalesce(origin->>'kind','')<>'calendar_event' AND (snoozed_until IS NULL OR snoozed_until<=now())").fetch_one(tx.connection()).await?;
     let mut cursor = 0i64;
     loop {
@@ -194,7 +215,7 @@ pub(crate) async fn page(
             break;
         }
         let chunk = chunk.into_iter().map(|r| r.0).collect::<Vec<_>>();
-        unread += crate::notification_sources::calendar_active(&mut tx, &chunk)
+        unread += crate::notification_sources::calendar_active(tx, &chunk)
             .await?
             .len() as i64;
         cursor = chunk
@@ -205,10 +226,9 @@ pub(crate) async fn page(
             break;
         }
     }
-    tx.commit().await?;
-    Ok(Json(
+    Ok(
         json!({"items":rows.into_iter().map(|r|public(SqlJson(r))).collect::<Vec<_>>(),"next":next,"unread":unread}),
-    ))
+    )
 }
 
 pub(crate) async fn single(
@@ -331,7 +351,7 @@ pub(crate) async fn change(
     let method = request.method().clone();
     let uri = request.uri().clone();
     let bridge = uri.path().starts_with("/bridge/");
-    let (headers, mut value, _slot) = crate::notes::input(
+    let (headers, value, _slot) = crate::notes::input(
         &db,
         request,
         8192,
@@ -343,6 +363,21 @@ pub(crate) async fn change(
         "notifications",
     )
     .await?;
+    let mut tx = crate::notification_preferences::begin(&db, &headers, &method, &uri).await?;
+    let result = change_value(&db, &mut tx, id, value).await?;
+    tx.commit().await?;
+    Ok(Json(result))
+}
+
+pub(crate) async fn change_value(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    id: i64,
+    mut value: Value,
+) -> Result<Value, ApiError> {
+    if id < 1 {
+        return Err(invalid());
+    }
     let revision = value
         .as_object_mut()
         .and_then(|v| v.remove("revision"))
@@ -388,10 +423,9 @@ pub(crate) async fn change(
     if snooze.is_some_and(|v| v > Timestamp::now()) {
         fields.entry("read").or_insert(json!(false));
     }
-    let mut tx = crate::notification_preferences::begin(&db, &headers, &method, &uri).await?;
-    let original = owned(&mut tx, id, true).await?;
+    let original = owned(tx, id, true).await?;
     let mut projected = vec![original.clone()];
-    crate::notification_sources::decorate(&db, &mut tx, &mut projected).await?;
+    crate::notification_sources::decorate(db, tx, &mut projected).await?;
     if fields.get("resolved") == Some(&json!(false)) && projected[0]["source_current"] == false {
         return Err(ApiError(
             StatusCode::CONFLICT,
@@ -424,8 +458,7 @@ pub(crate) async fn change(
         }
     });
     if same {
-        tx.commit().await?;
-        return Ok(Json(public(SqlJson(projected.remove(0)))));
+        return Ok(public(SqlJson(projected.remove(0))));
     }
     if original["state_revision"].as_i64() != Some(revision) {
         return Err(ApiError(
@@ -453,9 +486,8 @@ pub(crate) async fn change(
         }
     }
     let mut rows = vec![row.0];
-    crate::notification_sources::decorate(&db, &mut tx, &mut rows).await?;
-    tx.commit().await?;
-    Ok(Json(public(SqlJson(rows.remove(0)))))
+    crate::notification_sources::decorate(db, tx, &mut rows).await?;
+    Ok(public(SqlJson(rows.remove(0))))
 }
 
 pub(crate) async fn context(

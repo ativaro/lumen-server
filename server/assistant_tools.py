@@ -244,9 +244,6 @@ def _invoke(task, name, arguments, call_id,delegated):
 @tool()
 def lumen_notifications_list(task, user, call_id, after: Annotated[int, Field(ge=0)] = 0):
     """Read your Lumen notifications and their read/archive/snooze state. No other applications' desktop notifications."""
-    from .notifications import page
-
-    return page(user, after)
 
 
 @tool()
@@ -262,12 +259,6 @@ def lumen_notification_state(
     snoozed_until: Annotated[str | None, Field(max_length=64)] = None,
 ):
     """Change your own notification. Read its current revision first. For snoozing, pass snoozed_until as an ISO 8601 timestamp with timezone within one year; pass 'now' to clear snoozing, omit to preserve it. Reuse the exact timestamp on retries. Does not change its task."""
-    from .notifications import State, update
-
-    fields = {key: value for key, value in {"read": read, "archived": archived, "resolved": resolved}.items() if value is not None}
-    if snoozed_until is not None:
-        fields["snoozed_until"] = None if snoozed_until == "now" else snoozed_until
-    return update(identity, State(revision=revision, **fields), user)
 
 
 @tool()
@@ -279,10 +270,6 @@ def lumen_notification_send(task, user, call_id, kind: Literal['result', 'questi
 @tool()
 def lumen_notification_remind(task, user, call_id, title: Title, due: str):
     """Schedule a personal Lumen reminder at an ISO 8601 timestamp with timezone. Ask for an unclear time; do not infer it."""
-    from .notifications import Reminder, remind
-    from uuid import uuid5
-
-    return remind(Reminder(title=title, due=due, idempotency_key=uuid5(task["id"], str(call_id))), user)
 
 
 @tool()

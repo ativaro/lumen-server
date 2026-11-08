@@ -5,6 +5,7 @@ from server.app import app
 from server.db import connection
 from test_auth import account
 from uuid import uuid4
+from rust_tool_fixture import drive_tools as drive_tools, running, receipt
 
 
 def test_reminder_is_timezone_bound_durable_and_idempotent():
@@ -95,24 +96,23 @@ def test_inbox_two_devices_web_revision_privacy_and_quiet_delivery():
     assert clients[1].get("/bridge/notifications").status_code == 401
 
 
-def test_mcp_and_assistant_snooze_preserve_revision_privacy_and_retry_semantics():
+def test_mcp_and_assistant_snooze_preserve_revision_privacy_and_retry_semantics(drive_tools):
     import pytest
     from fastapi import HTTPException
     from server import mcp, assistant_tools
     from server.devices import token_user
-    from test_assistant_tools import task_for
 
     web, user = account()
-    _, stranger = account()
+    other, stranger = account()
     pair = web.post("/api/devices", json={"name": "Notification MCP test"}).json()
     marker = mcp.caller.set(token_user(pair["token"]))
-    task = task_for(user)
+    task = running(web, user)
     try:
         for name, call in (
             ("mcp", lambda args: mcp.lumen_notification_state(**args)),
             (
                 "assistant",
-                lambda args: assistant_tools.invoke(task, "lumen_notification_state", args, str(uuid4())),
+                lambda args: assistant_tools.invoke(task, "lumen_notification_state", args, receipt(task, "lumen_notification_state", args)),
             ),
         ):
             original = web.post(
@@ -144,11 +144,13 @@ def test_mcp_and_assistant_snooze_preserve_revision_privacy_and_retry_semantics(
                 )
             assert invalid.value.status_code == 422
             with pytest.raises(HTTPException) as foreign:
+                foreign_task = running(other, stranger)
+                foreign_args = dict(identity=identity, revision=now["state_revision"], snoozed_until="now")
                 assistant_tools.invoke(
-                    task_for(stranger),
+                    foreign_task,
                     "lumen_notification_state",
-                    dict(identity=identity, revision=now["state_revision"], snoozed_until="now"),
-                    str(uuid4()),
+                    foreign_args,
+                    receipt(foreign_task, "lumen_notification_state", foreign_args),
                 )
             assert foreign.value.status_code == 404
         with connection() as db:

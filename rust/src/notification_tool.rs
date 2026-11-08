@@ -19,7 +19,6 @@ struct Send {
     task_id: Option<Uuid>,
 }
 pub(crate) async fn send(db: &Database, call: &mut ToolCall) -> Result<Value, ApiError> {
-    call.workflow(db).await?;
     let args: Send = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
     let task = call.task_id();
     if !matches!(
@@ -83,4 +82,84 @@ pub(crate) async fn send(db: &Database, call: &mut ToolCall) -> Result<Value, Ap
                 .map_err(|_| invalid())?;
     }
     Ok(result)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Page {
+    #[serde(default)]
+    after: i64,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reminder {
+    title: String,
+    due: String,
+    idempotency_key: Option<Uuid>,
+}
+pub(crate) async fn execute(
+    db: &Database,
+    call: &mut ToolCall,
+    operation: Option<Uuid>,
+) -> Result<Value, ApiError> {
+    call.workflow(db).await?;
+    match call.name.as_str() {
+        "lumen_notification_send" => send(db, call).await,
+        "lumen_notifications_list" => {
+            let args: Page =
+                serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+            crate::notifications::page_value(db, &mut call.request, args.after, false).await
+        }
+        "lumen_notification_state" => {
+            crate::code_source::fields(
+                &call.arguments,
+                &[
+                    "identity",
+                    "revision",
+                    "read",
+                    "archived",
+                    "resolved",
+                    "snoozed_until",
+                ],
+            )?;
+            let id = call.arguments["identity"].as_i64().ok_or_else(invalid)?;
+            let revision = call.arguments["revision"].as_i64().ok_or_else(invalid)?;
+            let mut value = json!({"revision":revision});
+            for field in ["read", "archived", "resolved"] {
+                if !call.arguments[field].is_null() {
+                    value[field] = json!(call.arguments[field].as_bool().ok_or_else(invalid)?);
+                }
+            }
+            if !call.arguments["snoozed_until"].is_null() {
+                let due = call.arguments["snoozed_until"]
+                    .as_str()
+                    .filter(|s| s.len() <= 64)
+                    .ok_or_else(invalid)?;
+                value["snoozed_until"] = if due == "now" {
+                    Value::Null
+                } else {
+                    json!(due)
+                };
+            }
+            crate::notifications::change_value(db, &mut call.request, id, value).await
+        }
+        "lumen_notification_remind" => {
+            let args: Reminder =
+                serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+            let key = if let Some(task) = call.task_id() {
+                if args.idempotency_key.is_some() || args.title.chars().count() > 200 {
+                    return Err(invalid());
+                }
+                Uuid::new_v5(&task, operation.ok_or_else(invalid)?.to_string().as_bytes())
+            } else {
+                args.idempotency_key.ok_or_else(invalid)?
+            };
+            crate::notifications::remind_value(
+                &mut call.request,
+                json!({"title":args.title,"due":args.due,"idempotency_key":key}),
+            )
+            .await
+        }
+        _ => Err(invalid()),
+    }
 }

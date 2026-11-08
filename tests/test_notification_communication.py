@@ -6,7 +6,7 @@ from server.app import app
 from server.db import connection
 from server import notifications
 from test_auth import account
-from rust_tool_fixture import drive_tools as drive_tools
+from rust_tool_fixture import drive_tools as drive_tools, receipt
 
 pytestmark = pytest.mark.usefixtures('drive_tools')
 
@@ -69,7 +69,7 @@ def test_notification_reference_is_not_an_executable_url():
         publish(user, kind='suggestion', origin={'kind': 'file', 'id': str(uuid4()), 'url': 'javascript:run()'})
 
 
-def test_model_message_keeps_one_task_context_and_cannot_create_an_approval(drive_tools):
+def test_model_message_keeps_one_task_context_and_cannot_create_an_approval():
     from server import mcp
     from server.devices import token_user
     owner, user = account()
@@ -137,7 +137,8 @@ def test_conversation_feedback_reuses_current_finding_state_and_rejects_stale_cl
     notice = client.get('/api/notifications/feed?view=proactive').json()['items'][0]
     chat = running(client, user)
     def change(revision, **fields):
-        return assistant_tools.invoke(chat, 'lumen_notification_state', dict(identity=notice['id'], revision=revision, **fields), uuid4())
+        args = dict(identity=notice['id'], revision=revision, **fields)
+        return assistant_tools.invoke(chat, 'lumen_notification_state', args, receipt(chat, 'lumen_notification_state', args))
     def finding():
         with connection(user['id']) as db:
             return db.execute('SELECT feedback,snoozed_until FROM routine_findings WHERE routine_id=%s AND active', (routine['id'],)).fetchone()

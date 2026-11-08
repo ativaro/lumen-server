@@ -21,7 +21,7 @@ pytestmark = pytest.mark.usefixtures("isolated_database")
 
 
 @pytest.fixture
-def native_feed(rust_server, monkeypatch):
+def native_feed(rust_server, monkeypatch, drive_tools):
     original = TestClient.request
 
     def request(client, method, url, **kwargs):

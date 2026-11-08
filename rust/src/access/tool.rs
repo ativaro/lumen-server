@@ -42,6 +42,8 @@ impl Database {
             matches!(
                 name.as_str(),
                 "lumen_notification_send"
+                    | "lumen_notification_state"
+                    | "lumen_notification_remind"
                     | "lumen_project_task_update"
                     | "lumen_inbox_contact_save"
                     | "lumen_inbox_contact_archive"
@@ -63,7 +65,8 @@ impl Database {
         } else {
             matches!(
                 name.as_str(),
-                "lumen_tasks_list"
+                "lumen_notifications_list"
+                    | "lumen_tasks_list"
                     | "lumen_inbox_read"
                     | "lumen_inbox_contacts"
                     | "lumen_inbox_recipients"
@@ -128,6 +131,9 @@ impl Database {
             !matches!(
                 name.as_str(),
                 "lumen_notification_send"
+                    | "lumen_notifications_list"
+                    | "lumen_notification_state"
+                    | "lumen_notification_remind"
                     | "lumen_inbox_calendars"
                     | "lumen_inbox_read"
                     | "lumen_inbox_contacts"
@@ -418,7 +424,10 @@ impl ToolCall {
 
 fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static str]), ApiError> {
     Ok(match tool {
-        "lumen_notification_send" => ("notifications", true, &["notifications"]),
+        "lumen_notification_send"
+        | "lumen_notifications_list"
+        | "lumen_notification_state"
+        | "lumen_notification_remind" => ("notifications", true, &["notifications"]),
         "lumen_tasks_list" => ("tasks", false, &["tasks"]),
         "lumen_observations_list"
         | "lumen_observation_read"

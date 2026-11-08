@@ -39,11 +39,7 @@ def lumen_server_status() -> dict:
 @server.tool()
 def lumen_notifications_list(after: int = 0) -> dict:
     """Read your Lumen notifications only. External desktop app notifications are never uploaded."""
-    if after < 0:
-        raise ValueError("Invalid cursor")
-    from .notifications import page
-
-    return jsonable_encoder(page(caller.get(), after))
+    return _notification_call('lumen_notifications_list', dict(after=after))
 
 
 @server.tool()
@@ -56,34 +52,34 @@ def lumen_notification_state(
     snoozed_until: str | None = None,
 ) -> dict:
     """Change your notification using its current revision. Snooze with snoozed_until as an ISO 8601 timestamp with timezone (within one year), or 'now' to clear snoozing. Omit to preserve it. Reuse the exact timestamp on retries. Does not mutate the underlying task."""
-    from .notifications import State, update
-
-    fields = {key: value for key, value in {"read": read, "archived": archived, "resolved": resolved}.items() if value is not None}
-    if snoozed_until is not None:
-        fields["snoozed_until"] = None if snoozed_until == "now" else snoozed_until
-    return jsonable_encoder(update(identity, State(revision=revision, **fields), caller.get()))
+    return _notification_call('lumen_notification_state', dict(identity=identity, revision=revision, read=read,
+        archived=archived, resolved=resolved, snoozed_until=snoozed_until), uuid4())
 
 
 @server.tool()
 def lumen_notification_send(kind: str, title: str, body: str, idempotency_key: str, task_id: str | None = None) -> dict:
     """Send one requested Lumen result, question, suggestion or problem to your own inbox. Reuse the same UUID for retries/updates of this message. No approvals or actions are created. External-app messages must never be copied automatically."""
-    from .devices import require
-    from .rust_tools import _run
-    user = caller.get()
-    require(user, 'notifications')
     identity = str(UUID(idempotency_key))
-    return _run('lumen_notification_send', dict(device=str(user['device_id']), name='lumen_notification_send',
-        operation_id=identity, arguments=dict(kind=kind, title=title, body=body, idempotency_key=identity, task_id=task_id)))
+    return _notification_call('lumen_notification_send', dict(kind=kind, title=title, body=body,
+        idempotency_key=identity, task_id=task_id), UUID(identity))
 
 
 @server.tool()
 def lumen_notification_remind(title: str, due: str, idempotency_key: str) -> dict:
     """Schedule a personal reminder, using an ISO 8601 time with timezone and a reusable UUID for retries."""
-    from .notifications import Reminder, remind
+    return _notification_call('lumen_notification_remind', dict(title=title, due=due,
+        idempotency_key=idempotency_key), UUID(idempotency_key))
 
-    return jsonable_encoder(
-        remind(Reminder(title=title, due=due, idempotency_key=idempotency_key), caller.get())
-    )
+
+def _notification_call(name, arguments, operation=None):
+    from .devices import require
+    from .rust_tools import _run
+    user = caller.get()
+    require(user, 'notifications')
+    value = dict(device=str(user['device_id']), name=name, arguments=arguments)
+    if operation is not None:
+        value['operation_id'] = str(operation)
+    return _run(name, value)
 
 
 @server.tool()
