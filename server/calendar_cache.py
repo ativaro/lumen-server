@@ -9,7 +9,6 @@ from dateutil.tz import datetime_exists
 from fastapi import HTTPException
 from procrastinate.exceptions import AlreadyEnqueued
 
-from .db import connection
 from . import calendar as remote
 from .inbox_oauth import encrypt, decrypt
 
@@ -110,59 +109,15 @@ def get_rows(db, selected, start, end, zone, user, *, fresh=False, background=Fa
 
 
 def process():
-    from .calendar_external import sync, collection
-
-    with connection() as db:
-        if not db.execute("SELECT pg_try_advisory_xact_lock(86341180) ok").fetchone()["ok"]:
-            return
-        account = db.execute("""SELECT a.id,a.user_id FROM calendar_accounts a JOIN users u ON u.id=a.user_id
-            WHERE NOT a.revoked AND u.active AND (a.checked_at IS NULL OR a.checked_at<now()-interval '5 minutes') ORDER BY a.checked_at NULLS FIRST,a.id LIMIT 1""").fetchone()
-        if account:
-            try:
-                sync(account["id"], {"id": account["user_id"]})
-            except Exception:
-                with connection(account["user_id"]) as own:
-                    own.execute(
-                        "UPDATE calendar_accounts SET checked_at=now(),connection_error='Kalenderabgleich fehlgeschlagen. Kontoverbindung prüfen.' WHERE id=%s",
-                        (account["id"],),
-                    )
-            return
-        row = db.execute("""SELECT r.* FROM calendar_external_ranges r JOIN calendar_external_collections c ON c.id=r.collection_id
-            JOIN calendar_accounts a ON a.id=c.account_id JOIN users u ON u.id=r.user_id WHERE u.active AND c.active AND NOT a.revoked
-            AND r.refresh_after<=now() AND r.requested_at>now()-interval '7 days' ORDER BY r.refresh_after,r.collection_id LIMIT 1""").fetchone()
-        if row:
-            user = {"id": row["user_id"]}
-            try:
-                with connection(user["id"]) as own:
-                    selected = collection(own, row["collection_id"], user)
-                    get_rows(
-                        own,
-                        selected,
-                        row["start_date"],
-                        row["end_date"],
-                        row["timezone"],
-                        user,
-                        fresh=True,
-                        background=True,
-                    )
-            except Exception:
-                with connection(user["id"]) as own:
-                    own.execute(
-                        "UPDATE calendar_external_ranges SET last_error='Kalenderabgleich fehlgeschlagen. Erneut abgleichen.',refresh_after=now()+interval '5 minutes' WHERE collection_id=%s AND start_date=%s AND end_date=%s AND timezone=%s",
-                        (row["collection_id"], row["start_date"], row["end_date"], row["timezone"]),
-                    )
-                    own.execute(
-                        "UPDATE calendar_external_collections SET content_revision=content_revision+1 WHERE id=%s",
-                        (row["collection_id"],),
-                    )
+    from .rust_tools import _run
+    import os
+    return _run("calendar-sync", dict(parent=os.getpid(), operation="process"), mode="calendar-sync")
 
 
 def enqueue(db, app):
-    due = db.execute("""SELECT EXISTS(SELECT 1 FROM calendar_accounts a JOIN users u ON u.id=a.user_id WHERE NOT a.revoked AND u.active AND (a.checked_at IS NULL OR a.checked_at<now()-interval '5 minutes'))
-        OR EXISTS(SELECT 1 FROM calendar_external_ranges r JOIN calendar_external_collections c ON c.id=r.collection_id JOIN calendar_accounts a ON a.id=c.account_id JOIN users u ON u.id=r.user_id
-        WHERE c.active AND NOT a.revoked AND u.active AND r.refresh_after<=now() AND r.requested_at>now()-interval '7 days') due""").fetchone()[
-        "due"
-    ]
+    from .rust_tools import _run
+    import os
+    due = _run("calendar-sync", dict(parent=os.getpid(), operation="enqueue"), mode="calendar-sync")
     if (
         not due
         or db.execute(

@@ -198,7 +198,7 @@ def _run(name, invocation, *, mode="tool"):
             stderr=diagnostics if diagnostics is not None else subprocess.DEVNULL,
             env=env,
             check=True,
-            timeout=45 if calendar_call else 660 if mode == "inbox-send" else 75 if mode == "inbox-sync" else 40 if mode in ("task-context", "paired-tasks") else None if mode == "photo-import" else 420 if mode in ("pdf-export", "compose-pdf") else 275 if mode in ("document-index", "document-read") else 260 if name == "lumen_drive_copy" or mode == "photo-publish" else 20,
+            timeout=45 if calendar_call else 660 if mode == "inbox-send" else 75 if mode in ("inbox-sync", "calendar-sync") else 40 if mode in ("task-context", "paired-tasks") else None if mode == "photo-import" else 420 if mode in ("pdf-export", "compose-pdf") else 275 if mode in ("document-index", "document-read") else 260 if name == "lumen_drive_copy" or mode == "photo-publish" else 20,
         )
         if diagnostics is not None:
             diagnostics.seek(0)

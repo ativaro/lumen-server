@@ -4,10 +4,8 @@ use crate::{
     api::{ApiError, invalid},
     mail_folders::{Principal, Read as MailRead},
 };
-use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
-use std::io::{Read, Write};
 use uuid::Uuid;
 
 async fn snapshot(
@@ -229,47 +227,5 @@ async fn failure(
     };
     sqlx::query("UPDATE inbox_sync_state SET last_error=$2,next_due=now()+interval '1 minute',revision=revision+1 WHERE account_id=$1").bind(id).bind(detail).execute(tx.connection()).await?;
     tx.commit().await?;
-    Ok(())
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Input {
-    parent: i32,
-    operation: String,
-    account: Option<Uuid>,
-}
-pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::KILL))?;
-    let mut raw = Vec::new();
-    std::io::stdin().take(8193).read_to_end(&mut raw)?;
-    let result = async {
-        if raw.len() > 8192 {
-            return Err(invalid());
-        }
-        let input: Input = serde_json::from_slice(&raw).map_err(|_| invalid())?;
-        if rustix::process::getppid().map(|p| p.as_raw_nonzero().get()) != Some(input.parent) {
-            return Err(invalid());
-        }
-        let db = Database::connect(
-            &std::env::var("LUMEN_DATABASE_URL").map_err(|_| invalid())?,
-            &std::env::var("LUMEN_ORIGIN").map_err(|_| invalid())?,
-        )
-        .await?;
-        let result = match input.operation.as_str() {
-            "enqueue" if input.account.is_none() => {
-                db.inbox_sync_enqueue().await.map_err(ApiError::from)
-            }
-            "process" => process(&db, input.account).await,
-            _ => Err(invalid()),
-        };
-        db.close().await;
-        result
-    }
-    .await;
-    let value = match result {
-        Ok(value) => json!({"result":value}),
-        Err(error) => json!({"status":error.0.as_u16(),"detail":error.1}),
-    };
-    std::io::stdout().write_all(&serde_json::to_vec(&value)?)?;
     Ok(())
 }

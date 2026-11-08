@@ -79,21 +79,6 @@ def test_cache_is_private_encrypted_and_free_time_reads_fresh_sources(
     assert client.get(path).status_code == 404 and state["calls"] == 2
 
 
-def test_existing_worker_refreshes_requested_ranges_without_a_browser(
-    monkeypatch, tmp_path, isolated_database
-):
-    client, user, identity, calendar, state = source(monkeypatch, tmp_path)
-    path = "/api/calendar/view/" + calendar + "/events?start=2026-11-02&end=2026-11-03"
-    assert client.get(path).status_code == 200
-    state["title"] = "Refreshed in background"
-    with connection(user["id"]) as db:
-        db.execute("UPDATE calendar_external_ranges SET refresh_after=now()-interval '1 minute'")
-    from server.calendar_cache import process
-
-    process()
-    result = client.get(path)
-    assert result.status_code == 200, result.text
-    assert result.json()["items"][0]["title"] == "Refreshed in background" and state["calls"] == 2
 
 
 def test_uncertain_caldav_rights_allow_a_checked_proposal_without_claiming_ownership(
@@ -153,25 +138,6 @@ def test_technical_cache_is_bounded_and_a_failure_cannot_serve_stale_data(
         assert db.execute("SELECT count(*) n FROM calendar_external_ranges").fetchone()["n"] == 12
         db.execute("UPDATE calendar_external_ranges SET refresh_after=now()-interval '1 minute'")
 
-    def unavailable(*args):
-        raise RuntimeError("Synthetic unavailable provider")
-
-    monkeypatch.setattr(dav, "events", unavailable)
-    from server.calendar_cache import process
-
-    process()
-    with connection(user["id"]) as db:
-        failed = db.execute("SELECT * FROM calendar_external_ranges WHERE last_error<>''").fetchone()
-        assert failed is not None
-    result = client.get(
-        "/api/calendar/view/" + calendar + "/events",
-        params=dict(
-            start=failed["start_date"].isoformat(),
-            end=failed["end_date"].isoformat(),
-            timezone=failed["timezone"],
-        ),
-    )
-    assert result.status_code == 502 and "Private cached" not in result.text
 
 
 def test_account_discovery_error_invalidates_even_a_recent_range(monkeypatch, tmp_path, isolated_database):

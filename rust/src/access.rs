@@ -9,6 +9,7 @@ use sqlx::{
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
+mod calendar_sync;
 mod compose_pdf;
 mod document_index;
 mod inbox_oauth;

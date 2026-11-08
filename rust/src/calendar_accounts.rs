@@ -299,17 +299,15 @@ pub(crate) async fn revoke(
 
 async fn discover(
     db: &Database,
-    headers: &HeaderMap,
-    uri: &Uri,
+    principal: crate::mail_folders::Principal<'_>,
     id: Uuid,
 ) -> Result<(Value, Result<Value, ApiError>), ApiError> {
-    let mut tx = calendar_shared::begin(db, headers, &Method::POST, uri).await?;
+    let mut tx = principal.begin(db).await?;
     let row = owned(&mut tx, id).await?;
     tx.commit().await?;
     Ok((
         row,
-        crate::calendar_remote::read(db, crate::mail_folders::Principal::Inbox(headers), id, None)
-            .await,
+        crate::calendar_remote::read(db, principal, id, None).await,
     ))
 }
 pub(crate) async fn check(
@@ -318,7 +316,12 @@ pub(crate) async fn check(
     headers: HeaderMap,
     uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let (before, result) = discover(&db, &headers, &uri, id).await?;
+    calendar_shared::begin(&db, &headers, &Method::POST, &uri)
+        .await?
+        .commit()
+        .await?;
+    let (before, result) =
+        discover(&db, crate::mail_folders::Principal::Inbox(&headers), id).await?;
     let mut tx = calendar_shared::begin(&db, &headers, &Method::POST, &uri).await?;
     let row = edit_lock(&mut tx, id).await?;
     if row["revision"] != before["revision"] {
@@ -341,10 +344,23 @@ pub(crate) async fn sync(
     headers: HeaderMap,
     uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let (before, result) = discover(&db, &headers, &uri, id).await?;
+    calendar_shared::begin(&db, &headers, &Method::POST, &uri)
+        .await?
+        .commit()
+        .await?;
+    sync_in(&db, crate::mail_folders::Principal::Inbox(&headers), id)
+        .await
+        .map(Json)
+}
+pub(crate) async fn sync_in(
+    db: &Database,
+    principal: crate::mail_folders::Principal<'_>,
+    id: Uuid,
+) -> Result<Value, ApiError> {
+    let (before, result) = discover(db, principal, id).await?;
     let entries = result?;
     let entries = entries.as_array().ok_or_else(invalid)?;
-    let mut tx = calendar_shared::begin(&db, &headers, &Method::POST, &uri).await?;
+    let mut tx = principal.begin(db).await?;
     let row = edit_lock(&mut tx, id).await?;
     if row["revision"] != before["revision"] {
         return Err(ApiError(
@@ -378,5 +394,5 @@ pub(crate) async fn sync(
         .execute(tx.connection())
         .await?;
     tx.commit().await?;
-    Ok(Json(json!({"calendars":entries.len(),"complete":true})))
+    Ok(json!({"calendars":entries.len(),"complete":true}))
 }

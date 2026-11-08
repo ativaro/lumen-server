@@ -152,6 +152,15 @@ pub(crate) async fn read(
     id: Uuid,
     window: Window,
 ) -> Result<Value, ApiError> {
+    read_mode(db, principal, id, window, false).await
+}
+pub(crate) async fn read_mode(
+    db: &Database,
+    principal: Principal<'_>,
+    id: Uuid,
+    window: Window,
+    background: bool,
+) -> Result<Value, ApiError> {
     let (start, end, zone, fresh) = dates(&window)?;
     let mut tx = principal.begin(db).await?;
     cache_lock(&mut tx).await?;
@@ -192,7 +201,9 @@ pub(crate) async fn read(
             ));
         }
         bounded_rows(&value["rows"])?;
-        sqlx::query("UPDATE calendar_external_ranges SET requested_at=now() WHERE collection_id=$1 AND start_date=$2::text::date AND end_date=$3::text::date AND timezone=$4 AND requested_at<now()-interval '1 minute'").bind(id).bind(start.to_string()).bind(end.to_string()).bind(&window.timezone).execute(tx.connection()).await?;
+        if !background {
+            sqlx::query("UPDATE calendar_external_ranges SET requested_at=now() WHERE collection_id=$1 AND start_date=$2::text::date AND end_date=$3::text::date AND timezone=$4 AND requested_at<now()-interval '1 minute'").bind(id).bind(start.to_string()).bind(end.to_string()).bind(&window.timezone).execute(tx.connection()).await?;
+        }
         (value["rows"].clone(), iso(&old["refreshed_at"])?)
     } else {
         tx.commit().await?;
@@ -250,7 +261,7 @@ pub(crate) async fn read(
         if cipher.len() > 12 * 1024 * 1024 {
             return Err(invalid());
         }
-        let stamp:SqlJson<Value>=sqlx::query_scalar("INSERT INTO calendar_external_ranges(collection_id,start_date,end_date,timezone,user_id,account_revision,config_cipher,sha256,bytes) VALUES($1,$2::text::date,$3::text::date,$4,lumen_uid(),$5,$6,$7,$8) ON CONFLICT(collection_id,start_date,end_date,timezone) DO UPDATE SET account_revision=excluded.account_revision,config_cipher=CASE WHEN calendar_external_ranges.sha256=excluded.sha256 THEN calendar_external_ranges.config_cipher ELSE excluded.config_cipher END,sha256=excluded.sha256,bytes=excluded.bytes,refreshed_at=now(),requested_at=now(),refresh_after=now()+interval '1 minute',last_error='' RETURNING to_jsonb(refreshed_at)").bind(id).bind(start.to_string()).bind(end.to_string()).bind(&window.timezone).bind(selected["account_revision"].as_i64().ok_or_else(invalid)? as i32).bind(&cipher).bind(&digest).bind(cipher.len() as i32).fetch_one(tx.connection()).await?;
+        let stamp:SqlJson<Value>=sqlx::query_scalar("INSERT INTO calendar_external_ranges(collection_id,start_date,end_date,timezone,user_id,account_revision,config_cipher,sha256,bytes) VALUES($1,$2::text::date,$3::text::date,$4,lumen_uid(),$5,$6,$7,$8) ON CONFLICT(collection_id,start_date,end_date,timezone) DO UPDATE SET account_revision=excluded.account_revision,config_cipher=CASE WHEN calendar_external_ranges.sha256=excluded.sha256 THEN calendar_external_ranges.config_cipher ELSE excluded.config_cipher END,sha256=excluded.sha256,bytes=excluded.bytes,refreshed_at=now(),requested_at=CASE WHEN $9 THEN calendar_external_ranges.requested_at ELSE now() END,refresh_after=now()+interval '1 minute',last_error='' RETURNING to_jsonb(refreshed_at)").bind(id).bind(start.to_string()).bind(end.to_string()).bind(&window.timezone).bind(selected["account_revision"].as_i64().ok_or_else(invalid)? as i32).bind(&cipher).bind(&digest).bind(cipher.len() as i32).bind(background).fetch_one(tx.connection()).await?;
         if previous
             .as_ref()
             .is_none_or(|r| r.0["sha256"] != digest || r.0["last_error"] != "")
