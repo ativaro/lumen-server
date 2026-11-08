@@ -175,7 +175,7 @@ def _run(name, invocation, *, mode="tool"):
         if "LUMEN_SOURCE_ROOTS" in os.environ:
             env["LUMEN_SOURCE_ROOTS"] = os.environ["LUMEN_SOURCE_ROOTS"]
     encoded = json.dumps(invocation).encode()
-    if len(encoded) > (4 * 1024 * 1024 if mode == 'learning-session' else 8 * 1024 * 1024 if mode == "compose-pdf" else 256 * 1024 if mode == "paired-tasks" else 1024 * 1024 if mode in ("photo-publish", "document-read") else 256 * 1024 if mode == "text-transform" else 256 * 1024 if mode == "tool" and name in ("lumen_project_create", "lumen_project_update", "lumen_project_task_update", "lumen_project_watch_propose") else 8192):
+    if len(encoded) > (4 * 1024 * 1024 if mode == 'learning-session' else 8 * 1024 * 1024 if mode == "compose-pdf" else 256 * 1024 if mode == "paired-tasks" else 1024 * 1024 if mode in ("memory-learning", "photo-publish", "document-read") else 256 * 1024 if mode == "text-transform" else 256 * 1024 if mode == "tool" and name in ("lumen_project_create", "lumen_project_update", "lumen_project_task_update", "lumen_project_watch_propose") else 8192):
         raise HTTPException(422, "Ungültige Werkzeugparameter.")
     with tempfile.TemporaryFile() as output, (tempfile.TemporaryFile() if mode == "photo-publish" else nullcontext()) as diagnostics:
         subprocess.run(
@@ -192,7 +192,7 @@ def _run(name, invocation, *, mode="tool"):
             _photo_diagnostics(diagnostics.read(16385), invocation.get("task"))
         output.seek(0)
         # 1,000 marks, two 4,000-character fields, including JSON control-character escaping.
-        limit = 8 * 1024 * 1024 if mode == 'learning-session' else 2 * 1024 * 1024 if mode == "paired-tasks" else 52 * 1024 * 1024 if name == "lumen_reader_marks" else 4 * 1024 * 1024 + 4096 if mode == "compose-pdf" else 2 * 1024 * 1024 if name in ("lumen_notes_propose_edit", "lumen_notes_propose_connections") else 1024 * 1024
+        limit = 4 * 1024 * 1024 if mode == 'memory-learning' else 8 * 1024 * 1024 if mode == 'learning-session' else 2 * 1024 * 1024 if mode == "paired-tasks" else 52 * 1024 * 1024 if name == "lumen_reader_marks" else 4 * 1024 * 1024 + 4096 if mode == "compose-pdf" else 2 * 1024 * 1024 if name in ("lumen_notes_propose_edit", "lumen_notes_propose_connections") else 1024 * 1024
         raw = output.read(limit + 1)
     if len(raw) > limit:
         raise RuntimeError("Native tool response exceeds its bound")

@@ -4,6 +4,12 @@ from fastapi import HTTPException
 from .rust_tools import _run
 
 
+def backend(task, operation, arguments):
+    return _run('memory-learning', dict(parent=os.getpid(), task=str(task['id']),
+                generation=task['generation'], device=str(task['tool_device_id']) if task.get('tool_device_id') else None,
+                operation=operation, arguments=arguments), mode='memory-learning')
+
+
 class LearningSession:
     def __init__(self, text, candidates, context, *, solutions=True):
         self._state = self._call(dict(operation='new', context=dict(

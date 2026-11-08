@@ -1,12 +1,9 @@
 """One native skill/tool learning pass after an opted-in personal conversation."""
 
 from .db import connection
-from .data_ownership import DataOwner
-from uuid import UUID
 from .memory_preferences import load
 from .memory_agent import PROMPT
 from .native_learning import LearningSession
-import json
 
 
 def device_revision(db, task, expected=None):
@@ -33,74 +30,22 @@ def device_revision(db, task, expected=None):
 
 
 def learn(task):
+    from .native_learning import backend
+
     if task["kind"] not in ("assistant", "memory_learning") or task.get("routine_id") or task.get("_ephemeral") or task.get("_memory_learning"):
         return
-    if not 1 <= len(task["prompt"].strip()) <= 6000:
+    prepared = backend(task, 'prepare', {})
+    if prepared is None:
         return
-    user = dict(id=task["actor_id"])
-    receipt = task['kind'] == 'memory_learning'
-    checkpoint = json.loads(task['checkpoint']) if receipt else {}
-    with connection(user["id"]) as db:
-        settings = load(db)
-        if (not settings["enabled"] or not settings["learn"]
-                or receipt and settings['revision'] != checkpoint.get('memory_preferences_revision')):
-            return
-        if task['data_owner'] != DataOwner(UUID(str(user['id']))):
-            return
-        try:
-            device_version = device_revision(db, task, checkpoint.get('memory_device_revision'))
-        except RuntimeError:
-            return
-        db.execute('SELECT lumen_lock_data_owner(%s,true)', (task['data_owner'],))
-        if not db.execute(
-            "UPDATE tasks SET memory_learning='running' WHERE id=%s AND data_owner=%s AND generation=%s AND state='completed' AND memory_learning='' RETURNING id",
-            (task["id"], task['data_owner'], task["generation"]),
-        ).fetchone():
-            return
-        rows = db.execute(
-            "SELECT id,title,body,revision,memory_meta FROM documents WHERE kind='memory' AND confirmed AND NOT deleted ORDER BY updated DESC LIMIT 40",
-        ).fetchall()
-        if not settings["solutions"]:
-            rows = [row for row in rows if row["memory_meta"].get("kind") != "solution"]
-        from .jobs import history
-
-        previous = history(db, task["id"])[:-1] if not receipt else []
-        prior = previous[-1] if previous and previous[-1]["state"] == "completed" else None
-        context = (
-            dict(id=str(prior["id"]), answer=prior["result"])
-            if prior and 1 <= len(prior["result"] or "") <= 8000
-            else checkpoint.get('previous_answer', {})
-        )
-    candidates = [
-        dict(path=str(r["id"]), title=r["title"], text=r["body"][:1600], memory=r["memory_meta"])
-        for r in rows
-    ]
+    user = dict(id=task['actor_id'])
+    settings = prepared['proof']['settings']
+    rows = prepared['rows']
+    candidates = prepared['candidates']
+    context = prepared['context']
+    device_version = prepared['proof']['device_revision']
 
     def check():
-        with connection(user["id"]) as db:
-            device_revision(db, task, device_version)
-            db.execute('SELECT lumen_lock_data_owner(%s,true)', (task['data_owner'],))
-            if load(db) != settings:
-                raise RuntimeError("Memory consent changed")
-            if not db.execute(
-                "SELECT 1 FROM tasks WHERE id=%s AND actor_id=%s AND data_owner=%s AND generation=%s AND state='completed' AND NOT dismissed",
-                (task["id"], user["id"], task['data_owner'], task["generation"]),
-            ).fetchone():
-                raise RuntimeError("Conversation unavailable")
-            for r in rows:
-                if not db.execute(
-                    "SELECT 1 FROM documents WHERE id=%s AND revision=%s AND kind='memory' AND confirmed AND NOT deleted",
-                    (r["id"], r["revision"]),
-                ).fetchone():
-                    raise RuntimeError("Memory source changed")
-            if (
-                prior
-                and not db.execute(
-                    "SELECT 1 FROM tasks WHERE id=%s AND state='completed' AND result=%s AND NOT dismissed",
-                    (prior["id"], prior["result"]),
-                ).fetchone()
-            ):
-                raise RuntimeError("Source answer changed")
+        backend(task, 'check', prepared['proof'])
 
     state = "failed"
     try:
@@ -196,8 +141,4 @@ def learn(task):
         # No source text/provider output in errors; no automatic retry or chat backlog.
         state = "failed"
     finally:
-        with connection(user["id"]) as db:
-            db.execute(
-                "UPDATE tasks SET memory_learning=%s WHERE id=%s AND generation=%s AND memory_learning='running'",
-                (state, task["id"], task["generation"]),
-            )
+        backend(task, 'finish', state)

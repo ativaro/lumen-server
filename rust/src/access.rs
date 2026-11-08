@@ -127,6 +127,30 @@ pub struct RequestTransaction {
 }
 
 impl RequestTransaction {
+    /// Only metadata of the device bound to this actor's visible stored task.
+    pub(crate) async fn task_device(
+        &mut self,
+        task: Uuid,
+    ) -> Result<Option<serde_json::Value>, Error> {
+        let device: Option<Option<Uuid>> = sqlx::query_scalar(
+            "SELECT tool_device_id FROM tasks WHERE id=$1 AND actor_id=lumen_uid()",
+        )
+        .bind(task)
+        .fetch_optional(self.connection())
+        .await?;
+        let Some(device) = device.ok_or(Error::Scope)? else {
+            return Ok(None);
+        };
+        let actor = self.session.id;
+        sqlx::query("RESET ROLE").execute(self.connection()).await?;
+        let result:Result<Option<sqlx::types::Json<serde_json::Value>>,sqlx::Error>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'kind',kind,'capabilities',capabilities,'revision',permissions_revision) FROM devices WHERE id=$1 AND user_id=$2 AND NOT revoked FOR SHARE")
+            .bind(device).bind(actor).fetch_optional(self.connection()).await;
+        sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(self.connection())
+            .await?;
+        Ok(Some(result?.ok_or(Error::Device)?.0))
+    }
+
     /// Read only the revision of the authenticated device already locked by begin_device.
     pub(crate) async fn paired_revision(&mut self) -> Result<i32, Error> {
         let Device::Paired(device) = self.session.device else {
