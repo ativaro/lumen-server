@@ -1,4 +1,8 @@
-"""Offline real-function regression: abort does not release the pending HTTP request."""
+"""Remaining image/Code session helper: abort must release a pending HTTP request.
+
+Conversation transport is exercised through the real Rust process in
+ test_engine_native_transport.py.
+"""
 
 import ast
 import asyncio
@@ -165,7 +169,7 @@ class EngineCancellationTests(unittest.TestCase):
             n
             for n in ast.parse(path.read_text()).body
             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and n.name in ("respond", "_respond", "_record_timing", "record_watch_usage", "assistant_messages", "session_response", "anonymous_opencode", "require_model_connection")
+            and n.name in ("session_response", "_close_response_session")
         ]
         exec(compile(ast.Module(body=nodes, type_ignores=[]), "server/engine.py", "exec"), self.namespace)
 
@@ -187,18 +191,10 @@ class EngineCancellationTests(unittest.TestCase):
 
         def run():
             try:
-                self.namespace["respond"](
-                    dict(
-                        id="task",
-                        actor_id="user",
-                        title="Synthetic",
-                        prompt="Synthetic",
-                        _service_protocol="Only a decision",
-                        **extra,
-                    ),
-                    "",
-                    check,
-                )
+                asyncio.run(self.namespace["session_response"](
+                    "synthetic", "synthetic", "session", {}, check, {},
+                    delete_session=bool(extra.get("_ephemeral")),
+                ))
             except BaseException as error:
                 errors.append(error)
             finally:
@@ -248,18 +244,10 @@ class EngineCancellationTests(unittest.TestCase):
 
     def test_success_keeps_structured_result_and_aborts_session(self):
         self.success = True
-        result = self.namespace["respond"](
-            dict(
-                id="task",
-                actor_id="user",
-                title="Synthetic",
-                prompt="Synthetic",
-                _service_protocol="Only a decision",
-            ),
-            "",
-            lambda: None,
-        )
-        self.assertEqual(json.loads(result), {"action": "answer", "text": "actual result"})
+        result = asyncio.run(self.namespace["session_response"](
+            "synthetic", "synthetic", "session", {}, lambda: None, {},
+        ))
+        self.assertEqual(result.json()["info"]["structured"], {"action": "answer", "text": "actual result"})
         self.assertTrue(self.aborted.is_set())
         self.assertFalse(any("/message" in call and call.startswith("GET ") for call in self.calls))
 

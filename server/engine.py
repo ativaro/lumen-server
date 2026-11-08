@@ -594,20 +594,27 @@ async def session_response(url, password, session, payload, check, cfg, deadline
             if pending is not None:
                 pending.cancel()
             try:
-                async with asyncio.timeout(5):
-                    cleanup = [(client.post, "/abort")]
-                    if delete_session:
-                        cleanup.append((client.delete, ""))
-                    for method, suffix in cleanup:
-                        try:
-                            await method("/session/" + session + suffix, timeout=5)
-                        except httpx.HTTPError:
-                            pass
-            except TimeoutError:
-                pass  # Cleanup must not replace the original cancellation or provider error.
+                await _close_response_session(url, password, session, delete_session, headers)
             finally:
                 if pending is not None:
                     await asyncio.gather(pending, return_exceptions=True)
+
+
+async def _close_response_session(url, password, session, delete=False, headers=None):
+    try:
+        async with asyncio.timeout(5):
+            async with httpx.AsyncClient(base_url=url, auth=("opencode", password) if password else None,
+                                         **({'headers': headers} if headers else {})) as client:
+                operations = [(client.post, "/abort")]
+                if delete:
+                    operations.append((client.delete, ""))
+                for method, suffix in operations:
+                    try:
+                        await method("/session/" + session + suffix, timeout=5)
+                    except httpx.HTTPError:
+                        pass
+    except TimeoutError:
+        pass
 
 
 def _record_timing(task, timing):
@@ -811,100 +818,82 @@ def _respond(task, context, check, progress, mark):
         check()
         structured = "format" in payload
         mark("model_submitted")
-        if not structured:
-            response = client.post("/session/" + session + "/prompt_async", json=payload)
-            response.raise_for_status()
-        previous = ""
+        from .engine_transport import response as native_response, NativeResponseError
+
+        last_check = None
+        def current():
+            nonlocal last_check
+            now = time.monotonic()
+            if last_check is not None and now - last_check < .25:
+                return
+            check()
+            if load_config(task["actor_id"]) != cfg:
+                raise RuntimeError("Die KI-Anbindung wurde inzwischen geändert. Bitte neu laden.")
+            last_check = now
+            if learning and time.monotonic() >= learning_deadline:
+                raise RuntimeError("Memory extraction timed out")
+            if cfg.get("base_url") and not provider_origin_allowed(cfg["base_url"]):
+                raise RuntimeError("Diese Anbieteradresse ist nicht mehr von der Serververwaltung freigegeben.")
+
+        def text_progress(text):
+            if text:
+                mark("first_text")
+            if progress:
+                progress(text)
+
         try:
-            reply = (
-                asyncio.run(
-                    session_response(
-                        url, password, session, payload, check, cfg, learning_deadline,
-                        delete_session=learning or task.get("_ephemeral", False),
-                    )
+            try:
+                message = native_response(
+                    url, password, session, payload, current, native=bool(native),
+                    seconds=max(.001, learning_deadline-time.monotonic()) if learning else 180,
+                    progress=text_progress,
+                    trace=(lambda messages: record_native_trace(task, messages, model)) if native else None,
                 )
-                if structured else None
-            )
-            for _ in range(60 if learning else 180):
-                if learning and time.monotonic()>=learning_deadline:raise RuntimeError("Memory extraction timed out")
-                check()
-                if cfg.get("base_url") and not provider_origin_allowed(cfg["base_url"]):
-                    raise RuntimeError(
-                        "Diese Anbieteradresse ist nicht mehr von der Serververwaltung freigegeben."
-                    )
-                # OpenCode 1.18.34 cannot encode a persisted user format via GET
-                # messages (OutputFormatJsonSchema class). The prompt response
-                # contains only the assistant; still check cancellation each second.
-                response = reply if structured else client.get("/session/" + session + "/message")
-                response.raise_for_status()
-                check()
-                messages = [response.json()] if structured else response.json()
-                if native:
-                    record_native_trace(task, messages, model)
-                for info, text in assistant_messages(messages):
-                    if info.get("error"):
-                        error = info["error"]
-                        error_name = (
-                            error.get("name", "ProviderError")
-                            if isinstance(error, dict)
-                            else "ProviderError"
-                        )
-                        safe_names = {
-                            "ProviderAuthError",
-                            "APIError",
-                            "UnknownError",
-                            "MessageAbortedError",
-                            "ContextOverflowError",
-                            "StructuredOutputError",
-                        }
-                        data = error.get("data") if isinstance(error, dict) else None
-                        code = data.get("statusCode") if isinstance(data, dict) else None
-                        label = error_name if error_name in safe_names else "ProviderError"
-                        if isinstance(code, int):
-                            label += f" HTTP {code}"
-                        if error_name == "StructuredOutputError":
-                            raise StructuredResponseError(
-                                "Das Modell hat kein gültiges strukturiertes Ergebnis geliefert. "
-                                "Diese Prüfung ist nicht abgeschlossen."
-                            )
-                        raise RuntimeError(
-                            f"Modellanbieter: {label}. Anbindung oder Kontingent in Einstellungen prüfen."
-                        )
-                    if text and text != previous and progress:
-                        progress(text)
-                        previous = text
-                    if text:
-                        mark("first_text")
-                    if isinstance(info.get("time"), dict) and info["time"].get("completed"):
-                        if native:
-                            # StructuredOutput may end with a tool finish; ordinary tool text is not final.
-                            status = client.get("/session/status")
-                            status.raise_for_status()
-                            check()
-                            if (
-                                (not structured and info.get("finish") in (None, "tool-calls", "unknown"))
-                                or status.json().get(session, {}).get("type", "idle") != "idle"
-                            ):
-                                break
-                        if "format" in payload:
-                            if not isinstance(info.get("structured"), dict):
-                                raise StructuredResponseError(
-                                    "Das Modell hat kein strukturiertes Ergebnis geliefert."
-                                )
-                            mark("response_complete")
-                            return json.dumps(info["structured"], ensure_ascii=False)
-                        if not text.strip():
-                            raise RuntimeError("Das Modell hat keine Antwort geliefert.")
-                        mark("response_complete")
-                        return text
-                time.sleep(1)
-            raise RuntimeError("Zeitlimit für die Modellantwort erreicht.")
+            except NativeResponseError as error:
+                if error.status == 422:
+                    raise StructuredResponseError(str(error)) from None
+                raise
+            check()
+            if load_config(task["actor_id"]) != cfg:
+                raise RuntimeError("Die KI-Anbindung wurde inzwischen geändert. Bitte neu laden.")
+            try:
+                info, text = next(assistant_messages([message]))
+            except StopIteration:
+                raise RuntimeError("Die Engine hat keine gültige Antwort geliefert.") from None
+            if info.get("error"):
+                error = info["error"]
+                name = error.get("name", "ProviderError") if isinstance(error, dict) else "ProviderError"
+                if name == "StructuredOutputError":
+                    raise StructuredResponseError("Das Modell hat kein gültiges strukturiertes Ergebnis geliefert. Diese Prüfung ist nicht abgeschlossen.")
+                safe_names = {"ProviderAuthError", "APIError", "UnknownError", "MessageAbortedError", "ContextOverflowError"}
+                label = name if name in safe_names else "ProviderError"
+                code = error.get("data", {}).get("statusCode") if isinstance(error, dict) else None
+                if type(code) is int:
+                    label += f" HTTP {code}"
+                raise RuntimeError(f"Modellanbieter: {label}. Anbindung oder Kontingent in Einstellungen prüfen.")
+            if text:
+                mark("first_text")
+            if structured:
+                if not isinstance(info.get("structured"), dict):
+                    raise StructuredResponseError("Das Modell hat kein strukturiertes Ergebnis geliefert.")
+                mark("response_complete")
+                return json.dumps(info["structured"], ensure_ascii=False)
+            if not text.strip():
+                raise RuntimeError("Das Modell hat keine Antwort geliefert.")
+            mark("response_complete")
+            return text
         finally:
             if structured:
                 record_watch_usage(client, task, session)
-            if not structured:
-                client.post("/session/" + session + "/abort")
-                if learning or task.get("_ephemeral"):client.delete("/session/" + session)
+            if structured:
+                asyncio.run(_close_response_session(url, password, session, learning or task.get("_ephemeral", False)))
+            else:
+                try:
+                    client.post("/session/" + session + "/abort", timeout=5)
+                    if learning or task.get("_ephemeral"):
+                        client.delete("/session/" + session, timeout=5)
+                except httpx.HTTPError:
+                    pass
 
 
 def activity_rows(value):

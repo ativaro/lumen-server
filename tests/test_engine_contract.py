@@ -1,3 +1,4 @@
+from engine_transport_fixture import engine_wire as engine_wire
 import pytest
 import json
 from unittest.mock import MagicMock

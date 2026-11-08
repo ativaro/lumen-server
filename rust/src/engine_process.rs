@@ -197,6 +197,36 @@ impl Engine {
         })
     }
 
+    pub(crate) fn attached(url: &str, password: &str) -> Result<Self, ApiError> {
+        let parsed = reqwest::Url::parse(url).map_err(|_| FAILED)?;
+        if parsed.scheme() != "http"
+            || parsed.host_str() != Some("127.0.0.1")
+            || parsed.port().is_none()
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+            || parsed.path() != "/"
+            || password.is_empty()
+            || password.len() > 256
+        {
+            return Err(FAILED);
+        }
+        Ok(Self {
+            child: None,
+            root: None,
+            slot: None,
+            url: url.trim_end_matches('/').into(),
+            password: password.into(),
+            client: reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(2))
+                .build()
+                .map_err(|_| FAILED)?,
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn test_client(url: String) -> Self {
         let _ = rustls::crypto::ring::default_provider().install_default();
@@ -283,9 +313,15 @@ impl Engine {
     ) -> Result<Value, ApiError> {
         let mut request = self
             .client
-            .request(method, format!("{}{path}", self.url))
+            .request(method.clone(), format!("{}{path}", self.url))
             .basic_auth("opencode", Some(&self.password))
-            .timeout(Duration::from_secs(20));
+            .timeout(Duration::from_secs(
+                if method == Method::POST && path.ends_with("/message") {
+                    190
+                } else {
+                    20
+                },
+            ));
         if let Some(body) = body {
             request = request
                 .header("Content-Type", "application/json")

@@ -217,7 +217,7 @@ impl Probe {
                 let provider = provider::text(&cfg,"provider");
                 let model = provider::text(&cfg,"model").strip_prefix(&format!("{provider}/")).ok_or(FAILED)?;
                 let result=crate::engine_response::response(&engine,&path,json!({"model":{"providerID":provider,"modelID":model},"parts":[{"type":"text","text":"Reply with only OK."}]}),tokio::time::Instant::now()+Duration::from_secs(45),false,self).await;
-                result.map(|_|()).map_err(|e|if e.0==StatusCode::GATEWAY_TIMEOUT {PROBE_TIMEOUT}else{e})
+                result.and_then(|message|if message["info"]["error"].is_object(){Err(ApiError(StatusCode::BAD_GATEWAY,"Der Anbieter hat die Testanfrage abgelehnt. Prüfe Schlüssel, Modellzugriff und Kontingent. Deine bisherige Verbindung bleibt erhalten."))}else{Ok(())}).map_err(|e|if e.0==StatusCode::GATEWAY_TIMEOUT {PROBE_TIMEOUT}else{e})
             }.await;
             let _ = tokio::time::timeout(Duration::from_secs(5),engine.request(Method::DELETE,&path,None)).await;
             result

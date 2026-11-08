@@ -19,6 +19,9 @@ pub(crate) const TIMEOUT: ApiError = ApiError(
 pub(crate) trait Observer {
     async fn check(&self) -> Result<(), ApiError>;
     async fn text(&self, text: &str) -> Result<(), ApiError>;
+    async fn messages(&self, _messages: &Value) -> Result<(), ApiError> {
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -333,6 +336,131 @@ fn provider_error(info: &Value) -> Option<ApiError> {
     ))
 }
 
+fn provider_message(info: &Value) -> Value {
+    let name = match info["error"]["name"].as_str() {
+        Some("ProviderAuthError") => "ProviderAuthError",
+        Some("APIError") => "APIError",
+        Some("UnknownError") => "UnknownError",
+        Some("MessageAbortedError") => "MessageAbortedError",
+        Some("ContextOverflowError") => "ContextOverflowError",
+        Some("StructuredOutputError") => "StructuredOutputError",
+        _ => "ProviderError",
+    };
+    let mut data = json!({});
+    if let Some(status) = info["error"]["data"]["statusCode"]
+        .as_u64()
+        .filter(|v| *v <= 999)
+    {
+        data["statusCode"] = json!(status);
+    }
+    json!({"info":{"role":"assistant","error":{"name":name,"data":data}},"parts":[]})
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Invocation {
+    parent: i32,
+    url: String,
+    password: String,
+    session: String,
+    payload: Value,
+    native: bool,
+    milliseconds: u64,
+}
+struct Pipe {
+    parent: i32,
+    previous: std::sync::Mutex<Option<Value>>,
+}
+fn emit(value: Value) -> Result<(), ApiError> {
+    use std::io::Write;
+    let mut bytes = serde_json::to_vec(&value).map_err(|_| FAILED)?;
+    if bytes.len() > 2 * 1024 * 1024 {
+        return Err(FAILED);
+    }
+    bytes.push(b'\n');
+    let mut output = std::io::stdout().lock();
+    output
+        .write_all(&bytes)
+        .and_then(|_| output.flush())
+        .map_err(|_| FAILED)
+}
+impl Observer for Pipe {
+    async fn check(&self) -> Result<(), ApiError> {
+        if rustix::process::getppid().map(|p| p.as_raw_nonzero().get()) != Some(self.parent) {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Der aufrufende Auftrag ist beendet.",
+            ));
+        }
+        Ok(())
+    }
+    async fn text(&self, text: &str) -> Result<(), ApiError> {
+        emit(json!({"text":text}))
+    }
+    async fn messages(&self, messages: &Value) -> Result<(), ApiError> {
+        let mut previous = self.previous.lock().map_err(|_| FAILED)?;
+        if previous.as_ref() != Some(messages) {
+            emit(json!({"messages":messages}))?;
+            *previous = Some(messages.clone());
+        }
+        Ok(())
+    }
+}
+/// A fixed local worker operation; credentials are supplied only through its private stdin.
+pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::Read;
+    rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::KILL))?;
+    let mut raw = vec![];
+    std::io::stdin()
+        .take(2 * 1024 * 1024 + 1)
+        .read_to_end(&mut raw)?;
+    let result = async {
+        let input: Invocation = serde_json::from_slice(&raw).map_err(|_| FAILED)?;
+        if raw.len() > 2 * 1024 * 1024
+            || input.milliseconds == 0
+            || input.milliseconds > 180000
+            || input.session.is_empty()
+            || input.session.len() > 512
+            || matches!(input.session.as_str(), "." | "..")
+            || input
+                .session
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '/' | '\\'))
+            || !input.payload.is_object()
+        {
+            return Err(FAILED);
+        }
+        let observer = Pipe {
+            parent: input.parent,
+            previous: std::sync::Mutex::new(None),
+        };
+        observer.check().await?;
+        let engine = Engine::attached(&input.url, &input.password)?;
+        let path = format!(
+            "/session/{}",
+            percent_encoding::utf8_percent_encode(
+                &input.session,
+                percent_encoding::NON_ALPHANUMERIC
+            )
+        );
+        response(
+            &engine,
+            &path,
+            input.payload,
+            Instant::now() + Duration::from_millis(input.milliseconds),
+            input.native,
+            &observer,
+        )
+        .await
+    }
+    .await;
+    let output = match result {
+        Ok(message) => json!({"result":message}),
+        Err(e) => json!({"error":{"status":e.0.as_u16(),"detail":e.1}}),
+    };
+    emit(output).map_err(|_| "Native response output failed".into())
+}
+
 pub(crate) async fn response(
     engine: &Engine,
     path: &str,
@@ -341,7 +469,10 @@ pub(crate) async fn response(
     streaming: bool,
     observer: &impl Observer,
 ) -> Result<Value, ApiError> {
-    let session = path.strip_prefix("/session/").ok_or(FAILED)?;
+    let session =
+        percent_encoding::percent_decode_str(path.strip_prefix("/session/").ok_or(FAILED)?)
+            .decode_utf8()
+            .map_err(|_| FAILED)?;
     let structured = payload.get("format").is_some();
     let mut stream = if streaming {
         guarded(observer, deadline, engine.events()).await?
@@ -351,6 +482,7 @@ pub(crate) async fn response(
     let mut parser = crate::mcp_frames::Events::default();
     let mut state = Text::default();
     let mut previous = String::new();
+    let mut last_text = Instant::now() - Duration::from_millis(75);
     let mut next_poll = Instant::now();
     let mut reconnect = Instant::now() + Duration::from_secs(1);
     if structured {
@@ -360,15 +492,39 @@ pub(crate) async fn response(
             engine.request(Method::POST, &format!("{path}/message"), Some(payload)),
         )
         .await?;
-        if let Some(error) = provider_error(&value["info"]) {
-            return Err(error);
+        if provider_error(&value["info"]).is_some() {
+            return Ok(provider_message(&value["info"]));
         }
-        if !value["info"]["structured"].is_object() {
+        if !value["info"]["structured"].is_object()
+            || value["info"]["role"] != "assistant"
+            || !value["info"]["time"]["completed"]
+                .as_f64()
+                .is_some_and(|v| v > 0.)
+        {
             return Err(ApiError(
-                StatusCode::BAD_GATEWAY,
+                StatusCode::UNPROCESSABLE_ENTITY,
                 "Das Modell hat kein gültiges strukturiertes Ergebnis geliefert.",
             ));
         }
+        if streaming {
+            loop {
+                let status = guarded(
+                    observer,
+                    deadline,
+                    engine.request(Method::GET, "/session/status", None),
+                )
+                .await?;
+                if status[session.as_ref()]["type"].as_str().unwrap_or("idle") == "idle" {
+                    break;
+                }
+                guarded(observer, deadline, async {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    Ok(())
+                })
+                .await?;
+            }
+        }
+        observer.messages(&json!([value.clone()])).await?;
         return Ok(value);
     }
     guarded(
@@ -382,6 +538,14 @@ pub(crate) async fn response(
         if Instant::now() >= deadline {
             return Err(TIMEOUT);
         }
+        let text = state.text();
+        if !text.is_empty() && text != previous && last_text.elapsed() >= Duration::from_millis(75)
+        {
+            observer.check().await?;
+            observer.text(&text).await?;
+            previous = text;
+            last_text = Instant::now();
+        }
         if Instant::now() >= next_poll {
             let value = guarded(
                 observer,
@@ -390,10 +554,13 @@ pub(crate) async fn response(
             )
             .await?;
             let messages = value.as_array().ok_or(FAILED)?;
-            for message in messages {
-                state.info(&message["info"], session);
-                for part in message["parts"].as_array().ok_or(FAILED)? {
-                    state.part(part, session)?;
+            observer.messages(&value).await?;
+            for message in messages.iter().filter(|m| m["info"]["role"] == "assistant") {
+                state.info(&message["info"], &session);
+                if let Some(parts) = message["parts"].as_array() {
+                    for part in parts {
+                        state.part(part, &session)?;
+                    }
                 }
             }
             if let Some(message) = messages
@@ -401,13 +568,13 @@ pub(crate) async fn response(
                 .rev()
                 .find(|m| m["info"]["role"] == "assistant")
             {
-                if let Some(error) = provider_error(&message["info"]) {
-                    return Err(error);
+                if provider_error(&message["info"]).is_some() {
+                    return Ok(provider_message(&message["info"]));
                 }
                 let text = message["parts"]
                     .as_array()
-                    .ok_or(FAILED)?
-                    .iter()
+                    .into_iter()
+                    .flatten()
                     .filter(|p| p["type"] == "text")
                     .filter_map(|p| p["text"].as_str())
                     .collect::<Vec<_>>()
@@ -415,6 +582,7 @@ pub(crate) async fn response(
                 if !text.is_empty() && text != previous {
                     observer.text(&text).await?;
                     previous = text.clone();
+                    last_text = Instant::now();
                 }
                 if message["info"]["time"]["completed"]
                     .as_f64()
@@ -433,7 +601,7 @@ pub(crate) async fn response(
                             engine.request(Method::GET, "/session/status", None),
                         )
                         .await?;
-                        status[session]["type"].as_str().unwrap_or("idle") == "idle"
+                        status[session.as_ref()]["type"].as_str().unwrap_or("idle") == "idle"
                     } else {
                         !streaming
                     };
@@ -454,10 +622,9 @@ pub(crate) async fn response(
                 match chunk {
                     Ok(Some(bytes))=>{
                         for frame in parser.push(&bytes,false).map_err(|_|FAILED)? {
-                            if let Some(value)=crate::mcp_frames::event(frame,&[],|s|Ok(s.to_owned())).map_err(|_|FAILED)?.1 {state.event(&value,session)?;}
+                            if let Some(value)=crate::mcp_frames::event(frame,&[],|s|Ok(s.to_owned())).map_err(|_|FAILED)?.1 {state.event(&value,&session)?;}
                         }
-                        let text=state.text();
-                        if !text.is_empty()&&text!=previous {observer.check().await?;observer.text(&text).await?;previous=text;}
+
                     }
                     _=>{stream=None;next_poll=Instant::now();reconnect=Instant::now()+Duration::from_millis(500);}
                 }

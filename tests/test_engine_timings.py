@@ -1,3 +1,4 @@
+from engine_transport_fixture import engine_wire as engine_wire
 import json
 from unittest.mock import MagicMock
 
@@ -134,10 +135,10 @@ def test_structured_watch_response_reads_usage_without_changing_result(monkeypat
     db.return_value.__enter__.return_value.execute.side_effect = execute
     monkeypatch.setattr(engine, "connection", db)
     result = {"action": "answer"}
-    async def answer(*args, **kwargs):
-        return httpx.Response(200, request=httpx.Request("POST", "http://engine/session/x/message"),
-            json={"info":{"role":"assistant","time":{"completed":1},"structured":result},"parts":[]})
-    monkeypatch.setattr(engine, "session_response", answer)
+    def answer(*args, **kwargs):
+        return {"info":{"role":"assistant","time":{"completed":1},"structured":result},"parts":[]}
+    from server import engine_transport
+    monkeypatch.setattr(engine_transport, "response", answer)
     def reply(request):
         if request.url.path == "/session":
             return httpx.Response(200, json={"id":"round"})
