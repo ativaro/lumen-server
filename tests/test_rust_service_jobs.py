@@ -77,7 +77,7 @@ def test_native_catalogue_rechecks_current_task_and_service_authority(peer, rust
     assert cfg["title"] not in response.text and not peer.get("metadata_requests")
 
 
-@pytest.mark.parametrize("change", [{"purpose": "routine-job"}, {"operation": "unknown"}, {"generation": True}, {"generation": 0}, {"actor_id": str(uuid4())}])
+@pytest.mark.parametrize("change", [{"purpose": "routine-job"}, {"operation": "unknown"}, {"generation": True}, {"generation": 0}, {"actor_id": str(uuid4())}, {"device": str(uuid4())}])
 def test_service_ticket_cannot_add_or_replace_authority(peer, rust_server, change):
     *_, task = running(peer, rust_server)
     assert context(rust_server, task, **change).status_code == 403
@@ -171,4 +171,65 @@ def test_paired_service_grant_is_rechecked_for_worker_context(peer, rust_server)
     assert context(rust_server, task).status_code == 200
     owner.put("/api/devices/" + device["id"] + "/permissions", json={"capabilities": ["tasks"]}).raise_for_status()
     assert context(rust_server, task).status_code == 403
+    assert not peer.get("metadata_requests")
+
+
+def mcp_catalogue(owner, capabilities=("services",)):
+    from server import mcp
+    from server.devices import token_user
+    device = owner.post("/api/devices", json={"name": "MCP service catalogue", "capabilities": list(capabilities)}).json()
+    marker = mcp.caller.set(token_user(device["token"]))
+    try:
+        return mcp.lumen_service_catalogue(), device
+    finally:
+        mcp.caller.reset(marker)
+
+
+def test_mcp_catalogue_uses_native_metadata_with_only_services_permission(peer, rust_server):
+    from test_rust_api import auth
+    owner, _, cfg = service(peer, rust_server, always=True)
+    service(peer, rust_server, always=True)
+    actual, _ = mcp_catalogue(owner)
+    assert [row["id"] for row in actual] == [cfg["id"]]
+    assert set(actual[0]) == {"id", "title", "origin", "revision", "revoked", "always_on", "unlocked", "operations"}
+    assert actual == rust_server.get("/api/services", headers=auth(owner)).json()
+    assert "synthetic-mcp-secret" not in json.dumps(actual)
+    assert not peer.get("metadata_requests")
+
+
+def test_mcp_catalogue_and_ui_share_the_same_explicit_unlock(peer, rust_server):
+    from test_rust_api import auth
+    owner, _, cfg = service(peer, rust_server)
+    assert mcp_catalogue(owner)[0][0]["unlocked"] is True
+    rust_server.rust_restart()
+    assert mcp_catalogue(owner)[0][0]["unlocked"] is False
+    rust_server.post("/api/services/" + cfg["id"] + "/unlock", headers=auth(owner), json={"password": "a sufficiently long test phrase"}).raise_for_status()
+    assert mcp_catalogue(owner)[0][0]["unlocked"] is True
+    rust_server.rust_restart()
+    assert mcp_catalogue(owner)[0][0]["unlocked"] is False
+
+
+@pytest.mark.parametrize("fault", ["revoke", "capability", "inactive"])
+def test_mcp_catalogue_does_not_trust_a_cached_caller(peer, rust_server, fault):
+    from fastapi import HTTPException
+    from server import mcp
+    from server.devices import token_user
+    owner, user, cfg = service(peer, rust_server, always=True)
+    _, device = mcp_catalogue(owner)
+    cached = token_user(device["token"])
+    if fault == "revoke":
+        owner.delete("/api/devices/" + device["id"]).raise_for_status()
+    elif fault == "capability":
+        owner.put("/api/devices/" + device["id"] + "/permissions", json={"capabilities": ["tasks"]}).raise_for_status()
+    else:
+        with connection() as db:
+            db.execute("UPDATE users SET active=false WHERE id=%s", (user["id"],))
+    marker = mcp.caller.set(cached)
+    try:
+        with pytest.raises(HTTPException) as denied:
+            mcp.lumen_service_catalogue()
+    finally:
+        mcp.caller.reset(marker)
+    assert denied.value.status_code in (401, 403)
+    assert cfg["title"] not in str(denied.value.detail)
     assert not peer.get("metadata_requests")

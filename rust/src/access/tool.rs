@@ -69,7 +69,8 @@ impl Database {
         } else {
             matches!(
                 name.as_str(),
-                "lumen_routines_list"
+                "lumen_service_catalogue"
+                    | "lumen_routines_list"
                     | "lumen_routine_preview"
                     | "lumen_server_routine_preview"
                     | "lumen_routine_history"
@@ -140,7 +141,8 @@ impl Database {
             areas,
             !matches!(
                 name.as_str(),
-                "lumen_notification_send"
+                "lumen_service_catalogue"
+                    | "lumen_notification_send"
                     | "lumen_notifications_list"
                     | "lumen_notification_state"
                     | "lumen_notification_remind"
@@ -434,6 +436,7 @@ impl ToolCall {
 
 fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static str]), ApiError> {
     Ok(match tool {
+        "lumen_service_catalogue" => ("services", true, &["services"]),
         "lumen_notification_send"
         | "lumen_notifications_list"
         | "lumen_notification_state"

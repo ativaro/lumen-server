@@ -479,11 +479,11 @@ def lumen_reader_marks(file_id: str) -> list:
 def lumen_service_catalogue() -> list:
     """List explicitly delegated service operations; no credentials. Needs the separate services device capability."""
     from .devices import require
-    from .service_access import services
+    from .rust_tools import _run
 
     user = caller.get()
     require(user, "services")
-    return jsonable_encoder(services(user=user))
+    return _run('services', dict(operation='mcp-catalogue',device=str(user['device_id'])),mode='service-jobs')['catalogue']
 
 
 @server.tool()

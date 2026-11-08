@@ -88,6 +88,12 @@ pub(crate) async fn list(
     uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = begin(&db, &headers, &Method::GET, &uri).await?;
+    let values = list_values(&mut tx).await?;
+    tx.commit().await?;
+    Ok(Json(values))
+}
+
+pub(crate) async fn list_values(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
     let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(s)||jsonb_build_object('data_owner',lumen_data_key(data_owner)) FROM service_access s WHERE user_id=lumen_uid() AND NOT revoked ORDER BY created")
         .fetch_all(tx.connection()).await?;
     let mut values = Vec::new();
@@ -98,8 +104,7 @@ pub(crate) async fn list(
         }
         values.push(metadata(&row.0, &cfg)?);
     }
-    tx.commit().await?;
-    Ok(Json(json!(values)))
+    Ok(json!(values))
 }
 
 pub(crate) fn metadata(row: &Value, cfg: &Value) -> Result<Value, ApiError> {

@@ -15,19 +15,33 @@ use uuid::Uuid;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Input {
+struct Worker {
     purpose: String,
     operation: String,
     task: Uuid,
     generation: i32,
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Mcp {
+    purpose: String,
+    operation: String,
+    device: Uuid,
+}
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Input {
+    Worker(Worker),
+    Mcp(Mcp),
+}
+
 fn ended() -> ApiError {
     ApiError(
         StatusCode::CONFLICT,
         "Der zugehörige Dienstauftrag ist nicht mehr aktiv.",
     )
 }
-async fn current(db: &Database, input: &Input) -> Result<(RequestTransaction, Value), ApiError> {
+async fn current(db: &Database, input: &Worker) -> Result<(RequestTransaction, Value), ApiError> {
     let mut tx = db.task_context(input.task).await?;
     let task: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t WHERE id=$1 AND actor_id=lumen_uid() AND generation=$2 AND state='running' AND NOT dismissed AND lease_until>clock_timestamp() FOR SHARE")
         .bind(input.task).bind(input.generation).fetch_optional(tx.connection()).await?;
@@ -55,7 +69,7 @@ async fn current(db: &Database, input: &Input) -> Result<(RequestTransaction, Va
     crate::task_control::original(db, &mut tx, input.task, &task, db.origin(), true).await?;
     Ok((tx, task))
 }
-async fn catalogue(db: &Database, input: &Input) -> Result<Value, ApiError> {
+async fn catalogue(db: &Database, input: &Worker) -> Result<Value, ApiError> {
     let (mut tx, task) = current(db, input).await?;
     let refs = task["service_refs"]
         .as_array()
@@ -112,9 +126,6 @@ pub(crate) async fn internal(
     }
     let input: Input =
         serde_json::from_value(crate::service_config::ticket(token, 60)?).map_err(|_| denied())?;
-    if input.purpose != "service-job" || input.operation != "catalogue" || input.generation < 1 {
-        return Err(denied());
-    }
     if !axum::body::to_bytes(request.into_body(), 1)
         .await
         .map_err(|_| denied())?
@@ -122,5 +133,30 @@ pub(crate) async fn internal(
     {
         return Err(denied());
     }
-    Ok(Json(catalogue(&db, &input).await?))
+    let value = match input {
+        Input::Worker(input)
+            if input.purpose == "service-job"
+                && input.operation == "catalogue"
+                && input.generation > 0 =>
+        {
+            catalogue(&db, &input).await?
+        }
+        Input::Mcp(input)
+            if input.purpose == "service-job" && input.operation == "mcp-catalogue" =>
+        {
+            let mut call = db
+                .reader_tool(
+                    input.device,
+                    "lumen_service_catalogue".into(),
+                    json!({}),
+                    false,
+                )
+                .await?;
+            let values = crate::service_access::list_values(&mut call.request).await?;
+            call.finish().await?;
+            json!({"catalogue":values})
+        }
+        _ => return Err(denied()),
+    };
+    Ok(Json(value))
 }
