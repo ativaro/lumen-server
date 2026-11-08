@@ -644,7 +644,16 @@ pub(crate) async fn task(
     tx: &mut RequestTransaction,
     task: &Value,
 ) -> Result<(), ApiError> {
-    task_scope(db, tx, task, true).await
+    task_scope(db, tx, task, true, None).await
+}
+
+pub(crate) async fn local_tool(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    task: &Value,
+    name: &str,
+) -> Result<(), ApiError> {
+    task_scope(db, tx, task, true, Some(name)).await
 }
 
 pub(crate) async fn control_task(
@@ -652,7 +661,7 @@ pub(crate) async fn control_task(
     tx: &mut RequestTransaction,
     task: &Value,
 ) -> Result<(), ApiError> {
-    task_scope(db, tx, task, false).await
+    task_scope(db, tx, task, false, None).await
 }
 
 async fn task_scope(
@@ -660,6 +669,7 @@ async fn task_scope(
     tx: &mut RequestTransaction,
     task: &Value,
     for_tool: bool,
+    tool_name: Option<&str>,
 ) -> Result<(), ApiError> {
     if task["rerun_of"].is_null()
         && !task["idempotency_key"]
@@ -720,10 +730,15 @@ async fn task_scope(
             return Err(changed());
         }
     }
+    let policy = item["definition"]["assistant_policy"]
+        .as_str()
+        .unwrap_or("");
     if for_tool
-        && item["definition"]["assistant_policy"]
-            .as_str()
-            .is_some_and(|s| !s.is_empty())
+        && !policy.is_empty()
+        && !match tool_name {
+            Some(name) => crate::tool_contract::permits_policy(policy, name)?,
+            None => false,
+        }
     {
         return Err(ApiError(
             StatusCode::FORBIDDEN,

@@ -7,7 +7,8 @@ from server.code_content import resolve,authorize_snapshot
 from server.code_blocks import parse
 from server.db import connection
 from test_auth import account
-from test_inbox_tasks import inbox_target,create,draft
+from test_inbox_tasks import inbox_target as inbox_target,create,draft
+from rust_tool_fixture import drive_tools as drive_tools, running, receipt
 
 
 def test_task_templates_use_live_inputs_and_skip_empty_work(inbox_target):
@@ -43,7 +44,7 @@ def test_live_task_content_reloads_and_preserves_permissions(inbox_target):
         with pytest.raises(HTTPException):authorize_snapshot(db,snapshot,user)
 
 
-def test_due_and_search_are_server_filters(inbox_target):
+def test_due_and_search_are_server_filters(inbox_target,drive_tools):
     client,user=account()
     today=date.today()
     due=create(client,{**draft(),'title':'Budget 100%','due':str(today-timedelta(days=1))})
@@ -53,8 +54,10 @@ def test_due_and_search_are_server_filters(inbox_target):
     assert [r['id'] for r in client.get('/api/inbox/tasks',params={'status':'due','on':str(today)}).json()['items']]==[due['id']]
     assert [r['id'] for r in client.get('/api/inbox/tasks',params={'search':'%'}).json()['items']]==[due['id']]
     assert [r['id'] for r in client.get('/api/inbox/tasks?status=done').json()['items']]==[done['id']]
-    from server.assistant_tools import lumen_inbox_tasks
-    page=lumen_inbox_tasks(None,user,uuid4(),status='upcoming',on=today)
+    from server.assistant_tools import invoke
+    task=running(client,user)
+    arguments=dict(status='upcoming',on=today.isoformat())
+    page=invoke(task,'lumen_inbox_tasks',arguments,receipt(task,'lumen_inbox_tasks',arguments))
     assert [str(r['id']) for r in page['items']]==[due['id']]
     with connection(user['id']) as db:
         result=resolve(db,[dict(kind='inbox_tasks',scope='due')],user)

@@ -63,6 +63,7 @@ impl Database {
             matches!(
                 name.as_str(),
                 "lumen_tasks_list"
+                    | "lumen_inbox_read"
                     | "lumen_inbox_contacts"
                     | "lumen_inbox_recipients"
                     | "lumen_inbox_calendars"
@@ -126,6 +127,7 @@ impl Database {
             !matches!(
                 name.as_str(),
                 "lumen_inbox_calendars"
+                    | "lumen_inbox_read"
                     | "lumen_inbox_contacts"
                     | "lumen_inbox_recipients"
                     | "lumen_inbox_contact_save"
@@ -314,6 +316,28 @@ impl Database {
 }
 
 impl ToolCall {
+    pub(crate) async fn workflow(&mut self, db: &Database) -> Result<(), ApiError> {
+        if let Some(id) = self.task {
+            let task: Json<Value> =
+                sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t WHERE id=$1")
+                    .bind(id)
+                    .fetch_one(self.request.connection())
+                    .await?;
+            if !task.0["watch_snapshot"].is_null()
+                && task.0["watch_snapshot"] != serde_json::json!({})
+            {
+                return Err(Error::Scope.into());
+            }
+            let project: Option<bool> = sqlx::query_scalar("SELECT coalesce(metadata->>'purpose'='research',false) FROM project_chat_contexts WHERE task_id=$1")
+                .bind(id).fetch_optional(self.request.connection()).await?;
+            if project.is_some_and(|research| !crate::tool_contract::project(&self.name, research))
+            {
+                return Err(Error::Scope.into());
+            }
+            crate::code_workflow::local_tool(db, &mut self.request, &task.0, &self.name).await?;
+        }
+        Ok(())
+    }
     pub(crate) fn task_id(&self) -> Option<Uuid> {
         self.task
     }
@@ -429,7 +453,14 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         "lumen_inbox_draft" | "lumen_inbox_organize" | "lumen_inbox_rule_prepare" => {
             ("inbox", true, &["inbox"])
         }
-        "lumen_inbox_rule_templates" | "lumen_inbox_contacts" | "lumen_inbox_recipients" | "lumen_inbox_contact_save" | "lumen_inbox_contact_archive" => ("inbox", true, &["inbox"]),
+        "lumen_inbox_read"
+        | "lumen_inbox_tasks"
+        | "lumen_inbox_task_create"
+        | "lumen_inbox_rule_templates"
+        | "lumen_inbox_contacts"
+        | "lumen_inbox_recipients"
+        | "lumen_inbox_contact_save"
+        | "lumen_inbox_contact_archive" => ("inbox", true, &["inbox"]),
         "lumen_inbox_calendars"
         | "lumen_calendar_accounts"
         | "lumen_calendars_list"

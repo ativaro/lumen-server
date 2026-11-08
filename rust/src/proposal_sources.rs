@@ -294,20 +294,8 @@ async fn reads(
             return Err(denied());
         }
         let policy = scope.policy.as_str();
-        if !policy.is_empty() {
-            let local = matches!(
-                spec["capability"].as_str(),
-                Some("inbox" | "projects" | "drive" | "artifacts")
-            );
-            let read = matches!(
-                name,
-                "lumen_notes_search" | "lumen_notes_read" | "lumen_tool_read" | "lumen_wait"
-            );
-            if !(spec["writes"] == false && (local || read)
-                || policy == "inbox_tasks" && name == "lumen_inbox_task_create")
-            {
-                return Err(denied());
-            }
+        if !crate::tool_contract::permits_policy(policy, name)? {
+            return Err(denied());
         }
         if name.starts_with("lumen_memory_") {
             memory_enabled(tx).await?;

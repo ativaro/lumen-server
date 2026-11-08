@@ -8,8 +8,10 @@ from server.code_blocks import parse
 from server.code_event_sources import calendar as observe
 from server import assistant_tools
 from test_auth import account
-from test_inbox_tasks import inbox_target
+from test_inbox_tasks import inbox_target as inbox_target
 from test_code_runtime_v3 import start,advance
+from rust_tool_fixture import drive_tools as drive_tools, receipt
+from test_rust_mail_folders import imap_server as imap_server
 
 
 def test_editable_templates_keep_tools_and_scoped_permissions():
@@ -53,16 +55,21 @@ def test_native_calendar_source_and_rule_use_shared_reader():
     assert not observe(source['trigger'],user,previous=fired,now=at-timedelta(minutes=28)).get('key')
 
 
-def test_task_creation_tool_is_the_only_delegated_write(inbox_target):
+def test_task_creation_tool_is_the_only_delegated_write(inbox_target, drive_tools):
     client,user=account()
     for mode in ['read','inbox_tasks']:
         plan={'version':3,'nodes':[{'id':uuid4().hex,'kind':'manual','title':'Start','config':'{"kind":"text","text":"Task"}'},{'id':uuid4().hex,'kind':'agent','title':'Plan','config':'Prepare tasks'}]}
         item=client.post('/api/code-library',json={'kind':'automation','title':'Scoped','definition':{'flow':json.dumps(plan),'assistant_policy':mode}}).json()
         url,run,_=start(client,item);run=advance(client,url,run);run=advance(client,url,run)
-        with connection(user['id']) as db:task=db.execute('SELECT * FROM tasks WHERE id=%s',(UUID(run['value']['steps'][1]['task_id']),)).fetchone()
-        call=uuid4()
+        with connection(user['id']) as db:task=db.execute("UPDATE tasks SET state='running',generation=1,lease_until=now()+interval '2 minutes' WHERE id=%s RETURNING *",(UUID(run['value']['steps'][1]['task_id']),)).fetchone()
+        arguments={'title':'No write'} if mode=='read' else {'title':'Delegated task','body':'Reviewed source'}
+        call=receipt(task,'lumen_inbox_task_create',arguments)
         if mode=='read':
             with pytest.raises(HTTPException):assistant_tools.invoke(task,'lumen_inbox_task_create',{'title':'No write'},call)
+            from server.rust_tools import _run
+            with pytest.raises(HTTPException) as denied:
+                _run('lumen_inbox_task_create',dict(task=str(task['id']),call=str(call),generation=task['generation']))
+            assert denied.value.status_code==403
         else:
             value=assistant_tools.invoke(task,'lumen_inbox_task_create',{'title':'Delegated task','body':'Reviewed source'},call)
             assert assistant_tools.invoke(task,'lumen_inbox_task_create',{'title':'Delegated task','body':'Reviewed source'},call)['id']==value['id']
@@ -72,9 +79,14 @@ def test_task_creation_tool_is_the_only_delegated_write(inbox_target):
 
 
 @pytest.mark.parametrize('matched',[False,True])
-def test_mail_template_skips_noise_or_creates_scoped_task(monkeypatch,tmp_path,inbox_target,matched):
+def test_mail_template_skips_noise_or_creates_scoped_task(monkeypatch,tmp_path,inbox_target,matched,imap_server,drive_tools):
     from test_inbox_rule_flows import mailbox
-    client,user,_,_,source=mailbox(monkeypatch,tmp_path)
+    from test_rust_mail_body import leaf
+    client,user,cfg,_,source=mailbox(monkeypatch,tmp_path)
+    with connection() as db:
+        db.execute('UPDATE mail_targets SET host=%s,port=%s,tls=%s WHERE id=%s', (imap_server['host'],imap_server['port'],imap_server['tls'],cfg['imap_target']))
+    content='Bitte prüfen.'.encode()
+    imap_server.update(validity=11,messages={10:b'From: Mara <mara@example.test>\r\nTo: alex@example.test\r\nSubject: Offerte\r\n\r\n'},bodystructure=leaf('text/plain',content),body_parts={'1':content})
     value=client.get('/api/inbox/rule-templates?identity=mail_tasks&mode=tasks').json()
     value['plan']['nodes'][0]['config']=json.dumps(source)
     response=client.post('/api/inbox/rules',json={'id':str(uuid4()),'name':value['title'],'plan':value['plan'],'policy':value['policy']})
@@ -89,7 +101,9 @@ def test_mail_template_skips_noise_or_creates_scoped_task(monkeypatch,tmp_path,i
             if task['state']!='completed':
                 if task['kind']=='assistant':
                     assert matched
-                    created=assistant_tools.invoke(task,'lumen_inbox_task_create',{'title':'Offerte prüfen','body':'Synthetischer belegter Auftrag'},uuid4())
+                    with connection(user['id']) as db:task=db.execute("UPDATE tasks SET state='running',generation=1,lease_until=now()+interval '2 minutes' WHERE id=%s RETURNING *",(task['id'],)).fetchone()
+                    arguments={'title':'Offerte prüfen','body':'Synthetischer belegter Auftrag'}
+                    created=assistant_tools.invoke(task,'lumen_inbox_task_create',arguments,receipt(task,'lumen_inbox_task_create',arguments))
                     result='Aufgabe angelegt: '+created['url']
                 else:result=json.dumps({'matched':matched,'text':'Offerte prüfen' if matched else 'Keine Aufgabe'})
                 with connection(user['id']) as db:db.execute("UPDATE tasks SET state='completed',result=%s WHERE id=%s",(result,task['id']))

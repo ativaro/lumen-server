@@ -177,8 +177,25 @@ async fn execute_with(
             "Dieser Aufruf ist kein Beobachtungsvorschlag.",
         ));
     }
+    if call.name == "lumen_inbox_task_create" {
+        return crate::inbox_task_tool::create(
+            database,
+            call,
+            operation.ok_or_else(invalid)?,
+            input,
+        )
+        .await;
+    }
+    if call.name == "lumen_inbox_read" {
+        return crate::inbox_task_tool::source(database, call, input).await;
+    }
     let result = match call.name.as_str() {
-        "lumen_inbox_contacts" | "lumen_inbox_contact_save" | "lumen_inbox_contact_archive" | "lumen_inbox_recipients" => {
+        "lumen_inbox_tasks" => crate::inbox_task_tool::list(database, &mut call).await?,
+        "lumen_inbox_contacts"
+        | "lumen_inbox_contact_save"
+        | "lumen_inbox_contact_archive"
+        | "lumen_inbox_recipients" => {
+            call.workflow(database).await?;
             crate::inbox_contact_tool::execute(&mut call, operation).await?
         }
         "lumen_inbox_calendars"

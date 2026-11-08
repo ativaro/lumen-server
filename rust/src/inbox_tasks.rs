@@ -43,7 +43,7 @@ fn digest(bytes: &[u8]) -> String {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Body {
+pub(crate) struct Body {
     operation_id: Uuid,
     title: String,
     #[serde(default)]
@@ -222,16 +222,27 @@ async fn put(db: &Database, target: String, key: String, text: String) -> Result
     .map_err(|_| crate::file_storage::UNAVAILABLE)?
 }
 
-async fn create_in(db: &Database, headers: &HeaderMap, body: Body) -> Result<Value, ApiError> {
+pub(crate) fn tool_body(mut value: Value, operation: Uuid) -> Result<Body, ApiError> {
+    crate::code_source::fields(&value, &["title", "body", "due", "source_id"])?;
+    value
+        .as_object_mut()
+        .ok_or_else(invalid)?
+        .insert("operation_id".into(), json!(operation));
+    serde_json::from_value::<Body>(value)
+        .map_err(|_| invalid())?
+        .check(false)
+}
+
+pub(crate) async fn prepare(tx: &mut RequestTransaction, body: &Body) -> Result<Value, ApiError> {
+    crate::inbox_metadata::lock(tx).await?;
     let signature = body.fingerprint(false)?;
-    let mut tx = begin(db, headers, &Method::POST).await?;
-    source(&mut tx, &body).await?;
+    source(tx, body).await?;
     let id = Uuid::new_v5(
         &tx.session.id,
         format!("inbox-task:{}", body.operation_id).as_bytes(),
     );
     let quota_key = format!("inbox-tasks:{}", tx.session.id);
-    lock(&mut tx, quota_key).await?;
+    lock(tx, quota_key).await?;
     let existing = sqlx::query_scalar::<_, SqlJson<Value>>(
         "SELECT to_jsonb(t) FROM inbox_tasks t WHERE id=$1 FOR UPDATE",
     )
@@ -253,14 +264,18 @@ async fn create_in(db: &Database, headers: &HeaderMap, body: Body) -> Result<Val
                 "Maximal 500 Inbox-Aufgaben einschließlich Papierkorb und begonnener Anlagen.",
             ));
         }
-        let target = target(&mut tx).await?;
+        let target = target(tx).await?;
         sqlx::query_scalar::<_,SqlJson<Value>>("INSERT INTO inbox_tasks(id,owner_id,operation_id,fingerprint,title,due,body_target,body_key,body_size,body_sha256,source_id) VALUES($1,lumen_uid(),$2,$3,$4,$5::text::date,$6,$7,$8,$9,$10) RETURNING to_jsonb(inbox_tasks)")
             .bind(id).bind(body.operation_id).bind(signature).bind(&body.title).bind(&body.due).bind(target).bind(format!("inbox-{}",id.simple())).bind(body.body.len() as i32).bind(digest(body.body.as_bytes())).bind(body.source_id).fetch_one(tx.connection()).await?.0
     };
-    tx.commit().await?;
-    if current["state"] == "ready" {
-        return Ok(metadata(current));
-    }
+    Ok(current)
+}
+
+pub(crate) async fn write_pending(
+    db: &Database,
+    current: &Value,
+    body: Body,
+) -> Result<(), ApiError> {
     // The committed task pins its original target through a lost acknowledgement or retry.
     put(
         db,
@@ -268,15 +283,35 @@ async fn create_in(db: &Database, headers: &HeaderMap, body: Body) -> Result<Val
         current["body_key"].as_str().ok_or(DAMAGED)?.into(),
         body.body,
     )
-    .await?;
-    let mut tx = begin(db, headers, &Method::POST).await?;
-    let current = row(&mut tx, id).await?;
-    let current = if current["state"] == "pending" {
-        sqlx::query_scalar::<_,SqlJson<Value>>("UPDATE inbox_tasks SET state='ready',updated=now() WHERE id=$1 RETURNING to_jsonb(inbox_tasks)")
-            .bind(id).fetch_one(tx.connection()).await?.0
+    .await
+}
+
+pub(crate) async fn publish(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
+    crate::inbox_metadata::lock(tx).await?;
+    let current = row(tx, id).await?;
+    if current["state"] == "pending" {
+        Ok(sqlx::query_scalar::<_,SqlJson<Value>>("UPDATE inbox_tasks SET state='ready',updated=now() WHERE id=$1 RETURNING to_jsonb(inbox_tasks)")
+            .bind(id).fetch_one(tx.connection()).await?.0)
     } else {
-        current
-    };
+        Ok(current)
+    }
+}
+
+async fn create_in(db: &Database, headers: &HeaderMap, body: Body) -> Result<Value, ApiError> {
+    let mut tx = begin(db, headers, &Method::POST).await?;
+    let current = prepare(&mut tx, &body).await?;
+    tx.commit().await?;
+    if current["state"] == "ready" {
+        return Ok(metadata(current));
+    }
+    let id = current["id"]
+        .as_str()
+        .ok_or(DAMAGED)?
+        .parse()
+        .map_err(|_| DAMAGED)?;
+    write_pending(db, &current, body).await?;
+    let mut tx = begin(db, headers, &Method::POST).await?;
+    let current = publish(&mut tx, id).await?;
     tx.commit().await?;
     Ok(metadata(current))
 }
@@ -428,18 +463,34 @@ pub(crate) async fn content(
 ) -> Result<Json<Value>, ApiError> {
     crate::api::reject_retired_scope(&uri)?;
     let mut tx = begin(&db, &headers, &Method::GET).await?;
-    let current = row(&mut tx, id).await?;
+    let (current, location) = body_snapshot(&mut tx, id).await?;
+    tx.commit().await?;
+    let text = read_body(&current, location).await?;
+    let tx = begin(&db, &headers, &Method::GET).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"body":text})))
+}
+
+pub(crate) async fn body_snapshot(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+) -> Result<(Value, Location), ApiError> {
+    crate::inbox_metadata::lock(tx).await?;
+    let current = row(tx, id).await?;
     if current["state"] != "ready" {
         return Err(INCOMPLETE);
     }
     let location = location(
-        &mut tx,
+        tx,
         current["body_target"].as_str().ok_or(DAMAGED)?,
         current["body_key"].as_str().ok_or(DAMAGED)?,
         true,
     )
     .await?;
-    tx.commit().await?;
+    Ok((current, location))
+}
+
+pub(crate) async fn read_body(current: &Value, location: Location) -> Result<String, ApiError> {
     let mut object = Object::open(location, false).await.map_err(|_| DAMAGED)?;
     let size = current["body_size"]
         .as_u64()
@@ -452,10 +503,7 @@ pub(crate) async fn content(
     if bytes.len() != size as usize || digest(&bytes) != current["body_sha256"] {
         return Err(DAMAGED);
     }
-    let text = String::from_utf8(bytes).map_err(|_| DAMAGED)?;
-    let tx = begin(&db, &headers, &Method::GET).await?;
-    tx.commit().await?;
-    Ok(Json(json!({"body":text})))
+    String::from_utf8(bytes).map_err(|_| DAMAGED)
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

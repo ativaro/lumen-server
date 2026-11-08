@@ -43,7 +43,7 @@ def execute(task, name, arguments, call_id, *, observation_guard=None):
             (call_id, task["id"], task["actor_id"], task["data_owner"]),
         ).fetchone()
         expected = receipt["arguments"] if receipt else None
-        if receipt and mode == "document-read":
+        if receipt and (mode == "document-read" or name == "lumen_inbox_read"):
             from .assistant_tools import TOOLS
             model = TOOLS[name]["model"]
             expected = model.model_validate(expected).model_dump(mode="json")
@@ -62,7 +62,7 @@ def execute(task, name, arguments, call_id, *, observation_guard=None):
             invocation["guard"] = observation_guard
         if mode == "document-read":
             invocation["attachment"] = next((ref for ref in task.get("attachments", []) if ref["kind"] == "file" and str(ref["id"]) == arguments["id"]), None)
-        if mode not in ("document-read", "pdf-export", "text-transform", "note-create", "inbox-draft"):
+        if mode not in ("document-read", "pdf-export", "text-transform", "note-create", "inbox-draft") and name not in ("lumen_inbox_task_create", "lumen_inbox_read"):
             return _run(name, invocation, mode=mode)
     # Source reads release task locks during I/O so cancellation can commit.
     result = _run(name, invocation, mode=mode)
@@ -200,7 +200,7 @@ def _run(name, invocation, *, mode="tool"):
             stderr=diagnostics if diagnostics is not None else subprocess.DEVNULL,
             env=env,
             check=True,
-            timeout=45 if calendar_call else 660 if mode == "inbox-send" else 75 if mode in ("inbox-sync", "calendar-sync") else 40 if mode in ("task-context", "paired-tasks") else None if mode == "photo-import" else 420 if mode in ("pdf-export", "compose-pdf") else 275 if mode in ("document-index", "document-read") else 260 if name == "lumen_drive_copy" or mode == "photo-publish" else 20,
+            timeout=100 if name == "lumen_inbox_task_create" else 45 if calendar_call else 660 if mode == "inbox-send" else 75 if mode in ("inbox-sync", "calendar-sync") else 40 if mode in ("task-context", "paired-tasks") else None if mode == "photo-import" else 420 if mode in ("pdf-export", "compose-pdf") else 275 if mode in ("document-index", "document-read") else 260 if name == "lumen_drive_copy" or mode == "photo-publish" else 20,
         )
         if diagnostics is not None:
             diagnostics.seek(0)
