@@ -107,6 +107,10 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::task_device::change),
         )
         .route(
+            "/bridge/tasks/{id}/claim",
+            axum::routing::post(crate::task_claim::claim),
+        )
+        .route(
             "/bridge/tasks/{id}/paused",
             axum::routing::post(crate::task_device::change),
         )

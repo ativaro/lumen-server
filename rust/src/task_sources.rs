@@ -178,6 +178,15 @@ async fn file_row(
     origin: &str,
 ) -> Result<Value, ApiError> {
     crate::file_read::authorize(tx, source.id, false).await?;
+    source_file(tx, source, destination, origin).await
+}
+
+async fn source_file(
+    tx: &mut RequestTransaction,
+    source: &Source,
+    destination: &Owner,
+    origin: &str,
+) -> Result<Value, ApiError> {
     let binding = crate::file_read::binding(tx, source.id).await?;
     let (row, _) = crate::file_read::file(tx, source.id, binding, origin).await?;
     if row["trashed"] != false {
@@ -224,6 +233,71 @@ async fn file_row(
     Ok(current)
 }
 
+pub(crate) async fn paired_file(
+    tx: &mut RequestTransaction,
+    task: &Value,
+    source: &Source,
+    origin: &str,
+) -> Result<Value, ApiError> {
+    let Device::Paired(device) = tx.session.device else {
+        return Err(invalid());
+    };
+    if task["target"] != device.to_string()
+        || !tx.session.capabilities.iter().any(|c| c == "artifacts")
+        || !task["attachments"].as_array().is_some_and(|refs| {
+            refs.iter().any(|r| {
+                r["kind"] == "file"
+                    && r["id"] == source.id.to_string()
+                    && r["revision"] == source.revision
+                    && r["mode"] == "reference"
+            })
+        })
+    {
+        return Err(ApiError(
+            axum::http::StatusCode::FORBIDDEN,
+            task_read::DENIED,
+        ));
+    }
+    source_file(tx, source, &Owner(tx.session.id, None), origin).await
+}
+
+pub(crate) async fn scalar_copy(
+    tx: &mut RequestTransaction,
+    source: &Source,
+    origin: &str,
+) -> Result<Value, ApiError> {
+    let mut source = source.clone();
+    source.mode = "copy".into();
+    Ok(scalars(tx, &[source], &[], &Owner(tx.session.id, None), origin).await?[0].clone())
+}
+
+pub(crate) fn metadata_fallback(
+    row: &Value,
+    mut result: Result<Value, crate::document_source::Error>,
+    supported: bool,
+) -> Result<Value, crate::document_source::Error> {
+    use crate::document_source::Error;
+    if !supported {
+        if let Err(Error::Decoder(code)) = result {
+            result = Ok(
+                json!({"text":"","next_offset":null,"truncated":false,"blocks":[],"coverage":{"content_read":false},"inspection_error":code}),
+            );
+        }
+        if let Ok(value) = &mut result {
+            let display = format!(
+                "{{\"name\": {}, \"mime\": {}, \"size\": {}, \"version\": {}, \"sha256\": {}}}",
+                row["name"], row["mime"], row["size"], row["version"], row["sha256"]
+            );
+            value["text"] = json!(format!(
+                "Verified file metadata only; contents have not been read or transcribed. Do not infer speech, topic or purpose from the filename. {}\n{}",
+                display,
+                value["text"].as_str().ok_or_else(invalid)?
+            ));
+        }
+    }
+    result
+}
+
 pub(crate) async fn validate(
     tx: &mut RequestTransaction,
     refs: &[Source],
@@ -260,7 +334,7 @@ pub(crate) async fn prepare(
     refs: &[Source],
     destination: &Owner,
 ) -> Result<(RequestTransaction, Value), crate::document_source::Error> {
-    use crate::document_source::{self, Error};
+    use crate::document_source;
     let mut items = Vec::new();
     let mut total = 0;
     for source in refs {
@@ -301,24 +375,7 @@ pub(crate) async fn prepare(
                         json!({"text":"","next_offset":null,"truncated":false,"blocks":[],"coverage":{"content_read":false}}),
                     )
                 };
-                if !reading.supported {
-                    if let Err(Error::Decoder(code)) = result {
-                        result = Ok(
-                            json!({"text":"","next_offset":null,"truncated":false,"blocks":[],"coverage":{"content_read":false},"inspection_error":code}),
-                        );
-                    }
-                    if let Ok(value) = &mut result {
-                        let display = format!(
-                            "{{\"name\": {}, \"mime\": {}, \"size\": {}, \"version\": {}, \"sha256\": {}}}",
-                            row["name"], row["mime"], row["size"], row["version"], row["sha256"]
-                        );
-                        value["text"] = json!(format!(
-                            "Verified file metadata only; contents have not been read or transcribed. Do not infer speech, topic or purpose from the filename. {}\n{}",
-                            display,
-                            value["text"].as_str().ok_or_else(invalid)?
-                        ));
-                    }
-                }
+                result = metadata_fallback(&row, result, reading.supported);
                 let current = file_row(&mut tx, source, destination, db.origin()).await?;
                 if ["sha256", "size", "data_owner", "purpose"]
                     .iter()

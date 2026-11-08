@@ -122,7 +122,12 @@ pub(crate) async fn change(
     }
     let mut tx = db.begin_device(&headers, "tasks").await?;
     crate::task_library::check(&mut tx, id).await?;
-    let task = owned(&mut tx, id).await?;
+    let task = match owned(&mut tx, id).await {
+        Err(error) if action == "complete" && error.0 == StatusCode::NOT_FOUND => {
+            return Err(conflict());
+        }
+        other => other?,
+    };
     if task["generation"] != generation {
         return Err(conflict());
     }
