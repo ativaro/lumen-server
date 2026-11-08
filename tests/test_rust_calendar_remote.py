@@ -43,6 +43,41 @@ def test_native_discovery_and_bounded_event_read_match_original(calendar_account
     assert len(peer['data']['requests'])==before
 
 
+@pytest.mark.parametrize('kind',['fixed','north','south','rdate','history','until'])
+def test_embedded_timezone_matches_calendar_oracle(calendar_account,rust_server,kind):
+    from icalendar import Calendar
+    from server.calendar_dav import event_fields
+    owner,_,account,peer=calendar_account
+    zone='Lumen/Test/'+kind
+    def block(name,start,before,after,extra=''):
+        return f'BEGIN:{name}\r\nDTSTART:{start}\r\nTZOFFSETFROM:{before}\r\nTZOFFSETTO:{after}\r\n{extra}END:{name}\r\n'
+    if kind=='fixed':
+        rules=block('STANDARD','19700101T000000','+0545','+0545')
+    elif kind=='south':
+        rules=block('STANDARD','19700405T030000','+1100','+1000','RRULE:FREQ=YEARLY;BYMONTH=4;BYDAY=1SU\r\n')+block('DAYLIGHT','19701004T020000','+1000','+1100','RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=1SU\r\n')
+    elif kind=='rdate':
+        rules=block('STANDARD','20200101T000000','+0100','+0100')+block('DAYLIGHT','20260329T020000','+0100','+0200','RDATE:20270328T020000,20280326T020000\r\n')+block('STANDARD','20261025T030000','+0200','+0100')
+    elif kind=='history':
+        rules=block('STANDARD','19700101T000000','+0100','+0100')+block('STANDARD','20250101T000000','+0100','+0300')
+    else:
+        until=';UNTIL=20260329T010000Z' if kind=='until' else ''
+        rules=block('STANDARD','19701025T030000','+0200','+0100','RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU\r\n')+block('DAYLIGHT','19700329T020000','+0100','+0200',f'RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU{until}\r\n')
+    appointments=''.join(f'BEGIN:VEVENT\r\nUID:{day}\r\nDTSTART;TZID={zone}:{day}T120000\r\nDURATION:PT1H\r\nEND:VEVENT\r\n' for day in ['20260328','20260330','20261004','20261026'])
+    raw=f'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nTZID:{zone}\r\n{rules}END:VTIMEZONE\r\n{appointments}END:VCALENDAR\r\n'
+    peer['data']['ics']=raw
+    expected=[event_fields(e) for e in Calendar.from_ical(raw).walk('VEVENT')]
+    if kind=='until':
+        # RFC 5545 3.3.10: VTIMEZONE UNTIL is inclusive UTC, not the local wall clock.
+        # The old parser drops the last +01:00 -> +02:00 transition at exactly UNTIL.
+        for event in expected[1:3]:
+            for key in ('start','end'):
+                assert event[key].endswith('+01:00')
+                event[key]=event[key][:-6]+'+02:00'
+    response=rust_server.get('/api/calendar/accounts/'+account['id']+'/events',headers=auth(owner),params={'calendar':'/cal/','start':'2026-10-01','end':'2026-11-01'})
+    assert response.status_code==200,response.text
+    assert [{k:v for k,v in e.items() if k not in ('path','etag')} for e in response.json()]==expected
+
+
 
 @pytest.mark.parametrize('fault',['redirect','doctype','outside','oversized'])
 def test_dav_rejects_untrusted_responses_before_returning_data(calendar_account,rust_server,fault):

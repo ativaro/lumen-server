@@ -8,13 +8,14 @@ use jiff::{
     tz::TimeZone,
 };
 use serde_json::{Value, json};
-fn invalid() -> ApiError {
+use std::collections::HashMap;
+pub(crate) fn invalid() -> ApiError {
     ApiError(
         StatusCode::BAD_GATEWAY,
         "Der Kalender enthält ungültige oder nicht expandierte Termine.",
     )
 }
-fn property<'a>(
+pub(crate) fn property<'a>(
     event: &'a Component<'a>,
     name: &str,
 ) -> Result<Option<&'a Property<'a>>, ApiError> {
@@ -64,7 +65,7 @@ impl Moment {
         }
     }
 }
-fn moment(p: &Property<'_>) -> Result<Moment, ApiError> {
+fn naive(p: &Property<'_>) -> Result<Moment, ApiError> {
     let value = p.val.as_str();
     let raw = value.strip_suffix('Z').unwrap_or(value);
     if !matches!(raw.len(), 8 | 15) || !raw.is_ascii() {
@@ -80,14 +81,25 @@ fn moment(p: &Property<'_>) -> Result<Moment, ApiError> {
     let civil = format!("{date}T{}:{}:{}", &raw[9..11], &raw[11..13], &raw[13..15])
         .parse()
         .map_err(|_| invalid())?;
-    let zone = if value.ends_with('Z') {
+    Ok(Moment::Time(civil, None))
+}
+fn moment(p: &Property<'_>, zones: &HashMap<String, TimeZone>) -> Result<Moment, ApiError> {
+    let Moment::Time(civil, _) = naive(p)? else {
+        return naive(p);
+    };
+    let zone = if p.val.as_str().ends_with('Z') {
         Some(TimeZone::UTC)
     } else {
         p.params
             .iter()
             .find(|p| p.key.as_str().eq_ignore_ascii_case("TZID"))
             .map(|p| {
-                TimeZone::get(p.val.as_ref().ok_or_else(invalid)?.as_str()).map_err(|_| invalid())
+                let id = p.val.as_ref().ok_or_else(invalid)?.as_str();
+                zones
+                    .get(id)
+                    .cloned()
+                    .map(Ok)
+                    .unwrap_or_else(|| TimeZone::get(id).map_err(|_| invalid()))
             })
             .transpose()?
     };
@@ -119,6 +131,34 @@ pub(crate) fn events(raw: &str) -> Result<Vec<Value>, ApiError> {
         if !calendar.name.as_str().eq_ignore_ascii_case("VCALENDAR") {
             return Err(invalid());
         }
+        let mut horizon = 1i16;
+        for event in calendar
+            .components
+            .iter()
+            .filter(|c| c.name.as_str().eq_ignore_ascii_case("VEVENT"))
+        {
+            for key in ["DTSTART", "DTEND", "RECURRENCE-ID"] {
+                if let Some(p) = property(event, key)? {
+                    let value = naive(p)?;
+                    let value = if key == "DTSTART" {
+                        value.add(
+                            property(event, "DURATION")?
+                                .map(|p| p.val.as_str().parse::<Span>().map_err(|_| invalid()))
+                                .transpose()?
+                                .unwrap_or_default(),
+                        )?
+                    } else {
+                        value
+                    };
+                    let year = match value {
+                        Moment::Date(d) => d.year(),
+                        Moment::Time(d, _) => d.year(),
+                    };
+                    horizon = horizon.max(year.saturating_add(1).min(9999));
+                }
+            }
+        }
+        let zones = crate::calendar_timezone::embedded(&calendar, horizon)?;
         for event in calendar
             .components
             .iter()
@@ -127,9 +167,9 @@ pub(crate) fn events(raw: &str) -> Result<Vec<Value>, ApiError> {
             if property(event, "RRULE")?.is_some() || property(event, "RDATE")?.is_some() {
                 return Err(invalid());
             }
-            let start = moment(property(event, "DTSTART")?.ok_or_else(invalid)?)?;
+            let start = moment(property(event, "DTSTART")?.ok_or_else(invalid)?, &zones)?;
             let end = if let Some(p) = property(event, "DTEND")? {
-                moment(p)?
+                moment(p, &zones)?
             } else {
                 let duration = property(event, "DURATION")?
                     .map(|p| p.val.as_str().parse::<Span>().map_err(|_| invalid()))
@@ -146,7 +186,7 @@ pub(crate) fn events(raw: &str) -> Result<Vec<Value>, ApiError> {
             let recurrence = property(event, "RECURRENCE-ID")?;
             let mut value = json!({"uid":text(event,"UID",500)?,"title":text(event,"SUMMARY",500)?,"start":start.value()?,"end":end.value()?,"description":text(event,"DESCRIPTION",12000)?,"location":text(event,"LOCATION",500)?,"recurring":recurrence.is_some()||event.properties.iter().any(|p|p.name.as_str().eq_ignore_ascii_case("EXDATE")),"invited":event.properties.iter().any(|p|p.name.as_str().eq_ignore_ascii_case("ATTENDEE")||p.name.as_str().eq_ignore_ascii_case("ORGANIZER")),"busy":!text(event,"TRANSP",100)?.eq_ignore_ascii_case("TRANSPARENT")});
             if let Some(p) = recurrence {
-                value["occurrence_key"] = json!(moment(p)?.value()?);
+                value["occurrence_key"] = json!(moment(p, &zones)?.value()?);
             }
             result.push(value);
             if result.len() > 500 {
@@ -209,5 +249,43 @@ mod tests {
             ))
             .is_err()
         );
+    }
+
+    fn custom(fields: &str, rules: &str) -> String {
+        event(fields).replace(
+            "BEGIN:VEVENT",
+            &format!("BEGIN:VTIMEZONE\r\nTZID:Custom/Test\r\n{rules}END:VTIMEZONE\r\nBEGIN:VEVENT"),
+        )
+    }
+    const CUSTOM: &str = "BEGIN:DAYLIGHT\r\nDTSTART:19700329T020000\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200\r\nRRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU\r\nEND:DAYLIGHT\r\nBEGIN:STANDARD\r\nDTSTART:19701025T030000\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nRRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU\r\nEND:STANDARD\r\n";
+    #[test]
+    fn embedded_transition_gap_fold_and_far_future() {
+        assert!(events(&custom("DTSTART;TZID=Custom/Test:20260329T023000", CUSTOM)).is_err());
+        for (at, offset) in [
+            ("20261025T023000", "+02:00"),
+            ("20261025T033000", "+01:00"),
+            ("90000715T123000", "+02:00"),
+        ] {
+            let rows = events(&custom(&format!("DTSTART;TZID=Custom/Test:{at}"), CUSTOM))
+                .map_err(|e| e.0)
+                .unwrap();
+            assert!(rows[0]["start"].as_str().unwrap().ends_with(offset));
+        }
+    }
+    #[test]
+    fn embedded_rule_limits_and_duplicate_fields() {
+        let start = std::time::Instant::now();
+        for rules in [
+            CUSTOM.replace("FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU", "FREQ=SECONDLY"),
+            CUSTOM.replace(
+                "FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU",
+                "FREQ=YEARLY;COUNT=2;UNTIL=20260101T000000Z",
+            ),
+            CUSTOM.replace("TZOFFSETFROM:+0100", "TZOFFSETFROM:+2560"),
+            CUSTOM.replace("FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU", "FREQ=YEARLY;FREQ=DAILY"),
+        ] {
+            assert!(events(&custom("DTSTART;TZID=Custom/Test:20261025T123000", &rules)).is_err());
+        }
+        assert!(start.elapsed().as_secs_f32() < 2.0);
     }
 }

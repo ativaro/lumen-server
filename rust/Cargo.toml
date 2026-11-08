@@ -46,6 +46,7 @@ jsonschema = { version = "=0.60.2", default-features = false }
 mail-parser = { version = "=1.0.1", features = ["full_encoding"] }
 html5ever = "=0.39.0"
 icalendar = { version = "=0.17.17", default-features = false, features = ["parser"] }
+rrule = { version = "=0.14.0", default-features = false }
 
 [lints.rust]
 unsafe_code = "forbid"

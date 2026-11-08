@@ -7,6 +7,7 @@ mod calendar_provider;
 mod calendar_read;
 mod calendar_recurrence;
 mod calendar_remote;
+mod calendar_timezone;
 mod calendar_view;
 mod code_condition;
 mod code_content;

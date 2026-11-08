@@ -542,3 +542,11 @@ lockfile versions are included in `licenses/rust/manifest.json`.
 Local photo-place data is decompressed by flate2 1.1.10 (MIT OR Apache-2.0),
 miniz_oxide 0.9.1 (MIT OR Zlib OR Apache-2.0), crc32fast 1.5.4, adler2 2.0.1
 and simd-adler32 0.3.10. Exact original notices are in `licenses/rust/manifest.json`.
+
+Native project sources use async-imap 0.12.0, mail-parser 1.0.1,
+icalendar 0.17.17 and rrule 0.14.0 (MIT OR Apache-2.0), with Jiff 0.2.39
+(Unlicense OR MIT) for timezone resolution and jsonschema 0.60.2 (MIT) for
+tool contracts. Their exact dependencies and original notices are included in
+the Rust manifest. stop-token 0.7.0 omits a separate license file upstream;
+its original license declaration, source archive and selected Apache-2.0
+license text are supplied without changing the upstream terms.
