@@ -1,4 +1,4 @@
-//! Transfer a read-only watcher check without retaining a foreign transaction during publication.
+//! Source fences and preparation identity for atomic native observation writes.
 use crate::{
     access::ToolCall,
     api::{ApiError, invalid},
@@ -6,7 +6,6 @@ use crate::{
 };
 use axum::http::StatusCode;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use sqlx::{Row, types::Json as SqlJson};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
@@ -22,6 +21,7 @@ pub(crate) struct Watch {
     pub preparation: Value,
     pub snapshot: Value,
     sources: Value,
+    prompt: String,
     local: Vec<Uuid>,
     calendars: Vec<Uuid>,
     accounts: Vec<Uuid>,
@@ -67,7 +67,7 @@ impl Watch {
 
     pub async fn load(call: &mut ToolCall) -> Result<Option<Self>, ApiError> {
         let task = call.task_id().ok_or_else(invalid)?;
-        let row=sqlx::query("SELECT t.watch_snapshot,r.id,r.user_id,r.enabled,r.revision,t.routine_revision,r.project_id,r.preparation,r.source_ids FROM tasks t LEFT JOIN routines r ON r.id=t.routine_id WHERE t.id=$1")
+        let row=sqlx::query("SELECT t.watch_snapshot,r.id,r.user_id,r.enabled,r.revision,t.routine_revision,r.project_id,r.preparation,r.source_ids,r.prompt FROM tasks t LEFT JOIN routines r ON r.id=t.routine_id WHERE t.id=$1")
             .bind(task).fetch_one(call.request.connection()).await?;
         let snapshot: Option<SqlJson<Value>> = row.try_get("watch_snapshot")?;
         let Some(SqlJson(snapshot)) =
@@ -91,6 +91,7 @@ impl Watch {
             snapshot,
             preparation,
             sources,
+            prompt: row.try_get("prompt")?,
             local: vec![],
             calendars: vec![],
             accounts: vec![],
@@ -211,103 +212,34 @@ impl Watch {
         }
         Ok(())
     }
-    pub async fn stamp(&self, call: &mut ToolCall) -> Result<String, ApiError> {
-        let mut values = vec![
-            json!({"routine":self.routine,"revision":self.revision,"project":self.project,"sources":self.sources,"preparation":self.preparation,"snapshot":self.snapshot}),
-        ];
-        values.push(rows(call,"SELECT key AS sort_key,jsonb_build_array(key,feedback,snoozed_until) AS value FROM routine_findings WHERE routine_id=ANY($1)",&[self.routine]).await?);
-        if let Some(project) = self.project {
-            values.push(rows(call,"SELECT id::text AS sort_key,jsonb_build_array(id,owner_id,title,lumen_data_role(ROW(owner_id,id)::lumen_data_owner)) AS value FROM project_collections WHERE id=ANY($1)",&[project]).await?);
-            values.push(rows(call,"SELECT id::text AS sort_key,jsonb_build_array(id,revision,archived) AS value FROM project_items WHERE project_id=ANY($1)",&[project]).await?);
-        }
-        if !self.local.is_empty() {
-            values.push(rows(call,"SELECT id::text AS sort_key,jsonb_build_array(id,data_owner,kind,revision,ai_allowed,deleted,lumen_data_role(data_owner)) AS value FROM documents WHERE id=ANY($1)",&self.local).await?);
-            values.push(rows(call,"SELECT a.id::text||':'||coalesce(f.id::text,'') AS sort_key,jsonb_build_array(a.id,a.data_owner,a.family,a.purpose,a.trashed,f.id,f.version,f.sha256,f.purpose,f.trashed,lumen_data_role(a.data_owner)) AS value FROM files a LEFT JOIN files f ON f.family=a.family AND f.data_owner=a.data_owner AND f.current WHERE a.id=ANY($1)",&self.local).await?);
-        }
-        if !self.tasks.is_empty() {
-            values.push(rows(call,"SELECT id::text AS sort_key,to_jsonb(t) AS value FROM inbox_tasks t WHERE id=ANY($1)",&self.tasks).await?);
-        }
-        if !self.calendars.is_empty() {
-            values.push(rows(call,"SELECT id::text AS sort_key,jsonb_build_array(id,owner_id,revision,archived,lumen_calendar_role(id)) AS value FROM inbox_calendars WHERE id=ANY($1)",&self.calendars).await?);
-            values.push(rows(call,"SELECT id::text AS sort_key,jsonb_build_array(id,revision) AS value FROM inbox_calendar_events WHERE calendar_id=ANY($1)",&self.calendars).await?);
-            values.push(rows(call,"SELECT id::text AS sort_key,jsonb_build_array(id,account_id,account_revision,active,writable,content_revision,rights_known) AS value FROM calendar_external_collections WHERE id=ANY($1)",&self.calendars).await?);
-            values.push(rows(call,"SELECT a.id::text AS sort_key,jsonb_build_array(a.id,a.revision,a.revoked,a.config_cipher) AS value FROM calendar_accounts a JOIN calendar_external_collections c ON c.account_id=a.id WHERE c.id=ANY($1)",&self.calendars).await?);
-        }
-        if !self.accounts.is_empty() {
-            values.push(rows(call,"SELECT id::text AS sort_key,jsonb_build_array(id,user_id,revision,revoked,imap_target,config_cipher) AS value FROM mail_accounts WHERE id=ANY($1)",&self.accounts).await?);
-            values.push(targets(call, &self.accounts).await?);
-            let messages = self.snapshot["external"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .flat_map(|s| s["entries"].as_array().into_iter().flatten())
-                .filter_map(|v| v["id"].as_str().and_then(|v| Uuid::parse_str(v).ok()))
-                .collect::<Vec<_>>();
-            values.push(rows(call,"SELECT id::text AS sort_key,jsonb_build_array(id,account_id,folder,validity,uid,metadata) AS value FROM inbox_message_states WHERE id=ANY($1)",&messages).await?);
-        }
-        if !self.services.is_empty() {
-            values.push(rows(call,"SELECT id::text AS sort_key,jsonb_build_array(id,user_id,data_owner,origin,revision,revoked,config_cipher) AS value FROM service_access WHERE id=ANY($1)",&self.services).await?);
-            values.push(authority(call).await?);
-        }
-        Ok(
-            Sha256::digest(serde_json::to_vec(&values).map_err(|_| invalid())?)
-                .iter()
-                .map(|v| format!("{v:02x}"))
-                .collect(),
+    pub async fn validate(
+        &self,
+        db: &crate::access::Database,
+        call: &mut ToolCall,
+    ) -> Result<(), ApiError> {
+        crate::project_watch::validate_snapshot(
+            db,
+            &mut call.request,
+            self.project,
+            &json!({"source_ids":self.sources,"prompt":self.prompt}),
+            &self.snapshot,
         )
+        .await
     }
-}
-async fn authority(call: &mut ToolCall) -> Result<Value, ApiError> {
-    let actor = call.request.session.id;
-    sqlx::query("RESET ROLE")
-        .execute(call.request.connection())
-        .await?;
-    let result=async {
-        let sessions=sqlx::query("SELECT token_hash,device_id,expires>clock_timestamp() AS active FROM sessions WHERE user_id=$1 ORDER BY token_hash").bind(actor).fetch_all(call.request.connection()).await?;
-        let devices=sqlx::query("SELECT id,permissions_revision,capabilities,revoked FROM devices WHERE user_id=$1 ORDER BY id").bind(actor).fetch_all(call.request.connection()).await?;
-        let mut values=vec![];
-        for r in sessions {values.push(json!([r.try_get::<String,_>("token_hash")?,r.try_get::<Option<Uuid>,_>("device_id")?,r.try_get::<bool,_>("active")?]));}
-        for r in devices {values.push(json!([r.try_get::<Uuid,_>("id")?,r.try_get::<i32,_>("permissions_revision")?,r.try_get::<Vec<String>,_>("capabilities")?,r.try_get::<bool,_>("revoked")?]));}
-        Ok::<_,sqlx::Error>(json!(Sha256::digest(serde_json::to_vec(&values).expect("scalar JSON")).iter().map(|v|format!("{v:02x}")).collect::<String>()))
-    }.await;
-    sqlx::query("SET LOCAL ROLE lumen_app")
-        .execute(call.request.connection())
-        .await?;
-    Ok(result?)
-}
-async fn targets(call: &mut ToolCall, accounts: &[Uuid]) -> Result<Value, ApiError> {
-    // Target configuration is operator-only; hash only the authenticated actor's selected targets.
-    let actor = call.request.session.id;
-    sqlx::query("RESET ROLE")
-        .execute(call.request.connection())
-        .await?;
-    let rows=sqlx::query("SELECT t.id,to_jsonb(t)::text AS value FROM mail_targets t WHERE EXISTS(SELECT 1 FROM mail_accounts a WHERE a.imap_target=t.id AND a.id=ANY($1) AND a.user_id=$2) ORDER BY t.id FOR SHARE")
-        .bind(accounts).bind(actor).fetch_all(call.request.connection()).await;
-    sqlx::query("SET LOCAL ROLE lumen_app")
-        .execute(call.request.connection())
-        .await?;
-    let mut hash = Sha256::new();
-    for row in rows? {
-        let value: String = row.try_get("value")?;
-        hash.update(value.as_bytes());
-        hash.update([0]);
+    pub async fn operation(&self, call: &mut ToolCall) -> Result<Uuid, ApiError> {
+        let revision:Option<String>=sqlx::query_scalar("SELECT payload->>'preparation_revision' FROM events WHERE data_owner=ROW($1,NULL)::lumen_data_owner AND kind='observation.rescheduled' AND payload->>'id'=$2 AND payload->>'revision'=$3 ORDER BY id DESC LIMIT 1")
+            .bind(call.request.session.id).bind(self.routine.to_string()).bind(self.revision.to_string()).fetch_optional(call.request.connection()).await?.flatten();
+        let revision = revision.unwrap_or_else(|| self.revision.to_string());
+        let fingerprint =
+            crate::file_upload::python_digest(&crate::file_upload::python_json(&self.snapshot));
+        let source = if call.name == "lumen_inbox_draft" {
+            call.arguments["source_id"].as_str().unwrap_or("None")
+        } else {
+            "None"
+        };
+        Ok(Uuid::new_v5(
+            &self.routine,
+            format!("{revision}:{}:{source}:{fingerprint}", call.name).as_bytes(),
+        ))
     }
-    Ok(json!(
-        hash.finalize()
-            .iter()
-            .map(|v| format!("{v:02x}"))
-            .collect::<String>()
-    ))
-}
-async fn rows(call: &mut ToolCall, query: &'static str, ids: &[Uuid]) -> Result<Value, ApiError> {
-    let mut statement = sqlx::QueryBuilder::new(
-        "SELECT encode(sha256(convert_to(coalesce(jsonb_agg(value ORDER BY sort_key)::text,'[]'),'UTF8')),'hex') FROM (",
-    );
-    statement.push(query).push(") q");
-    let value: String = statement
-        .build_query_scalar()
-        .bind(ids)
-        .fetch_one(call.request.connection())
-        .await?;
-    Ok(Value::String(value))
 }

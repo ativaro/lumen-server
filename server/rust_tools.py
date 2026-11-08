@@ -20,10 +20,16 @@ def task_context(task, name, arguments):
                 arguments=arguments), mode='task-context')
 
 
-def execute(task, name, arguments, call_id, *, observation_guard=None):
+def execute(task, name, arguments, call_id):
     from .desktop_app_tasks import lock
     from .service_tasks import guard
 
+    if task.get('watch_snapshot') and name in ('lumen_notes_create', 'lumen_inbox_draft'):
+        if not task.get('_observation_guard'):
+            raise HTTPException(409, 'Der aktuelle Beobachtungskontext fehlt.')
+        return _run('routines', dict(operation='prepare', task=str(task['id']),
+            generation=task['generation'], call=str(call_id), feedback_guard=task['_observation_guard'],
+            name=name, arguments=arguments), mode='routine-jobs')
     if task.get("id") and name in ("lumen_wait", "lumen_tasks_list", "lumen_conversation_read"):
         return task_context(task, name, arguments)
     mode = "inbox-draft" if name == "lumen_inbox_draft" else "note-create" if name == "lumen_notes_create" else "document-read" if name in ("lumen_files_read", "lumen_files_describe", "lumen_project_source_read", "lumen_project_source_describe") else "pdf-export" if name == "lumen_drive_pdf_export" else "tool"
@@ -57,10 +63,6 @@ def execute(task, name, arguments, call_id, *, observation_guard=None):
             device = _task_write(db, task["id"], principal(task))
             _target_access(db, device, {"kind": "note"})
         invocation = dict(task=str(task["id"]), call=str(call_id), generation=task["generation"])
-        if observation_guard is not None:
-            if mode not in ("note-create", "inbox-draft"):
-                raise HTTPException(422, "Ungültige Werkzeugparameter.")
-            invocation["guard"] = observation_guard
         if mode == "document-read":
             invocation["attachment"] = next((ref for ref in task.get("attachments", []) if ref["kind"] == "file" and str(ref["id"]) == arguments["id"]), None)
         if mode not in ("document-read", "pdf-export", "text-transform", "note-create", "inbox-draft") and name not in ("lumen_inbox_task_create", "lumen_inbox_read"):
@@ -70,16 +72,6 @@ def execute(task, name, arguments, call_id, *, observation_guard=None):
     with connection(task["actor_id"]) as db:
         lock(db, task["id"])
         guard(db, task["id"], {"id": task["actor_id"]}, task["generation"], ("running",))
-    return result
-
-
-def observation_snapshot(task, call_id, name="lumen_notes_create"):
-    invocation = dict(task=str(task["id"]), call=str(call_id), generation=task["generation"])
-    if name == "lumen_inbox_draft":
-        invocation["capture"] = True
-    result = _run(name, invocation, mode="inbox-draft" if name == "lumen_inbox_draft" else "note-watch")
-    if not isinstance(result, str) or len(result) != 64 or any(c not in "0123456789abcdef" for c in result):
-        raise RuntimeError("Invalid observation snapshot")
     return result
 
 
@@ -119,12 +111,12 @@ def _run(name, invocation, *, mode="tool"):
         import httpx
         path, purpose, timeout = ('routine-job', 'routine-job', 275) if mode == 'routine-jobs' else ('source-proposal', 'source-proposal', 40)
         payload = None
-        if mode == 'routine-jobs' and invocation.get('operation') in ('complete', 'fail'):
+        if mode == 'routine-jobs' and invocation.get('operation') in ('complete', 'fail', 'prepare'):
             invocation = dict(invocation)
-            field = 'result' if invocation['operation'] == 'complete' else 'error'
-            payload = json.dumps({field: invocation.pop(field)}).encode()
+            fields = ('name','arguments') if invocation['operation']=='prepare' else ('result',) if invocation['operation']=='complete' else ('error',)
+            payload = json.dumps({field:invocation.pop(field) for field in fields}).encode()
             if len(payload) > 512 * 1024:
-                raise HTTPException(422, 'Das Beobachtungsergebnis ist zu groß.')
+                raise HTTPException(422, 'Die Beobachtungsanfrage ist zu groß.')
             invocation['content_sha256'] = hashlib.sha256(payload).hexdigest()
         ticket=service_cipher().encrypt(json.dumps({**invocation, 'purpose': purpose}).encode()).decode()
         try:
@@ -185,7 +177,7 @@ def _run(name, invocation, *, mode="tool"):
         env["LUMEN_DATABASE_URL"] = database_url(env["LUMEN_DATABASE_URL"])
         from .desktop_app_session import origin
         env["LUMEN_ORIGIN"] = origin()
-    if mode in ("photo-publish", "photo-import", "document-index", "document-read", "pdf-export", "text-transform", "compose-pdf", "note-create", "note-watch", "inbox-draft"):
+    if mode in ("photo-publish", "photo-import", "document-index", "document-read", "pdf-export", "text-transform", "compose-pdf", "note-create", "inbox-draft"):
         invocation = {**invocation, "parent": os.getpid()}
     if mode in ("document-index", "document-read", "pdf-export", "compose-pdf"):
         env.update(LUMEN_READER_PYTHON=os.getenv("LUMEN_READER_PYTHON", sys.executable if mode in ("pdf-export", "compose-pdf") else str(Path(sys.prefix)/"bin/python")),

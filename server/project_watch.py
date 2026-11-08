@@ -620,20 +620,6 @@ def parse(text, sources):
         raise InvalidEvidence("Die Projektprüfung enthält keine gültigen Quellenbelege. Es wurde kein Vorschlag veröffentlicht.") from None
 
 
-def lock_sources(db, task, routine):
-    if routine['project_id']:
-        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("project:" + str(routine["project_id"]),))
-    for identity in sorted({str(s.calendar_id) for s in external.selections(routine['source_ids']) if isinstance(s, external.CalendarWindow)}):
-        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ('shared-calendar:' + identity,))
-    accounts = [s.account_id for s in external.selections(routine['source_ids']) if isinstance(s, external.MailFolder)]
-    if accounts:
-        db.execute('SELECT id FROM mail_accounts WHERE id=ANY(%s::uuid[]) ORDER BY id FOR SHARE', (accounts,)).fetchall()
-
-    for row in db.execute("""SELECT data_owner FROM (SELECT data_owner FROM documents WHERE id=ANY(%s::uuid[])
-        UNION SELECT data_owner FROM files WHERE id=ANY(%s::uuid[])) d ORDER BY lumen_data_key(data_owner)""",
-        (task["context_ids"], external.local_ids(routine['source_ids']))).fetchall():
-        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(row["data_owner"]),))
-
 
 @router.get("/api/projects/{project_id}/suggestions")
 def suggestions(project_id: UUID, user=Depends(current_user)):

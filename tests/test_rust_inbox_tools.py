@@ -1,5 +1,6 @@
 """Real native draft calls retain identity, source fences and current Inbox authority."""
 import json
+from hashlib import sha256
 from uuid import uuid4
 
 import pytest
@@ -15,6 +16,7 @@ from test_project_watch import due
 from test_project_watch_inbox import fixture
 from test_rust_api import auth, rust_server as rust_server
 from test_rust_mail_folders import imap_server as imap_server
+from rust_tool_fixture import native_routines as native_routines
 from rust_tool_fixture import drive_tools as drive_tools, running, receipt
 
 
@@ -92,17 +94,16 @@ def test_observation_prepares_one_pending_draft(drive_tools, monkeypatch, tmp_pa
 
 
 @pytest.mark.parametrize('change', ['source', 'account', 'pause'])
-def test_observed_draft_rejects_changes_after_capture(drive_tools, monkeypatch, tmp_path, imap_server, rust_server, change):
-    client, _, cfg, project, _, routine, task, args = watched(monkeypatch, tmp_path, imap_server, rust_server)
+def test_observed_draft_rejects_changes_after_model_context(drive_tools, monkeypatch, tmp_path, imap_server, rust_server, change):
+    client, _, cfg, project, messages, routine, task, args = watched(monkeypatch, tmp_path, imap_server, rust_server)
     original, changed = rust_tools._run, []
     def run(name, proof, *, mode='tool'):
-        if mode == 'inbox-draft' and not proof.get('capture') and not changed:
+        if mode == 'routine-jobs' and proof.get('operation') == 'prepare' and not changed:
             changed.append(True)
             if change == 'account':
                 client.delete('/api/inbox/accounts/' + cfg['id']).raise_for_status()
             elif change == 'source':
-                with connection() as db:
-                    db.execute("UPDATE inbox_message_states SET metadata=metadata||'{\"subject\":\"Changed\"}'::jsonb WHERE id=%s", (args['source_id'],))
+                messages[0]['subject'] = 'Changed'
             else:
                 root = client.get('/api/projects/' + project).json()['project']
                 rust_server.put('/api/projects/' + project + '/watch', headers=auth(client), json=dict(revision=routine['revision'],
@@ -121,5 +122,16 @@ def test_native_observation_rejects_unselected_source(drive_tools, monkeypatch, 
     with connection() as db:
         db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '2 minutes' WHERE id=%s", (task['id'],))
     with pytest.raises(HTTPException) as denied:
-        rust_tools.observation_snapshot(task, call, 'lumen_inbox_draft')
+        rust_tools._run('routines', dict(operation='prepare',task=str(task['id']),generation=task['generation'],call=str(call),feedback_guard=sha256(b'[]').hexdigest(),name='lumen_inbox_draft',arguments=args),mode='routine-jobs')
     assert denied.value.status_code == 403
+
+
+def test_watched_draft_cannot_bypass_the_native_service_through_the_cli(drive_tools, monkeypatch, tmp_path, imap_server, rust_server):
+    client, _, _, _, _, _, task, args = watched(monkeypatch, tmp_path, imap_server, rust_server)
+    call = receipt(task, 'lumen_inbox_draft', args)
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '2 minutes' WHERE id=%s", (task['id'],))
+    with pytest.raises(HTTPException) as denied:
+        rust_tools._run('lumen_inbox_draft', dict(task=str(task['id']), call=str(call), generation=task['generation']), mode='inbox-draft')
+    assert denied.value.status_code == 403
+    assert client.get('/api/inbox/drafts').json() == []

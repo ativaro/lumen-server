@@ -34,6 +34,8 @@ struct Input {
     task: Option<Uuid>,
     generation: Option<i32>,
     content_sha256: Option<String>,
+    call: Option<Uuid>,
+    feedback_guard: Option<String>,
 }
 
 pub(crate) async fn internal(
@@ -61,14 +63,14 @@ pub(crate) async fn internal(
         "probe" => {
             input.id.is_some() && input.revision.is_some_and(|r| r > 0) && input.now.is_none()
         }
-        "complete" | "fail" | "context" => {
+        "complete" | "fail" | "context" | "permissions" | "prepare" => {
             input.id.is_none()
                 && input.revision.is_none()
                 && input.now.is_none()
                 && input.occurrence.is_none()
                 && input.task.is_some()
                 && input.generation.is_some_and(|g| g > 0)
-                && if input.operation == "context" {
+                && if matches!(input.operation.as_str(), "context" | "permissions") {
                     input.content_sha256.is_none()
                 } else {
                     input.content_sha256.as_ref().is_some_and(|h| {
@@ -81,8 +83,22 @@ pub(crate) async fn internal(
         _ => false,
     };
     if !valid
+        || if input.operation == "prepare" {
+            input.call.is_none()
+                || input.feedback_guard.as_ref().is_none_or(|h| {
+                    h.len() != 64
+                        || !h
+                            .bytes()
+                            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                })
+        } else {
+            input.call.is_some() || input.feedback_guard.is_some()
+        }
         || !completion
-            && input.operation != "context"
+            && !matches!(
+                input.operation.as_str(),
+                "context" | "permissions" | "prepare"
+            )
             && (input.task.is_some()
                 || input.generation.is_some()
                 || input.content_sha256.is_some())
@@ -92,7 +108,8 @@ pub(crate) async fn internal(
     let body = axum::body::to_bytes(request.into_body(), 512 * 1024)
         .await
         .map_err(|_| denied())?;
-    let result = if completion {
+    let mut prepared = None;
+    let result = if completion || input.operation == "prepare" {
         let digest: String = Sha256::digest(&body)
             .iter()
             .map(|b| format!("{b:02x}"))
@@ -110,15 +127,27 @@ pub(crate) async fn internal(
         struct Failure {
             error: String,
         }
-        Some(if input.operation == "complete" {
-            serde_json::from_slice::<Completion>(&body)
-                .map_err(|_| denied())?
-                .result
+        if input.operation == "prepare" {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Preparation {
+                name: String,
+                arguments: Value,
+            }
+            let request = serde_json::from_slice::<Preparation>(&body).map_err(|_| denied())?;
+            prepared = Some((request.name, request.arguments));
+            None
         } else {
-            serde_json::from_slice::<Failure>(&body)
-                .map_err(|_| denied())?
-                .error
-        })
+            Some(if input.operation == "complete" {
+                serde_json::from_slice::<Completion>(&body)
+                    .map_err(|_| denied())?
+                    .result
+            } else {
+                serde_json::from_slice::<Failure>(&body)
+                    .map_err(|_| denied())?
+                    .error
+            })
+        }
     } else {
         if !body.is_empty() {
             return Err(denied());
@@ -149,6 +178,27 @@ pub(crate) async fn internal(
                     &db,
                     input.task.ok_or_else(invalid)?,
                     input.generation.ok_or_else(invalid)?,
+                )
+                .await;
+            }
+            if input.operation == "permissions" {
+                return crate::observation_context::permissions(
+                    &db,
+                    input.task.ok_or_else(invalid)?,
+                    input.generation.ok_or_else(invalid)?,
+                )
+                .await;
+            }
+            if input.operation == "prepare" {
+                let (name, arguments) = prepared.ok_or_else(invalid)?;
+                return crate::observation_prepare::prepare(
+                    &db,
+                    input.task.ok_or_else(invalid)?,
+                    input.generation.ok_or_else(invalid)?,
+                    input.call.ok_or_else(invalid)?,
+                    input.feedback_guard.as_deref().ok_or_else(invalid)?,
+                    &name,
+                    &arguments,
                 )
                 .await;
             }

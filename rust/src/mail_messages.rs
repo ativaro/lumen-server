@@ -13,6 +13,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
+use std::collections::HashMap;
 use uuid::Uuid;
 
 #[derive(Deserialize)]
@@ -64,6 +65,25 @@ pub(crate) async fn remember(
     id: Uuid,
     messages: &mut [Value],
 ) -> Result<(), ApiError> {
+    remember_in(tx, id, messages, false).await.map(|_| ())
+}
+
+pub(crate) async fn remember_source(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    message: &mut Value,
+) -> Result<String, ApiError> {
+    let proofs = remember_in(tx, id, std::slice::from_mut(message), true).await?;
+    let reference = crate::automation_policy::id(message, "reference_id")?;
+    proofs.get(&reference).cloned().ok_or_else(invalid)
+}
+
+async fn remember_in(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    messages: &mut [Value],
+    source_proof: bool,
+) -> Result<HashMap<Uuid, String>, ApiError> {
     let values=messages.iter().map(|value| {
         let key=format!("{}:{}:{}",value["folder"].as_str().unwrap_or("INBOX"),value["validity"].as_str().unwrap_or_default(),value["uid"]);
         let metadata=["subject","sender","sent","to","cc","reply_to","message_id","in_reply_to","references","unread","external_images"].into_iter().filter_map(|k|value.get(k).map(|v|(k.to_owned(),v.clone()))).collect::<serde_json::Map<_,_>>();
@@ -77,12 +97,22 @@ pub(crate) async fn remember(
         ON CONFLICT(account_id,folder,validity,uid) DO UPDATE SET metadata=inbox_message_states.metadata||excluded.metadata,favorite=excluded.favorite,updated=now(),
         revision=inbox_message_states.revision+CASE WHEN inbox_message_states.metadata<>(inbox_message_states.metadata||excluded.metadata) OR inbox_message_states.favorite<>excluded.favorite THEN 1 ELSE 0 END
         RETURNING id,account_id,folder,validity,uid,metadata,favorite,snoozed_until,followup_at,wait_for_reply,revision)
-        SELECT metadata||jsonb_build_object('reference_id',id,'account_id',account_id,'folder',folder,'uid',uid,'validity',validity::text,'favorite',favorite,'snoozed_until',snoozed_until,'followup_at',followup_at,'wait_for_reply',wait_for_reply,'reference_revision',revision) FROM saved"#)
-        .bind(id).bind(SqlJson(json!(values))).fetch_all(tx.connection()).await?;
-    let rows = rows
+        SELECT metadata||jsonb_build_object('reference_id',id,'account_id',account_id,'folder',folder,'uid',uid,'validity',validity::text,'favorite',favorite,'snoozed_until',snoozed_until,'followup_at',followup_at,'wait_for_reply',wait_for_reply,'reference_revision',revision,'_source_metadata_sha256',CASE WHEN $3 THEN encode(sha256(convert_to(metadata::text,'UTF8')),'hex') ELSE NULL END) FROM saved"#)
+        .bind(id).bind(SqlJson(json!(values))).bind(source_proof).fetch_all(tx.connection()).await?;
+    let mut rows = rows
         .into_iter()
         .map(crate::drive::public_row)
         .collect::<Vec<_>>();
+    let mut proofs = HashMap::new();
+    for row in &mut rows {
+        if let Some(Value::String(proof)) = row
+            .as_object_mut()
+            .ok_or_else(invalid)?
+            .remove("_source_metadata_sha256")
+        {
+            proofs.insert(crate::automation_policy::id(row, "reference_id")?, proof);
+        }
+    }
     for message in messages {
         let saved = rows
             .iter()
@@ -93,7 +123,7 @@ pub(crate) async fn remember(
             .ok_or_else(invalid)?
             .extend(saved.as_object().ok_or_else(invalid)?.clone());
     }
-    Ok(())
+    Ok(proofs)
 }
 
 #[derive(Deserialize)]

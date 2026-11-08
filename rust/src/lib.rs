@@ -252,6 +252,7 @@ mod context_api;
 
 mod observation_complete;
 mod observation_context;
+mod observation_prepare;
 pub mod observation_result;
 pub mod paired_tasks;
 pub mod task_context;

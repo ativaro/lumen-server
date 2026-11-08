@@ -268,9 +268,7 @@ def execute(task_id, generation=1):
                 raise RuntimeError(error.detail) from None
             observed = watched['context']
             watch_sources = observed['sources']
-            task['_watch_feedback'] = [dict(item, snoozed_until=(
-                datetime.fromisoformat(item['snoozed_until']) if item['snoozed_until'] else None))
-                for item in watched['feedback']]
+            task['_observation_guard'] = watched['feedback_guard']
             context = json.dumps(observed, ensure_ascii=False)
         evaluation = None
         audio = None

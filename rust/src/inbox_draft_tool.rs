@@ -6,7 +6,6 @@ use crate::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::Row;
 use std::io::{Read, Write};
 use uuid::Uuid;
 
@@ -25,9 +24,6 @@ struct Proof {
     call: Uuid,
     generation: i32,
     parent: i32,
-    guard: Option<String>,
-    #[serde(default)]
-    capture: bool,
 }
 
 async fn execute(input: &[u8]) -> Result<Value, ApiError> {
@@ -43,56 +39,18 @@ async fn execute(input: &[u8]) -> Result<Value, ApiError> {
     )
     .await?;
     let mut call = db
-        .tool_call(proof.task, proof.call, proof.generation, !proof.capture)
+        .tool_call(proof.task, proof.call, proof.generation, true)
         .await?;
     if call.name != "lumen_inbox_draft" {
         return Err(invalid());
     }
-    let watch = Watch::load(&mut call).await?;
-    if watch
-        .as_ref()
-        .is_some_and(|watch| !watch.permits_mail(&call.arguments))
-    {
-        return Err(crate::api::ApiError(
+    if Watch::load(&mut call).await?.is_some() {
+        return Err(ApiError(
             axum::http::StatusCode::FORBIDDEN,
-            "Dieser Mailentwurf gehört nicht zu den freigegebenen Nachrichten.",
+            "Beobachtungs-Vorbereitungen benötigen den laufenden Beobachtungsdienst.",
         ));
     }
-    if proof.capture {
-        if proof.guard.is_some() {
-            return Err(invalid());
-        }
-        let watch = watch.ok_or_else(invalid)?;
-        let result = watch.stamp(&mut call).await?;
-        call.finish().await?;
-        db.close().await;
-        return Ok(json!(result));
-    }
-    let id = if let Some(watch) = watch {
-        watch.lock(&mut call).await?;
-        if proof.guard.as_deref() != Some(&watch.stamp(&mut call).await?) {
-            return Err(crate::api::ApiError(
-                axum::http::StatusCode::CONFLICT,
-                "Quellen oder Freigaben wurden während der Vorbereitung geändert. Bitte erneut prüfen.",
-            ));
-        }
-        let revision=sqlx::query("SELECT payload->>'preparation_revision' AS revision FROM events WHERE data_owner=ROW($1,NULL)::lumen_data_owner AND kind='observation.rescheduled' AND payload->>'id'=$2 AND payload->>'revision'=$3 ORDER BY id DESC LIMIT 1")
-            .bind(call.request.session.id).bind(watch.routine.to_string()).bind(watch.revision.to_string()).fetch_optional(call.request.connection()).await?
-            .map(|r|r.try_get::<String,_>("revision")).transpose()?.unwrap_or_else(||watch.revision.to_string());
-        let fingerprint =
-            crate::file_upload::python_digest(&crate::file_upload::python_json(&watch.snapshot));
-        let source = call.arguments["source_id"].as_str().unwrap_or("None");
-        Uuid::new_v5(
-            &watch.routine,
-            format!("{revision}:lumen_inbox_draft:{source}:{fingerprint}").as_bytes(),
-        )
-    } else {
-        if proof.guard.is_some() {
-            return Err(invalid());
-        }
-        proof.call
-    };
-    let result = create(&mut call, id).await?;
+    let result = create(&mut call, proof.call).await?;
     call.finish().await?;
     db.close().await;
     Ok(result)

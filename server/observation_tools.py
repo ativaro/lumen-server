@@ -1,5 +1,5 @@
 """Saved observation permissions around normal application tools."""
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 import hashlib
 import json
 from uuid import UUID, uuid5
@@ -9,61 +9,19 @@ from .db import connection
 from .data_ownership import DataOwner
 
 
-def permissions(db, task):
-    row = db.execute('SELECT * FROM routines WHERE id=%s AND user_id=%s AND enabled AND revision=%s',
-                     (task['routine_id'], task['actor_id'], task['routine_revision'])).fetchone()
-    if not row:
-        raise HTTPException(409, 'Das Thema wurde geändert oder pausiert.')
-    return row
+def permissions(task):
+    from .rust_tools import _run
+    return _run('routines', dict(operation='permissions', task=str(task['id']),
+        generation=task['generation']), mode='routine-jobs')
 
 
 def permit(task, name, user):
     if not task.get('watch_snapshot'):
         return
     if '_observation_permissions' not in user:
-        with connection(task['actor_id']) as db:
-            user['_observation_permissions'] = permissions(db, task)['preparation']
-    grant = user['_observation_permissions']
-    if name == 'lumen_notes_create' and grant.get('note_collection') is not None:
-        return
-    if name == 'lumen_inbox_draft' and grant.get('mail_drafts'):
-        return
-    raise HTTPException(403, 'Dieses Thema darf nur die ausdrücklich erlaubten Vorbereitungen anlegen.')
-
-
-@contextmanager
-def invocation(task, name, arguments):
-    if not task.get('watch_snapshot'):
-        yield {}
-        return
-    from .project_watch import validate, lock_sources
-    from .service_tasks import guard
-    with connection(task['actor_id']) as db:
-        guard(db, task['id'], {'id':task['actor_id']}, task['generation'], ('running',))
-        row = permissions(db, task)
-        feedback = db.execute('SELECT key,feedback,snoozed_until FROM routine_findings WHERE routine_id=%s ORDER BY key FOR SHARE', (task['routine_id'],)).fetchall()
-        if task.get('_watch_feedback') is not None and feedback != task['_watch_feedback']:
-            raise HTTPException(409, 'Deine Rückmeldung hat sich während der Vorbereitung geändert. Es wurde nichts neu gespeichert.')
-        lock_sources(db, task, row)
-        validate(db, task, refresh=True)
-        grant = row['preparation']
-        if name == 'lumen_notes_create':
-            if grant.get('note_collection') is None or arguments.get('collection', grant['note_collection']) != grant['note_collection']:
-                raise HTTPException(403, 'Die gewählte Notizsammlung ist für dieses Thema nicht freigegeben.')
-        elif name == 'lumen_inbox_draft':
-            accounts = {str(s['account_id']):s for s in row['source_ids'] if isinstance(s,dict) and s.get('kind')=='inbox'}
-            selection = accounts.get(str(arguments.get('account_id')))
-            from .project_watch_external import selection_type, identity
-            selected = identity(selection_type.validate_python(selection)) if selection else None
-            messages = next((s.get('entries',[]) for s in task['watch_snapshot'].get('external',[]) if s['id']==selected), [])
-            if not grant.get('mail_drafts') or str(arguments.get('source_id')) not in {str(m['id']) for m in messages}:
-                raise HTTPException(403, 'Dieser Mailentwurf gehört nicht zu den ausgewählten Nachrichten.')
-        else:
-            raise HTTPException(403, 'Dieses Werkzeug ist für das Thema nicht freigegeben.')
-        context = {'_observation_db':db}
-        if name == 'lumen_notes_create':
-            context['_observation_note_collection'] = grant['note_collection']
-        yield context
+        user['_observation_permissions'] = permissions(task)
+    if name not in user['_observation_permissions']['tools']:
+        raise HTTPException(403, 'Dieses Thema darf nur die ausdrücklich erlaubten Vorbereitungen anlegen.')
 
 
 def preparation_revision(db, task):

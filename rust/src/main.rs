@@ -9,7 +9,7 @@ use tokio::{
     sync::oneshot,
 };
 
-const USAGE: &str = "Usage: lumen-backend api|worker|tool | engine-start | engine-response | tool-host | learning-session | memory-learning | inbox-sync | calendar-sync | task-context | observation-result | paired-tasks | note-create | note-watch | photo-codec DIR PARENT MODE MIME | photo-produce | photo-publish | photo-import | document-index | document-read | pdf-codec DIR PARENT | pdf-export | text-transform | compose-pdf\nLUMEN_RUST_LISTEN defaults to 127.0.0.1:8090.\nAPI and internal worker modes require LUMEN_DATABASE_URL and LUMEN_ORIGIN. Worker has no queue handlers yet.";
+const USAGE: &str = "Usage: lumen-backend api|worker|tool | engine-start | engine-response | tool-host | learning-session | memory-learning | inbox-sync | calendar-sync | task-context | observation-result | paired-tasks | note-create | photo-codec DIR PARENT MODE MIME | photo-produce | photo-publish | photo-import | document-index | document-read | pdf-codec DIR PARENT | pdf-export | text-transform | compose-pdf\nLUMEN_RUST_LISTEN defaults to 127.0.0.1:8090.\nAPI and internal worker modes require LUMEN_DATABASE_URL and LUMEN_ORIGIN. Worker has no queue handlers yet.";
 
 #[tokio::main(worker_threads = 2)]
 async fn main() -> Result<(), Box<dyn Error>> {
@@ -51,8 +51,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
     if arguments == ["engine-start"] {
         return lumen_backend::engine_host::run().await;
     }
-    if arguments == ["note-create"] || arguments == ["note-watch"] {
-        return lumen_backend::note_create::run(arguments[0] == "note-watch").await;
+    if arguments == ["note-create"] {
+        return lumen_backend::note_create::run().await;
     }
     if arguments == ["compose-pdf"] {
         return lumen_backend::compose_pdf::run().await;

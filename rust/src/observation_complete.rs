@@ -59,7 +59,7 @@ pub(crate) async fn complete(
     if routine["enabled"] != true || routine["revision"] != seed["task"]["routine_revision"] {
         return Err(ended());
     }
-    let (snapshot, context, _) =
+    let (snapshot, context, _, references) =
         crate::project_watch::capture_context(db, &seed["task"], routine).await?;
     if snapshot != seed["task"]["watch_snapshot"] {
         return Err(ended());
@@ -74,6 +74,7 @@ pub(crate) async fn complete(
         .map(|s| s.parse::<Uuid>().map_err(|_| invalid()))
         .transpose()?;
     crate::project_watch::validate_snapshot(db, &mut tx, project, routine, &snapshot).await?;
+    crate::mail_watch::validate_references(&mut tx, &references).await?;
     let current:Option<Json<Value>>=sqlx::query_scalar("SELECT to_jsonb(r) FROM routines r WHERE id=$1 AND user_id=$2 AND enabled AND revision=$3 FOR UPDATE")
         .bind(policy::id(routine,"id")?).bind(actor).bind(routine["revision"].as_i64().ok_or_else(invalid)?).fetch_optional(tx.connection()).await?;
     let current = current.ok_or_else(ended)?.0;

@@ -201,7 +201,7 @@ pub(crate) async fn capture_context(
     db: &Database,
     task: &Value,
     routine: &Value,
-) -> Result<(Value, Value, Option<Value>), ApiError> {
+) -> Result<(Value, Value, Option<Value>, Vec<Value>), ApiError> {
     let selection = capture_selection(db, routine).await?;
     let (snapshot, mut sources, mut context) =
         (selection.snapshot, selection.sources, selection.context);
@@ -324,6 +324,16 @@ pub(crate) async fn capture_context(
         }
     }
     tx.commit().await?;
+    let references = sources
+        .iter_mut()
+        .filter(|source| source["kind"] == "inbox")
+        .map(|source| {
+            let proof = source
+                .as_object_mut()
+                .and_then(|fields| fields.remove("reference_metadata_sha256"));
+            json!({"id":source["id"],"kind":"inbox","reference_metadata_sha256":proof})
+        })
+        .collect::<Vec<_>>();
     context["sources"] = json!(sources);
     if crate::file_upload::python_json(&context).chars().count() > 60000 {
         return Err(ApiError(
@@ -331,7 +341,7 @@ pub(crate) async fn capture_context(
             "Die Quellen überschreiten das Lesebudget der Beobachtung.",
         ));
     }
-    Ok((snapshot, context, previous.map(|v| v.0)))
+    Ok((snapshot, context, previous.map(|v| v.0), references))
 }
 
 struct ExternalSnapshots {
@@ -777,6 +787,12 @@ async fn selected_sources(
         }
     }
     let mut context = json!({"project":rows.iter().filter(|r|!r.0["id"].as_str().is_some_and(|id|archived.contains(id)) && !r.0["parent_id"].as_str().is_some_and(|id|archived.contains(id))).map(|r|r.0.clone()).collect::<Vec<_>>(),"sources":sources});
+    for source in context["sources"].as_array_mut().ok_or_else(invalid)? {
+        source
+            .as_object_mut()
+            .ok_or_else(invalid)?
+            .remove("reference_metadata_sha256");
+    }
     if project.is_none() {
         context["goal"] = json!(config.prompt);
     }

@@ -1,6 +1,6 @@
 //! Read-only mail snapshots bind the selected folder to current account authority.
 use crate::{
-    access::Database,
+    access::{Database, RequestTransaction},
     api::{ApiError, invalid},
     mail_folders::{self, Principal, Read},
     mail_transport::{HeaderPage, MessagePage},
@@ -14,6 +14,37 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
+
+pub(crate) async fn validate_references(
+    tx: &mut RequestTransaction,
+    sources: &[Value],
+) -> Result<(), ApiError> {
+    let selected = sources
+        .iter()
+        .filter(|source| source["kind"] == "inbox")
+        .collect::<Vec<_>>();
+    if selected.is_empty() {
+        return Ok(());
+    }
+    let ids = selected
+        .iter()
+        .map(|source| crate::automation_policy::id(source, "id"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let current: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT id,encode(sha256(convert_to(metadata::text,'UTF8')),'hex') FROM inbox_message_states WHERE id=ANY($1) ORDER BY id FOR SHARE",
+    )
+    .bind(ids)
+    .fetch_all(tx.connection())
+    .await?;
+    if selected.iter().any(|source| {
+        !current.iter().any(|(id, revision)| {
+            source["id"] == json!(id) && source["reference_metadata_sha256"] == *revision
+        })
+    }) {
+        return Err(changed());
+    }
+    Ok(())
+}
 
 fn changed() -> ApiError {
     ApiError(
@@ -48,7 +79,8 @@ pub(crate) async fn fetch(
         )
         .await?;
     } else {
-        crate::mail_messages::remember(&mut tx, id, std::slice::from_mut(&mut result)).await?;
+        let proof = crate::mail_messages::remember_source(&mut tx, id, &mut result).await?;
+        result["reference_metadata_sha256"] = json!(proof);
     }
     tx.commit().await?;
     Ok((row, result))
@@ -156,7 +188,7 @@ pub(crate) async fn capture(
         let source_revision = i64::from_str_radix(&digest[..12], 16).map_err(|_| invalid())? + 1;
         records.push(json!({"id":mail["reference_id"],"uid":uid,"validity":validity.to_string(),"sha256":digest,"revision":source_revision}));
         if content {
-            sources.push(json!({"id":mail["reference_id"],"kind":"inbox","anchor_id":anchor,"title":mail["subject"],"revision":source_revision,"body":body}));
+            sources.push(json!({"id":mail["reference_id"],"kind":"inbox","anchor_id":anchor,"title":mail["subject"],"revision":source_revision,"body":body,"reference_metadata_sha256":mail["reference_metadata_sha256"]}));
         }
     }
     let snapshot = json!({"id":anchor,"account_revision":revision,"entries":records});

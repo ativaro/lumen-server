@@ -211,8 +211,7 @@ def run(task, context, check, respond):
         )
         if watch:
             from .observation_tools import permissions
-            with connection(task['actor_id']) as db:
-                preparation = permissions(db, task)['preparation']
+            preparation = permissions(task)['preparation']
             instruction = (
                 "Return one StructuredOutput decision. To perform an authorized preparation choose action=tool "
                 "with its exact tool name and arguments. Use action=answer with the evaluation object to finish. "

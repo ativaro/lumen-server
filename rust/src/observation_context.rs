@@ -19,7 +19,7 @@ fn size(value: &Value) -> usize {
     crate::file_upload::python_json(value).chars().count()
 }
 
-pub(crate) async fn read(db: &Database, id: Uuid, generation: i32) -> Result<Value, ApiError> {
+pub(crate) async fn running(db: &Database, id: Uuid, generation: i32) -> Result<Value, ApiError> {
     let seed = db
         .observation_completion_seed(id, generation)
         .await?
@@ -34,8 +34,55 @@ pub(crate) async fn read(db: &Database, id: Uuid, generation: i32) -> Result<Val
     {
         return Err(ended());
     }
+    Ok(seed)
+}
+
+pub(crate) async fn feedback_guard(
+    tx: &mut RequestTransaction,
+    routine: Uuid,
+) -> Result<String, ApiError> {
+    Ok(sqlx::query_scalar("SELECT encode(sha256(convert_to(coalesce(jsonb_agg(jsonb_build_array(key,feedback,snoozed_until) ORDER BY key)::text,'[]'),'UTF8')),'hex') FROM routine_findings WHERE routine_id=$1")
+        .bind(routine).fetch_one(tx.connection()).await?)
+}
+
+pub(crate) async fn permissions(
+    db: &Database,
+    id: Uuid,
+    generation: i32,
+) -> Result<Value, ApiError> {
+    let mut tx = db.task_context(id).await?;
+    let current:Option<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('task',to_jsonb(t),'preparation',r.preparation) FROM tasks t JOIN routines r ON r.id=t.routine_id WHERE t.id=$1 AND t.actor_id=lumen_uid() AND r.user_id=lumen_uid() AND r.watch_project AND jsonb_typeof(t.watch_snapshot)='object' AND t.watch_snapshot!='{}'::jsonb AND t.kind='assistant' AND t.target='server' AND t.state IN ('queued','running') AND NOT t.dismissed AND t.generation=$2 AND (t.state='queued' OR t.lease_until>clock_timestamp()) AND r.enabled AND r.revision=t.routine_revision FOR SHARE OF t,r")
+        .bind(id).bind(generation).fetch_optional(tx.connection()).await?;
+    let value = current.ok_or_else(ended)?.0;
+    crate::task_control::original(
+        db,
+        &mut tx,
+        id,
+        &value["task"],
+        db.origin(),
+        value["task"]["state"] == "running",
+    )
+    .await?;
+    let preparation = &value["preparation"];
+    let mut tools = vec![];
+    if value["task"]["tools_enabled"] == true {
+        if preparation["note_collection"].is_string() {
+            tools.push("lumen_notes_create");
+        }
+        if preparation["mail_drafts"] == true {
+            tools.push("lumen_inbox_draft");
+        }
+    }
+    tx.commit().await?;
+    Ok(json!({"preparation":preparation,"tools":tools}))
+}
+
+pub(crate) async fn read(db: &Database, id: Uuid, generation: i32) -> Result<Value, ApiError> {
+    let seed = running(db, id, generation).await?;
+    let task = &seed["task"];
+    let routine = &seed["routine"];
     // No task/permission locks survive external source I/O; recheck everything before returning data.
-    let (snapshot, mut context, previous) =
+    let (snapshot, mut context, previous, references) =
         crate::project_watch::capture_context(db, task, routine).await?;
     if snapshot != task["watch_snapshot"] {
         return Err(ended());
@@ -47,6 +94,7 @@ pub(crate) async fn read(db: &Database, id: Uuid, generation: i32) -> Result<Val
         .transpose()
         .map_err(|_| invalid())?;
     crate::project_watch::validate_snapshot(db, &mut tx, project, routine, &snapshot).await?;
+    crate::mail_watch::validate_references(&mut tx, &references).await?;
     let current: Option<Json<Value>> = sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t JOIN routines r ON r.id=t.routine_id WHERE t.id=$1 AND t.generation=$2 AND t.actor_id=lumen_uid() AND t.state='running' AND NOT t.dismissed AND t.lease_until>clock_timestamp() AND r.enabled AND r.revision=t.routine_revision AND t.routine_revision=$3 FOR SHARE OF t,r")
         .bind(id).bind(generation).bind(task["routine_revision"].as_i64().ok_or_else(invalid)?).fetch_optional(tx.connection()).await?;
     let current = current.ok_or_else(ended)?.0;
@@ -59,14 +107,7 @@ pub(crate) async fn read(db: &Database, id: Uuid, generation: i32) -> Result<Val
         note_changes(&mut tx, &mut context, &snapshot, &previous).await?;
     }
     let routine_id = policy::id(task, "routine_id")?;
-    let feedback:Vec<Json<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('key',key,'feedback',feedback,'snoozed_until',snoozed_until) FROM routine_findings WHERE routine_id=$1 ORDER BY key LIMIT 1001 FOR SHARE")
-        .bind(routine_id).fetch_all(tx.connection()).await?;
-    if feedback.len() > 1000 {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            "Zu viele Rückmeldungen für eine einzelne Beobachtung.",
-        ));
-    }
+    let feedback = feedback_guard(&mut tx, routine_id).await?;
     let history:Vec<Json<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('key',key,'feedback',feedback,'active',active,'snoozed_until',snoozed_until,'title',title,'detail',detail,'next_step',next_step,'evidence',evidence) FROM routine_findings WHERE routine_id=$1 ORDER BY updated DESC,key LIMIT 100")
         .bind(routine_id).fetch_all(tx.connection()).await?;
     let available = context["sources"].as_array().ok_or_else(invalid)?;
@@ -127,7 +168,7 @@ pub(crate) async fn read(db: &Database, id: Uuid, generation: i32) -> Result<Val
         ));
     }
     tx.commit().await?;
-    Ok(json!({"context":context,"feedback":feedback.into_iter().map(|v|v.0).collect::<Vec<_>>()}))
+    Ok(json!({"context":context,"feedback_guard":feedback}))
 }
 
 async fn note_changes(

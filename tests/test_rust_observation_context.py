@@ -28,7 +28,8 @@ def test_native_context_contains_only_current_sources(probe):
     assert observed["previous_feedback"] == []
     assert observed["observation_time"]
     assert observed["scheduled_review_at"] is None
-    assert result["feedback"] == []
+    from hashlib import sha256
+    assert result["feedback_guard"] == sha256(b"[]").hexdigest()
     assert "sources_changed" not in observed
 
 
