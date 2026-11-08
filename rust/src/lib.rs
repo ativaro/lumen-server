@@ -37,6 +37,7 @@ mod drive_upload;
 pub mod engine_host;
 mod engine_process;
 pub mod engine_response;
+mod engine_session;
 mod events;
 mod file_content;
 mod file_copy;

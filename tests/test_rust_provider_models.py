@@ -50,10 +50,12 @@ class Handler(BaseHTTPRequestHandler):
         content = json.dumps(data).encode()
         self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(content))); self.end_headers(); self.wfile.write(content)
     def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))) or b"null")
         if self.path == "/session":
             assert body["permission"] == [{"permission": "*", "pattern": "*", "action": "deny"}]
             data = {"id": "ses_fixture"}
+        elif self.path.endswith("/abort"):
+            data = None
         else:
             if provider == "worker":
                 assert "Native worker acceptance" in body["parts"][0]["text"]

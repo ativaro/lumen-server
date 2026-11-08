@@ -1,3 +1,4 @@
+from engine_transport_fixture import engine_wire as engine_wire
 import json
 import hashlib
 from uuid import uuid4

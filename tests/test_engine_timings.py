@@ -98,21 +98,14 @@ def test_observation_usage_counts_distinct_sessions_and_marks_unknown(isolated_d
     task = due(routine)[0]
     with connection() as db:
         db.execute("UPDATE tasks SET state='running',engine_trace=%s WHERE id=%s", ('{"timing_ms":{"worker_started":2}}',task['id']))
-    status = 200
-    def reply(request):
-        session = request.url.path.split('/')[-1]
-        assert request.url.path == '/api/session/'+session and request.method == 'GET'
-        return httpx.Response(status, json={'data':{'id':session,'title':'Private title',
-            'tokens':{'input':11,'output':4,'reasoning':2,'cache':{'read':3,'write':0},'untrusted':'Private content'}}})
-    with httpx.Client(base_url='http://engine',transport=httpx.MockTransport(reply)) as runtime:
-        engine.record_watch_usage(runtime,task,'one')
-        engine.record_watch_usage(runtime,task,'one')
-        status = 503
-        engine.record_watch_usage(runtime,task,'one')
-        engine.record_watch_usage(runtime,task,'two')
-        with connection() as db:
-            db.execute("UPDATE tasks SET state='completed' WHERE id=%s",(task['id'],))
-        engine.record_watch_usage(runtime,task,'stale')
+    usage = {"input":11,"output":4,"reasoning":2,"cache_read":3,"cache_write":0}
+    engine.record_watch_usage(task,'one',usage)
+    engine.record_watch_usage(task,'one',usage)
+    engine.record_watch_usage(task,'one',None)
+    engine.record_watch_usage(task,'two',None)
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='completed' WHERE id=%s",(task['id'],))
+    engine.record_watch_usage(task,'stale',usage)
     trace = client.get('/api/tasks/'+str(task['id'])).json()['engine_trace']
     assert trace['watch_usage']=={'one':{'input':11,'output':4,'reasoning':2,'cache_read':3,'cache_write':0},'two':None}
     assert trace['timing_ms']=={'worker_started':2} and 'Private' not in json.dumps(trace)
@@ -136,17 +129,12 @@ def test_structured_watch_response_reads_usage_without_changing_result(monkeypat
     monkeypatch.setattr(engine, "connection", db)
     result = {"action": "answer"}
     def answer(*args, **kwargs):
+        assert kwargs['capture_usage'] is True
+        kwargs['usage']('round',None if missing_counts else
+            {"input":6,"output":1,"reasoning":0,"cache_read":0,"cache_write":0})
         return {"info":{"role":"assistant","time":{"completed":1},"structured":result},"parts":[]}
     from server import engine_transport
     monkeypatch.setattr(engine_transport, "response", answer)
-    def reply(request):
-        if request.url.path == "/session":
-            return httpx.Response(200, json={"id":"round"})
-        assert request.url.path == "/api/session/round" and request.method == "GET"
-        return httpx.Response(200, json={"data":{"id":"round","tokens":{"input":True if missing_counts else 6,
-            "output":1,"reasoning":0,"cache":{"read":0,"write":0}}}})
-    http_client = httpx.Client
-    monkeypatch.setattr(engine.httpx, "Client", lambda **kw: http_client(transport=httpx.MockTransport(reply), **kw))
     task=dict(id="fixture-task", actor_id="fixture-user", generation=2, prompt="fixture", title="fixture",
               watch_snapshot={"revision":1}, _structured_schema={"type":"object"})
     assert json.loads(engine.respond(task, "fixture", lambda: None)) == result

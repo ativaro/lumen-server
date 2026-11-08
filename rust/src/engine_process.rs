@@ -334,6 +334,7 @@ impl Engine {
         let client = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
             .connect_timeout(Duration::from_secs(2))
             .build()
             .map_err(|_| FAILED)?;
@@ -418,6 +419,7 @@ impl Engine {
             client: reqwest::Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
                 .connect_timeout(Duration::from_secs(2))
                 .build()
                 .map_err(|_| FAILED)?,
@@ -436,6 +438,7 @@ impl Engine {
             client: reqwest::Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
                 .build()
                 .unwrap(),
         }

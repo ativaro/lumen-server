@@ -44,6 +44,14 @@ also stops OpenCode when its native controller is killed. Ordinary shared skills
 come from `server/native_skills.json`; the learning skill is separately checked
 against the shared Desktop/Server learning contract and is not published there.
 
+For each reply, `engine-response` checks the required MCP connections and skills,
+creates the deny-by-default session, and waits for the worker's renewed source
+and provider check before submitting a prompt. Its fixed private pipe reports
+public phase names, session identity, text and aggregate counters. The native
+process owns response deadlines, abort and ephemeral-session deletion; cancelled
+setup never submits source text or records unused token counters. No HTTP retry
+can resubmit a prompt automatically.
+
 Connected desktops use `lumen_server_tools()` for a compact, permission-filtered
 overview and `lumen_server_tools(names=["lumen_app_diagnose"])` for the complete
 schemas of up to eight selected tools. The overview intentionally omits schemas

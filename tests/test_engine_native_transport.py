@@ -25,6 +25,14 @@ def peer():
         incomplete = False
         status_queries = 0
         burst = False
+        session = "turn_1"
+        creates = []
+        aborts = 0
+        deletes = 0
+        mcp = {"lumen": {"status": "connected"}}
+        skills = None
+        usage = {"data": {"id": "turn_1", "tokens": {"input": 6, "output": 1, "reasoning": 0,
+                  "cache": {"read": 0, "write": 0}}, "title": "Private title"}}
 
     state = Peer()
 
@@ -49,11 +57,13 @@ def peer():
         def do_POST(self):
             self.path = unquote(self.path)
             assert self.authorized()
-            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            payload = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))) or b"null")
             if self.path == "/session":
-                self.reply({"id": "turn_1"})
+                state.creates.append(payload)
+                self.reply({"id": state.session})
                 return
             if self.path.endswith("/abort"):
+                state.aborts += 1
                 self.reply(True)
                 return
             state.prompts += 1
@@ -74,6 +84,12 @@ def peer():
             else:
                 assert self.path == "/session/turn_1/prompt_async"
                 self.reply({})
+
+        def do_DELETE(self):
+            assert self.authorized()
+            assert self.path == "/session/turn%5F1"
+            state.deletes += 1
+            self.reply(True)
 
         def do_GET(self):
             self.path = unquote(self.path)
@@ -157,11 +173,13 @@ def peer():
                     state.finished = True
                 self.reply({"turn_1": {"type": "idle" if state.finished else "busy"}})
             elif self.path == "/mcp":
-                self.reply({"lumen": {"status": "connected"}})
+                self.reply(state.mcp)
             elif self.path == "/skill":
                 from server.engine import NATIVE_SKILLS
 
-                self.reply([{"name": name} for name in NATIVE_SKILLS])
+                self.reply(state.skills if state.skills is not None else [{"name": name} for name in NATIVE_SKILLS])
+            elif self.path == "/api/session/turn_1":
+                self.reply(state.usage)
             else:
                 self.send_response(404)
                 self.end_headers()
@@ -182,7 +200,6 @@ def test_native_response_streams_and_does_not_repeat_prompt(peer):
     value = response(
         url,
         "test-only",
-        "turn_1",
         {"parts": [{"type": "text", "text": "Synthetic request"}]},
         lambda: None,
         native=True,
@@ -199,7 +216,6 @@ def test_native_structured_response_keeps_typed_result(peer):
     value = response(
         url,
         "test-only",
-        "turn_1",
         {"format": {"type": "json_schema", "schema": {"type": "object"}}},
         lambda: None,
     )
@@ -212,7 +228,6 @@ def test_native_structured_result_waits_for_idle(peer):
     value = response(
         url,
         "test-only",
-        "turn_1",
         {"format": {"type": "json_schema", "schema": {"type": "object"}}},
         lambda: None,
         native=True,
@@ -228,7 +243,6 @@ def test_native_structured_result_must_be_complete(peer):
         response(
             url,
             "test-only",
-            "turn_1",
             {"format": {"type": "json_schema", "schema": {"type": "object"}}},
             lambda: None,
         )
@@ -245,29 +259,31 @@ def test_native_response_cancellation_stops_without_result(peer):
 
     started = time.monotonic()
     with pytest.raises(RuntimeError, match="Permission revoked"):
-        response(url, "test-only", "turn_1", {}, check, native=True)
+        response(url, "test-only", {}, check, native=True)
     assert time.monotonic() - started < 2
-    assert state.prompts == 1
+    assert state.prompts == 1 and state.aborts == 1
 
 
 def test_native_response_timeout_includes_live_stream(peer):
     state, url = peer
     state.blocked = True
     with pytest.raises(NativeResponseError) as failed:
-        response(url, "test-only", "turn_1", {}, lambda: None, native=True, seconds=0.2)
+        response(url, "test-only", {}, lambda: None, native=True, seconds=0.2)
     assert failed.value.status == 504
+    assert state.aborts == 1
 
 
 def test_native_response_refuses_non_loopback_target():
     with pytest.raises(NativeResponseError):
-        response("https://example.invalid", "test-only", "turn_1", {}, lambda: None, seconds=0.2)
+        response("https://example.invalid", "test-only", {}, lambda: None, seconds=0.2)
 
 
 @pytest.mark.parametrize("session", [".", "..", "one/two", "one\\two"])
 def test_native_response_refuses_path_segments(peer, session):
     state, url = peer
+    state.session = session
     with pytest.raises(NativeResponseError):
-        response(url, "test-only", session, {}, lambda: None, seconds=0.2)
+        response(url, "test-only", {}, lambda: None, seconds=0.2)
     assert state.prompts == 0 and state.streams == 0
 
 
@@ -365,3 +381,40 @@ def test_worker_batches_token_bursts_and_authority_checks(peer, monkeypatch):
     assert answer == "Verified final" and state.prompts == 1
     assert len(queries) <= 4 * elapsed + 4
     assert len(updates) < 25, len(updates)
+
+
+@pytest.mark.parametrize("bad", ["mcp", "skill"])
+def test_session_fails_before_prompt_when_required_connection_is_missing(peer, bad):
+    state, url = peer
+    if bad == "mcp":
+        state.mcp = {"lumen": {"status": "failed"}}
+    else:
+        state.skills = []
+    with pytest.raises(NativeResponseError):
+        response(url, "test-only", {}, lambda: None, native=True)
+    assert state.prompts == 0 and not state.creates
+
+
+@pytest.mark.parametrize("unknown", [False, True])
+def test_native_session_permissions_usage_and_ephemeral_cleanup(peer, unknown):
+    state, url = peer
+    state.mcp["m_123456789012"] = {"status": "failed", "detail": "private-remote-secret"}
+    if unknown:
+        state.usage["data"]["tokens"]["input"] = True
+    phases, sessions, counts = [], [], []
+    value = response(url, "test-only", {"system": "Lumen", "format": {"type": "json_schema"}},
+                     lambda: None, native=True, ephemeral=True, remote=("m_123456789012",),
+                     capture_usage=True, phase=phases.append, on_session=sessions.append,
+                     usage=lambda session, tokens: counts.append((session, tokens)))
+    assert value["info"]["structured"] == {"answer": "verified"}
+    assert phases == ["mcp_ready", "skills_ready", "session_ready", "model_submitted"]
+    assert sessions == ["turn_1"] and len(state.creates) == 1
+    assert state.aborts == 1 and state.deletes == 1
+    permissions = state.creates[0]["permission"]
+    assert permissions[0] == {"permission": "*", "pattern": "*", "action": "deny"}
+    assert {"permission": "StructuredOutput", "pattern": "*", "action": "allow"} in permissions
+    assert {"permission": "m_123456789012_*", "pattern": "*", "action": "allow"} in permissions
+    assert "m_123456789012" in state.payload["system"]
+    assert "private-remote-secret" not in state.payload["system"]
+    assert counts == [("turn_1", None if unknown else
+        {"input": 6, "output": 1, "reasoning": 0, "cache_read": 0, "cache_write": 0})]

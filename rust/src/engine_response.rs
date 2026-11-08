@@ -22,6 +22,15 @@ pub(crate) trait Observer {
     async fn messages(&self, _messages: &Value) -> Result<(), ApiError> {
         Ok(())
     }
+    async fn phase(&self, _name: &str) -> Result<(), ApiError> {
+        Ok(())
+    }
+    async fn session(&self, _id: &str) -> Result<(), ApiError> {
+        Ok(())
+    }
+    async fn usage(&self, _session: &str, _usage: Option<Value>) -> Result<(), ApiError> {
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -362,9 +371,8 @@ struct Invocation {
     parent: i32,
     url: String,
     password: String,
-    session: String,
+    setup: crate::engine_session::Setup,
     payload: Value,
-    native: bool,
     milliseconds: u64,
 }
 struct Pipe {
@@ -405,55 +413,84 @@ impl Observer for Pipe {
         }
         Ok(())
     }
+    async fn phase(&self, name: &str) -> Result<(), ApiError> {
+        emit(json!({"phase":name}))
+    }
+    async fn session(&self, id: &str) -> Result<(), ApiError> {
+        emit(json!({"session":id}))?;
+        // The worker rechecks current domain consent after setup and before any prompt.
+        let (send, receive) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            use std::io::{BufRead, Read};
+            let mut answer = vec![];
+            let ready = std::io::stdin()
+                .lock()
+                .take(10)
+                .read_until(b'\n', &mut answer)
+                .is_ok()
+                && answer == b"continue\n";
+            let _ = send.send(ready);
+        });
+        if receive.await.unwrap_or(false) {
+            self.check().await
+        } else {
+            Err(FAILED)
+        }
+    }
+    async fn usage(&self, session: &str, usage: Option<Value>) -> Result<(), ApiError> {
+        emit(json!({"usage":{"session":session,"tokens":usage}}))
+    }
 }
 /// A fixed local worker operation; credentials are supplied only through its private stdin.
 pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    use std::io::Read;
+    use std::io::{BufRead, Read};
     rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::KILL))?;
     let mut raw = vec![];
     std::io::stdin()
+        .lock()
         .take(2 * 1024 * 1024 + 1)
-        .read_to_end(&mut raw)?;
+        .read_until(b'\n', &mut raw)?;
     let result = async {
         let input: Invocation = serde_json::from_slice(&raw).map_err(|_| FAILED)?;
         if raw.len() > 2 * 1024 * 1024
             || input.milliseconds == 0
             || input.milliseconds > 180000
-            || input.session.is_empty()
-            || input.session.len() > 512
-            || matches!(input.session.as_str(), "." | "..")
-            || input
-                .session
-                .chars()
-                .any(|c| c.is_control() || matches!(c, '/' | '\\'))
             || !input.payload.is_object()
         {
             return Err(FAILED);
         }
-        let observer = Pipe {
-            parent: input.parent,
-            previous: std::sync::Mutex::new(None),
-        };
+        let observer = Pipe { parent: input.parent, previous: std::sync::Mutex::new(None) };
         observer.check().await?;
         let engine = Engine::attached(&input.url, &input.password)?;
-        let path = format!(
-            "/session/{}",
-            percent_encoding::utf8_percent_encode(
-                &input.session,
-                percent_encoding::NON_ALPHANUMERIC
-            )
-        );
-        response(
-            &engine,
-            &path,
-            input.payload,
-            Instant::now() + Duration::from_millis(input.milliseconds),
-            input.native,
-            &observer,
-        )
-        .await
-    }
-    .await;
+        let deadline = Instant::now() + Duration::from_millis(input.milliseconds);
+        let mut stop = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).map_err(|_| FAILED)?;
+        let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).map_err(|_| FAILED)?;
+        let mut created = None;
+        let mut submitted = false;
+        let mut payload = input.payload;
+        let result = {
+            let work = async {
+                let session = crate::engine_session::create(&engine, &input.setup, &mut payload, deadline, &observer).await?;
+                created = Some(session.clone());
+                observer.session(&session).await?;
+                observer.phase("session_ready").await?;
+                submitted = true;
+                observer.phase("model_submitted").await?;
+                let path = format!("/session/{}", percent_encoding::utf8_percent_encode(&session, percent_encoding::NON_ALPHANUMERIC));
+                response(&engine, &path, payload, deadline, input.setup.native, &observer).await
+            };
+            tokio::select! {
+                result = tokio::time::timeout_at(deadline, work) => result.unwrap_or(Err(TIMEOUT)),
+                _ = stop.recv() => Err(ApiError(StatusCode::CONFLICT, "Die Modellanfrage wurde beendet.")),
+                _ = interrupt.recv() => Err(ApiError(StatusCode::CONFLICT, "Die Modellanfrage wurde beendet.")),
+            }
+        };
+        if let Some(session) = created {
+            crate::engine_session::finish(&engine, &session, &input.setup, submitted, &observer).await;
+        }
+        result
+    }.await;
+
     let output = match result {
         Ok(message) => json!({"result":message}),
         Err(e) => json!({"error":{"status":e.0.as_u16(),"detail":e.1}}),

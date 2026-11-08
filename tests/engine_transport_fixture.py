@@ -15,9 +15,9 @@ from server import engine, engine_transport
 def engine_wire(monkeypatch):
     native_response = engine_transport.response
 
-    def exchange(url, password, session, payload, check, **options):
+    def exchange(url, password, payload, check, **options):
         if url != "http://engine":
-            return native_response(url, password, session, payload, check, **options)
+            return native_response(url, password, payload, check, **options)
         completed = []
         failures = []
 
@@ -74,14 +74,14 @@ def engine_wire(monkeypatch):
                 finally:
                     done.set()
 
-            do_GET = do_POST = handle_request
+            do_GET = do_POST = do_DELETE = handle_request
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         thread = Thread(target=lambda: server.serve_forever(poll_interval=0.02), daemon=True)
         thread.start()
         try:
             return native_response(
-                "http://127.0.0.1:" + str(server.server_port), password, session, payload, check, **options
+                "http://127.0.0.1:" + str(server.server_port), password, payload, check, **options
             )
         finally:
             server.shutdown()

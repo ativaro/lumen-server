@@ -131,6 +131,9 @@ def test_pending_structured_answer_remains_cancellable(monkeypatch):
     async_client_type = httpx.AsyncClient
 
     def handle(request):
+        if request.url.path.endswith("/abort"):
+            aborted.set()
+            return httpx.Response(200, json=True)
         assert request.url.path == "/session"
         return httpx.Response(200, json={"id": "session"})
 
@@ -233,6 +236,8 @@ def test_revocation_during_session_setup_never_submits_source_text(monkeypatch):
 
     def handle(request):
         calls.append(request.url.path)
+        if request.url.path.endswith("/abort"):
+            return httpx.Response(200, json=True)
         assert request.url.path == "/session"
         return httpx.Response(200, json={"id": "session"})
 
@@ -244,8 +249,8 @@ def test_revocation_during_session_setup_never_submits_source_text(monkeypatch):
     )
 
     def revoked():
-        assert calls == ["/session"]
-        raise RuntimeError("Source revoked during setup")
+        if calls:
+            raise RuntimeError("Source revoked during setup")
 
     for extra in ({}, {"routine_id": "routine", "watch_snapshot": {"notes": []}}):
         calls.clear()
@@ -257,7 +262,7 @@ def test_revocation_during_session_setup_never_submits_source_text(monkeypatch):
                 "Revoked private source text",
                 revoked,
             )
-        assert calls == ["/session"]
+        assert calls == ["/session", "/session/session/abort"]
 
 
 def test_project_automation_keeps_full_text_and_denies_tools(monkeypatch):

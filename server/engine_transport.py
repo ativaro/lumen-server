@@ -14,7 +14,9 @@ class NativeResponseError(RuntimeError):
         self.status = status
 
 
-def response(url, password, session, payload, check, *, native=False, seconds=180, progress=None, trace=None):
+def response(url, password, payload, check, *, native=False, title="Lumen", learning=False,
+             ephemeral=False, remote=(), capture_usage=False, phase=None, on_session=None,
+             usage=None, seconds=180, progress=None, trace=None):
     binary = Path(os.getenv("LUMEN_RUST_TOOL_BINARY", "/usr/local/bin/lumen-backend"))
     if not binary.is_absolute():
         raise RuntimeError("Der native Engine-Pfad muss absolut sein.")
@@ -24,9 +26,9 @@ def response(url, password, session, payload, check, *, native=False, seconds=18
             parent=os.getpid(),
             url=url,
             password=password,
-            session=session,
+            setup=dict(title=title, native=native, learning=learning, ephemeral=ephemeral,
+                       remote=list(remote), usage=capture_usage),
             payload=payload,
-            native=native,
             milliseconds=max(1, min(180000, int(seconds * 1000))),
         )
     ).encode()
@@ -45,8 +47,8 @@ def response(url, password, session, payload, check, *, native=False, seconds=18
         buffer = bytearray()
         began = time.monotonic()
         try:
-            child.stdin.write(data)
-            child.stdin.close()
+            child.stdin.write(data + b"\n")
+            child.stdin.flush()
             with selectors.DefaultSelector() as ready:
                 ready.register(child.stdout, selectors.EVENT_READ)
                 while True:
@@ -74,6 +76,20 @@ def response(url, password, session, payload, check, *, native=False, seconds=18
                         elif set(value) == {"messages"} and isinstance(value["messages"], list):
                             if trace:
                                 trace(value["messages"])
+                        elif set(value) == {"phase"} and value["phase"] in {
+                            "mcp_ready", "skills_ready", "session_ready", "model_submitted"
+                        }:
+                            if phase:
+                                phase(value["phase"])
+                        elif set(value) == {"session"} and valid_session(value["session"]):
+                            if on_session:
+                                on_session(value["session"])
+                            check()
+                            child.stdin.write(b"continue\n")
+                            child.stdin.flush()
+                        elif set(value) == {"usage"} and valid_usage(value["usage"]):
+                            if usage:
+                                usage(value["usage"]["session"], value["usage"]["tokens"])
                         elif set(value) == {"result"} and isinstance(value["result"], dict):
                             result = value["result"]
                         elif set(value) == {"error"} and isinstance(value["error"], dict):
@@ -91,6 +107,7 @@ def response(url, password, session, payload, check, *, native=False, seconds=18
             check()
             return result
         finally:
+            child.stdin.close()
             if child.poll() is None:
                 child.terminate()
                 try:
@@ -98,3 +115,17 @@ def response(url, password, session, payload, check, *, native=False, seconds=18
                 except subprocess.TimeoutExpired:
                     child.kill()
                     child.wait(timeout=5)
+
+
+def valid_session(value):
+    return (isinstance(value, str) and 0 < len(value.encode()) <= 512
+            and value not in {".", ".."} and not any(ord(c) < 32 or ord(c) == 127 or c in "/\\" for c in value))
+
+
+def valid_usage(value):
+    if not isinstance(value, dict) or set(value) != {"session", "tokens"} or not valid_session(value["session"]):
+        return False
+    counts = value["tokens"]
+    return counts is None or (isinstance(counts, dict)
+        and set(counts) == {"input", "output", "reasoning", "cache_read", "cache_write"}
+        and all(type(v) is int and 0 <= v < 2**53 for v in counts.values()))
