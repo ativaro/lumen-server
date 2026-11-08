@@ -11,7 +11,6 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlJson;
 use uuid::Uuid;
 
@@ -28,18 +27,6 @@ fn changed() -> ApiError {
         StatusCode::CONFLICT,
         "Notiz inzwischen geändert. Dieser Vorschlag kann nicht mehr angewendet werden.",
     )
-}
-fn fingerprint(text: &str) -> String {
-    let folded = caseless::default_case_fold_str(text);
-    let words = folded
-        .split(|c| !crate::note_unicode::word(c))
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    Sha256::digest(words.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }
 async fn owner_lock(tx: &mut RequestTransaction, owner: &Owner) -> Result<(), ApiError> {
     sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner,true)")
@@ -216,7 +203,7 @@ async fn apply(
             saved["body"].as_str().unwrap_or(""),
             saved["memory_meta"]["evidence"].as_str().unwrap_or(""),
         ]
-        .map(fingerprint);
+        .map(crate::memory_lifecycle::fingerprint);
         let forgotten:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM memory_forgotten WHERE data_owner=$1::text::lumen_data_owner AND digest=ANY($2))").bind(target.sql()).bind(digests.as_slice()).fetch_one(tx.connection()).await?;
         if forgotten {
             return Err(ApiError(
@@ -229,18 +216,7 @@ async fn apply(
     let row = if saved["operation"] == "forget" {
         let old:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(d) FROM documents d WHERE id=$1 AND data_owner=$2::text::lumen_data_owner AND revision=$3 AND kind='memory' AND confirmed AND NOT deleted FOR UPDATE").bind(document).bind(target.sql()).bind(revision as i32).fetch_optional(tx.connection()).await?.ok_or_else(changed)?;
         let row:SqlJson<Value>=sqlx::query_scalar("UPDATE documents SET deleted=true,body='',title='',memory_meta='{}',revision=revision+1,updated=now() WHERE id=$1 RETURNING to_jsonb(documents)").bind(document).fetch_one(tx.connection()).await?;
-        for text in [
-            old.0["title"].as_str(),
-            old.0["body"].as_str(),
-            old.0["memory_meta"]["evidence"].as_str(),
-        ]
-        .into_iter()
-        .flatten()
-        .filter(|s| !s.is_empty())
-        {
-            sqlx::query("INSERT INTO memory_forgotten(data_owner,digest) VALUES($1::text::lumen_data_owner,$2) ON CONFLICT DO NOTHING").bind(target.sql()).bind(fingerprint(text)).execute(tx.connection()).await?;
-        }
-        sqlx::query("UPDATE proposals SET title='',body='',before='{}',memory_meta='{}',state=CASE WHEN state='pending' THEN 'revoked' ELSE state END WHERE document_id=$1").bind(document).execute(tx.connection()).await?;
+        crate::memory_lifecycle::forget(tx, &target, &old.0).await?;
         row.0
     } else if document.is_some() {
         let kind = saved["before"]["kind"].as_str().unwrap_or("note");

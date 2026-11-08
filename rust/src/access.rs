@@ -127,6 +127,26 @@ pub struct RequestTransaction {
 }
 
 impl RequestTransaction {
+    /// Read only the revision of the authenticated device already locked by begin_device.
+    pub(crate) async fn paired_revision(&mut self) -> Result<i32, Error> {
+        let Device::Paired(device) = self.session.device else {
+            return Err(Error::Device);
+        };
+        let actor = self.session.id;
+        sqlx::query("RESET ROLE").execute(self.connection()).await?;
+        let revision = sqlx::query_scalar(
+            "SELECT permissions_revision FROM devices WHERE id=$1 AND user_id=$2 AND NOT revoked",
+        )
+        .bind(device)
+        .bind(actor)
+        .fetch_optional(self.connection())
+        .await;
+        sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(self.connection())
+            .await?;
+        revision?.ok_or(Error::Device)
+    }
+
     /// Read only the name of the storage already bound to an RLS-visible photo import.
     pub(crate) async fn photo_import_storage_name(
         &mut self,

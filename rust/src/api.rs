@@ -59,6 +59,32 @@ pub fn router(database: Database) -> Router {
     Router::new()
         .route("/readyz", get(ready))
         .route(
+            "/bridge/memories/context",
+            get(crate::memory_context::memory).head(not_allowed),
+        )
+        .route(
+            "/bridge/memories/context/validate",
+            axum::routing::post(crate::memory_context::validate_memory),
+        )
+        .route(
+            "/bridge/knowledge-context",
+            get(crate::memory_context::notes).head(not_allowed),
+        )
+        .route(
+            "/bridge/knowledge-context/validate",
+            axum::routing::post(crate::memory_context::validate_notes),
+        )
+        .route(
+            "/bridge/memories",
+            get(crate::memory_sync::listing).head(not_allowed),
+        )
+        .route(
+            "/bridge/memories/{id}",
+            get(crate::memory_sync::read)
+                .post(crate::memory_sync::change)
+                .head(not_allowed),
+        )
+        .route(
             "/api/memory/search",
             get(crate::memory_retrieval::search).head(not_allowed),
         )

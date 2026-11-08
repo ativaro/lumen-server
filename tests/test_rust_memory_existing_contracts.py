@@ -17,8 +17,19 @@ from test_knowledge_permissions import (
     test_undo_preserves_later_edits_and_is_not_repeatable,
     test_automatic_edits_only_after_success_and_with_current_generation,
     test_worker_keeps_read_sources_valid_until_answer_then_applies,
+    test_paired_context_needs_both_capabilities_and_fresh_grant,
 )
 from test_memory_sources import test_worker_context_receipts_recheck_sources_and_followups
+from test_memory_sync import (
+    test_replication_has_own_permission_and_never_inherits_ai_consent,
+    test_retry_conflicts_and_tombstones_preserve_current_revision,
+    test_cursor_pagination_does_not_skip_changed_entries,
+    test_categories_survive_replication_and_filter_before_pagination,
+)
+from test_memory_context import (
+    test_live_account_context_never_requires_replication_and_rejects_old_versions,
+    test_memory_context_does_not_accept_bad_versions_or_notes_only_devices,
+)
 
 # Imported scenarios retain their original assertions, including worker callbacks.
 EXISTING = (
@@ -32,6 +43,13 @@ EXISTING = (
     test_automatic_edits_only_after_success_and_with_current_generation,
     test_worker_keeps_read_sources_valid_until_answer_then_applies,
     test_worker_context_receipts_recheck_sources_and_followups,
+    test_paired_context_needs_both_capabilities_and_fresh_grant,
+    test_replication_has_own_permission_and_never_inherits_ai_consent,
+    test_retry_conflicts_and_tombstones_preserve_current_revision,
+    test_cursor_pagination_does_not_skip_changed_entries,
+    test_categories_survive_replication_and_filter_before_pagination,
+    test_live_account_context_never_requires_replication_and_rejects_old_versions,
+    test_memory_context_does_not_accept_bad_versions_or_notes_only_devices,
 )
 
 
@@ -42,7 +60,7 @@ def native_routes(monkeypatch, request):
 
     def route(self, method, url, **kwargs):
         nonlocal native
-        if not re.fullmatch(r'/api/(memory/(preferences|review|permissions|learning-status)|knowledge-permissions|tasks/[0-9a-f-]+/sources)(\?.*)?', str(url)):
+        if not re.fullmatch(r'(/api/(memory/(preferences|review|permissions|learning-status)|knowledge-permissions|tasks/[0-9a-f-]+/sources)|/bridge/(memories(/[0-9a-f-]+|/context(/validate)?)?|knowledge-context(/validate)?))(\?.*)?', str(url)):
             return original(self, method, url, **kwargs)
         if native is None:
             native = request.getfixturevalue('rust_server')

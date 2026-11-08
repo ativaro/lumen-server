@@ -488,30 +488,7 @@ pub(crate) async fn delete(
     let row:SqlJson<Value>=sqlx::query_scalar("UPDATE documents SET deleted=true,body=CASE WHEN kind='note' THEN body ELSE '' END,title=CASE WHEN kind='note' THEN title ELSE '' END,memory_meta=CASE WHEN kind='memory' THEN '{}'::jsonb ELSE memory_meta END,revision=revision+1,updated=now() WHERE id=$1 AND revision=$2 AND NOT deleted AND data_owner=$3::text::lumen_data_owner RETURNING to_jsonb(documents)")
         .bind(id).bind(revision).bind(owner.sql()).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::CONFLICT,"Inzwischen geändert."))?;
     if old["kind"] == "memory" {
-        use caseless::Caseless;
-        use sha2::{Digest, Sha256};
-        for text in [
-            old["title"].as_str(),
-            old["body"].as_str(),
-            old["memory_meta"]["evidence"].as_str(),
-        ]
-        .into_iter()
-        .flatten()
-        .filter(|v| !v.is_empty())
-        {
-            let folded: String = text.chars().default_case_fold().collect();
-            let normalized = folded
-                .split(|c| !crate::note_unicode::word(c))
-                .filter(|v| !v.is_empty())
-                .collect::<Vec<_>>()
-                .join(" ");
-            let digest: String = Sha256::digest(normalized.as_bytes())
-                .iter()
-                .map(|v| format!("{v:02x}"))
-                .collect();
-            sqlx::query("INSERT INTO memory_forgotten(data_owner,digest) VALUES($1::text::lumen_data_owner,$2) ON CONFLICT DO NOTHING").bind(owner.sql()).bind(digest).execute(tx.connection()).await?;
-        }
-        sqlx::query("UPDATE proposals SET title='',body='',before='{}',memory_meta='{}',state=CASE WHEN state='pending' THEN 'revoked' ELSE state END WHERE document_id=$1").bind(id).execute(tx.connection()).await?;
+        crate::memory_lifecycle::forget(&mut tx, &owner, &old).await?;
     }
     crate::notes::document_event(&mut tx, &owner, "document.deleted", &row.0).await?;
     tx.commit().await?;
