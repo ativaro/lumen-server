@@ -30,7 +30,7 @@ async fn begin(
     Ok(tx)
 }
 
-async fn result(
+pub(crate) async fn result(
     tx: &mut RequestTransaction,
     id: Uuid,
     origin: &str,

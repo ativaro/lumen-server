@@ -644,6 +644,23 @@ pub(crate) async fn task(
     tx: &mut RequestTransaction,
     task: &Value,
 ) -> Result<(), ApiError> {
+    task_scope(db, tx, task, true).await
+}
+
+pub(crate) async fn control_task(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    task: &Value,
+) -> Result<(), ApiError> {
+    task_scope(db, tx, task, false).await
+}
+
+async fn task_scope(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    task: &Value,
+    for_tool: bool,
+) -> Result<(), ApiError> {
     if task["rerun_of"].is_null()
         && !task["idempotency_key"]
             .as_str()
@@ -685,7 +702,7 @@ pub(crate) async fn task(
     if current != run || run["state"] == "cancelled" {
         return Err(changed());
     }
-    if direct.is_some() {
+    if for_tool && direct.is_some() {
         let nodes = run["value"]["plan"]["nodes"]
             .as_array()
             .ok_or_else(invalid)?;
@@ -703,9 +720,10 @@ pub(crate) async fn task(
             return Err(changed());
         }
     }
-    if item["definition"]["assistant_policy"]
-        .as_str()
-        .is_some_and(|s| !s.is_empty())
+    if for_tool
+        && item["definition"]["assistant_policy"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
     {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
@@ -724,7 +742,13 @@ pub(crate) async fn task(
         let revision = run["value"]["desktop_code_revision"]
             .as_i64()
             .filter(|v| *v > 0 && *v <= i64::from(i32::MAX))
-            .ok_or_else(changed)?;
+            .ok_or_else(|| {
+                if for_tool {
+                    changed()
+                } else {
+                    ApiError(StatusCode::FORBIDDEN, crate::task_read::DENIED)
+                }
+            })?;
         sqlx::query("SELECT lumen_lock_code_workflow_device($1,$2)")
             .bind(principal.device.ok_or_else(changed)?)
             .bind(revision as i32)

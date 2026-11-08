@@ -121,6 +121,7 @@ pub mod queue;
 mod reader_marks;
 mod task_access;
 mod task_api;
+mod task_control;
 mod task_read;
 mod telemetry;
 pub mod tool;

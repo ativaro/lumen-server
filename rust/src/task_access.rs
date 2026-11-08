@@ -44,7 +44,7 @@ pub(crate) async fn reader(
     app_reader(tx, id, &app, origin).await
 }
 
-async fn app_reader(
+pub(crate) async fn app_reader(
     tx: &mut RequestTransaction,
     id: Uuid,
     app: &str,

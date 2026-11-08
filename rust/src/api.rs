@@ -59,6 +59,22 @@ pub fn router(database: Database) -> Router {
     Router::new()
         .route("/readyz", get(ready))
         .route(
+            "/api/tasks/{id}/cancel",
+            axum::routing::post(crate::task_control::change),
+        )
+        .route(
+            "/api/tasks/{id}/pause",
+            axum::routing::post(crate::task_control::change),
+        )
+        .route(
+            "/api/tasks/{id}/dismiss",
+            axum::routing::post(crate::task_control::change),
+        )
+        .route(
+            "/bridge/tasks/{id}/cancel",
+            axum::routing::post(crate::task_control::change),
+        )
+        .route(
             "/bridge/conversations",
             get(crate::task_api::conversations).head(not_allowed),
         )

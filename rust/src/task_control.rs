@@ -1,0 +1,417 @@
+//! Task state transitions remain fenced by current and originating authorities.
+use crate::{
+    access::{Database, Device, RequestTransaction, Scope},
+    api::{ApiError, invalid, reject_retired_scope},
+    file_upload::Owner,
+    task_read,
+};
+use axum::{
+    Json,
+    extract::{Path, State},
+    http::{HeaderMap, Method, StatusCode, Uri},
+};
+use serde_json::{Value, json};
+use sqlx::types::Json as SqlJson;
+use uuid::Uuid;
+fn denied() -> ApiError {
+    ApiError(StatusCode::FORBIDDEN, task_read::DENIED)
+}
+fn uuid(value: &Value) -> Result<Uuid, ApiError> {
+    value
+        .as_str()
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(denied)
+}
+
+async fn reader(tx: &mut RequestTransaction, origin: &str, action: &str) -> Result<(), ApiError> {
+    if let Device::Desktop { id, ref app } = tx.session.device {
+        let app = app.clone();
+        if action != "cancel" || !matches!(app.as_str(), "projects" | "code" | "audio" | "inbox") {
+            return Err(denied());
+        }
+        crate::task_access::app_reader(tx, id, &app, origin).await
+    } else {
+        task_read::check_reader_area(tx, origin, "tasks").await
+    }
+}
+
+async fn inbox(
+    tx: &mut RequestTransaction,
+    task: &Value,
+    executing: bool,
+) -> Result<bool, ApiError> {
+    let mut refs = task["attachments"].clone();
+    if !task_read::inbox_context(&refs)?
+        && task["conversation_id"] != task["id"]
+        && let Some(root) = sqlx::query_scalar::<_, SqlJson<Value>>(
+            "SELECT attachments FROM tasks WHERE id=$1 FOR SHARE",
+        )
+        .bind(uuid(&task["conversation_id"])?)
+        .fetch_optional(tx.connection())
+        .await?
+    {
+        refs = root.0;
+    }
+    if !task_read::inbox_context(&refs)? {
+        return Ok(false);
+    }
+    let reference = refs
+        .as_array()
+        .ok_or_else(denied)?
+        .iter()
+        .find(|r| r["kind"] == "inbox")
+        .ok_or_else(denied)?;
+    if task["kind"] != "assistant" || task["target"] != "server" || task["tools_enabled"] != true {
+        return Err(denied());
+    }
+    if executing && !reference["device_id"].is_null() {
+        if task["tool_device_id"] != reference["device_id"] {
+            return Err(denied());
+        }
+        sqlx::query("SELECT lumen_inbox_analysis_device($1,$2)")
+            .bind(uuid(&reference["device_id"])?)
+            .bind(
+                reference["device_revision"]
+                    .as_i64()
+                    .and_then(|n| i32::try_from(n).ok())
+                    .ok_or_else(denied)?,
+            )
+            .execute(tx.connection())
+            .await
+            .map_err(|e| task_read::policy(e, task_read::DENIED))?;
+    }
+    sqlx::query("SELECT lumen_lock_inbox_task($1)")
+        .bind(task_read::device(tx))
+        .execute(tx.connection())
+        .await
+        .map_err(|e| task_read::policy(e, task_read::DENIED))?;
+    Ok(true)
+}
+
+async fn original(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    task: &Value,
+    origin: &str,
+    executing: bool,
+) -> Result<(), ApiError> {
+    if inbox(tx, task, executing).await? || inbox_analysis(tx, task, executing).await? {
+        return Ok(());
+    }
+    let code: bool = sqlx::query_scalar("SELECT lumen_lock_code_native_turn($1,$2)")
+        .bind(id)
+        .bind(executing)
+        .fetch_one(tx.connection())
+        .await
+        .map_err(|e| task_read::policy(e, task_read::DENIED))?;
+    if code {
+        return Ok(());
+    }
+    let pdf: Option<SqlJson<Value>> =
+        sqlx::query_scalar("SELECT lumen_lock_compose_pdf_task($1,$2,true,$3)")
+            .bind(id)
+            .bind(origin)
+            .bind(tx.session.csrf.clone())
+            .fetch_one(tx.connection())
+            .await
+            .map_err(|e| task_read::policy(e, task_read::DENIED))?;
+    if pdf.is_some() {
+        return Ok(());
+    }
+    let audio: Option<i32> = sqlx::query_scalar("SELECT lumen_audio_task($1,true)")
+        .bind(id)
+        .fetch_one(tx.connection())
+        .await
+        .map_err(|e| task_read::policy(e, task_read::DENIED))?;
+    if audio.is_some() {
+        task_read::audio_sources(tx, id).await?;
+        return Ok(());
+    }
+    let device = match tx.session.device {
+        Device::Desktop { id, ref app } if app == "compose" => Some(id),
+        _ => None,
+    };
+    let bound: bool = sqlx::query_scalar("SELECT lumen_lock_desktop_task($1,$2,true,$3,$4)")
+        .bind(id)
+        .bind(origin)
+        .bind(device)
+        .bind(device.map(|_| tx.session.csrf.clone()))
+        .fetch_one(tx.connection())
+        .await
+        .map_err(|e| task_read::policy(e, task_read::DENIED))?;
+    if bound {
+        return Ok(());
+    }
+    let plan: bool = sqlx::query_scalar("SELECT lumen_lock_code_plan_task($1)")
+        .bind(id)
+        .fetch_one(tx.connection())
+        .await
+        .map_err(|e| task_read::policy(e, task_read::DENIED))?;
+    if plan {
+        return Ok(());
+    }
+    let tool: bool = sqlx::query_scalar("SELECT lumen_lock_code_tool_task($1)")
+        .bind(id)
+        .fetch_one(tx.connection())
+        .await
+        .map_err(|e| task_read::policy(e, task_read::DENIED))?;
+    if tool {
+        return Ok(());
+    }
+    code_run(db, tx, task).await?;
+    sqlx::query("SELECT lumen_lock_project_chat_task($1,$2)")
+        .bind(id)
+        .bind(origin)
+        .execute(tx.connection())
+        .await
+        .map_err(|e| task_read::policy(e, task_read::DENIED))?;
+    Ok(())
+}
+
+async fn code_run(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    task: &Value,
+) -> Result<(), ApiError> {
+    let key = task["idempotency_key"].as_str().unwrap_or("");
+    if key.starts_with("cr:") {
+        let parts = key.split(':').collect::<Vec<_>>();
+        if parts.len() != 4 {
+            return Err(denied());
+        }
+        let device: Uuid = parts[1].parse().map_err(|_| denied())?;
+        let revision: i32 = parts[2]
+            .parse()
+            .ok()
+            .filter(|v| *v > 0)
+            .ok_or_else(denied)?;
+        let _: Uuid = parts[3].parse().map_err(|_| denied())?;
+        if task["tool_device_id"] != device.to_string() {
+            return Err(denied());
+        }
+        sqlx::query("SELECT lumen_lock_code_workflow_device($1,$2)")
+            .bind(device)
+            .bind(revision)
+            .execute(tx.connection())
+            .await
+            .map_err(|e| task_read::policy(e, task_read::DENIED))?;
+        let routine: SqlJson<Value> = sqlx::query_scalar(
+            "SELECT to_jsonb(r) FROM routines r WHERE id=$1 AND user_id=$2 FOR SHARE",
+        )
+        .bind(uuid(&task["routine_id"])?)
+        .bind(uuid(&task["actor_id"])?)
+        .fetch_optional(tx.connection())
+        .await?
+        .ok_or_else(denied)?;
+        let row = routine.0;
+        if row["revision"] != task["routine_revision"]
+            || task["manual_run"] != true
+            || !row["project_item_id"].is_null()
+            || row["watch_project"] == true
+            || row["code_plan"] != json!({})
+            || task["kind"] != row["kind"]
+            || task["prompt"]
+                != if row["prompt"].as_str().is_some_and(|v| !v.is_empty()) {
+                    row["prompt"].clone()
+                } else {
+                    row["name"].clone()
+                }
+            || task["context_ids"] != row["source_ids"]
+            || task["service_refs"] != row["service_refs"]
+            || task["target"] != "server"
+            || task["tools_enabled"] != false
+            || !task["parent_id"].is_null()
+            || task["attachments"] != json!([])
+            || !task["media_file"].is_null()
+            || !task["photo_import_id"].is_null()
+        {
+            return Err(denied());
+        }
+        let mut areas = vec![];
+        if row["service_refs"] != json!([]) {
+            areas.push("services")
+        }
+        match row["kind"].as_str() {
+            Some("backup_check") => areas.push("backup"),
+            Some("household_check") => areas.push("household"),
+            _ => {}
+        }
+        for area in areas {
+            sqlx::query("SELECT lumen_lock_code_area($1,$2)")
+                .bind(device)
+                .bind(area)
+                .execute(tx.connection())
+                .await
+                .map_err(|e| task_read::policy(e, task_read::DENIED))?;
+        }
+        return Ok(());
+    }
+    crate::code_workflow::control_task(db, tx, task).await
+}
+
+pub(crate) async fn change(
+    State(db): State<Database>,
+    Path(id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    reject_retired_scope(&uri)?;
+    let action = uri.path().rsplit('/').next().ok_or_else(invalid)?;
+    if !["cancel", "pause", "dismiss"].contains(&action) {
+        return Err(invalid());
+    }
+    let mut tx = if uri.path().starts_with("/bridge/") {
+        db.begin_device(&headers, "tasks").await?
+    } else {
+        db.begin(&headers, &Method::POST, Scope::Profile).await?
+    };
+    reader(&mut tx, db.origin(), action).await?;
+    let id: Uuid = id.parse().map_err(|_| invalid())?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("desktop-task:{id}"))
+        .execute(tx.connection())
+        .await?;
+    let value: SqlJson<Value> =
+        sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t WHERE id=$1 FOR UPDATE")
+            .bind(id)
+            .fetch_optional(tx.connection())
+            .await?
+            .ok_or(ApiError(StatusCode::NOT_FOUND, "Auftrag nicht gefunden."))?;
+    let task = value.0;
+    crate::task_api::result(&mut tx, id, db.origin(), task_read::Columns::Full).await?;
+    let owner = Owner(
+        uuid(&task["data_owner"]["user_id"])?,
+        task["data_owner"]["project_id"]
+            .as_str()
+            .map(str::parse::<Uuid>)
+            .transpose()
+            .map_err(|_| denied())?,
+    );
+    sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner,true)")
+        .bind(owner.sql())
+        .execute(tx.connection())
+        .await
+        .map_err(|e| task_read::policy(e, task_read::DENIED))?;
+    original(&db, &mut tx, id, &task, db.origin(), action != "dismiss").await?;
+    let terminal = matches!(
+        task["state"].as_str(),
+        Some("completed" | "failed" | "cancelled" | "interrupted")
+    );
+    let output = if action == "dismiss" {
+        if !terminal {
+            return Err(ApiError(StatusCode::CONFLICT, "Auftrag ist noch aktiv."));
+        }
+        sqlx::query("UPDATE tasks SET dismissed=true WHERE id=$1")
+            .bind(id)
+            .execute(tx.connection())
+            .await?;
+        json!({"ok":true})
+    } else {
+        let changed = if action == "cancel" {
+            sqlx::query("UPDATE tasks SET state='cancelled',revision=revision+1,updated=now() WHERE id=$1 AND state NOT IN ('completed','cancelled','failed','interrupted')").bind(id).execute(tx.connection()).await?.rows_affected()>0
+        } else {
+            sqlx::query("UPDATE tasks SET state=CASE WHEN state IN ('queued','waiting_device') THEN 'paused' ELSE 'pause_requested' END,revision=revision+1 WHERE id=$1 AND state IN ('queued','running','device_running','waiting_device')").bind(id).execute(tx.connection()).await?;
+            true
+        };
+        if changed {
+            crate::drive_edit::event(
+                &mut tx,
+                &owner,
+                "task.changed",
+                if action == "cancel" {
+                    json!({"id":id,"state":"cancelled"})
+                } else {
+                    json!({"id":id})
+                },
+            )
+            .await?;
+        }
+        crate::task_api::result(&mut tx, id, db.origin(), task_read::Columns::Full).await?
+    };
+    reader(&mut tx, db.origin(), action).await?;
+    original(&db, &mut tx, id, &task, db.origin(), action != "dismiss").await?;
+    tx.commit().await?;
+    Ok(Json(output))
+}
+
+async fn message_reference(tx: &mut RequestTransaction, id: Uuid) -> Result<(), ApiError> {
+    sqlx::query("SELECT lumen_lock_inbox_task($1)")
+        .bind(task_read::device(tx))
+        .execute(tx.connection())
+        .await
+        .map_err(|e| task_read::policy(e, task_read::DENIED))?;
+    let available:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM inbox_message_states m JOIN mail_accounts a ON a.id=m.account_id WHERE m.id=$1 AND a.user_id=lumen_uid() AND NOT a.revoked)").bind(id).fetch_one(tx.connection()).await?;
+    if !available {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "Originalnachricht nicht gefunden.",
+        ));
+    }
+    let missing:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM inbox_message_states m JOIN inbox_sync_state s ON s.account_id=m.account_id WHERE m.id=$1 AND s.discovered IS NOT NULL AND NOT s.folders_truncated AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(s.folders) f WHERE f->>'id'=m.folder))").bind(id).fetch_one(tx.connection()).await?;
+    if missing {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "Dieser Mailordner ist nicht mehr vorhanden.",
+        ));
+    }
+    let state:Option<(bool,bool)>=sqlx::query_as("SELECT s.validity::text IS DISTINCT FROM m.validity::text,s.uids IS NOT NULL AND NOT s.uids ? m.uid::text FROM inbox_message_states m JOIN inbox_sync_folders s ON s.account_id=m.account_id AND s.folder=m.folder WHERE m.id=$1 AND (s.checked_at IS NULL OR m.updated<=s.checked_at) AND (s.validity IS NOT NULL OR s.checked_at IS NOT NULL)").bind(id).fetch_optional(tx.connection()).await?;
+    if state.is_some_and(|v| v.0) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Der Mailordner wurde erneuert. Bitte die Nachrichtenliste aktualisieren.",
+        ));
+    }
+    if state.is_some_and(|v| v.1) {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "Diese Nachricht ist nicht mehr im Postfach vorhanden.",
+        ));
+    }
+    Ok(())
+}
+
+async fn inbox_analysis(
+    tx: &mut RequestTransaction,
+    task: &Value,
+    executing: bool,
+) -> Result<bool, ApiError> {
+    let proof: Option<SqlJson<Value>> =
+        sqlx::query_scalar("SELECT to_jsonb(a) FROM inbox_mail_analyses a WHERE task_id=$1")
+            .bind(uuid(&task["id"])?)
+            .fetch_optional(tx.connection())
+            .await?;
+    let Some(proof) = proof else { return Ok(false) };
+    let proof = proof.0;
+    if task["kind"] != "text_transform"
+        || task["target"] != "server"
+        || task["tools_enabled"] != false
+        || task["context_ids"] != json!([])
+        || task["attachments"] != json!([])
+        || task["service_refs"] != json!([])
+        || !task["media_file"].is_null()
+    {
+        return Err(denied());
+    }
+    message_reference(tx, uuid(&proof["message_id"])?).await?;
+    if !proof["original_device"].is_null() {
+        let revision = proof["device_revision"]
+            .as_i64()
+            .and_then(|v| i32::try_from(v).ok())
+            .ok_or_else(denied)?;
+        sqlx::query("SELECT lumen_inbox_analysis_device($1,$2)")
+            .bind(uuid(&proof["original_device"])?)
+            .bind(revision)
+            .execute(tx.connection())
+            .await
+            .map_err(|e| task_read::policy(e, task_read::DENIED))?;
+    }
+    if executing && proof["automatic"] == true {
+        let allowed:Option<i32>=sqlx::query_scalar("SELECT 1 FROM inbox_preferences WHERE revision=$1 AND CASE WHEN $2='summary' THEN payload->>'notify_mail'='true' AND payload->>'mail_notice_mode'='relevant' ELSE payload->>'auto_analyze'='true' END FOR SHARE")
+            .bind(proof["preference_revision"].as_i64().and_then(|v|i32::try_from(v).ok()).ok_or_else(denied)?).bind(proof["purpose"].as_str().ok_or_else(denied)?).fetch_optional(tx.connection()).await?;
+        if allowed.is_none() {
+            return Err(denied());
+        }
+    }
+    Ok(true)
+}
