@@ -212,7 +212,7 @@ def test_mail_folder_names_are_opaque_bounded_and_quoted():
 
 
 @pytest.mark.parametrize("oauth_login", [False, True])
-def test_verified_tls_imap_uid_and_smtp_for_ssl_and_starttls(monkeypatch, tmp_path, oauth_login):
+def test_verified_tls_imap_uid_and_smtp_auth_for_ssl_and_starttls(monkeypatch, tmp_path, oauth_login):
     from datetime import datetime, timedelta, timezone
     import socketserver
     import ssl
@@ -255,7 +255,6 @@ def test_verified_tls_imap_uid_and_smtp_for_ssl_and_starttls(monkeypatch, tmp_pa
     attachment_data = b"\x00Synthetic attachment\xff"
     mail.add_attachment(attachment_data, maintype="application", subtype="octet-stream", filename="proof.bin")
     payload = mail.as_bytes(policy=SMTP)
-    received = []
     commands = []
 
     class Handler(socketserver.StreamRequestHandler):
@@ -351,20 +350,13 @@ def test_verified_tls_imap_uid_and_smtp_for_ssl_and_starttls(monkeypatch, tmp_pa
                         assert isinstance(self.request, ssl.SSLSocket)
                         proof=base64.b64decode(command.split()[-1])
                         assert proof==b"user=synthetic-user\x01auth=Bearer synthetic-oauth-access\x01\x01"
+                        commands.append(b"SMTP_AUTH")
                         self.out(b"235 authenticated\r\n")
                     elif command.startswith(b"AUTH PLAIN"):
                         assert isinstance(self.request, ssl.SSLSocket)
                         assert base64.b64decode(command.split()[-1]).endswith(SECRET.encode())
+                        commands.append(b"SMTP_AUTH")
                         self.out(b"235 authenticated\r\n")
-                    elif command.upper() == b"DATA":
-                        self.out(b"354 send\r\n")
-                        data = b""
-                        while (part := self.rfile.readline(10000)) != b".\r\n":
-                            if not part:
-                                break
-                            data += part
-                        received.append(data)
-                        self.out(b"250 accepted\r\n")
                     else:
                         self.out(b"250 accepted\r\n")
 
@@ -415,18 +407,8 @@ def test_verified_tls_imap_uid_and_smtp_for_ssl_and_starttls(monkeypatch, tmp_pa
                     assert changed.value.status_code == 409
                     assert b"EXAMINE" in commands and b"SELECT" not in commands and b"STORE" not in commands
                 else:
-                    mail_transport.send(
-                        target,
-                        cfg,
-                        dict(
-                            id=uuid4(),
-                            recipients=["reader@example.test"],
-                            subject="TLS approval",
-                            body="Reviewed body",
-                        ),
-                        "owner@example.test",
-                    )
-                    assert b"Reviewed body" in received[-1]
+                    with mail_transport.mail_client(target, cfg["username"], cfg["password"], **mail_transport.oauth_options(cfg)) as client:
+                        assert client.noop()[0] == 250
                 with pytest.raises(ssl.SSLCertVerificationError):
                     with mail_transport.mail_client(
                         {**target, "host": "wrong.test"}, cfg["username"], SECRET
@@ -436,7 +418,7 @@ def test_verified_tls_imap_uid_and_smtp_for_ssl_and_starttls(monkeypatch, tmp_pa
                 server.shutdown()
                 server.server_close()
                 thread.join()
-    assert len(received) == 2
+    assert commands.count(b"SMTP_AUTH") == 2
 
 
 pytestmark = pytest.mark.usefixtures("isolated_database")

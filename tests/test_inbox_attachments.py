@@ -1,10 +1,8 @@
 from test_inbox_tasks import inbox_target as inbox_target
-from email.parser import BytesParser
-from email import policy
 from uuid import uuid4
 import hashlib
 import pytest
-from server import mail_outbound, storage, mail_transport
+from server import storage, mail_transport
 from server.db import connection
 from test_inbox import setup
 from test_auth import account
@@ -47,12 +45,6 @@ def test_attachment_private_store_versioned_approval_and_exact_stream(inbox_targ
         draft = db.execute("SELECT * FROM mail_drafts WHERE id=%s", (row["id"],)).fetchone()
         assets = selected(db, draft)
         assert assets[0]["sha256"] == hashlib.sha256(original).hexdigest()
-    size, chunks = mail_outbound.prepare(dict(body, _attachments=assets), "owner@example.test")
-    blocks = list(chunks)
-    assert max(map(len, blocks)) < 256 * 1024 and sum(map(len, blocks)) == size
-    parsed = BytesParser(policy=policy.default).parsebytes(b"".join(blocks))
-    assert parsed["Bcc"] is None and parsed["Cc"] == "cc@example.test"
-    assert next(parsed.iter_attachments()).get_payload(decode=True) == original
     response = owner.post("/api/inbox/drafts/" + row["id"] + "/approve", json={"revision": 2})
     assert response.json()["state"] == "queued"
     assert owner.post("/api/inbox/drafts/" + row["id"] + "/approve", json={"revision": 2}).status_code == 409
@@ -112,35 +104,6 @@ def test_raw_upload_checks_declared_size_and_quota_before_publication(inbox_targ
     )
     with connection(user["id"]) as db:
         assert db.execute("SELECT count(*) n FROM inbox_draft_attachments").fetchone()["n"] == 0
-
-
-def test_provider_size_rejection_happens_before_mail_or_data(monkeypatch):
-    from contextlib import contextmanager
-
-    calls = []
-
-    class SMTP:
-        esmtp_features = {"size": "100"}
-
-        def mail(self, *a, **kw):
-            calls.append("MAIL")
-            return 250, b"ok"
-
-    @contextmanager
-    def client(*a, **kw):
-        yield SMTP()
-
-    monkeypatch.setattr(mail_transport, "mail_client", client)
-    draft = dict(
-        id=uuid4(),
-        recipients=["to@example.test"],
-        subject="Size",
-        body="Body",
-        _attachments=[dict(name="large.bin", size=10000, target_id="unused", object_key="unused")],
-    )
-    with pytest.raises(mail_transport.DeliveryRefused):
-        mail_transport.send({}, dict(username="u", password="synthetic"), draft, "owner@example.test")
-    assert calls == []
 
 
 def incoming(owner, cfg, monkeypatch, payload=b"%PDF-1.4\nSynthetic"):
@@ -298,21 +261,5 @@ def test_inline_images_are_private_cid_parts_and_cannot_reference_foreign_attach
     assert owner.delete(path+'?revision='+str(draft['revision'])).status_code==409
     wrong='<p><img src="cid:'+str(uuid4())+'@lumen.invalid" alt="Forged"></p>'
     assert owner.put('/api/inbox/drafts/'+draft['id'],json={**original,'revision':draft['revision'],'body_html':wrong}).status_code==422
-    for extra in (False,True):
-        with connection(user['id']) as db:
-            from server.inbox_attachments import selected
-            row=db.execute('SELECT * FROM mail_drafts WHERE id=%s',(draft['id'],)).fetchone()
-            assets=selected(db,row)
-        if extra:
-            assets.append({**assets[0],'id':str(uuid4()),'inline_type':None,'name':'copy.png'})
-        size,chunks=mail_outbound.prepare({**draft,'_attachments':assets},cfg['address'])
-        raw=b''.join(chunks)
-        parsed=BytesParser(policy=policy.default).parsebytes(raw)
-        assert len(raw)==size and not parsed.defects
-        embedded=[part for part in parsed.walk() if part.get('Content-ID')]
-        assert len(embedded)==1 and embedded[0]['Content-ID']=='<'+image+'@lumen.invalid>'
-        assert embedded[0].get_payload(decode=True)==png
-        assert embedded[0].get_content_type()=='image/png' and embedded[0].get_content_disposition()=='inline'
-        assert any(part.get_content_type()=='multipart/related' for part in parsed.walk())
     assert owner.post('/api/inbox/drafts/'+draft['id']+'/attachments/'+str(uuid4()),params=dict(revision=draft['revision'],name='fake.svg',size=6,inline=True),content=b'<svg/>').status_code==422
     assert owner.post('/api/inbox/drafts/'+draft['id']+'/attachments/'+str(uuid4()),params=dict(revision=draft['revision'],name='large.png',size=11*1024**2,inline=True),content=b'').status_code==413

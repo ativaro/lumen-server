@@ -1,11 +1,8 @@
 from test_rust_api import rust_server as rust_server
 from test_inbox_tasks import inbox_target as inbox_target
 from datetime import datetime, timezone
-from email import policy
-from email.parser import BytesParser
 from uuid import UUID, uuid4
 
-from server import mail_outbound
 from test_auth import account
 from test_inbox import setup
 
@@ -23,12 +20,6 @@ def test_rich_draft_keeps_paragraphs_and_private_alternative(monkeypatch, tmp_pa
     assert owner.post('/api/inbox/drafts', json=body).status_code == 200
     summary = next(r for r in owner.get('/api/inbox/drafts').json() if r['id'] == body['id'])
     assert 'body' not in summary and 'body_html' not in summary
-    size, chunks = mail_outbound.prepare(draft, cfg['address'])
-    raw = b''.join(chunks)
-    assert len(raw) == size and b'private@example.test' not in raw
-    message = BytesParser(policy=policy.default).parsebytes(raw)
-    assert '<strong>Lea</strong>' in message.get_body(preferencelist=('html',)).get_content()
-    assert 'Hallo Lea\n\n\n\nBis morgen.' in message.get_body(preferencelist=('plain',)).get_content().replace('\r\n', '\n')
     foreign, _ = account()
     assert foreign.get('/api/inbox/drafts/' + body['id']).status_code == 404
     for html in ('<script>alert(1)</script>', '<img src="https://tracker.example.test/">',

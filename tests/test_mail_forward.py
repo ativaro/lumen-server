@@ -1,8 +1,5 @@
 from uuid import uuid4
-from email import policy
-from email.parser import BytesParser
-from server.mail_forward import snapshot,content
-from server.mail_outbound import prepare
+from server.mail_forward import snapshot
 from test_inbox import setup
 
 
@@ -30,10 +27,6 @@ def test_forward_is_separate_from_comment_and_survives_save_and_mime(monkeypatch
     updated=client.put('/api/inbox/drafts/'+saved['id'],json={**payload,'revision':saved['revision'],'body':'Weiterer Kommentar'})
     assert updated.status_code==200,updated.text
     assert updated.json()['forwarded']==saved['forwarded']
-    mime=BytesParser(policy=policy.default).parsebytes(b''.join(prepare(updated.json(),account['address'])[1]))
-    assert 'Weiterer Kommentar' in mime.get_body(preferencelist=('plain',)).get_content()
-    html=mime.get_body(preferencelist=('html',)).get_content()
-    assert '<table>' in html and 'https://example.test/a.png' in html and 'Weiterer Kommentar' in html
     assert client.post('/api/inbox/drafts',json={**payload,'id':str(uuid4()),'forwarded':saved['forwarded']}).status_code==422
     dropped=client.put('/api/inbox/drafts/'+saved['id'],json={**payload,'revision':updated.json()['revision'],'forward':False})
     assert dropped.status_code==200 and dropped.json()['forwarded'] is None

@@ -314,46 +314,6 @@ def inbox_page(client,before=None,uid=None,validity=None,attachment=None,folder=
     return {"messages": messages, "validity": version, "before": selected[-1] if len(ids) > batch_size else None, **folder_data, **({"inventory_uids":inventory_uids} if inventory else {})}
 
 
-class DeliveryRefused(ValueError):
-    """Known rejection before message DATA; a new human review is required."""
-
-
-def send(target, cfg, draft, address):
-    from .mail_outbound import prepare
-
-    size, chunks = prepare(draft, address)
-    with mail_client(
-        target, cfg["username"], cfg["password"], **oauth_options(cfg), deadline=None if draft.get("_attachments") else DEADLINE
-    ) as client:
-        advertised = client.esmtp_features.get("size")
-        if advertised and advertised.isdigit() and int(advertised) > 0 and size > int(advertised):
-            raise DeliveryRefused(
-                "Die Nachricht überschreitet das Größenlimit des Mailanbieters. Anhänge verkleinern oder als Link teilen und erneut prüfen."
-            )
-        code, _ = client.mail(
-            address, options=["SIZE=" + str(size)] if "size" in client.esmtp_features else []
-        )
-        if code != 250:
-            raise DeliveryRefused("Der Mailanbieter hat den Absender abgelehnt. Es wurde nichts versendet.")
-        for recipient in dict.fromkeys(draft["recipients"] + draft.get("cc", []) + draft.get("bcc", [])):
-            code, _ = client.rcpt(recipient)
-            if code not in (250, 251):
-                raise DeliveryRefused("Mindestens ein Empfänger wurde abgelehnt. Es wurde nichts versendet.")
-        code, _ = client.docmd("DATA")
-        if code != 354:
-            raise DeliveryRefused(
-                "Der Mailanbieter hat die Übertragung abgelehnt. Es wurde nichts versendet."
-            )
-        for chunk in chunks:
-            if draft.get("_progress"):
-                draft["_progress"]()
-            client.send(re.sub(rb"(?m)^\.", b"..", chunk))
-        client.send(b".\r\n")
-        code, _ = client.getreply()
-        if code != 250:
-            raise ValueError("Message not accepted")
-
-
 def uid_set(value, maximum=200):
     """Expand a bounded server UID set, never a wildcard or unbounded range."""
     result = []
