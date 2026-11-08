@@ -29,6 +29,13 @@ server-specific operating instructions. Desktop Python/Qt modules are not copied
 | Weather | Resolve a requested place, then read current conditions and a 1–7 day forecast from Open-Meteo, with local data time, units and source |
 
 The exact current catalogue is `GET /api/assistant/tools`.
+Builtin capabilities, effect flags, descriptions and input schemas are declared
+once in `server/tool_contract.json`. Both runtimes use this contract; Python still
+validates handler arguments against their actual callable types. When changing
+a tool, update its declaration and run `tests/test_tool_contract.py`, which checks
+every schema and description against the registered handlers. Per-request schema
+constraints use copies so they cannot change another user's catalogue.
+
 Connected desktops use `lumen_server_tools()` for a compact, permission-filtered
 overview and `lumen_server_tools(names=["lumen_app_diagnose"])` for the complete
 schemas of up to eight selected tools. The overview intentionally omits schemas

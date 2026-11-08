@@ -167,7 +167,7 @@ def test_revoked_device_right_and_note_consent_stop_tools(monkeypatch, tmp_path)
     assert count == 1
 
 
-def test_drafts_are_paused_and_private_tools_do_not_enter_shared_workspace():
+def test_drafts_are_paused_and_private_tools_do_not_enter_shared_projects():
     client, user = account()
     task = task_for(user)
     routine = tools.invoke(
@@ -177,8 +177,8 @@ def test_drafts_are_paused_and_private_tools_do_not_enter_shared_workspace():
         uuid4(),
     )
     assert routine["enabled"] is False
-    project = tools.invoke(task, "lumen_project_create", {"title": "A requested project"}, uuid4())
-    entry = tools.invoke(task, "lumen_project_read", {"project_id": project["id"]}, uuid4())
+    project = document_invoke(task, "lumen_project_create", {"title": "A requested project"}, uuid4())
+    entry = document_invoke(task, "lumen_project_read", {"project_id": project["id"]}, uuid4())
     assert entry["project"]["title"] == "A requested project" and entry["links"] == []
     from test_account_assistant_context import legacy_content
     _, reader = account()
