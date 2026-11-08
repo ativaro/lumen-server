@@ -765,13 +765,6 @@ def lumen_memory_propose(
     revision: Annotated[int, Field(ge=0)] = 0,
 ):
     """Propose remembering or correcting information only when requested. For a correction use the existing memory ID and revision from lumen_memory_list, not a duplicate. Only the user's approval of the exact preview applies the change. Never store credentials."""
-    from .proposals import propose, Proposal
-
-    if id:
-        lumen_memory_read(task, user, call_id, id)
-    return propose(
-        task["id"], Proposal(title=title, body=body, document_id=id, document_revision=revision), user
-    )
 
 
 @tool()

@@ -81,6 +81,7 @@ mod memory_learning;
 mod memory_lifecycle;
 mod memory_model;
 mod memory_preferences;
+mod memory_proposals;
 mod memory_rank;
 mod memory_retrieval;
 mod memory_sources;

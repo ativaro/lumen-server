@@ -203,6 +203,7 @@ async fn execute_with(
         }
         "lumen_notes_read" => crate::note_tool::read(&mut call).await?,
         "lumen_memory_read" => crate::memory_retrieval::read(&mut call).await?,
+        "lumen_memory_propose" => crate::memory_tool::propose(&mut call).await?,
         "lumen_memory_forget" => crate::memory_tool::forget(&mut call).await?,
         "lumen_memory_list" => {
             crate::memory_retrieval::tool(&mut call, crate::memory_retrieval::Kind::Memory).await?

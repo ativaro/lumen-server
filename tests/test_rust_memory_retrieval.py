@@ -139,3 +139,30 @@ def test_native_forget_only_proposes_exact_memory_and_needs_approval(drive_tools
     with connection(user['id']) as db:
         row = db.execute('SELECT title,body,memory_meta,deleted FROM documents WHERE id=%s', (memory['id'],)).fetchone()
         assert row == dict(title='', body='', memory_meta={}, deleted=True)
+
+
+def test_native_remember_requires_exact_preview_and_never_edits_notes(drive_tools):
+    from fastapi import HTTPException
+    owner, user = account()
+    stranger, _ = account()
+    prefs = owner.get('/api/memory/preferences').json()
+    owner.put('/api/memory/preferences', json={**prefs, 'enabled': True}).raise_for_status()
+    note = owner.post('/api/documents', json=dict(title='Note', body='Keep', ai_allowed=True)).json()
+    foreign = add(stranger, 'Foreign', 'Private')
+    task = running(owner, user)
+    for identity in (note['id'], foreign['id']):
+        with pytest.raises(HTTPException) as denied:
+            invoke(task, 'lumen_memory_propose', dict(id=identity, revision=1, title='Change', body='Blocked'))
+        assert denied.value.status_code == 404
+    proposal = invoke(task, 'lumen_memory_propose', dict(title='Requested fact', body='Only after approval'))
+    assert proposal['state'] == 'pending' and proposal['document_id'] is None
+    assert owner.get('/api/documents', params={'kind': 'memory'}).json() == []
+    with connection(user['id']) as db:
+        db.execute("UPDATE tasks SET state='completed' WHERE id=%s", (task['id'],))
+    saved = owner.post('/api/proposals/' + proposal['id'] + '/approve')
+    assert saved.status_code == 200, saved.text
+    memory = saved.json()
+    corrected = invoke(running(owner, user), 'lumen_memory_propose', dict(
+        id=memory['id'], revision=memory['revision'], title='Corrected', body='New preview'))
+    assert corrected['document_revision'] == memory['revision']
+    assert owner.get('/api/documents/' + memory['id']).json()['body'] == 'Only after approval'
