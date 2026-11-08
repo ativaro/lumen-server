@@ -136,6 +136,7 @@ mod project_source;
 mod project_sources;
 mod project_tasks;
 mod project_view;
+mod proposal_api;
 pub mod queue;
 mod reader_marks;
 mod task_access;

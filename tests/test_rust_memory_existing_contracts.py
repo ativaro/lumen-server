@@ -36,9 +36,15 @@ from test_memory_events import (
     test_durable_queue_calls_only_private_learner_then_shared_recall,
     test_waiting_or_running_event_cannot_outlive_authority,
 )
+from test_proposals import (
+    test_exact_note_revision_and_double_approval,
+    test_memory_requires_user_approval_and_expired_revoked_changes_fail,
+)
 
 # Imported scenarios retain their original assertions, including worker callbacks.
 EXISTING = (
+    test_exact_note_revision_and_double_approval,
+    test_memory_requires_user_approval_and_expired_revoked_changes_fail,
     test_settings_are_private_revision_bound_and_gate_retrieval,
     test_review_is_explicit_atomic_private_and_preserves_learning,
     test_permission_only_edit_preserves_automatic_but_text_edit_protects_manual,
@@ -69,7 +75,7 @@ def native_routes(monkeypatch, request):
 
     def route(self, method, url, **kwargs):
         nonlocal native
-        if not re.fullmatch(r'(/api/(memory/(preferences|review|permissions|learning-status)|knowledge-permissions|tasks/[0-9a-f-]+/sources)|/bridge/(memory-learning(/[0-9a-f-]+)?|memories(/[0-9a-f-]+|/context(/validate)?)?|knowledge-context(/validate)?))(\?.*)?', str(url)):
+        if not re.fullmatch(r'(/api/(memory/(preferences|review|permissions|learning-status)|knowledge-permissions|tasks/[0-9a-f-]+/(sources|proposals)|proposals/[0-9a-f-]+(/(approve|undo))?)|/bridge/(memory-learning(/[0-9a-f-]+)?|memories(/[0-9a-f-]+|/context(/validate)?)?|knowledge-context(/validate)?))(\?.*)?', str(url)):
             return original(self, method, url, **kwargs)
         if native is None:
             native = request.getfixturevalue('rust_server')

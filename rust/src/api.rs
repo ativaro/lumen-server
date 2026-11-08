@@ -107,6 +107,24 @@ pub fn router(database: Database) -> Router {
             get(crate::memory_sources::listing).head(not_allowed),
         )
         .route(
+            "/api/tasks/{id}/proposals",
+            get(crate::proposal_api::listing)
+                .post(crate::proposal_api::create)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/proposals/{id}",
+            axum::routing::delete(crate::proposal_api::revoke),
+        )
+        .route(
+            "/api/proposals/{id}/approve",
+            axum::routing::post(crate::proposal_api::approve),
+        )
+        .route(
+            "/api/proposals/{id}/undo",
+            axum::routing::post(crate::proposal_api::undo),
+        )
+        .route(
             "/api/memory/preferences",
             get(crate::memory_preferences::read)
                 .put(crate::memory_preferences::update)

@@ -67,7 +67,82 @@ pub(crate) async fn automatic_memory(
     apply(db, tx, task, id, true, Some(generation)).await
 }
 
-async fn apply(
+pub(crate) async fn authorize(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    task: Uuid,
+    visible: &Value,
+    writing: bool,
+    recovery: bool,
+) -> Result<Value, ApiError> {
+    let bound = crate::task_read::result_area(tx, task, db.origin(), "tasks").await?;
+    let task_row: SqlJson<Value> =
+        sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t WHERE id=$1")
+            .bind(task)
+            .fetch_optional(tx.connection())
+            .await?
+            .ok_or_else(missing)?;
+    let task_row = task_row.0;
+    if writing {
+        crate::task_control::original(db, tx, task, &task_row, db.origin(), true).await?;
+    }
+    let tool: bool = sqlx::query_scalar("SELECT lumen_lock_code_tool_task($1)")
+        .bind(task)
+        .fetch_one(tx.connection())
+        .await
+        .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
+    let block = task_row["kind"] == "assistant"
+        && task_row["idempotency_key"]
+            .as_str()
+            .is_some_and(|k| k.starts_with("block:"));
+    if writing && bound && !tool && !block {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Dieser Textauftrag erlaubt keine taskgebundenen Vorschlagsänderungen.",
+        ));
+    }
+    if tool || block {
+        if writing && !recovery {
+            crate::proposal_sources::validate(db, tx, &task_row).await?;
+        }
+        let device = task_row["tool_device_id"]
+            .as_str()
+            .and_then(|s| s.parse::<Uuid>().ok())
+            .ok_or_else(invalid)?;
+        let mut areas = vec!["memory"];
+        if visible["before"]["kind"] == "note"
+            || visible["before"]["review"]["targets"]
+                .as_array()
+                .is_some_and(|v| !v.is_empty())
+        {
+            areas.push("notes");
+        }
+        for area in areas {
+            sqlx::query("SELECT lumen_lock_desktop_device($1,$2)").bind(device).bind(area).execute(tx.connection()).await.map_err(|e|crate::task_read::policy(e,"Das Ziel des Vorschlags ist für das ursprüngliche Code-Gerät nicht freigegeben."))?;
+        }
+    }
+    if matches!(tx.session.device, crate::access::Device::Mobile(_)) {
+        let mut areas = vec![if visible["before"]["kind"] == "note" {
+            "notes"
+        } else {
+            "memory_sync"
+        }];
+        if visible["before"]["review"]["targets"]
+            .as_array()
+            .is_some_and(|v| !v.is_empty())
+        {
+            areas.push("notes");
+        }
+        for area in areas {
+            if !tx.session.capabilities.iter().any(|cap| cap == area) {
+                return Err(crate::access::Error::DeviceCapability.into());
+            }
+        }
+    }
+    Ok(task_row)
+}
+
+pub(crate) async fn apply(
     db: &Database,
     tx: &mut RequestTransaction,
     task: Uuid,
@@ -118,14 +193,7 @@ async fn apply(
     }
     owner_lock(tx, &source_owner).await?;
     owner_lock(tx, &target).await?;
-    let bound = crate::task_read::result_area(tx, task, db.origin(), "tasks").await?;
-    let task_row: SqlJson<Value> =
-        sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t WHERE id=$1")
-            .bind(task)
-            .fetch_optional(tx.connection())
-            .await?
-            .ok_or_else(missing)?;
-    let task_row = task_row.0;
+    let task_row = authorize(db, tx, task, &visible, true, false).await?;
     if let Some(generation) = automatic {
         let settings = crate::memory_preferences::load(tx).await?;
         if task_row["generation"] != generation
@@ -143,40 +211,6 @@ async fn apply(
         if settings["enabled"] != true || settings["learn"] != true || settings["automatic"] != true
         {
             return Ok(Value::Null);
-        }
-    }
-    crate::task_control::original(db, tx, task, &task_row, db.origin(), true).await?;
-    let tool: bool = sqlx::query_scalar("SELECT lumen_lock_code_tool_task($1)")
-        .bind(task)
-        .fetch_one(tx.connection())
-        .await
-        .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
-    let block = task_row["kind"] == "assistant"
-        && task_row["idempotency_key"]
-            .as_str()
-            .is_some_and(|k| k.starts_with("block:"));
-    if bound && !tool && !block {
-        return Err(ApiError(
-            StatusCode::FORBIDDEN,
-            "Dieser Textauftrag erlaubt keine taskgebundenen Vorschlagsänderungen.",
-        ));
-    }
-    if tool || block {
-        crate::proposal_sources::validate(db, tx, &task_row).await?;
-        let device = task_row["tool_device_id"]
-            .as_str()
-            .and_then(|s| s.parse::<Uuid>().ok())
-            .ok_or_else(invalid)?;
-        let mut areas = vec!["memory"];
-        if visible["before"]["kind"] == "note"
-            || visible["before"]["review"]["targets"]
-                .as_array()
-                .is_some_and(|v| !v.is_empty())
-        {
-            areas.push("notes");
-        }
-        for area in areas {
-            sqlx::query("SELECT lumen_lock_desktop_device($1,$2)").bind(device).bind(area).execute(tx.connection()).await.map_err(|e|crate::task_read::policy(e,"Das Ziel des Vorschlags ist für das ursprüngliche Code-Gerät nicht freigegeben."))?;
         }
     }
     let saved:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(p)||jsonb_build_object('valid',expires>clock_timestamp()) FROM proposals p WHERE id=$1 AND task_id=$2 FOR UPDATE").bind(id).bind(task).fetch_optional(tx.connection()).await?.ok_or_else(missing)?;
