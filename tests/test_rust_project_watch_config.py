@@ -1,6 +1,7 @@
 """Native watch activation validates the current project without starting inference."""
 from uuid import uuid4
 import pytest
+from rust_tool_fixture import native_routines as native_routines, drive_tools as drive_tools
 
 from server.db import connection
 from test_auth import account

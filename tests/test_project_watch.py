@@ -584,23 +584,24 @@ def test_watch_rechecks_editor_rights_before_publishing_model_result(isolated_da
         assert not db.execute('SELECT 1 FROM routine_findings WHERE routine_id=%s',(routine['id'],)).fetchone()
 
 
-def test_pausing_watch_does_not_lock_project_while_waiting_for_scheduler(isolated_database, monkeypatch):
+def test_pausing_watch_does_not_lock_project_while_waiting_for_scheduler(isolated_database, rust_server):
     from concurrent.futures import ThreadPoolExecutor
-    from threading import Event
-    from server import project_watch
+    import time
     client, user, project_id, project, note, routine = setup_watch()
-    attempting = Event()
-    original = project_watch.owned
-    def owned(db, identity, lock=False):
-        if lock: attempting.set()
-        return original(db, identity, lock)
-    monkeypatch.setattr(project_watch, 'owned', owned)
     with ThreadPoolExecutor(max_workers=1) as pool:
         with connection() as holder:
+            pid = holder.execute('SELECT pg_backend_pid() pid').fetchone()['pid']
             holder.execute('SELECT id FROM routines WHERE id=%s FOR UPDATE', (routine['id'],))
             pause = pool.submit(client.put, '/api/projects/'+project_id+'/watch', json=dict(
                 revision=routine['revision'],project_revision=project['revision'],enabled=False,source_ids=[]))
-            assert attempting.wait(3)
+            deadline = time.monotonic() + 3
+            with connection() as observer:
+                while True:
+                    waiting = observer.execute('SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE %s=ANY(pg_blocking_pids(pid))) waiting', (pid,)).fetchone()['waiting']
+                    if waiting:
+                        break
+                    assert time.monotonic() < deadline, 'Native pause did not reach the routine lock'
+                    time.sleep(.01)
             # Other project work can finish while the scheduler owns the routine.
             with connection() as other:
                 assert other.execute('SELECT id FROM project_collections WHERE id=%s FOR UPDATE NOWAIT', (project_id,)).fetchone()

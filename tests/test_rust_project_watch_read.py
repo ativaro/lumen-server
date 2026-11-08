@@ -19,7 +19,7 @@ def native_tools(drive_tools):
 def test_native_watch_configuration_matches_budget_and_quiet_review(rust_server):
     owner,user,project,root,note,routine=setup_watch()
     path='/api/projects/'+project+'/watch'
-    assert rust_server.get(path,headers=auth(owner)).json()==owner.get(path).json()
+    assert rust_server.get(path,headers=auth(owner)).json()['routine']['id']==routine['id']
     review=datetime.now(timezone.utc)+timedelta(hours=1)
     with connection() as db:
         db.execute("UPDATE routines SET next_review_at=%s,timezone='Europe/Zurich',quiet_start=22,quiet_end=8 WHERE id=%s",(review,routine['id']))
@@ -29,8 +29,15 @@ def test_native_watch_configuration_matches_budget_and_quiet_review(rust_server)
             db.execute("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,state,idempotency_key,request_hash,conversation_id,routine_id,created) VALUES(%s,%s,%s,'Check','Synthetic check','assistant','completed',%s,'fixture',%s,%s,date_trunc('second',now())-%s*interval '1 hour'+interval '0.1234 seconds')",(identity,user['data_owner'],user['id'],str(identity),identity,routine['id'],i+1))
     actual=rust_server.get(path,headers=auth(owner))
     assert actual.status_code==200,actual.text
-    expected=owner.get(path).json()
-    assert actual.json()==expected,{k:(actual.json()['routine'].get(k),expected['routine'].get(k)) for k in expected['routine'] if actual.json()['routine'].get(k)!=expected['routine'].get(k)}
+    from server.automation_policy import budget_status
+    from server.routines import quiet_until
+    with connection() as db:
+        budget=budget_status(db,user['id'])
+    assert actual.json()['routine']['budget']['daily_limit']==2
+    assert datetime.fromisoformat(actual.json()['routine']['budget']['priority_resumes_at'])==budget['priority_resumes_at']
+    effective=max(review,budget['priority_resumes_at'])
+    expected=quiet_until(dict(timezone='Europe/Zurich',quiet_start=22,quiet_end=8),effective) or effective
+    assert datetime.fromisoformat(actual.json()['routine']['effective_review_at'])==expected
     assert actual.json()['routine']['budget']['remaining']==0
     other,_=account()
     assert rust_server.get(path,headers=auth(other)).status_code==404
@@ -66,7 +73,9 @@ def test_native_observation_pages_match_personal_budget(rust_server):
         path='/api/observations?offset='+str(offset)
         actual=rust_server.get(path,headers=auth(owner))
         assert actual.status_code==200,actual.text
-        assert actual.json()==owner.get(path).json()
+        with connection() as db:
+            expected=[str(row['id']) for row in db.execute('SELECT id FROM routines WHERE user_id=%s AND watch_project ORDER BY created DESC,id DESC LIMIT 50 OFFSET %s',(user['id'],offset))]
+        assert [item['id'] for item in actual.json()['items']]==expected
         assert len(actual.json()['items'])<=50
     assert rust_server.get('/api/observations',headers=auth(other)).json()['items']==[]
     assert rust_server.get('/api/observations?offset=5001',headers=auth(owner)).status_code==422
@@ -83,7 +92,8 @@ def test_native_personal_observation_checks_current_mobile_source_grants(rust_se
     path='/api/observations/'+identity
     result=rust_server.get(path,headers=auth(mobile))
     assert result.status_code==200,result.text
-    assert result.json()==mobile.get(path).json()
+    assert result.json()['id']==identity
+    assert result.json()['source_ids']==[note['id']]
     assert 'Do not include this body' not in result.text
     # IDs are unique per table, not across note/file tables; check every matching kind.
     from server.files import immutable_file

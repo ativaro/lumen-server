@@ -17,7 +17,7 @@ from test_rust_api import rust_server as rust_server  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
-def native_routine_routes(monkeypatch, request):
+def native_presence_routes(monkeypatch, request):
     """Existing consumer scenarios use the same native owner as the release proxy."""
     from threading import Lock
     import httpx
@@ -30,7 +30,12 @@ def native_routine_routes(monkeypatch, request):
     def route(client, method, url, **kwargs):
         nonlocal native
         path = str(url).partition("?")[0]
-        if path not in ("/api/routines", "/api/automation-budget") and not path.startswith("/api/routines/"):
+        native_path = (
+            path in ("/api/routines", "/api/automation-budget", "/api/notifications", "/bridge/notifications", "/api/observations")
+            or path.startswith(("/api/routines/", "/api/notifications/", "/bridge/notifications/", "/api/observations/"))
+            or path.startswith("/api/projects/") and any(part in path for part in ("/watch", "/suggestions"))
+        )
+        if not native_path:
             return original(client, method, url, **kwargs)
         with lock:
             if native is None:

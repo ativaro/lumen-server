@@ -43,10 +43,6 @@ class Routine(BaseModel):
         return self
 
 
-def public(row):
-    return {key: value for key, value in row.items() if key not in ("data_owner", "owner_user_id", "owner_project_id")}
-
-
 def next_time(r, now):
     clock=(r.get('code_plan') or {}).get('clock')
     if clock:

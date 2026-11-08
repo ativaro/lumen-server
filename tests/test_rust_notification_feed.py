@@ -3,9 +3,7 @@ import time
 import json
 from datetime import datetime, timedelta, timezone
 
-import httpx
 import pytest
-from starlette.testclient import TestClient
 
 import test_calendar_reminders as calendars
 import test_notification_center as center
@@ -14,37 +12,17 @@ import test_project_watch as watches
 import test_observation_preparation as preparation
 from server.db import connection
 from test_auth import account
-from rust_tool_fixture import drive_tools as drive_tools
+from rust_tool_fixture import native_routines as native_routines, drive_tools as drive_tools
 from test_rust_api import auth, rust_server as rust_server
 
-pytestmark = pytest.mark.usefixtures("isolated_database")
+pytestmark = pytest.mark.usefixtures("isolated_database", "drive_tools")
 
 
-@pytest.fixture
-def native_feed(rust_server, monkeypatch, drive_tools):
-    original = TestClient.request
-
-    def request(client, method, url, **kwargs):
-        path = str(url).split("?")[0]
-        native = path.startswith(("/api/notifications", "/bridge/notifications"))
-        if native and not path.endswith(("/reply", "/decision", "/run")):
-            headers = httpx.Headers(client.headers)
-            if cookie := client.cookies.get("lumen_session"):
-                headers["Cookie"] = "lumen_session=" + cookie
-            headers.update(kwargs.get("headers") or {})
-            return rust_server.request(method, url, headers=headers, **{
-                k: v for k, v in kwargs.items() if k in ("json", "params", "data", "content")
-            })
-        return original(client, method, url, **kwargs)
-
-    monkeypatch.setattr(TestClient, "request", request)
-
-
-def test_existing_reminder_visibility(native_feed):
+def test_existing_reminder_visibility(rust_server):
     center.test_reminder_is_timezone_bound_durable_and_idempotent()
 
 
-def test_existing_cross_device_revision(native_feed):
+def test_existing_cross_device_revision(rust_server):
     center.test_inbox_two_devices_web_revision_privacy_and_quiet_delivery()
 
 
@@ -55,37 +33,37 @@ def test_existing_cross_device_revision(native_feed):
     "test_model_message_keeps_one_task_context_and_cannot_create_an_approval",
     "test_feed_searches_older_owned_messages_and_pages_updated_incidents",
 ])
-def test_existing_notification_contracts(native_feed, scenario):
+def test_existing_notification_contracts(rust_server, scenario):
     getattr(communication, scenario)()
 
 
 @pytest.mark.parametrize("scenario", [name for name in vars(calendars) if name.startswith("test_")])
-def test_calendar_notification_projection(native_feed, scenario):
+def test_calendar_notification_projection(rust_server, scenario):
     getattr(calendars, scenario)(None)
 
 
-def test_changed_sources_are_redacted(native_feed, drive_tools, monkeypatch, tmp_path):
+def test_changed_sources_are_redacted(rust_server, drive_tools, monkeypatch, tmp_path):
     watches.test_watch_notification_hides_revoked_sources_on_every_read(None, monkeypatch, tmp_path)
 
 
-def test_personal_observation_source_contract(native_feed, drive_tools, monkeypatch, tmp_path):
+def test_personal_observation_source_contract(rust_server, drive_tools, monkeypatch, tmp_path):
     watches.test_personal_observation_reuses_watcher_without_creating_a_project(None, monkeypatch, tmp_path)
 
 
-def test_feedback_updates_current_finding(native_feed, drive_tools, monkeypatch, tmp_path):
+def test_feedback_updates_current_finding(rust_server, drive_tools, monkeypatch, tmp_path):
     communication.test_conversation_feedback_reuses_current_finding_state_and_rejects_stale_client(None, monkeypatch, tmp_path)
 
 
 @pytest.mark.parametrize("supplied", [False, True])
-def test_native_feed_links_real_prepared_notes(native_feed, drive_tools, monkeypatch, tmp_path, supplied):
+def test_native_feed_links_real_prepared_notes(rust_server, drive_tools, monkeypatch, tmp_path, supplied):
     preparation.test_observation_creates_real_note_with_bounded_permission(None, monkeypatch, tmp_path, supplied)
 
 
-def test_native_feed_retains_prior_preparation_after_source_change(native_feed, drive_tools, monkeypatch, tmp_path):
+def test_native_feed_retains_prior_preparation_after_source_change(rust_server, drive_tools, monkeypatch, tmp_path):
     preparation.test_new_source_version_retains_readable_prior_work(None, monkeypatch, tmp_path)
 
 
-def test_native_feed_omits_preparation_after_note_withdrawal(native_feed, drive_tools, monkeypatch, tmp_path):
+def test_native_feed_omits_preparation_after_note_withdrawal(rust_server, drive_tools, monkeypatch, tmp_path):
     client, _, _, _, source, routine = preparation.prepared_watch(monkeypatch, tmp_path)
     choices = iter([
         dict(action="tool", tool="lumen_notes_create", arguments=dict(title="Prepared", body="Checked source", collection="Vorbereitungen")),
@@ -101,7 +79,7 @@ def test_native_feed_omits_preparation_after_note_withdrawal(native_feed, drive_
     assert current["source_current"] is True and current["prepared"] == []
 
 
-def test_native_notification_feedback_updates_the_current_finding(native_feed, drive_tools, monkeypatch, tmp_path):
+def test_native_notification_feedback_updates_the_current_finding(rust_server, drive_tools, monkeypatch, tmp_path):
     client, user, _, _, source, routine = preparation.prepared_watch(monkeypatch, tmp_path)
     monkeypatch.setattr("server.worker.respond", lambda *args: json.dumps(dict(action="answer", evaluation=json.loads(watches.output(source)))))
     preparation.worker.execute(watches.due(routine)[0]["id"])

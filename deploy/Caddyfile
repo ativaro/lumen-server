@@ -24,6 +24,10 @@
  handle @code_stream {
   reverse_proxy lumen-proxy-api:8000
  }
+ @native_notifications path /api/notifications /api/notifications/* /bridge/notifications /bridge/notifications/*
+ handle @native_notifications {
+  reverse_proxy lumen-proxy-api:8090
+ }
  @native_routines path /api/routines /api/routines/* /api/automation-budget
  handle @native_routines {
   reverse_proxy lumen-proxy-api:8090

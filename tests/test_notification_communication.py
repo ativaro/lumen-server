@@ -6,7 +6,7 @@ from server.app import app
 from server.db import connection
 from server import notifications
 from test_auth import account
-from rust_tool_fixture import drive_tools as drive_tools, receipt
+from rust_tool_fixture import native_routines as native_routines, drive_tools as drive_tools, receipt
 
 pytestmark = pytest.mark.usefixtures('drive_tools')
 

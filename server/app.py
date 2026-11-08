@@ -85,7 +85,6 @@ from .project_tasks import router as project_tasks_router
 from .projects import router as projects_router
 from .project_collections import router as project_collections_router, bridge as project_collections_bridge
 from .project_material import router as project_material_router
-from .project_watch import router as project_watch_router
 from .project_sync import router as project_sync_router
 from .translate import router as translate_router
 from .compose_pdf_jobs import router as compose_pdf_router
@@ -102,9 +101,6 @@ from .household import router as household_router
 from .persona import router as persona_router
 from .sync_preferences import router as sync_preferences_router
 from .assistant_tools import router as assistant_tools_router
-from .notifications import router as notification_router
-from .notification_actions import router as notification_action_router
-from .notification_delivery import router as notification_delivery_router
 from .memory_retrieval import router as memory_search_router
 from .memory_sync import router as memory_sync_router
 from .memory_events import router as memory_events_router
@@ -311,7 +307,6 @@ app.include_router(project_collections_bridge)
 app.include_router(project_material_router)
 app.include_router(projects_router)
 app.include_router(project_tasks_router)
-app.include_router(project_watch_router)
 app.include_router(translate_router)
 app.include_router(compose_pdf_router)
 
@@ -372,9 +367,6 @@ app.include_router(drive_folders_router)
 app.include_router(drive_sharing_router)
 app.include_router(drive_sync_router)
 app.include_router(drive_web_router)
-app.include_router(notification_delivery_router)
-app.include_router(notification_router)
-app.include_router(notification_action_router)
 app.include_router(photo_locked_router)
 app.include_router(photo_timeline_router)
 app.include_router(photo_organize_router)

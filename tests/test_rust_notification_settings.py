@@ -4,7 +4,6 @@ from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 import time
 
-import httpx
 import pytest
 from starlette.testclient import TestClient
 
@@ -16,36 +15,29 @@ from test_rust_api import auth, rust_server as rust_server
 pytestmark = pytest.mark.usefixtures("isolated_database")
 
 
-@pytest.fixture
-def native_settings(rust_server, monkeypatch):
-    original = TestClient.request
+def test_retired_notification_and_watch_http_have_no_python_owner():
+    from scripts.backend_inventory import effective_routes
+    from server.app import app
 
-    def request(client, method, url, **kwargs):
-        if str(url).split("?")[0] in (
-            "/api/notifications/delivery", "/api/notifications/preferences", "/api/notifications/reminders",
-            "/bridge/notifications/reminders",
-        ):
-            headers = httpx.Headers(client.headers)
-            if cookie := client.cookies.get("lumen_session"):
-                headers["Cookie"] = "lumen_session=" + cookie
-            headers.update(kwargs.get("headers") or {})
-            return rust_server.request(method, url, headers=headers, **{
-                k: v for k, v in kwargs.items() if k in ("json", "params", "data", "content")
-            })
-        return original(client, method, url, **kwargs)
-
-    monkeypatch.setattr(TestClient, "request", request)
+    assert not any(
+        route.path.startswith(("/api/notifications", "/bridge/notifications", "/api/observations"))
+        or route.path.startswith("/api/projects/") and any(
+            part in route.path for part in ("/watch", "/suggestions")
+        )
+        for route in effective_routes(app.routes)
+        if hasattr(route, "path")
+    )
 
 
-def test_existing_delivery_contract(native_settings):
+def test_existing_delivery_contract(rust_server):
     cases.test_delivery_requires_explicit_choice_and_stale_changes_do_not_overwrite()
 
 
-def test_existing_pending_delivery_contract(native_settings):
+def test_existing_pending_delivery_contract(rust_server):
     cases.test_existing_pending_hints_follow_new_quiet_rules_without_resending_history()
 
 
-def test_existing_reminder_and_proactive_contract(native_settings):
+def test_existing_reminder_and_proactive_contract(rust_server):
     cases.test_reminder_uses_its_due_time_and_legacy_proactive_switch_matches_delivery()
 
 

@@ -1,26 +1,16 @@
 """Opt-in checks over selected project sources, using the existing routine worker."""
 
 import json
-from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Literal
-from uuid import UUID, uuid4, uuid5
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import HTTPException
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
-from psycopg.types.json import Jsonb
 
-from .auth import current_user
-from .content import personal_owner
 from .project_collections import project as collection
-from .db import connection
 from .findings import Finding
-from . import automation_policy as policy
-from .automation_policy import budget_status
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from . import project_watch_external as external
-
-router = APIRouter()
 
 
 def future_review(value):
@@ -67,78 +57,6 @@ class PersonalObservation(Observation):
     prompt: str = Field(min_length=1, max_length=4000)
 
 
-@router.get('/api/projects/{project_id}/watch/source-options')
-def source_options(project_id: UUID, kind: Literal['accounts','folders','calendars','tasks','services'],
-                   account_id: UUID | None = None, offset: int = Query(0, ge=0, le=500), user=Depends(current_user)):
-    from . import inbox, calendar_shared, remote_mcp, project_app_access
-    from .desktop_app_session import lock
-    with connection(user['id']) as db, project_app_access.request(db,user) as reader:
-        project=collection(db,project_id)
-        if project['archived'] or project['role'] not in ('manager','editor'):
-            raise HTTPException(403,'Die Beobachtung benötigt ein bearbeitbares Projekt.')
-        if project_app_access.REVISION in reader:
-            lock(db,reader,'services' if kind=='services' else 'inbox')
-        if kind=='accounts':
-            return inbox.accounts(reader)
-        if kind=='calendars':
-            return calendar_shared.calendars(False,reader)
-        if kind=='tasks':
-            return inbox.inbox_tasks(False,offset,reader)
-        if kind=='services':
-            return [row for row in remote_mcp.connections(reader) if str(project_id) in row.get('project_ids',[])]
-        if account_id is None:
-            raise HTTPException(422,'Bitte ein Mailkonto wählen.')
-        return inbox.folders(account_id,reader)
-
-
-def public(row, budget=None):
-    from .routines import public as routine_public, quiet_until
-    if budget:
-        budget = policy.for_review(budget, row, datetime.now(timezone.utc))
-    review = row.get('next_review_at') if row['enabled'] else None
-    if review and budget and budget['priority_resumes_at']:
-        review = max(review, budget['priority_resumes_at'])
-    return {**routine_public(row), 'budget':budget, 'effective_review_at': (quiet_until(row, review) or review) if review else None}
-
-
-@router.get('/api/observations')
-def observations(offset: int=Query(0, ge=0, le=5000), user=Depends(current_user)):
-    if user.get('device_id'):
-        from .devices import require
-        require(user, 'tasks')
-    with connection(user['id']) as db:
-        rows = db.execute('''SELECT id,name,prompt,enabled,revision,source_ids,timezone,
-            interval_minutes,quiet_start,quiet_end,project_error,project_id,preparation,next_review_at,next_run
-            FROM routines WHERE user_id=%s AND watch_project ORDER BY created DESC,id DESC LIMIT 51 OFFSET %s''', (user['id'],offset)).fetchall()
-        budget = budget_status(db, user['id'])
-        return {'items':[public(row, budget) for row in rows[:50]], 'budget':budget, 'next_offset':offset+50 if len(rows)>50 else None}
-
-
-@router.get('/api/observations/{identity}')
-def personal_observation(identity: UUID, user=Depends(current_user)):
-    if user.get('device_id'):
-        from .devices import require
-        require(user, 'tasks')
-    with connection(user['id']) as db:
-        row = db.execute('SELECT * FROM routines WHERE id=%s AND user_id=%s AND watch_project AND project_id IS NULL', (identity,user['id'])).fetchone()
-        if not row:
-            raise HTTPException(404, 'Thema nicht gefunden.')
-        if user.get('device_id'):
-            body = PersonalObservation(**{key:row[key] for key in ('revision','prompt','source_ids','timezone','interval_minutes','quiet_start','quiet_end')}, title=row['name'], enabled=False)
-            source_device_access(db, body.model_copy(update={'enabled':True}), user)
-        ids = external.local_ids(row['source_ids'])
-        sources = db.execute('''SELECT id,title,'note' AS kind,revision FROM documents WHERE id=ANY(%s::uuid[]) AND NOT deleted AND ai_allowed
-            UNION ALL SELECT a.id,f.name AS title,'file' AS kind,f.version AS revision FROM files a JOIN files f ON a.family=f.family AND a.data_owner=f.data_owner
-            WHERE a.id=ANY(%s::uuid[]) AND f.current AND NOT a.trashed AND NOT f.trashed AND f.purpose='user' ''', (ids,ids)).fetchall()
-        return {**public(row, budget_status(db, user['id'])), 'sources':sources}
-
-
-def personal_sources(db, body, user):
-    if any(isinstance(item, external.MCPSource) for item in body.source_ids):
-        raise HTTPException(422, 'Dienstquellen benötigen derzeit eine ausdrückliche Projektfreigabe.')
-    return selected_sources(db, None, body, user)
-
-
 def source_device_access(db, body, user, *, lock=False):
     if body.enabled and user and user.get('device_id'):
         from .devices import require
@@ -156,77 +74,6 @@ def source_device_access(db, body, user, *, lock=False):
                     check('drive')
             else:
                 check('services' if isinstance(source, external.MCPSource) else 'inbox')
-
-
-def personal_preview(identity, body, user, *, transaction=None):
-    preparation_access(user, body)
-    if not body.enabled or not body.title.strip() or not body.prompt.strip():
-        raise HTTPException(422, 'Bitte ein Thema und sein Ziel angeben.')
-    try:
-        ZoneInfo(body.timezone)
-    except (ValueError, ZoneInfoNotFoundError):
-        raise HTTPException(422, 'Bitte eine gültige Zeitzone wählen.') from None
-    with (nullcontext(transaction) if transaction is not None else connection(user['id'])) as db:
-        row = db.execute('SELECT revision FROM routines WHERE id=%s AND user_id=%s AND watch_project AND project_id IS NULL', (identity,user['id'])).fetchone()
-        if body.revision != (row['revision'] if row else 0):
-            raise HTTPException(409, 'Das Thema wurde inzwischen geändert.')
-        source_ids = personal_sources(db, body, user)
-        snapshot, _, sources = capture(db, None, source_ids, content=False, goal=body.prompt)
-        config = PersonalObservation.model_validate({**body.model_dump(mode='json'), 'source_ids':source_ids})
-        return dict(id=str(identity), configuration=config.model_dump(mode='json'), snapshot=snapshot, active=False,
-                    sources=[{key:source[key] for key in ('id','title','kind','revision') if key in source} for source in sources if source['kind'] in ('note','file')])
-
-
-@router.get('/api/observations/proposals/{identity}')
-def personal_proposal(identity: UUID, user=Depends(current_user)):
-    from .jobs import get_task
-    with connection(user['id']) as db:
-        row = db.execute("SELECT task_id,result FROM assistant_tool_calls WHERE id=%s AND actor_id=%s AND name='lumen_observation_propose' AND state='completed'", (identity,user['id'])).fetchone()
-        if not row:
-            raise HTTPException(404, 'Vorschlag nicht gefunden.')
-        get_task(row['task_id'], user, transaction=db)
-        result = personal_preview(UUID(row['result']['id']), PersonalObservation.model_validate(row['result']['configuration']), user, transaction=db)
-        if result['snapshot'] != row['result']['snapshot']:
-            raise HTTPException(409, 'Die Quellen wurden inzwischen geändert. Bitte neu planen.')
-        return result
-
-
-@router.put('/api/observations/{identity}')
-def configure_personal(identity: UUID, body: PersonalObservation, user=Depends(current_user)):
-    preparation_access(user, body)
-    if not body.title.strip() or not body.prompt.strip():
-        raise HTTPException(422, 'Bitte Thema und Ziel angeben.')
-    try:
-        ZoneInfo(body.timezone)
-    except (ValueError, ZoneInfoNotFoundError):
-        raise HTTPException(422, 'Bitte eine gültige Zeitzone wählen.') from None
-    if user.get('device_id'):
-        from .devices import require
-        require(user, 'tasks')
-    with connection(user['id']) as db:
-        db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))', ('observation:'+str(identity),))
-        row = db.execute('SELECT * FROM routines WHERE id=%s AND user_id=%s AND watch_project AND project_id IS NULL FOR UPDATE', (identity, user['id'])).fetchone()
-        if body.revision != (row['revision'] if row else 0):
-            raise HTTPException(409, 'Das Thema wurde inzwischen geändert. Bitte neu laden.')
-        source_ids = personal_sources(db, body, user)
-        if not row:
-            row = db.execute('''INSERT INTO routines(id,user_id,data_owner,name,kind,prompt,trigger,interval_minutes,cron,timezone,watch_project)
-                VALUES(%s,%s,%s,%s,'assistant',%s,'document.changed',15,'0 9 * * *',%s,true) ON CONFLICT(id) DO NOTHING RETURNING *''',
-                (identity,user['id'],personal_owner(user),body.title.strip(),body.prompt.strip(),body.timezone)).fetchone()
-            if not row:
-                raise HTTPException(404, 'Thema nicht verfügbar.')
-        row = db.execute('''UPDATE routines SET name=%s,prompt=%s,enabled=%s,source_ids=%s,timezone=%s,
-            interval_minutes=COALESCE(%s,interval_minutes),quiet_start=%s,quiet_end=%s,revision=revision+1,
-            preparation=%s,next_run=now(),next_review_at=NULL,last_event=0,project_error='' WHERE id=%s RETURNING *''',
-            (body.title.strip(),body.prompt.strip(),body.enabled,Jsonb(source_ids),body.timezone,body.interval_minutes,
-             body.quiet_start,body.quiet_end,Jsonb(body.preparation.model_dump()),identity)).fetchone()
-        return public(row, budget_status(db, user['id']))
-
-def owned(db, project_id, lock=False):
-    return db.execute(
-        "SELECT * FROM routines WHERE project_id=%s AND watch_project AND user_id=lumen_uid()" + (" FOR UPDATE" if lock else ""),
-        (project_id,),
-    ).fetchone()
 
 
 def control_access(db, user, *, identity=None, project_id=None, sources=False, lock=False):
@@ -349,61 +196,6 @@ def capture(db, project_id, source_ids, *, content=True, expected=None, refresh=
     return snapshot, context, sources
 
 
-def validate(db, task, *, refresh=False):
-    routine = db.execute("SELECT project_id,source_ids,prompt FROM routines WHERE id=%s", (task["routine_id"],)).fetchone()
-    if not routine:
-        raise RuntimeError("Projektprüfung nicht mehr verfügbar.")
-    snapshot, _, _ = capture(db, routine["project_id"], routine["source_ids"],
-                            content=False, expected=task['watch_snapshot'], refresh=refresh, goal=routine['prompt'])
-    if snapshot != task["watch_snapshot"]:
-        raise RuntimeError(
-            "Quellen oder Projekt wurden inzwischen geändert. Die nächste Prüfung verwendet die neue Fassung."
-        )
-
-
-@router.get("/api/projects/{project_id}/watch")
-def configuration(project_id: UUID, user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        collection(db, project_id)
-        row = owned(db, project_id)
-        latest = (
-            db.execute(
-                "SELECT id,state,error,created FROM tasks WHERE routine_id=%s ORDER BY created DESC LIMIT 1",
-                (row["id"],),
-            ).fetchone()
-            if row
-            else None
-        )
-        project = db.execute('SELECT goal,revision FROM project_items WHERE id=%s AND project_id=%s', (project_id, project_id)).fetchone()
-        return dict(routine=public(row, budget_status(db, user['id'])) if row else None,
-                    latest=latest, goal=project['goal'] if project else '', project_revision=project['revision'] if project else 0)
-
-
-def selected_sources(db, project_id, body, user=None):
-    source_device_access(db, body, user)
-    source_ids = body.model_dump(mode='json')['source_ids']
-    if body.enabled:
-        if not source_ids or len({json.dumps(value, sort_keys=True) for value in source_ids}) != len(source_ids):
-            raise HTTPException(422, "Bitte 1–20 unterschiedliche Quellen wählen.")
-        try:
-            snapshot, _, sources = capture(db, project_id, source_ids, content=False, goal=body.prompt)
-            families = {str(s['anchor_id']): str(s['family']) for s in sources if s['kind'] == 'file'}
-            normalized = [families.get(value, value) if isinstance(value, str) else value for value in source_ids]
-            if normalized != source_ids:
-                if len({json.dumps(value, sort_keys=True) for value in normalized}) != len(normalized):
-                    raise RuntimeError('Eine beobachtete Quelle ist nicht eindeutig verfügbar.')
-                capture(db, project_id, normalized, content=False, goal=body.prompt)
-            source_ids = normalized
-        except RuntimeError as error:
-            raise HTTPException(409, str(error)) from None
-        if project_id is not None and (
-            next(r["revision"] for r in snapshot["project"] if r["id"] == str(project_id))
-            != body.project_revision
-        ):
-            raise HTTPException(409, "Das Projektziel wurde geändert. Bitte neu laden.")
-    return source_ids
-
-
 def preparation_access(user, body):
     if not body.enabled or not user.get('device_id'):
         return
@@ -412,87 +204,6 @@ def preparation_access(user, body):
         require(user, 'notes' if user.get('device_kind')=='mobile' else 'memory')
     if body.preparation.mail_drafts:
         require(user, 'inbox')
-
-
-def preview(project_id, body, user, *, transaction=None):
-    """A model-proposed selection; validation never activates its observation."""
-    if not body.enabled or not (body.prompt or '').strip():
-        raise HTTPException(422, 'Bitte ein Ziel für die Beobachtung angeben.')
-    preparation_access(user, body)
-    try:
-        ZoneInfo(body.timezone)
-    except (ValueError, ZoneInfoNotFoundError):
-        raise HTTPException(422, 'Bitte eine gültige Zeitzone wählen.') from None
-    with (nullcontext(transaction) if transaction is not None else connection(user['id'])) as db:
-        collection(db, project_id, write=True)
-        current = owned(db, project_id)
-        if body.revision != (current['revision'] if current else 0):
-            raise HTTPException(409, 'Mitdenken wurde inzwischen geändert. Bitte neu lesen.')
-        source_ids = selected_sources(db, project_id, body, user)
-        snapshot, _, sources = capture(db, project_id, source_ids, content=False, goal=body.prompt)
-        normalized = Watch.model_validate({**body.model_dump(mode='json'), 'source_ids': source_ids})
-        return dict(project_id=str(project_id), configuration=normalized.model_dump(mode='json'),
-                    snapshot=snapshot, sources=[{key: source[key] for key in ('id', 'title', 'kind', 'revision') if key in source} for source in sources],
-                    active=False)
-
-
-@router.get('/api/projects/{project_id}/watch/proposals/{identity}')
-def read_proposal(project_id: UUID, identity: UUID, user=Depends(current_user)):
-    from .jobs import get_task
-    with connection(user['id']) as db:
-        row = db.execute("SELECT task_id,result FROM assistant_tool_calls WHERE id=%s AND actor_id=%s AND name='lumen_project_watch_propose' AND state='completed'", (identity, user['id'])).fetchone()
-        if not row or row['result'].get('project_id') != str(project_id):
-            raise HTTPException(404, 'Vorschlag nicht gefunden.')
-        get_task(row['task_id'], user, transaction=db)
-        result = preview(project_id, Watch.model_validate(row['result']['configuration']), user, transaction=db)
-        if result['snapshot'] != row['result']['snapshot']:
-            raise HTTPException(409, 'Die vorgeschlagenen Quellen haben sich geändert. Bitte neu planen.')
-        return result
-
-
-@router.put("/api/projects/{project_id}/watch")
-def configure(project_id: UUID, body: Watch, user=Depends(current_user)):
-    preparation_access(user, body)
-    if body.prompt is not None and not body.prompt.strip():
-        raise HTTPException(422, "Bitte einen Beobachtungsauftrag eingeben.")
-    try:
-        ZoneInfo(body.timezone)
-    except (ValueError, ZoneInfoNotFoundError):
-        raise HTTPException(422, "Bitte eine gültige Zeitzone wählen.") from None
-    with connection(user["id"]) as db:
-        # Routine before project: the scheduler and completing worker hold that order.
-        db.execute(
-            "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (f"watch:{user['id']}:{project_id}",)
-        )
-        row = owned(db, project_id, lock=True)
-        collection(db, project_id, write=True)
-        if (row["revision"] if row else 0) != body.revision:
-            raise HTTPException(409, "Mitdenken wurde inzwischen geändert. Bitte neu laden.")
-        source_ids = selected_sources(db, project_id, body, user)
-        if not row:
-            row = db.execute(
-                """INSERT INTO routines(id,user_id,data_owner,project_id,name,kind,prompt,trigger,interval_minutes,
-                cron,timezone,watch_project) VALUES(%s,%s,%s,%s,'Lumen Mitdenken','assistant',
-                'Prüfe die Auswirkungen auf das Projektziel.','document.changed',15,'0 9 * * *',%s,true)
-                RETURNING *""",
-                (uuid4(), user["id"], personal_owner(user), project_id, body.timezone),
-            ).fetchone()
-        saved = db.execute(
-            """UPDATE routines SET enabled=%s,source_ids=%s,timezone=%s,quiet_start=%s,quiet_end=%s,
-            interval_minutes=COALESCE(%s,interval_minutes),prompt=COALESCE(%s,prompt),preparation=%s,revision=revision+1,next_run=now(),next_review_at=NULL,last_event=0,project_error='' WHERE id=%s RETURNING *""",
-            (
-                body.enabled,
-                Jsonb(source_ids),
-                body.timezone,
-                body.quiet_start,
-                body.quiet_end,
-                body.interval_minutes,
-                body.prompt.strip() if body.prompt is not None else None,
-                Jsonb(body.preparation.model_dump()),
-                row["id"],
-            ),
-        ).fetchone()
-        return public(saved, budget_status(db, user['id']))
 
 
 def probe(routine_id, revision, occurrence=None):
@@ -618,118 +329,3 @@ def parse(text, sources):
         raise InvalidEvidence(error.detail) from None
     except (ValueError, TypeError):
         raise InvalidEvidence("Die Projektprüfung enthält keine gültigen Quellenbelege. Es wurde kein Vorschlag veröffentlicht.") from None
-
-
-
-@router.get("/api/projects/{project_id}/suggestions")
-def suggestions(project_id: UUID, user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        collection(db, project_id)
-        routine = owned(db, project_id)
-        if not routine or not routine["enabled"]:
-            return []
-        rows = db.execute(
-            """SELECT f.*,t.watch_snapshot,t.context_ids,t.routine_revision FROM routine_findings f
-            JOIN tasks t ON t.id=f.task_id WHERE f.routine_id=%s AND f.active ORDER BY f.updated DESC LIMIT 5""",
-            (routine["id"],),
-        ).fetchall()
-        try:
-            for row in rows:
-                if row["routine_revision"] != routine["revision"]:
-                    return []
-                validate(db, row)
-        except (RuntimeError, HTTPException):
-            return []
-        return [
-            {k: v for k, v in row.items() if k not in ("watch_snapshot", "context_ids", "routine_revision", "data_owner")}
-            for row in rows
-        ]
-
-
-class Feedback(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    key: str = Field(min_length=1, max_length=160)
-    revision: int = Field(ge=1)
-    feedback: Literal["open", "done", "dismissed", "later"]
-
-
-class SuggestedTask(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    key: str = Field(min_length=1, max_length=160)
-    revision: int = Field(ge=1)
-    title: str = Field(min_length=1, max_length=160)
-    notes: str = Field(default="", max_length=12000)
-
-
-def current_finding(db, project_id, identity, key, revision):
-    routine = owned(db, project_id, lock=True)
-    collection(db, project_id, write=True)
-    if not routine or routine["id"] != identity or not routine["enabled"]:
-        raise HTTPException(404, "Vorschlag nicht verfügbar.")
-    db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("project:" + str(project_id),))
-    row = db.execute(
-        """SELECT f.*,t.watch_snapshot,t.context_ids,t.routine_revision,t.context_revision FROM routine_findings f
-        JOIN tasks t ON t.id=f.task_id WHERE f.routine_id=%s AND f.key=%s AND f.active FOR UPDATE OF f""",
-        (identity, key),
-    ).fetchone()
-    if not row or row["revision"] != revision or row["routine_revision"] != routine["revision"]:
-        raise HTTPException(409, "Vorschlag inzwischen geändert. Bitte neu laden.")
-    try:
-        validate(db, row)
-    except (RuntimeError, HTTPException):
-        raise HTTPException(409, "Quellen inzwischen geändert. Bitte die nächste Prüfung abwarten.") from None
-    return row
-
-
-@router.post("/api/projects/{project_id}/suggestions/{identity}/task")
-def suggested_task(project_id: UUID, identity: UUID, body: SuggestedTask, user=Depends(current_user)):
-    from . import projects, project_tasks
-    try:
-        edited = project_tasks.Edit(revision=1, title=body.title, notes=body.notes)
-    except ValueError:
-        raise HTTPException(422, "Bitte einen gültigen Aufgabentext angeben.") from None
-    with connection(user["id"]) as db:
-        owned(db, project_id, lock=True)
-        task_id = uuid5(identity, "finding:" + body.key)
-        with project_tasks.access(user, project_id, True, transaction=db):
-            existing = db.execute("""SELECT i.* FROM project_items i JOIN events e
-                ON e.project_id=i.project_id AND e.kind='project.suggestion-task' AND e.payload->>'item_id'=i.id::text
-                WHERE i.project_id=%s AND i.id=%s""", (project_id, task_id)).fetchone()
-            if existing:
-                if existing['archived']:
-                    raise HTTPException(409, "Die übernommene Aufgabe liegt im Papierkorb. Bitte dort wiederherstellen.")
-                return dict(id=task_id, created=False)
-        row = current_finding(db, project_id, identity, body.key, body.revision)
-        projects.insert_item(db, project_id, projects.CreateItem(id=task_id, parent_id=project_id,
-                             kind='manual', title=edited.title), user, notes=edited.notes)
-        db.execute("INSERT INTO events(project_id,kind,payload) VALUES(%s,'project.suggestion-task',%s)",
-                   (project_id, Jsonb(dict(item_id=str(task_id), source_task=str(row['task_id']),
-                                          source_revision=row['context_revision'], key=body.key))))
-        return dict(id=task_id, created=True)
-
-
-@router.post("/api/projects/{project_id}/suggestions/{identity}")
-def feedback(project_id: UUID, identity: UUID, body: Feedback, user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        current_finding(db, project_id, identity, body.key, body.revision)
-        snooze = datetime.now(timezone.utc) + timedelta(hours=1) if body.feedback == "later" else None
-        result = db.execute(
-            """UPDATE routine_findings SET feedback=%s,snoozed_until=%s,revision=revision+1
-            WHERE routine_id=%s AND key=%s RETURNING key,feedback,snoozed_until,revision""",
-            ("open" if body.feedback == "later" else body.feedback, snooze, identity, body.key),
-        ).fetchone()
-        states = db.execute('SELECT feedback,snoozed_until FROM routine_findings WHERE routine_id=%s AND active', (identity,)).fetchall()
-        if states:
-            resolved = all(item['feedback'] != 'open' for item in states)
-            deferred = min((item['snoozed_until'] for item in states if item['feedback']=='open' and item['snoozed_until']), default=None) if all(item['feedback']!='open' or item['snoozed_until'] for item in states) else None
-            db.execute('UPDATE notifications SET resolved=%s,snoozed_until=%s WHERE task_id IN (SELECT task_id FROM routine_findings WHERE routine_id=%s)', (resolved,deferred,identity))
-        return result
-
-
-def notification_feedback(db, notice, fields):
-    if not notice.get('task_id') or not notice.get('proactive'):
-        return
-    if fields.get('resolved') is not None:
-        db.execute("UPDATE routine_findings SET feedback=%s,snoozed_until=NULL,revision=revision+1 WHERE task_id=%s AND active", ('done' if fields['resolved'] else 'open', notice['task_id']))
-    elif 'snoozed_until' in fields:
-        db.execute("UPDATE routine_findings SET snoozed_until=%s,revision=revision+1 WHERE task_id=%s AND active AND feedback='open'", (fields['snoozed_until'],notice['task_id']))
