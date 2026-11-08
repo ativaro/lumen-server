@@ -81,6 +81,7 @@ impl Intent {
                     | "photo_analyze"
                     | "photo_edit"
                     | "photo_ocr"
+                    | "photo_import"
             )
             || self.persona_choice.as_deref().is_some_and(|s| {
                 !matches!(
@@ -130,7 +131,22 @@ impl Intent {
                 "Audioquelle nur bei Spracherkennung verwenden.",
             ));
         }
-        if self.photo_import_id.is_some() {
+        if self.kind == "photo_import"
+            && (self.photo_import_id.is_none()
+                || self.target != "server"
+                || !self.context_ids.is_empty()
+                || !self.attachments.is_empty()
+                || !self.service_ids.is_empty()
+                || self.media_file.is_some()
+                || self.parent_id.is_some()
+                || self.model.is_some())
+        {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "Fotoimport benötigt genau eine bestätigte Importvorschau.",
+            ));
+        }
+        if self.photo_import_id.is_some() && self.kind != "photo_import" {
             return Err(ApiError(
                 StatusCode::BAD_REQUEST,
                 "Importquelle nur für Fotoimporte verwenden.",
@@ -195,6 +211,10 @@ async fn owner(
     intent: &Intent,
     origin: &str,
 ) -> Result<Owner, ApiError> {
+    if intent.kind == "photo_import" {
+        return crate::photo_submit::import_source(tx, intent.photo_import_id.ok_or_else(invalid)?)
+            .await;
+    }
     if intent.photo() {
         return crate::photo_submit::task_source(
             tx,
@@ -286,6 +306,15 @@ async fn submit(
         task_read::result_area(tx, id, origin, "tasks").await?;
         return Ok(id);
     }
+    if let Some(import) = intent.photo_import_id {
+        let active:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks WHERE photo_import_id=$1 AND state IN ('queued','running'))").bind(import).fetch_one(tx.connection()).await?;
+        if active {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Dieser Import läuft bereits.",
+            ));
+        }
+    }
     crate::translate::limits(tx, &owner).await?;
     crate::task_sources::validate(tx, &intent.attachments, &intent.context_ids, &owner, origin)
         .await?;
@@ -326,12 +355,13 @@ async fn submit(
         }
     }
     let hash = intent.fingerprint(&owner, None)?;
-    sqlx::query("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,target,context_ids,idempotency_key,request_hash,parent_id,conversation_id,attachments,service_refs,speech_language,persona_choice,tools_enabled,tool_device_id,photo_background,dismissed,model,media_file,photo_recipe) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,$6,$16,$14,$7,$8,$9,$10,$15,$17,$18,$11,$12,$13,false,false,$19,$20,$21)")
+    sqlx::query("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,target,context_ids,idempotency_key,request_hash,parent_id,conversation_id,attachments,service_refs,speech_language,persona_choice,tools_enabled,tool_device_id,photo_background,dismissed,model,media_file,photo_recipe,photo_import_id) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,$6,$16,$14,$7,$8,$9,$10,$15,$17,$18,$11,$12,$13,false,false,$19,$20,$21,$22)")
         .bind(id).bind(owner.sql()).bind(actor).bind(intent.prompt.chars().take(100).collect::<String>()).bind(&intent.prompt).bind(&intent.kind)
         .bind(&intent.idempotency_key).bind(hash).bind(intent.parent_id).bind(conversation).bind(persona).bind(intent.kind=="assistant" && intent.target=="server").bind(task_read::device(tx))
         .bind(sqlx::types::Json(&intent.context_ids)).bind(sqlx::types::Json(attachments))
         .bind(&intent.target).bind(sqlx::types::Json(services)).bind(&intent.speech_language).bind(&intent.model)
         .bind(intent.media_file).bind(intent.photo_recipe.as_ref().map(sqlx::types::Json))
+        .bind(intent.photo_import_id)
         .execute(tx.connection()).await?;
     task_read::audio_sources(tx, id).await?;
     if intent.target == "server" {

@@ -541,6 +541,34 @@ pub(crate) async fn import_start(
         .begin(&headers, &Method::POST, Scope::Area("photos"))
         .await?;
     task_read::check_reader(&mut tx, db.origin()).await?;
+    let owner = import_source(&mut tx, id).await?;
+    let task = submit(
+        &mut tx,
+        Submission {
+            job: PhotoJob::Import,
+            owner: &owner,
+            photo: id,
+            name: "",
+            key: &key,
+            origin: db.origin(),
+            background: false,
+            recipe: None,
+            prompt: None,
+        },
+    )
+    .await?;
+    let result = public(&mut tx, task, db.origin()).await?;
+    tx.commit().await?;
+    Ok(Json(result))
+}
+
+pub(crate) async fn import_source(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+) -> Result<Owner, ApiError> {
+    if matches!(tx.session.device, Device::Mobile(_)) {
+        return Err(Error::Scope.into());
+    }
     let row=sqlx::query("SELECT (data_owner).user_id AS owner,(data_owner).project_id AS project,lumen_data_role(data_owner) IN ('manager','editor') AS can_write FROM photo_imports WHERE id=$1").bind(id).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Import nicht gefunden."))?;
     if !row.try_get::<bool, _>("can_write")? {
         return Err(WRITE);
@@ -565,12 +593,12 @@ pub(crate) async fn import_start(
                 "Dieser Import hat noch kein Photos-Verzeichnis. Bitte eine neue Importvorschau erstellen.",
             ));
         }
-        if crate::photo_import::destination(&mut tx, &mut folder, row.try_get("album_id")?).await?
+        if crate::photo_import::destination(tx, &mut folder, row.try_get("album_id")?).await?
             != owner
         {
             return Err(WRITE);
         }
-        let origin = crate::photo_import::source(&mut tx, row.try_get("source_id")?).await?;
+        let origin = crate::photo_import::source(tx, row.try_get("source_id")?).await?;
         let path: String = row.try_get("source_path")?;
         let device: i64 = row.try_get("source_device")?;
         let inode: i64 = row.try_get("source_inode")?;
@@ -591,24 +619,7 @@ pub(crate) async fn import_start(
         .map_err(|_| Error::Database)??;
         tx.photo_import_storage_name(id).await?;
     }
-    let task = submit(
-        &mut tx,
-        Submission {
-            job: PhotoJob::Import,
-            owner: &owner,
-            photo: id,
-            name: "",
-            key: &key,
-            origin: db.origin(),
-            background: false,
-            recipe: None,
-            prompt: None,
-        },
-    )
-    .await?;
-    let result = public(&mut tx, task, db.origin()).await?;
-    tx.commit().await?;
-    Ok(Json(result))
+    Ok(owner)
 }
 
 pub(crate) async fn compare(
