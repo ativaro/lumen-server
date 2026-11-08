@@ -1,0 +1,174 @@
+//! Permission transactions end before provider I/O; an advisory guard serializes reads.
+use crate::{
+    access::{Database, RequestTransaction, Scope},
+    api::{ApiError, invalid},
+};
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+    http::{HeaderMap, Method, StatusCode, Uri},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::types::Json as SqlJson;
+use uuid::Uuid;
+static IO: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+async fn state(tx: &mut RequestTransaction, id: Uuid) -> Result<(Value, Value, Value), ApiError> {
+    sqlx::query("SELECT lumen_lock_inbox_task($1)")
+        .bind(crate::task_read::device(tx))
+        .execute(tx.connection())
+        .await
+        .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
+    let row:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(a)||jsonb_build_object('data_owner',lumen_data_key(a.data_owner)) FROM calendar_accounts a WHERE id=$1 AND user_id=lumen_uid() AND NOT revoked FOR SHARE").bind(id).fetch_optional(tx.connection()).await?;
+    let row = row
+        .ok_or(ApiError(
+            StatusCode::NOT_FOUND,
+            "Kalenderkonto nicht gefunden.",
+        ))?
+        .0;
+    let cfg = crate::service_config::decrypt(row["config_cipher"].as_str().ok_or_else(invalid)?)?;
+    if ["id", "user_id", "data_owner", "target_id", "path"]
+        .iter()
+        .any(|k| cfg[k] != row[k])
+    {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Die Zuordnung dieses Kalenderkontos ist ungültig.",
+        ));
+    }
+    if row["provider"].as_str().is_some_and(|v| !v.is_empty()) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Dieser Kalenderzugang benötigt die native Anbieteranbindung.",
+        ));
+    }
+    sqlx::query("RESET ROLE").execute(tx.connection()).await?;
+    let target:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(t) FROM mail_targets t WHERE id=$1 AND protocol='caldav' AND NOT revoked FOR SHARE").bind(row["target_id"].as_str().and_then(|s|s.parse::<Uuid>().ok()).ok_or_else(invalid)?).fetch_optional(tx.connection()).await?;
+    sqlx::query("SET LOCAL ROLE lumen_app")
+        .execute(tx.connection())
+        .await?;
+    Ok((
+        row,
+        cfg,
+        target
+            .ok_or(ApiError(
+                StatusCode::FORBIDDEN,
+                "Dieses Kalenderziel ist nicht freigegeben.",
+            ))?
+            .0,
+    ))
+}
+#[derive(Deserialize)]
+pub(crate) struct Window {
+    calendar: String,
+    start: String,
+    end: String,
+}
+async fn read(
+    db: &Database,
+    headers: &HeaderMap,
+    id: Uuid,
+    window: Option<Window>,
+) -> Result<Value, ApiError> {
+    let window = window
+        .map(|w| {
+            let start = w
+                .start
+                .parse::<jiff::civil::Date>()
+                .map_err(|_| invalid())?;
+            let end = w.end.parse::<jiff::civil::Date>().map_err(|_| invalid())?;
+            if start.year() < 1
+                || end.year() < 1
+                || !(1..=90).contains(
+                    &start
+                        .until((jiff::Unit::Day, end))
+                        .map_err(|_| invalid())?
+                        .get_days(),
+                )
+            {
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    "Bitte einen Zeitraum von höchstens 90 Tagen wählen.",
+                ));
+            }
+            Ok((w.calendar, start, end))
+        })
+        .transpose()?;
+    let tx = db
+        .begin(headers, &Method::GET, Scope::Area("inbox"))
+        .await?;
+    let actor = tx.session.id;
+    tx.commit().await?;
+    let _slot = tokio::time::timeout(std::time::Duration::from_secs(5), IO.acquire())
+        .await
+        .map_err(|_| {
+            ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Die Kalender sind gerade ausgelastet.",
+            )
+        })?
+        .map_err(|_| invalid())?;
+    let mut current = db
+        .begin(headers, &Method::GET, Scope::Area("inbox"))
+        .await?;
+    let (row, cfg, target) = state(&mut current, id).await?;
+    current.commit().await?;
+    let _guard = db
+        .source_read_guard("calendar", actor)
+        .await?
+        .ok_or(ApiError(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Eine Kalenderanfrage läuft bereits.",
+        ))?;
+    let value = tokio::time::timeout(std::time::Duration::from_secs(35), async {
+        let client = crate::calendar_dav::Client::new(&target, &cfg).await?;
+        let root = cfg["path"].as_str().ok_or_else(invalid)?;
+        let result = if let Some((calendar, start, end)) = window {
+            client.events(root, &calendar, start, end).await?
+        } else {
+            client.collections(root).await?
+        };
+        Ok::<Value, ApiError>(json!(result))
+    })
+    .await
+    .map_err(|_| {
+        ApiError(
+            StatusCode::GATEWAY_TIMEOUT,
+            "Der Kalender antwortet nicht rechtzeitig.",
+        )
+    })??;
+    let mut tx = db
+        .begin(headers, &Method::GET, Scope::Area("inbox"))
+        .await?;
+    let (current, _, current_target) = state(&mut tx, id).await?;
+    if current["revision"] != row["revision"]
+        || current["config_cipher"] != row["config_cipher"]
+        || current_target != target
+    {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Kalenderkonto inzwischen geändert. Erneut laden.",
+        ));
+    }
+    tx.commit().await?;
+    Ok(value)
+}
+pub(crate) async fn calendars(
+    State(db): State<Database>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Result<Json<Value>, ApiError> {
+    crate::api::reject_retired_scope(&uri)?;
+    read(&db, &headers, id, None).await.map(Json)
+}
+pub(crate) async fn events(
+    State(db): State<Database>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(window): Query<Window>,
+) -> Result<Json<Value>, ApiError> {
+    crate::api::reject_retired_scope(&uri)?;
+    read(&db, &headers, id, Some(window)).await.map(Json)
+}

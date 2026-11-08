@@ -155,7 +155,7 @@ pub(crate) async fn request_as(
     let mut tx = principal.begin(db).await?;
     let (row, cfg, target) = state(&mut tx, id).await?;
     tx.commit().await?;
-    let _guard = db.mail_read_guard(actor).await?.ok_or(ApiError(
+    let _guard = db.source_read_guard("mail", actor).await?.ok_or(ApiError(
         StatusCode::TOO_MANY_REQUESTS,
         "Eine Postfachanfrage läuft bereits.",
     ))?;

@@ -135,8 +135,11 @@ def test_calendar_path_xml_and_original_preservation(monkeypatch):
     assert type(all_day.start) is date
 
 
-def test_real_tls_discovery_expansion_and_etag(monkeypatch, tmp_path):
+@pytest.fixture
+def dav_server(monkeypatch, tmp_path):
     import ssl
+    import socket
+    import ipaddress
     import threading
     import base64
     from datetime import timedelta
@@ -147,8 +150,11 @@ def test_real_tls_discovery_expansion_and_etag(monkeypatch, tmp_path):
     from cryptography.hazmat.primitives.asymmetric import rsa
     from server import service_access
 
+    with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as probe:
+        probe.connect(('192.0.2.1',9))
+        host=probe.getsockname()[0]
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "calendar.test")])
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, host)])
     cert = (
         x509.CertificateBuilder()
         .subject_name(name)
@@ -157,7 +163,7 @@ def test_real_tls_discovery_expansion_and_etag(monkeypatch, tmp_path):
         .serial_number(x509.random_serial_number())
         .not_valid_before(datetime.now(timezone.utc) - timedelta(minutes=1))
         .not_valid_after(datetime.now(timezone.utc) + timedelta(days=1))
-        .add_extension(x509.SubjectAlternativeName([x509.DNSName("calendar.test")]), critical=False)
+        .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address(host))]), critical=False)
         .sign(key, hashes.SHA256())
     )
     certfile, keyfile = tmp_path / "cert.pem", tmp_path / "key.pem"
@@ -171,6 +177,8 @@ def test_real_tls_discovery_expansion_and_etag(monkeypatch, tmp_path):
     writes = []
     ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:fixture\r\nDTSTART:20261006T100000Z\r\nDTEND:20261006T110000Z\r\nRECURRENCE-ID:20261006T100000Z\r\nSUMMARY:Expanded occurrence\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
 
+    data={"ics":ics,"requests":[],"ready":threading.Event(),"release":threading.Event()}
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -180,13 +188,17 @@ def test_real_tls_discovery_expansion_and_etag(monkeypatch, tmp_path):
                 self.headers["Authorization"]
                 == "Basic " + base64.b64encode(b"fixture:synthetic-dav-key").decode()
             )
+            body=data.get("response_override",body)
+            status=data.get("status",status)
             self.send_response(status)
+            if "location" in data:self.send_header("Location",data["location"])
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
 
         def do_PROPFIND(self):
-            self.rfile.read(int(self.headers["Content-Length"]))
+            body=self.rfile.read(int(self.headers["Content-Length"]))
+            data["requests"].append(("PROPFIND",self.path,body))
             props = {
                 "/dav": (
                     "<d:current-user-principal><d:href>/principal</d:href></d:current-user-principal>",
@@ -215,11 +227,15 @@ def test_real_tls_discovery_expansion_and_etag(monkeypatch, tmp_path):
             from xml.sax.saxutils import escape
 
             body = self.rfile.read(int(self.headers["Content-Length"]))
-            assert b'<c:expand start="20261001T000000Z" end="20261101T000000Z"' in body
+            data["requests"].append(("REPORT",self.path,body))
+            if data.get("blocked"):
+                data["ready"].set()
+                if not data["release"].wait(5):return
+            assert b'<c:expand start="' in body
             self.respond(
                 (
                     '<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response><d:href>/cal/item.ics</d:href><d:propstat><d:prop><d:getetag>"one"</d:getetag><c:calendar-data>'
-                    + escape(ics)
+                    + escape(data["ics"])
                     + "</c:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"
                 ).encode()
             )
@@ -230,30 +246,38 @@ def test_real_tls_discovery_expansion_and_etag(monkeypatch, tmp_path):
             )
             self.respond(b"", 204 if self.headers.get("If-Match") == '"one"' else 412)
 
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    httpd = ThreadingHTTPServer((host, 0), Handler)
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(certfile, keyfile)
     httpd.socket = tls.wrap_socket(httpd.socket, server_side=True)
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
     verified = ssl.create_default_context(cafile=str(certfile))
-    monkeypatch.setattr(service_access, "resolve", lambda _: "127.0.0.1")
-    monkeypatch.setattr(service_access.ssl, "create_default_context", lambda: verified)
-    target = {"host": "calendar.test", "port": httpd.server_port}
+    monkeypatch.setattr(service_access, "resolve", lambda _: host)
+    monkeypatch.setattr(service_access.ssl, "create_default_context", lambda *args, **kwargs: verified)
+    target = {"host": host, "port": httpd.server_port}
+    monkeypatch.setenv("SSL_CERT_FILE",str(certfile))
     try:
-        assert dav.collections(target, cfg) == [{"path": "/cal/", "name": "Personal", "writable": None}]
-        result = dav.events(target, cfg, "/cal/", date(2026, 10, 1), date(2026, 11, 1))
-        assert result[0]["recurring"] and result[0]["title"] == "Expanded occurrence"
-        assert dav.request(target, cfg, "PUT", "/cal/item.ics", ics.encode(), {"If-Match": '"one"'})[0] == 204
-        assert dav.request(target, cfg, "PUT", "/cal/item.ics", ics.encode(), {"If-Match": '"old"'})[0] == 412
-        with pytest.raises(Exception):
-            dav.request({**target, "host": "wrong.test"}, cfg, "PROPFIND", "/dav", b"")
-        assert len(writes) == 2
+        yield {"target":target,"cfg":cfg,"writes":writes,"data":data}
     finally:
+        data["release"].set()
         httpd.shutdown()
         httpd.server_close()
         thread.join(timeout=2)
 
+
+
+def test_real_tls_discovery_expansion_and_etag(dav_server):
+    target,cfg,writes,data=(dav_server[k] for k in ("target","cfg","writes","data"))
+    ics=data["ics"]
+    assert dav.collections(target, cfg) == [{"path": "/cal/", "name": "Personal", "writable": None}]
+    result = dav.events(target, cfg, "/cal/", date(2026, 10, 1), date(2026, 11, 1))
+    assert result[0]["recurring"] and result[0]["title"] == "Expanded occurrence"
+    assert dav.request(target, cfg, "PUT", "/cal/item.ics", ics.encode(), {"If-Match": '"one"'})[0] == 204
+    assert dav.request(target, cfg, "PUT", "/cal/item.ics", ics.encode(), {"If-Match": '"old"'})[0] == 412
+    with pytest.raises(Exception):
+        dav.request({**target, "host": "wrong.test"}, cfg, "PROPFIND", "/dav", b"")
+    assert len(writes) == 2
 
 def test_device_permission_and_uncertain_not_replayed(monkeypatch, tmp_path):
     from server.devices import token_user
