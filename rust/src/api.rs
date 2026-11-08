@@ -60,7 +60,9 @@ pub fn router(database: Database) -> Router {
         .route("/readyz", get(ready))
         .route(
             "/api/services",
-            get(crate::service_access::list).head(not_allowed),
+            get(crate::service_access::list)
+                .post(crate::service_access::save)
+                .head(not_allowed),
         )
         .route(
             "/api/services/{id}/unlock",

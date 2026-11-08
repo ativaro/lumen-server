@@ -1,4 +1,4 @@
-//! Read the existing separate service key; never create or replace credentials.
+//! Shared service encryption; initialize a fresh store, never replace an existing key.
 use crate::api::ApiError;
 use axum::http::StatusCode;
 use serde_json::Value;
@@ -29,6 +29,78 @@ fn key(path: &Path) -> Result<fernet::Fernet, ApiError> {
         .read_to_string(&mut key)
         .map_err(|_| unavailable())?;
     fernet::Fernet::new(&key).ok_or_else(unavailable)
+}
+
+fn initialize(path: &Path) -> Result<(), ApiError> {
+    use rustix::fs::{FlockOperation, Mode, OFlags, flock, open};
+    use std::{io::Write, os::unix::fs::DirBuilderExt};
+    let parent = path.parent().ok_or_else(unavailable)?;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(parent)
+        .map_err(|_| unavailable())?;
+    let fd = open(
+        path.with_extension("lock"),
+        OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )
+    .map_err(|_| unavailable())?;
+    if !std::fs::File::from(fd.try_clone().map_err(|_| unavailable())?)
+        .metadata()
+        .map_err(|_| unavailable())?
+        .is_file()
+    {
+        return Err(unavailable());
+    }
+    flock(&fd, FlockOperation::NonBlockingLockExclusive).map_err(|_| {
+        ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Dienstschlüssel wird gerade eingerichtet. Bitte erneut versuchen.",
+        )
+    })?;
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => {
+            key(path)?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|_| unavailable())?;
+            file.write_all(fernet::Fernet::generate_key().as_bytes())
+                .map_err(|_| unavailable())?;
+            file.as_file().sync_all().map_err(|_| unavailable())?;
+            file.persist_noclobber(path).map_err(|_| unavailable())?;
+            std::fs::File::open(parent)
+                .and_then(|d| d.sync_all())
+                .map_err(|_| unavailable())?;
+        }
+        Err(_) => return Err(unavailable()),
+    }
+    Ok(())
+}
+
+pub(crate) async fn prepare(tx: &mut crate::access::RequestTransaction) -> Result<(), ApiError> {
+    let path = std::env::var_os("LUMEN_SERVICE_KEY_FILE")
+        .unwrap_or_else(|| ".runtime/service-keys/key".into());
+    let path = Path::new(&path);
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => {
+            key(path)?;
+            return Ok(());
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(unavailable()),
+    }
+    // A missing key with any saved ciphertext means recovery, never a new installation.
+    sqlx::query("RESET ROLE").execute(tx.connection()).await?;
+    let existing:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM service_access WHERE config_cipher<>'') OR EXISTS(SELECT 1 FROM mail_accounts WHERE config_cipher<>'') OR EXISTS(SELECT 1 FROM calendar_accounts WHERE config_cipher<>'') OR EXISTS(SELECT 1 FROM inbox_oauth_flows WHERE config_cipher<>'') OR EXISTS(SELECT 1 FROM inbox_oauth_tokens WHERE config_cipher<>'') OR EXISTS(SELECT 1 FROM calendar_oauth_tokens WHERE config_cipher<>'') OR EXISTS(SELECT 1 FROM inbox_contact_sources WHERE config_cipher<>'') OR EXISTS(SELECT 1 FROM calendar_external_ranges WHERE config_cipher<>'')")
+        .fetch_one(tx.connection()).await?;
+    sqlx::query("SET LOCAL ROLE lumen_app")
+        .execute(tx.connection())
+        .await?;
+    if existing {
+        return Err(unavailable());
+    }
+    initialize(path)
 }
 
 fn decode(path: &Path, token: &str) -> Result<Value, ApiError> {
@@ -228,6 +300,40 @@ fn permitted_ip(ip: std::net::IpAddr) -> bool {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+    #[test]
+    fn fresh_key_is_private_and_existing_keys_are_never_replaced() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("new/key");
+        assert!(initialize(&path).is_ok());
+        let original = std::fs::read(&path).unwrap();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::metadata(path.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        assert!(initialize(&path).is_ok());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        std::fs::write(&path, "invalid existing key").unwrap();
+        assert!(initialize(&path).is_err());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "invalid existing key"
+        );
+        let link = temp.path().join("link");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(initialize(&link).is_err());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "invalid existing key"
+        );
+    }
     #[test]
     fn key_is_read_only_private_regular_and_exact() {
         let temp = tempfile::tempdir().unwrap();

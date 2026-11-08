@@ -9,7 +9,7 @@ use axum::{
     extract::{Path, Request, State},
     http::{HeaderMap, Method, StatusCode, Uri},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlJson;
@@ -96,11 +96,220 @@ pub(crate) async fn list(
         if cfg["kind"] == "remote_mcp" {
             continue;
         }
-        values.push(json!({"id":row.0["id"],"title":row.0["title"],"origin":row.0["origin"],"revision":row.0["revision"],"revoked":row.0["revoked"],"always_on":cfg["always_on"],"unlocked":unlocked(&row.0,&cfg)?,"operations":cfg["operations"]}));
+        values.push(metadata(&row.0, &cfg)?);
     }
     tx.commit().await?;
     Ok(Json(json!(values)))
 }
+
+fn metadata(row: &Value, cfg: &Value) -> Result<Value, ApiError> {
+    Ok(
+        json!({"id":row["id"],"title":row["title"],"origin":row["origin"],"revision":row["revision"],"revoked":row["revoked"],"always_on":cfg["always_on"],"unlocked":row["revoked"]!=true && unlocked(row,cfg)?,"operations":cfg["operations"]}),
+    )
+}
+
+fn get_method() -> String {
+    "GET".into()
+}
+fn auth_default() -> String {
+    "bearer".into()
+}
+fn header_default() -> String {
+    "Authorization".into()
+}
+fn prefix_default() -> String {
+    "Token".into()
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Operation {
+    id: String,
+    title: String,
+    #[serde(default = "get_method")]
+    method: String,
+    path: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Service {
+    id: Uuid,
+    #[serde(default)]
+    revision: i32,
+    title: String,
+    origin: String,
+    #[serde(default = "auth_default")]
+    auth: String,
+    #[serde(default = "header_default")]
+    header: String,
+    #[serde(default = "prefix_default")]
+    prefix: String,
+    #[serde(default)]
+    token_id: String,
+    #[serde(default)]
+    token_secret: String,
+    #[serde(default)]
+    always_on: bool,
+    operations: Vec<Operation>,
+}
+fn bounded(value: &str, max: usize) -> bool {
+    !value.is_empty() && value.chars().count() <= max
+}
+fn name(value: &str, max: usize) -> bool {
+    bounded(value, max)
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+fn valid_path(value: &str) -> bool {
+    let Ok(decoded) = percent_encoding::percent_decode_str(value).decode_utf8() else {
+        return false;
+    };
+    bounded(value, 500)
+        && decoded.starts_with('/')
+        && !decoded.starts_with("//")
+        && !decoded.contains(['\\', '#'])
+        && !decoded.chars().any(|c| c.is_whitespace() || c.is_control())
+        && !decoded.split('/').any(|s| matches!(s, "." | ".."))
+}
+impl Service {
+    fn validate(&self) -> Result<(), ApiError> {
+        service_config::url(&self.origin, &self.origin, false)?;
+        if self.revision < 0
+            || self.revision == i32::MAX
+            || !bounded(&self.title, 100)
+            || self.origin.len() > 300
+            || !matches!(self.auth.as_str(), "bearer" | "api_key" | "token_pair")
+            || !(self.header == "Authorization"
+                || self.header.strip_prefix("X-").is_some_and(|v| {
+                    bounded(v, 60) && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                }))
+            || !name(&self.prefix, 30)
+            || self.token_id.chars().count() > 4000
+            || self.token_secret.chars().count() > 4000
+            || self.operations.is_empty()
+            || self.operations.len() > 20
+            || self.operations.iter().any(|op| {
+                !name(&op.id, 60)
+                    || !bounded(&op.title, 100)
+                    || !matches!(
+                        op.method.as_str(),
+                        "GET" | "POST" | "PUT" | "PATCH" | "DELETE"
+                    )
+                    || !valid_path(&op.path)
+            })
+            || self
+                .operations
+                .iter()
+                .map(|op| &op.id)
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+                != self.operations.len()
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+}
+
+pub(crate) async fn save(
+    State(db): State<Database>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let method = request.method().clone();
+    let uri = request.uri().clone();
+    let (headers, value, _slot) = crate::notes::input(
+        &db,
+        request,
+        65536,
+        Some(Scope::Area("services")),
+        "services",
+    )
+    .await?;
+    let body: Service = serde_json::from_value(value).map_err(|_| invalid())?;
+    body.validate()?;
+    let mut tx = begin(&db, &headers, &method, &uri).await?;
+    let user = tx.session.id;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(user.to_string())
+        .execute(tx.connection())
+        .await?;
+    service_config::approved(&mut tx, &body.origin).await?;
+    let old:Option<(SqlJson<Value>,String)>=sqlx::query_as("SELECT to_jsonb(s)||jsonb_build_object('data_owner',lumen_data_key(data_owner)),data_owner::text FROM service_access s WHERE id=$1 AND user_id=lumen_uid() FOR UPDATE")
+        .bind(body.id).fetch_optional(tx.connection()).await?;
+    let previous = old
+        .as_ref()
+        .map(|(row, _)| service_config::config(&row.0))
+        .transpose()?;
+    let changed = || ApiError(StatusCode::CONFLICT, "Dienstzugang inzwischen geändert.");
+    if previous
+        .as_ref()
+        .is_some_and(|cfg| cfg["kind"] == "remote_mcp")
+        || old.as_ref().map_or(body.revision != 0, |(row, _)| {
+            row.0["revision"] != body.revision
+        })
+    {
+        return Err(changed());
+    }
+    let owner = crate::file_upload::Owner(user, None);
+    let storage = old.as_ref().map_or_else(|| owner.sql(), |(_, s)| s.clone());
+    sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner,true)")
+        .bind(&storage)
+        .execute(tx.connection())
+        .await?;
+    let mut value = json!({"id":body.id,"user_id":user,"data_owner":old.as_ref().map_or_else(||json!(owner.key()),|(row,_)|row.0["data_owner"].clone()),"revision":body.revision+1,
+        "title":body.title,"origin":body.origin,"auth":body.auth,"header":body.header,"prefix":body.prefix,"token_id":body.token_id,"token_secret":body.token_secret,"always_on":body.always_on,"operations":body.operations});
+    if value["token_secret"] == ""
+        && let Some(previous) = previous
+    {
+        if ["origin", "auth", "header", "prefix"]
+            .iter()
+            .any(|k| previous[k] != value[k])
+        {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "Bei geändertem Authentifizierungsziel bitte einen neuen Token eingeben.",
+            ));
+        }
+        value["token_secret"] = previous["token_secret"].clone();
+        if value["token_id"] == "" {
+            value["token_id"] = previous["token_id"].clone();
+        }
+    }
+    let secret = value["token_secret"].as_str().ok_or_else(invalid)?;
+    let token_id = value["token_id"].as_str().ok_or_else(invalid)?;
+    if secret.len() < 8
+        || (value["auth"] == "token_pair" && token_id.is_empty())
+        || secret
+            .bytes()
+            .chain(token_id.bytes())
+            .any(|b| !(32..=126).contains(&b))
+    {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Bitte gültige Zugangswerte eingeben; sie werden nicht zurückgegeben.",
+        ));
+    }
+    if old.as_ref().is_none_or(|(row, _)| row.0["revoked"] == true) {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM service_access WHERE user_id=lumen_uid() AND NOT revoked",
+        )
+        .fetch_one(tx.connection())
+        .await?;
+        if count >= 50 {
+            return Err(ApiError(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Maximal 50 aktive Dienstzugänge.",
+            ));
+        }
+    }
+    service_config::prepare(&mut tx).await?;
+    let row:SqlJson<Value>=sqlx::query_scalar("INSERT INTO service_access(id,user_id,data_owner,title,origin,config_cipher,revision) VALUES($1,lumen_uid(),$2::text::lumen_data_owner,$3,$4,$5,$6) ON CONFLICT(id) DO UPDATE SET title=excluded.title,origin=excluded.origin,config_cipher=excluded.config_cipher,revision=excluded.revision,revoked=false WHERE service_access.user_id=lumen_uid() AND service_access.revision=$6-1 RETURNING to_jsonb(service_access)")
+        .bind(body.id).bind(storage).bind(&body.title).bind(&body.origin).bind(service_config::encrypt(&value)?).bind(body.revision+1).fetch_optional(tx.connection()).await?.ok_or_else(changed)?;
+    tx.commit().await?;
+    grant(&row.0)?;
+    Ok(Json(metadata(&row.0, &value)?))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Unlock {
