@@ -82,7 +82,7 @@ pub(crate) fn public(row: Value, body: bool) -> Result<Value, ApiError> {
     Ok(Value::Object(result))
 }
 
-async fn begin(
+pub(crate) async fn begin(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,
@@ -99,6 +99,16 @@ pub(crate) async fn record(
     id: Uuid,
     write: bool,
 ) -> Result<Value, ApiError> {
+    optional(tx, id, write)
+        .await?
+        .ok_or(ApiError(StatusCode::NOT_FOUND, "Entwurf nicht gefunden."))
+}
+
+pub(crate) async fn optional(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    write: bool,
+) -> Result<Option<Value>, ApiError> {
     let query = if write {
         "SELECT to_jsonb(d) FROM mail_drafts d WHERE id=$1 FOR UPDATE"
     } else {
@@ -108,9 +118,7 @@ pub(crate) async fn record(
         .bind(id)
         .fetch_optional(tx.connection())
         .await?;
-    Ok(row
-        .ok_or(ApiError(StatusCode::NOT_FOUND, "Entwurf nicht gefunden."))?
-        .0)
+    Ok(row.map(|v| v.0))
 }
 
 #[derive(Deserialize)]

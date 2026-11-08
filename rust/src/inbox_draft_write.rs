@@ -1,0 +1,378 @@
+//! Autosave retains the reviewed draft identity, source headers and attachment bindings.
+use crate::{
+    access::{Database, RequestTransaction},
+    api::{ApiError, invalid},
+    inbox_drafts,
+};
+use axum::{
+    Json,
+    extract::{Path, Request, State},
+    http::{HeaderMap, Method, StatusCode, Uri},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sqlx::types::Json as SqlJson;
+use std::collections::BTreeSet;
+use uuid::Uuid;
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct RecipientText {
+    #[serde(default)]
+    to: String,
+    #[serde(default)]
+    cc: String,
+    #[serde(default)]
+    bcc: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Draft {
+    id: Uuid,
+    account_id: Uuid,
+    #[serde(default)]
+    recipients: Vec<String>,
+    #[serde(default)]
+    cc: Vec<String>,
+    #[serde(default)]
+    bcc: Vec<String>,
+    #[serde(default)]
+    subject: String,
+    #[serde(default)]
+    body: String,
+    body_html: Option<String>,
+    recipient_text: Option<RecipientText>,
+    source_id: Option<Uuid>,
+    #[serde(default)]
+    forward: bool,
+    #[serde(default)]
+    revision: i32,
+}
+struct Input {
+    body: Draft,
+    images: BTreeSet<Uuid>,
+    valid: bool,
+}
+
+fn addresses(raw: &str) -> (Vec<String>, bool) {
+    let raw = raw.trim_matches([' ', ',', ';', '\t', '\r', '\n']);
+    if raw.is_empty() {
+        return (vec![], true);
+    }
+    if raw.contains('\r') {
+        return (vec![], false);
+    }
+    let header = format!("To: {}\r\n\r\n", raw.replace([';', '\n'], ","));
+    let Some(parsed) = mail_parser::MessageParser::new().parse(header.as_bytes()) else {
+        return (vec![], false);
+    };
+    let mut out = Vec::new();
+    let mut valid = true;
+    if let Some(list) = parsed.to() {
+        for mailbox in list.mailboxes() {
+            if let Some(address) = mailbox
+                .address()
+                .filter(|s| crate::inbox_identity::address(s).is_ok())
+            {
+                out.push(address.to_owned());
+            } else {
+                valid = false;
+            }
+        }
+    }
+    valid &= !out.is_empty();
+    (out, valid)
+}
+impl Input {
+    fn parse(value: Value) -> Result<Self, ApiError> {
+        let mut body: Draft = serde_json::from_value(value).map_err(|_| invalid())?;
+        if body.revision < 0
+            || body.subject.chars().count() > 200
+            || body.subject.contains(['\0', '\r', '\n'])
+            || body.body.chars().count() > 60000
+            || body.body.contains('\0')
+            || body.forward && body.source_id.is_none()
+        {
+            return Err(invalid());
+        }
+        let mut valid = true;
+        if let Some(text) = &body.recipient_text {
+            for raw in [&text.to, &text.cc, &text.bcc] {
+                if raw.chars().count() > 25500 {
+                    return Err(invalid());
+                }
+            }
+            let (to, a) = addresses(&text.to);
+            let (cc, b) = addresses(&text.cc);
+            let (bcc, c) = addresses(&text.bcc);
+            body.recipients = to;
+            body.cc = cc;
+            body.bcc = bcc;
+            valid = a && b && c;
+        }
+        if body.recipients.len() + body.cc.len() + body.bcc.len() > 100 {
+            return Err(invalid());
+        }
+        for address in body.recipients.iter().chain(&body.cc).chain(&body.bcc) {
+            crate::inbox_identity::address(address)?;
+        }
+        let images = if let Some(html) = &body.body_html {
+            let doc = crate::mail_document::document(html)?;
+            body.body_html = Some(doc.html);
+            body.body = doc.text;
+            doc.images
+        } else {
+            BTreeSet::new()
+        };
+        Ok(Self {
+            body,
+            images,
+            valid,
+        })
+    }
+}
+fn same(row: &Value, body: &Draft) -> bool {
+    let details = &row["details"];
+    row["account_id"] == body.account_id.to_string()
+        && row["recipients"] == json!(body.recipients)
+        && row["subject"] == body.subject
+        && row["body"] == body.body
+        && details.get("cc").cloned().unwrap_or_else(|| json!([])) == json!(body.cc)
+        && details.get("bcc").cloned().unwrap_or_else(|| json!([])) == json!(body.bcc)
+        && details["source_id"] == json!(body.source_id)
+        && details["body_html"] == json!(body.body_html)
+        && details["forwarded"]
+            .as_object()
+            .is_some_and(|v| !v.is_empty())
+            == body.forward
+        && details["recipient_text"] == json!(body.recipient_text)
+}
+fn conflict() -> ApiError {
+    ApiError(
+        StatusCode::CONFLICT,
+        "Entwurf inzwischen geändert oder bereits freigegeben. Bitte neu laden.",
+    )
+}
+
+async fn source_headers(
+    tx: &mut RequestTransaction,
+    old: &Value,
+    body: &Draft,
+) -> Result<serde_json::Map<String, Value>, ApiError> {
+    let mut out = serde_json::Map::new();
+    let Some(source) = body.source_id else {
+        return Ok(out);
+    };
+    if old["details"]["source_id"] == source.to_string() {
+        for key in ["source_id", "in_reply_to", "references"] {
+            if let Some(value) = old["details"].get(key) {
+                out.insert(key.into(), value.clone());
+            }
+        }
+        return Ok(out);
+    }
+    let row = crate::inbox_messages::stored_reference(tx, source, false).await?;
+    out.insert("source_id".into(), json!(source));
+    let message = row["metadata"]["message_id"].as_str().unwrap_or("");
+    if crate::code_mail::valid_message_id(message) {
+        let text = row["metadata"]["references"].as_str().unwrap_or("");
+        let mut refs = Vec::new();
+        let mut rest = text;
+        while let Some(start) = rest.find('<') {
+            rest = &rest[start..];
+            let Some(end) = rest.find('>') else {
+                break;
+            };
+            let value = &rest[..=end];
+            if crate::code_mail::valid_message_id(value) {
+                refs.push(value);
+            }
+            rest = &rest[end + 1..];
+        }
+        let first = refs.len().saturating_sub(19);
+        out.insert("in_reply_to".into(), json!(message));
+        out.insert(
+            "references".into(),
+            json!([&refs[first..], &[message]].concat().join(" ")),
+        );
+    }
+    Ok(out)
+}
+
+pub(crate) async fn create(
+    State(db): State<Database>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    write(db, None, request).await
+}
+pub(crate) async fn edit(
+    State(db): State<Database>,
+    Path(id): Path<Uuid>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    write(db, Some(id), request).await
+}
+
+async fn write(db: Database, id: Option<Uuid>, request: Request) -> Result<Json<Value>, ApiError> {
+    let uri = request.uri().clone();
+    let method = request.method().clone();
+    let (headers, value, slot) = crate::notes::input(
+        &db,
+        request,
+        2 * 1024 * 1024,
+        Some(crate::access::Scope::Area("inbox")),
+        "inbox",
+    )
+    .await?;
+    let input = Input::parse(value)?;
+    if id.is_some_and(|id| id != input.body.id) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Entwurfskennung stimmt nicht überein.",
+        ));
+    }
+    crate::telemetry::owned_request(async move {
+        let _slot = slot;
+        save(&db, &headers, &method, &uri, input, id.is_some()).await
+    })
+    .await
+}
+
+async fn save(
+    db: &Database,
+    headers: &HeaderMap,
+    method: &Method,
+    uri: &Uri,
+    input: Input,
+    update: bool,
+) -> Result<Json<Value>, ApiError> {
+    let body = input.body;
+    let mut forwarded = Value::Null;
+    if body.forward {
+        let mut tx = inbox_drafts::begin(db, headers, method, uri).await?;
+        crate::inbox_messages::account(&mut tx, body.account_id).await?;
+        if let Some(old) = inbox_drafts::optional(&mut tx, body.id, false).await?
+            && old["details"]["source_id"] == json!(body.source_id)
+        {
+            forwarded = old["details"]["forwarded"].clone();
+        }
+        tx.commit().await?;
+        if forwarded.is_null() {
+            let Json(source) = crate::inbox_messages::read(
+                State(db.clone()),
+                Path(body.source_id.ok_or_else(invalid)?),
+                headers.clone(),
+                uri.clone(),
+            )
+            .await?;
+            forwarded = crate::mail_forward::snapshot(&source);
+        }
+    }
+    let mut tx = inbox_drafts::begin(db, headers, method, uri).await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("mail:{}", tx.session.id))
+        .execute(tx.connection())
+        .await?;
+    crate::inbox_messages::account(&mut tx, body.account_id).await?;
+    let account:SqlJson<Value>=sqlx::query_scalar("SELECT jsonb_build_object('data_owner',to_jsonb(data_owner),'preferences',preferences) FROM mail_accounts WHERE id=$1").bind(body.account_id).fetch_one(tx.connection()).await?;
+    let old = inbox_drafts::optional(&mut tx, body.id, true).await?;
+    if let Some(row) = &old {
+        if !update
+            || row["state"] == "pending"
+                && body
+                    .revision
+                    .checked_add(1)
+                    .is_some_and(|next| row["revision"] == next)
+        {
+            if !same(row, &body) {
+                return Err(conflict());
+            }
+            let result = inbox_drafts::public(row.clone(), true)?;
+            tx.commit().await?;
+            return Ok(Json(result));
+        }
+        if row["revision"] != body.revision || row["state"] != "pending" {
+            return Err(conflict());
+        }
+        if row["data_owner"] != account.0["data_owner"] {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Dieser Absender gehört nicht zu diesem Entwurf.",
+            ));
+        }
+    } else if update {
+        return Err(ApiError(StatusCode::NOT_FOUND, "Entwurf nicht gefunden."));
+    }
+    let empty = json!({});
+    let old = old.as_ref().unwrap_or(&empty);
+    let mut details = source_headers(&mut tx, old, &body).await?;
+    for id in input.images {
+        let id = id.to_string();
+        if old["details"]["image_types"].get(&id).is_none()
+            || !old["details"]["attachments"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|v| v["id"] == id))
+        {
+            return Err(ApiError(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Bilder im Text müssen zuerst in diesen Entwurf hochgeladen werden.",
+            ));
+        }
+    }
+    for (key, default) in [
+        ("attachments", json!([])),
+        ("attachment_sources", json!({})),
+        ("image_types", json!({})),
+        ("inline_images", json!({})),
+    ] {
+        details.insert(
+            key.into(),
+            old["details"].get(key).cloned().unwrap_or(default),
+        );
+    }
+    details.extend(serde_json::Map::from_iter([
+        ("forwarded".into(), forwarded),
+        ("cc".into(), json!(body.cc)),
+        ("bcc".into(), json!(body.bcc)),
+        ("body_html".into(), json!(body.body_html)),
+        ("recipient_text".into(), json!(body.recipient_text)),
+        ("recipients_valid".into(), json!(input.valid)),
+        (
+            "sender_name".into(),
+            account.0["preferences"]
+                .get("sender_name")
+                .cloned()
+                .unwrap_or_else(|| json!("")),
+        ),
+    ]));
+    if let Some(calendar) = old["details"].get("calendar").filter(|v| !v.is_null()) {
+        if old["account_id"] != body.account_id.to_string() {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Den Einladungsabsender im Kalender neu wählen.",
+            ));
+        }
+        details.insert("calendar".into(), calendar.clone());
+    }
+    let changed: SqlJson<Value> = if update {
+        sqlx::query_scalar("UPDATE mail_drafts SET account_id=$2,recipients=$3,subject=$4,body=$5,details=$6,revision=revision+1,approved_revision=NULL,detail='',expires=now()+interval '24 hours' WHERE id=$1 RETURNING to_jsonb(mail_drafts)")
+            .bind(body.id).bind(body.account_id).bind(SqlJson(json!(body.recipients))).bind(body.subject).bind(body.body).bind(SqlJson(Value::Object(details))).fetch_one(tx.connection()).await?
+    } else {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM mail_drafts WHERE created>now()-interval '1 day'",
+        )
+        .fetch_one(tx.connection())
+        .await?;
+        if count >= 100 {
+            return Err(ApiError(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Maximal 100 Entwürfe pro Tag.",
+            ));
+        }
+        sqlx::query_scalar("INSERT INTO mail_drafts(id,user_id,data_owner,account_id,recipients,subject,body,details) SELECT $1,lumen_uid(),a.data_owner,a.id,$3,$4,$5,$6 FROM mail_accounts a WHERE a.id=$2 ON CONFLICT DO NOTHING RETURNING to_jsonb(mail_drafts)")
+            .bind(body.id).bind(body.account_id).bind(SqlJson(json!(body.recipients))).bind(body.subject).bind(body.body).bind(SqlJson(Value::Object(details))).fetch_optional(tx.connection()).await?.ok_or_else(conflict)?
+    };
+    let result = inbox_drafts::public(changed.0, true)?;
+    tx.commit().await?;
+    Ok(Json(result))
+}

@@ -465,11 +465,15 @@ pub fn router(database: Database) -> Router {
         )
         .route(
             "/api/inbox/drafts",
-            get(crate::inbox_drafts::list).head(not_allowed),
+            get(crate::inbox_drafts::list)
+                .post(crate::inbox_draft_write::create)
+                .head(not_allowed),
         )
         .route(
             "/api/inbox/drafts/{identity}",
-            get(crate::inbox_drafts::read).head(not_allowed),
+            get(crate::inbox_drafts::read)
+                .put(crate::inbox_draft_write::edit)
+                .head(not_allowed),
         )
         .route(
             "/api/inbox/drafts/{identity}/decline",

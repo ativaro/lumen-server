@@ -326,7 +326,7 @@ pub(crate) async fn perform(
     output["effect"]["kind"] = json!("mail_action");
     Ok(output)
 }
-fn valid_message_id(value: &str) -> bool {
+pub(crate) fn valid_message_id(value: &str) -> bool {
     value.len() <= 902
         && value.starts_with('<')
         && value.ends_with('>')

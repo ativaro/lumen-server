@@ -28,6 +28,16 @@ pub(crate) async fn reference(
     id: Uuid,
     write: bool,
 ) -> Result<Value, ApiError> {
+    let row = stored_reference(tx, id, write).await?;
+    crate::inbox_sync::valid_reference(tx, id).await?;
+    Ok(row)
+}
+
+pub(crate) async fn stored_reference(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    write: bool,
+) -> Result<Value, ApiError> {
     let selected: Option<Uuid> =
         sqlx::query_scalar("SELECT account_id FROM inbox_message_states WHERE id=$1")
             .bind(id)
@@ -54,7 +64,6 @@ pub(crate) async fn reference(
             StatusCode::NOT_FOUND,
             "Originalnachricht nicht gefunden.",
         ))?;
-    crate::inbox_sync::valid_reference(tx, id).await?;
     Ok(row.0)
 }
 pub(crate) fn metadata(row: Value) -> Result<Value, ApiError> {
