@@ -23,9 +23,9 @@ const CHANGED: ApiError = ApiError(
 #[serde(deny_unknown_fields)]
 pub(crate) struct Contact {
     #[serde(skip_serializing)]
-    id: Uuid,
+    pub(crate) id: Uuid,
     #[serde(default, skip_serializing)]
-    revision: i32,
+    pub(crate) revision: i32,
     name: String,
     #[serde(default)]
     email: String,
@@ -84,12 +84,16 @@ async fn begin(
 ) -> Result<RequestTransaction, ApiError> {
     let mut tx = crate::inbox_preferences::begin(db, headers, method).await?;
     if method != Method::GET {
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-            .bind(format!("inbox-organize:{}", tx.session.id))
-            .execute(tx.connection())
-            .await?;
+        write_lock(&mut tx).await?;
     }
     Ok(tx)
+}
+pub(crate) async fn write_lock(tx: &mut RequestTransaction) -> Result<(), ApiError> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("inbox-organize:{}", tx.session.id))
+        .execute(tx.connection())
+        .await?;
+    Ok(())
 }
 pub(crate) async fn row(
     tx: &mut RequestTransaction,
@@ -128,7 +132,21 @@ pub(crate) async fn list(
         None,
     )?;
     let mut tx = begin(&db, &headers, &Method::GET).await?;
-    let anchor: Option<String> = if let Some(id) = input.after {
+    let value = list_in(&mut tx, input.search, input.after, favorite, trash).await?;
+    tx.commit().await?;
+    Ok(Json(value))
+}
+pub(crate) async fn list_in(
+    tx: &mut RequestTransaction,
+    search: String,
+    after: Option<Uuid>,
+    favorite: bool,
+    trash: bool,
+) -> Result<Value, ApiError> {
+    if search.chars().count() > 300 {
+        return Err(invalid());
+    }
+    let anchor: Option<String> = if let Some(id) = after {
         Some(
             sqlx::query_scalar::<_, String>(
                 "SELECT lower(payload->>'name') FROM inbox_contacts WHERE id=$1",
@@ -145,7 +163,7 @@ pub(crate) async fn list(
         None
     };
     let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'revision',revision,'payload',payload) FROM inbox_contacts WHERE coalesce((payload->>'trashed')::boolean,false)=$1 AND (NOT $2 OR (payload->>'favorite')::boolean) AND ($3::uuid IS NULL OR (lower(payload->>'name'),id)>($4,$3)) AND strpos(lower(concat_ws(' ',payload->>'name',payload->>'email',payload->>'organization',payload->>'phone')),lower($5))>0 ORDER BY lower(payload->>'name'),id LIMIT 201")
-        .bind(trash).bind(favorite).bind(input.after).bind(anchor).bind(input.search).fetch_all(tx.connection()).await?;
+        .bind(trash).bind(favorite).bind(after).bind(anchor).bind(search).fetch_all(tx.connection()).await?;
     let next = if rows.len() > 200 {
         rows[199].0["id"].clone()
     } else {
@@ -156,8 +174,7 @@ pub(crate) async fn list(
         .take(200)
         .map(record)
         .collect::<Result<Vec<_>, _>>()?;
-    tx.commit().await?;
-    Ok(Json(json!({"items":items,"next":next})))
+    Ok(json!({"items":items,"next":next}))
 }
 pub(crate) async fn read(
     State(db): State<Database>,
@@ -229,8 +246,14 @@ async fn write(
     target: Option<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
     let method = request.method().clone();
-    let (headers, value, slot) =
-        crate::notes::input(&db, request, 128 * 1024, Some(Scope::Area("inbox")), "inbox").await?;
+    let (headers, value, slot) = crate::notes::input(
+        &db,
+        request,
+        128 * 1024,
+        Some(Scope::Area("inbox")),
+        "inbox",
+    )
+    .await?;
     let body: Contact = serde_json::from_value(value).map_err(|_| invalid())?;
     crate::telemetry::owned_request(async move {
         let _slot = slot;
@@ -273,18 +296,29 @@ async fn archive(
         return Err(invalid());
     }
     let mut tx = begin(&db, &headers, &method).await?;
-    let old = record(row(&mut tx, id).await?.ok_or(MISSING)?)?;
+    let value = archive_in(&mut tx, id, revision, trashed).await?;
+    tx.commit().await?;
+    Ok(value)
+}
+pub(crate) async fn archive_in(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    revision: i32,
+    trashed: bool,
+) -> Result<Value, ApiError> {
+    if revision < 1 {
+        return Err(invalid());
+    }
+    let old = record(row(tx, id).await?.ok_or(MISSING)?)?;
     if old["revision"] != revision {
         return Err(CHANGED);
     }
     if old["trashed"].as_bool().unwrap_or(false) == trashed {
-        tx.commit().await?;
         return Ok(old);
     }
     let value: SqlJson<Value> = sqlx::query_scalar("UPDATE inbox_contacts SET payload=jsonb_set(payload,'{trashed}',$2),revision=revision+1,updated=now() WHERE id=$1 RETURNING jsonb_build_object('id',id,'revision',revision,'payload',payload)")
         .bind(id).bind(SqlJson(json!(trashed))).fetch_one(tx.connection()).await?;
     let value = record(value)?;
-    tx.commit().await?;
     Ok(value)
 }
 pub(crate) async fn remove(

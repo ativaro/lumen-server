@@ -2222,7 +2222,7 @@
       "private": true,
       "writes": true,
       "external": false,
-      "native": false,
+      "native": true,
       "description": "Move an explicitly selected contact to the recoverable Lumen trash, or restore it with trash=false, only when requested. Read its current revision first. Never permanently deletes a contact or changes provider contacts.",
       "inputSchema": {
         "additionalProperties": false,
@@ -2256,7 +2256,7 @@
       "private": true,
       "writes": true,
       "external": false,
-      "native": false,
+      "native": true,
       "description": "Create or update a personal Lumen contact when the user asks. For a new contact use a fresh UUID and revision 0; retry with the same ID. Read the exact existing record/revision first for edits and preserve unchanged fields. Never infer consent from contact notes or write to Google. This does not send a message.",
       "inputSchema": {
         "$defs": {
@@ -2341,7 +2341,7 @@
       "private": true,
       "writes": false,
       "external": false,
-      "native": false,
+      "native": true,
       "description": "Search the user's private address book. Follow next with after. Trash is only for explicitly finding/restoring removed contacts. Returns exact IDs/revisions. Provider contacts and correspondence can be found with lumen_inbox_recipients. Never invent contact details.",
       "inputSchema": {
         "additionalProperties": false,
@@ -2769,7 +2769,7 @@
       "private": true,
       "writes": false,
       "external": false,
-      "native": false,
+      "native": true,
       "description": "Find actual recipient addresses/groups from private contacts, known correspondence and the optional previously consented provider cache. Groups return individual emails for review; this neither requests provider consent nor sends anything. Do not invent addresses.",
       "inputSchema": {
         "additionalProperties": false,

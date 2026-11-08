@@ -1,10 +1,9 @@
 from uuid import UUID,uuid4
 import pytest
 from fastapi import HTTPException
-from server import assistant_tools as tools
 from server.db import connection
 from test_auth import account
-from test_assistant_tools import task_for
+from rust_tool_fixture import drive_tools as drive_tools, invoke, running
 
 pytestmark=pytest.mark.usefixtures('isolated_database')
 
@@ -32,18 +31,18 @@ def test_contacts_are_sorted_and_trashed_without_losing_content():
     with connection(user['id']) as db:assert db.execute('SELECT count(*) n FROM inbox_contacts').fetchone()['n']==2
 
 
-def test_contact_tools_reuse_the_same_private_record_and_revision():
-    client,user=account();other,stranger=account();task=task_for(user);contact=person()
-    created=tools.invoke(task,'lumen_inbox_contact_save',{'contact':contact},uuid4())
+def test_contact_tools_reuse_the_same_private_record_and_revision(drive_tools):
+    client,user=account();other,stranger=account();task=running(client,user);contact=person()
+    created=invoke(task,'lumen_inbox_contact_save',{'contact':contact})
     assert client.get('/api/inbox/contacts/'+created['id']).json()['name']==contact['name']
-    found=tools.invoke(task,'lumen_inbox_contacts',{'search':'Mara'},uuid4())
+    found=invoke(task,'lumen_inbox_contacts',{'search':'Mara'})
     assert found['items'][0]['id']==created['id']
     updated={k:v for k,v in created.items() if k!='url'};updated.update(name='Mara Updated',favorite=True)
-    result=tools.invoke(task,'lumen_inbox_contact_save',{'contact':updated},uuid4())
+    result=invoke(task,'lumen_inbox_contact_save',{'contact':updated})
     assert result['revision']==2
-    with pytest.raises(HTTPException):tools.invoke(task,'lumen_inbox_contact_save',{'contact':updated},uuid4())
-    with pytest.raises(HTTPException):tools.invoke(task_for(stranger),'lumen_inbox_contact_archive',{'contact_id':created['id'],'revision':2},uuid4())
-    archived=tools.invoke(task,'lumen_inbox_contact_archive',{'contact_id':created['id'],'revision':2},uuid4())
+    with pytest.raises(HTTPException):invoke(task,'lumen_inbox_contact_save',{'contact':updated})
+    with pytest.raises(HTTPException):invoke(running(other,stranger),'lumen_inbox_contact_archive',{'contact_id':created['id'],'revision':2})
+    archived=invoke(task,'lumen_inbox_contact_archive',{'contact_id':created['id'],'revision':2})
     assert archived['trashed'] and not client.get('/api/inbox/contacts?favorite=true').json()['items']
     assert not any(r['email']==contact['email'] for r in client.get('/api/inbox/recipients?query=mara').json())
 
@@ -85,9 +84,12 @@ def test_contact_pagination_keeps_name_order_and_private_cursor():
     assert other.get('/api/inbox/contacts',params={'after':first['next']}).status_code==409
 
 
-def test_contact_mcp_tools_use_the_same_records():
+def test_contact_mcp_tools_use_the_same_records(drive_tools):
     from server import mcp
-    client,user=account();token=mcp.caller.set(user)
+    from server.devices import token_user
+    client,user=account()
+    device=client.post('/api/devices',json={'name':'Contact test','capabilities':['inbox']}).json()
+    token=mcp.caller.set(token_user(device['token']))
     try:
         item=mcp.lumen_inbox_contact_save(person())
         assert mcp.lumen_inbox_contacts(search='Mara')['items'][0]['id']==item['id']

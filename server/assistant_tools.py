@@ -948,30 +948,21 @@ def lumen_inbox_thread(task, user, call_id, message_id: UUID):
 @tool()
 def lumen_inbox_contacts(task,user,call_id,search: Query="",after:UUID|None=None,favorite:bool=False,trash:bool=False):
     """Search the user's private address book. Follow next with after. Trash is only for explicitly finding/restoring removed contacts. Returns exact IDs/revisions. Provider contacts and correspondence can be found with lumen_inbox_recipients. Never invent contact details."""
-    from .inbox_organization import contacts
-    return contacts(search,after,user,favorite,trash)
 
 
 @tool()
 def lumen_inbox_contact_save(task,user,call_id,contact:Contact):
     """Create or update a personal Lumen contact when the user asks. For a new contact use a fresh UUID and revision 0; retry with the same ID. Read the exact existing record/revision first for edits and preserve unchanged fields. Never infer consent from contact notes or write to Google. This does not send a message."""
-    from .inbox_organization import create_contact,edit_contact
-    row=edit_contact(contact.id,contact,user) if contact.revision else create_contact(contact,user)
-    return {**row,'url':'/?app=inbox&contact='+str(row['id'])}
 
 
 @tool()
 def lumen_inbox_contact_archive(task,user,call_id,contact_id:UUID,revision:Annotated[int,Field(ge=1)],trash:bool=True):
     """Move an explicitly selected contact to the recoverable Lumen trash, or restore it with trash=false, only when requested. Read its current revision first. Never permanently deletes a contact or changes provider contacts."""
-    from .inbox_organization import archive_contact
-    return archive_contact(contact_id,revision,user,trash)
 
 
 @tool()
 def lumen_inbox_recipients(task, user, call_id, query: Query = ""):
     """Find actual recipient addresses/groups from private contacts, known correspondence and the optional previously consented provider cache. Groups return individual emails for review; this neither requests provider consent nor sends anything. Do not invent addresses."""
-    from .inbox_organization import recipients
-    return recipients(query=query, user=user)
 
 
 @tool()

@@ -83,8 +83,16 @@ pub(crate) async fn suggest(
     uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
     crate::api::reject_retired_scope(&uri)?;
-    let (needle, pattern) = needle(input)?;
     let mut tx = crate::inbox_preferences::begin(&db, &headers, &Method::GET).await?;
+    let value = suggest_in(&mut tx, input.query).await?;
+    tx.commit().await?;
+    Ok(Json(value))
+}
+pub(crate) async fn suggest_in(
+    tx: &mut crate::access::RequestTransaction,
+    query: String,
+) -> Result<Value, ApiError> {
+    let (needle, pattern) = needle(Search { query })?;
     let mut contacts:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT payload FROM inbox_contacts WHERE NOT coalesce((payload->>'trashed')::boolean,false) AND concat_ws(' ',payload->>'name',payload->>'email') ILIKE $1 ORDER BY (payload->>'favorite')::boolean DESC,updated DESC,id LIMIT 30").bind(&pattern).fetch_all(tx.connection()).await?;
     contacts.extend(sqlx::query_scalar::<_,SqlJson<Value>>("SELECT c.payload FROM inbox_provider_contacts c JOIN inbox_contact_sources s ON s.account_id=c.account_id AND s.complete_id=c.scan_id JOIN mail_accounts a ON a.id=c.account_id AND NOT a.revoked WHERE concat_ws(' ',c.payload->>'name',c.payload->>'email') ILIKE $1 ORDER BY c.payload->>'name',c.id LIMIT 30").bind(&pattern).fetch_all(tx.connection()).await?);
     let own: HashSet<String> =
@@ -178,8 +186,7 @@ pub(crate) async fn suggest(
             .map(|item| json!({"name":item.name,"email":item.email,"source":item.source})),
     );
     groups.truncate(10);
-    tx.commit().await?;
-    Ok(Json(json!(groups)))
+    Ok(json!(groups))
 }
 
 pub(crate) async fn discovered(

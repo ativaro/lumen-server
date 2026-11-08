@@ -42,6 +42,8 @@ impl Database {
             matches!(
                 name.as_str(),
                 "lumen_project_task_update"
+                    | "lumen_inbox_contact_save"
+                    | "lumen_inbox_contact_archive"
                     | "lumen_inbox_calendar_propose"
                     | "lumen_inbox_calendar_edit"
                     | "lumen_calendar_propose"
@@ -61,6 +63,8 @@ impl Database {
             matches!(
                 name.as_str(),
                 "lumen_tasks_list"
+                    | "lumen_inbox_contacts"
+                    | "lumen_inbox_recipients"
                     | "lumen_inbox_calendars"
                     | "lumen_calendar_accounts"
                     | "lumen_calendars_list"
@@ -122,6 +126,10 @@ impl Database {
             !matches!(
                 name.as_str(),
                 "lumen_inbox_calendars"
+                    | "lumen_inbox_contacts"
+                    | "lumen_inbox_recipients"
+                    | "lumen_inbox_contact_save"
+                    | "lumen_inbox_contact_archive"
                     | "lumen_calendar_accounts"
                     | "lumen_calendars_list"
                     | "lumen_calendar_events"
@@ -421,7 +429,7 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         "lumen_inbox_draft" | "lumen_inbox_organize" | "lumen_inbox_rule_prepare" => {
             ("inbox", true, &["inbox"])
         }
-        "lumen_inbox_rule_templates" => ("inbox", true, &["inbox"]),
+        "lumen_inbox_rule_templates" | "lumen_inbox_contacts" | "lumen_inbox_recipients" | "lumen_inbox_contact_save" | "lumen_inbox_contact_archive" => ("inbox", true, &["inbox"]),
         "lumen_inbox_calendars"
         | "lumen_calendar_accounts"
         | "lumen_calendars_list"

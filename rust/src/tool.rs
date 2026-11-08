@@ -178,6 +178,9 @@ async fn execute_with(
         ));
     }
     let result = match call.name.as_str() {
+        "lumen_inbox_contacts" | "lumen_inbox_contact_save" | "lumen_inbox_contact_archive" | "lumen_inbox_recipients" => {
+            crate::inbox_contact_tool::execute(&mut call, operation).await?
+        }
         "lumen_inbox_calendars"
         | "lumen_calendar_accounts"
         | "lumen_calendars_list"
