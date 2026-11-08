@@ -439,6 +439,22 @@ async fn artifact(
     tx.retire_photo_marker(&target, id, id).await?;
     Ok(id)
 }
+pub(crate) async fn text_result(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    task: &Value,
+    result: &str,
+) -> Result<Uuid, ApiError> {
+    let directory = tempfile::tempdir().map_err(crate::file_write::io_error)?;
+    let root = open(
+        directory.path(),
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|e| crate::file_write::io_error(e.into()))?;
+    artifact(db, tx, task, result, &root).await
+}
+
 fn cleanup_input(input: &Input, root: &OwnedFd) -> Result<(), ApiError> {
     for name in [
         "thumbnail.webp",

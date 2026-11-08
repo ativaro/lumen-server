@@ -158,8 +158,8 @@ pub(crate) async fn transfer(
             .parse::<Uuid>()
             .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "Ungültiges Zielgerät."))?;
         sqlx::query("RESET ROLE").execute(tx.connection()).await?;
-        let caps:Option<Vec<String>>=sqlx::query_scalar("SELECT capabilities FROM devices WHERE id=$1 AND user_id=$2 AND NOT revoked AND ARRAY['tasks','desktop']::text[] <@ capabilities FOR SHARE")
-            .bind(target).bind(actor).fetch_optional(tx.connection()).await?;
+        let caps:Option<Vec<String>>=sqlx::query_scalar("SELECT capabilities FROM devices WHERE id=$1 AND user_id=$2 AND NOT revoked AND ARRAY['tasks','desktop']::text[] <@ capabilities FOR SHARE NOWAIT")
+            .bind(target).bind(actor).fetch_optional(tx.connection()).await.map_err(|e|task_read::policy(e,task_read::DENIED))?;
         sqlx::query("SET LOCAL ROLE lumen_app")
             .execute(tx.connection())
             .await?;

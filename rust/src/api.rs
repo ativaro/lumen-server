@@ -99,6 +99,22 @@ pub fn router(database: Database) -> Router {
             get(crate::task_handoff::history),
         )
         .route(
+            "/bridge/tasks/{id}/handoff",
+            get(crate::task_device::preview),
+        )
+        .route(
+            "/bridge/tasks/{id}/lease",
+            axum::routing::post(crate::task_device::change),
+        )
+        .route(
+            "/bridge/tasks/{id}/paused",
+            axum::routing::post(crate::task_device::change),
+        )
+        .route(
+            "/bridge/tasks/{id}/complete",
+            axum::routing::post(crate::task_device::change),
+        )
+        .route(
             "/api/tasks/{id}/pause",
             axum::routing::post(crate::task_control::change),
         )

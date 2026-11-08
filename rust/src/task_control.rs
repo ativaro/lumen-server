@@ -173,6 +173,28 @@ pub(crate) async fn original(
     origin: &str,
     executing: bool,
 ) -> Result<(), ApiError> {
+    if executing
+        && let Some(device) = task["tool_device_id"]
+            .as_str()
+            .and_then(|v| v.parse::<Uuid>().ok())
+    {
+        // Bearer requests already hold their device row; do not wait in the opposite order.
+        sqlx::query("RESET ROLE").execute(tx.connection()).await?;
+        let active: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM devices WHERE id=$1 AND user_id=$2 AND NOT revoked FOR SHARE NOWAIT",
+        )
+        .bind(device)
+        .bind(tx.session.id)
+        .fetch_optional(tx.connection())
+        .await
+        .map_err(|e| task_read::policy(e, task_read::DENIED))?;
+        sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(tx.connection())
+            .await?;
+        if active.is_none() {
+            return Err(denied());
+        }
+    }
     if inbox(db, tx, task, executing).await? || inbox_analysis(tx, task, executing).await? {
         return Ok(());
     }

@@ -88,3 +88,13 @@ def test_native_handoff_obeys_revoked_reference_but_retains_authorized_copy(rust
     owner.patch('/api/documents/'+note['id'],json={**note,'ai_allowed':False}).raise_for_status()
     result=rust_server.post('/api/tasks/'+task['id']+'/handoff',headers=auth(owner),json=transfer(task,device['id']))
     assert result.status_code==(403 if mode=='reference' else 200),result.text
+
+
+def test_native_handoff_to_busy_receiver_does_not_deadlock(rust_server):
+    owner,_=account()
+    device,task=example(owner)
+    with connection() as held:
+        held.execute('SELECT id FROM devices WHERE id=%s FOR UPDATE',(device['id'],))
+        response=rust_server.post('/api/tasks/'+task['id']+'/handoff',headers=auth(owner),json=transfer(task,device['id']),timeout=1)
+        assert response.status_code==503,response.text
+    assert owner.get('/api/tasks/'+task['id']).json()['state']=='completed'

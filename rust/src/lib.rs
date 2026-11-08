@@ -125,6 +125,7 @@ mod task_access;
 mod task_api;
 mod task_control;
 mod task_create;
+mod task_device;
 mod task_handoff;
 mod task_library;
 mod task_read;
