@@ -233,3 +233,136 @@ def test_mcp_catalogue_does_not_trust_a_cached_caller(peer, rust_server, fault):
     assert denied.value.status_code in (401, 403)
     assert cfg["title"] not in str(denied.value.detail)
     assert not peer.get("metadata_requests")
+
+
+def mcp_request(owner, service_id, request_id, operation="change", body=None):
+    from server import mcp
+    from server.devices import token_user
+    device = owner.post("/api/devices", json={"name": "MCP service request", "capabilities": ["services"]}).json()
+    marker = mcp.caller.set(token_user(device["token"]))
+    try:
+        return mcp.lumen_service_call(service_id, operation, request_id, body), device
+    finally:
+        mcp.caller.reset(marker)
+
+
+def test_mcp_get_uses_native_unlock_and_current_transport_only_once(peer, rust_server):
+    from test_rust_api import auth
+    owner, _, cfg = service(peer, rust_server)
+    peer["oauth"] = True
+    cfg["operations"][1]["path"] = "/.well-known/oauth-protected-resource"
+    rust_server.post("/api/services", headers=auth(owner), json={**cfg, "revision": 1}).raise_for_status()
+    identity = str(uuid4())
+    first, _ = mcp_request(owner, cfg["id"], identity, "status")
+    assert first["state"] == "completed" and first["status_code"] == 200
+    assert first["result"]["resource"] == peer["origin"] + "/mcp"
+    repeated, _ = mcp_request(owner, cfg["id"], identity, "status")
+    assert repeated == first
+    assert peer["metadata_requests"] == ["/.well-known/oauth-protected-resource"]
+
+
+def test_concurrent_mcp_and_ui_read_share_one_reservation(peer, rust_server):
+    from concurrent.futures import ThreadPoolExecutor
+    from test_rust_api import auth
+    owner, _, cfg = service(peer, rust_server)
+    peer["oauth"] = True
+    cfg["operations"][1]["path"] = "/.well-known/oauth-protected-resource"
+    rust_server.post("/api/services", headers=auth(owner), json={**cfg, "revision": 1}).raise_for_status()
+    identity = str(uuid4())
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        mcp = pool.submit(mcp_request, owner, cfg["id"], identity, "status")
+        ui = pool.submit(rust_server.post, "/api/services/" + cfg["id"] + "/calls", headers=auth(owner),
+                         json={"id": identity, "operation": "status"})
+        response = ui.result(timeout=5)
+        assert response.status_code == 200, response.text
+        states = [response.json()["state"], mcp.result(timeout=5)[0]["state"]]
+    assert "completed" in states and set(states) <= {"pending", "executing", "completed"}
+    assert mcp_request(owner, cfg["id"], identity, "status")[0]["state"] == "completed"
+    assert peer["metadata_requests"] == ["/.well-known/oauth-protected-resource"]
+
+
+def test_mcp_write_waits_for_native_confirmation_without_a_parallel_sender(peer, rust_server):
+    from test_rust_api import auth
+    owner, _, cfg = service(peer, rust_server)
+    identity = str(uuid4())
+    pending, _ = mcp_request(owner, cfg["id"], identity, body={"value": 26})
+    assert pending["state"] == "pending" and not peer.get("service_writes")
+    response = rust_server.post("/api/services/calls/" + identity + "/approve", headers=auth(owner))
+    assert response.status_code == 200, response.text
+    assert response.json()["state"] == "completed"
+    repeated, _ = mcp_request(owner, cfg["id"], identity, body={"value": 26})
+    assert repeated["state"] == "completed" and peer["service_writes"] == [{"value": 26}]
+
+
+@pytest.mark.parametrize("fault", ["missing_hash", "wrong_hash", "changed_body", "mixed_authority", "payload_owner", "unknown_call_field", "oversize"])
+def test_mcp_proposal_binds_exact_body_and_cannot_replace_authority(peer, rust_server, fault):
+    import hashlib
+    owner, user, cfg = service(peer, rust_server)
+    device = owner.post("/api/devices", json={"name": "Signed service request", "capabilities": ["services"]}).json()
+    identity = str(uuid4())
+    payload = {"service_id": cfg["id"], "call": {"id": identity, "operation": "change", "body": {"value": 27}}}
+    if fault == "payload_owner":
+        payload["data_owner"] = str(user["data_owner"])
+    elif fault == "unknown_call_field":
+        payload["call"]["task_id"] = str(uuid4())
+    body = json.dumps(payload).encode()
+    if fault == "oversize":
+        body += b" " * 65536
+    ticket = dict(purpose="service-job", operation="mcp-propose", device=device["id"], content_sha256=hashlib.sha256(body).hexdigest())
+    if fault == "missing_hash":
+        ticket.pop("content_sha256")
+    elif fault == "wrong_hash":
+        ticket["content_sha256"] = "0" * 64
+    elif fault == "changed_body":
+        body += b" "
+    elif fault == "mixed_authority":
+        ticket.update(task=str(uuid4()), generation=1)
+    token = service_cipher().encrypt(json.dumps(ticket).encode()).decode()
+    response = rust_server.post(PATH, content=body, headers={"Authorization": "Bearer " + token})
+    assert response.status_code == 403, response.text
+    with connection(user["id"]) as db:
+        assert not db.execute("SELECT 1 FROM service_calls WHERE id=%s", (identity,)).fetchone()
+    assert not peer.get("metadata_requests") and not peer.get("service_writes")
+
+
+@pytest.mark.parametrize("fault", ["revoke", "capability", "inactive"])
+def test_mcp_proposal_rechecks_cached_caller_before_reservation(peer, rust_server, fault):
+    from fastapi import HTTPException
+    from server import mcp
+    from server.devices import token_user
+    owner, user, cfg = service(peer, rust_server)
+    _, device = mcp_request(owner, cfg["id"], str(uuid4()))
+    cached = token_user(device["token"])
+    if fault == "revoke":
+        owner.delete("/api/devices/" + device["id"]).raise_for_status()
+    elif fault == "capability":
+        owner.put("/api/devices/" + device["id"] + "/permissions", json={"capabilities": ["tasks"]}).raise_for_status()
+    else:
+        with connection() as db:
+            db.execute("UPDATE users SET active=false WHERE id=%s", (user["id"],))
+    identity = str(uuid4())
+    marker = mcp.caller.set(cached)
+    try:
+        with pytest.raises(HTTPException) as denied:
+            mcp.lumen_service_call(cfg["id"], "change", identity, {"value": 28})
+    finally:
+        mcp.caller.reset(marker)
+    assert denied.value.status_code in (401, 403)
+    with connection() as db:
+        assert not db.execute("SELECT 1 FROM service_calls WHERE id=%s", (identity,)).fetchone()
+    assert not peer.get("metadata_requests") and not peer.get("service_writes")
+
+
+def test_mcp_cannot_read_task_receipt_without_task_permission(peer, rust_server):
+    from fastapi import HTTPException
+    from test_rust_service_decisions import prepared
+    owner, _, cfg, task, call, _, _ = prepared(peer)
+    with connection() as db:
+        db.execute("UPDATE service_calls SET state='completed',result=%s WHERE id=%s", (Jsonb({"private": "Task result"}), call["id"]))
+        db.execute("UPDATE tasks SET state='completed' WHERE id=%s", (task["id"],))
+    for body in ({"value": 7}, {"value": 8}):
+        with pytest.raises(HTTPException) as denied:
+            mcp_request(owner, cfg["id"], str(call["id"]), body=body)
+        assert denied.value.status_code == 403
+        assert "Task result" not in str(denied.value.detail)
+    assert not peer.get("service_writes")

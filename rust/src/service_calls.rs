@@ -15,6 +15,25 @@ use sqlx::types::Json as SqlJson;
 use std::collections::HashMap;
 use uuid::Uuid;
 
+#[derive(Clone)]
+pub(crate) enum Caller {
+    Http(HeaderMap, Uri),
+    Mcp(Uuid),
+}
+impl Caller {
+    async fn begin(&self, db: &Database) -> Result<RequestTransaction, ApiError> {
+        match self {
+            Self::Http(headers, uri) => {
+                service_access::begin(db, headers, &Method::POST, uri).await
+            }
+            Self::Mcp(device) => Ok(db
+                .reader_tool(*device, "lumen_service_call".into(), json!({}), true)
+                .await?
+                .request),
+        }
+    }
+}
+
 fn changed() -> ApiError {
     ApiError(
         StatusCode::CONFLICT,
@@ -140,13 +159,12 @@ fn operation<'a>(cfg: &'a Value, call: &Value) -> Result<&'a Value, ApiError> {
 
 pub(crate) async fn execute(
     db: Database,
-    headers: HeaderMap,
-    uri: Uri,
+    caller: Caller,
     id: Uuid,
     read_only: bool,
 ) -> Result<Value, ApiError> {
     crate::telemetry::owned_request(async move {
-        let mut tx = service_access::begin(&db, &headers, &Method::POST, &uri).await?;
+        let mut tx = caller.begin(&db).await?;
         let initial = owned(&mut tx, id).await?;
         let cfg = authorize(&db, &mut tx, &initial, "pending").await?;
         let read = operation(&cfg, &initial)?["method"] == "GET";
@@ -168,7 +186,7 @@ pub(crate) async fn execute(
             .await?;
         tx.commit().await?;
         let outcome = async {
-            let mut tx = service_access::begin(&db, &headers, &Method::POST, &uri).await?;
+            let mut tx = caller.begin(&db).await?;
             let current = owned(&mut tx, id).await?;
             let cfg = authorize(&db, &mut tx, &current, "executing").await?;
             sqlx::query("SET LOCAL idle_in_transaction_session_timeout='30s'")
@@ -196,10 +214,7 @@ pub(crate) async fn execute(
         let result = db
             .settle_service_call(actor, id, task, state, status, result)
             .await?;
-        service_access::begin(&db, &headers, &Method::POST, &uri)
-            .await?
-            .commit()
-            .await?;
+        caller.begin(&db).await?.commit().await?;
         Ok(service_decision::public(result))
     })
     .await
@@ -207,7 +222,7 @@ pub(crate) async fn execute(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Call {
+pub(crate) struct Call {
     id: Uuid,
     operation: String,
     #[serde(default)]
@@ -228,6 +243,17 @@ pub(crate) async fn propose(
     )
     .await?;
     let body: Call = serde_json::from_value(value).map_err(|_| invalid())?;
+    Ok(Json(
+        propose_as(db, Caller::Http(headers, uri), id, body, _slot).await?,
+    ))
+}
+pub(crate) async fn propose_as(
+    db: Database,
+    caller: Caller,
+    id: Uuid,
+    body: Call,
+    slot: tokio::sync::SemaphorePermit<'static>,
+) -> Result<Value, ApiError> {
     if body.operation.chars().count() > 60 {
         return Err(invalid());
     }
@@ -237,7 +263,7 @@ pub(crate) async fn propose(
             "Maximal 32 KB pro Dienstanfrage.",
         ));
     }
-    let mut tx = service_access::begin(&db, &headers, &Method::POST, &uri).await?;
+    let mut tx = caller.begin(&db).await?;
     let (_, cfg) = service_access::owned(&mut tx, id).await?;
     let op = operation(&cfg, &json!({"operation":body.operation}))?;
     let read = op["method"] == "GET";
@@ -266,7 +292,7 @@ pub(crate) async fn propose(
             return Err(changed());
         }
         tx.commit().await?;
-        return Ok(Json(service_decision::public(previous.0)));
+        return Ok(service_decision::public(previous.0));
     }
     let count:i64=sqlx::query_scalar("SELECT count(*) FROM service_calls WHERE user_id=lumen_uid() AND created>now()-interval '1 hour'").fetch_one(tx.connection()).await?;
     if count >= 100 {
@@ -278,11 +304,11 @@ pub(crate) async fn propose(
     let proposal:SqlJson<Value>=sqlx::query_scalar("INSERT INTO service_calls(id,service_id,user_id,data_owner,service_revision,operation,body) SELECT $1,id,user_id,data_owner,revision,$3,$4 FROM service_access WHERE id=$2 AND user_id=lumen_uid() AND NOT revoked ON CONFLICT DO NOTHING RETURNING to_jsonb(service_calls)")
         .bind(body.id).bind(id).bind(body.operation).bind(SqlJson(body.body)).fetch_optional(tx.connection()).await?.ok_or_else(changed)?;
     tx.commit().await?;
-    drop(_slot);
+    drop(slot);
     if read {
-        Ok(Json(execute(db, headers, uri, body.id, true).await?))
+        execute(db, caller, body.id, true).await
     } else {
-        Ok(Json(service_decision::public(proposal.0)))
+        Ok(service_decision::public(proposal.0))
     }
 }
 pub(crate) async fn approve(
@@ -291,7 +317,9 @@ pub(crate) async fn approve(
     headers: HeaderMap,
     uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    Ok(Json(execute(db, headers, uri, id, false).await?))
+    Ok(Json(
+        execute(db, Caller::Http(headers, uri), id, false).await?,
+    ))
 }
 pub(crate) async fn decline(
     State(db): State<Database>,

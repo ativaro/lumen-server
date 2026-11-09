@@ -490,13 +490,13 @@ def lumen_service_catalogue() -> list:
 def lumen_service_call(service_id: str, operation: str, request_id: str, body: dict | None = None) -> dict:
     """Call a fixed delegated operation. GET reads; writes only create an immutable browser approval. Reuse request_id on transport retries; never replay uncertain actions."""
     from .devices import require
-    from .service_access import propose, Call
+    from .rust_tools import _run
 
     user = caller.get()
     require(user, "services")
-    return jsonable_encoder(
-        propose(UUID(service_id), Call(id=UUID(request_id), operation=operation, body=body or {}), user)
-    )
+    return _run('services', dict(operation='mcp-propose', device=str(user['device_id']), request={
+        'service_id': str(UUID(service_id)),
+        'call': {'id': str(UUID(request_id)), 'operation': operation, 'body': body or {}}}), mode='service-jobs')
 
 
 @server.tool()

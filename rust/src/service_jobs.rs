@@ -10,6 +10,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlJson;
 use uuid::Uuid;
 
@@ -27,6 +28,7 @@ struct Mcp {
     purpose: String,
     operation: String,
     device: Uuid,
+    content_sha256: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -126,11 +128,20 @@ pub(crate) async fn internal(
     }
     let input: Input =
         serde_json::from_value(crate::service_config::ticket(token, 60)?).map_err(|_| denied())?;
-    if !axum::body::to_bytes(request.into_body(), 1)
-        .await
-        .map_err(|_| denied())?
-        .is_empty()
-    {
+    let proposing = matches!(&input, Input::Mcp(input) if input.purpose=="service-job" && input.operation=="mcp-propose");
+    let slot = if proposing {
+        Some(crate::notes::work_slot().await?)
+    } else {
+        None
+    };
+    let body = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        axum::body::to_bytes(request.into_body(), if proposing { 65536 } else { 1 }),
+    )
+    .await
+    .map_err(|_| denied())?
+    .map_err(|_| denied())?;
+    if !proposing && !body.is_empty() {
         return Err(denied());
     }
     let value = match input {
@@ -142,7 +153,9 @@ pub(crate) async fn internal(
             catalogue(&db, &input).await?
         }
         Input::Mcp(input)
-            if input.purpose == "service-job" && input.operation == "mcp-catalogue" =>
+            if input.purpose == "service-job"
+                && input.operation == "mcp-catalogue"
+                && input.content_sha256.is_none() =>
         {
             let mut call = db
                 .reader_tool(
@@ -155,6 +168,30 @@ pub(crate) async fn internal(
             let values = crate::service_access::list_values(&mut call.request).await?;
             call.finish().await?;
             json!({"catalogue":values})
+        }
+        Input::Mcp(input) if input.purpose == "service-job" && input.operation == "mcp-propose" => {
+            let digest: String = Sha256::digest(&body)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            if input.content_sha256.as_deref() != Some(digest.as_str()) {
+                return Err(denied());
+            }
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Proposal {
+                service_id: Uuid,
+                call: crate::service_calls::Call,
+            }
+            let proposal: Proposal = serde_json::from_slice(&body).map_err(|_| denied())?;
+            crate::service_calls::propose_as(
+                db,
+                crate::service_calls::Caller::Mcp(input.device),
+                proposal.service_id,
+                proposal.call,
+                slot.ok_or_else(denied)?,
+            )
+            .await?
         }
         _ => return Err(denied()),
     };

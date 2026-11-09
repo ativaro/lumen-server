@@ -111,7 +111,13 @@ def _run(name, invocation, *, mode="tool"):
         import httpx
         path, purpose, timeout = ('routine-job', 'routine-job', 275) if mode == 'routine-jobs' else ('service-job', 'service-job', 40) if mode == 'service-jobs' else ('source-proposal', 'source-proposal', 40)
         payload = None
-        if mode == 'routine-jobs' and invocation.get('operation') in ('complete', 'fail', 'prepare'):
+        if mode == 'service-jobs' and invocation.get('operation') == 'mcp-propose':
+            invocation = dict(invocation)
+            payload = json.dumps(invocation.pop('request'), ensure_ascii=False).encode()
+            if len(payload) > 65536:
+                raise HTTPException(413, 'Die Dienstanfrage ist zu groß.')
+            invocation['content_sha256'] = hashlib.sha256(payload).hexdigest()
+        elif mode == 'routine-jobs' and invocation.get('operation') in ('complete', 'fail', 'prepare'):
             invocation = dict(invocation)
             fields = ('name','arguments') if invocation['operation']=='prepare' else ('result',) if invocation['operation']=='complete' else ('error',)
             payload = json.dumps({field:invocation.pop(field) for field in fields}).encode()
