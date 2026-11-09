@@ -392,21 +392,15 @@ def test_native_sender_with_real_database_and_local_http2(push_api, case):
 
 def run_native(name, **values):
     root = Path(__file__).resolve().parents[1]
+    if os.getenv("LUMEN_TEST_INSTALLED_PHOTOS") == "1":
+        binary = Path(os.environ["LUMEN_TEST_PUSH_BINARY"])
+        assert binary.is_absolute() and binary.is_file()
+        command = [str(binary), "push_background::tests::" + name]
+    else:
+        command = ["cargo", "test", "--locked", "--quiet", "--manifest-path", str(root / "rust/Cargo.toml"),
+                   "--lib", "push_background::tests::" + name, "--"]
     result = subprocess.run(
-        [
-            "cargo",
-            "test",
-            "--locked",
-            "--quiet",
-            "--manifest-path",
-            str(root / "rust/Cargo.toml"),
-            "--lib",
-            "push_background::tests::" + name,
-            "--",
-            "--ignored",
-            "--exact",
-            "--nocapture",
-        ],
+        [*command, "--ignored", "--exact", "--nocapture"],
         env={
             **os.environ,
             "LUMEN_DATABASE_URL": rust_test_database_url(),
