@@ -20,6 +20,7 @@ from test_rust_api import rust_server as rust_server  # noqa: E402
 def native_presence_routes(monkeypatch, request):
     """Existing consumer scenarios use the same native owner as the release proxy."""
     from threading import Lock
+    import re
     import httpx
     from fastapi.testclient import TestClient
 
@@ -28,6 +29,7 @@ def native_presence_routes(monkeypatch, request):
     original = TestClient.request
     native = None
     lock = Lock()
+    services = re.compile(r"^/api/services(/origins|/calls(/[a-fA-F0-9-]+/(approve|decline))?|/[a-fA-F0-9-]+(/unlock|/calls)?)?$")
 
     def route(client, method, url, **kwargs):
         nonlocal native
@@ -36,6 +38,8 @@ def native_presence_routes(monkeypatch, request):
             path in ("/api/routines", "/api/automation-budget", "/api/notifications", "/bridge/notifications", "/api/observations")
             or path.startswith(("/api/routines/", "/api/notifications/", "/bridge/notifications/", "/api/observations/"))
             or path.startswith("/api/projects/") and any(part in path for part in ("/watch", "/suggestions"))
+            or services.fullmatch(path)
+            or path.startswith("/bridge/tasks/") and "/approvals" in path
         )
         if not native_path:
             return original(client, method, url, **kwargs)

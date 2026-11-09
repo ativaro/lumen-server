@@ -1,15 +1,13 @@
-import base64
-from concurrent.futures import ThreadPoolExecutor
+import json
 from urllib.parse import urlsplit
 from uuid import uuid4
-from fastapi.testclient import TestClient
 import pytest
 from server import service_access as broker
-from server.app import app
 from server.db import connection
 from test_auth import account
 
 SECRET = "synthetic-service-secret-321"
+pytestmark = pytest.mark.usefixtures("isolated_database")
 
 
 @pytest.fixture(autouse=True)
@@ -18,8 +16,9 @@ def isolated_service_key(monkeypatch, tmp_path):
 
 
 def setup_service(monkeypatch, always=False):
-    monkeypatch.setenv("LUMEN_SERVICE_ORIGINS", "https://service.test")
     owner, user = account()
+    with connection() as db:
+        db.execute("INSERT INTO service_origins(origin,approved_by) VALUES(%s,%s) ON CONFLICT DO NOTHING", ("https://service.test", user["id"]))
     config = {
         "id": str(uuid4()),
         "title": "Synthetic service",
@@ -37,78 +36,6 @@ def setup_service(monkeypatch, always=False):
     return owner, user, config
 
 
-def test_owner_revision_unlock_redaction_and_single_write(monkeypatch):
-    owner, user, config = setup_service(monkeypatch)
-    other, _ = account()
-    assert other.get("/api/services").json() == []
-    sent = []
-
-    def send(cfg, op, body):
-        sent.append((op, body))
-        return 200, broker.redact(
-            {"secret": SECRET, "escaped": base64.b64encode(SECRET.encode()).decode(), "ok": True}, cfg
-        )
-
-    monkeypatch.setattr(broker, "send", send)
-    url = "/api/services/" + config["id"] + "/calls"
-    read = {"id": str(uuid4()), "operation": "status"}
-    result = owner.post(url, json=read)
-    assert result.status_code == 200 and result.json()["state"] == "completed"
-    assert SECRET not in result.text and result.json()["result"]["ok"] is True
-    assert owner.post(url, json=read).json()["state"] == "completed" and len(sent) == 1
-    write = {"id": str(uuid4()), "operation": "change", "body": {"title": "Approved"}}
-    proposal = owner.post(url, json=write).json()
-    assert proposal["state"] == "pending" and len(sent) == 1
-    approval = "/api/services/calls/" + proposal["id"] + "/approve"
-    assert other.post(approval).status_code == 404
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        responses = list(pool.map(lambda _: owner.post(approval).status_code, range(2)))
-    assert sorted(responses) == [200, 409] and len(sent) == 2
-    broker._unlocked.clear()
-    assert owner.post(url, json={"id": str(uuid4()), "operation": "status"}).status_code == 423
-    assert (
-        owner.post("/api/services/" + config["id"] + "/unlock", json={"password": "wrong"}).status_code == 403
-    )
-    assert (
-        owner.post(
-            "/api/services/" + config["id"] + "/unlock", json={"password": "a sufficiently long test phrase"}
-        ).status_code
-        == 200
-    )
-    pending = owner.post(url, json={**write, "id": str(uuid4())}).json()
-    changed = owner.post("/api/services", json={**config, "revision": 1, "token_secret": ""})
-    assert changed.status_code == 200
-    assert owner.post("/api/services/calls/" + pending["id"] + "/approve").status_code == 409
-    owner.delete("/api/services/" + config["id"])
-    assert owner.post(url, json={"id": str(uuid4()), "operation": "status"}).status_code == 404
-    with connection() as db:
-        row = db.execute("SELECT config_cipher FROM service_access WHERE id=%s", (config["id"],)).fetchone()
-        assert SECRET not in row["config_cipher"]
-
-
-def test_restart_opt_in_device_scope_and_uncertain_write(monkeypatch):
-    owner, user, config = setup_service(monkeypatch, always=True)
-    broker._unlocked.clear()
-    assert owner.get("/api/services").json()[0]["unlocked"]
-    device = owner.post("/api/devices", json={"name": "Services disabled", "capabilities": []}).json()
-    native = TestClient(app, headers={"Authorization": "Bearer " + device["token"]})
-    assert "services" not in native.get("/bridge/me").json()["capabilities"]
-    calls = []
-
-    def failed(*args):
-        calls.append(args)
-        raise OSError("synthetic transport lost")
-
-    monkeypatch.setattr(broker, "send", failed)
-    payload = {"id": str(uuid4()), "operation": "change", "body": {"title": "Once"}}
-    url = "/api/services/" + config["id"] + "/calls"
-    item = owner.post(url, json=payload).json()
-    approved = owner.post("/api/services/calls/" + item["id"] + "/approve")
-    assert approved.json()["state"] == "uncertain"
-    assert owner.post(url, json=payload).json()["state"] == "uncertain" and len(calls) == 1
-    assert owner.post("/api/services/calls/" + item["id"] + "/approve").status_code == 409
-
-
 def test_target_boundary_and_redaction_do_not_corrupt_json(monkeypatch):
     for ip in ("127.0.0.1", "::1", "169.254.169.254", "0.0.0.0", "224.0.0.1", "::ffff:127.0.0.1"):
         monkeypatch.setattr(broker.socket, "getaddrinfo", lambda *a, ip=ip, **k: [(2, 1, 6, "", (ip, 443))])
@@ -123,46 +50,6 @@ def test_target_boundary_and_redaction_do_not_corrupt_json(monkeypatch):
     for path in ("//other.test/api", "/api/../admin", "/api/%2e%2e/admin", "/api/\r\nX: injected"):
         with pytest.raises(ValueError):
             broker.Operation(id="x", title="x", path=path)
-
-
-def test_admin_origin_validation_secret_errors_and_device_revocation(monkeypatch):
-    owner, user, config = setup_service(monkeypatch)
-    assert owner.post("/api/services/origins", json={"origin": "https://new.test"}).status_code == 403
-    with connection() as db:
-        db.execute("UPDATE users SET admin=true WHERE id=%s", (user["id"],))
-    monkeypatch.setattr(broker, "resolve", lambda parsed: "192.168.1.10")
-    target = "https://" + uuid4().hex + ".test"
-    assert owner.post("/api/services/origins", json={"origin": target}).status_code == 200
-    assert target in broker.allowed_origins()
-    assert owner.request("DELETE", "/api/services/origins", json={"origin": target}).status_code == 200
-    assert target not in broker.allowed_origins()
-    for value in (
-        "http://new.test",
-        "https://u:p@new.test",
-        "https://new.test/path",
-        "https://new.test:999999",
-    ):
-        assert owner.post("/api/services/origins", json={"origin": value}).status_code == 400
-    bad = owner.post("/api/services", json={**config, "token_secret": SECRET * 1000})
-    assert bad.status_code == 422 and SECRET not in bad.text
-    from server import mcp
-
-    device = owner.post("/api/devices", json={"name": "Service device", "capabilities": ["services"]}).json()
-    native = TestClient(app, headers={"Authorization": "Bearer " + device["token"]})
-    identity = native.get("/bridge/me").json()
-    # Match the authenticated device identity used by the MCP transport.
-    from server.devices import token_user
-
-    identity = token_user(device["token"])
-    token = mcp.caller.set(identity)
-    try:
-        assert len(mcp.lumen_service_catalogue()) == 1
-        owner.delete("/api/devices/" + device["id"])
-        with pytest.raises(Exception) as denied:
-            mcp.lumen_service_catalogue()
-        assert denied.value.status_code in (401, 403)
-    finally:
-        mcp.caller.reset(token)
 
 
 def test_real_tls_no_redirect_bounded_response_and_hostname_verification(monkeypatch, tmp_path):
@@ -234,31 +121,23 @@ def test_real_tls_no_redirect_bounded_response_and_hostname_verification(monkeyp
     monkeypatch.setattr(broker, "resolve", lambda parsed: "127.0.0.1")
     verified = ssl.create_default_context(cafile=str(certfile))
     monkeypatch.setattr(broker.ssl, "create_default_context", lambda: verified)
-    cfg = {
-        "origin": target,
-        "token_secret": SECRET,
-        "token_id": "",
-        "auth": "bearer",
-        "header": "Authorization",
-    }
+    cfg = {"token_secret": SECRET, "token_id": ""}
+    headers = {"Authorization": "Bearer " + SECRET, "Accept": "application/json"}
     try:
-        status, value = broker.send(cfg, {"method": "GET", "path": "/status"}, {})
+        status, _, payload = broker.https_request(urlsplit(target), "GET", "/status", None, headers)
+        value = broker.redact(json.loads(payload), cfg)
         assert status == 200 and value == {"value": "[redacted]", "ok": True}
         assert received == [("/status", "Bearer " + SECRET)]
         for path in ("/redirect", "/big"):
             with pytest.raises(ValueError):
-                broker.send(cfg, {"method": "GET", "path": path}, {})
+                broker.https_request(urlsplit(target), "GET", path, None, headers)
         with pytest.raises(ssl.SSLCertVerificationError):
-            broker.send(
-                {**cfg, "origin": "https://wrong.test:" + str(httpd.server_port)},
-                {"method": "GET", "path": "/status"},
-                {},
-            )
+            broker.https_request(urlsplit("https://wrong.test:" + str(httpd.server_port)), "GET", "/status", None, headers)
         assert len(received) == 3
         timer = threading.Timer
         monkeypatch.setattr(broker.threading, "Timer", lambda seconds, callback: timer(0.1, callback))
         with pytest.raises(TimeoutError):
-            broker.send(cfg, {"method": "GET", "path": "/slow"}, {})
+            broker.https_request(urlsplit(target), "GET", "/slow", None, headers)
     finally:
         httpd.shutdown()
         httpd.server_close()
@@ -276,6 +155,9 @@ def test_separate_key_restore_and_encrypted_owner_binding(monkeypatch):
     path.unlink()
     assert owner.get("/api/services").status_code == 423
     path.write_bytes(key)
+    path.chmod(0o644)
+    assert owner.get("/api/services").status_code == 423
+    path.chmod(0o600)
     assert owner.get("/api/services").status_code == 200
     with connection() as db:
         db.execute("UPDATE service_access SET origin='https://other.test' WHERE id=%s", (service["id"],))

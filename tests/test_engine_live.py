@@ -636,18 +636,6 @@ def service_tool_loop(owner, user, root, monkeypatch):
             scoped.setenv("SSL_CERT_FILE", str(certificate))
             scoped.setenv("LUMEN_SERVICE_KEY_FILE", str(fixture / "service-key"))
             scoped.setenv("LUMEN_SERVICE_ORIGINS", origin)
-            from server import service_access
-            from fastapi import HTTPException
-
-            actual_propose = service_access.propose
-
-            def observed_propose(*args, **kwargs):
-                try:
-                    return actual_propose(*args, **kwargs)
-                except HTTPException as exc:
-                    raise RuntimeError(f"Synthetic broker: {exc.status_code} {exc.detail}") from exc
-
-            scoped.setattr(service_access, "propose", observed_propose)
             actual_respond = worker.respond
             decisions = []
 

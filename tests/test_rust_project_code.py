@@ -818,7 +818,7 @@ def test_native_typed_calendar_source_captures_real_event_and_rejects_edits(rust
 
 
 
-def test_native_typed_service_snapshot_is_authenticated_and_revision_bound(monkeypatch,tmp_path,request):
+def test_native_typed_service_snapshot_is_authenticated_and_revision_bound(isolated_database,monkeypatch,tmp_path,request):
     import json
     from test_code_block_v3 import plan,node
     from test_service_access import setup_service

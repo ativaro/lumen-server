@@ -7,11 +7,13 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from server import service_access
+from server.rust_tools import _run
 from server.db import connection
 from test_auth import account
 from test_rust_api import rust_server as rust_server
 from test_rust_mcp_watch import peer as peer
+
+pytestmark = pytest.mark.usefixtures("isolated_database")
 
 
 def prepared(peer, *, read=False):
@@ -48,11 +50,8 @@ def prepared(peer, *, read=False):
                 (uuid4(), task["id"], task["generation"], config["id"]),
             ).fetchone()
     else:
-        call = service_access.propose(
-            config["id"],
-            service_access.Call(id=uuid4(), operation="change", body={"value": 7}),
-            dict(id=user["id"], task_id=task["id"], generation=task["generation"]),
-        )
+        call = _run('services',dict(operation='propose',task=str(task['id']),generation=task['generation'],
+            request={'service_id':config['id'],'call':{'id':str(uuid4()),'operation':'change','body':{'value':7}}}),mode='service-jobs')
     with connection() as db:
         db.execute("UPDATE tasks SET state='waiting_approval',lease_until=NULL WHERE id=%s", (task["id"],))
     device = owner.post(
