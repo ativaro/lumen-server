@@ -161,10 +161,8 @@ pub(crate) async fn approved(
     tx: &mut crate::access::RequestTransaction,
     origin: &str,
 ) -> Result<(), ApiError> {
-    let configured = std::env::var("LUMEN_SERVICE_ORIGINS")
-        .unwrap_or_default()
-        .split(',')
-        .any(|v| v == origin);
+    let configured =
+        crate::service_origins::managed(crate::service_origins::Purpose::Service).contains(origin);
     sqlx::query("RESET ROLE").execute(tx.connection()).await?;
     let listed: Option<String> = sqlx::query_scalar(
         "SELECT origin FROM service_origins WHERE origin=$1 AND purpose='service' FOR SHARE",
@@ -187,23 +185,12 @@ pub(crate) async fn approved(
 pub(crate) async fn allowed(
     tx: &mut crate::access::RequestTransaction,
 ) -> Result<std::collections::HashSet<String>, ApiError> {
-    sqlx::query("RESET ROLE").execute(tx.connection()).await?;
-    let values: Vec<String> =
-        sqlx::query_scalar("SELECT origin FROM service_origins WHERE purpose='service'")
-            .fetch_all(tx.connection())
-            .await?;
-    sqlx::query("SET LOCAL ROLE lumen_app")
-        .execute(tx.connection())
-        .await?;
-    let mut values: std::collections::HashSet<String> = values.into_iter().collect();
-    values.extend(
-        std::env::var("LUMEN_SERVICE_ORIGINS")
-            .unwrap_or_default()
-            .split(',')
-            .filter(|v| !v.is_empty())
-            .map(str::to_owned),
-    );
-    Ok(values)
+    Ok(
+        crate::service_origins::values(tx, crate::service_origins::Purpose::Service)
+            .await?
+            .into_iter()
+            .collect(),
+    )
 }
 
 pub(crate) async fn target(

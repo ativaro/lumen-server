@@ -109,10 +109,8 @@ pub(crate) async fn origin_allowed(
     tx: &mut RequestTransaction,
     origin: &str,
 ) -> Result<bool, ApiError> {
-    let configured = std::env::var("LUMEN_PROVIDER_ORIGINS")
-        .unwrap_or_else(|_| "https://ollama.com".into())
-        .split(',')
-        .any(|v| v == origin);
+    let configured =
+        crate::service_origins::managed(crate::service_origins::Purpose::Provider).contains(origin);
     sqlx::query("RESET ROLE").execute(tx.connection()).await?;
     let found: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM service_origins WHERE purpose='provider' AND origin=$1)",

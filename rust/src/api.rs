@@ -94,6 +94,13 @@ pub fn router(database: Database) -> Router {
             get(crate::routines::findings).head(not_allowed),
         )
         .route(
+            "/api/services/origins",
+            get(crate::service_origins::list)
+                .post(crate::service_origins::change)
+                .delete(crate::service_origins::change)
+                .head(not_allowed),
+        )
+        .route(
             "/api/services",
             get(crate::service_access::list)
                 .post(crate::service_access::save)
