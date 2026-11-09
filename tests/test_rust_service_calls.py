@@ -15,12 +15,12 @@ from test_rust_mcp_watch import peer as peer
 pytestmark = [pytest.mark.usefixtures("isolated_database"), pytest.mark.parametrize("peer", ["modern"], indirect=True)]
 
 
-def service(peer, rust_server, always=False):
+def service(peer, rust_server, always=False, read_path="/api/item/1"):
     owner, user = account()
     body = {"id": str(uuid4()), "title": "Native TLS test", "origin": peer["origin"],
             "token_secret": "synthetic-mcp-secret", "always_on": always,
             "operations": [{"id": "change", "title": "Update", "method": "PATCH", "path": "/api/item/1"},
-                           {"id": "status", "title": "Status", "method": "GET", "path": "/api/item/1"}]}
+                           {"id": "status", "title": "Status", "method": "GET", "path": read_path}]}
     response = rust_server.post("/api/services", headers=auth(owner), json=body)
     assert response.status_code == 200, response.text
     return owner, user, body

@@ -122,7 +122,8 @@ def test_pending_receipt_outside_model_excerpt_still_blocks_progress(peer, rust_
     assert [row["id"] for row in response.json()["calls"]] == [str(value) for value in ids[-7:]]
 
 
-def test_catalogue_lease_expiry_while_waiting_for_service_lock_is_not_accepted(peer, rust_server):
+@pytest.mark.parametrize("operation", ["catalogue", "propose"])
+def test_catalogue_lease_expiry_while_waiting_for_service_lock_is_not_accepted(peer, rust_server, operation):
     import time
     from concurrent.futures import ThreadPoolExecutor
     _, _, cfg, task = running(peer, rust_server)
@@ -132,7 +133,7 @@ def test_catalogue_lease_expiry_while_waiting_for_service_lock_is_not_accepted(p
         with connection() as holder:
             pid = holder.execute("SELECT pg_backend_pid() pid").fetchone()["pid"]
             holder.execute("SELECT id FROM service_access WHERE id=%s FOR UPDATE", (cfg["id"],))
-            answer = pool.submit(context, rust_server, task)
+            answer = pool.submit(context, rust_server, task) if operation == "catalogue" else pool.submit(worker_request, rust_server, task, cfg["id"], uuid4())
             deadline = time.monotonic() + 2
             with connection() as observer:
                 while not observer.execute("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE %s=ANY(pg_blocking_pids(pid))) waiting", (pid,)).fetchone()["waiting"]:
@@ -144,6 +145,8 @@ def test_catalogue_lease_expiry_while_waiting_for_service_lock_is_not_accepted(p
         response = answer.result(timeout=3)
     assert response.status_code == 409, response.text
     assert "catalogue" not in response.text
+    with connection() as db:
+        assert not db.execute("SELECT 1 FROM service_calls WHERE task_id=%s", (task["id"],)).fetchone()
 
 
 @pytest.mark.parametrize("fault", ["missing", "duplicate", "expired", "future", "body"])
@@ -366,3 +369,66 @@ def test_mcp_cannot_read_task_receipt_without_task_permission(peer, rust_server)
         assert denied.value.status_code == 403
         assert "Task result" not in str(denied.value.detail)
     assert not peer.get("service_writes")
+
+
+def worker_request(api, task, service_id, request_id, operation="change", body=None, **changes):
+    import hashlib
+    payload = json.dumps({"service_id": service_id, "call": {
+        "id": str(request_id), "operation": operation, "body": body or {}}}).encode()
+    ticket = dict(purpose="service-job", operation="propose", task=str(task["id"]),
+                  generation=task["generation"], content_sha256=hashlib.sha256(payload).hexdigest())
+    ticket.update(changes)
+    token = service_cipher().encrypt(json.dumps(ticket).encode()).decode()
+    return api.post(PATH, content=payload, headers={"Authorization": "Bearer " + token})
+
+
+@pytest.mark.parametrize("read", [False, True])
+def test_worker_requests_use_native_read_or_pending_write_without_retry(peer, rust_server, read):
+    from test_rust_api import auth
+    owner, user, cfg, task = running(peer, rust_server)
+    if read:
+        peer["oauth"] = True
+        cfg["operations"][1]["path"] = "/.well-known/oauth-protected-resource"
+        rust_server.post("/api/services", headers=auth(owner), json={**cfg, "revision": 1}).raise_for_status()
+        with connection() as db:
+            db.execute("UPDATE tasks SET service_refs=%s WHERE id=%s", (Jsonb([{"id": cfg["id"], "revision": 2}]), task["id"]))
+    identity = uuid4()
+    operation = "status" if read else "change"
+    body = {} if read else {"value": 29}
+    response = worker_request(rust_server, task, cfg["id"], identity, operation, body)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["state"] == ("completed" if read else "pending")
+    assert result["task_id"] == str(task["id"]) and result["task_generation"] == task["generation"]
+    assert not peer.get("service_writes")
+    if read:
+        assert result["result"]["resource"] == peer["origin"] + "/mcp"
+    assert worker_request(rust_server, task, cfg["id"], identity, operation, body).json() == result
+    with connection(user["id"]) as db:
+        assert db.execute("SELECT count(*) n FROM service_calls WHERE task_id=%s", (task["id"],)).fetchone()["n"] == 1
+    assert len(peer.get("metadata_requests", [])) == int(read)
+
+
+@pytest.mark.parametrize("boundary", ["six_calls", "pending", "duplicate_write", "routine_write", "other_task"])
+def test_worker_cannot_bypass_current_limits_or_receipt_binding(peer, rust_server, boundary):
+    owner, user, cfg, task = running(peer, rust_server)
+    identity = uuid4()
+    with connection(user["id"]) as db:
+        count = 6 if boundary == "six_calls" else 0 if boundary == "routine_write" else 1
+        for _ in range(count):
+            db.execute("INSERT INTO service_calls(id,service_id,user_id,data_owner,service_revision,operation,body,state,task_id,task_generation,result) VALUES(%s,%s,%s,%s,1,'change',%s,%s,%s,1,%s)",
+                       (identity, cfg["id"], user["id"], user["data_owner"], Jsonb({"value": 30}),
+                        "pending" if boundary == "pending" else "completed", None if boundary == "other_task" else task["id"],
+                        Jsonb({"private": "Unrelated result"})))
+            if boundary != "other_task":
+                identity = uuid4()
+    if boundary == "routine_write":
+        routine = owner.post("/api/routines", json={"name": "Read-only service routine", "kind": "assistant", "service_ids": [cfg["id"]]}).json()
+        with connection() as db:
+            db.execute("UPDATE tasks SET routine_id=%s,routine_revision=1,manual_run=true WHERE id=%s", (routine["id"], task["id"]))
+    response = worker_request(rust_server, task, cfg["id"], identity, body={"value": 31 if boundary == "pending" else 30})
+    assert response.status_code == (429 if boundary == "six_calls" else 403 if boundary == "routine_write" else 409), response.text
+    assert "Unrelated result" not in response.text
+    with connection(user["id"]) as db:
+        assert db.execute("SELECT count(*) n FROM service_calls").fetchone()["n"] == count
+    assert not peer.get("metadata_requests") and not peer.get("service_writes")

@@ -160,14 +160,8 @@ def resume(db, call):
 
 
 def run(task, context, check, respond):
-    from .service_access import propose, Call
     from .rust_tools import _run
 
-    user = {
-        "id": task["actor_id"],
-        "task_id": task["id"],
-        "generation": task["generation"],
-    }
     from . import assistant_tools
 
     app_tools = bool(task.get("tools_enabled") and (not task.get("routine_id") or task.get('watch_snapshot')))
@@ -348,15 +342,10 @@ def run(task, context, check, respond):
             raise RuntimeError(
                 "Diese Änderung wurde bereits vorgeschlagen. Prüfe den Dienst und erteile bei Bedarf einen neuen Auftrag."
             )
-        result = propose(
-            choice.service_id,
-            Call(
-                id=uuid5(task["id"], "service-step:" + str(len(calls))),
-                operation=choice.operation,
-                body=choice.body,
-            ),
-            user,
-        )
+        result = _run('services',dict(operation='propose',task=str(task['id']),generation=task['generation'],
+            request={'service_id':str(choice.service_id),'call':{
+                'id':str(uuid5(task['id'], 'service-step:'+str(len(calls)))),
+                'operation':choice.operation,'body':choice.body}}),mode='service-jobs')
         if result["state"] == "pending":
             raise WaitingForService()
     raise RuntimeError("Das Limit für Dienstentscheidungen wurde erreicht.")

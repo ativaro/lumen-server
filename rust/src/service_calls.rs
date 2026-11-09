@@ -19,6 +19,7 @@ use uuid::Uuid;
 pub(crate) enum Caller {
     Http(HeaderMap, Uri),
     Mcp(Uuid),
+    Worker(Uuid, i32),
 }
 impl Caller {
     async fn begin(&self, db: &Database) -> Result<RequestTransaction, ApiError> {
@@ -30,7 +31,57 @@ impl Caller {
                 .reader_tool(*device, "lumen_service_call".into(), json!({}), true)
                 .await?
                 .request),
+            Self::Worker(task, generation) => {
+                Ok(crate::service_jobs::current(db, *task, *generation)
+                    .await?
+                    .0)
+            }
         }
+    }
+    async fn authorize(
+        &self,
+        db: &Database,
+        tx: &mut RequestTransaction,
+        call: &Value,
+        state: &str,
+    ) -> Result<Value, ApiError> {
+        let Self::Worker(id, generation) = self else {
+            return authorize(db, tx, call, state).await;
+        };
+        if call["task_id"] != json!(id)
+            || call["task_generation"] != *generation
+            || call["state"] != state
+            || call["valid"] != true
+        {
+            return Err(changed());
+        }
+        let task = crate::service_jobs::bound(tx, *id, *generation).await?;
+        let (row, cfg) = crate::service_jobs::configuration(
+            tx,
+            &task,
+            call["service_id"]
+                .as_str()
+                .and_then(|v| v.parse().ok())
+                .ok_or_else(invalid)?,
+        )
+        .await?;
+        if row["revision"] != call["service_revision"] {
+            return Err(changed());
+        }
+        if operation(&cfg, call)?["method"] != "GET" {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Schreibaktion benötigt deine Browserbestätigung.",
+            ));
+        }
+        crate::task_read::audience(
+            tx,
+            &crate::photo_publish::owner(call)?.sql(),
+            &crate::photo_publish::owner(&task)?.sql(),
+        )
+        .await?;
+        crate::service_jobs::live(tx, *id, *generation).await?;
+        Ok(cfg)
     }
 }
 
@@ -166,7 +217,7 @@ pub(crate) async fn execute(
     crate::telemetry::owned_request(async move {
         let mut tx = caller.begin(&db).await?;
         let initial = owned(&mut tx, id).await?;
-        let cfg = authorize(&db, &mut tx, &initial, "pending").await?;
+        let cfg = caller.authorize(&db, &mut tx, &initial, "pending").await?;
         let read = operation(&cfg, &initial)?["method"] == "GET";
         if read_only && !read {
             return Err(ApiError(
@@ -188,7 +239,9 @@ pub(crate) async fn execute(
         let outcome = async {
             let mut tx = caller.begin(&db).await?;
             let current = owned(&mut tx, id).await?;
-            let cfg = authorize(&db, &mut tx, &current, "executing").await?;
+            let cfg = caller
+                .authorize(&db, &mut tx, &current, "executing")
+                .await?;
             sqlx::query("SET LOCAL idle_in_transaction_session_timeout='30s'")
                 .execute(tx.connection())
                 .await?;
@@ -264,9 +317,33 @@ pub(crate) async fn propose_as(
         ));
     }
     let mut tx = caller.begin(&db).await?;
-    let (_, cfg) = service_access::owned(&mut tx, id).await?;
+    let binding = if let Caller::Worker(task, generation) = &caller {
+        Some((*task, *generation))
+    } else {
+        None
+    };
+    let task = if let Some((task, generation)) = binding {
+        Some(crate::service_jobs::bound(&mut tx, task, generation).await?)
+    } else {
+        None
+    };
+    let (_, cfg) = if let Some(task) = &task {
+        crate::service_jobs::configuration(&mut tx, task, id).await?
+    } else {
+        service_access::owned(&mut tx, id).await?
+    };
     let op = operation(&cfg, &json!({"operation":body.operation}))?;
     let read = op["method"] == "GET";
+    if task
+        .as_ref()
+        .is_some_and(|task| task["routine_id"].is_string())
+        && !read
+    {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Routinen dürfen freigegebene Dienste nur lesen.",
+        ));
+    }
     if read && !body.body.is_empty() {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
@@ -284,7 +361,14 @@ pub(crate) async fn propose_as(
     .fetch_optional(tx.connection())
     .await?;
     if let Some(previous) = previous {
-        read_receipt(&db, &mut tx, &previous.0).await?;
+        if let Some((task, generation)) = binding {
+            if previous.0["task_id"] != json!(task) || previous.0["task_generation"] != generation {
+                return Err(changed());
+            }
+            crate::service_jobs::live(&mut tx, task, generation).await?;
+        } else {
+            read_receipt(&db, &mut tx, &previous.0).await?;
+        }
         if previous.0["service_id"] != json!(id)
             || previous.0["operation"] != body.operation
             || previous.0["body"] != json!(body.body)
@@ -294,6 +378,23 @@ pub(crate) async fn propose_as(
         tx.commit().await?;
         return Ok(service_decision::public(previous.0));
     }
+    if let Some((task, _)) = binding {
+        let (count,pending):(i64,bool)=sqlx::query_as("SELECT count(*),coalesce(bool_or(state IN ('pending','executing')),false) FROM service_calls WHERE task_id=$1 AND user_id=lumen_uid()")
+            .bind(task).fetch_one(tx.connection()).await?;
+        if pending {
+            return Err(changed());
+        }
+        if count >= 6 {
+            return Err(ApiError(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Das Limit von sechs Dienstanfragen wurde erreicht.",
+            ));
+        }
+        if !read && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM service_calls WHERE task_id=$1 AND user_id=lumen_uid() AND service_id=$2 AND operation=$3 AND body=$4)")
+            .bind(task).bind(id).bind(&body.operation).bind(SqlJson(&body.body)).fetch_one(tx.connection()).await? {
+            return Err(ApiError(StatusCode::CONFLICT,"Diese Änderung wurde bereits vorgeschlagen. Prüfe den Dienst und erteile bei Bedarf einen neuen Auftrag."));
+        }
+    }
     let count:i64=sqlx::query_scalar("SELECT count(*) FROM service_calls WHERE user_id=lumen_uid() AND created>now()-interval '1 hour'").fetch_one(tx.connection()).await?;
     if count >= 100 {
         return Err(ApiError(
@@ -301,8 +402,11 @@ pub(crate) async fn propose_as(
             "Maximal 100 Dienstanfragen pro Stunde.",
         ));
     }
-    let proposal:SqlJson<Value>=sqlx::query_scalar("INSERT INTO service_calls(id,service_id,user_id,data_owner,service_revision,operation,body) SELECT $1,id,user_id,data_owner,revision,$3,$4 FROM service_access WHERE id=$2 AND user_id=lumen_uid() AND NOT revoked ON CONFLICT DO NOTHING RETURNING to_jsonb(service_calls)")
-        .bind(body.id).bind(id).bind(body.operation).bind(SqlJson(body.body)).fetch_optional(tx.connection()).await?.ok_or_else(changed)?;
+    let proposal:SqlJson<Value>=sqlx::query_scalar("INSERT INTO service_calls(id,service_id,user_id,data_owner,service_revision,operation,body,task_id,task_generation) SELECT $1,id,user_id,data_owner,revision,$3,$4,$5,$6 FROM service_access WHERE id=$2 AND user_id=lumen_uid() AND NOT revoked ON CONFLICT DO NOTHING RETURNING to_jsonb(service_calls)")
+        .bind(body.id).bind(id).bind(body.operation).bind(SqlJson(body.body)).bind(binding.map(|v|v.0)).bind(binding.map(|v|v.1)).fetch_optional(tx.connection()).await?.ok_or_else(changed)?;
+    if let Some((task, generation)) = binding {
+        crate::service_jobs::live(&mut tx, task, generation).await?;
+    }
     tx.commit().await?;
     drop(slot);
     if read {

@@ -111,7 +111,7 @@ def _run(name, invocation, *, mode="tool"):
         import httpx
         path, purpose, timeout = ('routine-job', 'routine-job', 275) if mode == 'routine-jobs' else ('service-job', 'service-job', 40) if mode == 'service-jobs' else ('source-proposal', 'source-proposal', 40)
         payload = None
-        if mode == 'service-jobs' and invocation.get('operation') == 'mcp-propose':
+        if mode == 'service-jobs' and invocation.get('operation') in ('mcp-propose', 'propose'):
             invocation = dict(invocation)
             payload = json.dumps(invocation.pop('request'), ensure_ascii=False).encode()
             if len(payload) > 65536:

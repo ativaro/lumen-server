@@ -21,6 +21,7 @@ struct Worker {
     operation: String,
     task: Uuid,
     generation: i32,
+    content_sha256: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -36,6 +37,12 @@ enum Input {
     Worker(Worker),
     Mcp(Mcp),
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Proposal {
+    service_id: Uuid,
+    call: crate::service_calls::Call,
+}
 
 fn ended() -> ApiError {
     ApiError(
@@ -43,11 +50,34 @@ fn ended() -> ApiError {
         "Der zugehörige Dienstauftrag ist nicht mehr aktiv.",
     )
 }
-async fn current(db: &Database, input: &Worker) -> Result<(RequestTransaction, Value), ApiError> {
-    let mut tx = db.task_context(input.task).await?;
+pub(crate) async fn bound(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+    generation: i32,
+) -> Result<Value, ApiError> {
     let task: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t WHERE id=$1 AND actor_id=lumen_uid() AND generation=$2 AND state='running' AND NOT dismissed AND lease_until>clock_timestamp() FOR SHARE")
-        .bind(input.task).bind(input.generation).fetch_optional(tx.connection()).await?;
-    let task = task.ok_or_else(ended)?.0;
+        .bind(task).bind(generation).fetch_optional(tx.connection()).await?;
+    Ok(task.ok_or_else(ended)?.0)
+}
+pub(crate) async fn live(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+    generation: i32,
+) -> Result<(), ApiError> {
+    let live: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks WHERE id=$1 AND actor_id=lumen_uid() AND generation=$2 AND state='running' AND NOT dismissed AND lease_until>clock_timestamp())")
+        .bind(task).bind(generation).fetch_one(tx.connection()).await?;
+    if !live {
+        return Err(ended());
+    }
+    Ok(())
+}
+pub(crate) async fn current(
+    db: &Database,
+    task_id: Uuid,
+    generation: i32,
+) -> Result<(RequestTransaction, Value), ApiError> {
+    let mut tx = db.task_context(task_id).await?;
+    let task = bound(&mut tx, task_id, generation).await?;
     if let Some(routine) = task["routine_id"].as_str() {
         let valid: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM routines WHERE id=$1 AND (enabled OR $2) AND revision=$3 FOR SHARE)")
             .bind(routine.parse::<Uuid>().map_err(|_| invalid())?).bind(task["manual_run"]==true)
@@ -57,7 +87,7 @@ async fn current(db: &Database, input: &Worker) -> Result<(RequestTransaction, V
             return Err(ended());
         }
     }
-    if let Some(device) = tx.task_device(input.task).await? {
+    if let Some(device) = tx.task_device(task_id).await? {
         let id = device["id"]
             .as_str()
             .and_then(|v| v.parse::<Uuid>().ok())
@@ -68,11 +98,27 @@ async fn current(db: &Database, input: &Worker) -> Result<(RequestTransaction, V
             .await
             .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
     }
-    crate::task_control::original(db, &mut tx, input.task, &task, db.origin(), true).await?;
+    crate::task_control::original(db, &mut tx, task_id, &task, db.origin(), true).await?;
     Ok((tx, task))
 }
+pub(crate) async fn configuration(
+    tx: &mut RequestTransaction,
+    task: &Value,
+    service: Uuid,
+) -> Result<(Value, Value), ApiError> {
+    let revision = task["service_refs"]
+        .as_array()
+        .and_then(|items| items.iter().find(|item| item["id"] == json!(service)))
+        .and_then(|item| item["revision"].as_i64())
+        .and_then(|revision| i32::try_from(revision).ok())
+        .ok_or(ApiError(
+            StatusCode::FORBIDDEN,
+            "Dieser Dienst ist für den Auftrag nicht freigegeben.",
+        ))?;
+    crate::service_decision::delegated(tx, task, service, revision).await
+}
 async fn catalogue(db: &Database, input: &Worker) -> Result<Value, ApiError> {
-    let (mut tx, task) = current(db, input).await?;
+    let (mut tx, task) = current(db, input.task, input.generation).await?;
     let refs = task["service_refs"]
         .as_array()
         .filter(|v| v.len() <= 5)
@@ -102,11 +148,7 @@ async fn catalogue(db: &Database, input: &Worker) -> Result<Value, ApiError> {
         .bind(input.task).fetch_all(tx.connection()).await?;
     let pending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM service_calls WHERE task_id=$1 AND user_id=lumen_uid() AND state IN ('pending','executing'))")
         .bind(input.task).fetch_one(tx.connection()).await?;
-    let live: bool = sqlx::query_scalar("SELECT lease_until>clock_timestamp() FROM tasks WHERE id=$1 AND generation=$2 AND state='running'")
-        .bind(input.task).bind(input.generation).fetch_optional(tx.connection()).await?.unwrap_or(false);
-    if !live {
-        return Err(ended());
-    }
+    live(&mut tx, input.task, input.generation).await?;
     tx.commit().await?;
     Ok(
         json!({"catalogue":catalogue,"pending":pending,"calls":calls.into_iter().map(|v| v.0).collect::<Vec<_>>()}),
@@ -128,7 +170,12 @@ pub(crate) async fn internal(
     }
     let input: Input =
         serde_json::from_value(crate::service_config::ticket(token, 60)?).map_err(|_| denied())?;
-    let proposing = matches!(&input, Input::Mcp(input) if input.purpose=="service-job" && input.operation=="mcp-propose");
+    let proposing = match &input {
+        Input::Mcp(input) => input.purpose == "service-job" && input.operation == "mcp-propose",
+        Input::Worker(input) => {
+            input.purpose == "service-job" && input.operation == "propose" && input.generation > 0
+        }
+    };
     let slot = if proposing {
         Some(crate::notes::work_slot().await?)
     } else {
@@ -144,11 +191,28 @@ pub(crate) async fn internal(
     if !proposing && !body.is_empty() {
         return Err(denied());
     }
+    let proposal = if proposing {
+        let expected = match &input {
+            Input::Mcp(input) => &input.content_sha256,
+            Input::Worker(input) => &input.content_sha256,
+        };
+        let digest: String = Sha256::digest(&body)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        if expected.as_deref() != Some(digest.as_str()) {
+            return Err(denied());
+        }
+        Some(serde_json::from_slice::<Proposal>(&body).map_err(|_| denied())?)
+    } else {
+        None
+    };
     let value = match input {
         Input::Worker(input)
             if input.purpose == "service-job"
                 && input.operation == "catalogue"
-                && input.generation > 0 =>
+                && input.generation > 0
+                && input.content_sha256.is_none() =>
         {
             catalogue(&db, &input).await?
         }
@@ -170,23 +234,25 @@ pub(crate) async fn internal(
             json!({"catalogue":values})
         }
         Input::Mcp(input) if input.purpose == "service-job" && input.operation == "mcp-propose" => {
-            let digest: String = Sha256::digest(&body)
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect();
-            if input.content_sha256.as_deref() != Some(digest.as_str()) {
-                return Err(denied());
-            }
-            #[derive(Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct Proposal {
-                service_id: Uuid,
-                call: crate::service_calls::Call,
-            }
-            let proposal: Proposal = serde_json::from_slice(&body).map_err(|_| denied())?;
+            let proposal = proposal.ok_or_else(denied)?;
             crate::service_calls::propose_as(
                 db,
                 crate::service_calls::Caller::Mcp(input.device),
+                proposal.service_id,
+                proposal.call,
+                slot.ok_or_else(denied)?,
+            )
+            .await?
+        }
+        Input::Worker(input)
+            if input.purpose == "service-job"
+                && input.operation == "propose"
+                && input.generation > 0 =>
+        {
+            let proposal = proposal.ok_or_else(denied)?;
+            crate::service_calls::propose_as(
+                db,
+                crate::service_calls::Caller::Worker(input.task, input.generation),
                 proposal.service_id,
                 proposal.call,
                 slot.ok_or_else(denied)?,
