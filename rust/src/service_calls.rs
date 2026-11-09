@@ -1,6 +1,6 @@
 //! Fixed service operations share the task transport, reservation and completion receipts.
 use crate::{
-    access::{Database, RequestTransaction, Scope},
+    access::{Database, Device, RequestTransaction, Scope},
     api::{ApiError, invalid},
     service_access, service_config, service_decision,
 };
@@ -12,6 +12,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
+use std::collections::HashMap;
 use uuid::Uuid;
 
 fn changed() -> ApiError {
@@ -23,6 +24,70 @@ fn changed() -> ApiError {
 pub(crate) async fn owned(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
     Ok(sqlx::query_scalar::<_,SqlJson<Value>>("SELECT to_jsonb(c)||jsonb_build_object('valid',expires>clock_timestamp()) FROM service_calls c WHERE id=$1 AND user_id=lumen_uid() FOR UPDATE")
         .bind(id).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Dienstanfrage nicht gefunden."))?.0)
+}
+async fn read_receipt(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    call: &Value,
+) -> Result<(), ApiError> {
+    let Some(id) = call["task_id"].as_str() else {
+        return Ok(());
+    };
+    if matches!(tx.session.device, Device::Mobile(_) | Device::Paired(_))
+        && !tx.session.capabilities.iter().any(|value| value == "tasks")
+    {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Auftragsinhalte sind für dieses Gerät nicht freigegeben.",
+        ));
+    }
+    let task = id.parse::<Uuid>().map_err(|_| invalid())?;
+    crate::task_read::result_area(tx, task, db.origin(), "tasks").await?;
+    let row: Option<SqlJson<Value>> = sqlx::query_scalar(
+        "SELECT to_jsonb(t) FROM tasks t WHERE id=$1 AND actor_id=lumen_uid() FOR SHARE",
+    )
+    .bind(task)
+    .fetch_optional(tx.connection())
+    .await?;
+    let row = row
+        .ok_or(ApiError(StatusCode::NOT_FOUND, "Auftrag nicht gefunden."))?
+        .0;
+    crate::task_control::original(db, tx, task, &row, db.origin(), false).await?;
+    Ok(())
+}
+async fn visible_receipt(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    call: &Value,
+) -> Result<bool, ApiError> {
+    sqlx::query("SAVEPOINT service_receipt_visibility")
+        .execute(tx.connection())
+        .await?;
+    let result = read_receipt(db, tx, call).await;
+    if result.is_err() {
+        sqlx::query("ROLLBACK TO SAVEPOINT service_receipt_visibility")
+            .execute(tx.connection())
+            .await?;
+    }
+    sqlx::query("RELEASE SAVEPOINT service_receipt_visibility")
+        .execute(tx.connection())
+        .await?;
+    match result {
+        Ok(()) => Ok(true),
+        Err(error)
+            if matches!(
+                error.0,
+                StatusCode::UNAUTHORIZED
+                    | StatusCode::FORBIDDEN
+                    | StatusCode::NOT_FOUND
+                    | StatusCode::CONFLICT
+                    | StatusCode::UNPROCESSABLE_ENTITY
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(error),
+    }
 }
 async fn authorize(
     db: &Database,
@@ -193,6 +258,7 @@ pub(crate) async fn propose(
     .fetch_optional(tx.connection())
     .await?;
     if let Some(previous) = previous {
+        read_receipt(&db, &mut tx, &previous.0).await?;
         if previous.0["service_id"] != json!(id)
             || previous.0["operation"] != body.operation
             || previous.0["body"] != json!(body.body)
@@ -276,11 +342,25 @@ pub(crate) async fn list(
     }
     let calls:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(c)||jsonb_build_object('title',s.title,'origin',s.origin) FROM service_calls c JOIN service_access s ON s.id=c.service_id WHERE c.user_id=lumen_uid() ORDER BY c.created DESC,c.id LIMIT 50")
         .fetch_all(tx.connection()).await?;
+    let mut visibility = HashMap::new();
+    let mut values = vec![];
+    for SqlJson(call) in calls {
+        let allowed = if let Some(task) = call["task_id"].as_str() {
+            let task = task.parse::<Uuid>().map_err(|_| invalid())?;
+            if let Some(allowed) = visibility.get(&task) {
+                *allowed
+            } else {
+                let allowed = visible_receipt(&db, &mut tx, &call).await?;
+                visibility.insert(task, allowed);
+                allowed
+            }
+        } else {
+            true
+        };
+        if allowed {
+            values.push(service_decision::public(call));
+        }
+    }
     tx.commit().await?;
-    Ok(Json(json!(
-        calls
-            .into_iter()
-            .map(|row| service_decision::public(row.0))
-            .collect::<Vec<_>>()
-    )))
+    Ok(Json(json!(values)))
 }

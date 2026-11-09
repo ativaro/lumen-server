@@ -157,6 +157,57 @@ def notice(peer, rust_server):
     return owner, user, config, body, "/api/notifications/" + str(identifier) + "/decision"
 
 
+@pytest.mark.parametrize("endpoint", ["history", "retry", "retry-mismatch"])
+def test_task_bound_service_receipts_require_task_read_permission(peer, rust_server, endpoint):
+    from test_rust_service_decisions import prepared
+    from psycopg.types.json import Jsonb
+    owner, user, cfg, task, call, _, _ = prepared(peer)
+    marker = "Private task result 38271"
+    with connection() as db:
+        db.execute("UPDATE service_calls SET state='completed',result=%s WHERE id=%s", (Jsonb({"text": marker}), call["id"]))
+        db.execute("UPDATE tasks SET state='completed' WHERE id=%s", (task["id"],))
+    from code_fixtures import credential
+    mobile, _, _ = credential((owner, user), "mobile", ["services"])
+    headers = auth(mobile)
+    if endpoint == "history":
+        response = rust_server.get("/api/services/calls", headers=headers)
+        assert response.status_code == 200, response.text
+        assert marker not in response.text and str(call["id"]) not in response.text
+    else:
+        response = rust_server.post("/api/services/" + cfg["id"] + "/calls", headers=headers,
+                                    json={"id": str(call["id"]), "operation": "change", "body": {"value": 8 if endpoint == "retry-mismatch" else 7}})
+        assert response.status_code == 403, response.text
+        assert marker not in response.text
+    assert not peer.get("service_writes")
+
+
+def test_service_history_keeps_standalone_rows_and_respects_current_task_grants(peer, rust_server):
+    from code_fixtures import credential, grant_native
+    from test_rust_service_decisions import prepared
+    from psycopg.types.json import Jsonb
+    owner, user, cfg, task, call, _, _ = prepared(peer)
+    marker = "Private task result 56381"
+    with connection() as db:
+        db.execute("UPDATE service_calls SET state='completed',result=%s WHERE id=%s", (Jsonb({"text": marker}), call["id"]))
+        db.execute("UPDATE tasks SET state='completed' WHERE id=%s", (task["id"],))
+    standalone = rust_server.post("/api/services/" + cfg["id"] + "/calls", headers=auth(owner),
+                                  json={"id": str(uuid4()), "operation": "change", "body": {"value": 8}}).json()
+    mobile, profile, _ = credential((owner, user), "mobile", ["services"])
+    history = rust_server.get("/api/services/calls", headers=auth(mobile))
+    assert history.status_code == 200, history.text
+    assert [row["id"] for row in history.json()] == [standalone["id"]]
+    grant_native(owner, profile["device_id"], ["services", "tasks"])
+    history = rust_server.get("/api/services/calls", headers=auth(mobile))
+    assert history.status_code == 200, history.text
+    assert {row["id"] for row in history.json()} == {standalone["id"], str(call["id"])}
+    retry = rust_server.post("/api/services/" + cfg["id"] + "/calls", headers=auth(mobile),
+                             json={"id": str(call["id"]), "operation": "change", "body": {"value": 7}})
+    assert retry.status_code == 200 and retry.json()["result"] == {"text": marker}, retry.text
+    grant_native(owner, profile["device_id"], ["services"])
+    assert marker not in rust_server.get("/api/services/calls", headers=auth(mobile)).text
+    assert not peer.get("service_writes")
+
+
 def test_notification_previews_without_writing_and_confirms_once(peer, rust_server):
     owner, _, _, _, path = notice(peer, rust_server)
     result = rust_server.get(path, headers=auth(owner))
