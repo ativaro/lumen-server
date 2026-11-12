@@ -39,7 +39,7 @@ def test_shared_app_session_uses_all_code_workflow_routes(isolated_database,monk
 
 def test_fork_and_publish_save_their_entry_only_with_the_finished_runtime_step(isolated_database,monkeypatch):
     from fastapi import HTTPException
-    from server import code_native_apps
+    from server import code_native_apps, code_runtime_api
     from server.db import connection
     from test_auth import account
     client,user=account()

@@ -173,7 +173,8 @@ PYTHON_MAIL_APP_ROUTES = {
         "messages", "search", "folders", "messages/{uid}", "messages/{uid}/attachments/{part}")},
     "POST": {"/api/inbox/messages/{identity}/attachments/{part}/copy"},
 }
-NATIVE_SCENARIO_ENV = ("LUMEN_SERVICE_KEY_FILE", "LUMEN_TEST_OAUTH_PROVIDER", "LUMEN_INBOX_MICROSOFT_TENANT", *(
+NATIVE_SCENARIO_ENV = ("LUMEN_SERVICE_KEY_FILE", "LUMEN_TEST_OAUTH_PROVIDER", "LUMEN_INBOX_MICROSOFT_TENANT",
+                       "LUMEN_CODE_RUNTIME_URL", "LUMEN_CODE_RUNTIME_TOKEN", *(  # integ: code_runtime may start after the native owner
     "LUMEN_INBOX_%s_CLIENT_%s" % (name, part) for name in ("GOOGLE", "MICROSOFT") for part in ("ID", "SECRET")))
 
 
