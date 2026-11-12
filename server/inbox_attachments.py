@@ -303,16 +303,6 @@ def download(identity: UUID, attachment_id: UUID, preview: bool=False, user=Depe
     )
 
 
-@router.get("/drive")
-def browse_drive(after: UUID | None = None, folder: UUID | None = None,
-                 query: str = Query(default="", max_length=200), user=Depends(current_user)):
-    from .inbox_handoffs import grant
-    from .drive_sync import inventory
-    with connection(user['id']) as db:
-        grant(db, user, 'drive')
-        return inventory(user, after, browse=True, folder=folder, search=query)
-
-
 class DriveAttachment(BaseModel):
     model_config = ConfigDict(extra='forbid')
     operation_id: UUID

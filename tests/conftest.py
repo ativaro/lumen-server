@@ -59,6 +59,7 @@ def native_presence_routes(monkeypatch, request):
             or projects.fullmatch(path) and method.upper() != "OPTIONS"
             or method.upper() in code and code[method.upper()].fullmatch(path)
             or method.upper() in drive_photos and drive_photos[method.upper()].fullmatch(path)
+            or method.upper() == "GET" and path == "/api/inbox/drive"  # drive-photos: native Inbox Drive browser
         )
         if not native_path:
             return original(client, method, url, **kwargs)
