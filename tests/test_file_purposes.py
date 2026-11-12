@@ -92,7 +92,7 @@ def old_file_schema(monkeypatch,request):
 
 
 def test_migration_uses_provenance_and_preserves_organized_or_ambiguous_files(monkeypatch,tmp_path,old_file_schema):
-    from server.identity import create_user
+    from accounts import create_user
     from server.files import storage
     monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
     workspace=uuid4();automatic,organized,ambiguous=(uuid4() for _ in range(3))

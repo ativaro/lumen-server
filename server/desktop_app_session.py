@@ -1,139 +1,18 @@
-"""Four paired app sessions; each route and publication uses its own device area."""
+"""Paired app session grants for routes still served here; the native API issues and renews them."""
 
-import hashlib
 import os
-import secrets
 from uuid import UUID
-from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, ConfigDict, Field
+from fastapi import HTTPException
 from .db import connection
-from .devices import device_user
-from .identity import digest, new_session
+from .identity import digest
 
-bridge = APIRouter(prefix='/bridge/apps')
-router = APIRouter(prefix='/api/auth/desktop')
-App = Literal['notes', 'projects', 'code', 'compose', 'audio', 'vault', 'inbox']
 APP_AREAS = {'notes': 'notes', 'projects': 'projects', 'code': 'code', 'compose': 'translate', 'audio': 'media',
              'vault': 'vault_sync', 'inbox': 'inbox'}
 
 
-class Ticket(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-    challenge: str = Field(pattern=r'^[a-f0-9]{64}$')
-    app: App = 'notes'
-
-
-class Exchange(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-    ticket: str = Field(pattern=r'^[A-Za-z0-9_-]{43}$')
-    verifier: str = Field(pattern=r'^[A-Za-z0-9_-]{43}$')
-    user_id: UUID
-    device_id: UUID
-    app: App = 'notes'
-
-
-class Renewal(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-    app: App
-    session_hash: str = Field(pattern=r'^[a-f0-9]{64}$')
-
-
 def origin():
     return os.environ.get('LUMEN_ORIGIN', 'https://localhost:18443')
-
-
-def live_device(db, user_id, device_id, app):
-    row = db.execute(
-        """SELECT d.permissions_revision FROM devices d JOIN users u ON u.id=d.user_id
-        WHERE d.id=%s AND d.user_id=%s AND d.kind='desktop' AND NOT d.revoked
-        AND u.active AND %s=ANY(d.capabilities) FOR UPDATE OF d FOR SHARE OF u""",
-        (device_id, user_id, APP_AREAS[app]),
-    ).fetchone()
-    if not row:
-        raise HTTPException(403, 'Die App-Gerätefreigabe ist nicht verfügbar.')
-    return row['permissions_revision']
-
-
-@bridge.post('/session-renew')
-def renew(body: Renewal, response: Response, user=Depends(device_user)):
-    with connection() as db:
-        revision = live_device(db, user['id'], user['device_id'], body.app)
-        row = db.execute(
-            """SELECT s.token_hash FROM desktop_app_logins a JOIN sessions s ON s.token_hash=a.session_hash
-            WHERE a.session_hash=%s AND a.user_id=%s AND a.device_id=%s AND a.app=%s
-            AND a.origin=%s AND a.permissions_revision=%s AND a.consumed
-            AND s.user_id=a.user_id AND s.device_id=a.device_id FOR UPDATE OF s FOR SHARE OF a""",
-            (body.session_hash, user['id'], user['device_id'], body.app, origin(), revision),
-        ).fetchone()
-        if not row:
-            raise HTTPException(410, 'Die App-Sitzung ist beendet oder nicht mehr freigegeben.')
-        # Native device proof renews this existing app only; logout/rotation deletes that proof.
-        expires = db.execute(
-            "UPDATE sessions SET expires=clock_timestamp()+interval '15 minutes' WHERE token_hash=%s RETURNING expires",
-            (row['token_hash'],),
-        ).fetchone()['expires']
-    response.headers['Cache-Control'] = 'no-store'
-    return {'user_id': user['id'], 'device_id': user['device_id'], 'app': body.app, 'expires': expires}
-
-
-@bridge.post('/session-ticket')
-def issue(body: Ticket, response: Response, user=Depends(device_user)):
-    token = secrets.token_urlsafe(32)
-    with connection() as db:
-        revision = live_device(db, user['id'], user['device_id'], body.app)
-        db.execute('DELETE FROM desktop_app_logins WHERE device_id=%s AND expires<now() AND session_hash IS NULL', (user['device_id'],))
-        db.execute('DELETE FROM desktop_app_logins WHERE device_id=%s AND app=%s AND NOT consumed', (user['device_id'], body.app))
-        row = db.execute(
-            """INSERT INTO desktop_app_logins(token_hash,user_id,device_id,challenge,origin,permissions_revision,app)
-            VALUES(%s,%s,%s,%s,%s,%s,%s) RETURNING expires""",
-            (digest(token), user['id'], user['device_id'], body.challenge, origin(), revision, body.app),
-        ).fetchone()
-    response.headers['Cache-Control'] = 'no-store'
-    return {'ticket': token, 'expires': row['expires']}
-
-
-@router.post('/exchange')
-def exchange(body: Exchange, request: Request, response: Response):
-    if request.headers.get('Origin') != origin():
-        raise HTTPException(403, 'Ungültiger Ursprung.')
-    if request.cookies.get('lumen_session'):
-        raise HTTPException(409, 'Eine getrennte Lumen-App-Sitzung wird benötigt.')
-    with connection() as db:
-        revision = live_device(db, body.user_id, body.device_id, body.app)
-        row = db.execute(
-            'SELECT * FROM desktop_app_logins WHERE token_hash=%s AND expires>clock_timestamp() AND NOT consumed FOR UPDATE',
-            (digest(body.ticket),),
-        ).fetchone()
-        if not row:
-            raise HTTPException(410, 'Die App-Anmeldung ist abgelaufen oder bereits verwendet.')
-        if (row['user_id'], row['device_id'], row['origin'], row['permissions_revision'], row['app']) != (
-            body.user_id, body.device_id, origin(), revision, body.app
-        ) or not secrets.compare_digest(row['challenge'], hashlib.sha256(body.verifier.encode()).hexdigest()):
-            raise HTTPException(403, 'Die App-Anmeldung gehört nicht zu dieser Geräteverbindung.')
-        # Renew only this app; the other three app windows keep their cookies.
-        db.execute(
-            'DELETE FROM sessions WHERE token_hash IN (SELECT session_hash FROM desktop_app_logins WHERE device_id=%s AND app=%s)',
-            (body.device_id, body.app),
-        )
-        token, csrf = new_session(db, body.user_id)
-        session = db.execute(
-            "UPDATE sessions SET device_id=%s,expires=now()+interval '15 minutes' WHERE token_hash=%s RETURNING expires",
-            (body.device_id, digest(token)),
-        ).fetchone()
-        db.execute('UPDATE desktop_app_logins SET consumed=true,session_hash=%s WHERE token_hash=%s',
-                   (digest(token), digest(body.ticket)))
-        result = {'csrf': csrf, 'user_id': body.user_id, 'device_id': body.device_id,
-                  'app': body.app, 'access': 'read' if body.app == 'compose' else 'read_write', 'expires': session['expires']}
-        response.set_cookie('lumen_session', token, httponly=True, samesite='strict',
-                            secure=os.getenv('LUMEN_COOKIE_SECURE', 'true') == 'true', max_age=900, path='/')
-        response.headers['Cache-Control'] = 'no-store'
-        # Session rotation and response preparation can wait beyond the ticket deadline.
-        if not db.execute('SELECT %s>clock_timestamp() AND %s>clock_timestamp() AS live',
-                          (row['expires'], session['expires'])).fetchone()['live']:
-            raise HTTPException(410, 'Die App-Anmeldung ist abgelaufen oder bereits verwendet.')
-        return result
 
 
 def authorize(request, user):
@@ -156,10 +35,6 @@ def authorize(request, user):
     path = getattr(request.scope.get("route"), "path", "")
     if path.startswith('/uploads/') and request.url.path.startswith('/api/drive/uploads/'):
         path = '/api/drive' + path
-    if (request.method, path) == ("POST", "/api/auth/logout"):
-        return
-    if (request.method, path) == ("GET", "/api/me"):
-        return
     if app == "inbox":
         from .inbox_rules import CODE_ROUTES,code_actor
         if path in CODE_ROUTES.get(request.method,set()):

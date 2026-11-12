@@ -79,10 +79,12 @@ def test_native_backend_package_resolves_with_private_shared_scratch(tmp_path,mo
     assert volume['driver_opts']['type']=='tmpfs'
     for name in ('worker','web'):
         assert services[name]['depends_on']['native-backend']['condition']=='service_healthy'
+    # auth: both API processes trust X-Forwarded-For only from Caddy's fixed proxy address.
+    assert native['environment']['FORWARDED_ALLOW_IPS']==services['api']['environment']['FORWARDED_ALLOW_IPS']==services['web']['networks']['proxy']['ipv4_address']
 
 
 @pytest.mark.skipif(not __import__('os').getenv('LUMEN_CADDY_TEST_IMAGE'),reason='Explicit pinned gateway image required')
-@pytest.mark.parametrize("group", ["projects", "conversations", "inbox-read", "contacts-tasks", "code-library", "browsers", "backups-admin", "assistant-tools", "vault"])
+@pytest.mark.parametrize("group", ["projects", "conversations", "inbox-read", "contacts-tasks", "code-library", "browsers", "backups-admin", "assistant-tools", "vault", "identity"])
 def test_native_routes_reach_gateway(tmp_path, group):
     import asyncio
     import os
@@ -178,6 +180,19 @@ def test_native_routes_reach_gateway(tmp_path, group):
     elif group=='assistant-tools':
         # assistant-tools: R20f native skill catalogue and task tool evidence.
         routes=[('GET','/api/skills/index.json'),('GET','/api/skills/{name}/SKILL.md'),('GET','/api/tasks/{id}/tools'),('GET','/api/assistant/tools')]
+    elif group=='identity':
+        # auth: R23 session lifecycle, pairing, desktop app sessions and second factor; devices stay on Python.
+        routes=[('GET',p) for p in ['/api/status','/api/health','/api/me','/api/people','/api/mobile/catalog','/api/auth/mobile/sessions',
+                                     '/api/auth/mobile/{id}','/api/device-pairings/{id}','/api/security']]
+        routes+=[('POST',p) for p in ['/api/auth/setup','/api/auth/login','/api/auth/accept','/api/auth/logout','/api/people/invitations',
+                                      '/api/people/{id}/disable','/api/auth/mobile','/api/auth/mobile/password','/api/auth/mobile/revocation',
+                                      '/api/auth/mobile/revoke','/api/auth/mobile/enrol','/api/auth/mobile/claim','/api/auth/mobile/exchange',
+                                      '/api/auth/mobile/renew','/api/auth/mobile/{id}/approve','/api/device-pairings',
+                                      '/bridge/pairings/preview','/bridge/pairings/approve','/bridge/pairings/decline',
+                                      '/api/auth/recover','/api/auth/desktop/exchange','/api/security/totp/start',
+                                      '/api/security/totp/activate','/bridge/apps/session-ticket','/bridge/apps/session-renew']]
+        routes+=[('PUT','/api/auth/mobile/renewal'),('DELETE','/api/auth/mobile/sessions/{id}'),('DELETE','/api/auth/mobile/{id}'),
+                 ('DELETE','/api/device-pairings/{id}')]
     else:
         if group=='projects':
             # Retired Python registrations no longer appear in the inventory; the gateway still owns them.
@@ -221,7 +236,7 @@ def test_native_routes_reach_gateway(tmp_path, group):
                 for method,path in routes:
                     path=re.sub(r'\{[^}]+\}',str(uuid4()),path)
                     assert client.request(method,path).text=='native',(method,path)
-                for method,path,expected in [('GET','/api/services/mcp','native'),('POST','/api/services/mcp','native'),('POST','/api/internal/source-proposal','native'),('POST','/api/services/mcp/'+str(uuid4())+'/oauth','native'),('GET','/api/status','python'),('GET','/api/tasks/'+str(uuid4())+'/proposals','native'),('GET','/api/tasks/'+str(uuid4())+'/tools','native'),('POST','/api/inbox/targets','python'),('GET','/api/inbox/accounts/'+str(uuid4())+'/contacts','native'),('POST','/api/inbox/drafts','native')]:
+                for method,path,expected in [('GET','/api/services/mcp','native'),('POST','/api/services/mcp','native'),('POST','/api/internal/source-proposal','native'),('POST','/api/services/mcp/'+str(uuid4())+'/oauth','native'),('GET','/api/status','native'),('POST','/api/security','python'),('GET','/api/security/totp/start','python'),('GET','/bridge/apps/session-ticket','python'),('GET','/api/devices','python'),('GET','/bridge/me','python'),('GET','/api/tasks/'+str(uuid4())+'/proposals','native'),('GET','/api/tasks/'+str(uuid4())+'/tools','native'),('POST','/api/inbox/targets','python'),('GET','/api/inbox/accounts/'+str(uuid4())+'/contacts','native'),('POST','/api/inbox/drafts','native')]:
                     assert client.request(method,path).text==expected,(method,path)
                 # code-targets: operator build targets (R20c).
                 for method,path in [('GET','/api/code-build-targets'),('POST','/api/code-build-targets'),
@@ -249,6 +264,17 @@ def test_native_routes_reach_gateway(tmp_path, group):
                                         ('PUT','/api/code-library/{id}')]:
                         path=re.sub(r'\{[^}]+\}',str(uuid4()),path)
                         assert client.request(method,path).text=='python',(method,path)
+                if group=='identity':
+                    # auth: without trusted_proxies Caddy replaces client-supplied X-Forwarded-For with the client address.
+                    seen=[]
+                    class Forwarded(servers[0].RequestHandlerClass):
+                        def do_POST(self):
+                            seen.append(self.headers.get_all('X-Forwarded-For'))
+                            super().do_POST()
+                    servers[0].RequestHandlerClass=Forwarded
+                    spoofed=[('X-Forwarded-For','203.0.113.9'),('X-Forwarded-For','198.51.100.1, 203.0.113.10')]
+                    assert client.post('/api/auth/login',headers=spoofed).text=='native'
+                    assert seen==[['127.0.0.1']]
     finally:
         subprocess.run(['docker','rm','-f',name],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=False,timeout=15)
         for server in servers:server.shutdown();server.server_close()

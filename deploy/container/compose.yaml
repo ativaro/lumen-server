@@ -113,6 +113,8 @@ services:
     environment:
       <<: *env
       LUMEN_RUST_LISTEN: 0.0.0.0:8090
+      # auth: login budgets believe X-Forwarded-For only from Caddy, like the Python API.
+      FORWARDED_ALLOW_IPS: ${LUMEN_PROXY_WEB:?}
     command: [/usr/local/bin/lumen-backend, api]
     mem_limit: ${LUMEN_NATIVE_MEMORY:-1g}
     healthcheck:

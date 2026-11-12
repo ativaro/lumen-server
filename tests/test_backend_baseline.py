@@ -48,7 +48,7 @@ def test_percentile_contract():
 @pytest.mark.parametrize("phase", ("api", "warm", "background", "memory", "fault", "write", "reader", "gallery"))
 def test_real_http_backend_baseline(phase):
     from server.db import connection, migrate, close_pool
-    from server.identity import create_user
+    from accounts import create_user
     from server.data_ownership import DataOwner
     from server.files import immutable_file
     from test_photos import png

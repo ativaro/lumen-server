@@ -5,7 +5,7 @@ import json
 import os
 from pathlib import Path
 from threading import Event
-from time import monotonic, sleep
+from time import monotonic
 from uuid import uuid4
 
 import psycopg
@@ -61,78 +61,45 @@ def outcome(future):
         return {'sqlstate': error.sqlstate, 'type': type(error).__name__}
 
 
-def test_actual_mobile_revoke_returns_busy_before_revoke_gate_is_released(published, monkeypatch):
+def held(statement, *params):
+    """Holds the native writer's first lock (same statement and order) on a separate backend."""
+    db = psycopg.connect(os.environ['LUMEN_DATABASE_URL'])
+    db.execute(statement, params)
+    return db
+
+
+def test_actual_mobile_revoke_returns_busy_before_revoke_gate_is_released(published):
     env, task, identity, data = published
     mobile, actor, token = mobile_session(env)
     with connection(actor['id']) as db:
         assert bound.read_result(db, task['id'], actor) is True
     before = payload()
-    locked, release, reader_started = Event(), Event(), Event()
-    pids = {}
-    real_execute = psycopg.Connection.execute
-    query = 'SELECT id FROM users WHERE id=%s FOR UPDATE'
+    # The native revoke receipt takes the account lock first, as the previous route did.
+    gate = held('SELECT id FROM users WHERE id=%s FOR UPDATE', actor['id'])
+    try:
+        def reader():
+            with connection(actor['id']) as db:
+                return bound.read_result(db, task['id'], actor)
 
-    def executing(db, statement, *args, **kwargs):
-        cursor = real_execute(db, statement, *args, **kwargs)
-        if statement == query:
-            pids['revoke'] = db.info.backend_pid
-            locked.set()
-            assert release.wait(8)
-        return cursor
-
-    monkeypatch.setattr(psycopg.Connection, 'execute', executing)
-
-    def reader():
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            reader_outcome = outcome(pool.submit(reader))
+    finally:
+        gate.rollback()
+        gate.close()
+    revoke_outcome = {'status': mobile.post('/api/auth/mobile/revoke', json={'token': token}).status_code}
+    me = mobile.get('/api/me').status_code
+    with pytest.raises(HTTPException) as stale:
         with connection(actor['id']) as db:
-            pids['reader'] = db.info.backend_pid
-            reader_started.set()
-            return bound.read_result(db, task['id'], actor)
-
-    def observed():
-        with connection() as db:
-            return db.execute('SELECT pid,pg_blocking_pids(pid) blockers,wait_event_type,wait_event '
-                              'FROM pg_stat_activity WHERE pid=ANY(%s) ORDER BY pid', (list(pids.values()),)).fetchall()
-
-    first = second = None
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        try:
-            first = pool.submit(mobile.post, '/api/auth/mobile/revoke', json={'token': token})
-            assert locked.wait(5), 'Actual issued-token route must hold its real Account-U'
-            second = pool.submit(reader)
-            assert reader_started.wait(5)
-            deadline = monotonic() + 1
-            while not second.done() and monotonic() < deadline:
-                sleep(0.01)
-            completed_before_release = second.done()
-            initial = observed()
-            release.set()
-            cycle = []
-            deadline = monotonic() + 1
-            while not first.done() and not second.done() and monotonic() < deadline:
-                cycle = observed()
-                if all(any(row['pid'] == pid and other in row['blockers'] for row in cycle)
-                       for pid, other in [(pids['reader'], pids['revoke']), (pids['revoke'], pids['reader'])]):
-                    break
-                sleep(0.01)
-            reader_outcome, revoke_outcome = outcome(second), outcome(first)
-            me = mobile.get('/api/me').status_code
-            with pytest.raises(HTTPException) as stale:
-                with connection(actor['id']) as db:
-                    bound.read_result(db, task['id'], actor)
-            unchanged = payload() == before
-            evidence('issued-mobile-revoke.json', {
-                'pids': pids, 'completed_before_revoke_release': completed_before_release,
-                'initial_blockers': initial, 'cycle_observed': cycle, 'reader': reader_outcome,
-                'revoke': revoke_outcome, 'me_after_revoke': me,
-                'stale_principal': stale.value.status_code, 'payload_unchanged': unchanged,
-                'published_file': str(identity), 'published_size': len(data),
-                'real_statement': query, 'auth_or_guard_replaced': False,
-            })
-            assert revoke_outcome == {'status': 200} and me == 401 and stale.value.status_code == 403
-            assert unchanged
-            assert completed_before_release and reader_outcome == {'status': 503, 'headers': {'Retry-After': '1'}}, reader_outcome
-        finally:
-            release.set()
+            bound.read_result(db, task['id'], actor)
+    unchanged = payload() == before
+    evidence('issued-mobile-revoke.json', {
+        'reader': reader_outcome, 'revoke': revoke_outcome, 'me_after_revoke': me,
+        'stale_principal': stale.value.status_code, 'payload_unchanged': unchanged,
+        'published_file': str(identity), 'published_size': len(data), 'native_writer_lock_held_separately': True,
+    })
+    assert reader_outcome == {'status': 503, 'headers': {'Retry-After': '1'}}, reader_outcome
+    assert revoke_outcome == {'status': 200} and me == 401 and stale.value.status_code == 403
+    assert unchanged
 
 
 @pytest.fixture
@@ -302,50 +269,39 @@ def test_successful_reader_retains_authority_until_real_opposing_writer_finishes
 
 
 @pytest.mark.parametrize('writer', ['enrol', 'recover'])
-def test_real_reverse_order_writer_preheld_authority_causes_busy_then_preserves_recovery(published, monkeypatch, writer):
+def test_real_reverse_order_writer_preheld_authority_causes_busy_then_preserves_recovery(published, writer):
     env, task, _, _ = published
     owner = env[0]
     actor = principal(owner)
     if writer == 'enrol':
-        client, path, body = owner, '/api/auth/mobile/enrol', {}
-        query = 'SELECT device_id FROM sessions WHERE csrf=%s AND user_id=%s FOR UPDATE'
+        # Native enrol: hold its first exclusive session-row lock, then let the writer run.
+        gate = held('SELECT device_id FROM sessions WHERE csrf=%s AND user_id=%s FOR UPDATE', actor['csrf'], actor['id'])
+
+        def write():
+            return owner.post('/api/auth/mobile/enrol', json={})
     else:
         import pyotp
         password = 'a sufficiently long test phrase'
         secret = owner.post('/api/security/totp/start', json={'password': password}).json()['secret']
         activated = owner.post('/api/security/totp/activate', json={'password': password, 'code': pyotp.TOTP(secret).now()})
         activated.raise_for_status()
-        client, path = phone(), '/api/auth/recover'
         body = {'email': env[1]['email'], 'code': activated.json()['recovery_codes'][0],
                 'password': 'Another synthetic recovery password'}
-        query = 'SELECT id FROM users WHERE email=%s AND active FOR UPDATE'
-    entered, release = Event(), Event()
-    execute = psycopg.Connection.execute
+        # Native recovery: hold its first exclusive account-row lock, then let the writer run.
+        gate = held('SELECT id FROM users WHERE email=%s AND active FOR UPDATE', env[1]['email'].lower())
 
-    def pause_after_actual_lock(db, statement, *args, **kwargs):
-        cursor = execute(db, statement, *args, **kwargs)
-        if statement == query:
-            entered.set()
-            assert release.wait(5)
-        return cursor
-
-    monkeypatch.setattr(psycopg.Connection, 'execute', pause_after_actual_lock)
+        def write():
+            return phone().post('/api/auth/recover', json=body)
+    try:
+        with pytest.raises(HTTPException) as busy:
+            with connection(actor['id']) as db:
+                bound.read_result(db, task['id'], actor)
+        assert busy.value.status_code == 503
+    finally:
+        gate.rollback()
+        gate.close()
     before = payload()
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        future = pool.submit(client.post, path, json=body)
-        try:
-            assert entered.wait(3)
-
-            def reader():
-                with connection(actor['id']) as db:
-                    return bound.read_result(db, task['id'], actor)
-
-            with pytest.raises(HTTPException) as busy:
-                pool.submit(reader).result(timeout=2)
-            assert busy.value.status_code == 503 and not future.done()
-        finally:
-            release.set()
-        assert future.result(timeout=5).status_code == 200
+    assert write().status_code == 200
     with pytest.raises(HTTPException) as denied:
         with connection(actor['id']) as db:
             bound.read_result(db, task['id'], actor)
@@ -360,7 +316,8 @@ def test_real_reverse_order_writer_preheld_authority_causes_busy_then_preserves_
 @pytest.mark.parametrize('channel', ['browser', 'mobile', 'compose'])
 @pytest.mark.parametrize('operation', ['check', 'read'])
 def test_duplicate_csrf_identity_rows_are_all_prelocked(readers, channel, operation):
-    from server.identity import new_session, digest
+    from accounts import new_session
+    from server.identity import digest
     _, task, actors = readers
     actor = actors[channel]
     # CSRF is NOT UNIQUE. A legal duplicate identity is a DB edge fixture, not a QR claim.

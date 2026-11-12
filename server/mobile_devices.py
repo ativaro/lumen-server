@@ -163,7 +163,7 @@ def authorize(request, user):
         for name in required_areas:
             area(user, name)
         return
-    if (method, path) in {('GET','/api/me'), ('POST','/api/auth/logout'), ('POST','/api/auth/mobile/revocation'), ('PUT','/api/auth/mobile/renewal'), ('GET','/api/mobile/catalog'), ('GET','/api/mobile/events/stream')}:
+    if (method, path) == ('GET','/api/mobile/events/stream'):
         return
     if path == '/api/mobile/push' and method in ('GET', 'PUT', 'DELETE'):
         area(user, 'notifications')

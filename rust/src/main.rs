@@ -137,11 +137,18 @@ async fn main() -> Result<(), Box<dyn Error>> {
             push_stopped,
         ))
     });
-    let serving = axum::serve(listener, router)
-        .with_graceful_shutdown(async {
-            let _ = stopped.await;
-        })
-        .into_future();
+    // auth: the login budget keys on the TCP peer, or on the trusted gateway's client entry.
+    if database.is_some() {
+        lumen_backend::access::trust_forwarding_proxy();
+    }
+    let serving = axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(async {
+        let _ = stopped.await;
+    })
+    .into_future();
     tokio::pin!(serving);
     eprintln!("lumen-backend ready mode={mode}");
     tokio::select! {

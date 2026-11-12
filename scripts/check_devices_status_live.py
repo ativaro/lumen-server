@@ -29,7 +29,7 @@ def main():
 
     create = """import json,secrets,uuid
 from server.db import connection
-from server.identity import create_user,new_session
+""" + (Path(__file__).resolve().parents[1] / "tests/accounts.py").read_text() + """
 with connection() as db:
  user=create_user('device-status-'+uuid.uuid4().hex+'@test.invalid','Device status test',secrets.token_urlsafe(32),db=db)
  token,csrf=new_session(db,user['id'])

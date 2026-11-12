@@ -1,6 +1,6 @@
 import uuid
 from server.db import connection, migrate
-from server.identity import create_user
+from accounts import create_user
 from server.data_ownership import DataOwner
 
 

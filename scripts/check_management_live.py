@@ -24,7 +24,7 @@ def main():
     fixture = json.loads(
         container("""import json,secrets,uuid
 from server.db import connection
-from server.identity import create_user,new_session
+""" + (Path(__file__).resolve().parents[1] / "tests/accounts.py").read_text() + """
 with connection() as db:
  u=create_user('wake-'+uuid.uuid4().hex+'@test.invalid','Synthetic wake test',secrets.token_urlsafe(32),db=db)
  token,csrf=new_session(db,u['id'])

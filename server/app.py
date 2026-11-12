@@ -15,10 +15,6 @@ from .request_telemetry import RequestTelemetry
 from .note_collections_sync import router as note_collections_router
 from .storage import router as storage_router, prepare_clients as prepare_storage_clients
 from .storage_assistant import router as storage_assistant_router
-from .auth import router as auth_router
-from .mobile_login import router as mobile_login_router
-from .mobile_renewal import router as mobile_renewal_router
-from .desktop_app_session import router as desktop_app_session_router, bridge as desktop_app_session_bridge
 from .content import router as content_router
 from .photo_library import router as photo_library_router
 from .photos import router as photos_router
@@ -49,8 +45,6 @@ from .code_library import router as code_library_router
 from .code_runtime_api import router as code_runtime_router, bridge as code_runtime_bridge
 from .code_native_apps import router as code_native_apps_router, bridge as code_native_apps_bridge
 from .mcp import transport, PairedMCP
-from .security import router as security_router
-from .pairing import router as pairing_router
 from .events import router as events_router
 from .proposals import router as proposals_router
 from .desktop_actions import router as desktop_actions_router
@@ -98,7 +92,6 @@ from .inbox_incoming import router as inbox_incoming_router
 from .inbox_sync import router as inbox_sync_router
 from .inbox_provider_contacts import router as inbox_provider_contacts_router
 from .inbox_attachments import router as inbox_attachments_router
-from .mobile_catalog import router as mobile_catalog_router
 from .note_versions import router as note_versions_router
 
 
@@ -181,9 +174,6 @@ async def boundaries(request: Request, call_next):
 app.add_middleware(RequestTelemetry)
 
 app.include_router(engine_extensions_router)
-app.include_router(auth_router)
-app.include_router(mobile_renewal_router)
-app.include_router(mobile_login_router)
 
 
 app.include_router(content_router)
@@ -200,8 +190,6 @@ app.include_router(vision_router)
 app.include_router(devices_router)
 app.include_router(bridge)
 app.include_router(note_sync_router)
-app.include_router(desktop_app_session_router)
-app.include_router(desktop_app_session_bridge)
 app.include_router(memory_sync_router)
 app.include_router(memory_events_router)
 app.include_router(memory_preferences_router)
@@ -214,8 +202,6 @@ app.include_router(code_runtime_router)
 app.include_router(code_runtime_bridge)
 app.mount("/mcp", PairedMCP())
 
-app.include_router(security_router)
-app.include_router(pairing_router)
 
 
 app.include_router(events_router)
@@ -308,6 +294,5 @@ app.include_router(knowledge_permissions_router)
 app.include_router(knowledge_context_router)
 
 
-app.include_router(mobile_catalog_router)
 
 app.include_router(note_versions_router)

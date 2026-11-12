@@ -33,17 +33,6 @@ class Database:
 
 
 class RuntimeOwnershipTests(unittest.TestCase):
-    def test_user_creation_inserts_one_user_and_returns_its_direct_personal_owner(self):
-        import uuid
-        db=Database()
-        create=definition('identity.py',{'create_user'},uuid=uuid,passwords=SimpleNamespace(hash=lambda value:'synthetic-hash'))['create_user']
-        user=create('  USER@TEST.INVALID  ','Synthetic','a sufficiently long synthetic phrase',db=db)
-        self.assertEqual(user['data_owner'],DataOwner(user['id']))
-        self.assertEqual(len(db.calls),1)
-        query,args=db.calls[0]
-        self.assertIn('INSERT INTO users',query)
-        self.assertEqual(args[:3],(user['id'],'user@test.invalid','Synthetic'))
-
     def test_internal_task_owner_is_typed_and_public_task_request_has_no_owner_selector(self):
         models=definition('jobs.py',{'TaskRequest','NewTask'},BaseModel=BaseModel,Field=Field,ConfigDict=ConfigDict,
                           Literal=Literal,ContextRef=dict,Choice=str,Recipe=dict)

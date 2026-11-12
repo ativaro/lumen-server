@@ -28,7 +28,7 @@ def main():
     fixture = json.loads(
         container("""import json,secrets,uuid
 from server.db import connection
-from server.identity import create_user,new_session
+""" + (Path(__file__).resolve().parents[1] / "tests/accounts.py").read_text() + """
 u=create_user('note-sync-'+uuid.uuid4().hex+'@test.invalid','Note sync test',secrets.token_urlsafe(32))
 with connection() as db: token,csrf=new_session(db,u['id'])
 print(json.dumps(dict(user=str(u['id']),workspace=str(u['workspace_id']),token=token,csrf=csrf)))
