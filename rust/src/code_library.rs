@@ -192,13 +192,15 @@ pub(crate) enum Route {
     ToolTest,
     ToolUsages,
     EntryProposal,
+    // code-content: content catalogue and preview.
+    Content,
 }
 impl Route {
     fn mobile(self) -> Option<&'static [&'static str]> {
         use Route::*;
         Some(match self {
             List | Detail | Clock | Capabilities | Versions | Version | ToolUsages => &["code"],
-            Runs | ToolTest | PlanRead | PlanCreate => &["code", "tasks"],
+            Runs | ToolTest | PlanRead | PlanCreate | Content => &["code", "tasks"],
             ServiceSetup | ServiceClear => &["code", "tasks", "services"],
             Template | EntryProposal => return None,
         })
@@ -218,8 +220,9 @@ impl Route {
                     | ToolTest
                     | ToolUsages
                     | EntryProposal
+                    | Content
             ),
-            "inbox" => matches!(self, List | Capabilities | Detail | Clock),
+            "inbox" => matches!(self, List | Capabilities | Detail | Clock | Content),
             _ => false,
         }
     }

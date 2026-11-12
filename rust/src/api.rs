@@ -139,6 +139,15 @@ pub fn router(database: Database) -> Router {
             "/api/code-library/{id}/block-runs/{run}",
             axum::routing::post(crate::code_block_runs::advance),
         )
+        // code-content: content catalogue and metadata preview.
+        .route(
+            "/api/code-library/content/catalog",
+            get(crate::code_content_api::catalog).head(not_allowed),
+        )
+        .route(
+            "/api/code-library/content/preview",
+            axum::routing::post(crate::code_content_api::preview),
+        )
         .route(
             "/api/code-library/{id}",
             get(crate::code_library::detail).head(not_allowed),

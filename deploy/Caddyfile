@@ -46,6 +46,11 @@
  handle @native_code_library_delete {
   reverse_proxy lumen-proxy-api:8090
  }
+ # code-content: Code content catalogue and metadata preview.
+ @native_code_content path /api/code-library/content/catalog /api/code-library/content/preview
+ handle @native_code_content {
+  reverse_proxy lumen-proxy-api:8090
+ }
  @native_notifications path /api/notifications /api/notifications/* /bridge/notifications /bridge/notifications/*
  handle @native_notifications {
   reverse_proxy lumen-proxy-api:8090

@@ -22,6 +22,8 @@ NATIVE_CODE_LIBRARY = {
     "POST": r"/api/code-library/(clock-preview|creation-plan|block-proposal|service-inputs/[^/]+|service-events/[^/]+|[^/]+/(runs|tool-test|block-proposal|block-preview|block-runs(/[^/]+)?))",
     "DELETE": r"/api/code-library/service-inputs/[^/]+/events",
 }
+# code-content: the gateway's @native_code_content paths.
+NATIVE_CODE_CONTENT = ("/api/code-library/content/catalog", "/api/code-library/content/preview")
 
 
 @pytest.fixture(autouse=True)
@@ -54,6 +56,7 @@ def native_presence_routes(monkeypatch, request):
             or inbox_rules.fullmatch(path)
             or projects.fullmatch(path) and method.upper() != "OPTIONS"
             or method.upper() in code and code[method.upper()].fullmatch(path)
+            or path in NATIVE_CODE_CONTENT  # code-content
         )
         if not native_path:
             return original(client, method, url, **kwargs)

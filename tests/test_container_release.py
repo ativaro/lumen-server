@@ -120,7 +120,9 @@ def test_native_routes_reach_gateway(tmp_path, group):
                 ('POST','/api/code-library/block-proposal'),('GET','/api/code-library/block-proposal/{id}'),
                 ('POST','/api/code-library/{id}/block-proposal'),('GET','/api/code-library/{id}/block-proposal/{task}'),
                 ('POST','/api/code-library/{id}/block-preview'),('GET','/api/code-library/{id}/block-runs'),
-                ('POST','/api/code-library/{id}/block-runs'),('POST','/api/code-library/{id}/block-runs/{run}')]
+                ('POST','/api/code-library/{id}/block-runs'),('POST','/api/code-library/{id}/block-runs/{run}'),
+                # code-content: content catalogue and metadata preview.
+                ('GET','/api/code-library/content/catalog'),('POST','/api/code-library/content/preview')]
     else:
         if group=='projects':
             # Retired Python registrations no longer appear in the inventory; the gateway still owns them.
