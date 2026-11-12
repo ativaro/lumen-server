@@ -70,3 +70,29 @@ def test_native_photo_jobs_reject_remote_targets_mixed_context_and_nonphoto_sour
         assert response.status_code in (400, 403), response.text
     outside = owner.post("/api/files", files={"file": ("outside.png", png(), "image/png")}).json()
     assert mobile.post(f"/api/photos/{outside['id']}/variants", json={"request_id": str(uuid4()), "recipe": {}}).status_code == 404
+
+
+def test_native_mobile_ocr_note_needs_photos_notes_and_tasks(monkeypatch, tmp_path):
+    from uuid import uuid5
+    from server.db import connection
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    owner, user, mobile, device = paired_mobile()
+    source = upload(owner, private_owner(user))
+    task = uuid4()
+    with connection() as db:
+        db.execute("""INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,state,result,media_file,
+            idempotency_key,request_hash,conversation_id)
+            VALUES(%s,%s,%s,'OCR','OCR','photo_ocr','completed','synthetic text',%s,%s,%s,%s)""",
+                   (task, private_owner(user), user["id"], source["id"], str(uuid4()), "a" * 64, task))
+    route = f"/api/photos/text/{task}/note"
+    body = {"request_id": str(uuid4()), "title": "Mobile", "text": "synthetic text"}
+    grants(owner, device, ["photos", "tasks"])
+    denied = mobile.post(route, json=body)
+    assert denied.status_code == 403 and denied.json()["detail"] == "Diese Gerätefähigkeit ist nicht freigegeben.", denied.text
+    with connection() as db:
+        assert not db.execute("SELECT 1 FROM documents WHERE id=%s", (uuid5(task, body["request_id"]),)).fetchone()
+    grants(owner, device, ["photos", "notes", "tasks"])
+    saved = mobile.post(route, json=body)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["id"] == str(uuid5(task, body["request_id"])) and saved.json()["title"] == "Mobile"
+    assert mobile.post(route, json=body).json()["id"] == saved.json()["id"]

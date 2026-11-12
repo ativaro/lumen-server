@@ -291,10 +291,19 @@ async fn submit(tx: &mut RequestTransaction, request: Submission<'_>) -> Result<
 /// Mobile producers keep their reviewed admission: live `photos` and `tasks` grants, checked
 /// again before commit with the current-session clock of the result reader.
 async fn mobile(tx: &mut RequestTransaction, origin: &str) -> Result<(), ApiError> {
+    mobile_grants(tx, origin, &["photos", "tasks"]).await
+}
+
+/// The reviewed Mobile route grants (always including `tasks`) and the live current session.
+pub(crate) async fn mobile_grants(
+    tx: &mut RequestTransaction,
+    origin: &str,
+    areas: &[&str],
+) -> Result<(), ApiError> {
     let Device::Mobile(device) = tx.session.device else {
         return Ok(());
     };
-    for area in ["photos", "tasks"] {
+    for &area in areas {
         sqlx::query("SELECT lumen_lock_mobile($1,$2)")
             .bind(device)
             .bind(area)

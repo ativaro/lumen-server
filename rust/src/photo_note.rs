@@ -1,6 +1,6 @@
 //! OCR text is copied only from its current authorized source, with a stable receipt ID.
 use crate::{
-    access::{Database, Device, Error, Scope},
+    access::{Database, Error, Scope},
     api::{ApiError, invalid, reject_retired_scope},
     drive_edit,
     file_upload::Owner,
@@ -39,6 +39,9 @@ fn collection(body: &Value, id: Uuid) -> Result<(String, String), ApiError> {
     }
     Ok((value.into(), path))
 }
+/// Reviewed Mobile route grants of the OCR note transfer.
+const MOBILE: &[&str] = &["photos", "notes", "tasks"];
+
 pub(crate) async fn save(
     State(db): State<Database>,
     request: Request,
@@ -52,12 +55,10 @@ pub(crate) async fn save(
         .and_then(|v| Uuid::parse_str(v).ok())
         .ok_or_else(invalid)?;
     let headers = request.headers().clone();
-    let initial = db
+    let mut initial = db
         .begin(&headers, &Method::POST, Scope::Area("photos"))
         .await?;
-    if matches!(initial.session.device, Device::Mobile(_)) {
-        return Err(Error::Scope.into());
-    }
+    crate::photo_submit::mobile_grants(&mut initial, db.origin(), MOBILE).await?;
     initial.commit().await?;
     let raw = tokio::time::timeout(
         std::time::Duration::from_secs(60),
@@ -96,6 +97,7 @@ pub(crate) async fn save(
     let mut tx = db
         .begin(&headers, &Method::POST, Scope::Area("photos"))
         .await?;
+    crate::photo_submit::mobile_grants(&mut tx, db.origin(), MOBILE).await?;
     let row=sqlx::query("SELECT (data_owner).user_id AS owner,(data_owner).project_id AS project,media_file,to_jsonb(t)->>'updated' AS updated FROM tasks t WHERE id=$1 AND kind='photo_ocr' AND state='completed'").bind(task).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Abgeschlossene Texterkennung nicht gefunden."))?;
     let owner = Owner::row(&row)?;
     for lock in [format!("memory-sync:{}", owner.key()), owner.key()] {
@@ -166,6 +168,7 @@ pub(crate) async fn save(
         .await?;
         row.0
     };
+    crate::photo_submit::mobile_grants(&mut tx, db.origin(), MOBILE).await?;
     tx.commit().await?;
     Ok(Json(crate::file_read::public(row)))
 }
