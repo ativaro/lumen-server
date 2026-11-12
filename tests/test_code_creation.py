@@ -1,6 +1,7 @@
 import json
 from uuid import uuid4
 import pytest
+from rust_tool_fixture import drive_tools as drive_tools
 from test_auth import account
 from server.db import connection
 
@@ -40,7 +41,7 @@ def test_paused_real_routine_and_binding_fences():
     assert a.post('/api/code-library',json=dict(kind='automation',title='Bad',definition={'flow':json.dumps(bad)})).status_code in (403,404)
 
 
-def test_real_worker_outputs_once_and_rejects_changed_plan(monkeypatch,tmp_path):
+def test_real_worker_outputs_once_and_rejects_changed_plan(monkeypatch,tmp_path,drive_tools):
     from server.worker import execute
     monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
     a,user=account();entry=make(a);url='/api/code-library/'+entry['id']

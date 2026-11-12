@@ -87,7 +87,12 @@ pub(crate) async fn current(
             return Err(ended());
         }
     }
-    if let Some(device) = tx.task_device(task_id).await? {
+    // A Code device needs the services grant only for tasks that actually carry services.
+    if task["service_refs"]
+        .as_array()
+        .is_some_and(|refs| !refs.is_empty())
+        && let Some(device) = tx.task_device(task_id).await?
+    {
         let id = device["id"]
             .as_str()
             .and_then(|v| v.parse::<Uuid>().ok())

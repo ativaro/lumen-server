@@ -1,6 +1,7 @@
 from uuid import UUID, uuid4
 
 import pytest
+from rust_tool_fixture import drive_tools as drive_tools
 from fastapi import HTTPException
 
 from server import mail_transport, inbox_chat
@@ -33,7 +34,7 @@ def mail(owner, cfg, monkeypatch):
     return response.json()
 
 
-def test_conversation_is_normal_tool_enabled_job_with_source_and_no_duplicate(monkeypatch, tmp_path, isolated_database):
+def test_conversation_is_normal_tool_enabled_job_with_source_and_no_duplicate(monkeypatch, tmp_path, isolated_database, drive_tools):
     from server.worker import execute
     owner, user, cfg = setup(monkeypatch, tmp_path)
     source = mail(owner, cfg, monkeypatch)
@@ -139,7 +140,7 @@ def test_saved_tool_is_revision_bound_and_uses_same_conversation(monkeypatch,tmp
     assert owner.post('/api/inbox/chat',json={**request,"tool_id":None,"tool_revision":None}).status_code==409
 
 
-def test_mobile_chat_keeps_current_inbox_and_task_grants_and_internal_context(monkeypatch,isolated_database):
+def test_mobile_chat_keeps_current_inbox_and_task_grants_and_internal_context(monkeypatch,isolated_database,drive_tools):
     from test_mobile_scopes import paired_mobile
     from server.mobile_devices import task_sources
     owner,user,mobile,device=paired_mobile()

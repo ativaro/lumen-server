@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from uuid import uuid4
 
 import pytest
+from rust_tool_fixture import drive_tools as drive_tools
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -668,7 +669,7 @@ def test_native_code_device_binding_survives_only_the_original_grant(peer, rust_
 
 
 
-def test_worker_gateway_sends_only_ticket_to_native_transport(peer, rust_server, monkeypatch):
+def test_worker_gateway_sends_only_ticket_to_native_transport(peer, rust_server, monkeypatch, drive_tools):
     import httpx
     from test_native_tools import running
     from server import native_tools, remote_mcp

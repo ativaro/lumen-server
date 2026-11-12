@@ -91,7 +91,7 @@ def test_empty_legacy_store_retirement_refuses_existing_rules(isolated_database)
     from pathlib import Path
     import pytest
     import psycopg
-    sql=Path('server/migrations/183_inbox_rules_shared_code.sql').read_text()
+    sql=(Path(__file__).resolve().parents[1]/'server/migrations/183_inbox_rules_shared_code.sql').read_text()
     with connection() as db:
         db.execute('CREATE TABLE inbox_rules (id int)');db.execute('INSERT INTO inbox_rules VALUES(1)')
     with pytest.raises(psycopg.errors.RaiseException):

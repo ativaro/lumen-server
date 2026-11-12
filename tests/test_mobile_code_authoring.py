@@ -2,6 +2,7 @@
 from uuid import UUID, uuid4
 
 import pytest
+from rust_tool_fixture import drive_tools as drive_tools
 from fastapi import HTTPException
 from server import worker, code_app_access
 from server.db import connection
@@ -15,7 +16,7 @@ def tool(phone):
     return response.json()
 
 
-def test_mobile_tool_keeps_mobile_origin_and_executes_with_saved_grants(case, monkeypatch):
+def test_mobile_tool_keeps_mobile_origin_and_executes_with_saved_grants(case, monkeypatch, drive_tools):
     phone, user, _ = credential(case, 'mobile', ['code','tasks'])
     with connection(user['id']) as db:
         db.execute('SELECT lumen_lock_code_workflow_device(%s,NULL)', (user['device_id'],))
