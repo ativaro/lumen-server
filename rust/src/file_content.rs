@@ -68,6 +68,8 @@ struct Reader {
     inbox_attachment: Option<(Uuid, bool)>,
     // audio: an Audio Studio recording read by `audio_media::recording`.
     recording: bool,
+    // devices2: `GET /bridge/artifacts/{id}`, a task result or a claimed one-file desktop request.
+    artifact: bool,
 }
 impl Reader {
     async fn inspect(
@@ -84,6 +86,10 @@ impl Reader {
                 .await?
         } else if self.note_asset.is_some() {
             self.database.begin_device(&self.headers, "notes").await?
+        } else if self.artifact {
+            self.database
+                .begin_device(&self.headers, "artifacts")
+                .await?
         } else if self.bridge {
             self.database.begin_device(&self.headers, "drive").await?
         } else if self.recording {
@@ -214,7 +220,32 @@ impl Reader {
             request.commit().await?;
             return Ok((row, false, None, location));
         }
-        if self.bridge {
+        if self.artifact {
+            // devices2: ordinary files only through a claimed desktop request; results as before.
+            let purpose: String = sqlx::query_scalar("SELECT purpose FROM files WHERE id=$1")
+                .bind(self.identity)
+                .fetch_optional(request.connection())
+                .await?
+                .ok_or(ApiError(StatusCode::NOT_FOUND, "Datei nicht gefunden."))?;
+            if purpose == "user" {
+                let row = crate::device_actions::artifact_file(
+                    &mut request,
+                    self.database.origin(),
+                    self.identity,
+                )
+                .await?;
+                let location = if storage {
+                    Some(request.file_storage(self.identity).await?)
+                } else {
+                    None
+                };
+                request.commit().await?;
+                return Ok((row, false, None, location));
+            }
+            if purpose != "task_result" {
+                return Err(ApiError(StatusCode::NOT_FOUND, "Datei nicht gefunden."));
+            }
+        } else if self.bridge {
             let purpose: String = sqlx::query_scalar("SELECT purpose FROM files WHERE id=$1")
                 .bind(self.identity)
                 .fetch_optional(request.connection())
@@ -251,6 +282,7 @@ impl Reader {
         if current_bound != bound
             || current_binding != binding
             || current["_photo_stamp"] != row["_photo_stamp"]
+            || current["_action"] != row["_action"]
             || FIELDS.iter().any(|key| current[*key] != row[*key])
         {
             return Err(CHANGED);
@@ -448,6 +480,7 @@ pub(crate) async fn download(
         note_asset: None,
         inbox_attachment: None,
         recording: false,
+        artifact: route.as_str() == "/bridge/artifacts/{identity}",
     };
     serve(reader, preview).await
 }
@@ -471,6 +504,7 @@ pub(crate) async fn recording(
         note_asset: None,
         inbox_attachment: None,
         recording: true,
+        artifact: false,
     };
     serve(reader, true).await
 }
@@ -502,6 +536,7 @@ pub(crate) async fn inbox_attachment(
             note_asset: None,
             inbox_attachment: Some((draft, preview)),
             recording: false,
+            artifact: false,
         },
         preview,
     )
@@ -530,6 +565,7 @@ pub(crate) async fn photo(
             note_asset: None,
             inbox_attachment: None,
             recording: false,
+            artifact: false,
         },
         true,
     )
@@ -559,6 +595,7 @@ pub(crate) async fn note_asset(
             note_asset: Some(source),
             inbox_attachment: None,
             recording: false,
+            artifact: false,
         },
         false,
     )
@@ -588,6 +625,7 @@ pub(crate) async fn locked_photo(
             note_asset: None,
             inbox_attachment: None,
             recording: false,
+            artifact: false,
         },
         false,
     )
@@ -721,7 +759,7 @@ async fn serve(reader: Reader, preview: bool) -> Result<Response, ApiError> {
             .header("cache-control", policy)
             .header("vary", "Cookie");
     }
-    if reader.locked_header.is_some() || reader.inbox_attachment.is_some() {
+    if reader.locked_header.is_some() || reader.inbox_attachment.is_some() || reader.artifact {
         response = response.header("cache-control", "no-store");
     }
     if range.partial {
@@ -791,6 +829,7 @@ pub(crate) async fn compose_pdf(
             note_asset: None,
             inbox_attachment: None,
             recording: false,
+            artifact: false,
         },
         true,
     )

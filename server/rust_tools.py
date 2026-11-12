@@ -5,6 +5,7 @@ import hashlib
 from contextlib import nullcontext
 import math
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -122,29 +123,39 @@ def code_event_check(run):
     return _run('code-events', dict(actor=str(run['owner_id']), run=str(run['id'])), mode='code-events')
 
 
-def _code_tool(invocation):
-    from .mcp_gateway import base_url
+def _ticket(purpose, **fields):
     from .service_access import service_cipher
+    return service_cipher().encrypt(json.dumps(dict(purpose=purpose, **fields)).encode()).decode()
+
+
+def _native_http(method, path, *, headers, timeout, unavailable, failed, detail_limit=500, **request):
+    """The one loopback request to the native API; its German error details pass through unchanged."""
+    from .mcp_gateway import base_url
     import httpx
-    path = invocation['path']
-    if not (path == '/api/code-library' or path.startswith('/api/code-library/')) or '?' in path:
-        raise RuntimeError('Invalid native Code route')
-    ticket = service_cipher().encrypt(json.dumps(dict(purpose='code-tool', actor=invocation['actor'], device=invocation['device'],
-                                                     method=invocation['method'], path=path,
-                                                     entry=invocation.get('entry'), revision=invocation.get('revision'),
-                                                     runtime=invocation.get('runtime'))).encode()).decode()
     try:
-        with httpx.Client(timeout=60, trust_env=False, follow_redirects=False) as client:
-            response = client.request(invocation['method'], base_url()+path, headers={'X-Lumen-Code-Tool': ticket},
-                                      json=invocation['body'], params=invocation.get('query'))
+        with httpx.Client(timeout=timeout, trust_env=False, follow_redirects=False) as client:
+            response = client.request(method, base_url()+path, headers=headers, **request)
         value = response.json()
     except (httpx.HTTPError, ValueError):
-        raise HTTPException(503, 'Die native Code-Verwaltung ist vorübergehend nicht erreichbar.') from None
+        raise HTTPException(503, unavailable) from None
     if response.status_code != 200:
         detail = value.get('detail') if isinstance(value, dict) else None
         raise HTTPException(response.status_code if 400 <= response.status_code <= 599 else 503,
-                            detail if isinstance(detail, str) and len(detail) <= 500 else 'Die native Code-Verwaltung ist fehlgeschlagen.')
+                            detail if isinstance(detail, str) and len(detail) <= detail_limit else failed)
     return value
+
+
+def _code_tool(invocation):
+    path = invocation['path']
+    if not (path == '/api/code-library' or path.startswith('/api/code-library/')) or '?' in path:
+        raise RuntimeError('Invalid native Code route')
+    ticket = _ticket('code-tool', actor=invocation['actor'], device=invocation['device'],
+                     method=invocation['method'], path=path, entry=invocation.get('entry'),
+                     revision=invocation.get('revision'), runtime=invocation.get('runtime'))
+    return _native_http(invocation['method'], path, headers={'X-Lumen-Code-Tool': ticket}, timeout=60,
+                        json=invocation['body'], params=invocation.get('query'),
+                        unavailable='Die native Code-Verwaltung ist vorübergehend nicht erreichbar.',
+                        failed='Die native Code-Verwaltung ist fehlgeschlagen.')
 
 
 def browser_request(actor, kind, identity, method, suffix='', body=None):
@@ -154,23 +165,41 @@ def browser_request(actor, kind, identity, method, suffix='', body=None):
 
 
 def _browser_tool(invocation):
-    from .mcp_gateway import base_url
-    from .service_access import service_cipher
-    import httpx
     body = invocation.pop('body')
-    ticket = service_cipher().encrypt(json.dumps(dict(purpose='browser-tool', **invocation)).encode()).decode()
-    try:
-        with httpx.Client(timeout=190, trust_env=False, follow_redirects=False) as client:
-            response = client.post(base_url()+'/api/internal/browser-tool', headers={'Authorization': 'Bearer '+ticket},
-                                   content=json.dumps(body).encode() if body is not None else b'')
-        value = response.json()
-    except (httpx.HTTPError, ValueError):
-        raise HTTPException(503, 'Der Browserdienst ist nicht erreichbar. Laufende Aktionen nicht ungeprüft wiederholen.') from None
-    if response.status_code != 200:
-        detail = value.get('detail') if isinstance(value, dict) else None
-        raise HTTPException(response.status_code if 400 <= response.status_code <= 599 else 503,
-                            detail if isinstance(detail, str) and len(detail) <= 2000 else 'Browseraktion nicht abgeschlossen.')
-    return value
+    ticket = _ticket('browser-tool', **invocation)
+    return _native_http('POST', '/api/internal/browser-tool', headers={'Authorization': 'Bearer '+ticket},
+                        timeout=190, content=json.dumps(body).encode() if body is not None else b'',
+                        unavailable='Der Browserdienst ist nicht erreichbar. Laufende Aktionen nicht ungeprüft wiederholen.',
+                        failed='Browseraktion nicht abgeschlossen.', detail_limit=2000)
+
+
+DEVICE_ROUTES = re.compile(r'(GET /api/managed-devices|POST /api/device-management|GET /api/device-management/[0-9a-f-]{36}'
+                           r'|POST /api/device-diagnostics|GET /api/device-diagnostics/[0-9a-f-]{36}'
+                           r'|POST /api/devices/[0-9a-f-]{36}/(wake|launch)|GET /api/desktop-actions/[0-9a-f-]{36})')
+
+
+def device_request(user, method, path, body=None):
+    """Agent tools, the paired MCP mount and the schedule tick reach the native device owner as `user`."""
+    return _run('device', dict(actor=str(user['id']), method=method, path=path, body=body), mode='device-tool')
+
+
+def bridge_sync(bearer, after=None):
+    """The paired MCP mount reads `/bridge/sync` natively with the caller's current device key."""
+    return _run('bridge-sync', dict(bearer=bearer, after=after), mode='device-tool')
+
+
+def _device_tool(invocation):
+    errors = dict(timeout=40, unavailable='Die native Geräteverwaltung ist vorübergehend nicht erreichbar.',
+                  failed='Die native Geräteverwaltung ist fehlgeschlagen.')
+    if 'bearer' in invocation:
+        params = {'after': invocation['after']} if invocation['after'] is not None else None
+        return _native_http('GET', '/bridge/sync', headers={'Authorization': 'Bearer ' + invocation['bearer']},
+                            params=params, **errors)
+    method, path = invocation['method'], invocation['path']
+    if not DEVICE_ROUTES.fullmatch(method + ' ' + path):
+        raise RuntimeError('Invalid native device route')
+    ticket = _ticket('device-tool', actor=invocation['actor'], method=method, path=path)
+    return _native_http(method, path, headers={'X-Lumen-Device-Tool': ticket}, json=invocation['body'], **errors)
 
 
 def _run(name, invocation, *, mode="tool"):
@@ -178,6 +207,8 @@ def _run(name, invocation, *, mode="tool"):
         return _code_tool(invocation)
     if mode == 'browser-tool':
         return _browser_tool(invocation)
+    if mode == 'device-tool':
+        return _device_tool(invocation)
     if mode in ('routine-jobs', 'service-jobs', 'code-events') or mode == 'tool' and name in ('lumen_project_watch_propose','lumen_observation_propose'):
         from .mcp_gateway import base_url
         from .service_access import service_cipher

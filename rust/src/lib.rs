@@ -301,3 +301,6 @@ mod assistant_skills;
 mod devices_bridge;
 mod devices_lifecycle;
 mod devices_registry;
+// devices2
+mod device_actions;
+mod device_management;

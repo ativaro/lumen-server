@@ -22,8 +22,10 @@ from test_desktop_compose_pause import principal, wait_blocked, expose_corrupt_b
 
 
 @pytest.fixture
-def published(environment, monkeypatch, tmp_path):
+def published(environment, monkeypatch, tmp_path, request):
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
+    from test_result_artifact_saves import native_environment
+    native_environment(request.getfixturevalue('rust_server'))  # devices2: /bridge/artifacts is native
     task, _ = queued(environment)
     data = ('Current published result: Grüezi 世界\n' * 10000).encode()
     with connection(environment[1]['id']) as db:

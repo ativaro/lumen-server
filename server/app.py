@@ -46,9 +46,6 @@ from .code_native_apps import router as code_native_apps_router, bridge as code_
 from .mcp import transport, PairedMCP
 from .events import router as events_router
 from .proposals import router as proposals_router
-from .desktop_actions import router as desktop_actions_router
-from .device_management import router as management_router, bridge as management_bridge
-from .device_schedules import router as device_schedules_router
 from .sources import router as sources_router
 from .context import router as context_router
 from .handoffs import router as handoffs_router
@@ -204,11 +201,6 @@ app.include_router(events_router)
 
 
 app.include_router(proposals_router)
-
-app.include_router(desktop_actions_router)
-app.include_router(management_router)
-app.include_router(management_bridge)
-app.include_router(device_schedules_router)
 
 app.include_router(sources_router)
 

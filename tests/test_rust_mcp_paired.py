@@ -193,7 +193,7 @@ def test_native_change_proposal_matches_python_for_own_and_foreign_tasks(rust_se
              for _ in range(2)]
     change = {'title': 'Lieblingsfarbe', 'body': 'Blau'}
     native = call(rust_server, device, 'lumen_server_propose_change', {'task_id': tasks[0]['id'], **change})
-    marker = mcp.caller.set(token_user(device['token']))
+    marker, bearer = mcp.caller.set(token_user(device['token'])), mcp._bearer.set(device['token'])
     try:
         try:
             legacy = json.loads(json.dumps(mcp.lumen_server_propose_change(tasks[1]['id'], **change)))
@@ -201,6 +201,7 @@ def test_native_change_proposal_matches_python_for_own_and_foreign_tasks(rust_se
             legacy = None
     finally:
         mcp.caller.reset(marker)
+        mcp._bearer.reset(bearer)
     if legacy is None:
         assert native['isError']
     else:
@@ -240,3 +241,28 @@ def test_native_household_tools_keep_grants_revisions_and_receipt_rights(rust_se
     assert blocks(call(rust_server, other, 'lumen_household_entries', {'archived': True})) == []
     owner.put('/api/devices/' + device['id'] + '/permissions', json={'capabilities': ['tasks']}).raise_for_status()
     assert call(rust_server, device, 'lumen_household_entries')['isError']
+
+
+def test_native_desktop_requests_and_sync_match_python(rust_server):
+    """devices2: launch, snapshot, request status and sync use the one native device owner."""
+    owner, _ = account()
+    device = pair(owner, ['tasks', 'desktop', 'system_read', 'memory', 'notifications'])
+    other = pair(owner, ['tasks', 'desktop'])
+    marker, bearer = mcp.caller.set(token_user(device['token'])), mcp._bearer.set(device['token'])
+    try:
+        assert value(call(rust_server, device, 'lumen_server_sync')) == mcp.lumen_server_sync()
+        opened = value(call(rust_server, device, 'lumen_desktop_open_app', {'app': 'system'}))
+        assert (opened['app'], opened['device_id'], opened['state']) == ('system', device['id'], 'pending')
+        snapshot = mcp.lumen_desktop_system_status()
+        assert snapshot['app'] == 'system_snapshot' and snapshot['device_id'] == device['id']
+        native = value(call(rust_server, device, 'lumen_desktop_request_status', {'request_id': snapshot['id']}))
+        assert native == mcp.lumen_desktop_request_status(snapshot['id'])
+        assert call(rust_server, device, 'lumen_desktop_open_app', {'app': 'terminal'})['isError']
+    finally:
+        mcp.caller.reset(marker)
+        mcp._bearer.reset(bearer)
+    foreign = call(rust_server, other, 'lumen_desktop_request_status', {'request_id': snapshot['id']})
+    assert foreign['isError'] and snapshot['id'] not in json.dumps(foreign)
+    assert call(rust_server, other, 'lumen_desktop_system_status')['isError']
+    owner.put('/api/devices/' + device['id'] + '/permissions', json={'capabilities': ['tasks']}).raise_for_status()
+    assert call(rust_server, device, 'lumen_desktop_open_app', {'app': 'system'})['isError']

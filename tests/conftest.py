@@ -102,6 +102,16 @@ NATIVE_DEVICES = {
     # Desktop app sessions (/api/auth/desktop/exchange, /bridge/apps/session-*) belong to auth.
     "POST": r"/api/devices/[^/]+/backup-disposition|/bridge/(sync-complete|ack|backup-complete|inventory|system-access|disconnect)",
 }
+# devices2: desktop requests, Wake-on-LAN, delegated management, schedules and /bridge/artifacts.
+NATIVE_DEVICES2 = {
+    "GET": r"/api/desktop-actions(/[^/]+)?|/bridge/actions(/[^/]+)?|/api/device-diagnostics/[^/]+|/api/devices/[^/]+/managers"
+           r"|/api/managed-devices|/api/device-management/[^/]+|/bridge/management(/[^/]+(/wake)?)?|/api/device-schedules"
+           r"|/bridge/artifacts/[^/]+",
+    "POST": r"/api/desktop-actions/[^/]+/dismiss|/bridge/actions/[^/]+(/progress)?|/api/devices/[^/]+/(launch|wake)"
+            r"|/api/device-diagnostics|/api/device-management|/bridge/management(/[^/]+/wake)?",
+    "PUT": r"/api/devices/[^/]+/(wake|managers)|/api/device-schedules/[^/]+",
+    "DELETE": r"/api/devices/[^/]+/(wake|managers/[^/]+)|/api/device-schedules/[^/]+",
+}
 
 
 @pytest.fixture(autouse=True)
@@ -121,6 +131,7 @@ def native_presence_routes(monkeypatch, request):
     runtime = {method: re.compile(pattern) for method, pattern in NATIVE_CODE_RUNTIME.items()}  # code-runtime
     writes = {method: re.compile(pattern) for method, pattern in NATIVE_CODE_WRITES.items()}  # code-writes
     devices = {method: re.compile(pattern) for method, pattern in NATIVE_DEVICES.items()}  # devices
+    devices2 = {method: re.compile(pattern) for method, pattern in NATIVE_DEVICES2.items()}  # devices2
     inbox_rules = re.compile(r"/api/inbox/(rules(/[^/]+)?|rule-templates|task-templates|task-automations|tasks/[^/]+/automation)")
     projects = re.compile(r"/api/project-collections/[^/]+/tasks(/.*)?")
     services = re.compile(r"^/api/services(/origins|/calls(/[a-fA-F0-9-]+/(approve|decline))?|/[a-fA-F0-9-]+(/unlock|/calls)?)?$")
@@ -198,6 +209,7 @@ def native_presence_routes(monkeypatch, request):
             # audio: end.
             or method.upper() in writes and writes[method.upper()].fullmatch(path)  # code-writes
             or method.upper() in devices and devices[method.upper()].fullmatch(path)  # devices
+            or method.upper() in devices2 and devices2[method.upper()].fullmatch(path)  # devices2
         )
         if not native_path:
             return original(client, method, url, **kwargs)
@@ -222,7 +234,8 @@ def native_presence_routes(monkeypatch, request):
 
     def run(name, invocation, *, mode="tool"):
         nonlocal native
-        if mode in ("service-jobs", "code-tool", "routine-jobs", "code-events", "browser-tool"):  # browsers: model browser tools
+        if mode in ("service-jobs", "code-tool", "routine-jobs", "code-events", "browser-tool",  # browsers: model browser tools
+                    "device-tool"):  # devices2: agent/MCP/schedule device callers
             with lock:
                 if native is None:
                     native = request.getfixturevalue("rust_server")

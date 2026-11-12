@@ -580,8 +580,8 @@ def lumen_app_diagnose(task, user, call_id, app: DiagnosticApp):
 @tool()
 def lumen_devices_list(task, user, call_id):
     """Find explicitly authorized desktops and their recent connection state before choosing a target. With device_control, other authorized desktops are visible; otherwise a paired caller sees only itself. Mobile entries are sign-ins, not proof of online presence. Desktop recently_seen means contacted within 90 seconds, not that a command completed. Use lumen_desktop_diagnose for fresh system measurements or lumen_desktop_check for Lumen service status."""
-    from .device_management import managed
-    rows = managed(user)
+    from .rust_tools import device_request
+    rows = device_request(user, "GET", "/api/managed-devices")
     if "device_id" in user:
         if "device_control" in user.get("capabilities", []):
             return rows
@@ -752,24 +752,24 @@ def target_device(user, id):
 @tool()
 def lumen_desktop_diagnose(task, user, call_id, id: UUID):
     """Request fresh CPU, memory, disk and network counters from one explicitly authorized desktop. No file contents or shell commands. Discover the exact target with lumen_devices_list first. An offline target returns unreachable and creates no request. An online target still needs its local system-read permission; pending is not a measurement. Use lumen_desktop_diagnostic_result with the returned request id; only completed results are observations."""
-    from .device_management import managed
-    from .desktop_actions import Diagnostics, diagnose
+    from .rust_tools import device_request
     target_device(user, id)
-    target = next((r for r in managed(user) if r['id'] == id and r['owned']), None)
+    rows = device_request(user, 'GET', '/api/managed-devices')
+    target = next((r for r in rows if r['id'] == str(id) and r['owned']), None)
     if not target:
         raise HTTPException(403, 'Dieser Desktop ist nicht für deine Systemabfrage freigegeben.')
     if not target['recently_seen']:
         return dict(state='unreachable', device_id=id, last_seen=target['last_seen'])
-    return diagnose(Diagnostics(request_id=call_id, devices=[id]), user)
+    return device_request(user, 'POST', '/api/device-diagnostics', dict(request_id=str(call_id), devices=[str(id)]))
 
 
 @tool()
 def lumen_desktop_diagnostic_result(task, user, call_id, id: UUID):
     """Read an own desktop diagnostic request. Distinguish pending, expired and completed; completed counters are historical measurements at result.measured, never current values unless freshly collected. No request is executed again."""
-    from .desktop_actions import diagnostic_status
-    result = diagnostic_status(id, user)
+    from .rust_tools import device_request
+    result = device_request(user, 'GET', f'/api/device-diagnostics/{id}')
     for action in result['actions']:
-        target_device(user, action['device_id'])
+        target_device(user, UUID(action['device_id']))
     return result
 
 
@@ -778,30 +778,31 @@ def lumen_desktop_check(
     task, user, call_id, id: UUID, operation: Literal["services", "update-check"] = "services"
 ):
     """Request a services or update-availability check on an authorized desktop. No updates, restart or shell command. Returns a request ID; use lumen_desktop_result later. Pending is not success."""
-    from .device_management import Management, manage
+    from .rust_tools import device_request
 
     target_device(user, id)
-    return manage(Management(request_id=call_id, devices=[id], operation=operation), user)
+    return device_request(user, "POST", "/api/device-management",
+                          dict(request_id=str(call_id), devices=[str(id)], operation=operation, revision=None))
 
 
 @tool()
 def lumen_desktop_result(task, user, call_id, id: UUID):
     """Read progress/results of a diagnostic request made by this user. Distinguishes pending, expired and completed; never claim success without a completed result."""
-    from .device_management import status
+    from .rust_tools import device_request
 
-    result = status(id, user)
+    result = device_request(user, "GET", f"/api/device-management/{id}")
     for action in result["actions"]:
-        target_device(user, action["device_id"])
+        target_device(user, UUID(action["device_id"]))
     return result
 
 
 @tool()
 def lumen_desktop_wake(task, user, call_id, id: UUID):
     """Send Wake-on-LAN through an already configured, authorized online relay. Requires the user's explicit request to wake that device. Queued or sent is not proof the target booted."""
-    from .desktop_actions import WakeRequest, wake
+    from .rust_tools import device_request
 
     target_device(user, id)
-    return wake(id, WakeRequest(request_id=call_id), user)
+    return device_request(user, "POST", f"/api/devices/{id}/wake", dict(request_id=str(call_id)))
 
 
 @tool()

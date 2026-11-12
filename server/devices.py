@@ -165,54 +165,6 @@ def persona(user=Depends(device_user)):
     return {key:result[key] for key in ('profile','revision')}
 
 
-def sync(user, after: UUID | None = None, memory_version: str | None = None):
-    # A shared event lock gives each page a committed snapshot. The cursor version
-    # rejects a changed snapshot before the desktop replaces its local mirror.
-    with connection(user["id"]) as db:
-        db.execute(
-            "SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))", (str(user["data_owner"]),)
-        )
-        latest = db.execute(
-            "SELECT COALESCE(max(id),0) AS n FROM events WHERE data_owner=%s AND payload->>'kind'='memory'",
-            (user["data_owner"],),
-        ).fetchone()["n"]
-        version = f"{latest}:{user['permissions_revision']}"
-        if memory_version is not None and memory_version != version:
-            raise HTTPException(409, "Das geteilte Gedächtnis hat sich geändert. Abgleich neu beginnen.")
-        memories = db.execute(
-            "SELECT id,title,body,revision,updated FROM documents WHERE data_owner=%s AND kind='memory' AND confirmed AND NOT deleted AND id>%s ORDER BY id LIMIT 100",
-            (user["data_owner"], after or UUID(int=0)),
-        ).fetchall()
-        tasks = db.execute(
-            "SELECT id,title,prompt,kind,state,revision,generation,checkpoint,created FROM tasks WHERE actor_id=%s AND target=%s AND state='waiting_device' AND expires>now() ORDER BY created LIMIT 100",
-            (user["id"], str(user["device_id"])),
-        ).fetchall()
-        notifications = db.execute(
-            """SELECT * FROM notifications WHERE data_owner=%s AND id>%s
-            AND id<COALESCE((SELECT min(id) FROM notifications WHERE data_owner=%s AND id>%s AND (visible_after>now() OR snoozed_until>now())),9223372036854775807)
-            ORDER BY id LIMIT 100""",
-            (
-                user["data_owner"],
-                user["notification_cursor"],
-                user["data_owner"],
-                user["notification_cursor"],
-            ),
-        ).fetchall()
-    memories = memories if "memory" in user["capabilities"] else []
-    tasks = tasks if {"desktop", "tasks"} <= set(user["capabilities"]) else []
-    notifications = notifications if "notifications" in user["capabilities"] else []
-    return {
-        "memories": memories,
-        "memory_cursor": str(memories[-1]["id"]) if len(memories) == 100 else None,
-        "memory_version": version,
-        "capabilities": user["capabilities"],
-        "tasks": tasks,
-        "notifications": [{k:v for k,v in row.items() if k not in ("data_owner", "owner_user_id", "owner_project_id")} for row in notifications],
-        "notification_protocol": 1,
-        "user_id": str(user['id']),
-    }
-
-
 class PairedTaskRequest(TaskRequest):
     model_config = ConfigDict(extra="allow")
 
@@ -328,24 +280,3 @@ def complete(identity: UUID, body: Result, user=Depends(device_user)):
 def cancel(identity: UUID, user=Depends(device_user)):
     task(identity, user)
     return cancel_task(identity, user)
-
-
-@bridge.get("/artifacts/{identity}")
-def artifact(identity: UUID, user=Depends(device_user), request: Request = None):
-    from .files import file_record, download
-
-    require(user, "artifacts")
-    row = file_record(identity, user)
-    if row["purpose"] == "user":
-        from .desktop_actions import _file_action_reader
-        from .files import _download
-
-        proof = None
-        def authorize(db):
-            nonlocal proof
-            proof, file = _file_action_reader(db, identity, user, proof)
-            return file
-        return _download(identity, False, user, request, authorize=authorize)
-    if row["purpose"] != "task_result":
-        raise HTTPException(404, "Datei nicht gefunden.")
-    return download(identity, False, user, request)
