@@ -94,6 +94,15 @@ def code_runtime(monkeypatch):
         server.server_close()
 # code-runtime end
 
+# devices: the release gateway's native device registry and paired-device routes.
+NATIVE_DEVICES = {
+    "GET": r"/api/devices|/api/devices/[^/]+/(data-access|disconnection)|/api/device-groups|/bridge/(me|sync|connection|disconnect)",
+    "PUT": r"/api/devices/[^/]+/(permissions|data-access)|/api/device-groups/[^/]+",
+    "DELETE": r"/api/devices/[^/]+|/api/device-groups/[^/]+",
+    # Desktop app sessions (/api/auth/desktop/exchange, /bridge/apps/session-*) belong to auth.
+    "POST": r"/api/devices/[^/]+/backup-disposition|/bridge/(sync-complete|ack|backup-complete|inventory|system-access|disconnect)",
+}
+
 
 @pytest.fixture(autouse=True)
 def native_presence_routes(monkeypatch, request):
@@ -111,6 +120,7 @@ def native_presence_routes(monkeypatch, request):
     code = {method: re.compile(pattern) for method, pattern in NATIVE_CODE_LIBRARY.items()}
     runtime = {method: re.compile(pattern) for method, pattern in NATIVE_CODE_RUNTIME.items()}  # code-runtime
     writes = {method: re.compile(pattern) for method, pattern in NATIVE_CODE_WRITES.items()}  # code-writes
+    devices = {method: re.compile(pattern) for method, pattern in NATIVE_DEVICES.items()}  # devices
     inbox_rules = re.compile(r"/api/inbox/(rules(/[^/]+)?|rule-templates|task-templates|task-automations|tasks/[^/]+/automation)")
     projects = re.compile(r"/api/project-collections/[^/]+/tasks(/.*)?")
     services = re.compile(r"^/api/services(/origins|/calls(/[a-fA-F0-9-]+/(approve|decline))?|/[a-fA-F0-9-]+(/unlock|/calls)?)?$")
@@ -187,6 +197,7 @@ def native_presence_routes(monkeypatch, request):
             or path.startswith("/api/media/records")
             # audio: end.
             or method.upper() in writes and writes[method.upper()].fullmatch(path)  # code-writes
+            or method.upper() in devices and devices[method.upper()].fullmatch(path)  # devices
         )
         if not native_path:
             return original(client, method, url, **kwargs)

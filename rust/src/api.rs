@@ -2226,6 +2226,82 @@ pub fn router(database: Database) -> Router {
             axum::routing::patch(crate::audio_records::archive),
         )
         // audio: end.
+        // devices: owner registry and paired-device self-service.
+        .route(
+            "/api/devices",
+            get(crate::devices_registry::list).head(not_allowed),
+        )
+        .route(
+            "/api/devices/{identity}/permissions",
+            axum::routing::put(crate::devices_registry::permissions),
+        )
+        .route(
+            "/api/devices/{identity}/data-access",
+            get(crate::devices_registry::data_access)
+                .put(crate::devices_registry::update_data_access)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/device-groups",
+            get(crate::devices_registry::groups).head(not_allowed),
+        )
+        .route(
+            "/api/device-groups/{identity}",
+            axum::routing::put(crate::devices_registry::save_group)
+                .delete(crate::devices_registry::delete_group),
+        )
+        .route(
+            "/bridge/me",
+            get(crate::devices_bridge::me).head(not_allowed),
+        )
+        .route(
+            "/bridge/sync",
+            get(crate::devices_bridge::sync).head(not_allowed),
+        )
+        .route(
+            "/bridge/sync-complete",
+            axum::routing::post(crate::devices_bridge::sync_complete),
+        )
+        .route(
+            "/bridge/ack",
+            axum::routing::post(crate::devices_bridge::acknowledge),
+        )
+        .route(
+            "/bridge/backup-complete",
+            axum::routing::post(crate::devices_bridge::backup_complete),
+        )
+        .route(
+            "/bridge/connection",
+            get(crate::devices_bridge::connection).head(not_allowed),
+        )
+        .route(
+            "/bridge/inventory",
+            axum::routing::post(crate::devices_bridge::inventory),
+        )
+        .route(
+            "/bridge/system-access",
+            axum::routing::post(crate::devices_bridge::system_access),
+        )
+        .route(
+            "/api/devices/{identity}",
+            axum::routing::delete(crate::devices_lifecycle::revoke),
+        )
+        .route(
+            "/api/devices/{identity}/disconnection",
+            get(crate::devices_lifecycle::disconnection).head(not_allowed),
+        )
+        .route(
+            "/api/devices/{identity}/backup-disposition",
+            axum::routing::post(crate::devices_lifecycle::backup_disposition),
+        )
+        .route(
+            "/bridge/disconnect",
+            get(crate::devices_lifecycle::preview)
+                .post(crate::devices_lifecycle::disconnect_self)
+                .head(not_allowed),
+        )
+        // auth owns /bridge/apps/session-ticket|session-renew and /api/auth/desktop/exchange.
+        // devices: end
         .layer(middleware::from_fn(boundaries))
         // code-preview: preview windows and the bridge preview keep their own CSP/frame rules.
         .layer(middleware::from_fn_with_state(

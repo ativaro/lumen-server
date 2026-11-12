@@ -21,6 +21,8 @@ pub(crate) mod auth_sessions;
 pub use auth_sessions::trust_forwarding_proxy; // auth: login budget behind the gateway
 mod calendar_sync;
 mod compose_pdf;
+// devices: registry reads and capability-free paired routes.
+mod devices;
 mod document_index;
 mod inbox_oauth;
 mod inbox_sync;
@@ -459,6 +461,15 @@ impl Database {
         headers: &HeaderMap,
         capability: &str,
     ) -> Result<RequestTransaction, Error> {
+        self.begin_paired(headers, Some(capability)).await
+    }
+
+    /// devices: `None` only for bridge routes that historically checked no capability.
+    pub(crate) async fn begin_paired(
+        &self,
+        headers: &HeaderMap,
+        capability: Option<&str>,
+    ) -> Result<RequestTransaction, Error> {
         let value = single_header(headers, "authorization").ok_or(Error::MissingDeviceToken)?;
         let (scheme, token) = value.split_once(' ').unwrap_or((value, ""));
         if !scheme.eq_ignore_ascii_case("bearer") {
@@ -476,10 +487,12 @@ impl Database {
             .bind(id).bind(&hash).fetch_optional(&mut *tx).await?.ok_or(Error::RevokedDeviceToken)?;
         let device_id: Uuid = device.try_get("id")?;
         let capabilities: Vec<String> = device.try_get("capabilities")?;
-        if !capabilities.iter().any(|value| value == capability) {
+        if let Some(capability) = capability
+            && !capabilities.iter().any(|value| value == capability)
+        {
             return Err(Error::DeviceCapability);
         }
-        if device.try_get::<&str, _>("kind")? == "mobile" {
+        if capability.is_some() && device.try_get::<&str, _>("kind")? == "mobile" {
             let live: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions WHERE device_id=$1 AND expires>clock_timestamp())")
                 .bind(device_id).fetch_one(&mut *tx).await?;
             if !live {

@@ -21,9 +21,24 @@ from test_desktop_app_scopes import app_client
 from test_desktop_compose_pause import principal, wait_blocked
 
 
+def native_environment(rust_server):
+    """The app exchange starts the native owner early; restart it with settings chosen later."""
+    import os
+    fixed = ('LUMEN_DATABASE_URL', 'LUMEN_RUST_LISTEN', 'LUMEN_ORIGIN')
+    current = {k: v for k, v in os.environ.items() if k.startswith('LUMEN_') and k not in fixed}
+    stale = [k for k in rust_server.rust_env if k.startswith('LUMEN_') and k not in fixed and k not in current]
+    if stale or any(rust_server.rust_env.get(k) != v for k, v in current.items()):
+        for k in stale:
+            rust_server.rust_env.pop(k)
+        rust_server.rust_env.update(current)
+        rust_server.rust_restart()
+    return rust_server
+
+
 @pytest.fixture
-def source(environment, monkeypatch, tmp_path):
+def source(environment, monkeypatch, tmp_path, rust_server):
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
+    native_environment(rust_server)
     owner, user, device, native, *_ = environment
     path = '/api/devices/' + device['id'] + '/data-access'
     owner.put(path, json={'areas': ['translate', 'tasks'],

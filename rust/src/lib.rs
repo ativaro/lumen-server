@@ -297,3 +297,7 @@ mod push_provider;
 mod assistant_activity;
 mod assistant_catalogue;
 mod assistant_skills;
+// devices
+mod devices_bridge;
+mod devices_lifecycle;
+mod devices_registry;

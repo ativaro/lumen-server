@@ -283,6 +283,7 @@ def test_secure_cookie_default_and_private_proof_storage(rust_server):
     with pytest.raises(InsufficientPrivilege):
         with connection(user['id']) as db:
             db.execute('SELECT * FROM desktop_app_logins')
+    # The native owner reads the cookie policy at start.
     rust_server.rust_env.pop('LUMEN_COOKIE_SECURE', None)
     rust_server.rust_restart()
     response = web().post(EXCHANGE, json=body)

@@ -107,8 +107,10 @@ def test_contacts_require_separate_consent_and_publish_complete_private_snapshot
         )
 
 
-def test_contact_cache_never_accepts_foreign_binding_and_rechecks_native_grants(provider, monkeypatch):
+def test_contact_cache_never_accepts_foreign_binding_and_rechecks_native_grants(provider, monkeypatch, request):
     from psycopg.errors import InsufficientPrivilege
+    # The native app exchange starts the owner; it must hold the service key before settings are encrypted.
+    request.getfixturevalue("rust_server")
     from test_desktop_inbox import connect
 
     owner, user, mail, _ = connected(provider)

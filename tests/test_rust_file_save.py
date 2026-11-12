@@ -7,7 +7,7 @@ import pytest
 from server import files
 from server.data_ownership import DataOwner
 from server.db import connection
-from test_result_artifact_saves import source as source, copy_row
+from test_result_artifact_saves import source as source, copy_row, native_environment
 from test_desktop_app_tasks import environment as environment
 from test_rust_api import rust_server as rust_server, auth
 from test_rust_content import destination as destination
@@ -90,6 +90,7 @@ def test_save_rechecks_real_reader_after_storage_io(source,destination,request,m
             db.execute('UPDATE files SET storage_target=%s,storage_key=NULL WHERE id=%s',(target['id'],source.identity))
         method = '_key_response_get'
         key = str(source.identity)
+    native_environment(request.getfixturevalue('rust_server'))
     original = getattr(S3Response,method)
     def pause(self,query,key_name):
         value=original(self,query,key_name)
@@ -145,7 +146,7 @@ def test_save_quota_rejects_before_any_publication(source,request,monkeypatch,li
     with connection() as db:
         size=db.execute('SELECT sum(size) n FROM files WHERE data_owner=%s',(DataOwner(source.user['id']),)).fetchone()['n']
     monkeypatch.setenv('LUMEN_USER_QUOTA_BYTES',str(0 if limit=='existing' else size))
-    rust=request.getfixturevalue('rust_server')
+    rust=native_environment(request.getfixturevalue('rust_server'))
     response=rust.post(source.path,headers=auth(source.owner))
     assert response.status_code==413,response.text
     assert copy_row(source) is None
