@@ -2,9 +2,10 @@ from urllib.parse import parse_qs, urlsplit
 from fastapi.testclient import TestClient
 from server.app import app
 from server.db import connection
-from server import inbox_oauth as oauth
 from test_auth import account
 from test_inbox_oauth import provider as provider, begin, finish_callback
+
+CONTACT_SCOPE = "openid email https://www.googleapis.com/auth/contacts.readonly"
 
 
 def connected(state):
@@ -25,9 +26,9 @@ def connected(state):
     browser = TestClient(app)
     launch = browser.get(flow["launch_url"], follow_redirects=False)
     params = parse_qs(urlsplit(launch.headers["location"]).query)
-    assert params["scope"] == [oauth.CONTACT_SCOPE] and "mail.google.com" not in params["scope"][0]
+    assert params["scope"] == [CONTACT_SCOPE] and "mail.google.com" not in params["scope"][0]
     state["nonce"] = params["nonce"][0]
-    state["token_changes"] = {"scope": oauth.CONTACT_SCOPE}
+    state["token_changes"] = {"scope": CONTACT_SCOPE}
     finish_callback(browser, params)
     confirm = owner.post(
         "/api/inbox/oauth/flows/" + flow["id"] + "/confirm",

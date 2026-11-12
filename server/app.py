@@ -100,7 +100,6 @@ from .memory_preferences import router as memory_preferences_router
 from .memory_sources import router as memory_sources_router
 from .installation import router as installation_router
 from .inbox_chat import router as inbox_chat_router
-from .inbox_oauth import router as inbox_oauth_router  # inbox-calendar: fake-provider test seam, see tasks/parallel
 from .mobile_catalog import router as mobile_catalog_router
 from .note_versions import router as note_versions_router
 
@@ -284,7 +283,6 @@ app.include_router(remote_mcp_router)
 
 
 
-app.include_router(inbox_oauth_router)
 app.include_router(inbox_chat_router)
 
 

@@ -72,6 +72,8 @@ def _python_mail_reader():
 
 
 PYTHON_MAIL = _python_mail_reader()
+NATIVE_SCENARIO_ENV = ("LUMEN_SERVICE_KEY_FILE", "LUMEN_TEST_OAUTH_PROVIDER", "LUMEN_INBOX_MICROSOFT_TENANT", *(
+    "LUMEN_INBOX_%s_CLIENT_%s" % (name, part) for name in ("GOOGLE", "MICROSOFT") for part in ("ID", "SECRET")))
 
 
 @pytest.fixture(autouse=True)
@@ -110,8 +112,8 @@ def native_presence_routes(monkeypatch, request):
             or inbox_rules.fullmatch(path)
             or projects.fullmatch(path) and method.upper() != "OPTIONS"
             or method.upper() in code and code[method.upper()].fullmatch(path)
-            # inbox-calendar: retired Python Inbox/Calendar handlers. Chat and the OAuth fake-provider seam stay on Python.
-            or path.startswith(("/api/inbox/", "/api/calendar/")) and not path.startswith(("/api/inbox/chat", "/api/inbox/oauth/"))
+            # inbox-calendar: retired Python Inbox/Calendar handlers. The Inbox chat stays on Python.
+            or path.startswith(("/api/inbox/", "/api/calendar/")) and not path.startswith("/api/inbox/chat")
             and method.upper() != "OPTIONS"
         )
         if native_path and python_mail.fullmatch(path) and transport() != faked:
@@ -137,9 +139,15 @@ def native_presence_routes(monkeypatch, request):
                     key = str(Path(".runtime/service-keys/key").resolve())
                     monkeypatch.setenv("LUMEN_SERVICE_KEY_FILE", key)
                 native = request.getfixturevalue("rust_server")
-            if key and native.rust_env.get("LUMEN_SERVICE_KEY_FILE") != key:
-                # inbox-calendar: a scenario selected another service key after the native owner started.
-                native.rust_env["LUMEN_SERVICE_KEY_FILE"] = key
+            # inbox-calendar: a scenario changed the service key, provider registration or fake provider after
+            # the native owner started.
+            changed = {name for name in NATIVE_SCENARIO_ENV if native.rust_env.get(name) != os.environ.get(name)}
+            for name in changed:
+                if name in os.environ:
+                    native.rust_env[name] = os.environ[name]
+                else:
+                    native.rust_env.pop(name, None)
+            if changed:
                 native.rust_restart()
         headers = httpx.Headers(client.headers)
         if cookie := client.cookies.get("lumen_session"):

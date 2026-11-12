@@ -1,8 +1,10 @@
 """Real DB/session/RLS flow with signed synthetic provider identities, no real account."""
 
 import json
+import threading
 import time
-from urllib.parse import parse_qs, urlsplit
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, parse_qsl, urlsplit
 from uuid import uuid4
 
 import jwt
@@ -65,8 +67,36 @@ def provider(monkeypatch, isolated_database):
             **state.get("token_changes", {}),
         }
 
+    class Provider(BaseHTTPRequestHandler):
+        # Native test seam: debug builds send `https://host/path` to `LUMEN_TEST_OAUTH_PROVIDER/host/path`.
+        def answer(self, data):
+            try:
+                body, status = json.dumps(request("https:/" + self.path, data)).encode(), 200
+            except Exception:
+                body, status = b"{}", 400
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            self.answer(None)
+
+        def do_POST(self):
+            self.answer(dict(parse_qsl(self.rfile.read(int(self.headers["Content-Length"])).decode())))
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("LUMEN_TEST_OAUTH_PROVIDER", "http://127.0.0.1:%d" % server.server_address[1])
+    # The remaining Python token refresh (mail transport, calendar reader) uses the same provider in-process.
     monkeypatch.setattr(oauth, "provider_json", request)
-    return state
+    yield state
+    server.shutdown()
+    server.server_close()
 
 
 def begin(client, state, name="google", account_id=None):
@@ -90,7 +120,7 @@ def finish_callback(browser, params, name="google"):
 
 
 @pytest.mark.parametrize("name", ["google", "microsoft"])
-def test_provider_account_confirmation_identity_reconnect_and_duplicate(provider, name):
+def test_provider_account_confirmation_identity_reconnect_and_duplicate(provider, name, tmp_path):
     client, user = account()
     other, _ = account()
     flow, browser, params = begin(client, provider, name)
@@ -154,6 +184,9 @@ def test_provider_account_confirmation_identity_reconnect_and_duplicate(provider
     assert len(client.get("/api/inbox/accounts").json()) == 1
     with connection(other.get("/api/me").json()["user"]["id"]) as db:
         assert db.execute("SELECT count(*) n FROM inbox_oauth_tokens").fetchone()["n"] == 0
+    # The native owner logs neither authorization codes nor provider credentials.
+    log = (tmp_path / "rust.log").read_text()
+    assert "synthetic-" not in log and "state=" not in log
 
 
 @pytest.mark.parametrize(

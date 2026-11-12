@@ -61,9 +61,10 @@ pub(crate) fn refreshed(
     now: f64,
 ) -> Result<Value, ApiError> {
     if let Some(granted) = value.get("scope") {
+        // A scope that is present but not a string (e.g. null) grants nothing, as in the original flow.
         let granted = granted
             .as_str()
-            .ok_or_else(denied)?
+            .unwrap_or("")
             .split_whitespace()
             .collect::<std::collections::HashSet<_>>();
         if scope
@@ -153,6 +154,7 @@ pub(crate) async fn provider_json(
         }
         _ => return Err(invalid()),
     };
+    let url = crate::inbox_calendar::provider_url(url);
     let http = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
