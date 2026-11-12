@@ -85,6 +85,7 @@ def test_native_tick_coalesces_due_runs_and_uses_current_actor(clock):
 
 def test_native_event_trigger_ignores_foreign_events_and_pauses_causal_loop(clock):
     from server import automation_policy
+    import automation_policy_oracle as oracle
     from server.content import event, personal_owner
 
     client, user = account()
@@ -92,7 +93,7 @@ def test_native_event_trigger_ignores_foreign_events_and_pauses_causal_loop(cloc
     row = ready(client, trigger="document.changed")
     other.post("/api/documents", json={"title": "Foreign", "body": "Private"}).raise_for_status()
     assert clock() == 0
-    chain = automation_policy.next_origin([], user["id"], row["id"])
+    chain = oracle.next_origin([], user["id"], row["id"])
     with connection(user["id"]) as db, automation_policy.originating(chain):
         event(db, personal_owner(user), "document.changed", {"id": "synthetic"})
         db.execute("UPDATE routines SET next_run=now()-interval '1 second' WHERE id=%s", (row["id"],))
@@ -101,7 +102,7 @@ def test_native_event_trigger_ignores_foreign_events_and_pauses_causal_loop(cloc
         current = db.execute(
             "SELECT enabled,project_error FROM routines WHERE id=%s", (row["id"],)
         ).fetchone()
-        assert not current["enabled"] and current["project_error"] == automation_policy.LOOP_REASON
+        assert not current["enabled"] and current["project_error"] == oracle.LOOP_REASON
         assert not db.execute("SELECT id FROM tasks WHERE routine_id=%s", (row["id"],)).fetchone()
 
 

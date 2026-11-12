@@ -121,20 +121,18 @@ def test_ai_check_typed_result_and_invalid_retry_preserves_execution_budget(monk
 
 
 def test_delay_checkpoints_pause_resume_and_budget_survive_reopen():
-    from datetime import datetime,timedelta,timezone
-    from server.code_block_runtime import advance as transition
-    from server.code_library import record
+    from psycopg.types.json import Jsonb
     client,user=account();item=entry(client,plan({'kind':'text','text':'Waited'},node('delay','30'),node('save_note','After waiting')))
     url,run,_=start(client,item);run=advance(client,url,run);run=advance(client,url,run)
     deadline=run['value']['steps'][1]['until'];assert run['cursor']==1 and run['value']['executions']==2
     run=advance(client,url,run,'pause');run=advance(client,url,run,'resume');run=advance(client,url,run)
     assert run['value']['steps'][1]['until']==deadline and run['value']['executions']==2
     with connection(user['id']) as db:
-        saved=db.execute('SELECT * FROM code_block_runs WHERE id=%s FOR UPDATE',(run['id'],)).fetchone()
-        run=transition(db,record(db,item['id'],True),saved,'next',user,datetime.fromtimestamp(deadline,timezone.utc)+timedelta(seconds=1))
-    assert run['cursor']==2
+        # The persisted deadline, not the caller, decides when the delay has elapsed.
+        value=run['value'];value['steps'][1]['until']=deadline-60
+        db.execute('UPDATE code_block_runs SET value=%s WHERE id=%s',(Jsonb(value),run['id']))
+    run=advance(client,url,run);assert run['cursor']==2
     with connection(user['id']) as db:
-        from psycopg.types.json import Jsonb
         value=run['value'];value['executions']=1000;db.execute('UPDATE code_block_runs SET value=%s WHERE id=%s',(Jsonb(value),run['id']))
     run=advance(client,url,run);assert run['state']=='failed' and run['value']['executions']==1000
     run=advance(client,url,run,'resume');run=advance(client,url,run);assert run['state']=='failed' and run['value']['executions']==1000
@@ -204,7 +202,7 @@ def test_confirmation_is_explicit_and_wrong_control_never_changes_the_run():
     assert response.status_code==409
     assert client.get(url).json()[0]['revision']==run['revision']
     run=advance(client,url,run);run=advance(client,url,run);assert run['state']=='waiting_approval'
-    from server.code_block_triggers import tick
+    from code_clock import tick
     tick();assert client.get(url).json()[0]['state']=='waiting_approval'
     run=advance(client,url,run,'pause');run=advance(client,url,run,'resume');run=advance(client,url,run);assert run['state']=='waiting_approval'
     run=advance(client,url,run,'approve');run=advance(client,url,run);assert run['state']=='completed'

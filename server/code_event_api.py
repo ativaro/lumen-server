@@ -153,7 +153,6 @@ class EventTest(BaseModel):
 
 @router.post('/{identity}/event-test')
 def event_test(identity:UUID,body:EventTest,user=Depends(current_user)):
-    from .code_block_runs import Start,start_entry
     from .code_blocks import parse
     from .code_block_sources import check,input_value,configured
     from .code_conditions import evaluate
@@ -165,8 +164,12 @@ def event_test(identity:UUID,body:EventTest,user=Depends(current_user)):
         if body.mode=='run':
             if body.event is not None:raise HTTPException(422,'Für den vollständigen Test nur die tatsächlich gewählte Quelle verwenden.')
             if not body.idempotency_key:raise HTTPException(422,'Eine eindeutige Testkennung ist erforderlich.')
-            run=start_entry(db,identity,Start(revision=body.revision,testing=True,idempotency_key=body.idempotency_key),principal)
-            return dict(mode='run',qualified=False,writes=False,entry_revision=item['revision'],run=run)
+    if body.mode=='run':
+        # The native runner admits the test run after this request released the entry lock.
+        from .rust_tools import code_request
+        run=code_request(user,'POST','/api/code-library/'+str(identity)+'/block-runs',dict(revision=body.revision,testing=True,idempotency_key=body.idempotency_key))
+        return dict(mode='run',qualified=False,writes=False,entry_revision=item['revision'],run=run)
+    with connection(user['id']) as db, request(db,user) as principal:
         if len(json.dumps(body.event or {}))>16000:raise HTTPException(413,'Das Beispielereignis ist zu groß.')
         try:configured(plan)
         except (ValueError,TypeError,KeyError):raise HTTPException(422,'Bitte die Quelle und alle Aktionen einrichten.') from None

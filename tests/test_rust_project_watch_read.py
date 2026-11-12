@@ -29,7 +29,7 @@ def test_native_watch_configuration_matches_budget_and_quiet_review(rust_server)
             db.execute("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,state,idempotency_key,request_hash,conversation_id,routine_id,created) VALUES(%s,%s,%s,'Check','Synthetic check','assistant','completed',%s,'fixture',%s,%s,date_trunc('second',now())-%s*interval '1 hour'+interval '0.1234 seconds')",(identity,user['data_owner'],user['id'],str(identity),identity,routine['id'],i+1))
     actual=rust_server.get(path,headers=auth(owner))
     assert actual.status_code==200,actual.text
-    from server.automation_policy import budget_status
+    from automation_policy_oracle import budget_status
     from server.routines import quiet_until
     with connection() as db:
         budget=budget_status(db,user['id'])

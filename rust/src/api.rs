@@ -136,6 +136,12 @@ pub fn router(database: Database) -> Router {
                 .head(not_allowed),
         )
         .route(
+            "/api/code-library/{id}/block-trigger",
+            get(crate::code_block_triggers::status)
+                .patch(crate::code_block_triggers::enable)
+                .head(not_allowed),
+        )
+        .route(
             "/api/code-library/{id}/block-runs/{run}",
             axum::routing::post(crate::code_block_runs::advance),
         )

@@ -153,7 +153,7 @@ def test_unique_violation_rolls_back_savepoint_and_reconciles_exact_receipt(
 def test_dispatch_allows_async_queue_transaction_to_commit(queued_task, monkeypatch):
     from contextlib import contextmanager
     import psycopg
-    from server import routines, device_schedules, document_index, code_block_triggers, photo_previews
+    from server import routines, device_schedules, document_index, photo_previews
 
     with connection() as db:
         worker._dispatch_queue.configure_task(
@@ -176,7 +176,7 @@ def test_dispatch_allows_async_queue_transaction_to_commit(queued_task, monkeypa
     monkeypatch.setattr(worker, "connection", bounded_connection)
     monkeypatch.setattr(worker, "asyncio", SimpleNamespace(sleep=stop, to_thread=asyncio.to_thread))
     monkeypatch.setattr(worker, "recover_expired", lambda db: None)
-    for module in (routines, device_schedules, code_block_triggers, photo_previews):
+    for module in (routines, device_schedules, photo_previews):
         monkeypatch.setattr(module, "tick", lambda: None)
     monkeypatch.setattr(document_index, "enqueue", lambda *args: None)
 

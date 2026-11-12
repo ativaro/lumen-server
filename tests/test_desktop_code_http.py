@@ -50,7 +50,7 @@ def test_actual_code_app_can_test_run_pause_and_cancel_without_task_bypass():
 
 
 def test_actual_clock_dispatch_continues_after_ui_expiry_and_keeps_original_device():
-    from server.code_block_triggers import tick
+    from code_clock import tick
     owner,user,device,native,code,actor=environment()
     day=(datetime.now(timezone.utc)+timedelta(days=2)).date().isoformat()
     source={'kind':'text','text':'Lumen geplant','trigger':{'kind':'clock','timezone':'Europe/Zurich',
@@ -78,7 +78,7 @@ def test_actual_clock_dispatch_continues_after_ui_expiry_and_keeps_original_devi
 
 
 def test_clock_does_not_revive_when_original_grant_is_removed_and_regranted():
-    from server.code_block_triggers import tick
+    from code_clock import tick
     owner,user,device,native,code,actor=environment()
     source={'kind':'text','text':'Lumen geplant','trigger':{'kind':'clock','timezone':'Europe/Zurich',
             'clock':{**default(),'kind':'interval','minutes':60}}}
@@ -134,8 +134,6 @@ def test_legacy_manual_blocks_keep_the_same_explicit_device_binding():
 
 def test_explicitly_desktop_bound_trigger_cannot_dispatch_with_null_revision():
     import pytest
-    from fastapi import HTTPException
-    from server.code_block_triggers import dispatch
     from test_desktop_code_delegation import revoke_and_regrant
     owner,user,device,native,code,actor=environment()
     source={'kind':'text','text':'Lumen geplant','trigger':{'kind':'clock','timezone':'Europe/Zurich',
@@ -152,12 +150,12 @@ def test_explicitly_desktop_bound_trigger_cannot_dispatch_with_null_revision():
         with connection(user['id']) as db:
             db.execute('UPDATE code_block_triggers SET device_revision=NULL WHERE entry_id=%s',(UUID(item['id']),))
     revoke_and_regrant(owner,device)
-    with pytest.raises(HTTPException) as error:
-        with connection(user['id']) as db:
-            entry=db.execute('SELECT * FROM code_library WHERE id=%s',(UUID(item['id']),)).fetchone()
-            row=db.execute('SELECT * FROM code_block_triggers WHERE entry_id=%s',(UUID(item['id']),)).fetchone()
-            malformed={**row,'desktop_bound':True,'device_revision':None}
-            dispatch(db,entry,malformed,{'id':user['id']},row['next_run']+timedelta(seconds=1))
-    assert error.value.status_code==403
+    # The native clock re-proves the stored grant revision before every start.
+    from code_clock import tick
+    from test_code_triggers_v3 import due
+    now=datetime.now(timezone.utc);due(item,now);tick(now)
+    with connection(user['id']) as db:
+        state=db.execute('SELECT enabled,error FROM code_block_triggers WHERE entry_id=%s',(UUID(item['id']),)).fetchone()
+        assert not state['enabled'] and state['error']=='Die ursprüngliche Code-Gerätefreigabe ist nicht mehr gültig.',state
     with connection(user['id']) as db:
         assert not db.execute('SELECT 1 FROM code_block_runs WHERE entry_id=%s AND NOT testing',(UUID(item['id']),)).fetchone()

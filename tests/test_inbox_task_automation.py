@@ -55,7 +55,7 @@ def test_task_automation_rejects_blank_name(inbox_target):
 
 def test_task_automation_requires_automatic_trigger_and_runs_on_server(inbox_target):
     from datetime import datetime, timedelta, timezone
-    from server.code_block_triggers import tick
+    from code_clock import tick
     client, user = account(); task = create(client, draft())
     url = '/api/inbox/tasks/' + task['id'] + '/automation'
     body = dict(id=str(uuid4()), revision=task['revision'], name='Automatic task',

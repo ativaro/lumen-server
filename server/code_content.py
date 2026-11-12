@@ -263,35 +263,3 @@ def baseline(db, entry_id, revision):
       WHERE entry_id=%s AND entry_revision=%s AND state='completed' AND NOT testing
       AND value->'contents'->>'until' IS NOT NULL ORDER BY created DESC,id DESC LIMIT 1""",(entry_id,revision)).fetchone()
     return row['until'] if row else None
-
-
-def authorize_snapshot(db, contents, user):
-    """Recheck current access to cached sources without expanding the saved selection."""
-    from .code_app_access import REVISION,source_access
-    for identity in contents['projects']:
-        grant(user,'project_task')
-        if REVISION in user:db.execute('SELECT lumen_lock_code_area(%s,%s)',(user['device_id'],'projects'))
-        project(db,UUID(identity))
-    for group in contents['groups']:
-        if group['kind']=='inbox_tasks':
-            from .inbox import task_lock
-            task_lock(db,user)
-            ids={UUID(row['id']) for row in group['items']}
-            available={r['id'] for r in db.execute("SELECT id FROM inbox_tasks WHERE id=ANY(%s::uuid[]) AND state='ready' AND NOT trashed AND NOT done",(list(ids),)).fetchall()}
-            if available!=ids:raise HTTPException(409,'Eine verwendete Aufgabe ist erledigt oder nicht mehr verfügbar.')
-            continue
-        pid=group.get('project_id')
-        for item in group['items']:
-            kind=item['kind']
-            if kind=='task':
-                if not db.execute('SELECT 1 FROM project_items WHERE id=%s AND project_id=%s AND NOT archived',(UUID(item['id']),UUID(item['project_id']))).fetchone():raise HTTPException(403,'Eine Aufgabenquelle ist nicht mehr freigegeben.')
-            elif kind=='conversation':
-                grant(user,'conversation')
-                row=db.execute("SELECT context_revision FROM tasks WHERE id=%s AND state='completed' AND NOT dismissed",(UUID(item['id']),)).fetchone()
-                if not row:raise HTTPException(403,'Eine Gesprächsquelle ist nicht mehr freigegeben.')
-                if pid and not db.execute("SELECT 1 FROM project_collection_links WHERE project_id=%s AND kind='conversation' AND resource_id=%s",(UUID(pid),UUID(item['conversation_id']))).fetchone():raise HTTPException(403,'Das Gespräch gehört nicht mehr zum Quellprojekt.')
-                ref={**item,'revision':row['context_revision']}
-                if REVISION in user:source_access(db,user,[],[ref])
-                read(db,ref,metadata_only=True)
-            elif kind in ('note','file','url'):
-                reference(db,user,item,pid,None)

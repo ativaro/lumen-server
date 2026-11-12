@@ -27,7 +27,7 @@ def test_code_draft_retry_cas_and_paired_grants():
     run=tools.start(paired,item['id'],item['revision'],uuid4(),False)
     assert run['value']['device_id']==device['id']
     with connection() as db:db.execute("UPDATE devices SET capabilities=ARRAY['tasks'] WHERE id=%s",(device['id'],))
-    from server.code_block_triggers import tick
+    from code_clock import tick
     tick();assert client.get('/api/code-library/'+str(item['id'])+'/block-runs').json()[0]['state']=='failed'
     with connection(user['id']) as db:assert not db.execute("SELECT 1 FROM documents WHERE title='From tools'").fetchone()
 
@@ -47,7 +47,7 @@ def test_native_code_tools_use_real_receipts_and_never_wait_on_child(drive_tools
         repeated=rpc(native,'tools/call',dict(name='lumen_code_start',arguments=args),2).json()['result']
         assert json.loads(repeated['content'][0]['text'])['id']==run['id']
         assert run['state']=='running' and run['cursor']==0
-        from server.code_block_triggers import tick
+        from code_clock import tick
         tick();tick()
         with connection(user['id']) as db:
             rows=db.execute("SELECT id,state FROM tasks WHERE id!=%s",(task['id'],)).fetchall()

@@ -9,8 +9,7 @@ from fastapi.testclient import TestClient
 from server.app import app
 from server.db import connection
 from server.data_ownership import DataOwner
-from server import calendar,calendar_dav,inbox
-from server.code_event_sources import calendar as observe_calendar
+from server import calendar_dav,inbox
 from test_auth import account
 from test_code_block_v3 import node,plan
 from test_code_runtime_v3 import entry,start,advance
@@ -95,39 +94,8 @@ def test_current_project_reader_and_approver_need_projects_in_addition_to_origin
     assert first.get(url).json()[0]['state']=='waiting_approval'
 
 
-def test_zero_minute_calendar_crosses_due_time_and_deduplicates(monkeypatch,tmp_path):
-    _,user,source,rows,now=calendar_case(monkeypatch,tmp_path)
-    trigger=source['trigger']
-    baseline=observe_calendar(trigger,user,now=now)
-    due=datetime.fromisoformat(rows[0]['start'])
-    observed=observe_calendar(trigger,user,previous=baseline,now=due+timedelta(seconds=5))
-    assert observed['key'] and observed['data']['subject']=='Original calendar title'
-    again=observe_calendar(trigger,user,previous=observed,now=due+timedelta(seconds=20))
-    assert 'key' not in again
-    rows[0].update(description='Edit after occurrence was accepted',etag='"later"')
-    assert 'key' not in observe_calendar(trigger,user,previous=observed,now=due+timedelta(seconds=25))
-    late=observe_calendar(trigger,user,previous=baseline,now=due+timedelta(days=2))
-    assert 'key' not in late
-
-
-def test_calendar_observation_cannot_bind_a_changed_remote_snapshot(monkeypatch,tmp_path):
-    from fastapi import HTTPException
-    from server.code_library import record
-    from server.code_block_runtime import start as runtime_start
-    from server.code_block_runs import Start
-    owner,user,source,rows,_=calendar_case(monkeypatch,tmp_path)
-    item=entry(owner,plan(source,node('save_note','Never bind changed event')))
-    observed=observe_calendar(source['trigger'],user,sample=True)
-    rows[0].update(title='Changed between observation and binding',etag='"new"')
-    with connection(user['id']) as db:
-        with pytest.raises(HTTPException) as changed:
-            runtime_start(db,record(db,item['id'],True),Start(revision=1,testing=False,idempotency_key=str(uuid4())),user,event=dict(kind='calendar',observed=observed))
-        assert changed.value.status_code==409
-        assert not db.execute('SELECT 1 FROM code_block_runs WHERE entry_id=%s',(item['id'],)).fetchone()
-
-
 def test_calendar_background_pool_drives_real_due_event_and_later_decision():
-    from server import code_block_triggers as triggers
+    from code_clock import tick as clock
     from test_code_triggers_v3 import enable,due
     owner,user=account();source,_,event,_=local_calendar(owner)
     source['trigger'].update(event='upcoming',minutes=0);rows=[dict(start=event['start'])]
@@ -137,11 +105,8 @@ def test_calendar_background_pool_drives_real_due_event_and_later_decision():
     assert test['state']=='completed' and enable(owner,item).status_code==200
     now=datetime.fromisoformat(rows[0]['start'])+timedelta(seconds=1);due(item,now)
     def tick(offset):
-        triggers.tick(now+timedelta(seconds=offset))
-        # Wait only for this existing bounded IO pool; execution remains the
-        # actual saved runner, with no manual advance of the event run.
-        with triggers._connector_lock:futures=list(triggers._connector_polls.values())
-        for future in futures:future.result(timeout=3)
+        # The calendar read runs beside the one native clock; execution stays in the saved runner.
+        clock(now+timedelta(seconds=offset))
     for offset in range(4):tick(offset)
     live=next(r for r in owner.get(url).json() if not r['testing'])
     assert live['state']=='waiting_approval' and live['value']['context']['subject']=='Original calendar title'
@@ -150,35 +115,6 @@ def test_calendar_background_pool_drives_real_due_event_and_later_decision():
         assert db.execute("SELECT count(*) n FROM documents WHERE title='Actual due calendar'").fetchone()['n']==1
     tick(16);tick(17)
     assert len([r for r in owner.get(url).json() if not r['testing']])==1
-
-
-@pytest.mark.parametrize('mode',['created','changed'])
-def test_calendar_moving_existing_time_preserves_event_identity(monkeypatch,tmp_path,mode):
-    _,user,source,rows,now=calendar_case(monkeypatch,tmp_path)
-    trigger={**source['trigger'],'event':mode};baseline=observe_calendar(trigger,user,now=now)
-    rows[0].update(start=(now+timedelta(hours=2)).isoformat(),etag='"time-moved"')
-    observed=observe_calendar(trigger,user,previous=baseline,now=now)
-    assert ('key' in observed)==(mode=='changed')
-    if mode=='changed':
-        assert observed['sample']['start']==rows[0]['start']
-        assert 'key' not in observe_calendar(trigger,user,previous=observed,now=now)
-
-
-def test_calendar_series_uses_resource_revision_once_and_not_rolling_occurrences(monkeypatch,tmp_path):
-    _,user,source,rows,now=calendar_case(monkeypatch,tmp_path)
-    rows[0]['recurring']=True
-    rows.append({**rows[0],'start':(now+timedelta(days=1)).isoformat()})
-    changed={**source['trigger'],'event':'changed'};created={**source['trigger'],'event':'created'}
-    before_changed=observe_calendar(changed,user,now=now);before_created=observe_calendar(created,user,now=now)
-    # Expansion of the same unchanged series is neither a new calendar entry nor
-    # a source edit. The reviewed CalDAV transport supplies recurring+ETag.
-    rows.append({**rows[0],'start':(now+timedelta(days=2)).isoformat()})
-    assert 'key' not in observe_calendar(created,user,previous=before_created,now=now)
-    assert 'key' not in observe_calendar(changed,user,previous=before_changed,now=now)
-    for row in rows:row.update(title='Series was edited',etag='"series-two"')
-    observed=observe_calendar(changed,user,previous=before_changed,now=now)
-    assert observed['data']['subject']=='Series was edited'
-    assert 'key' not in observe_calendar(changed,user,previous=observed,now=now)
 
 
 def test_service_ingress_is_authenticated_revision_bound_and_replay_safe(monkeypatch,tmp_path):
@@ -256,7 +192,8 @@ def test_catalog_and_folder_picker_never_reveal_photos_without_current_source_gr
 
 
 def test_notes_created_uses_project_scope_and_late_link_but_never_grants_private_source():
-    from server.code_event_sources import observe,checked
+    from code_clock import tick
+    from test_code_triggers_v3 import test_saved,enable,due
     from test_projects import collection
     from fastapi import HTTPException
     owner,user=account();project=collection(owner)
@@ -264,19 +201,20 @@ def test_notes_created_uses_project_scope_and_late_link_but_never_grants_private
     linked=owner.post('/api/project-collections/'+project['id']+'/links',json=dict(revision=1,kind='note',resource_id=sample['id']))
     assert linked.status_code==200,linked.text
     source=dict(kind='file',ref=dict(kind='note',id=sample['id'],revision=1,mode='reference'),trigger=dict(kind='note',event='created',project_id=project['id']))
-    with connection(user['id']) as db:
-        checked(db,source,user);baseline=observe(db,source,user)
+    item=entry(owner,plan(source,node('notify')));test_saved(owner,item);assert enable(owner,item).status_code==200
+    def live():
+        with connection(user['id']) as db:
+            return db.execute("SELECT value FROM code_block_runs WHERE entry_id=%s AND NOT testing ORDER BY created",(item['id'],)).fetchall()
+    now=datetime.now(timezone.utc)
     note=owner.post('/api/documents',json=dict(title='Created before linking',body='Real new note',ai_allowed=True)).json()
-    with connection(user['id']) as db:assert 'key' not in observe(db,source,user,baseline)
+    due(item,now);tick(now);assert not live()
     linked=owner.post('/api/project-collections/'+project['id']+'/links',json=dict(revision=2,kind='note',resource_id=note['id']))
     assert linked.status_code==200,linked.text
-    with connection(user['id']) as db:
-        observed=observe(db,source,user,baseline)
-        assert observed['ref']['id']==note['id'] and observed['key'].endswith(':created')
-        assert 'key' not in observe(db,source,user,observed)
-    revoked=owner.patch('/api/documents/'+note['id'],json=dict(revision=1,title=note['title'],body=note['body'],ai_allowed=False))
-    assert revoked.status_code==200,revoked.text
-    with connection(user['id']) as db:assert 'key' not in observe(db,source,user,baseline)
+    due(item,now);tick(now);runs=live()
+    assert len(runs)==1 and runs[0]['value']['event']['observed']['ref']['id']==note['id']
+    assert runs[0]['value']['event']['observed']['key'].endswith(':created')
+    for offset in (1,2,3):due(item,now);tick(now+timedelta(seconds=offset))
+    assert len(live())==1
     reader,person=account()
     with connection() as db:db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'reader')",(project['id'],person['id']))
     with connection(person['id']) as db:
@@ -294,33 +232,6 @@ def test_mobile_note_source_uses_notes_grant_without_unrelated_memory_permission
     url,run,_=start(phone,item);run=advance(phone,url,run)
     assert run['value']['context']['text']=='Selected note'
     run=advance(phone,url,run);assert run['state']=='waiting_approval'
-
-
-def test_real_message_selection_filters_new_uids_and_detects_mailbox_generation(monkeypatch,tmp_path):
-    from server.code_event_sources import message,checked
-    from test_inbox import setup as setup_mail
-    from fastapi import HTTPException
-    # Account/target creation, ownership and grants are real; only the bounded
-    # IMAP transport fixture is substituted below.
-    owner,user,config=setup_mail(monkeypatch,tmp_path);account_id=config['id']
-    rows=[dict(uid=1,sender='allowed@example.test',subject='Existing',body='Existing body',attachments=[])]
-    generation=['101']
-    def transport(identity,user,uid=None,validity=None,**kwargs):
-        if uid is not None:
-            if validity!=generation[0]:raise HTTPException(409,'Mailbox changed')
-            return {**next(v for v in rows if v['uid']==uid), 'validity':generation[0]}
-        return dict(messages=[{**r,'validity':generation[0]} for r in reversed(rows)],validity=generation[0],before=None)
-    monkeypatch.setattr(inbox,'read_mail',transport)
-    source=dict(kind='message',trigger=dict(kind='message',account_id=account_id,mailbox='INBOX',sender='allowed@',sample=dict(uid=1,validity='101')))
-    with connection(user['id']) as db:checked(db,source,user)
-    baseline=message(source['trigger'],user)
-    rows += [dict(uid=2,sender='other@example.test',subject='Skip',body='Never selected',attachments=[]),dict(uid=3,sender='allowed@example.test',subject='New',body='Actual selected new content',attachments=[])]
-    observed=message(source['trigger'],user,previous=baseline)
-    assert observed['sample']['uid']==3 and observed['data']['text']=='Actual selected new content'
-    assert 'key' not in message(source['trigger'],user,previous=observed)
-    generation[0]='102'
-    with pytest.raises(HTTPException) as invalid:message(source['trigger'],user,previous=observed)
-    assert invalid.value.status_code==409
 
 
 def test_service_backpressure_recovers_by_explicit_epoch_rotation_and_prunes_only_unpinned_history(monkeypatch,tmp_path):

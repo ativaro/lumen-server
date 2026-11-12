@@ -59,7 +59,9 @@ pub(crate) async fn internal(
     }
     let completion = matches!(input.operation.as_str(), "complete" | "fail");
     let valid = match input.operation.as_str() {
-        "tick" => input.id.is_none() && input.revision.is_none() && input.occurrence.is_none(),
+        "tick" | "polls" => {
+            input.id.is_none() && input.revision.is_none() && input.occurrence.is_none()
+        }
         "probe" => {
             input.id.is_some() && input.revision.is_some_and(|r| r > 0) && input.now.is_none()
         }
@@ -173,8 +175,14 @@ pub(crate) async fn internal(
     // The persistent process owns ephemeral Vault grants; a child process cannot carry them safely.
     crate::telemetry::owned_request(async move {
         tokio::time::timeout(std::time::Duration::from_secs(270), async {
+            if input.operation == "polls" {
+                return Ok(json!({"polling":crate::code_block_triggers::polling()}));
+            }
             if input.operation == "tick" {
-                return tick(&db, now).await.map(|count| json!({"queued":count}));
+                let queued = tick(&db, now).await?;
+                // Block triggers share this one clock; there is no second scheduler.
+                crate::code_block_triggers::tick(&db, now).await?;
+                return Ok(json!({"queued":queued}));
             }
             if input.operation == "check" {
                 return crate::observation_context::check(

@@ -8,7 +8,7 @@ from uuid import uuid4
 import pytest
 
 from server.code_block_v3 import validate
-from server.code_block_triggers import tick
+from code_clock import tick
 from server.db import connection
 from server.data_ownership import DataOwner
 from test_auth import account
@@ -361,7 +361,7 @@ def test_changed_or_revoked_event_is_fenced_before_pending_result(change):
 @pytest.mark.usefixtures("bounded_database")
 def test_bounded_event_pages_and_interleaved_a_b_a_never_lose_or_duplicate_a_file():
     from server.content import event
-    from server.code_block_triggers import FOLDER_EVENT_PAGE
+    FOLDER_EVENT_PAGE=100  # the native folder observation page
 
     client, user, target, sample, item = prepared()
     test_saved(client, item)

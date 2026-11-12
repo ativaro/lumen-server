@@ -68,9 +68,9 @@ def test_pdf_limits_and_text_layer():
 
 def test_new_common_source_kind_has_explicit_legacy_capability_error():
     from fastapi import HTTPException
-    from server.code_block_runs import configured,source
+    from server.code_block_runs import source
     ref=dict(kind='conversation',id=str(uuid4()),revision=1,mode='reference')
-    for operation in (lambda:source(None,ref,None),lambda:configured({'nodes':[{'kind':'read_file','config':json.dumps(ref)}]})):
+    for operation in (lambda:source(None,ref,None),):
         with pytest.raises(HTTPException) as failure:operation()
         assert failure.value.status_code==422
         assert 'nur Notizen und Dateien' in failure.value.detail
