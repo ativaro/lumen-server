@@ -1867,6 +1867,18 @@ pub fn router(database: Database) -> Router {
             "/api/media/tasks",
             get(crate::audio_media::tasks).head(not_allowed),
         )
+        .route(
+            "/api/media/recordings",
+            axum::routing::post(crate::audio_media::upload),
+        )
+        .route(
+            "/api/media/recordings/{identity}",
+            get(crate::audio_media::recording_info).head(not_allowed),
+        )
+        .route(
+            "/api/media/recordings/{identity}/content",
+            get(crate::file_content::recording).head(not_allowed),
+        )
         // audio: end.
         .layer(middleware::from_fn(boundaries))
         .with_state(database)

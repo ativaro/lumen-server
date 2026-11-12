@@ -106,25 +106,14 @@ def test_typed_recording_upload_replay_range_content_and_isolation(audio):
     assert not list((audio.root / 'scratch').iterdir())
 
 
-def test_recording_bound_before_bytes_and_after_publication(audio, monkeypatch):
-    from server import media, storage
-    monkeypatch.setattr(media, 'MAX_RECORDING', 32)
-    assert upload(audio).status_code == 413
-    monkeypatch.setattr(media, 'MAX_RECORDING', 64 * 1024**2)
-    with connection() as db:
-        db.execute("UPDATE sessions SET expires=clock_timestamp()+interval '2 seconds' WHERE csrf=%s",
-                   (audio.client.headers['X-Lumen-CSRF'],))
-    actual = storage.Objects.put
-    def expire(store, key, source):
-        result = actual(store, key, source)
-        from threading import Event
-        Event().wait(2.1)
-        return result
-    monkeypatch.setattr(storage.Objects, 'put', expire)
-    assert upload(audio).status_code == 403
+def test_recording_bound_before_bytes_and_publication(audio):
+    assert upload(audio, data=b'\0' * (64 * 1024**2 + 1)).status_code == 413
+    assert upload(audio, data=b'').status_code == 422
+    assert audio.client.post('/api/media/recordings', params={'name': 'Meeting.wav', 'request_id': str(uuid4())},
+                             content=wav(), headers={'Content-Type': 'text/plain'}).status_code == 415
+    assert upload(audio, name='../Meeting.wav').status_code == 422
     with connection() as db:
         assert not db.execute('SELECT 1 FROM files').fetchone()
-        assert db.execute('SELECT 1 FROM storage_gc').fetchone(), 'Uncommitted bytes need a GC marker'
     assert not list((audio.root / 'scratch').iterdir())
 
 

@@ -2,7 +2,7 @@
 
 from typing import Literal
 from uuid import UUID
-from fastapi import APIRouter, Depends, HTTPException, Request, Query, UploadFile
+from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field, model_validator
 from .auth import current_user
 from .context import ContextRef
@@ -10,68 +10,9 @@ from .db import connection
 from .jobs import TaskRequest, submit, public_task
 from . import audio_app_access
 
-router = APIRouter(prefix="/api/media")
 AUDIO_MIMES = {'audio/wav', 'audio/x-wav', 'audio/wave', 'audio/mpeg', 'audio/ogg',
                'audio/webm', 'audio/mp4', 'audio/flac'}
 MAX_RECORDING = 64 * 1024**2
-
-
-@router.post('/recordings')
-async def upload_recording(request: Request, name: str = Query(min_length=1, max_length=200),
-                           request_id: UUID = Query(), user=Depends(current_user)):
-    import errno
-    import tempfile
-    from starlette.datastructures import Headers
-    from . import files
-    from .compose_pdf_jobs import scratch
-
-    # The API middleware takes its global upload slot before reading this raw body.
-    mime = request.headers.get('content-type', '').split(';', 1)[0].lower()
-    if mime not in AUDIO_MIMES:
-        raise HTTPException(415, 'Bitte eine unterstützte Audiodatei auswählen.')
-    try:
-        name = files.FolderName(name=name).name
-    except ValueError:
-        raise HTTPException(422, 'Ungültiger Dateiname.') from None
-    owner = files.upload_destination(user)
-
-    def authorize(db):
-        if user.get('desktop_app') == 'audio':
-            audio_app_access.reader(db, user)
-            audio_app_access.grant(db, user, 'drive')
-        elif user.get('device_kind') == 'mobile':
-            from .mobile_devices import lock
-            lock(db, user, 'media')
-            lock(db, user, 'drive')
-        from .desktop_app_tasks import check_reader
-        check_reader(db, user)
-
-    with connection(user['id']) as db:
-        authorize(db)
-    try:
-        directory = scratch()  # An already configured separate processing volume; no local fallback.
-    except RuntimeError:
-        raise HTTPException(503, 'Für Aufnahmen fehlt ein separates Verarbeitungsvolume.') from None
-    actor = {'id': user['id'], **({'device_id': user['device_id']} if user.get('device_id') else {})}
-    try:
-        with tempfile.TemporaryFile(dir=directory) as temporary:
-            size = 0
-            async for block in request.stream():
-                size += len(block)
-                if size > MAX_RECORDING:
-                    raise HTTPException(413, 'Maximal 64 MB pro Datei.')
-                temporary.write(block)
-            if not size:
-                raise HTTPException(422, 'Die Aufnahme ist leer.')
-            temporary.seek(0)
-            upload = UploadFile(temporary, filename=name, headers=Headers({'content-type': mime}))
-            row = await files.accept_upload(upload, owner, None, actor, request_id=request_id,
-                                            staged=True, authorize=authorize)
-            return files.public_file(dict(row, can_write=True))
-    except OSError as error:
-        if error.errno in (errno.ENOSPC, errno.EDQUOT):
-            raise HTTPException(507, 'Der Verarbeitungs- oder Zielspeicher ist voll.') from None
-        raise
 
 
 def recording_record(db, identity, user):
@@ -92,19 +33,6 @@ def recording_record(db, identity, user):
         audio_app_access.reader(db, user)
     check_reader(db, user)
     return row
-
-
-@router.get('/recordings/{identity}')
-def recording_info(identity: UUID, user=Depends(current_user)):
-    from .files import public_file
-    with connection(user['id']) as db:
-        return public_file(recording_record(db, identity, user))
-
-
-@router.get('/recordings/{identity}/content')
-def recording_content(identity: UUID, request: Request, user=Depends(current_user)):
-    from . import files
-    return files._download(identity, True, user, request, authorize=lambda db: recording_record(db, identity, user))
 
 
 # Native `GET /api/media/library` (rust/src/audio_media.rs) serves HTTP; this in-process

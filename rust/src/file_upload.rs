@@ -59,6 +59,8 @@ struct Upload {
     request: Option<Uuid>,
     revision: Option<i64>,
     photos: bool,
+    // audio: an Audio Studio recording keeps its app/task reader through publication.
+    recording: bool,
 }
 fn io(error: std::io::Error) -> ApiError {
     if matches!(error.raw_os_error(), Some(28 | 122)) {
@@ -260,6 +262,7 @@ pub(crate) async fn upload(
                 "expected_revision"
             },
         )?,
+        recording: false,
     };
     if bridge
         && (body.request.is_none()
@@ -562,6 +565,7 @@ pub(super) async fn publish_staged(
         request: uuid("request_id")?,
         revision: meta["revision"].as_i64(),
         photos: false,
+        recording: false,
     };
     publish_in_tx(database, tx, body, Some((row, headers))).await
 }
@@ -608,6 +612,7 @@ async fn publish_in_tx(
     mobile_lock(&mut tx, photo_area).await?;
     let principal = match tx.session.device {
         Device::Paired(id) => id,
+        Device::Desktop { id, .. } if body.recording => id,
         _ => tx.session.id,
     };
     let id = staged
@@ -640,6 +645,12 @@ async fn publish_in_tx(
         }
     }
     let fingerprint = fingerprint(&owner, &body);
+    if body.recording {
+        crate::audio_media::upload_reader(&mut tx, database.origin()).await?;
+        if let Device::Desktop { id: device, .. } = tx.session.device {
+            tx.upload_receipt(device, id, &fingerprint).await?;
+        }
+    }
     if let Device::Mobile(device) | Device::Paired(device) = tx.session.device {
         tx.upload_receipt(device, id, &fingerprint).await?;
     }
@@ -671,6 +682,9 @@ async fn publish_in_tx(
         )
         .await?;
     mobile_lock(&mut tx, photo_area).await?;
+    if body.recording {
+        crate::audio_media::upload_reader(&mut tx, database.origin()).await?;
+    }
     if let Some((row, headers)) = staged {
         crate::drive_upload::authority::check(&mut tx, row, headers).await?;
     }
@@ -727,6 +741,9 @@ async fn publish_in_tx(
         .bind(id).bind(owner.sql()).bind(author).bind(&body.name).bind(&body.mime).bind(body.size as i64).bind(&body.sha).bind(family).bind(version).bind(body.folder).bind(&target).bind(fingerprint).fetch_one(tx.connection()).await?;
     sqlx::query("INSERT INTO events(data_owner,kind,payload) VALUES($1::text::lumen_data_owner,'file.created',$2)")
         .bind(owner.sql()).bind(SqlJson(json!({"id":id,"family":family}))).execute(tx.connection()).await?;
+    if body.recording {
+        crate::audio_media::upload_reader(&mut tx, database.origin()).await?;
+    }
     tx.complete_upload(&target, id).await?;
     if staged.is_some() {
         tx.complete_transfer(id).await?;
@@ -734,6 +751,34 @@ async fn publish_in_tx(
     tx.commit().await?;
     Ok(public(row))
 }
+// audio: `POST /api/media/recordings` publishes its fully received body as a personal file.
+pub(crate) async fn recording(
+    database: &Database,
+    tx: RequestTransaction,
+    name: String,
+    mime: String,
+    source: std::fs::File,
+    request: Uuid,
+) -> Result<Value, ApiError> {
+    let mut source = tokio::fs::File::from_std(source);
+    let (size, sha) = crate::file_write::digest(&mut source).await?;
+    let body = Upload {
+        name,
+        mime,
+        size,
+        sha,
+        source,
+        folder: None,
+        replaces: None,
+        request: Some(request),
+        revision: None,
+        photos: false,
+        recording: true,
+    };
+    publish_in_tx(database, tx, body, None).await
+}
+// audio: end.
+
 pub(crate) async fn restore_version(
     database: &Database,
     tx: RequestTransaction,
@@ -752,6 +797,7 @@ pub(crate) async fn restore_version(
         revision: current["revision"].as_i64(),
         request: None,
         photos: false,
+        recording: false,
     };
     publish_in_tx(database, tx, body, None).await
 }

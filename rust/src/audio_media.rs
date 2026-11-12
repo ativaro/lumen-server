@@ -451,3 +451,185 @@ pub(crate) async fn tasks(
     tx.commit().await?;
     Ok(Json(json!(result)))
 }
+
+// Recordings: explicit Audio Studio uploads and their bounded readers.
+pub(crate) const MAX_RECORDING: u64 = 64 * 1024 * 1024;
+const RECORDING_MISSING: ApiError =
+    ApiError(StatusCode::NOT_FOUND, "Die Aufnahme ist nicht verfügbar.");
+const RECORDING_SIZE: ApiError =
+    ApiError(StatusCode::PAYLOAD_TOO_LARGE, "Maximal 64 MB pro Datei.");
+
+/// `media.recording_record`: a current audio file under the actual file reader and device area.
+pub(crate) async fn recording(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    origin: &str,
+    content: bool,
+) -> Result<Value, ApiError> {
+    reader(tx, origin).await?;
+    let binding = crate::file_read::binding(tx, id).await?;
+    let (row, _) = crate::file_read::file(tx, id, binding, origin).await?;
+    if !row["mime"]
+        .as_str()
+        .is_some_and(|m| AUDIO_MIMES.contains(&m))
+        || !matches!(row["purpose"].as_str(), Some("user" | "task_result"))
+        || row["trashed"] != false
+    {
+        return Err(RECORDING_MISSING);
+    }
+    if row["size"].as_u64().is_none_or(|s| s > MAX_RECORDING) {
+        return Err(RECORDING_SIZE);
+    }
+    if let Some(device) = audio(tx) {
+        let area: String = sqlx::query_scalar(crate::task_create::AUDIO_FILE_AREA)
+            .bind(vec![id])
+            .fetch_one(tx.connection())
+            .await?;
+        grant(tx, device, &area).await?;
+        // A shared file additionally needs the device's Drive grant while its bytes are read.
+        let own: bool = sqlx::query_scalar("SELECT coalesce(lumen_data_role(data_owner) IN ('manager','editor'),false) FROM files WHERE id=$1")
+            .bind(id)
+            .fetch_one(tx.connection())
+            .await?;
+        if content && !own {
+            grant(tx, device, "drive").await?;
+        }
+    }
+    reader(tx, origin).await?;
+    Ok(row)
+}
+
+pub(crate) async fn recording_info(
+    State(db): State<Database>,
+    Path(id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    reject_retired_scope(&uri)?;
+    let mut tx = begin(&db, &headers, &Method::GET, None).await?;
+    let id = Uuid::parse_str(&id).map_err(|_| invalid())?;
+    let row = recording(&mut tx, id, db.origin(), false).await?;
+    tx.commit().await?;
+    Ok(Json(crate::file_read::public(row)))
+}
+
+/// The upload's reader at each publication step (`media.upload_recording.authorize`).
+pub(crate) async fn upload_reader(
+    tx: &mut RequestTransaction,
+    origin: &str,
+) -> Result<(), ApiError> {
+    if let Device::Desktop { id, .. } = tx.session.device {
+        app(tx, id, origin).await?;
+        grant(tx, id, "drive").await?;
+    }
+    reader(tx, origin).await
+}
+
+pub(crate) async fn upload(
+    State(db): State<Database>,
+    request: axum::extract::Request,
+) -> Result<Json<Value>, ApiError> {
+    use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+    let params = params(request.uri())?;
+    let headers = request.headers().clone();
+    begin(&db, &headers, &Method::POST, None)
+        .await?
+        .commit()
+        .await?;
+    let name = params
+        .get("name")
+        .filter(|n| (1..=200).contains(&n.chars().count()))
+        .ok_or_else(invalid)?;
+    let key = params
+        .get("request_id")
+        .and_then(|v| Uuid::parse_str(v).ok())
+        .ok_or_else(invalid)?;
+    let mime = headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !AUDIO_MIMES.contains(&mime.as_str()) {
+        return Err(ApiError(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Bitte eine unterstützte Audiodatei auswählen.",
+        ));
+    }
+    let name = name.trim_matches(crate::note_unicode::whitespace);
+    if name.is_empty()
+        || matches!(name, "." | "..")
+        || name.chars().any(|c| c < ' ' || c == '/' || c == '\\')
+    {
+        return Err(ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Ungültiger Dateiname.",
+        ));
+    }
+    let name = crate::file_upload::filename(name)?;
+    let mut tx = begin(&db, &headers, &Method::POST, None).await?;
+    upload_reader(&mut tx, db.origin()).await?;
+    tx.commit().await?;
+    let slot = db.upload_slot()?;
+    // An already configured separate processing volume; no local fallback.
+    let file = tokio::task::spawn_blocking(crate::file_content::scratch_file)
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .ok_or(ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Für Aufnahmen fehlt ein separates Verarbeitungsvolume.",
+        ))?;
+    let full = |e: std::io::Error| {
+        if matches!(e.raw_os_error(), Some(28 | 122)) {
+            ApiError(
+                StatusCode::INSUFFICIENT_STORAGE,
+                "Der Verarbeitungs- oder Zielspeicher ist voll.",
+            )
+        } else {
+            crate::file_storage::UNAVAILABLE
+        }
+    };
+    let mut file = tokio::fs::File::from_std(file);
+    let mut body = request.into_body().into_data_stream();
+    let mut size = 0_u64;
+    while let Some(chunk) = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        futures_util::StreamExt::next(&mut body),
+    )
+    .await
+    .map_err(|_| crate::file_storage::UNAVAILABLE)?
+    {
+        let chunk = chunk.map_err(|_| invalid())?;
+        size += chunk.len() as u64;
+        if size > MAX_RECORDING {
+            return Err(RECORDING_SIZE);
+        }
+        file.write_all(&chunk).await.map_err(full)?;
+    }
+    if size == 0 {
+        return Err(ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Die Aufnahme ist leer.",
+        ));
+    }
+    file.sync_all().await.map_err(full)?;
+    file.rewind().await.map_err(full)?;
+    // The task owns its descriptor and transaction even if the HTTP client disconnects.
+    crate::telemetry::owned_request(async move {
+        let _slot = slot;
+        let tx = begin(&db, &headers, &Method::POST, None).await?;
+        let mut row = tokio::time::timeout(
+            std::time::Duration::from_secs(240),
+            crate::file_upload::recording(&db, tx, name, mime, file.into_std().await, key),
+        )
+        .await
+        .map_err(|_| crate::file_storage::UNAVAILABLE)??;
+        row["can_write"] = json!(true);
+        Ok::<_, ApiError>(row)
+    })
+    .await
+    .map(Json)
+}

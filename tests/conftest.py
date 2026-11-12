@@ -58,7 +58,8 @@ def native_presence_routes(monkeypatch, request):
             or method.upper() == "GET" and path in ("/api/speech/status", "/api/voice/status")
             or method.upper() == "POST" and path in ("/api/media/transcribe", "/api/media/script", "/api/media/speak")
             or method.upper() == "GET" and (path in ("/api/media/processing", "/api/media/library", "/api/media/tasks")
-                                            or path.startswith("/api/media/sources/"))
+                                            or path.startswith(("/api/media/sources/", "/api/media/recordings/")))
+            or method.upper() == "POST" and path == "/api/media/recordings"
             # audio: end.
         )
         if not native_path:
