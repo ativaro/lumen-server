@@ -1,5 +1,8 @@
 pub mod access;
 pub mod api;
+mod audio; // audio
+mod audio_media; // audio
+mod audio_records; // audio
 // backups-admin
 mod backups_admin;
 mod automation_policy;

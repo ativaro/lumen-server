@@ -163,7 +163,7 @@ pub(crate) async fn rerun(
     }
     if let Some(model) = before["model"].as_str().map(str::to_owned) {
         tx.commit().await?;
-        if !crate::provider_models::available(&db, &headers, &model).await? {
+        if !crate::provider_models::available(&db, &headers, &model, false).await? {
             return Err(ApiError(
                 StatusCode::BAD_REQUEST,
                 "Dieses Servermodell ist nicht verfügbar.",

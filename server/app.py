@@ -36,7 +36,6 @@ from .drive_sync import router as drive_sync_router, web_router as drive_web_rou
 from .jobs import router as jobs_router
 from .task_control import router as task_control_router
 from .engine import router as engine_router
-from .vision import router as vision_router
 from .devices import router as devices_router, bridge
 from .note_sync import router as note_sync_router
 from .native_conversations import router as native_conversations_router
@@ -63,8 +62,6 @@ from .reader import router as reader_router
 from .inbox import router as inbox_router
 from .calendar import router as calendar_router
 from .speech import router as speech_router
-from .media import router as media_router
-from .audio_records import router as audio_records_router
 from .voice import router as voice_router
 from .persona import router as persona_router
 from .sync_preferences import router as sync_preferences_router
@@ -185,7 +182,6 @@ app.include_router(jobs_router)
 app.include_router(task_control_router)
 
 app.include_router(engine_router)
-app.include_router(vision_router)
 
 app.include_router(devices_router)
 app.include_router(bridge)
@@ -258,8 +254,6 @@ app.include_router(inbox_incoming_router)
 app.include_router(inbox_sync_router)
 app.include_router(inbox_provider_contacts_router)
 app.include_router(speech_router)
-app.include_router(media_router)
-app.include_router(audio_records_router)
 
 app.include_router(voice_router)
 app.include_router(storage_router)

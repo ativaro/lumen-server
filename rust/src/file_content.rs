@@ -66,6 +66,8 @@ struct Reader {
     pdf: Option<String>,
     note_asset: Option<crate::note_assets::Source>,
     inbox_attachment: Option<(Uuid, bool)>,
+    // audio: an Audio Studio recording read by `audio_media::recording`.
+    recording: bool,
 }
 impl Reader {
     async fn inspect(
@@ -84,6 +86,8 @@ impl Reader {
             self.database.begin_device(&self.headers, "notes").await?
         } else if self.bridge {
             self.database.begin_device(&self.headers, "drive").await?
+        } else if self.recording {
+            crate::audio_media::begin(&self.database, &self.headers, &Method::GET, None).await?
         } else if self.photo.is_some() || self.locked_header.is_some() {
             self.database
                 .begin(&self.headers, &Method::GET, Scope::Area("photos"))
@@ -97,6 +101,20 @@ impl Reader {
                 )
                 .await?
         };
+        if self.recording {
+            let binding = file_read::binding(&mut request, self.identity).await?;
+            let origin = self.database.origin();
+            let row =
+                crate::audio_media::recording(&mut request, self.identity, origin, true).await?;
+            file_read::same_binding(&mut request, self.identity, binding).await?;
+            let location = if storage {
+                Some(request.file_storage(self.identity).await?)
+            } else {
+                None
+            };
+            request.commit().await?;
+            return Ok((row, false, binding, location));
+        }
         if let Some((draft, preview)) = self.inbox_attachment {
             let (row, location) = crate::inbox_attachments::snapshot(
                 &mut request,
@@ -429,8 +447,32 @@ pub(crate) async fn download(
         pdf: None,
         note_asset: None,
         inbox_attachment: None,
+        recording: false,
     };
     serve(reader, preview).await
+}
+
+// audio: `GET /api/media/recordings/{identity}/content` is always a preview of the audio file.
+pub(crate) async fn recording(
+    State(database): State<Database>,
+    Path(identity): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    reject_retired_scope(&uri)?;
+    let reader = Reader {
+        database,
+        headers,
+        identity: Uuid::parse_str(&identity).map_err(|_| invalid())?,
+        bridge: false,
+        photo: None,
+        locked_header: None,
+        pdf: None,
+        note_asset: None,
+        inbox_attachment: None,
+        recording: true,
+    };
+    serve(reader, true).await
 }
 
 pub(crate) async fn inbox_attachment(
@@ -459,6 +501,7 @@ pub(crate) async fn inbox_attachment(
             pdf: None,
             note_asset: None,
             inbox_attachment: Some((draft, preview)),
+            recording: false,
         },
         preview,
     )
@@ -486,6 +529,7 @@ pub(crate) async fn photo(
             pdf: None,
             note_asset: None,
             inbox_attachment: None,
+            recording: false,
         },
         true,
     )
@@ -514,6 +558,7 @@ pub(crate) async fn note_asset(
             pdf: None,
             note_asset: Some(source),
             inbox_attachment: None,
+            recording: false,
         },
         false,
     )
@@ -542,6 +587,7 @@ pub(crate) async fn locked_photo(
             pdf: None,
             note_asset: None,
             inbox_attachment: None,
+            recording: false,
         },
         false,
     )
@@ -744,6 +790,7 @@ pub(crate) async fn compose_pdf(
             pdf: Some(part),
             note_asset: None,
             inbox_attachment: None,
+            recording: false,
         },
         true,
     )

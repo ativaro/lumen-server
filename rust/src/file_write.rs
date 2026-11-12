@@ -45,7 +45,7 @@ pub(crate) fn io_error(error: std::io::Error) -> ApiError {
     }
 }
 
-async fn digest(source: &mut tokio::fs::File) -> Result<(u64, String), ApiError> {
+pub(crate) async fn digest(source: &mut tokio::fs::File) -> Result<(u64, String), ApiError> {
     source.rewind().await.map_err(io_error)?;
     let mut sha = Sha256::new();
     let mut buffer = vec![0; CHUNK];

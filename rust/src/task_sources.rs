@@ -125,7 +125,12 @@ async fn scalars(
         }
         tx.lock_project_material(&source.kind, source.id).await?;
         if source.kind == "conversation" {
-            task_read::result_area(tx, source.id, origin, "tasks").await?;
+            if let Some(device) = crate::task_create::audio_app(tx) {
+                // audio: the conversation is read as the account under the device's `tasks` area.
+                crate::task_create::audio_area(tx, device, "tasks").await?;
+            } else {
+                task_read::result_area(tx, source.id, origin, "tasks").await?;
+            }
         }
         task_read::audience(
             tx,
@@ -181,6 +186,9 @@ async fn file_row(
         if source.mode != "reference" || !tx.session.capabilities.iter().any(|c| c == "artifacts") {
             return Err(crate::access::Error::Scope.into());
         }
+    } else if let Some(device) = crate::task_create::audio_app(tx) {
+        // audio: the Audio Studio device holds the file's concrete source area.
+        crate::task_create::audio_file(tx, device, source.id).await?;
     } else {
         crate::file_read::authorize(tx, source.id, false).await?;
     }
@@ -374,7 +382,7 @@ pub(crate) async fn prepare(
                     let result =
                         document_source::extract(db, location, &row, &reading, 0, None, resume)
                             .await;
-                    tx = crate::task_create::begin(db, headers).await?;
+                    tx = crate::task_create::source_admission(db, headers).await?;
                     result
                 } else {
                     Ok(

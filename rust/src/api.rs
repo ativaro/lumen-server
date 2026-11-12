@@ -2151,6 +2151,63 @@ pub fn router(database: Database) -> Router {
         )
         // code-runtime: project runtime operations for /api and /bridge.
         .merge(crate::code_runtime::router())
+        // audio: R21 speech/voice availability.
+        .route(
+            "/api/speech/status",
+            get(crate::audio::speech_status).head(not_allowed),
+        )
+        .route(
+            "/api/voice/status",
+            get(crate::audio::voice_status).head(not_allowed),
+        )
+        .route("/api/media/transcribe", axum::routing::post(crate::audio::transcribe))
+        .route("/api/media/script", axum::routing::post(crate::audio::script))
+        .route("/api/media/speak", axum::routing::post(crate::audio::speak))
+        .route(
+            "/api/media/processing",
+            get(crate::audio_media::processing).head(not_allowed),
+        )
+        .route(
+            "/api/media/sources/{identity}",
+            get(crate::audio_media::source).head(not_allowed),
+        )
+        .route(
+            "/api/media/library",
+            get(crate::audio_media::library).head(not_allowed),
+        )
+        .route(
+            "/api/media/tasks",
+            get(crate::audio_media::tasks).head(not_allowed),
+        )
+        .route(
+            "/api/media/recordings",
+            axum::routing::post(crate::audio_media::upload),
+        )
+        .route(
+            "/api/media/recordings/{identity}",
+            get(crate::audio_media::recording_info).head(not_allowed),
+        )
+        .route(
+            "/api/media/recordings/{identity}/content",
+            get(crate::file_content::recording).head(not_allowed),
+        )
+        .route(
+            "/api/media/records",
+            get(crate::audio_records::listing)
+                .post(crate::audio_records::create)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/media/records/{identity}",
+            get(crate::audio_records::detail)
+                .put(crate::audio_records::edit)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/media/records/{identity}/archive",
+            axum::routing::patch(crate::audio_records::archive),
+        )
+        // audio: end.
         .layer(middleware::from_fn(boundaries))
         // code-preview: preview windows and the bridge preview keep their own CSP/frame rules.
         .layer(middleware::from_fn_with_state(

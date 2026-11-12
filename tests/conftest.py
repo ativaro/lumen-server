@@ -175,6 +175,14 @@ def native_presence_routes(monkeypatch, request):
             or path == "/api/household" or path.startswith("/api/household/")
             # end mcp
             or auth.fullmatch(path)
+            # audio: R21 native Audio routes.
+            or method.upper() == "GET" and path in ("/api/speech/status", "/api/voice/status")
+            or method.upper() == "POST" and path in ("/api/media/transcribe", "/api/media/script", "/api/media/speak")
+            or method.upper() == "GET" and (path in ("/api/media/processing", "/api/media/library", "/api/media/tasks")
+                                            or path.startswith(("/api/media/sources/", "/api/media/recordings/")))
+            or method.upper() == "POST" and path == "/api/media/recordings"
+            or path.startswith("/api/media/records")
+            # audio: end.
         )
         if not native_path:
             return original(client, method, url, **kwargs)

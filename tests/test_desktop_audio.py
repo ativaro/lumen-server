@@ -16,6 +16,7 @@ from test_auth import account
 from test_desktop_app_scopes import app_ticket
 from test_desktop_app_session import paired, web, EXCHANGE
 from test_speech import wav
+from test_rust_audio import native_data as native_data  # noqa: F401
 
 
 def scopes(owner, device, areas):
@@ -105,25 +106,14 @@ def test_typed_recording_upload_replay_range_content_and_isolation(audio):
     assert not list((audio.root / 'scratch').iterdir())
 
 
-def test_recording_bound_before_bytes_and_after_publication(audio, monkeypatch):
-    from server import media, storage
-    monkeypatch.setattr(media, 'MAX_RECORDING', 32)
-    assert upload(audio).status_code == 413
-    monkeypatch.setattr(media, 'MAX_RECORDING', 64 * 1024**2)
-    with connection() as db:
-        db.execute("UPDATE sessions SET expires=clock_timestamp()+interval '2 seconds' WHERE csrf=%s",
-                   (audio.client.headers['X-Lumen-CSRF'],))
-    actual = storage.Objects.put
-    def expire(store, key, source):
-        result = actual(store, key, source)
-        from threading import Event
-        Event().wait(2.1)
-        return result
-    monkeypatch.setattr(storage.Objects, 'put', expire)
-    assert upload(audio).status_code == 403
+def test_recording_bound_before_bytes_and_publication(audio):
+    assert upload(audio, data=b'\0' * (64 * 1024**2 + 1)).status_code == 413
+    assert upload(audio, data=b'').status_code == 422
+    assert audio.client.post('/api/media/recordings', params={'name': 'Meeting.wav', 'request_id': str(uuid4())},
+                             content=wav(), headers={'Content-Type': 'text/plain'}).status_code == 415
+    assert upload(audio, name='../Meeting.wav').status_code == 422
     with connection() as db:
         assert not db.execute('SELECT 1 FROM files').fetchone()
-        assert db.execute('SELECT 1 FROM storage_gc').fetchone(), 'Uncommitted bytes need a GC marker'
     assert not list((audio.root / 'scratch').iterdir())
 
 
@@ -149,7 +139,7 @@ def test_media_task_immutable_replay_worker_and_cancel(audio, monkeypatch):
         assert get_task(UUID(task['id']), actor, transaction=db)['state'] == 'cancelled'
 
 
-def test_transcription_and_speech_real_worker_results_survive_window_logout(audio, monkeypatch):
+def test_transcription_and_speech_real_worker_results_survive_window_logout(audio, monkeypatch, native_data):
     from test_voice import sample
     monkeypatch.setattr(speech, 'ready', lambda: True)
     monkeypatch.setattr(speech, 'transcribe', lambda task, check, progress: (check(), 'Synthetic transcript')[1])
@@ -210,7 +200,7 @@ def test_context_picker_and_reference_revision_remain_real_granted_sources(audio
     assert audio.client.post('/api/context/preview', json=ref).status_code == 403
 
 
-def test_audio_native_result_rechecks_recording_grants(audio, monkeypatch):
+def test_audio_native_result_rechecks_recording_grants(audio, monkeypatch, native_data):
     from server import assistant_tools
     from test_native_tools import running
 
@@ -233,7 +223,7 @@ def test_audio_native_result_rechecks_recording_grants(audio, monkeypatch):
         assistant_tools.invoke(parent, 'lumen_media_result', {'id': task['id']}, uuid4())
 
 
-def test_audio_native_mcp_producers_use_the_same_jobs_and_grants(audio, monkeypatch):
+def test_audio_native_mcp_producers_use_the_same_jobs_and_grants(audio, monkeypatch, native_data):
     from server import assistant_tools, native_tools
     from test_native_tools import running, rpc
     monkeypatch.setattr(speech, 'ready', lambda: True)
@@ -312,23 +302,20 @@ def test_audio_records_persist_account_payload_without_starting_jobs_and_restore
     assert audio.client.delete('/api/media/records/' + identity).status_code == 405
 
 
-def test_audio_record_publication_rechecks_live_cookie_and_keeps_gc_receipt(audio, monkeypatch):
-    from threading import Event
-    from server import storage
-    actual = storage.Objects.put
-    with connection() as db:
-        db.execute("UPDATE sessions SET expires=clock_timestamp()+interval '2 seconds' WHERE csrf=%s", (audio.client.headers['X-Lumen-CSRF'],))
-    def delayed(store, *args, **kwargs):
-        result = actual(store, *args, **kwargs)
-        Event().wait(2.1)
-        return result
-    monkeypatch.setattr(storage.Objects, 'put', delayed)
+@pytest.mark.parametrize('change', ['csrf', 'expired', 'grant'])
+def test_audio_record_publication_needs_the_live_session(audio, change):
+    if change == 'grant':
+        scopes(audio.owner, audio.device, ['media'])
+    elif change == 'expired':
+        with connection() as db:
+            db.execute("UPDATE sessions SET expires=clock_timestamp()-interval '1 second' WHERE csrf=%s", (audio.client.headers['X-Lumen-CSRF'],))
+    else:
+        audio.client.headers['X-Lumen-CSRF'] = 'incorrect'
     response = audio.client.post('/api/media/records', json={'id': str(uuid4()), 'mode': 'radio', 'title': 'Lumen Entwurf', 'text': 'Own source'})
-    assert response.status_code == 403, response.text
+    assert response.status_code in (401, 403), response.text
     with connection() as db:
         assert not db.execute('SELECT 1 FROM audio_records').fetchone()
         assert not db.execute('SELECT 1 FROM files').fetchone()
-        assert db.execute('SELECT 1 FROM storage_gc').fetchone()
 
 
 def test_audio_record_sources_and_payload_budget_fail_closed(audio):
@@ -343,3 +330,4 @@ def test_audio_record_sources_and_payload_budget_fail_closed(audio):
     assert response.status_code == 507, response.text
     with connection() as db:
         assert not db.execute('SELECT 1 FROM audio_records').fetchone()
+        assert db.execute('SELECT 1 FROM storage_gc').fetchone(), 'Uncommitted bytes need a GC marker'

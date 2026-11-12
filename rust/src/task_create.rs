@@ -288,7 +288,10 @@ async fn owner(
     }
     if intent.kind == "transcription" {
         let id = intent.media_file.ok_or_else(invalid)?;
-        crate::file_read::authorize(tx, id, false).await?;
+        // audio: an Audio Studio recording is held by its device file-area grant (`audio_sources`).
+        if audio_app(tx).is_none() {
+            crate::file_read::authorize(tx, id, false).await?;
+        }
         let binding = crate::file_read::binding(tx, id).await?;
         let (row, _) = crate::file_read::file(tx, id, binding, origin).await?;
         if row["trashed"] == true {
@@ -801,7 +804,268 @@ pub(crate) async fn create(
             "Geräte senden ausschließlich Serveraufträge mit Quellenverweisen.",
         ));
     }
-    let mut tx = request_admission(&db, &headers, paired).await?;
+    admit(&db, &headers, intent, paired, false).await
+}
+
+// audio: R21 Audio Studio media intents use the same admission; only `audio` app sessions are added.
+pub(crate) async fn media(
+    db: &Database,
+    headers: &axum::http::HeaderMap,
+    value: Value,
+) -> Result<Response, ApiError> {
+    let mut intent: Intent = serde_json::from_value(value).map_err(|_| invalid())?;
+    intent.validate()?;
+    if !intent.audio() {
+        return Err(invalid());
+    }
+    admit(db, headers, intent, false, true).await
+}
+
+/// The Audio Studio app session's device. Its media producers read selected sources as the
+/// account once the device's concrete source areas are held (`audio_sources`), like the
+/// former `audio_app_access.request` actor.
+pub(crate) fn audio_app(tx: &RequestTransaction) -> Option<Uuid> {
+    match &tx.session.device {
+        Device::Desktop { id, app } if app == "audio" => Some(*id),
+        _ => None,
+    }
+}
+
+/// `begin` for source snapshots; an Audio Studio session keeps its own app admission.
+pub(crate) async fn source_admission(
+    db: &Database,
+    headers: &axum::http::HeaderMap,
+) -> Result<RequestTransaction, ApiError> {
+    let mut tx = db.begin(headers, &Method::POST, Scope::Profile).await?;
+    match tx.session.device {
+        Device::Desktop { id, ref app } if app == "audio" => {
+            crate::task_access::app_reader(&mut tx, id, "audio", db.origin()).await?;
+            Ok(tx)
+        }
+        Device::Desktop { .. } => Err(crate::access::Error::Scope.into()),
+        _ => {
+            tx.commit().await?;
+            begin(db, headers).await
+        }
+    }
+}
+
+pub(crate) async fn audio_admission(
+    db: &Database,
+    headers: &axum::http::HeaderMap,
+) -> Result<RequestTransaction, ApiError> {
+    let mut tx = source_admission(db, headers).await?;
+    match tx.session.device {
+        Device::Mobile(id) => {
+            if !tx.session.capabilities.iter().any(|v| v == "media") {
+                return Err(crate::access::Error::Scope.into());
+            }
+            sqlx::query("SELECT lumen_lock_mobile($1,'media')")
+                .bind(id)
+                .execute(tx.connection())
+                .await
+                .map_err(|e| task_read::policy(e, "Die Gerätefreigabe wurde entzogen."))?;
+            Ok(tx)
+        }
+        _ => Ok(tx),
+    }
+}
+
+/// The Audio Studio device's live grant revision; `None` for every other caller.
+async fn audio_device(tx: &mut RequestTransaction) -> Result<Option<(Uuid, i32)>, ApiError> {
+    let Some(id) = audio_app(tx) else {
+        return Ok(None);
+    };
+    let revision: i32 = sqlx::query_scalar("SELECT lumen_audio_device($1,NULL)")
+        .bind(id)
+        .fetch_one(tx.connection())
+        .await
+        .map_err(|e| {
+            task_read::policy(
+                e,
+                "Die ursprüngliche Audio-Gerätefreigabe wurde geändert oder entzogen.",
+            )
+        })?;
+    Ok(Some((id, revision)))
+}
+
+/// Concrete source capabilities of the original Audio device, held before snapshots and binding.
+async fn audio_sources(
+    tx: &mut RequestTransaction,
+    device: Uuid,
+    intent: &Intent,
+) -> Result<(), ApiError> {
+    let kinds: Vec<String> =
+        sqlx::query_scalar("SELECT DISTINCT kind FROM documents WHERE id=ANY($1)")
+            .bind(&intent.context_ids)
+            .fetch_all(tx.connection())
+            .await?;
+    let mut areas = std::collections::BTreeSet::new();
+    for kind in &kinds {
+        areas.insert(match kind.as_str() {
+            "note" => "memory",
+            "memory" => "memory_sync",
+            "project" => "projects",
+            _ => return Err(ApiError(StatusCode::FORBIDDEN, task_read::DENIED)),
+        });
+    }
+    let mut files = Vec::new();
+    for source in &intent.attachments {
+        areas.insert(match source.kind.as_str() {
+            "note" => "memory",
+            "file" => "artifacts",
+            "conversation" => "tasks",
+            _ => return Err(ApiError(StatusCode::FORBIDDEN, task_read::DENIED)),
+        });
+        if source.kind == "file" {
+            files.push(source.id);
+        }
+    }
+    let file_areas: Vec<String> = sqlx::query_scalar(AUDIO_FILE_AREA)
+        .bind(&files)
+        .fetch_all(tx.connection())
+        .await?;
+    let file_areas = file_areas
+        .into_iter()
+        .collect::<std::collections::BTreeSet<_>>();
+    for area in areas
+        .iter()
+        .copied()
+        .chain(file_areas.iter().map(String::as_str))
+    {
+        audio_area(tx, device, area).await?;
+    }
+    if let Some(media) = intent.media_file {
+        let area: String = sqlx::query_scalar(AUDIO_MEDIA_AREA)
+            .bind(media)
+            .fetch_optional(tx.connection())
+            .await?
+            .ok_or(ApiError(
+                StatusCode::NOT_FOUND,
+                "Die Aufnahme ist nicht mehr verfügbar.",
+            ))?;
+        sqlx::query("SELECT lumen_lock_desktop_device($1,$2)")
+            .bind(device)
+            .bind(area)
+            .execute(tx.connection())
+            .await
+            .map_err(|e| {
+                task_read::policy(
+                    e,
+                    "Eine gewählte Audio-Quelle ist für dieses Gerät nicht freigegeben.",
+                )
+            })?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn audio_area(
+    tx: &mut RequestTransaction,
+    device: Uuid,
+    area: &str,
+) -> Result<(), ApiError> {
+    sqlx::query("SELECT lumen_lock_code_area($1,$2)")
+        .bind(device)
+        .bind(area)
+        .execute(tx.connection())
+        .await
+        .map_err(|e| {
+            task_read::policy(
+                e,
+                "Eine gewählte Quelle ist für dieses Code-Gerät nicht freigegeben.",
+            )
+        })?;
+    Ok(())
+}
+
+/// A selected file source of the Audio Studio device: `artifacts` plus the file's own area.
+pub(crate) async fn audio_file(
+    tx: &mut RequestTransaction,
+    device: Uuid,
+    file: Uuid,
+) -> Result<(), ApiError> {
+    audio_area(tx, device, "artifacts").await?;
+    let areas: Vec<String> = sqlx::query_scalar(AUDIO_FILE_AREA)
+        .bind(vec![file])
+        .fetch_all(tx.connection())
+        .await?;
+    for area in areas {
+        audio_area(tx, device, &area).await?;
+    }
+    Ok(())
+}
+
+/// The same file area classification as the Mobile/Desktop grant model (`mobile_devices.file_area`).
+pub(crate) const AUDIO_FILE_AREA: &str = "SELECT CASE WHEN lumen_photo_contains(data_owner,folder_id) OR purpose='photo_locked' THEN 'photos' WHEN purpose='note_asset' THEN 'notes' WHEN purpose='context' THEN 'tasks' WHEN purpose='task_result' THEN 'artifacts' ELSE 'drive' END FROM files WHERE id=ANY($1)";
+const AUDIO_MEDIA_AREA: &str = "SELECT CASE WHEN lumen_photo_contains(data_owner,folder_id) OR purpose='photo_locked' THEN 'photos' WHEN purpose='note_asset' THEN 'notes' WHEN purpose='context' THEN 'tasks' WHEN purpose='task_result' THEN 'artifacts' ELSE 'drive' END FROM files WHERE id=$1 AND NOT trashed";
+
+/// Bind a new Audio Studio task to its original device grant and recheck it as its producer.
+async fn audio_bind(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    audio: Option<(Uuid, i32)>,
+    intent: &Intent,
+) -> Result<(), ApiError> {
+    let Some((device, revision)) = audio else {
+        return Ok(());
+    };
+    let bound: Option<i32> = sqlx::query_scalar("SELECT lumen_audio_task($1)")
+        .bind(id)
+        .fetch_one(tx.connection())
+        .await
+        .map_err(|e| {
+            task_read::policy(
+                e,
+                "Die ursprüngliche Audio-Auftragsfreigabe ist nicht mehr gültig.",
+            )
+        })?;
+    if bound.is_none() {
+        sqlx::query("SELECT lumen_bind_audio_task($1,$2,$3)")
+            .bind(id)
+            .bind(device)
+            .bind(revision)
+            .execute(tx.connection())
+            .await
+            .map_err(|e| {
+                task_read::policy(
+                    e,
+                    "Dieser Audio-Auftrag gehört nicht zu dieser Gerätefreigabe.",
+                )
+            })?;
+    }
+    let producer: Option<Uuid> = sqlx::query_scalar("SELECT tool_device_id FROM tasks WHERE id=$1")
+        .bind(id)
+        .fetch_one(tx.connection())
+        .await?;
+    if producer != Some(device) {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Dieser Audio-Auftrag stammt von einem anderen Gerät.",
+        ));
+    }
+    sqlx::query("SELECT lumen_audio_task($1,true)")
+        .bind(id)
+        .execute(tx.connection())
+        .await
+        .map_err(|e| {
+            task_read::policy(
+                e,
+                "Die ursprüngliche Audio-Auftragsfreigabe ist nicht mehr gültig.",
+            )
+        })?;
+    audio_sources(tx, device, intent).await?;
+    task_read::audio_sources(tx, id).await
+}
+// audio: end.
+
+async fn admit(
+    db: &Database,
+    headers: &axum::http::HeaderMap,
+    intent: Intent,
+    paired: bool,
+    media: bool,
+) -> Result<Response, ApiError> {
+    let mut tx = request_admission(db, headers, paired, media).await?;
     if matches!(tx.session.device, Device::Mobile(_))
         && ((intent.kind != "assistant"
             && intent.kind != "text_transform"
@@ -815,13 +1079,13 @@ pub(crate) async fn create(
     project_inputs(&mut tx, &intent, db.origin()).await?;
     if let Some(model) = &intent.model {
         tx.commit().await?;
-        if !crate::provider_models::available(&db, &headers, model).await? {
+        if !crate::provider_models::available(db, headers, model, media).await? {
             return Err(ApiError(
                 StatusCode::BAD_REQUEST,
                 "Dieses Servermodell ist nicht verfügbar.",
             ));
         }
-        tx = request_admission(&db, &headers, paired).await?;
+        tx = request_admission(db, headers, paired, media).await?;
     }
     let project = project_inputs(&mut tx, &intent, db.origin()).await?;
     let attachments = if project.is_some() {
@@ -829,6 +1093,9 @@ pub(crate) async fn create(
     } else if intent.attachments.is_empty() {
         json!([])
     } else {
+        if let Some((device, _)) = audio_device(&mut tx).await? {
+            audio_sources(&mut tx, device, &intent).await?;
+        }
         let destination = owner(&mut tx, &intent, db.origin()).await?;
         sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner,true)")
             .bind(destination.sql())
@@ -838,6 +1105,8 @@ pub(crate) async fn create(
                 task_read::policy(e, "Dieser Inhalt ist nicht zum Bearbeiten freigegeben.")
             })?;
         if let Some(id) = replay(&mut tx, &intent, &destination).await? {
+            let audio = audio_device(&mut tx).await?;
+            audio_bind(&mut tx, id, audio, &intent).await?;
             let value = if paired {
                 task_api::receipt_result(&mut tx, id, db.origin()).await?
             } else {
@@ -849,7 +1118,7 @@ pub(crate) async fn create(
         crate::translate::limits(&mut tx, &destination).await?;
         let (prepared_tx, attachments) = match tokio::time::timeout(
             std::time::Duration::from_secs(14),
-            crate::task_sources::prepare(&db, tx, &headers, &intent.attachments, &destination),
+            crate::task_sources::prepare(db, tx, headers, &intent.attachments, &destination),
         )
         .await
         {
@@ -864,10 +1133,15 @@ pub(crate) async fn create(
         };
         // Snapshotting is read-only; release its locks before entering the common writer order.
         prepared_tx.commit().await?;
-        tx = request_admission(&db, &headers, paired).await?;
+        tx = request_admission(db, headers, paired, media).await?;
         attachments
     };
+    let audio = audio_device(&mut tx).await?;
+    if let Some((device, _)) = audio {
+        audio_sources(&mut tx, device, &intent).await?;
+    }
     let id = submit(&mut tx, &intent, db.origin(), &attachments).await?;
+    audio_bind(&mut tx, id, audio, &intent).await?;
     let result = if paired {
         task_api::receipt_result(&mut tx, id, db.origin()).await?
     } else {
@@ -934,7 +1208,9 @@ async fn project_inputs(
     } else {
         None
     };
-    if matches!(tx.session.device, Device::Desktop { .. }) && scope.is_none() {
+    if matches!(&tx.session.device, Device::Desktop { app, .. } if app != "audio" || !intent.audio())
+        && scope.is_none()
+    {
         return Err(crate::access::Error::Scope.into());
     }
     if scope.is_some()
@@ -974,7 +1250,11 @@ async fn request_admission(
     db: &Database,
     headers: &axum::http::HeaderMap,
     paired: bool,
+    media: bool,
 ) -> Result<RequestTransaction, ApiError> {
+    if media {
+        return audio_admission(db, headers).await;
+    }
     if !paired {
         return admission(db, headers).await;
     }

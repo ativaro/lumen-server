@@ -174,10 +174,10 @@ def test_recognizer_dies_with_worker_and_stale_recording_is_removed(monkeypatch,
         data={},
         files={"file": ("test.wav", wav(), "audio/wav")},
     ).json()
-    task = a.post(
-        "/api/media/transcribe",
-        json={"file_id": file["id"], "idempotency_key": str(uuid4())},
-    ).json()
+    from fastapi.encoders import jsonable_encoder
+    from server import media
+    # The worker contract needs the tiny patched model; the in-process producer skips native readiness.
+    task = jsonable_encoder(media.transcribe(media.Transcription(file_id=file["id"], idempotency_key=str(uuid4())), u))
     code = "import sys,hashlib; from server import speech,worker; speech.MODEL_SIZE=5; speech.MODEL_HASH=hashlib.sha256(b'model').hexdigest(); worker.execute(sys.argv[1])"
     parent = subprocess.Popen(
         [sys.executable, "-c", code, task["id"]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL

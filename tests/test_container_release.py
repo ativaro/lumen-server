@@ -84,7 +84,7 @@ def test_native_backend_package_resolves_with_private_shared_scratch(tmp_path,mo
 
 
 @pytest.mark.skipif(not __import__('os').getenv('LUMEN_CADDY_TEST_IMAGE'),reason='Explicit pinned gateway image required')
-@pytest.mark.parametrize("group", ["projects", "conversations", "inbox-read", "contacts-tasks", "code-library", "browsers", "backups-admin", "assistant-tools", "vault", "identity"])
+@pytest.mark.parametrize("group", ["projects", "conversations", "inbox-read", "contacts-tasks", "code-library", "browsers", "backups-admin", "assistant-tools", "vault", "identity", "audio"])
 def test_native_routes_reach_gateway(tmp_path, group):
     import asyncio
     import os
@@ -193,13 +193,25 @@ def test_native_routes_reach_gateway(tmp_path, group):
                                       '/api/security/totp/activate','/bridge/apps/session-ticket','/bridge/apps/session-renew']]
         routes+=[('PUT','/api/auth/mobile/renewal'),('DELETE','/api/auth/mobile/sessions/{id}'),('DELETE','/api/auth/mobile/{id}'),
                  ('DELETE','/api/device-pairings/{id}')]
+    # audio: R21 native Audio owner; the remaining Audio routes stay on Python.
+    elif group=='audio':
+        routes=[('GET','/api/speech/status'),('GET','/api/voice/status'),
+                ('POST','/api/media/transcribe'),('POST','/api/media/script'),('POST','/api/media/speak'),
+                ('GET','/api/media/processing'),('GET','/api/media/library'),('GET','/api/media/tasks'),
+                ('GET','/api/media/sources/{id}'),('POST','/api/media/recordings'),
+                ('GET','/api/media/recordings/{id}'),('GET','/api/media/recordings/{id}/content'),
+                ('GET','/api/media/records'),('POST','/api/media/records'),('GET','/api/media/records/{id}'),
+                ('PUT','/api/media/records/{id}'),('PATCH','/api/media/records/{id}/archive'),
+                ('DELETE','/api/media/records/{id}')]
+    # audio: end.
     else:
         if group=='projects':
             # Retired Python registrations no longer appear in the inventory; the gateway still owns them.
             routes += [(m,'/api/project-collections/{project_id}/tasks'+p) for m,p in [('GET',''),('POST',''),('GET','/actions'),
                        ('GET','/{identity}'),('PUT','/{identity}'),('PATCH','/{identity}/archive'),('PUT','/{identity}/reminder'),
                        ('POST','/{identity}/action'),('GET','/{identity}/action'),('GET','/{identity}/action/preview'),('POST','/{identity}/action/advance')]]
-        assert len(routes)>=(64 if group=='projects' else 35)
+        # audio: the two retired Python image setup handlers are appended below.
+        assert len(routes)>=(64 if group=='projects' else 33 if group=='conversations' else 35)
     if group=='inbox-read':
         routes += [('GET','/api/inbox/rules'),('GET','/api/inbox/rules/{id}'),('POST','/api/inbox/rules'),('GET','/api/inbox/rule-templates'),
                    ('GET','/api/inbox/task-templates'),('POST','/api/inbox/task-automations')]  # Python handlers retired in R20.
@@ -254,6 +266,13 @@ def test_native_routes_reach_gateway(tmp_path, group):
                 for method,path in [('GET','/api/household'),('PUT','/api/household/'+str(uuid4()))]:
                     assert client.request(method,path).text=='native',(method,path)
                 # end mcp
+                # audio: Python-owned Audio routes must not reach the native owner yet.
+                if group=='audio':
+                    for method,path in [('POST','/api/speech/setup'),('POST','/api/voice/setup'),('POST','/api/speech/dictate'),
+                                        ('GET','/api/media/recordings'),('GET','/api/media/records/a/b/c'),
+                                        ('POST','/api/media/processing'),('GET','/api/media/sources/a/b')]:
+                        assert client.request(method,path).text=='python',(method,path)
+                # audio: end.
                 if group=='code-library':
                     for method,path in [('POST','/api/code-library/{id}/runtime/turns'),('GET','/api/code-library/{id}/runtime/models'),
                                         # code-runtime: project routes still owned by their Python modules.

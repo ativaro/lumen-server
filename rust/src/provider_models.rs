@@ -57,6 +57,10 @@ enum Access {
     Settings,
     Paired,
     Task,
+    // audio: the Audio Studio app session may check only its own media task model.
+    Audio,
+    // audio: the Audio Studio processing summary reads the catalogue under the media reader.
+    Media,
 }
 async fn access(
     db: &Database,
@@ -68,6 +72,8 @@ async fn access(
         Access::Settings => provider::browser(db, headers, method).await,
         Access::Paired => Ok(db.begin_device(headers, "tasks").await?),
         Access::Task => crate::task_create::admission(db, headers).await,
+        Access::Audio => crate::task_create::audio_admission(db, headers).await,
+        Access::Media => crate::audio_media::processing_access(db, headers).await,
     }
 }
 struct Models {
@@ -403,9 +409,12 @@ pub(crate) async fn available(
     db: &Database,
     headers: &HeaderMap,
     model: &str,
+    media: bool,
 ) -> Result<bool, ApiError> {
     let access = if headers.contains_key(axum::http::header::AUTHORIZATION) {
         Access::Paired
+    } else if media {
+        Access::Audio
     } else {
         Access::Task
     };
@@ -420,6 +429,23 @@ pub(crate) async fn available(
         .iter()
         .any(|row| row["id"] == model))
 }
+
+// audio: the account configuration and catalogue for `GET /api/media/processing`.
+pub(crate) async fn media(
+    db: &Database,
+    headers: &HeaderMap,
+) -> Result<(Value, Vec<Value>), ApiError> {
+    let probe = Probe::new(db.clone(), headers.clone(), None, Access::Media).await?;
+    let rows =
+        if probe.cfg.as_object().is_none_or(|c| c.is_empty()) || provider::anonymous(&probe.cfg) {
+            Vec::new()
+        } else {
+            probe.models(false).await?.rows
+        };
+    probe.check().await?;
+    Ok((probe.previous.clone(), rows))
+}
+// audio: end.
 
 impl crate::engine_response::Observer for Probe {
     async fn check(&self) -> Result<(), ApiError> {

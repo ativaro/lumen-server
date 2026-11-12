@@ -36,8 +36,8 @@ def ready():
     return model.is_file() and model.stat().st_size == MODEL_SIZE and Path(binary()).is_file()
 
 
-@router.get("/status")
-def status(user=Depends(current_user)):
+def status():
+    """Setup reply; GET /api/speech/status is served natively (R21)."""
     return {
         "ready": ready(),
         "engine": "whisper.cpp " + VERSION,
@@ -59,9 +59,9 @@ def setup(user=Depends(admin_user)):
         for partial in path.parent.glob(".download-*"):
             partial.unlink(missing_ok=True)
         if ready() and hashlib.sha256(path.read_bytes()).hexdigest() == MODEL_HASH:
-            return status(user)
+            return status()
         install_model(path, MODEL_URL, MODEL_SIZE, MODEL_HASH, lambda: admin_user_check(user))
-    return status(user)
+    return status()
 
 
 def install_model(path, url, expected_size, expected_hash, check):
