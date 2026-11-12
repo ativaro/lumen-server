@@ -354,11 +354,9 @@ async fn submit(
 enum Admission {
     Conversation,
     Inbox(Uuid),
-    // inbox-calendar: the Inbox chat proved its own reader and source before admission.
-    InboxChat,
-    Routine,
-    /// The Code owner already admitted this device for its route; Code never continues a conversation.
-    Code,
+    /// The caller's owner already admitted the principal and its sources (routine owner, Code owner
+    /// for its route and device, Inbox chat for its reader and source); no project conversation applies.
+    Admitted,
 }
 
 async fn submit_to(
@@ -376,7 +374,7 @@ async fn submit_to(
             crate::inbox_messages::reference(tx, source, false).await?;
             None
         }
-        Admission::Routine | Admission::Code | Admission::InboxChat => None,
+        Admission::Admitted => None,
         Admission::Conversation => project_inputs(tx, intent, origin).await?,
     };
     if intent.target != "server" {
@@ -675,7 +673,7 @@ pub(crate) async fn inbox_chat(
         &json!([snapshot]),
         owner,
         false,
-        Admission::InboxChat,
+        Admission::Admitted,
     )
     .await
 }
@@ -713,7 +711,7 @@ pub(crate) async fn routine(
         &json!([]),
         owner,
         false,
-        Admission::Routine,
+        Admission::Admitted,
     )
     .await?;
     sqlx::query("UPDATE tasks SET routine_id=$2,routine_revision=$3,manual_run=true,tools_enabled=false WHERE id=$1")
@@ -743,7 +741,7 @@ pub(crate) async fn code(
         attachments,
         owner,
         false,
-        Admission::Code,
+        Admission::Admitted,
     )
     .await
 }
