@@ -205,6 +205,9 @@ def test_large_browser_inventory_is_not_cut_into_invalid_json(isolated_database,
 
 def test_code_task_uses_its_durable_grant_not_a_cookie_session(isolated_database,fake_runtime,monkeypatch):
     from test_code_followups import prepared
+    # The project folder is created by the native runtime route against this synthetic runtime.
+    answer=fake_runtime.answer
+    fake_runtime.answer=lambda method,path,body:(200,{'head':'a'*40}) if path.endswith('/create') else answer(method,path,body)
     client,user,entry,base=prepared(monkeypatch)
     response=client.post(base+'/turns',json={'entry_revision':1,'prompt':'Browser test','mode':'build','session_id':'ses_test','idempotency_key':str(uuid4())})
     assert response.status_code==200,response.text
