@@ -99,9 +99,16 @@ pub(crate) fn runtime_token() -> String {
         .unwrap_or_default()
 }
 
+/// The runner shares the API network namespace; tests may only point it at another loopback port.
+pub(crate) fn runtime_base() -> String {
+    std::env::var("LUMEN_CODE_RUNTIME_URL")
+        .ok()
+        .filter(|value| value.starts_with("http://127.0.0.1:"))
+        .unwrap_or_else(|| "http://127.0.0.1:8033".into())
+}
+
 pub(crate) fn runtime_url(path: &str) -> String {
-    let port = std::env::var("LUMEN_CODE_RUNTIME_PORT").unwrap_or_else(|_| "8033".into());
-    format!("http://127.0.0.1:{port}{path}")
+    runtime_base() + path
 }
 
 pub(crate) fn endpoint(owner: Uuid, entry: Uuid, path: &str) -> String {
@@ -112,15 +119,29 @@ pub(crate) fn endpoint(owner: Uuid, entry: Uuid, path: &str) -> String {
     )
 }
 
-pub(crate) fn client(timeout: Option<Duration>) -> Result<reqwest::Client, ApiError> {
-    let mut builder = reqwest::Client::builder()
+fn runtime_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
         .no_proxy()
         .retry(reqwest::retry::never())
-        .redirect(reqwest::redirect::Policy::none());
-    if let Some(timeout) = timeout {
-        builder = builder.connect_timeout(timeout).read_timeout(timeout);
-    }
-    builder.build().map_err(|_| RUNTIME_DOWN)
+        .redirect(reqwest::redirect::Policy::none())
+}
+
+/// One pooled loopback client for the private runner; callers add per-request deadlines.
+pub(crate) fn runtime_client() -> &'static reqwest::Client {
+    static CLIENT: LazyLock<reqwest::Client> =
+        LazyLock::new(|| runtime_builder().build().expect("runtime client"));
+    &CLIENT
+}
+
+pub(crate) fn client(timeout: Option<Duration>) -> Result<reqwest::Client, ApiError> {
+    let Some(timeout) = timeout else {
+        return Ok(runtime_client().clone());
+    };
+    runtime_builder()
+        .connect_timeout(timeout)
+        .read_timeout(timeout)
+        .build()
+        .map_err(|_| RUNTIME_DOWN)
 }
 
 pub(crate) async fn head(tx: &mut RequestTransaction, entry: Uuid) -> Result<String, ApiError> {

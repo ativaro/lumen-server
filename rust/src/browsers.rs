@@ -113,30 +113,6 @@ static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
         .expect("static loopback client")
 });
 
-fn runtime_base() -> String {
-    std::env::var("LUMEN_CODE_RUNTIME_URL").unwrap_or_else(|_| "http://127.0.0.1:8033".into())
-}
-
-/// The separate runtime capability, never the server's master key.
-fn runtime_token() -> String {
-    if let Ok(value) = std::env::var("LUMEN_CODE_RUNTIME_TOKEN")
-        && !value.is_empty()
-    {
-        return value;
-    }
-    let path = std::env::var_os("LUMEN_CODE_RUNTIME_TOKEN_FILE")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            std::path::PathBuf::from(
-                std::env::var_os("LUMEN_DATA").unwrap_or_else(|| ".runtime/data".into()),
-            )
-            .join("code-runtime/token")
-        });
-    std::fs::read_to_string(path)
-        .map(|v| v.trim().to_owned())
-        .unwrap_or_default()
-}
-
 /// `Err(None)` is a transport failure; each caller states its own interruption text.
 async fn call(
     method: Method,
@@ -144,7 +120,7 @@ async fn call(
     body: Option<&Value>,
     seconds: u64,
 ) -> Result<(StatusCode, Value), Option<ApiError>> {
-    let token = runtime_token();
+    let token = crate::code_preview::runtime_token();
     if token.len() < 32 {
         return Err(Some(ApiError(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -152,7 +128,7 @@ async fn call(
         )));
     }
     let mut request = CLIENT
-        .request(method, runtime_base() + path)
+        .request(method, crate::code_preview::runtime_url(path))
         .bearer_auth(token)
         .timeout(Duration::from_secs(seconds));
     if let Some(body) = body {

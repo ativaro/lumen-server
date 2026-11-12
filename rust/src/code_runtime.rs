@@ -13,7 +13,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
-use std::{collections::HashMap, sync::OnceLock};
+use std::collections::HashMap;
 use uuid::Uuid;
 
 const READER: &str = "Die Coding-Lesefreigabe oder Sitzung ist nicht mehr gültig.";
@@ -296,48 +296,21 @@ async fn active(tx: &mut RequestTransaction, ids: &[Uuid]) -> Result<bool> {
         .bind(ids).fetch_one(tx.connection()).await?)
 }
 
-pub(crate) fn base() -> String {
-    std::env::var("LUMEN_CODE_RUNTIME_URL").unwrap_or_else(|_| "http://127.0.0.1:8033".into())
-}
-
 /// A separate internal runtime capability, never the server's master key.
-pub(crate) fn token() -> Result<String> {
-    let value = std::env::var("LUMEN_CODE_RUNTIME_TOKEN")
-        .ok()
-        .filter(|v| !v.is_empty());
-    let value = value.unwrap_or_else(|| {
-        let path = std::env::var_os("LUMEN_CODE_RUNTIME_TOKEN_FILE")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| {
-                std::path::PathBuf::from(
-                    std::env::var_os("LUMEN_DATA").unwrap_or_else(|| ".runtime/data".into()),
-                )
-                .join("code-runtime/token")
-            });
-        std::fs::read_to_string(path)
-            .map(|v| v.trim().to_owned())
-            .unwrap_or_default()
-    });
+fn token() -> Result<String> {
+    let value = crate::code_preview::runtime_token();
     if value.chars().count() < 32 {
         return Err(fail(StatusCode::SERVICE_UNAVAILABLE, UNCONFIGURED));
     }
     Ok(value)
 }
 
-pub(crate) fn client() -> &'static reqwest::Client {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .build()
-            .expect("runtime client")
-    })
+fn client() -> &'static reqwest::Client {
+    crate::code_preview::runtime_client()
 }
 
-pub(crate) fn endpoint(owner: Uuid, id: Uuid, path: &str) -> String {
-    format!("{}/projects/{owner}/{id}/{path}", base())
+fn endpoint(owner: Uuid, id: Uuid, path: &str) -> String {
+    crate::code_preview::runtime_url(&crate::code_preview::endpoint(owner, id, path))
 }
 
 /// One JSON runtime call; `head` binds a project operation to its saved head.

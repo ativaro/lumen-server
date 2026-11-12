@@ -25,35 +25,6 @@ fn invalid() -> ApiError {
     ApiError(StatusCode::UNPROCESSABLE_ENTITY, INVALID)
 }
 
-/// Same private capability as the Python callers: never the server's master key.
-pub(crate) fn runtime_token() -> String {
-    if let Ok(value) = std::env::var("LUMEN_CODE_RUNTIME_TOKEN")
-        && !value.is_empty()
-    {
-        return value;
-    }
-    let path = std::env::var_os("LUMEN_CODE_RUNTIME_TOKEN_FILE").map_or_else(
-        || {
-            std::path::PathBuf::from(
-                std::env::var_os("LUMEN_DATA").unwrap_or_else(|| ".runtime/data".into()),
-            )
-            .join("code-runtime/token")
-        },
-        Into::into,
-    );
-    std::fs::read_to_string(path)
-        .map(|value| value.trim().to_owned())
-        .unwrap_or_default()
-}
-
-/// The runtime shares the API network namespace; only a loopback HTTP override exists for tests.
-fn runtime_base() -> String {
-    std::env::var("LUMEN_CODE_RUNTIME_URL")
-        .ok()
-        .filter(|value| value.starts_with("http://127.0.0.1:"))
-        .unwrap_or_else(|| "http://127.0.0.1:8033".into())
-}
-
 fn detail(status: StatusCode, detail: &str) -> Response {
     (
         status,
@@ -68,7 +39,7 @@ async fn runtime(
     path: &str,
     value: Option<&Value>,
 ) -> Result<Value, Box<Response>> {
-    let token = runtime_token();
+    let token = crate::code_preview::runtime_token();
     if token.len() < 32 {
         return Err(ApiError(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -85,14 +56,12 @@ async fn runtime(
         .into_response()
         .into()
     };
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
+    let mut request = crate::code_preview::runtime_client()
+        .request(
+            method,
+            crate::code_preview::runtime_url(&format!("/ssh-targets{path}")),
+        )
         .timeout(Duration::from_secs(25))
-        .build()
-        .map_err(|_| unreachable())?;
-    let mut request = client
-        .request(method, format!("{}/ssh-targets{path}", runtime_base()))
         .bearer_auth(token);
     if let Some(value) = value {
         request = request
