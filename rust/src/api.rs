@@ -145,6 +145,26 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::code_preview::issue),
         )
         .route(
+            "/api/code-library/{id}/runtime/targets",
+            get(crate::code_preview_results::targets).head(not_allowed),
+        )
+        .route(
+            "/bridge/code-library/{id}/runtime/targets",
+            get(crate::code_preview_results::targets).head(not_allowed),
+        )
+        .route(
+            "/api/code-library/{id}/runtime/result",
+            axum::routing::post(crate::code_preview_results::result),
+        )
+        .route(
+            "/api/code-library/{id}/runtime/app-result",
+            axum::routing::post(crate::code_preview_results::app_result),
+        )
+        .route(
+            "/bridge/code-library/{id}/runtime/app-result",
+            axum::routing::post(crate::code_preview_results::app_result),
+        )
+        .route(
             "/api/code-library/{id}",
             get(crate::code_library::detail).head(not_allowed),
         )

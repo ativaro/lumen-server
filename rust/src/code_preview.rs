@@ -37,11 +37,11 @@ const UNREACHABLE: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
     "Die Vorschau ist nicht erreichbar. Prüfe den gestarteten Projektserver.",
 );
-const UNCONFIGURED: ApiError = ApiError(
+pub(crate) const UNCONFIGURED: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
     "Die OpenCode-Projektlaufzeit ist noch nicht eingerichtet.",
 );
-const RUNTIME_DOWN: ApiError = ApiError(
+pub(crate) const RUNTIME_DOWN: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
     "Die OpenCode-Projektlaufzeit ist nicht erreichbar.",
 );

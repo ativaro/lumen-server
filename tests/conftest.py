@@ -57,6 +57,8 @@ def native_presence_routes(monkeypatch, request):
             # code-preview
             or method.upper() == "POST" and re.fullmatch(r"/api/code-library/[^/]+/runtime/preview", path)
             or re.fullmatch(r"/bridge/code-library/[^/]+/preview/.*", path)
+            or method.upper() == "GET" and re.fullmatch(r"/(api|bridge)/code-library/[^/]+/runtime/targets", path)
+            or method.upper() == "POST" and re.fullmatch(r"/api/code-library/[^/]+/runtime/(result|app-result)|/bridge/code-library/[^/]+/runtime/app-result", path)
         )
         if not native_path:
             return original(client, method, url, **kwargs)

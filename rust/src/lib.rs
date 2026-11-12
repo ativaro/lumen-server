@@ -31,6 +31,7 @@ mod code_mail;
 mod code_plan;
 // code-preview
 mod code_preview;
+mod code_preview_results;
 mod code_preview_socket;
 mod code_result;
 mod code_service_events;
