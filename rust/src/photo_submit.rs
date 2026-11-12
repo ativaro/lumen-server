@@ -562,8 +562,9 @@ pub(crate) async fn import_start(
         .begin(&headers, &Method::POST, Scope::Area("photos"))
         .await?;
     if matches!(tx.session.device, Device::Mobile(_)) {
-        // Python order: the tasks reader check, then the Mobile job-kind refusal.
+        // Python order: the tasks reader check, the manifest, then the Mobile job-kind refusal.
         task_read::check_reader_area(&mut tx, db.origin(), "tasks").await?;
+        manifest(&mut tx, id).await?;
         return Err(ApiError(
             StatusCode::FORBIDDEN,
             "Dieser Auftrag ist für mobile Geräte nicht freigegeben.",
@@ -591,6 +592,18 @@ pub(crate) async fn import_start(
     Ok(Json(result))
 }
 
+/// The import manifest with its writable data owner (former `photo_import.manifest(write=True)`).
+async fn manifest(tx: &mut RequestTransaction, id: Uuid) -> Result<Owner, ApiError> {
+    let row=sqlx::query("SELECT (data_owner).user_id AS owner,(data_owner).project_id AS project,coalesce(lumen_data_role(data_owner) IN ('manager','editor'),false) AS can_write FROM photo_imports WHERE id=$1").bind(id).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Import nicht gefunden."))?;
+    if !row.try_get::<bool, _>("can_write")? {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Dieser Bereich ist schreibgeschützt.",
+        ));
+    }
+    Owner::row(&row)
+}
+
 pub(crate) async fn import_source(
     tx: &mut RequestTransaction,
     id: Uuid,
@@ -598,11 +611,7 @@ pub(crate) async fn import_source(
     if matches!(tx.session.device, Device::Mobile(_)) {
         return Err(Error::Scope.into());
     }
-    let row=sqlx::query("SELECT (data_owner).user_id AS owner,(data_owner).project_id AS project,lumen_data_role(data_owner) IN ('manager','editor') AS can_write FROM photo_imports WHERE id=$1").bind(id).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Import nicht gefunden."))?;
-    if !row.try_get::<bool, _>("can_write")? {
-        return Err(WRITE);
-    }
-    let owner = Owner::row(&row)?;
+    let owner = manifest(tx, id).await?;
     for key in [
         format!("task-user:{}", tx.session.id),
         format!("task-owner:{}", owner.key()),

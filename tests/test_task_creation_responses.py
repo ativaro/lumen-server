@@ -14,9 +14,10 @@ from test_desktop_app_session import paired
 from test_desktop_app_tasks import environment as environment
 from test_desktop_compose_pause import principal, wait_blocked
 from test_mobile_login import phone, start
-from photo_fixtures import installed_photo_tools
+from photo_fixtures import installed_photo_tools, set_role, shared_library
 from test_photo_import import scan, source as source
-from test_photos import upload
+from test_photos import configure, upload
+from test_rust_api import auth
 
 
 # Photo task creation is native (R09); its creation/response contracts live in tests/test_rust_photos.py.
@@ -245,9 +246,7 @@ def mobile_creation(request, monkeypatch, tmp_path):
     return client, None, routes[request.param], body
 
 
-@pytest.mark.parametrize('areas', [['photos'], ['photos', 'tasks']])
-def test_mobile_photo_processing_requires_selected_scope(mobile_creation, areas):
-    owner, actor, path, payload = mobile_creation
+def mobile_login(owner, areas):
     ticket, body = start(owner)
     mobile = phone()
     mobile.post('/api/auth/mobile/claim', json=body).raise_for_status()
@@ -258,6 +257,13 @@ def test_mobile_photo_processing_requires_selected_scope(mobile_creation, areas)
     device = mobile.get('/api/me').json()['user']['device_id']
     grant = '/api/devices/' + device + '/data-access'
     owner.put(grant, json={'areas': areas, 'revision': owner.get(grant).json()['revision']}).raise_for_status()
+    return mobile, device
+
+
+@pytest.mark.parametrize('areas', [['photos'], ['photos', 'tasks']])
+def test_mobile_photo_processing_requires_selected_scope(mobile_creation, areas):
+    owner, actor, path, payload = mobile_creation
+    mobile, device = mobile_login(owner, areas)
     before = snapshot()
     result = mobile.post(path, json=payload)
     if path.startswith('/api/photos/') and '/imports/' not in path and 'tasks' in areas:
@@ -273,6 +279,29 @@ def test_mobile_photo_processing_requires_selected_scope(mobile_creation, areas)
             assert result.json()['detail'] == ('Dieser Auftrag ist für mobile Geräte nicht freigegeben.' if 'tasks' in areas
                                                else 'Die App-Sitzung oder Auftragsfreigabe wurde entzogen.')
         assert snapshot() == before
+
+
+def test_import_start_checks_the_manifest_before_the_mobile_refusal(source, rust_server):
+    owner, _, _, _ = source
+    guest, guest_user = account()
+    project = shared_library(owner)
+    manifest = scan(source, folder_id=configure(owner, project))
+    set_role(owner, project, guest_user, 'reader')
+    path = '/api/photos/imports/' + manifest['id'] + '/start'
+    request = {'request_id': str(uuid4())}
+    read_only = 'Dieser Bereich ist schreibgeschützt.'
+    before = snapshot()
+    task = {'kind': 'photo_import', 'prompt': 'Lumen Fotos: Ordner importieren',
+            'photo_import_id': manifest['id'], 'idempotency_key': str(uuid4())}
+    # POST /api/tasks is native in the gateway; ask the native owner directly.
+    for response in (guest.post(path, json=request), rust_server.post('/api/tasks', json=task, headers=auth(guest))):
+        assert response.status_code == 403 and response.json()['detail'] == read_only, response.text
+    mobile, _ = mobile_login(guest, ['photos', 'tasks'])
+    for route, status, detail in ((path, 403, read_only),
+                                  ('/api/photos/imports/' + str(uuid4()) + '/start', 404, 'Import nicht gefunden.')):
+        response = mobile.post(route, json=request)
+        assert response.status_code == status and response.json()['detail'] == detail, response.text
+    assert snapshot() == before
 
 
 def test_bearer_alone_does_not_authenticate_browser_creation_routes(creation):
