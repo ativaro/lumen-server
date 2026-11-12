@@ -104,6 +104,23 @@ def test_inbox_app_keeps_block_runs_previews_and_proposals(isolated_database, ru
         assert response.status_code == 403 and response.json()['detail'] == 'Dieser Zugriff ist für die Lumen-App-Sitzung nicht freigegeben.', (path, response.text)
 
 
+def test_inbox_app_starts_the_event_test_run(isolated_database, rust_server):
+    # inbox_rules.CODE_ROUTES admitted POST .../event-test; its run mode is the ordinary native test run.
+    from test_code_content_api import entry
+    owner, _ = account()
+    user = owner.get('/api/me').json()['user']
+    item = entry(owner,[dict(kind='text',text='Posteingang prüfen')])
+    path = '/api/code-library/'+item['id']+'/event-test'
+    body = dict(revision=item['revision'],mode='run',idempotency_key=uuid4().hex)
+    _, limited = connect(owner,user,['inbox'])
+    assert rust_server.post(path,headers=auth(limited),json=body).status_code == 403
+    _, full = connect(owner,user,['inbox','code','tasks','notifications'])
+    response = rust_server.post(path,headers=auth(full),json=body)
+    assert response.status_code == 200, response.text
+    assert response.json()['mode'] == 'run' and response.json()['run']['testing'] is True
+    assert rust_server.post(path,headers=auth(full),json=body).json()['run']['id'] == response.json()['run']['id']
+
+
 def test_native_rule_paginates_without_loading_definition(rust_server):
     owner, user = account()
     definition = {'flow':json.dumps(rule()['plan'])}

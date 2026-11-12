@@ -237,7 +237,8 @@ impl Route {
     }
 }
 
-/// The Inbox app keeps Python's `inbox_rules.CODE_ROUTES` block runs, previews and proposals.
+/// The Inbox app keeps Python's `inbox_rules.CODE_ROUTES` block runs, previews and proposals,
+/// including the test run that `POST /{id}/event-test` starts through `code_block_runs::test_run`.
 fn inbox_blocks(method: &Method, uri: &Uri) -> bool {
     let Some(path) = uri.path().strip_prefix("/api/code-library/") else {
         return false;
@@ -251,7 +252,10 @@ fn inbox_blocks(method: &Method, uri: &Uri) -> bool {
         Method::POST => matches!(
             parts.as_slice(),
             ["block-proposal"]
-                | [_, "block-proposal" | "block-preview" | "block-runs"]
+                | [
+                    _,
+                    "block-proposal" | "block-preview" | "block-runs" | "event-test"
+                ]
                 | [_, "block-runs", _]
         ),
         _ => false,
