@@ -167,6 +167,10 @@ pub(crate) async fn history(
     let id = id.parse::<Uuid>().map_err(|_| invalid())?;
     let mut tx = project_collections::begin(&db, &headers, &Method::GET, &uri).await?;
     project_collections::paired_tasks(&tx, &uri)?;
+    // Python never admitted Lumen app sessions to the run history.
+    if matches!(tx.session.device, crate::access::Device::Desktop { .. }) {
+        return Err(crate::access::Error::Scope.into());
+    }
     project_collections::current(&mut tx, project).await?;
     let exists: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM project_items WHERE project_id=$1 AND id=$2)",
