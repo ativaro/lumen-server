@@ -54,6 +54,8 @@ def native_presence_routes(monkeypatch, request):
             or inbox_rules.fullmatch(path)
             or projects.fullmatch(path) and method.upper() != "OPTIONS"
             or method.upper() in code and code[method.upper()].fullmatch(path)
+            # browsers: R20e native browser sessions and paired-desktop browser hosts.
+            or path.startswith(("/api/browsers/", "/bridge/browser/"))
         )
         if not native_path:
             return original(client, method, url, **kwargs)
@@ -75,7 +77,7 @@ def native_presence_routes(monkeypatch, request):
 
     def run(name, invocation, *, mode="tool"):
         nonlocal native
-        if mode in ("service-jobs", "code-tool"):
+        if mode in ("service-jobs", "code-tool", "browser-tool"):  # browsers: model browser tools
             with lock:
                 if native is None:
                     native = request.getfixturevalue("rust_server")

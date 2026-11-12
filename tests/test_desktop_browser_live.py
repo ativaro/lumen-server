@@ -1,6 +1,5 @@
 """Real installed Chromium, isolated Desktop profile, API and private runtime HTTP."""
 import base64
-from contextlib import contextmanager
 import os
 from pathlib import Path
 import sys
@@ -8,14 +7,13 @@ import threading
 import time
 from types import SimpleNamespace
 from uuid import uuid4
-import httpx
 import pytest
 from fastapi.testclient import TestClient
 from http.server import ThreadingHTTPServer
 from test_auth import account
 from test_browsers import conversation
 from server.app import app
-from server import browser_runtime, browser_relay, code_runner, desktop_browser, browsers
+from server import browser_runtime, browser_relay, code_runner
 
 @pytest.mark.skipif(not os.environ.get('LUMEN_BROWSER_TEST_BASE'),reason='Needs isolated installed browser test runtime')
 def test_desktop_browser_full_roundtrip(isolated_database,monkeypatch):
@@ -28,10 +26,9 @@ def test_desktop_browser_full_roundtrip(isolated_database,monkeypatch):
     private=ThreadingHTTPServer(('127.0.0.1',0),code_runner.Handler)
     private.token='test-browser-private-runtime-token';private.projects=SimpleNamespace(browsers=manager)
     threading.Thread(target=private.serve_forever,daemon=True).start()
-    @contextmanager
-    def runtime():
-        with httpx.Client(base_url='http://127.0.0.1:'+str(private.server_port),headers={'Authorization':'Bearer '+private.token},timeout=70) as http:yield http
-    monkeypatch.setattr(desktop_browser,'client',runtime);monkeypatch.setattr(browsers,'client',runtime)
+    # The native browser owner reaches this private runtime exactly like the installed one.
+    monkeypatch.setenv('LUMEN_CODE_RUNTIME_URL','http://127.0.0.1:'+str(private.server_port))
+    monkeypatch.setenv('LUMEN_CODE_RUNTIME_TOKEN',private.token)
     owner,user=account();root=conversation(owner)
     target=owner.post('/api/devices',json={'name':'Desktop browser test','capabilities':['desktop']}).json()
     native=TestClient(app,headers={'Authorization':'Bearer '+target['token']})

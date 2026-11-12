@@ -158,10 +158,6 @@ def authorize(request, user):
     if path in ('/uploads/{request_id}', '/uploads/{key}', '/uploads/{key}/finish', '/uploads/{request_id}/review', '/uploads/{request_id}/adopt') and request.url.path.startswith('/api/drive/uploads/'):
         path = '/api/drive' + path
     method = request.method
-    if path.startswith('/api/browsers/'):
-        area(user,'services')
-        area(user,'code' if request.path_params.get('kind')=='code' else 'tasks')
-        return
     from .mobile_app_routes import areas
     if required_areas := areas(method, path):
         for name in required_areas:
