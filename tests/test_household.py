@@ -145,7 +145,8 @@ pytestmark = pytest.mark.usefixtures("isolated_database")
 
 
 def test_shared_task_filters_household_and_linked_files_before_paging():
-    from server.household import list_entries, deadlines
+    from server.household import deadlines
+    from rust_tool_fixture import document_invoke
     owner, user = account()
     _, reader = account()
     shared = share(user, reader)
@@ -158,10 +159,11 @@ def test_shared_task_filters_household_and_linked_files_before_paging():
             db.execute("INSERT INTO household(id,data_owner,kind,title,due,file_ids) VALUES(%s,%s,'contract',%s,'2026-10-13',%s)", (identity,storage,title,[shared_file,private_file]))
     account_rows = owner.get('/api/household').json()
     assert len(account_rows) == 3
-    visible = list_entries(user, destination=shared)
+    task = dict(id=uuid4(), actor_id=user['id'], data_owner=shared, attachments=[], generation=1)
+    visible = document_invoke(task, 'lumen_household_list', {})
     assert [row['title'] for row in visible] == ['B shared','C shared']
     assert [item['name'] for item in visible[0]['linked_files']] == ['Visible.txt']
     assert visible[0]['file_ids'] == [str(shared_file)]
-    assert list_entries(user, offset=1, destination=shared)[0]['id'] == second
+    assert document_invoke(task, 'lumen_household_list', {'offset': 1})[0]['id'] == str(second)
     evaluation = deadlines({'actor_id':user['id'],'data_owner':shared}, now=datetime(2026,10,13,tzinfo=timezone.utc))
     assert {finding.title for finding in evaluation.findings} == {'B shared','C shared'}

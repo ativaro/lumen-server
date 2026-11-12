@@ -1,4 +1,5 @@
 """Native Panorama uses the same scoped contracts as server-owned views."""
+import pytest
 from uuid import uuid4
 
 from server.app import app
@@ -31,6 +32,7 @@ def test_reviewed_mobile_routes_are_real_and_unknown_routes_are_not_granted():
     assert ('POST', '/api/unknown') not in ROUTES
 
 
+@pytest.mark.usefixtures("isolated_database")  # /api/household is served natively.
 def test_catalogue_v3_respects_grants_and_keeps_older_client_contract():
     owner, _, mobile, identity = paired_mobile()
     grants(owner, identity, ['notes', 'backup', 'inbox', 'device_control'])

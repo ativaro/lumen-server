@@ -345,6 +345,22 @@
  handle @native_vault_decline {
   reverse_proxy lumen-proxy-api:8090
  }
+ # mcp: household records
+ @native_mcp_household_get {
+  method GET
+  path /api/household
+ }
+ handle @native_mcp_household_get {
+  reverse_proxy lumen-proxy-api:8090
+ }
+ @native_mcp_household_put {
+  method PUT
+  path /api/household/*
+ }
+ handle @native_mcp_household_put {
+  reverse_proxy lumen-proxy-api:8090
+ }
+ # end mcp
  @backend path /api/* /bridge/* /mcp* /backup/*
  handle @backend {
   request_body {

@@ -235,6 +235,10 @@ def test_native_routes_reach_gateway(tmp_path, group):
                         assert client.head(path).headers['x-upstream']=='native',path
                 if group=='vault':
                     assert client.post('/api/vault/assistant/requests/'+str(uuid4())+'/approve').text=='python'
+                # mcp: household records
+                for method,path in [('GET','/api/household'),('PUT','/api/household/'+str(uuid4()))]:
+                    assert client.request(method,path).text=='native',(method,path)
+                # end mcp
                 if group=='code-library':
                     for method,path in [('POST','/api/code-library/{id}/runtime/turns'),('GET','/api/code-library/{id}/runtime/models'),
                                         # code-runtime: project routes still owned by their Python modules.

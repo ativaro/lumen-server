@@ -684,6 +684,7 @@ async fn reader(
     } else {
         match name {
             "lumen_inbox_draft" => 1024 * 1024,
+            "lumen_household_save" => 128 * 1024,
             "lumen_inbox_organize" => 32 * 1024,
             "lumen_project_create"
             | "lumen_project_update"
@@ -699,6 +700,7 @@ async fn reader(
         "lumen_inbox_contacts" => 16 * 1024 * 1024 + 4096,
         _ if calendar => 8 * 1024 * 1024 + 4096,
         "lumen_reader_marks" => 52 * 1024 * 1024,
+        "lumen_household_entries" | "lumen_household_save" => 48 * 1024 * 1024,
         _ => 1024 * 1024,
     };
     let raw = serde_json::to_vec(&invocation).map_err(|_| invalid())?;
@@ -1244,6 +1246,15 @@ async fn dispatch(db: &Database, caller: &Caller, name: &str, a: Args) -> Result
             let value = Box::pin(crate::proposal_api::create_in(db, &mut tx, task, body)).await?;
             tx.commit().await?;
             Ok(value)
+        }
+        "lumen_household_entries" => {
+            offset(&a, 1_000_000)?;
+            let args = json!({"archived":a.get("archived"),"offset":a.get("offset")});
+            reader(db, caller, "household", name, args, None).await
+        }
+        "lumen_household_save" => {
+            let args = json!({ "entry": a.get("entry") });
+            reader(db, caller, "household", name, args, new()).await
         }
         // Not yet native: still served by the Python MCP mount until their owners are ported.
         _ => Err(ApiError(

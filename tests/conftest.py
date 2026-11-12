@@ -147,6 +147,9 @@ def native_presence_routes(monkeypatch, request):
             # code-events: event catalogue, source pickers and event test.
             or method.upper() == "GET" and path in ("/api/code-library/event-catalog", "/api/code-library/event-sources")
             or method.upper() == "POST" and re.fullmatch(r"/api/code-library/[^/]+/event-test", path)
+            # mcp: household records
+            or path == "/api/household" or path.startswith("/api/household/")
+            # end mcp
         )
         if not native_path:
             return original(client, method, url, **kwargs)

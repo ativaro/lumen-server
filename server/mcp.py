@@ -849,27 +849,24 @@ def lumen_media_script(
 def lumen_household_entries(archived: bool = False, offset: int = 0) -> list:
     """Read household devices/contracts/events available to your account. Requires household. Linked file IDs are references, never implicit permission to open local files."""
     from .devices import require
-    from .household import entries
+    from .rust_tools import _run
 
     user = caller.get()
     require(user, "household")
-    if not 0 <= offset <= 1000000:
-        raise ValueError("Invalid offset")
-    return jsonable_encoder(entries(user=user, archived=archived, offset=offset))
+    return _run("lumen_household_entries", dict(device=str(user["device_id"]), name="lumen_household_entries",
+                arguments=dict(archived=archived, offset=offset)))
 
 
 @server.tool()
 def lumen_household_save(entry: dict) -> dict:
     """Create/update a household entry with the explicit household capability. Fields: id (stable UUID), revision (0 new or current revision), kind device/contract/event, title, provider, reference, starts/due (YYYY-MM-DD or null), remind_days (0-365), notes, file_ids, archived. Reuse the ID/revision on retries. No deletion, payments, cancellation or automatic reminder activation. Never put passwords here."""
     from .devices import require
-    from .household import Entry, save
+    from .rust_tools import _run
 
     user = caller.get()
     require(user, "household")
-    body = Entry.model_validate(entry)
-    if body.file_ids:
-        require(user, "artifacts")
-    return jsonable_encoder(save(body.id, body, user))
+    return _run("lumen_household_save", dict(device=str(user["device_id"]), name="lumen_household_save",
+                arguments=dict(entry=entry), operation_id=str(uuid4())))
 
 
 @server.tool()
