@@ -82,7 +82,7 @@ def test_native_backend_package_resolves_with_private_shared_scratch(tmp_path,mo
 
 
 @pytest.mark.skipif(not __import__('os').getenv('LUMEN_CADDY_TEST_IMAGE'),reason='Explicit pinned gateway image required')
-@pytest.mark.parametrize("group", ["projects", "conversations", "inbox-read", "contacts-tasks", "code-library"])
+@pytest.mark.parametrize("group", ["projects", "conversations", "inbox-read", "contacts-tasks", "code-library", "identity"])
 def test_native_routes_reach_gateway(tmp_path, group):
     import asyncio
     import os
@@ -121,6 +121,17 @@ def test_native_routes_reach_gateway(tmp_path, group):
                 ('POST','/api/code-library/{id}/block-proposal'),('GET','/api/code-library/{id}/block-proposal/{task}'),
                 ('POST','/api/code-library/{id}/block-preview'),('GET','/api/code-library/{id}/block-runs'),
                 ('POST','/api/code-library/{id}/block-runs'),('POST','/api/code-library/{id}/block-runs/{run}')]
+    elif group=='identity':
+        # auth: R23 session lifecycle and pairing; desktop app sessions, devices and security stay on Python.
+        routes=[('GET',p) for p in ['/api/status','/api/health','/api/me','/api/people','/api/mobile/catalog','/api/auth/mobile/sessions',
+                                     '/api/auth/mobile/{id}','/api/device-pairings/{id}']]
+        routes+=[('POST',p) for p in ['/api/auth/setup','/api/auth/login','/api/auth/accept','/api/auth/logout','/api/people/invitations',
+                                      '/api/people/{id}/disable','/api/auth/mobile','/api/auth/mobile/password','/api/auth/mobile/revocation',
+                                      '/api/auth/mobile/revoke','/api/auth/mobile/enrol','/api/auth/mobile/claim','/api/auth/mobile/exchange',
+                                      '/api/auth/mobile/renew','/api/auth/mobile/{id}/approve','/api/device-pairings',
+                                      '/bridge/pairings/preview','/bridge/pairings/approve','/bridge/pairings/decline']]
+        routes+=[('PUT','/api/auth/mobile/renewal'),('DELETE','/api/auth/mobile/sessions/{id}'),('DELETE','/api/auth/mobile/{id}'),
+                 ('DELETE','/api/device-pairings/{id}')]
     else:
         if group=='projects':
             # Retired Python registrations no longer appear in the inventory; the gateway still owns them.
@@ -163,7 +174,7 @@ def test_native_routes_reach_gateway(tmp_path, group):
                 for method,path in routes:
                     path=re.sub(r'\{[^}]+\}',str(uuid4()),path)
                     assert client.request(method,path).text=='native',(method,path)
-                for method,path,expected in [('GET','/api/services/mcp','native'),('POST','/api/services/mcp','python'),('POST','/api/internal/source-proposal','native'),('POST','/api/services/mcp/'+str(uuid4())+'/oauth','native'),('GET','/api/status','python'),('GET','/api/tasks/'+str(uuid4())+'/proposals','native'),('GET','/api/tasks/'+str(uuid4())+'/tools','python'),('POST','/api/inbox/targets','python'),('GET','/api/inbox/accounts/'+str(uuid4())+'/contacts','native'),('POST','/api/inbox/drafts','native')]:
+                for method,path,expected in [('GET','/api/services/mcp','native'),('POST','/api/services/mcp','python'),('POST','/api/internal/source-proposal','native'),('POST','/api/services/mcp/'+str(uuid4())+'/oauth','native'),('GET','/api/status','native'),('POST','/api/auth/recover','python'),('POST','/api/auth/desktop/exchange','python'),('GET','/api/security','python'),('GET','/api/devices','python'),('GET','/bridge/me','python'),('GET','/api/tasks/'+str(uuid4())+'/proposals','native'),('GET','/api/tasks/'+str(uuid4())+'/tools','python'),('POST','/api/inbox/targets','python'),('GET','/api/inbox/accounts/'+str(uuid4())+'/contacts','native'),('POST','/api/inbox/drafts','native')]:
                     assert client.request(method,path).text==expected,(method,path)
                 if group=='code-library':
                     for method,path in [('GET','/api/code-library/event-catalog'),('GET','/api/code-library/event-sources'),

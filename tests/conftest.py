@@ -41,6 +41,30 @@ def native_presence_routes(monkeypatch, request):
     inbox_rules = re.compile(r"/api/inbox/(rules(/[^/]+)?|rule-templates|task-templates|task-automations|tasks/[^/]+/automation)")
     projects = re.compile(r"/api/project-collections/[^/]+/tasks(/.*)?")
     services = re.compile(r"^/api/services(/origins|/calls(/[a-fA-F0-9-]+/(approve|decline))?|/[a-fA-F0-9-]+(/unlock|/calls)?)?$")
+    # auth: the release gateway sends session lifecycle and pairing to the native owner.
+    auth = re.compile(r"/api/(status|health|me|people(/invitations|/[^/]+/disable)?|mobile/catalog|auth/(setup|login|accept|logout|mobile(/.*)?)|device-pairings(/[^/]+)?)|/bridge/pairings/(preview|approve|decline)")
+    import weakref
+    peers, transports = weakref.WeakKeyDictionary(), {}
+
+    def peer(client):
+        """Each TestClient keeps its own loopback source, like its former per-client login budget."""
+        import secrets
+        address = peers.setdefault(client, "127.%d.%d.%d" % (secrets.randbelow(250) + 1, secrets.randbelow(256), secrets.randbelow(250) + 2))
+        if address not in transports:
+            transports[address] = httpx.Client(base_url=native.base_url, timeout=native.timeout,
+                                               transport=httpx.HTTPTransport(local_address=address))
+            request.addfinalizer(transports[address].close)
+        return transports[address]
+
+    def session_cookie(client, response):
+        for value in response.headers.get_list("set-cookie"):
+            name, _, rest = value.partition("=")
+            if name != "lumen_session":
+                continue
+            client.cookies.delete("lumen_session")
+            token = rest.split(";", 1)[0]
+            if "max-age=0" not in value.lower():
+                client.cookies.set("lumen_session", token)
 
     def route(client, method, url, **kwargs):
         nonlocal native
@@ -54,6 +78,7 @@ def native_presence_routes(monkeypatch, request):
             or inbox_rules.fullmatch(path)
             or projects.fullmatch(path) and method.upper() != "OPTIONS"
             or method.upper() in code and code[method.upper()].fullmatch(path)
+            or auth.fullmatch(path)
         )
         if not native_path:
             return original(client, method, url, **kwargs)
@@ -68,10 +93,13 @@ def native_presence_routes(monkeypatch, request):
         if cookie := client.cookies.get("lumen_session"):
             headers["Cookie"] = "lumen_session=" + cookie
         headers.update(kwargs.get("headers") or {})
-        return native.request(method, str(url), headers=headers, **{
+        target = peer(client) if auth.fullmatch(path) else native
+        response = target.request(method, str(url), headers=headers, **{
             key: kwargs[key] for key in ("params", "content", "data", "files", "json")
             if kwargs.get(key) is not None
         })
+        session_cookie(client, response)
+        return response
 
     def run(name, invocation, *, mode="tool"):
         nonlocal native

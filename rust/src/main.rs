@@ -137,7 +137,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
             push_stopped,
         ))
     });
-    let serving = axum::serve(listener, router)
+    // auth: the login budget keys on the TCP peer exactly like the previous API process.
+    let serving = axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
         .with_graceful_shutdown(async {
             let _ = stopped.await;
         })

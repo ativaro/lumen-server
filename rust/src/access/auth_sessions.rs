@@ -1,0 +1,754 @@
+//! Browser session creation and revocation keep the existing token, hash and cookie formats.
+use super::{
+    Database, Device, Error, RequestTransaction, Scope, digest, session_hash, single_header,
+};
+use crate::api::{ApiError, invalid, reject_retired_scope};
+use axum::{
+    Json,
+    extract::{ConnectInfo, Path, Query, Request, State},
+    http::{HeaderMap, Method, StatusCode, Uri, header},
+    response::{IntoResponse, Response},
+};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use ring::rand::{SecureRandom, SystemRandom};
+use serde_json::{Map, Value, json};
+use sqlx::{Postgres, Row, Transaction};
+use std::net::SocketAddr;
+use subtle::ConstantTimeEq;
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+const DUMMY: &str = "$argon2id$v=19$m=65536,t=3,p=4$mzMb/n0fv5+8WRsVtKn3ew$dqDIihM27K46jcUjryJ9mQ+EhLoIQ7osdd1nMpgq6Cc";
+const LOGIN_FAILED: ApiError = ApiError(StatusCode::UNAUTHORIZED, "Anmeldung fehlgeschlagen.");
+const ADMIN: ApiError = ApiError(StatusCode::FORBIDDEN, "Nur für die Serververwaltung.");
+const SHORT: &str = "Bitte eine Passphrase mit mindestens 14 Zeichen verwenden.";
+
+/// Which paired-session kinds may use a lifecycle route; browser sessions always may.
+#[derive(Clone, Copy)]
+pub(super) enum Mobile {
+    Any,
+    Capability(&'static str),
+    Deny,
+}
+
+pub(super) fn token(bytes: usize) -> Result<String, ApiError> {
+    let mut raw = Zeroizing::new(vec![0u8; bytes]);
+    SystemRandom::new()
+        .fill(&mut raw)
+        .map_err(|_| ApiError::from(Error::Database))?;
+    Ok(URL_SAFE_NO_PAD.encode(&*raw))
+}
+
+pub(super) fn hash(value: &str) -> String {
+    digest(value)
+}
+
+fn peer(request: &Request) -> String {
+    request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|info| info.0.ip().to_canonical().to_string())
+        .unwrap_or_else(|| "unknown".into())
+}
+
+/// Unauthenticated API writes keep the release origin boundary of the browser API.
+pub(super) fn anonymous(db: &Database, request: &Request) -> Result<String, ApiError> {
+    if request.uri().path().starts_with("/api/")
+        && single_header(request.headers(), "origin") != Some(db.origin.as_str())
+    {
+        return Err(Error::Origin.into());
+    }
+    reject_retired_scope(request.uri())?;
+    Ok(peer(request))
+}
+
+/// Shared brute-force budget with the Python security routes: 100 per peer, 10 per peer+subject.
+pub(super) async fn limit(db: &Database, peer: &str, subject: &str) -> Result<(), ApiError> {
+    let mut tx = db.transaction().await?;
+    sqlx::query("DELETE FROM login_limits WHERE until<now()-interval '1 day'")
+        .execute(&mut *tx)
+        .await?;
+    let mut exceeded = false;
+    for (value, budget) in [
+        (format!("ip:{peer}"), 100),
+        (format!("account:{peer}:{}", subject.to_lowercase()), 10),
+    ] {
+        let attempts: i32 = sqlx::query_scalar("INSERT INTO login_limits VALUES ($1,1,now()+interval '10 minutes') ON CONFLICT(key) DO UPDATE SET attempts=CASE WHEN login_limits.until<now() THEN 1 ELSE login_limits.attempts+1 END, until=CASE WHEN login_limits.until<now() THEN now()+interval '10 minutes' ELSE login_limits.until END RETURNING attempts")
+            .bind(digest(&value)).fetch_one(&mut *tx).await?;
+        exceeded |= attempts > budget;
+    }
+    tx.commit().await?;
+    if exceeded {
+        return Err(ApiError(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Zu viele Versuche. Bitte in zehn Minuten erneut versuchen.",
+        ));
+    }
+    Ok(())
+}
+
+/// Authenticate, then apply the Mobile/Desktop route grants the Python dependency enforced.
+pub(super) async fn user(
+    db: &Database,
+    headers: &HeaderMap,
+    uri: &Uri,
+    method: &Method,
+    mobile: Mobile,
+    desktop: bool,
+) -> Result<RequestTransaction, ApiError> {
+    if !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
+        && single_header(headers, "origin") != Some(db.origin.as_str())
+    {
+        return Err(Error::Origin.into());
+    }
+    reject_retired_scope(uri)?;
+    let mut tx = db.begin(headers, method, Scope::Profile).await?;
+    match (&tx.session.device, mobile) {
+        (Device::Browser, _) | (Device::Mobile(_), Mobile::Any) => {}
+        (Device::Mobile(_), Mobile::Capability(area))
+            if tx.session.capabilities.iter().any(|value| value == area) => {}
+        (Device::Mobile(_), Mobile::Capability(_)) => {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Diese Gerätefähigkeit ist nicht freigegeben.",
+            ));
+        }
+        (Device::Mobile(_), Mobile::Deny) => {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Dieser Bereich ist für dieses mobile Gerät nicht freigegeben.",
+            ));
+        }
+        (Device::Desktop { .. }, _) if desktop => {}
+        _ => {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Dieser Zugriff ist für die Lumen-App-Sitzung nicht freigegeben.",
+            ));
+        }
+    }
+    // Lifecycle tables are server-owned; the authenticated fences stay held in this transaction.
+    sqlx::query("RESET ROLE").execute(tx.connection()).await?;
+    Ok(tx)
+}
+
+pub(super) fn mobile_device(tx: &RequestTransaction) -> Option<Uuid> {
+    match tx.session.device {
+        Device::Mobile(id) => Some(id),
+        _ => None,
+    }
+}
+
+/// A bounded JSON object; validation failures never echo submitted values.
+pub(super) async fn object(
+    request: Request,
+    optional: bool,
+) -> Result<Map<String, Value>, ApiError> {
+    let bytes = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        axum::body::to_bytes(request.into_body(), 64 * 1024),
+    )
+    .await
+    .map_err(|_| invalid())?
+    .map_err(|_| invalid())?;
+    if optional && bytes.iter().all(u8::is_ascii_whitespace) {
+        return Ok(Map::new());
+    }
+    match serde_json::from_slice(&bytes).map_err(|_| invalid())? {
+        Value::Object(map) => Ok(map),
+        Value::Null if optional => Ok(Map::new()),
+        _ => Err(invalid()),
+    }
+}
+
+pub(super) fn text(
+    body: &Map<String, Value>,
+    key: &str,
+    min: usize,
+    max: usize,
+    default: Option<&str>,
+) -> Result<String, ApiError> {
+    let value = match (body.get(key), default) {
+        (None, Some(value)) => value,
+        (Some(Value::String(value)), _) => value.as_str(),
+        _ => return Err(invalid()),
+    };
+    if !(min..=max).contains(&value.chars().count()) {
+        return Err(invalid());
+    }
+    Ok(value.to_owned())
+}
+
+pub(super) fn uuid(body: &Map<String, Value>, key: &str) -> Result<Option<Uuid>, ApiError> {
+    match body.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) => value.parse().map(Some).map_err(|_| invalid()),
+        _ => Err(invalid()),
+    }
+}
+
+pub(super) fn pattern(value: &str, len: usize, allowed: fn(u8) -> bool) -> Result<(), ApiError> {
+    if value.len() == len && value.bytes().all(allowed) {
+        Ok(())
+    } else {
+        Err(invalid())
+    }
+}
+
+pub(super) fn urlsafe(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-'
+}
+
+pub(super) fn path_id(value: &str) -> Result<Uuid, ApiError> {
+    value.parse().map_err(|_| invalid())
+}
+
+pub(super) fn cookie(token: &str) -> String {
+    let secure = std::env::var("LUMEN_COOKIE_SECURE").map_or(true, |value| value == "true");
+    format!(
+        "lumen_session={token}; HttpOnly; Max-Age=604800; Path=/; SameSite=strict{}",
+        if secure { "; Secure" } else { "" }
+    )
+}
+
+pub(super) fn reply(status: StatusCode, value: Value, cookie: Option<String>) -> Response {
+    let mut response = (status, [("cache-control", "no-store")], Json(value)).into_response();
+    if let Some(cookie) = cookie.and_then(|value| value.parse().ok()) {
+        response.headers_mut().insert(header::SET_COOKIE, cookie);
+    }
+    response
+}
+
+pub(super) async fn new_session(
+    tx: &mut Transaction<'static, Postgres>,
+    user: Uuid,
+) -> Result<(String, String), ApiError> {
+    let (token, csrf) = (token(48)?, token(32)?);
+    sqlx::query("INSERT INTO sessions(token_hash,user_id,csrf,expires) VALUES ($1,$2,$3,clock_timestamp()+interval '7 days')")
+        .bind(digest(&token)).bind(user).bind(&csrf).execute(&mut **tx).await?;
+    Ok((token, csrf))
+}
+
+fn email(value: &str) -> bool {
+    let Some((local, domain)) = value.split_once('@') else {
+        return false;
+    };
+    let domain: Vec<char> = domain.chars().collect();
+    !local.is_empty()
+        && !value.chars().any(char::is_whitespace)
+        && !domain.contains(&'@')
+        && domain.len() >= 3
+        && domain[1..domain.len() - 1].contains(&'.')
+}
+
+struct Credentials {
+    email: String,
+    password: Zeroizing<String>,
+    code: String,
+}
+
+fn credentials(body: &Map<String, Value>) -> Result<Credentials, ApiError> {
+    let email = text(body, "email", 3, 254, None)?;
+    if !self::email(&email) {
+        return Err(invalid());
+    }
+    Ok(Credentials {
+        email,
+        password: Zeroizing::new(text(body, "password", 1, 512, None)?),
+        code: text(body, "code", 0, 80, Some(""))?,
+    })
+}
+
+async fn create_user(
+    tx: &mut Transaction<'static, Postgres>,
+    email: &str,
+    name: &str,
+    password: Zeroizing<String>,
+    admin: bool,
+) -> Result<Result<Uuid, &'static str>, ApiError> {
+    if !(14..=512).contains(&password.chars().count()) {
+        return Ok(Err(SHORT));
+    }
+    let id = Uuid::new_v4();
+    let encoded = crate::passwords::hash(password).await?;
+    let saved =
+        sqlx::query("INSERT INTO users(id,email,name,password_hash,admin) VALUES ($1,$2,$3,$4,$5)")
+            .bind(id)
+            .bind(email.to_lowercase().trim())
+            .bind(name.trim())
+            .bind(encoded)
+            .bind(admin)
+            .execute(&mut **tx)
+            .await;
+    match saved {
+        Ok(_) => Ok(Ok(id)),
+        Err(sqlx::Error::Database(error)) if error.code().as_deref() == Some("23505") => Ok(Err(
+            "Konto konnte nicht angelegt werden. Passphrase und E-Mail prüfen.",
+        )),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn base32(secret: &str) -> Option<Vec<u8>> {
+    let (mut bits, mut value, mut out) = (0u32, 0u32, Vec::new());
+    for byte in secret.trim_end_matches('=').bytes() {
+        let digit = match byte.to_ascii_uppercase() {
+            c @ b'A'..=b'Z' => c - b'A',
+            c @ b'2'..=b'7' => c - b'2' + 26,
+            _ => return None,
+        };
+        value = (value << 5) | u32::from(digit);
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((value >> bits) as u8);
+            value &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+/// RFC 6238 SHA-1/6 digits/30 s, identical to the pyotp defaults stored secrets use.
+fn totp(key: &[u8], counter: i64) -> String {
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, key);
+    let mac = ring::hmac::sign(&key, &counter.to_be_bytes());
+    let mac = mac.as_ref();
+    let offset = usize::from(mac[19] & 0x0f);
+    let code = (u32::from(mac[offset] & 0x7f) << 24)
+        | (u32::from(mac[offset + 1]) << 16)
+        | (u32::from(mac[offset + 2]) << 8)
+        | u32::from(mac[offset + 3]);
+    format!("{:06}", code % 1_000_000)
+}
+
+async fn second_factor(
+    tx: &mut Transaction<'static, Postgres>,
+    user: Uuid,
+    cipher: Option<String>,
+    used: i64,
+    code: &str,
+) -> Result<bool, ApiError> {
+    let Some(cipher) = cipher else {
+        return Ok(true);
+    };
+    if code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit()) {
+        let secret = crate::file_storage::decrypt_secret(&cipher)?;
+        let key = std::str::from_utf8(&secret)
+            .ok()
+            .and_then(base32)
+            .map(Zeroizing::new)
+            .ok_or_else(|| ApiError::from(Error::Database))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |value| value.as_secs() as i64)
+            / 30;
+        for candidate in [now - 1, now, now + 1] {
+            if candidate > used
+                && bool::from(totp(&key, candidate).as_bytes().ct_eq(code.as_bytes()))
+            {
+                let updated = sqlx::query(
+                    "UPDATE users SET totp_counter=$1 WHERE id=$2 AND totp_counter<$1 RETURNING id",
+                )
+                .bind(candidate)
+                .bind(user)
+                .fetch_optional(&mut **tx)
+                .await?;
+                return Ok(updated.is_some());
+            }
+        }
+    }
+    let row = sqlx::query(
+        "DELETE FROM recovery_codes WHERE user_id=$1 AND code_hash=$2 RETURNING user_id",
+    )
+    .bind(user)
+    .bind(digest(&code.trim().to_uppercase()))
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(row.is_some())
+}
+
+/// Password and second factor; on success the session is committed before any device binding.
+pub(super) async fn sign_in(
+    db: &Database,
+    request: Request,
+) -> Result<(Uuid, String, String), ApiError> {
+    let peer = anonymous(db, &request)?;
+    let body = credentials(&object(request, false).await?)?;
+    limit(db, &peer, &body.email).await?;
+    let user = sqlx::query(
+        "SELECT id,password_hash,active,totp_cipher,totp_counter FROM users WHERE email=$1",
+    )
+    .bind(body.email.to_lowercase())
+    .fetch_optional(&db.pool)
+    .await?;
+    let encoded = match &user {
+        Some(row) => row.try_get::<String, _>("password_hash")?,
+        None => DUMMY.to_owned(),
+    };
+    let valid = crate::passwords::verify(encoded, body.password).await?;
+    let Some(user) = user.filter(|row| valid && row.get::<bool, _>("active")) else {
+        return Err(LOGIN_FAILED);
+    };
+    let id: Uuid = user.try_get("id")?;
+    let mut tx = db.transaction().await?;
+    if !second_factor(
+        &mut tx,
+        id,
+        user.try_get("totp_cipher")?,
+        user.try_get("totp_counter")?,
+        &body.code,
+    )
+    .await?
+    {
+        return Err(ApiError(
+            StatusCode::UNAUTHORIZED,
+            "Zweiten Faktor oder Wiederherstellungscode prüfen.",
+        ));
+    }
+    let (token, csrf) = new_session(&mut tx, id).await?;
+    tx.commit().await?;
+    Ok((id, token, csrf))
+}
+
+pub(crate) async fn login(
+    State(db): State<Database>,
+    request: Request,
+) -> Result<Response, ApiError> {
+    let (_, token, csrf) = sign_in(&db, request).await?;
+    Ok(reply(
+        StatusCode::OK,
+        json!({"csrf":csrf}),
+        Some(cookie(&token)),
+    ))
+}
+
+struct Registration {
+    credentials: Credentials,
+    name: String,
+    token: Zeroizing<String>,
+}
+
+fn registration(body: &Map<String, Value>) -> Result<Registration, ApiError> {
+    Ok(Registration {
+        credentials: credentials(body)?,
+        name: text(body, "name", 1, 80, None)?,
+        token: Zeroizing::new(text(body, "token", 1, 256, None)?),
+    })
+}
+
+pub(crate) async fn setup(
+    State(db): State<Database>,
+    request: Request,
+) -> Result<Response, ApiError> {
+    let peer = anonymous(&db, &request)?;
+    let body = registration(&object(request, false).await?)?;
+    limit(&db, &peer, "setup").await?;
+    let expected = Zeroizing::new(std::env::var("LUMEN_SETUP_TOKEN").unwrap_or_default());
+    if expected.is_empty() || !bool::from(body.token.as_bytes().ct_eq(expected.as_bytes())) {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Der Einrichtungscode stimmt nicht.",
+        ));
+    }
+    let mut tx = db.transaction().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(86249002)")
+        .execute(&mut *tx)
+        .await?;
+    if sqlx::query("SELECT 1 FROM users WHERE admin")
+        .fetch_optional(&mut *tx)
+        .await?
+        .is_some()
+    {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Die Einrichtung ist bereits abgeschlossen.",
+        ));
+    }
+    let id = match create_user(
+        &mut tx,
+        &body.credentials.email,
+        &body.name,
+        body.credentials.password,
+        true,
+    )
+    .await?
+    {
+        Ok(id) => id,
+        Err(SHORT) => return Err(ApiError(StatusCode::BAD_REQUEST, SHORT)),
+        Err(_) => return Err(Error::Database.into()),
+    };
+    if std::env::var("LUMEN_GUIDED_SETUP").as_deref() == Ok("1") {
+        sqlx::query("INSERT INTO installation_setup(user_id) VALUES($1)")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    let (token, csrf) = new_session(&mut tx, id).await?;
+    tx.commit().await?;
+    Ok(reply(
+        StatusCode::OK,
+        json!({"csrf":csrf}),
+        Some(cookie(&token)),
+    ))
+}
+
+pub(crate) async fn accept(
+    State(db): State<Database>,
+    request: Request,
+) -> Result<Response, ApiError> {
+    let peer = anonymous(&db, &request)?;
+    let body = registration(&object(request, false).await?)?;
+    limit(&db, &peer, "invite").await?;
+    let mut tx = db.transaction().await?;
+    let invitation = digest(&body.token);
+    if sqlx::query("SELECT i.token_hash FROM invitations i JOIN users u ON u.id=i.created_by WHERE i.token_hash=$1 AND NOT i.used AND i.expires>now() AND u.active AND u.admin FOR UPDATE OF i")
+        .bind(&invitation).fetch_optional(&mut *tx).await?.is_none()
+    {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "Einladung ungültig oder abgelaufen."));
+    }
+    let Ok(id) = create_user(
+        &mut tx,
+        &body.credentials.email,
+        &body.name,
+        body.credentials.password,
+        false,
+    )
+    .await?
+    else {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Konto konnte nicht angelegt werden. Passphrase und E-Mail prüfen.",
+        ));
+    };
+    sqlx::query("UPDATE invitations SET used=true WHERE token_hash=$1")
+        .bind(&invitation)
+        .execute(&mut *tx)
+        .await?;
+    let (token, csrf) = new_session(&mut tx, id).await?;
+    tx.commit().await?;
+    Ok(reply(
+        StatusCode::OK,
+        json!({"csrf":csrf}),
+        Some(cookie(&token)),
+    ))
+}
+
+pub(crate) async fn logout(
+    State(db): State<Database>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Result<Response, ApiError> {
+    let mut tx = user(&db, &headers, &uri, &Method::POST, Mobile::Any, true).await?;
+    if let Some(device) = mobile_device(&tx) {
+        let owner = tx.session.id;
+        sqlx::query("UPDATE devices SET revoked=true,disconnected_at=coalesce(disconnected_at,now()) WHERE id=$1 AND user_id=$2")
+            .bind(device).bind(owner).execute(tx.connection()).await?;
+    }
+    sqlx::query("DELETE FROM sessions WHERE token_hash=$1")
+        .bind(session_hash(&headers)?)
+        .execute(tx.connection())
+        .await?;
+    tx.commit().await?;
+    Ok(reply(
+        StatusCode::OK,
+        json!({"ok":true}),
+        Some("lumen_session=\"\"; expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; Path=/; SameSite=lax".into()),
+    ))
+}
+
+async fn admin(
+    db: &Database,
+    headers: &HeaderMap,
+    uri: &Uri,
+    method: &Method,
+) -> Result<RequestTransaction, ApiError> {
+    let tx = user(db, headers, uri, method, Mobile::Deny, false).await?;
+    if !tx.session.admin {
+        return Err(ADMIN);
+    }
+    Ok(tx)
+}
+
+pub(crate) async fn people(
+    State(db): State<Database>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Result<Response, ApiError> {
+    let mut tx = admin(&db, &headers, &uri, &Method::GET).await?;
+    let rows: Value = sqlx::query_scalar("SELECT coalesce(jsonb_agg(jsonb_build_object('id',id,'name',name,'email',email,'admin',admin,'active',active,'created',created) ORDER BY created),'[]') FROM (SELECT * FROM users ORDER BY created LIMIT 200) u")
+        .fetch_one(tx.connection()).await?;
+    tx.commit().await?;
+    Ok(reply(StatusCode::OK, rows, None))
+}
+
+pub(crate) async fn invite(
+    State(db): State<Database>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Result<Response, ApiError> {
+    let mut tx = admin(&db, &headers, &uri, &Method::POST).await?;
+    let token = token(32)?;
+    let owner = tx.session.id;
+    sqlx::query("INSERT INTO invitations VALUES ($1,$2,clock_timestamp()+interval '2 days',false)")
+        .bind(digest(&token))
+        .bind(owner)
+        .execute(tx.connection())
+        .await?;
+    tx.commit().await?;
+    Ok(reply(
+        StatusCode::OK,
+        json!({"token":token,"expires_hours":48}),
+        None,
+    ))
+}
+
+pub(crate) async fn disable(
+    State(db): State<Database>,
+    Path(person): Path<String>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Result<Response, ApiError> {
+    let mut tx = admin(&db, &headers, &uri, &Method::POST).await?;
+    let person = path_id(&person)?;
+    let owner = tx.session.id;
+    if person == owner {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Das eigene Verwaltungskonto kann hier nicht gesperrt werden.",
+        ));
+    }
+    sqlx::query("SELECT pg_advisory_xact_lock(86249002)")
+        .execute(tx.connection())
+        .await?;
+    if sqlx::query("SELECT 1 FROM users WHERE id=$1 AND admin AND active")
+        .bind(owner)
+        .fetch_optional(tx.connection())
+        .await?
+        .is_none()
+    {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Verwaltungszugriff inzwischen entzogen.",
+        ));
+    }
+    sqlx::query("UPDATE users SET active=false WHERE id=$1")
+        .bind(person)
+        .execute(tx.connection())
+        .await?;
+    sqlx::query("DELETE FROM sessions WHERE user_id=$1")
+        .bind(person)
+        .execute(tx.connection())
+        .await?;
+    tx.commit().await?;
+    Ok(reply(StatusCode::OK, json!({"ok":true}), None))
+}
+
+pub(crate) async fn status(State(db): State<Database>, uri: Uri) -> Result<Response, ApiError> {
+    reject_retired_scope(&uri)?;
+    let ready: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM users WHERE admin)")
+        .fetch_one(&db.pool)
+        .await?;
+    Ok(reply(
+        StatusCode::OK,
+        json!({"ready":ready,"version":"0.1.0","service":"Lumen Server"}),
+        None,
+    ))
+}
+
+pub(crate) async fn health(
+    State(db): State<Database>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Result<Response, ApiError> {
+    let mut tx = user(&db, &headers, &uri, &Method::GET, Mobile::Deny, false).await?;
+    let healthy: Option<bool> = sqlx::query_scalar(
+        "SELECT seen>now()-interval '30 seconds' FROM service_health WHERE name='worker'",
+    )
+    .fetch_optional(tx.connection())
+    .await?;
+    tx.commit().await?;
+    Ok(reply(
+        StatusCode::OK,
+        json!({"worker":healthy == Some(true)}),
+        None,
+    ))
+}
+
+const APPS: &[(&str, &str)] = &[
+    ("drive", "drive"),
+    ("notes", "notes"),
+    ("photos", "photos"),
+    ("vault", "vault_sync"),
+    ("memory", "memory_sync"),
+    ("projects", "projects"),
+    ("code", "code"),
+    ("translate", "translate"),
+    ("media", "media"),
+    ("routines", "code"),
+    ("backups", "backup"),
+    ("devices", "device_control"),
+    ("inbox", "inbox"),
+    ("calendar", "inbox"),
+    ("household", "household"),
+];
+
+/// Navigation hints never widen grants; each app route still checks its own area.
+pub(crate) async fn catalog(
+    State(db): State<Database>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Result<Response, ApiError> {
+    let mut tx = user(&db, &headers, &uri, &Method::GET, Mobile::Any, false).await?;
+    let query = Query::<Vec<(String, String)>>::try_from_uri(&uri).map_err(|_| invalid())?;
+    let client = match query.0.iter().rev().find(|(k, _)| k == "client") {
+        None => 1,
+        Some((_, value)) => match value.trim().parse::<i64>() {
+            Ok(value @ 1..=3) => value,
+            _ => return Err(invalid()),
+        },
+    };
+    let supported = if client >= 3 { APPS } else { &APPS[..9] };
+    let device = tx.session.device != Device::Browser;
+    let scopes = std::mem::take(&mut tx.session.capabilities);
+    tx.commit().await?;
+    let granted = |area: &str| !device || scopes.iter().any(|value| value == area);
+    let apps: Vec<&str> = supported
+        .iter()
+        .filter(|(name, area)| {
+            granted(area)
+                && (*name != "media" || client >= 2)
+                && (*name != "translate" || granted("tasks"))
+        })
+        .map(|(name, _)| *name)
+        .collect();
+    Ok(reply(
+        StatusCode::OK,
+        json!({"version":if client >= 3 {3} else {2},"supported_apps":supported.iter().map(|(name, _)| *name).collect::<Vec<_>>(),"apps":apps}),
+        None,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn totp_matches_rfc_6238_sha1_vectors() {
+        let key = b"12345678901234567890";
+        assert_eq!(totp(key, 59 / 30), "287082");
+        assert_eq!(totp(key, 1111111109 / 30), "081804");
+        assert_eq!(base32("GEZDGNBVGY3TQOJQ").unwrap(), b"1234567890");
+        assert_eq!(base32("gezdgnbvgy3tqojq").unwrap(), b"1234567890");
+        assert!(base32("1").is_none());
+    }
+
+    #[test]
+    fn email_shape_matches_the_previous_validator() {
+        for valid in ["a@b.c", "x.y@example.org", "ä@b.de"] {
+            assert!(email(valid), "{valid}");
+        }
+        for wrong in ["a@b", "a@.c", "a@b.", "@b.c", "a b@c.d", "a@b@c.d", "a@bc"] {
+            assert!(!email(wrong), "{wrong}");
+        }
+    }
+}

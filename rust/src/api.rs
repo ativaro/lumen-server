@@ -58,6 +58,45 @@ impl IntoResponse for Error {
 pub fn router(database: Database) -> Router {
     Router::new()
         .route("/readyz", get(ready))
+        // auth: session creation, renewal, revocation and pairing.
+        .route("/api/status", get(crate::access::auth_sessions::status).head(not_allowed))
+        .route("/api/health", get(crate::access::auth_sessions::health).head(not_allowed))
+        .route("/api/auth/setup", axum::routing::post(crate::access::auth_sessions::setup))
+        .route("/api/auth/login", axum::routing::post(crate::access::auth_sessions::login))
+        .route("/api/auth/accept", axum::routing::post(crate::access::auth_sessions::accept))
+        .route("/api/auth/logout", axum::routing::post(crate::access::auth_sessions::logout))
+        .route("/api/people", get(crate::access::auth_sessions::people).head(not_allowed))
+        .route("/api/people/invitations", axum::routing::post(crate::access::auth_sessions::invite))
+        .route("/api/people/{person}/disable", axum::routing::post(crate::access::auth_sessions::disable))
+        .route("/api/mobile/catalog", get(crate::access::auth_sessions::catalog).head(not_allowed))
+        .route("/api/auth/mobile", axum::routing::post(crate::access::auth_mobile::create))
+        .route("/api/auth/mobile/password", axum::routing::post(crate::access::auth_mobile::password))
+        .route("/api/auth/mobile/revocation", axum::routing::post(crate::access::auth_mobile::revocation))
+        .route("/api/auth/mobile/revoke", axum::routing::post(crate::access::auth_mobile::revoke))
+        .route("/api/auth/mobile/enrol", axum::routing::post(crate::access::auth_mobile::enrol))
+        .route("/api/auth/mobile/claim", axum::routing::post(crate::access::auth_mobile::claim))
+        .route("/api/auth/mobile/exchange", axum::routing::post(crate::access::auth_mobile::exchange))
+        .route("/api/auth/mobile/renewal", axum::routing::put(crate::access::auth_mobile::register_renewal))
+        .route("/api/auth/mobile/renew", axum::routing::post(crate::access::auth_mobile::renew))
+        .route("/api/auth/mobile/sessions", get(crate::access::auth_mobile::sessions).head(not_allowed))
+        .route("/api/auth/mobile/sessions/{identity}", axum::routing::delete(crate::access::auth_mobile::end_session))
+        .route(
+            "/api/auth/mobile/{identity}",
+            get(crate::access::auth_mobile::ticket)
+                .head(not_allowed)
+                .delete(crate::access::auth_mobile::cancel),
+        )
+        .route("/api/auth/mobile/{identity}/approve", axum::routing::post(crate::access::auth_mobile::approve))
+        .route("/api/device-pairings", axum::routing::post(crate::access::auth_pairing::start))
+        .route(
+            "/api/device-pairings/{identity}",
+            get(crate::access::auth_pairing::status)
+                .head(not_allowed)
+                .delete(crate::access::auth_pairing::cancel),
+        )
+        .route("/bridge/pairings/preview", axum::routing::post(crate::access::auth_pairing::preview))
+        .route("/bridge/pairings/approve", axum::routing::post(crate::access::auth_pairing::approve))
+        .route("/bridge/pairings/decline", axum::routing::post(crate::access::auth_pairing::decline))
         .route(
             "/api/mobile/push",
             get(crate::mobile_push::status)

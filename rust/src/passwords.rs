@@ -1,8 +1,8 @@
 //! Verify existing Argon2 PHC hashes off the executor, with bounded memory and concurrency.
 use crate::api::ApiError;
 use argon2::{
-    Argon2, Params,
-    password_hash::{PasswordVerifier, phc::PasswordHash},
+    Algorithm, Argon2, Params, Version,
+    password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash},
 };
 use axum::http::StatusCode;
 use std::sync::{Arc, OnceLock};
@@ -48,6 +48,37 @@ pub(crate) async fn verify(encoded: String, password: Zeroizing<String>) -> Resu
     })
 }
 
+/// New PHC hashes use the argon2-cffi defaults existing accounts were created with.
+pub(crate) async fn hash(password: Zeroizing<String>) -> Result<String, ApiError> {
+    let permit = slots().clone().try_acquire_owned().map_err(|_| {
+        ApiError(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Passwortverarbeitung ausgelastet. Bitte kurz erneut versuchen.",
+        )
+    })?;
+    let unavailable = || {
+        ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Passwortprüfung ist vorübergehend nicht verfügbar.",
+        )
+    };
+    let mut salt = [0u8; 16];
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut salt)
+        .map_err(|_| unavailable())?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let params = Params::new(65536, 3, 4, Some(32)).ok()?;
+        Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+            .hash_password_with_salt(password.as_bytes(), &salt)
+            .ok()
+            .map(|hash| hash.to_string())
+    })
+    .await
+    .ok()
+    .flatten()
+    .ok_or_else(unavailable)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -73,5 +104,26 @@ mod tests {
             .await,
             Ok(false)
         ));
+    }
+
+    #[tokio::test]
+    async fn new_hashes_keep_the_existing_phc_parameters() {
+        let encoded = hash(Zeroizing::new("a sufficiently long test phrase".into()))
+            .await
+            .unwrap_or_else(|_| panic!("hash"));
+        assert!(encoded.starts_with("$argon2id$v=19$m=65536,t=3,p=4$"));
+        assert!(
+            verify(
+                encoded.clone(),
+                Zeroizing::new("a sufficiently long test phrase".into())
+            )
+            .await
+            .unwrap_or_else(|_| panic!("hash"))
+        );
+        assert!(
+            !verify(encoded, Zeroizing::new("wrong".into()))
+                .await
+                .unwrap_or(true)
+        );
     }
 }
