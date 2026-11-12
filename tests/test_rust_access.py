@@ -22,8 +22,8 @@ def rust_test_database_url():
     config = conninfo_to_dict(os.environ['LUMEN_DATABASE_URL'])
     if not re.fullmatch(r'lumen_(acceptance_test_[a-f0-9]{12}|case_[a-f0-9]{32})', config['dbname']):
         pytest.skip('Use run-local.py; this contract must not modify a shared database.')
-    assert config['host'] == '127.0.0.1' and config['port'] == '18672'
-    return 'postgresql://{}:{}@127.0.0.1:18672/{}'.format(quote(config['user'], safe=''), quote(config['password'], safe=''), config['dbname'])
+    assert config['host'] == '127.0.0.1' and config['port'] in {'18672', *map(str, range(18701, 18715))}
+    return 'postgresql://{}:{}@127.0.0.1:{}/{}'.format(quote(config['user'], safe=''), quote(config['password'], safe=''), config['port'], config['dbname'])
 
 
 def test_rust_session_and_rls_contract(tmp_path):
