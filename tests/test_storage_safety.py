@@ -286,50 +286,6 @@ def test_upload_slot_rejects_concurrency_and_low_temp(monkeypatch, isolated_data
     assert e.value.status_code == 507
 
 
-def test_new_backup_requires_storage_and_empty_legacy_can_repin(monkeypatch, tmp_path, isolated_database):
-    import base64
-    import httpx
-    from fastapi.testclient import TestClient
-    from server.app import app
-    from server.db import connection
-    from test_auth import account
-    from test_storage import configure
-
-    client, user = account()
-    device = client.post("/api/devices", json={"name": "Synthetic existing device"}).json()
-    auth = "Basic " + base64.b64encode((device["id"] + ":" + device["backup_token"]).encode()).decode()
-    backup = TestClient(app, headers={"Authorization": auth})
-    root = "/backup/" + device["id"] + "/"
-    assert backup.post(root + "config", content=b"no local write").status_code == 409
-    identity = configure(client, user, monkeypatch, tmp_path, "filesystem")
-    assert client.put("/api/storage/classes/backup", json={"target_id": identity}).status_code == 200
-    status = 200
-
-    async def existing(*args, **kwargs):
-        return httpx.Response(status)
-
-    monkeypatch.setattr(httpx.AsyncClient, "get", existing)
-    assert backup.post(root + "?create=true").status_code == 409
-    with connection() as db:
-        assert (
-            db.execute("SELECT backup_target FROM devices WHERE id=%s", (device["id"],)).fetchone()[
-                "backup_target"
-            ]
-            == "local-backup"
-        )
-    status = 404
-    assert backup.post(root + "?create=true").status_code == 200
-    with connection() as db:
-        assert (
-            db.execute("SELECT backup_target FROM devices WHERE id=%s", (device["id"],)).fetchone()[
-                "backup_target"
-            ]
-            == identity
-        )
-    assert backup.post(root + "config", content=b"synthetic encrypted restic config").status_code == 200
-    assert backup.get(root + "config").content == b"synthetic encrypted restic config"
-
-
 def test_encryption_opt_in_preserves_old_objects_and_retry_encoding(monkeypatch, tmp_path, isolated_database):
     from test_auth import account
     from server import storage

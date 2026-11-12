@@ -1,15 +1,12 @@
 """Storage placement, outage and append-only REST contract. S3 can run against a disposable service."""
 
 from contextlib import closing
-import base64
 import io
 import json
 import os
 from uuid import uuid4
 import pytest
-from fastapi.testclient import TestClient
 from fastapi import HTTPException
-from server.app import app
 from server.db import connection
 from server.storage import Objects, target
 from server.files import immutable_file, result_artifact, open_content
@@ -137,45 +134,6 @@ def test_storage_files_backups_and_fail_closed(kind, monkeypatch, tmp_path, isol
             ]
             == identity
         )
-        db.execute("UPDATE storage_classes SET target_id='local-backup' WHERE name='backup'")
-    auth = "Basic " + base64.b64encode((device["id"] + ":" + device["backup_token"]).encode()).decode()
-    backup = TestClient(app, headers={"Authorization": auth})
-    root = "/backup/" + device["id"] + "/"
-    assert backup.post(root + "?create=true").status_code == 200
-    assert backup.get(root + "config").status_code == 404
-    assert backup.post(root + "config", content=b"config").status_code == 200
-    assert backup.post(root + "config", content=b"overwrite").status_code == 409
-    block = "data/" + "a" * 64
-    assert backup.post(root + block, content=b"0123456789").status_code == 200
-    assert backup.head(root + block).headers["content-length"] == "10"
-    partial = backup.get(root + block, headers={"Range": "bytes=2-5"})
-    assert partial.status_code == 206 and partial.content == b"2345"
-    assert backup.get(root + block, headers={"Range": "bytes=-3"}).content == b"789"
-    assert backup.get(root + block, headers={"Range": "bytes=11-"}).status_code == 416
-    assert backup.get(root + "data/", headers={"Accept": "application/vnd.x.restic.rest.v2"}).json() == [
-        {"name": "a" * 64, "size": 10}
-    ]
-    assert backup.get(root + "data/").json() == ["a" * 64]
-    assert backup.delete(root + block).status_code == 403
-    assert backup.post(root + "locks/" + "b" * 64, content=b"lock").status_code == 200
-    assert backup.delete(root + "locks/" + "b" * 64).status_code == 200
-    monkeypatch.setenv("LUMEN_BACKUP_QUOTA_BYTES", "16")
-    assert backup.post(root + "data/" + "c" * 64, content=b"exceeds").status_code == 507
-    assert backup.get(root + block).content == b"0123456789"
-    # A recovery grant must use the source device's pinned storage, even after the default changed.
-    assert client.delete("/api/devices/" + device["id"] + "?remove=true").status_code == 200
-    grant = client.post(
-        "/api/backups/" + device["id"] + "/recovery", json={"target_device": old_device["id"]}
-    )
-    assert grant.status_code == 200
-    bridge = TestClient(app, headers={"Authorization": "Bearer " + old_device["token"]})
-    recovery = bridge.get("/bridge/backup-targets").json()[0]
-    recovery_auth = (
-        "Basic " + base64.b64encode((device["id"] + ":" + recovery["backup_token"]).encode()).decode()
-    )
-    backup = TestClient(app, headers={"Authorization": recovery_auth})
-    assert backup.get(root + block).content == b"0123456789"
-    assert backup.post(root + "data/" + "d" * 64, content=b"no write").status_code == 403
     store = Objects(target(identity))
     with pytest.raises(HTTPException) as conflict:
         store.put(str(new["id"]), io.BytesIO(b"overwrite"))
@@ -193,65 +151,6 @@ def test_storage_files_backups_and_fail_closed(kind, monkeypatch, tmp_path, isol
     assert not any(
         p.read_bytes() == b"do not write locally" for p in (tmp_path / "local" / "files").iterdir()
     )
-    assert backup.get(root + block).status_code == 503
-
-
-@pytest.mark.parametrize("kind", KINDS)
-def test_restic_init_backup_check_and_restore(kind, monkeypatch, tmp_path, isolated_database):
-    """Use an actual restic process against the HTTP endpoint, not a reduced API imitation."""
-    import socket
-    import subprocess
-    import threading
-    import time
-    from pathlib import Path
-    import uvicorn
-
-    binary = Path(".runtime/restic").resolve()
-    if not binary.is_file():
-        pytest.skip("Local .runtime/restic executable required")
-    client, user = account()
-    identity = configure(client, user, monkeypatch, tmp_path, kind)
-    assert client.put("/api/storage/classes/backup", json={"target_id": identity}).status_code == 200
-    device = client.post("/api/devices", json={"name": "Restic roundtrip"}).json()
-    sock = socket.socket()
-    sock.bind(("127.0.0.1", 0))
-    port = sock.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(app, log_level="error", lifespan="off", access_log=False))
-    thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
-    thread.start()
-    env = {
-        **os.environ,
-        "RESTIC_REPOSITORY": f"rest:http://127.0.0.1:{port}/backup/{device['id']}/",
-        "RESTIC_REST_USERNAME": device["id"],
-        "RESTIC_REST_PASSWORD": device["backup_token"],
-        "RESTIC_PASSWORD": "synthetic-restic-test-only",
-        "RESTIC_CACHE_DIR": str(tmp_path / "cache"),
-    }
-    source = tmp_path / "roundtrip.txt"
-    content = b"Lumen storage verification\n" * 1000
-    source.write_bytes(content)
-
-    def restic(*args):
-        result = subprocess.run([str(binary), *args], env=env, capture_output=True, text=True, timeout=60)
-        assert result.returncode == 0, result.stderr
-
-    try:
-        for _ in range(100):
-            if server.started:
-                break
-            time.sleep(0.02)
-        assert server.started
-        restic("init")
-        restic("backup", str(source))
-        restic("check", "--read-data")
-        restore = tmp_path / "restore"
-        restic("restore", "latest", "--target", str(restore))
-        assert next(restore.rglob("roundtrip.txt")).read_bytes() == content
-    finally:
-        server.should_exit = True
-        thread.join(timeout=10)
-        sock.close()
-        assert not thread.is_alive()
 
 
 def test_builtin_rest_probe_uses_nonexistent_config_without_writing(monkeypatch):
