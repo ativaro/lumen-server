@@ -2,21 +2,19 @@ import uuid
 from fastapi.testclient import TestClient
 from server.app import app
 from server.db import connection, migrate
-from server.identity import create_user
+from server.identity import create_user, new_session
 
 
 def account():
+    """A browser session in the stored format; the login route itself is covered natively."""
     migrate()
     email = uuid.uuid4().hex + "@test.invalid"
     user = create_user(email, "Test", "a sufficiently long test phrase")
     client = TestClient(app, client=(uuid.uuid4().hex, 50000))
-    r = client.post(
-        "/api/auth/login",
-        json={"email": email, "password": "a sufficiently long test phrase"},
-        headers={"Origin": "http://testserver"},
-    )
-    assert r.status_code == 200, r.text
-    client.headers.update({"Origin": "http://testserver", "X-Lumen-CSRF": r.json()["csrf"]})
+    with connection() as db:
+        token, csrf = new_session(db, user["id"])
+    client.cookies.set("lumen_session", token)
+    client.headers.update({"Origin": "http://testserver", "X-Lumen-CSRF": csrf})
     return client, user
 
 

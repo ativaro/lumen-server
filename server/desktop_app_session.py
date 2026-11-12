@@ -156,10 +156,6 @@ def authorize(request, user):
     path = getattr(request.scope.get("route"), "path", "")
     if path.startswith('/uploads/') and request.url.path.startswith('/api/drive/uploads/'):
         path = '/api/drive' + path
-    if (request.method, path) == ("POST", "/api/auth/logout"):
-        return
-    if (request.method, path) == ("GET", "/api/me"):
-        return
     if app=='code' and path.startswith('/api/browsers/') and request.path_params.get('kind')=='code':
         from .devices import require
         require(user,'services')

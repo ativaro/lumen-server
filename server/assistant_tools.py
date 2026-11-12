@@ -583,8 +583,6 @@ def lumen_app_diagnose(task, user, call_id, app: DiagnosticApp):
 def lumen_devices_list(task, user, call_id):
     """Find explicitly authorized desktops and their recent connection state before choosing a target. With device_control, other authorized desktops are visible; otherwise a paired caller sees only itself. Mobile entries are sign-ins, not proof of online presence. Desktop recently_seen means contacted within 90 seconds, not that a command completed. Use lumen_desktop_diagnose for fresh system measurements or lumen_desktop_check for Lumen service status."""
     from .device_management import managed
-    from .mobile_login import sessions
-
     rows = managed(user)
     if "device_id" in user:
         if "device_control" in user.get("capabilities", []):
@@ -593,8 +591,13 @@ def lumen_devices_list(task, user, call_id):
     return rows + [
         dict(**session, name="Lumen Mobile", kind="mobile", status="signed_in",
              owned=True, last_seen=None, operations=[])
-        for session in sessions(user)
+        for session in _mobile_sessions(user)
     ]
+
+
+def _mobile_sessions(user):
+    with connection() as db:
+        return db.execute("SELECT device_id AS id,created,expires FROM sessions WHERE user_id=%s AND mobile_id IS NOT NULL AND expires>now() ORDER BY expires DESC", (user["id"],)).fetchall()
 
 
 @tool()

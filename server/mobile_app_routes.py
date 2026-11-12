@@ -121,12 +121,11 @@ permit('device_control', 'POST', '/api/device-management', '/api/devices/{identi
 permit('device_control', 'DELETE', '/api/devices/{identity}')
 permit('device_control', 'PUT', '/api/devices/{identity}/data-access', '/api/devices/{identity}/permissions')
 permit('device_control', 'GET', '/api/desktop-actions', '/api/desktop-actions/{identity}',
-       '/api/device-diagnostics/{identity}', '/api/device-pairings/{identity}', '/api/device-schedules')
-permit('device_control', 'POST', '/api/device-diagnostics', '/api/device-pairings',
+       '/api/device-diagnostics/{identity}', '/api/device-schedules')
+permit('device_control', 'POST', '/api/device-diagnostics',
        '/api/devices/{identity}/wake', '/api/desktop-actions/{identity}/dismiss')
 permit('device_control', 'PUT DELETE', '/api/devices/{identity}/wake')
 permit('device_control', 'PUT DELETE', '/api/device-schedules/{identity}')
-permit('device_control', 'DELETE', '/api/device-pairings/{identity}', '/api/auth/mobile/sessions/{identity}')
 
 
 def areas(method, path):

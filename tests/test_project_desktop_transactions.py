@@ -15,7 +15,10 @@ from test_desktop_app_scopes import app_client,grant_all
 
 def session_actor(app='projects'):
     owner,user,device,native=grant_all();client=app_client(native,user,device,app)
-    request=Request(dict(type='http',method='GET',path='/api/me',headers=[(b'cookie',('lumen_session='+client.cookies.get('lumen_session')).encode())],route=SimpleNamespace(path='/api/me')))
+    from test_desktop_compose_pause import profile_path
+    token=client.cookies.get('lumen_session')
+    path=profile_path(token)
+    request=Request(dict(type='http',method='GET',path=path,headers=[(b'cookie',('lumen_session='+token).encode())],route=SimpleNamespace(path=path)))
     actor=current_user(request)
     assert actor['desktop_app']==app and actor['admin'] is False
     return owner,user,device,client,actor

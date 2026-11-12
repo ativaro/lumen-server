@@ -19,9 +19,6 @@ from .storage_assistant import router as storage_assistant_router
 from .vault_storage import router as vault_storage_router
 from .code_targets_api import router as code_targets_router
 from .browsers import router as browsers_router
-from .auth import router as auth_router
-from .mobile_login import router as mobile_login_router
-from .mobile_renewal import router as mobile_renewal_router
 from .desktop_app_session import router as desktop_app_session_router, bridge as desktop_app_session_bridge
 from .content import router as content_router
 from .photo_library import router as photo_library_router
@@ -64,7 +61,6 @@ from .code_event_api import router as code_event_router
 from .backups import router as backup_router, LOCK_UPLOAD
 from .mcp import transport, PairedMCP
 from .security import router as security_router
-from .pairing import router as pairing_router
 from .system import router as system_router
 from .backup_recovery import router as recovery_router
 from .backup_status import router as backup_status_router
@@ -120,7 +116,6 @@ from .inbox_incoming import router as inbox_incoming_router
 from .inbox_sync import router as inbox_sync_router
 from .inbox_provider_contacts import router as inbox_provider_contacts_router
 from .inbox_attachments import router as inbox_attachments_router
-from .mobile_catalog import router as mobile_catalog_router
 from .note_versions import router as note_versions_router
 
 
@@ -221,9 +216,6 @@ app.add_middleware(RequestTelemetry)
 app.include_router(skill_catalog_router)
 app.include_router(engine_extensions_router)
 app.include_router(installation_router)
-app.include_router(auth_router)
-app.include_router(mobile_renewal_router)
-app.include_router(mobile_login_router)
 
 
 app.include_router(content_router)
@@ -267,7 +259,6 @@ app.include_router(backup_router)
 app.mount("/mcp", PairedMCP())
 
 app.include_router(security_router)
-app.include_router(pairing_router)
 
 
 app.include_router(system_router)
@@ -370,6 +361,5 @@ app.include_router(knowledge_permissions_router)
 app.include_router(knowledge_context_router)
 
 
-app.include_router(mobile_catalog_router)
 
 app.include_router(note_versions_router)

@@ -203,7 +203,7 @@ def test_exchange_rechecks_device_owner_and_current_grants(mode):
 
 
 @pytest.mark.parametrize('mode', ['expired', 'revoked', 'disabled', 'grant_removed', 'grant_revision', 'origin_changed'])
-def test_active_session_does_not_retain_revoked_access(mode, monkeypatch):
+def test_active_session_does_not_retain_revoked_access(mode, monkeypatch, rust_server):
     owner, user, device, native, client, body, result = connect()
     with connection() as db:
         if mode == 'expired':
@@ -218,6 +218,9 @@ def test_active_session_does_not_retain_revoked_access(mode, monkeypatch):
             db.execute('UPDATE devices SET permissions_revision=permissions_revision+1 WHERE id=%s', (device['id'],))
     if mode == 'origin_changed':
         monkeypatch.setenv('LUMEN_ORIGIN', 'https://changed.invalid')
+        # The native API reads its origin at start, like a redeployed server.
+        rust_server.rust_env['LUMEN_ORIGIN'] = 'https://changed.invalid'
+        rust_server.rust_restart()
     assert client.get('/api/me').status_code in (401, 403)
     assert client.get('/api/documents').status_code in (401, 403)
 

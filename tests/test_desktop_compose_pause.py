@@ -19,10 +19,24 @@ from test_desktop_app_scopes import app_client
 from test_account_sync import share
 
 
+def profile_path(token):
+    """A read the session kind may use; /api/me itself is served natively."""
+    from server.identity import digest
+    with connection() as db:
+        row = db.execute("SELECT d.kind,a.app FROM sessions s LEFT JOIN devices d ON d.id=s.device_id"
+                         " LEFT JOIN desktop_app_logins a ON a.session_hash=s.token_hash WHERE s.token_hash=%s",
+                         (digest(token),)).fetchone()
+    if row and row['kind'] == 'desktop':
+        return '/api/note-collections' if row['app'] == 'notes' else '/api/tasks/{identity}'
+    return '/api/mobile/events/stream'
+
+
 def principal(client):
-    request = Request({'type':'http', 'method':'GET', 'path':'/api/me',
-                       'headers':[(b'cookie', ('lumen_session=' + client.cookies.get('lumen_session')).encode())],
-                       'route':SimpleNamespace(path='/api/me')})
+    token = client.cookies.get('lumen_session')
+    path = profile_path(token)
+    request = Request({'type':'http', 'method':'GET', 'path':path,
+                       'headers':[(b'cookie', ('lumen_session=' + token).encode())],
+                       'route':SimpleNamespace(path=path)})
     return current_user(request)
 
 
