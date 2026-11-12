@@ -53,9 +53,20 @@ def test_archive_and_rerun_have_one_order_and_never_cancel(monkeypatch,archive_f
     if not archive_first:assert client.get('/api/tasks/'+one.json()['id']).json()['state']=='queued'
 
 
+def waiting(table,count):
+    """Wait until other sessions block on a row lock of this table."""
+    deadline=monotonic()+5
+    while True:
+        with connection() as db:
+            found=db.execute("SELECT count(*) n FROM pg_stat_activity WHERE wait_event_type='Lock' AND query ILIKE %s",('%'+table+'%FOR UPDATE%',)).fetchone()['n']
+        if found>=count:return
+        assert monotonic()<deadline,'no session waits on '+table
+        sleep(.02)
+
+
 @pytest.mark.parametrize('archive_first',[True,False])
 def test_archive_and_enable_keep_clock_paused(monkeypatch,archive_first):
-    from server import code_library,routines
+    from server import code_library
     client,user=account();clock=client.post('/api/routines',json={'name':'Clock','kind':'assistant','prompt':'Read'}).json()
     entry=make(client,'automation',definition={'routine_id':clock['id']});base='/api/code-library/'+entry['id']
     archive=lambda:client.put(base,json=payload(entry,archived=True))
@@ -64,7 +75,13 @@ def test_archive_and_enable_keep_clock_paused(monkeypatch,archive_first):
         one,two=interleave(monkeypatch,code_library,'check_archive',archive,enable)
         assert two.status_code==409,two.text
     else:
-        one,two=interleave(monkeypatch,routines,'validate_sources',enable,archive)
+        # The native enable owns Routine and then waits for Entry; archive queues behind its Routine.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            with connection() as holder:
+                holder.execute('SELECT 1 FROM code_library WHERE id=%s FOR UPDATE',(entry['id'],))
+                first=pool.submit(enable);waiting('code_library',1)
+                second=pool.submit(archive);waiting('routines',1)
+            one,two=first.result(timeout=8),second.result(timeout=8)
         assert two.status_code==200,two.text
     assert one.status_code==200,one.text
     assert client.get(base).json()['archived']
