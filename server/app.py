@@ -8,7 +8,6 @@ from contextlib import asynccontextmanager, nullcontext
 from fastapi import FastAPI, Request, HTTPException, WebSocket
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
-from .knowledge_permissions import router as knowledge_permissions_router, bridge as knowledge_context_router
 from .skill_catalog import router as skill_catalog_router
 from .engine_extensions import router as engine_extensions_router
 from .db import migrate
@@ -39,11 +38,9 @@ from .drive_sharing import router as drive_sharing_router
 from .drive_sync import router as drive_sync_router, web_router as drive_web_router
 from .jobs import router as jobs_router
 from .task_control import router as task_control_router
-from .engine import router as engine_router
 from .vision import router as vision_router
 from .devices import router as devices_router, bridge
 from .desktop_browser import router as desktop_browser_router
-from .native_conversations import router as native_conversations_router
 from .vault_shared import router as vault_shared_router
 from .vault_sync import router as vault_sync_router, browser as vault_browser_router
 from .vault_catalogue import router as vault_catalogue_router
@@ -64,12 +61,9 @@ from .system import router as system_router
 from .backup_recovery import router as recovery_router
 from .backup_status import router as backup_status_router
 from .backup_catalogue import router as backup_catalogue_router
-from .events import router as events_router
-from .proposals import router as proposals_router
 from .desktop_actions import router as desktop_actions_router
 from .device_management import router as management_router, bridge as management_bridge
 from .device_schedules import router as device_schedules_router
-from .context import router as context_router
 from .handoffs import router as handoffs_router
 from .translate import router as translate_router
 from .remote_mcp import router as remote_mcp_router
@@ -80,7 +74,6 @@ from .media import router as media_router
 from .audio_records import router as audio_records_router
 from .voice import router as voice_router
 from .household import router as household_router
-from .persona import router as persona_router
 from .sync_preferences import router as sync_preferences_router
 from .assistant_tools import router as assistant_tools_router
 from .installation import router as installation_router
@@ -208,19 +201,16 @@ app.include_router(mobile_renewal_router)
 app.include_router(mobile_login_router)
 
 
-
 app.include_router(files_router)
 app.include_router(jobs_router)
 app.include_router(task_control_router)
 
-app.include_router(engine_router)
 app.include_router(vision_router)
 
 app.include_router(devices_router)
 app.include_router(bridge)
 app.include_router(desktop_app_session_router)
 app.include_router(desktop_app_session_bridge)
-app.include_router(native_conversations_router)
 app.include_router(vault_sync_router)
 app.include_router(vault_browser_router)
 app.include_router(vault_catalogue_router)
@@ -249,10 +239,7 @@ app.include_router(system_router)
 app.include_router(recovery_router)
 app.include_router(backup_status_router)
 app.include_router(backup_catalogue_router)
-app.include_router(events_router)
 
-
-app.include_router(proposals_router)
 
 app.include_router(desktop_actions_router)
 app.include_router(management_router)
@@ -260,12 +247,8 @@ app.include_router(management_bridge)
 app.include_router(device_schedules_router)
 
 
-
-app.include_router(context_router)
-
 app.include_router(handoffs_router)
 app.include_router(translate_router)
-
 
 
 app.include_router(remote_mcp_router)
@@ -307,11 +290,9 @@ app.include_router(desktop_browser_router)
 app.include_router(voice_router)
 app.include_router(storage_router)
 app.include_router(storage_assistant_router)
-app.include_router(persona_router)
 app.include_router(sync_preferences_router)
 
 app.include_router(vault_storage_router)
-
 
 
 app.include_router(drive_folders_router)
@@ -329,9 +310,6 @@ app.include_router(photo_edits_router)
 app.include_router(photo_discover_router)
 app.include_router(photo_library_router)
 app.include_router(photos_router)
-
-app.include_router(knowledge_permissions_router)
-app.include_router(knowledge_context_router)
 
 
 app.include_router(mobile_catalog_router)

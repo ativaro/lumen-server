@@ -2,7 +2,7 @@
 
 from uuid import UUID, uuid4
 from typing import Literal
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field
 from psycopg.types.json import Jsonb
 from psycopg.errors import InsufficientPrivilege
@@ -12,8 +12,6 @@ from .context import ensure_audience
 from .db import connection
 from .jobs import get_task, _control_access
 from .memory_sync import Metadata
-
-router = APIRouter(prefix="/api")
 
 
 class Proposal(BaseModel):
@@ -120,32 +118,6 @@ def source_reference(db, task_id, ref, destination):
     return ref
 
 
-@router.get("/tasks/{identity}/proposals")
-def proposals(identity: UUID, user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        if not db.execute('SELECT id FROM tasks WHERE id=%s', (identity,)).fetchone():
-            raise HTTPException(404, 'Auftrag nicht gefunden.')
-        from .code_app_access import proposal_task
-        device = proposal_task(db, identity)
-        if device is None:
-            get_task(identity, user, transaction=db)
-        else:
-            from .desktop_app_tasks import check_reader
-            check_reader(db, user)
-        result = []
-        for row in db.execute("SELECT *,expires<=now() AS expired FROM proposals WHERE task_id=%s ORDER BY created", (identity,)).fetchall():
-            try:
-                _target_access(db, device, row['before'])
-                mobile_access(db, user, row)
-            except HTTPException as error:
-                if error.status_code != 403:
-                    raise
-                continue
-            result.append(public(row))
-        return result
-
-
-@router.post("/tasks/{identity}/proposals")
 def propose(identity: UUID, body: Proposal, user=Depends(current_user)):
     task = get_task(identity, user)
     access(user, task["data_owner"], True)
@@ -240,11 +212,6 @@ def propose(identity: UUID, body: Proposal, user=Depends(current_user)):
         ).fetchone()
         event(db, task["data_owner"], "proposal.created", {"id": str(row["id"]), "task_id": str(identity)})
     return public(row)
-
-
-@router.post("/proposals/{identity}/approve")
-def approve(identity: UUID, user=Depends(current_user)):
-    return apply(identity, user)
 
 
 def apply(identity, user, generation=None):
@@ -402,68 +369,6 @@ def apply(identity, user, generation=None):
     return public(row)
 
 
-@router.delete("/proposals/{identity}")
-def revoke(identity: UUID, user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        visible = db.execute("SELECT task_id,before FROM proposals WHERE id=%s", (identity,)).fetchone()
-        if not visible:
-            raise HTTPException(404, "Vorschlag nicht gefunden.")
-        device = _task_write(db, visible['task_id'], user)
-        _target_access(db, device, visible['before'])
-        mobile_access(db, user, visible, writing=True)
-        row = db.execute(
-            "UPDATE proposals SET before=jsonb_set(before,'{decision}',jsonb_build_object('action','revoked','at',now())),state='revoked' WHERE id=%s AND task_id=%s AND state='pending' RETURNING data_owner",
-            (identity, visible['task_id']),
-        ).fetchone()
-        if not row:
-            raise HTTPException(409, "Vorschlag bereits abgeschlossen oder nicht freigegeben.")
-        event(db, row["data_owner"], "proposal.revoked", {"id": str(identity)})
-    return {"ok": True}
-
-
-@router.post("/proposals/{identity}/undo")
-def undo(identity: UUID, user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        from .memory_lifecycle import lock
-
-        visible = db.execute("SELECT task_id,data_owner,document_id,before FROM proposals WHERE id=%s", (identity,)).fetchone()
-        if not visible:
-            raise HTTPException(404, "Vorschlag nicht gefunden.")
-        device = _task_write(db, visible['task_id'], user, recovery=True)
-        _target_access(db, device, visible['before'])
-        mobile_access(db, user, visible, writing=True)
-        storage = write_destination(db, user, visible["document_id"])
-        for boundary in sorted({str(storage), str(visible["data_owner"])}):
-            lock(db, boundary)
-        access(user, visible["data_owner"], True)
-        proposal = db.execute("SELECT * FROM proposals WHERE id=%s FOR UPDATE", (identity,)).fetchone()
-        if not proposal or proposal['task_id'] != visible['task_id']:
-            raise HTTPException(409, 'Vorschlag inzwischen geändert. Bitte neu laden.')
-        if proposal["state"] != "applied" or proposal["before"].get("kind") != "note":
-            raise HTTPException(409, "Nur übernommene Notizänderungen können hier rückgängig gemacht werden.")
-        row = db.execute(
-            """UPDATE documents SET title=%s,body=%s,revision=revision+1,updated=now()
-            WHERE id=%s AND data_owner=%s AND kind='note' AND NOT deleted AND revision=%s RETURNING *""",
-            (
-                proposal["before"]["title"],
-                proposal["before"]["body"],
-                proposal["document_id"],
-                storage,
-                proposal["document_revision"] + 1,
-            ),
-        ).fetchone()
-        if not row:
-            raise HTTPException(409, "Notiz inzwischen geändert. Die neuere Fassung bleibt erhalten.")
-        db.execute("UPDATE proposals SET before=jsonb_set(before,'{decision}',jsonb_build_object('action','undone','at',now())),state='undone' WHERE id=%s", (identity,))
-        event(
-            db,
-            storage,
-            "document.changed",
-            {"id": str(row["id"]), "kind": "note", "revision": row["revision"]},
-        )
-    return public(row)
-
-
 def finish(task):
     """Keep the worker hook; native code owns consent, source checks and writes."""
     from .rust_tools import task_context
@@ -473,33 +378,3 @@ def finish(task):
         if 400 <= error.status_code < 500 or error.status_code == 503:
             return None
         raise
-
-
-@router.get('/documents/{identity}/connections')
-def connections(identity: UUID, user=Depends(current_user)):
-    """Resolve explicit Markdown note references, including synced relative notebook paths."""
-    import re
-    import posixpath
-    from urllib.parse import unquote, urlsplit, parse_qs
-    from .content import get_document
-
-    source = get_document(identity, user)
-    paths, ids = [], []
-    for raw in re.findall(r'(?<!!)\[[^\]\n]*\]\(([^)\n]+)\)', source['body'])[:100]:
-        try:
-            url = urlsplit(raw)
-        except ValueError:
-            continue
-        if url.scheme or url.netloc:
-            continue
-        target = parse_qs(url.query).get('document', [''])[0]
-        try:
-            ids.append(UUID(target))
-        except ValueError:
-            if not source.get('note_path') or not url.path or url.path.startswith('/'):
-                continue
-            path = posixpath.normpath(posixpath.join(posixpath.dirname(source['note_path']), unquote(url.path)))
-            if not path.startswith('../') and path.endswith('.md'):
-                paths.append(path)
-    with connection(user['id']) as db:
-        return db.execute("SELECT id,title,revision FROM documents WHERE data_owner=%s AND kind='note' AND NOT deleted AND (id=ANY(%s::uuid[]) OR note_path=ANY(%s::text[])) ORDER BY title,id LIMIT 100", (source['data_owner'], ids, paths)).fetchall()

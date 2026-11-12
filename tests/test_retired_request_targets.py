@@ -5,12 +5,10 @@ from pydantic import ValidationError
 from server.content import Collection, Document, DocumentRequest
 from server.data_ownership import DataOwner
 from server.household import Entry
-from server.knowledge_permissions import Permission
 
 
 @pytest.mark.parametrize('model,valid', [
     (Collection, dict(collection='Notes')),
-    (Permission, dict(collection='Notes',allowed=True,revision=0)),
     (Entry, dict(id=uuid4(),title='Keep')),
 ])
 @pytest.mark.parametrize('key', ['workspace', 'workspace_id', 'data_owner', 'owner_user_id', 'owner_project_id', 'legacy_receipt_owner'])

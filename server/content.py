@@ -1,8 +1,8 @@
 from contextlib import nullcontext
-from typing import Annotated, Literal
+from typing import Literal
 from pathlib import PurePosixPath
 from uuid import UUID, uuid4
-from fastapi import Depends, HTTPException, Query
+from fastapi import Depends, HTTPException
 from pydantic import ConfigDict, Field, field_validator
 from psycopg.types.json import Jsonb
 from .auth import current_user
@@ -117,32 +117,6 @@ class Document(DocumentRequest):
     data_owner: DataOwner
 
 
-def documents(
-    kind: Literal["note", "memory", "project"] = "note",
-    q: str = Query("", max_length=200),
-    user=Depends(current_user),
-    collection: Annotated[str | None, Query(max_length=512)] = None,
-    ai_only: bool = False,
-    memory_category: Literal["fact", "preference", "decision", "solution", "profile", "correction"] | None = None,
-    offset: Annotated[int, Query(ge=0, le=5000)] = 0,
-):
-    q, selected_tags = note_tags.search_terms(q) if kind == 'note' else (q, [])
-    with connection(user["id"]) as db:
-        if selected_tags:
-            with db.cursor(name='tag_search') as cursor:
-                cursor.itersize = 25
-                cursor.execute(
-                    "SELECT *,lumen_data_role(data_owner) IN ('manager','editor') AS can_write FROM documents WHERE kind='note' AND NOT deleted AND (title ILIKE %s OR body ILIKE %s) AND (%s::text IS NULL OR collection=%s) AND (NOT %s OR ai_allowed) ORDER BY updated DESC,id",
-                    ('%' + q + '%', '%' + q + '%', collection, collection, ai_only),
-                )
-                return [public_document(row) for row in note_tags.page(cursor, selected_tags, offset)]
-        rows = db.execute(
-            "SELECT *,lumen_data_role(data_owner) IN ('manager','editor') AS can_write FROM documents WHERE kind=%s AND NOT deleted AND (title ILIKE %s OR body ILIKE %s) AND (%s::text IS NULL OR collection=%s) AND (NOT %s OR ai_allowed) AND (%s::text IS NULL OR (kind='memory' AND (COALESCE(memory_meta->>'kind','fact')=%s OR (%s='profile' AND COALESCE(memory_meta->>'kind','fact') IN ('fact','preference','decision') AND COALESCE(memory_meta->>'scope','global')='global') OR (%s='correction' AND memory_meta->>'correction'='true')))) ORDER BY updated DESC,id LIMIT 100 OFFSET %s",
-            (kind, "%" + q + "%", "%" + q + "%", collection, collection, ai_only, memory_category, memory_category, memory_category, memory_category, offset),
-        ).fetchall()
-        return [public_document(note_tags.annotated(row)) for row in rows]
-
-
 def create_document(body: DocumentRequest, user=Depends(current_user)):
     internal = Document(**body.model_dump(exclude_unset=True), data_owner=personal_owner(user))
     return public_document(store_document(internal, user))
@@ -227,12 +201,3 @@ def delete_document(identity: UUID, revision: int, user=Depends(current_user)):
             {"id": str(identity), "kind": row["kind"], "revision": row["revision"]},
         )
     return {"ok": True}
-
-
-def events(after: int = Query(0, ge=0), user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        # All authorized writers finish before the account cursor advances.
-        for row in db.execute("SELECT data_owner FROM (SELECT lumen_data_destinations() AS data_owner) d ORDER BY lumen_data_key(data_owner)").fetchall():
-            db.execute("SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))", (str(row["data_owner"]),))
-        rows = db.execute("SELECT * FROM events WHERE id>%s ORDER BY id LIMIT 200", (after,)).fetchall()
-    return [{key: value for key, value in row.items() if key not in ("data_owner", "owner_user_id", "owner_project_id")} for row in rows]

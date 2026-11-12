@@ -32,7 +32,10 @@ NATIVE_CODE_CONTENT_PATHS = re.compile(
     r"|/api/documents(/.*)?|/api/note-(collections|templates|drafts/tags|drafts/template)|/api/notes/daily|/bridge/notes(/.*)?"
     r"|/bridge/note-collections|/api/drive/documents/(search|status|retry|settings|export|[^/]+/content)|/api/translate/pdf(/.*)?"
     r"|/api/memory/(preferences|review|learning-status|permissions|search|search-status|search-setup)|/bridge/memories(/.*)?"
-    r"|/api/tasks/[^/]+/sources|/api/search|/api/events"
+    r"|/api/tasks/[^/]+/(sources|proposals)|/api/search|/api/events(/stream)?|/api/mobile/events/stream"
+    r"|/api/knowledge-permissions|/bridge/knowledge-context(/validate)?|/api/proposals/[^/]+(/approve|/undo)?|/api/persona"
+    r"|/api/context/(sources|folders/[^/]+/sources|capability|preview)|/bridge/models|/bridge/context-files/[^/]+"
+    r"|/bridge/context/capability|/api/provider(/models|/setup)?"
 )
 
 

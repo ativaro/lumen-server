@@ -2,72 +2,15 @@
 
 import hashlib
 import json
-from contextlib import contextmanager
 import os
 from pathlib import Path
 import tempfile
 from time import monotonic
 from typing import Literal
 from uuid import UUID
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import HTTPException
 from pydantic import BaseModel, Field
-from .auth import current_user
-from .db import connection
 from .files import open_content
-from .code_app_access import request as code_request,source_access,source_areas,REVISION
-from . import audio_app_access
-
-
-@contextmanager
-def app_request(db, user):
-    if user.get('device_kind') == 'mobile':
-        from .mobile_devices import lock
-        lock(db, user, 'tasks')
-        yield user
-        lock(db, user, 'tasks')
-        return
-    with (audio_app_access.request(db, user) if user.get("desktop_app") == "audio" else code_request(db, user)) as actor:
-        yield actor
-
-
-def mobile_source_access(db, user, ref):
-    if user.get('device_kind') != 'mobile':
-        return
-    from .mobile_devices import lock, file_area
-    if ref['kind'] == 'file':
-        row = db.execute("SELECT purpose,version,lumen_photo_contains(data_owner,folder_id) AS photo FROM files WHERE id=%s AND current AND NOT trashed", (ref['id'],)).fetchone()
-        if not row:
-            raise HTTPException(404, 'Die Kontextdatei ist nicht mehr freigegeben.')
-        with db.transaction():
-            lock(db, user, file_area(row))
-            if row['purpose'] != 'user':
-                from .files import _read_file
-                _read_file(db, UUID(ref['id']), user)
-        if row['version'] != ref['revision']:
-            raise HTTPException(409, 'Die Dateiversion stimmt nicht überein.')
-    else:
-        with db.transaction():
-            lock(db, user, {'note': 'notes', 'conversation': 'tasks'}[ref['kind']])
-
-
-def mobile_source_areas(db, user):
-    from .mobile_devices import lock
-    areas = {'tasks'}
-    for name in ('notes', 'drive', 'photos', 'artifacts'):
-        try:
-            with db.transaction():
-                lock(db, user, name)
-                areas.add(name)
-        except HTTPException as error:
-            if error.status_code != 403:
-                raise
-    return areas
-
-
-def restricted(user):
-    return REVISION in user or audio_app_access.REVISION in user
-
-router = APIRouter(prefix="/api")
 
 
 class ContextRef(BaseModel):
@@ -108,7 +51,6 @@ def ensure_audience(db, storage_ids, destination):
     ).fetchone()
     if denied:
         raise HTTPException(403, "Eine Quelle ist nicht für alle Leser dieses Gesprächs freigegeben. Bitte ein persönliches Gespräch verwenden.")
-
 
 
 def personal_file_audience(db, destination):
@@ -341,31 +283,6 @@ def text(db, refs, *, destination=None, tool_references=False):
     return '\n\n'.join(parts)
 
 
-@router.post("/context/preview")
-def preview(body: ContextRef, offset: int=Query(0,ge=0), user=Depends(current_user)):
-    with connection(user["id"]) as db,app_request(db,user) as user:
-        ref = body.model_dump(mode='json')
-        mobile_source_access(db, user, ref)
-        if restricted(user):
-            source_access(db,user,[],[ref])
-            if body.kind=='file':source_metadata(db,ref,current_user_file=True)
-        value = {**ref, **read(db, ref, offset=offset)}
-        mobile_source_access(db, user, ref)
-        return value
-
-
-
-@router.post('/context/capability')
-def source_capability(body: ContextRef,user=Depends(current_user)):
-    ref=body.model_dump(mode='json')
-    with connection(user['id']) as db,app_request(db,user) as user:
-        mobile_source_access(db, user, ref)
-        if restricted(user):source_access(db,user,[],[ref])
-        value = source_metadata(db,ref,current_user_file=restricted(user))
-        mobile_source_access(db, user, ref)
-        return value
-
-
 def source_metadata(db,ref,*,current_user_file=False):
     if ref['kind']=='file':
         query='SELECT * FROM files WHERE id=%s AND NOT trashed'
@@ -379,37 +296,6 @@ def source_metadata(db,ref,*,current_user_file=False):
     return dict(**ref,title=value['title'],supported=True,readable=None,format=ref['kind'],limits=dict(characters=60000),reason='')
 
 
-@router.get('/context/sources')
-def source_catalog(offset:int=Query(0,ge=0,le=5000),query:str=Query("",max_length=200),kind:Literal["file","note","conversation"]|None=None,user=Depends(current_user)):
-    with connection(user['id']) as db,app_request(db,user) as user:
-        mobile = user.get('device_kind') == 'mobile'
-        areas=mobile_source_areas(db,user) if mobile else audio_app_access.source_areas(db,user) if audio_app_access.REVISION in user else source_areas(db,user)
-        notes=areas is None or ('notes' if mobile else 'memory') in areas
-        drive=areas is None or ('drive' in areas if mobile else {'artifacts','drive'}<=areas)
-        photos=areas is None or ('photos' in areas if mobile else {'artifacts','photos'}<=areas)
-        artifacts=mobile and 'artifacts' in areas
-        rows=db.execute("""SELECT * FROM (
-          SELECT id,title,'note' AS kind,revision,updated FROM documents WHERE %s AND kind='note' AND ai_allowed AND NOT deleted
-          UNION ALL SELECT id,name,'file',version,updated FROM files WHERE current AND NOT trashed
-            AND ((purpose='user' AND CASE WHEN lumen_photo_contains(data_owner,folder_id) THEN %s ELSE %s END)
-                 OR (purpose='task_result' AND %s))
-          UNION ALL SELECT id,title,'conversation',context_revision,updated FROM tasks WHERE kind='assistant' AND state='completed' AND NOT dismissed
-        ) source WHERE (%s::text IS NULL OR kind=%s) AND title ILIKE %s
-          ORDER BY updated DESC,id,kind LIMIT 101 OFFSET %s""",(notes,photos,drive,artifacts,kind,kind,"%"+query.replace("\\","\\\\").replace("%","\\%").replace("_","\\_")+"%",offset)).fetchall()
-        items=[]
-        for row in rows[:100]:
-            ref=dict(id=str(row['id']),kind=row['kind'],revision=row['revision'],mode='reference')
-            try:
-                mobile_source_access(db, user, ref)
-                value = source_metadata(db,ref)
-                mobile_source_access(db, user, ref)
-                items.append(value)
-            except HTTPException as error:
-                if error.status_code not in (403,404):
-                    items.append(dict(**ref,title=row['title'],supported=False,readable=None,format=row['kind'],limits={},reason=str(error.detail)))
-        return dict(items=items,next_offset=offset+100 if len(rows)>100 else None)
-
-
 # Only existing, visible Drive identities; a folder never becomes a ContextRef.
 FOLDER_TREE = """WITH RECURSIVE source_folders AS (
  SELECT id,data_owner,1 AS depth FROM file_folders WHERE id=ANY(%s::uuid[]) AND NOT trashed
@@ -417,20 +303,3 @@ FOLDER_TREE = """WITH RECURSIVE source_folders AS (
  JOIN source_folders parent ON child.parent_id=parent.id AND child.data_owner=parent.data_owner
  WHERE NOT child.trashed AND parent.depth<32
 ) """
-
-
-@router.get('/context/folders/{identity}/sources')
-def folder_sources(identity:UUID,revision:int=Query(ge=1),offset:int=Query(0,ge=0,le=5000),user=Depends(current_user)):
-    with connection(user['id']) as db:
-        folder=db.execute('SELECT id,name,revision FROM file_folders WHERE id=%s AND NOT trashed',(identity,)).fetchone()
-        if not folder:raise HTTPException(404,'Der Drive-Ordner ist nicht mehr freigegeben.')
-        if folder['revision']!=revision:raise HTTPException(409,'Der Drive-Ordner wurde geändert. Bitte erneut auswählen.')
-        rows=db.execute(FOLDER_TREE+"""SELECT DISTINCT f.id,f.name,f.version FROM files f JOIN source_folders d
-          ON f.folder_id=d.id AND f.data_owner=d.data_owner WHERE f.purpose='user' AND f.current AND NOT f.trashed
-          ORDER BY f.name,f.id LIMIT 101 OFFSET %s""",([identity],offset)).fetchall()
-        items=[]
-        for row in rows[:100]:
-            try:items.append(source_metadata(db,dict(id=str(row['id']),kind='file',revision=row['version'],mode='reference')))
-            except HTTPException as error:
-                if error.status_code not in (403,404):raise
-        return dict(folder=folder,items=items,next_offset=offset+100 if len(rows)>100 else None)

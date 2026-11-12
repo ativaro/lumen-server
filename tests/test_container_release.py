@@ -142,7 +142,12 @@ def test_native_routes_reach_gateway(tmp_path, group):
                 ('GET','/api/memory/learning-status'),('POST','/api/memory/permissions'),('GET','/api/memory/search'),
                 ('GET','/api/memory/search-status'),('POST','/api/memory/search-setup'),('GET','/bridge/memories'),
                 ('GET','/bridge/memories/context'),('POST','/bridge/memories/context/validate'),('GET','/bridge/memories/{id}'),
-                ('POST','/bridge/memories/{id}'),('GET','/api/tasks/{id}/sources')]
+                ('POST','/bridge/memories/{id}'),('GET','/api/tasks/{id}/sources'),
+                # code-content: retired Python knowledge permission, proposal and persona handlers.
+                ('GET','/api/knowledge-permissions'),('PUT','/api/knowledge-permissions'),('GET','/bridge/knowledge-context'),
+                ('POST','/bridge/knowledge-context/validate'),('GET','/api/tasks/{id}/proposals'),('POST','/api/tasks/{id}/proposals'),
+                ('POST','/api/proposals/{id}/approve'),('POST','/api/proposals/{id}/undo'),('DELETE','/api/proposals/{id}'),
+                ('GET','/api/persona'),('PUT','/api/persona')]
     else:
         if group=='projects':
             # Retired Python registrations no longer appear in the inventory; the gateway still owns them.
@@ -165,7 +170,11 @@ def test_native_routes_reach_gateway(tmp_path, group):
             routes += [('GET','/api/source-options'),('GET','/api/sources'),('POST','/api/sources'),('DELETE','/api/sources/{i}'),
                        ('GET','/api/sources/{i}/browse'),('GET','/api/sources/{i}/content')]
         if group=='conversations':  # code-content: retired Python conversation residuals.
-            routes += [('GET','/api/events')]
+            routes += [('GET','/api/events'),('GET','/api/events/stream'),('GET','/api/mobile/events/stream'),('GET','/api/provider'),
+                       ('POST','/api/provider'),('GET','/api/provider/models'),('POST','/api/provider/models'),('POST','/api/provider/setup'),
+                       ('GET','/bridge/models'),('POST','/bridge/context-files/{id}'),('POST','/bridge/context/capability'),
+                       ('GET','/api/context/sources'),('GET','/api/context/folders/{id}/sources'),('POST','/api/context/capability'),
+                       ('POST','/api/context/preview')]
         assert len(routes)>=(64 if group=='projects' else 35)
     if group=='inbox-read':
         routes += [('GET','/api/inbox/rules'),('GET','/api/inbox/rules/{id}'),('POST','/api/inbox/rules'),('GET','/api/inbox/rule-templates'),
