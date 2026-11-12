@@ -5,14 +5,16 @@ import pytest
 
 from server.db import connection
 from test_inbox import setup
-from test_inbox_chat import mail
+from test_inbox_chat import native_mail
+from test_rust_mail_folders import imap_server as imap_server
 from test_rust_api import auth, rust_server as rust_server
 from test_rust_calendar_remote import calendar_account as calendar_account
 from test_calendar import dav_server as dav_server
 
 
+@pytest.mark.parametrize("imap_server", ["ssl"], indirect=True)
 @pytest.mark.parametrize("area", ["contacts", "accounts", "drafts", "mail", "calendar"])
-def test_native_inbox_cancel_fences_removed_original(rust_server, monkeypatch, tmp_path, area):
+def test_native_inbox_cancel_fences_removed_original(imap_server, rust_server, monkeypatch, tmp_path, area):
     owner, user, account = setup(monkeypatch, tmp_path)
     scope = {"area":area}
     if area == "contacts":
@@ -27,7 +29,7 @@ def test_native_inbox_cancel_fences_removed_original(rust_server, monkeypatch, t
         assert owner.post('/api/inbox/drafts', json={"id":identity,"account_id":account['id'],"recipients":[],"subject":"Original","body":"Draft content"}).status_code == 200
         sql = 'DELETE FROM mail_drafts WHERE id=%s'
     elif area == "mail":
-        identity = mail(owner, account, monkeypatch)['reference_id']
+        identity = native_mail(imap_server, owner, account)['reference_id']
         sql = 'DELETE FROM inbox_message_states WHERE id=%s'
     else:
         from test_calendar_sharing import event_body

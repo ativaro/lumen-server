@@ -143,9 +143,9 @@
  handle @native_inbox_delete {
   reverse_proxy lumen-proxy-api:8090
  }
- # inbox-calendar: admin mail target writes and explicit mail analyses (all methods).
+ # inbox-calendar: admin mail target writes, explicit mail analyses and the Inbox chat (all methods).
  @native_inbox_calendar {
-  path_regexp native_inbox_calendar ^(/api/inbox/targets(/[^/]+)?|/api/inbox/messages/[^/]+/analyses)$
+  path_regexp native_inbox_calendar ^(/api/inbox/targets(/[^/]+)?|/api/inbox/messages/[^/]+/analyses|/api/inbox/chat(/tools|/[^/]+/(save|undo))?)$
  }
  handle @native_inbox_calendar {
   reverse_proxy lumen-proxy-api:8090

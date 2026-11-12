@@ -66,6 +66,7 @@ pub mod file_write;
 mod inbox_accounts;
 // inbox-calendar
 mod inbox_calendar;
+mod inbox_chat;
 mod inbox_attachment_upload;
 mod inbox_attachments;
 mod inbox_contact_provider;

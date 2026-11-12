@@ -112,8 +112,8 @@ def native_presence_routes(monkeypatch, request):
             or inbox_rules.fullmatch(path)
             or projects.fullmatch(path) and method.upper() != "OPTIONS"
             or method.upper() in code and code[method.upper()].fullmatch(path)
-            # inbox-calendar: retired Python Inbox/Calendar handlers. The Inbox chat stays on Python.
-            or path.startswith(("/api/inbox/", "/api/calendar/")) and not path.startswith("/api/inbox/chat")
+            # inbox-calendar: retired Python Inbox/Calendar handlers.
+            or path.startswith(("/api/inbox/", "/api/calendar/"))
             and method.upper() != "OPTIONS"
         )
         if native_path and python_mail.fullmatch(path) and transport() != faked:

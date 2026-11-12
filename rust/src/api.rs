@@ -945,6 +945,24 @@ pub fn router(database: Database) -> Router {
                 .post(crate::inbox_calendar::analyze)
                 .head(not_allowed),
         )
+        .route(
+            "/api/inbox/chat",
+            get(crate::inbox_chat::latest)
+                .post(crate::inbox_chat::send)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/inbox/chat/tools",
+            get(crate::inbox_chat::tools).head(not_allowed),
+        )
+        .route(
+            "/api/inbox/chat/{identity}/save",
+            axum::routing::post(crate::inbox_chat::save),
+        )
+        .route(
+            "/api/inbox/chat/{identity}/undo",
+            axum::routing::post(crate::inbox_chat::undo),
+        )
         // inbox-calendar end
         .route(
             "/api/inbox/accounts",
