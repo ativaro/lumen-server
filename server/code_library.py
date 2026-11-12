@@ -357,11 +357,6 @@ class Run(BaseModel):
     idempotency_key: str = Field(min_length=1, max_length=80)
 
 
-@router.post('/{identity}/runs')
-def run(identity: UUID, body: Run, user=Depends(current_user)):
-    from .code_app_access import request as app_request
-    with connection(user['id']) as db, app_request(db,user) as user:
-        return run_entry(db, identity, body, user)
 
 
 def run_entry(db, identity, body, user):

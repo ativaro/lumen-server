@@ -4,7 +4,6 @@ from uuid import uuid4
 import pytest
 from psycopg.types.json import Jsonb
 from server.db import connection
-from server.code_goal import parse as recommendation, proposal
 from test_auth import account
 from test_code_block_v3 import node, plan
 
@@ -134,8 +133,12 @@ def test_apps_require_reviewed_native_project_publication():
 
 
 def test_goal_catalogue_recommends_routines_and_rejects_new_apps():
+    client, _ = account()
     value = dict(kind='routine', title='Morning', prompt='Summarize selected text', reason='Repeatable steps', checks=['Summary appears'])
-    assert recommendation(json.dumps(value)) == value
-    assert 'tool|routine|automation|code' in proposal('A morning routine')
-    with pytest.raises(ValueError):
-        recommendation(json.dumps({**value, 'kind': 'app'}))
+    task = client.post('/api/code-library/creation-plan', json={'goal': 'A morning routine', 'idempotency_key': uuid4().hex}).json()
+    assert 'tool|routine|automation|code' in task['prompt']
+    for answer, status in ((value, 200), ({**value, 'kind': 'app'}, 422)):
+        with connection() as db:
+            db.execute("UPDATE tasks SET state='completed',result=%s WHERE id=%s", (json.dumps(answer), task['id']))
+        response = client.get('/api/code-library/creation-plan/' + task['id'])
+        assert response.status_code == status and (status != 200 or response.json() == value)

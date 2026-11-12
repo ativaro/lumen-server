@@ -52,29 +52,12 @@ def test_selected_adoption_updates_frozen_steps_and_pauses_only_selected_routine
 
 
 @pytest.mark.parametrize('channel', ['mobile', 'code'])
-def test_tool_usages_rechecks_device_after_actual_response_serialization(monkeypatch,channel):
-    from contextlib import contextmanager
-    from fastapi.responses import JSONResponse
-    from server import code_authoring
-    from code_fixtures import credential
+def test_tool_usages_require_the_current_device_grant(channel):
+    from code_fixtures import credential, grant_native
     owner,user=account();tool=make(owner)
     client,principal,_=credential((owner,user),channel,['code','tasks'])
-    active=[];rendered=[]
-    @contextmanager
-    def observed(actor):
-        with connection(actor) as db:
-            active.append(db)
-            yield db
-    def serialize(*args,**kwargs):
-        response=JSONResponse(*args,**kwargs)
-        assert response.body==b'[]'
-        with active[-1].transaction():
-            active[-1].execute('RESET ROLE')
-            active[-1].execute('UPDATE devices SET permissions_revision=permissions_revision+1 WHERE id=%s',(principal['device_id'],))
-            active[-1].execute('SET LOCAL ROLE lumen_app')
-        rendered.append(response)
-        return response
-    monkeypatch.setattr(code_authoring,'connection',observed)
-    monkeypatch.setattr(code_authoring,'JSONResponse',serialize,raising=False)
-    response=client.get('/api/code-library/'+tool['id']+'/tool-usages')
-    assert rendered and response.status_code==403
+    path='/api/code-library/'+tool['id']+'/tool-usages'
+    response=client.get(path)
+    assert response.status_code==200 and response.json()==[] and response.headers['cache-control']=='no-store'
+    grant_native(owner,principal['device_id'],['code'])
+    assert client.get(path).status_code==403

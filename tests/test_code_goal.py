@@ -3,7 +3,6 @@ from uuid import uuid4
 import pytest
 from test_auth import account
 from server.db import connection
-from server.code_goal import parse, proposal
 
 pytestmark = pytest.mark.usefixtures("isolated_database")
 
@@ -47,6 +46,7 @@ def test_private_idempotent_tools_free_goal_proposal():
 
 
 def test_goal_contract_rejects_extra_fields_and_empty_values():
+    client, _ = account()
     value = dict(
         kind="routine",
         title="Routine",
@@ -54,8 +54,13 @@ def test_goal_contract_rejects_extra_fields_and_empty_values():
         reason="Wiederkehrende Schritte",
         checks=["Ergebnis sichtbar"],
     )
-    assert parse(json.dumps(value)) == value
-    assert "ZIEL" in proposal("A goal")
-    for change in ({"checks": []}, {"prompt": None}, {"grant": "all"}, {"title": "x" * 161}, {"kind": {}}):
-        with pytest.raises(ValueError):
-            parse(json.dumps({**value, **change}))
+    task = client.post("/api/code-library/creation-plan", json={"goal": "A goal", "idempotency_key": uuid4().hex}).json()
+    assert "ZIEL" in task["prompt"]
+    url = "/api/code-library/creation-plan/" + task["id"]
+    for change, status in (({}, 200), ({"checks": []}, 422), ({"prompt": None}, 422), ({"grant": "all"}, 422),
+                           ({"title": "x" * 161}, 422), ({"kind": {}}, 422)):
+        with connection() as db:
+            db.execute("UPDATE tasks SET state='completed',result=%s WHERE id=%s", (json.dumps({**value, **change}), task["id"]))
+        response = client.get(url)
+        assert response.status_code == status, change
+        assert status != 200 or response.json() == value

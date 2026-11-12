@@ -54,7 +54,6 @@ from .vault_sync import router as vault_sync_router, browser as vault_browser_ro
 from .vault_catalogue import router as vault_catalogue_router
 from .vault_remote_unlock import router as vault_remote_unlock_router
 from .code_library import router as code_library_router
-from .code_authoring import router as code_authoring_router
 from .code_runtime_api import router as code_runtime_router, bridge as code_runtime_bridge
 from .code_preview_api import router as code_preview_router
 from .code_browser_preview import router as code_browser_preview_router
@@ -256,7 +255,6 @@ app.include_router(vault_catalogue_router)
 app.include_router(vault_remote_unlock_router)
 app.include_router(vault_shared_router)
 app.include_router(code_event_router)
-app.include_router(code_authoring_router)
 app.include_router(code_library_router)
 app.include_router(code_native_results_router)
 app.include_router(code_native_results_bridge)

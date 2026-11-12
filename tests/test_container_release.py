@@ -112,7 +112,9 @@ def test_native_routes_reach_gateway(tmp_path, group):
         routes=[('GET','/api/code-library'),('GET','/api/code-library/capabilities'),('GET','/api/code-library/{id}'),
                 ('GET','/api/code-library/{id}/template'),('GET','/api/code-library/{id}/versions'),('GET','/api/code-library/{id}/versions/{v}'),
                 ('POST','/api/code-library/clock-preview'),('POST','/api/code-library/service-inputs/{id}'),
-                ('DELETE','/api/code-library/service-inputs/{id}/events'),('POST','/api/code-library/service-events/{id}')]
+                ('DELETE','/api/code-library/service-inputs/{id}/events'),('POST','/api/code-library/service-events/{id}'),
+                ('POST','/api/code-library/creation-plan'),('GET','/api/code-library/creation-plan/{id}'),('POST','/api/code-library/{id}/tool-test'),
+                ('GET','/api/code-library/{id}/tool-usages'),('POST','/api/code-library/{id}/runs')]
     else:
         assert len(routes)>=(70 if group=='projects' else 35)
     if group=='conversations':
