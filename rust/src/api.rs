@@ -1856,6 +1856,8 @@ pub fn router(database: Database) -> Router {
         .route("/bridge/backup-recovery/{identity}/status", axum::routing::post(crate::backups_admin::recovery_status))
         .route("/backup/{device}/", axum::routing::any(crate::backups_admin::repository_root).layer(axum::extract::DefaultBodyLimit::disable()))
         .route("/backup/{device}/{*path}", axum::routing::any(crate::backups_admin::repository).layer(axum::extract::DefaultBodyLimit::disable()))
+        .route("/api/system", get(crate::backups_admin::system).head(not_allowed))
+        .route("/api/installation", get(crate::backups_admin::installation).put(crate::backups_admin::advance).head(not_allowed))
         // end backups-admin
         .layer(middleware::from_fn(boundaries))
         .with_state(database)

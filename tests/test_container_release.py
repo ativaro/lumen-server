@@ -129,7 +129,7 @@ def test_native_routes_reach_gateway(tmp_path, group):
                 ('POST','/api/backups/{id}/recovery'),('POST','/bridge/backup-catalogue'),('POST','/bridge/backup-status'),
                 ('GET','/bridge/backup-targets'),('POST','/bridge/backup-recovery/{id}/catalogue'),
                 ('POST','/bridge/backup-recovery/{id}/status'),('GET','/backup/{id}/config'),('POST','/backup/{id}/'),
-                ('DELETE','/backup/{id}/locks/{l}')]
+                ('DELETE','/backup/{id}/locks/{l}'),('GET','/api/system'),('GET','/api/installation'),('PUT','/api/installation')]
     # end backups-admin
     else:
         if group=='projects':

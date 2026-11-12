@@ -27,6 +27,9 @@ use crate::{
     file_storage::{Location, Object, UNAVAILABLE, config, local_target, s3_target},
 };
 
+mod admin;
+pub(crate) use admin::{advance, installation, system};
+
 const KINDS: [&str; 5] = ["data", "index", "keys", "locks", "snapshots"];
 const LIMIT: ApiError = ApiError(
     StatusCode::PAYLOAD_TOO_LARGE,

@@ -64,7 +64,6 @@ from .code_event_api import router as code_event_router
 from .mcp import transport, PairedMCP
 from .security import router as security_router
 from .pairing import router as pairing_router
-from .system import router as system_router
 from .events import router as events_router
 from .proposals import router as proposals_router
 from .desktop_actions import router as desktop_actions_router
@@ -96,7 +95,6 @@ from .memory_sync import router as memory_sync_router
 from .memory_events import router as memory_events_router
 from .memory_preferences import router as memory_preferences_router
 from .memory_sources import router as memory_sources_router
-from .installation import router as installation_router
 from .calendar_accounts import router as calendar_accounts_router
 from .calendar_shared import router as shared_calendar_router
 from .calendar_series import router as calendar_series_router
@@ -211,7 +209,6 @@ app.add_middleware(RequestTelemetry)
 
 app.include_router(skill_catalog_router)
 app.include_router(engine_extensions_router)
-app.include_router(installation_router)
 app.include_router(auth_router)
 app.include_router(mobile_renewal_router)
 app.include_router(mobile_login_router)
@@ -260,7 +257,6 @@ app.include_router(security_router)
 app.include_router(pairing_router)
 
 
-app.include_router(system_router)
 app.include_router(events_router)
 
 

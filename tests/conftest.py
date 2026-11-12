@@ -56,6 +56,7 @@ def native_presence_routes(monkeypatch, request):
             or method.upper() in code and code[method.upper()].fullmatch(path)
             # backups-admin
             or path.startswith(("/api/backups/", "/bridge/backup-", "/backup/"))
+            or path in ("/api/system", "/api/installation")
         )
         if not native_path:
             return original(client, method, url, **kwargs)
