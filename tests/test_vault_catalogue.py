@@ -12,13 +12,14 @@ ORIGIN = "https://vault-fixture.example"
 SECRET = "synthetic-vault-only-secret-12345"
 
 
-def setup(monkeypatch):
-    monkeypatch.setenv("LUMEN_SERVICE_ORIGINS", ORIGIN)
+def setup(monkeypatch, origin=ORIGIN):
+    # Set before the first native request: the native owner reads deployment origins at start.
+    monkeypatch.setenv("LUMEN_SERVICE_ORIGINS", origin)
     client, user = account()
     version = str(uuid4())
     blob = bytes.fromhex("03d9a29a67fb4bb501000400") + b"fixture"
     client.post("/api/vault/personal/versions/" + version, content=blob).raise_for_status()
-    entry = dict(id=str(uuid4()), title="Synthetic API", kind="token", origin=ORIGIN)
+    entry = dict(id=str(uuid4()), title="Synthetic API", kind="token", origin=origin)
     body = dict(scope="personal", version_id=version, entries=[entry])
     client.put("/api/vault/assistant/catalogue", json=body).raise_for_status()
     return client, user, body, entry

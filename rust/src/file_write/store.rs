@@ -248,7 +248,12 @@ fn valid_key(key: &str) -> bool {
     uuid::Uuid::parse_str(key).is_ok()
         // backups-admin: restic repository objects of one owner device.
         || crate::backups_admin::object_key(key)
-        || ["inbox-attachment-", "inbox-edit-", "inbox-"]
+        // vault: explicit verified migration keeps its established `vault-migrate-<uuid>` keys.
+        || key
+            .strip_prefix("vault-migrate-")
+            .and_then(|id| uuid::Uuid::parse_str(id).ok())
+            .is_some_and(|id| key == format!("vault-migrate-{id}"))
+        || ["inbox-attachment-", "inbox-edit-", "inbox-", "vault-"]
             .iter()
             .any(|prefix| {
                 key.strip_prefix(prefix).is_some_and(|id| {
@@ -437,6 +442,10 @@ mod key_tests {
         ));
         assert!(valid_key("inbox-72c6193ca9534082b6de93c6548f8338"));
         assert!(valid_key("inbox-edit-72c6193ca9534082b6de93c6548f8338"));
+        assert!(valid_key("vault-72c6193ca9534082b6de93c6548f8338"));
+        assert!(valid_key(
+            "vault-migrate-72c6193c-a953-4082-b6de-93c6548f8338"
+        ));
         for key in [
             "inbox-attachment-",
             "inbox-attachment-../private",
@@ -445,6 +454,9 @@ mod key_tests {
             "inbox-../private",
             "inbox-edit-72c6193c-a953-4082-b6de-93c6548f8338",
             "inbox-72c6193ca9534082b6de93c6548f8338/extra",
+            "vault-../private",
+            "vault-migrate-72C6193C-A953-4082-B6DE-93C6548F8338",
+            "vault-migrate-72c6193ca9534082b6de93c6548f8338",
         ] {
             assert!(!valid_key(key), "{key}");
         }

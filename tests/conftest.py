@@ -111,6 +111,8 @@ def native_presence_routes(monkeypatch, request):
     inbox_rules = re.compile(r"/api/inbox/(rules(/[^/]+)?|rule-templates|task-templates|task-automations|tasks/[^/]+/automation)")
     projects = re.compile(r"/api/project-collections/[^/]+/tasks(/.*)?")
     services = re.compile(r"^/api/services(/origins|/calls(/[a-fA-F0-9-]+/(approve|decline))?|/[a-fA-F0-9-]+(/unlock|/calls)?)?$")
+    # vault: every Vault route except consent execution (POST .../approve) has the native owner.
+    vault = re.compile(r"/(bridge/vault(/.*)?|api/vault/(personal/versions|shared|unlock-requests|storage)(/.*)?|api/vault/assistant/(catalogue|requests(/[^/]+(/decline)?)?))")
 
     def route(client, method, url, **kwargs):
         nonlocal native
@@ -122,6 +124,7 @@ def native_presence_routes(monkeypatch, request):
             or services.fullmatch(path)
             or path.startswith("/bridge/tasks/") and "/approvals" in path
             or inbox_rules.fullmatch(path)
+            or vault.fullmatch(path)
             or projects.fullmatch(path) and method.upper() != "OPTIONS"
             or method.upper() in code and code[method.upper()].fullmatch(path)
             # browsers: R20e native browser sessions and paired-desktop browser hosts.
@@ -241,7 +244,6 @@ def vault_storage(monkeypatch, tmp_path):
         )
     # Contract tests use a tiny temporary folder, not a physical extra disk.
     monkeypatch.setattr(storage, "dedicated", lambda row: row)
-    monkeypatch.setattr("server.vault_storage.dedicated", lambda row: row)
     yield identity
     with connection() as db:
         if old:

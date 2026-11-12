@@ -224,6 +224,10 @@ pub mod tool;
 mod tool_contract;
 pub mod translate;
 mod vault_catalogue;
+// vault: native Vault and storage APIs
+mod vault_shared;
+mod vault_sync;
+mod vault_unlock;
 
 mod project_item_edit;
 

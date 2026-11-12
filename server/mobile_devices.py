@@ -208,17 +208,7 @@ def authorize(request, user):
         required = file_area(row)
     elif path in ('/api/photos','/api/photos/settings','/api/photos/albums','/api/photos/thumbnails','/api/photos/{identity}/{kind}') and method == 'GET':
         required = 'photos'
-    elif path in {
-        '/api/vault/unlock-requests', '/api/vault/unlock-requests/{identity}/approve',
-        '/api/vault/unlock-requests/{identity}/decline',
-        '/api/vault/personal/versions', '/api/vault/personal/versions/{identity}',
-        '/api/vault/personal/versions/{identity}/content', '/api/vault/shared',
-        '/api/vault/shared/{identity}/members', '/api/vault/shared/{identity}/versions',
-        '/api/vault/shared/{identity}/versions/{version}', '/api/vault/shared/{identity}/versions/{version}/content',
-        '/api/vault/assistant/catalogue', '/api/vault/assistant/requests',
-        '/api/vault/assistant/requests/{identity}', '/api/vault/assistant/requests/{identity}/approve',
-        '/api/vault/assistant/requests/{identity}/decline',
-    } or (method, path) == ('GET','/api/vault/storage'):
+    elif path == '/api/vault/assistant/requests/{identity}/approve':
         required = 'vault_sync'
     elif (method, path) in {('GET','/api/conversations'),('GET','/api/conversations/{identity}'),('GET','/api/tasks/{identity}/history'),('POST','/api/tasks')}:
         required = 'tasks'

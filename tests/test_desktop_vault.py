@@ -1,11 +1,11 @@
 """Paired Vault windows transport encrypted versions; grants never unlock a vault."""
 from contextlib import contextmanager
 from types import SimpleNamespace
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
-from server import storage, vault_catalogue, vault_shared, vault_storage, vault_sync
+from server import storage, vault_catalogue
 from server.db import connection
 from test_auth import account
 from test_desktop_app_scopes import app_ticket
@@ -146,19 +146,26 @@ def test_captured_actor_cannot_bypass_live_read_or_write_fence(vault, monkeypatc
             db.execute('UPDATE devices SET permissions_revision=permissions_revision+1 WHERE id=%s', (actor['device_id'],))
         else:
             db.execute('UPDATE devices SET revoked=true WHERE id=%s', (actor['device_id'],))
-    operations = [
-        lambda: vault_sync.list_versions(actor), lambda: vault_sync.get_version(UUID(body['version_id']), actor),
-        lambda: vault_storage.status(actor), lambda: vault_sync.delete_version(UUID(body['version_id']), actor),
-        lambda: vault_shared.vaults(actor), lambda: vault_shared.create(vault_shared.NewVault(title='Denied'), actor),
-        lambda: vault_shared.members(UUID(shared['id']), actor),
-        lambda: vault_shared.add_member(UUID(shared['id']), vault_shared.Member(email='other@test.invalid'), actor),
-        lambda: vault_shared.versions(UUID(shared['id']), actor),
-        lambda: vault_shared.remove(UUID(shared['id']), uuid4(), actor),
-        lambda: vault_catalogue.catalogues(actor), lambda: vault_catalogue.publish(vault_catalogue.Catalogue(**body), actor),
-        lambda: vault_catalogue.remove('personal', actor), lambda: vault_catalogue.requests(actor),
-        lambda: vault_catalogue.decline(pending['id'], actor),
+    # The native owner re-proves the live session on every request; nothing captured is reused.
+    version, vault_id = body['version_id'], shared['id']
+    requests = [
+        ('GET', '/api/vault/personal/versions', None), ('GET', '/api/vault/personal/versions/' + version + '/content', None),
+        ('GET', '/api/vault/storage', None), ('DELETE', '/api/vault/personal/versions/' + version, None),
+        ('POST', '/api/vault/personal/versions/' + str(uuid4()), BLOB),
+        ('GET', '/api/vault/shared', None), ('POST', '/api/vault/shared', {'title': 'Denied'}),
+        ('GET', '/api/vault/shared/' + vault_id + '/members', None),
+        ('POST', '/api/vault/shared/' + vault_id + '/members', {'email': 'other@test.invalid'}),
+        ('GET', '/api/vault/shared/' + vault_id + '/versions', None),
+        ('DELETE', '/api/vault/shared/' + vault_id + '/versions/' + str(uuid4()), None),
+        ('GET', '/api/vault/assistant/catalogue', None), ('PUT', '/api/vault/assistant/catalogue', body),
+        ('DELETE', '/api/vault/assistant/catalogue?scope=personal', None), ('GET', '/api/vault/assistant/requests', None),
+        ('POST', '/api/vault/assistant/requests/' + str(pending['id']) + '/decline', None),
+        ('POST', '/api/vault/unlock-requests', {'id': str(uuid4()), 'version_id': version, 'public_key': 'AAAA'}),
     ]
-    for operation in operations:
+    for method, path, payload in requests:
+        kwargs = {'content': payload} if isinstance(payload, bytes) else {'json': payload} if payload else {}
+        assert vault.client.request(method, path, **kwargs).status_code in (401, 403), (method, path)
+    for operation in (lambda: vault_catalogue.catalogues(actor), lambda: vault_catalogue.requests(actor)):
         with pytest.raises(HTTPException) as error:
             operation()
         assert error.value.status_code == 403
@@ -170,28 +177,25 @@ def test_captured_actor_cannot_bypass_live_read_or_write_fence(vault, monkeypatc
 
 
 @pytest.mark.parametrize('shared', [False, True])
-def test_expiry_during_object_put_cannot_publish_and_leaves_gc_marker(vault, monkeypatch, shared):
+def test_expiry_during_transfer_cannot_publish_or_write_objects(vault, shared):
+    import time
     route = '/api/vault/personal/versions/' + str(uuid4())
     if shared:
         item = vault.client.post('/api/vault/shared', json={'title': 'Synthetic shared'}).json()
         route = '/api/vault/shared/' + item['id'] + '/versions/' + str(uuid4()) + '?epoch=1'
     with connection() as db:
         db.execute("UPDATE sessions SET expires=clock_timestamp()+interval '2 seconds' WHERE csrf=%s", (vault.client.headers['X-Lumen-CSRF'],))
-    original = storage.Objects.put
-    def delayed(store, key, source):
-        original(store, key, source)
-        from threading import Event
-        Event().wait(2.1)
-    monkeypatch.setattr(storage.Objects, 'put', delayed)
-    assert vault.client.post(route, content=BLOB).status_code == 403
+
+    def slow():
+        yield BLOB[:12]
+        time.sleep(2.2)
+        yield BLOB[12:]
+    assert vault.client.post(route, content=slow()).status_code == 403
     with connection() as db:
         assert not db.execute('SELECT 1 FROM vault_versions').fetchone()
         assert not db.execute('SELECT 1 FROM shared_vault_versions').fetchone()
-        assert db.execute('SELECT count(*) n FROM storage_gc').fetchone()['n'] == 1
-        assert db.execute('SELECT count(*) n FROM storage_objects').fetchone()['n'] == 1
-    storage.collect_deleted()
-    with connection() as db:
-        assert not db.execute('SELECT 1 FROM storage_objects').fetchone()
+        assert db.execute('SELECT count(*) n FROM storage_gc').fetchone()['n'] == 0
+        assert db.execute('SELECT count(*) n FROM storage_objects').fetchone()['n'] == 0  # isolated database
 
 
 def test_expiry_between_confirmation_and_external_send_prevents_dispatch(vault, monkeypatch):

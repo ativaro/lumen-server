@@ -82,7 +82,7 @@ def test_native_backend_package_resolves_with_private_shared_scratch(tmp_path,mo
 
 
 @pytest.mark.skipif(not __import__('os').getenv('LUMEN_CADDY_TEST_IMAGE'),reason='Explicit pinned gateway image required')
-@pytest.mark.parametrize("group", ["projects", "conversations", "inbox-read", "contacts-tasks", "code-library", "browsers", "backups-admin", "assistant-tools"])
+@pytest.mark.parametrize("group", ["projects", "conversations", "inbox-read", "contacts-tasks", "code-library", "browsers", "backups-admin", "assistant-tools", "vault"])
 def test_native_routes_reach_gateway(tmp_path, group):
     import asyncio
     import os
@@ -108,6 +108,19 @@ def test_native_routes_reach_gateway(tmp_path, group):
     elif group=='contacts-tasks':
         routes += [('POST','/api/inbox/tasks/{identity}/automation')]  # Python handler retired in R20.
         assert len(routes)==18
+    elif group=='vault':
+        # vault: R22 native owner; only one-use consent execution stays on Python.
+        routes=[('GET','/bridge/vault'),('POST','/bridge/vault/{id}'),('DELETE','/bridge/vault/{id}'),('GET','/bridge/vault/{id}/content'),
+                ('GET','/api/vault/personal/versions'),('POST','/api/vault/personal/versions/{id}'),('DELETE','/api/vault/personal/versions/{id}'),
+                ('GET','/api/vault/personal/versions/{id}/content'),('GET','/api/vault/shared'),('POST','/api/vault/shared'),
+                ('GET','/api/vault/shared/{id}/members'),('POST','/api/vault/shared/{id}/members'),('GET','/api/vault/shared/{id}/versions'),
+                ('POST','/api/vault/shared/{id}/versions/{v}'),('DELETE','/api/vault/shared/{id}/versions/{v}'),
+                ('GET','/api/vault/shared/{id}/versions/{v}/content'),('GET','/api/vault/unlock-requests'),('POST','/api/vault/unlock-requests'),
+                ('GET','/api/vault/unlock-requests/{id}'),('POST','/api/vault/unlock-requests/{id}/approve'),('POST','/api/vault/unlock-requests/{id}/consume'),
+                ('POST','/api/vault/unlock-requests/{id}/decline'),('POST','/api/vault/unlock-requests/{id}/cancel'),('GET','/api/vault/storage'),
+                ('GET','/api/vault/storage/migration'),('POST','/api/vault/storage/migrate/personal/{id}'),('GET','/api/vault/assistant/catalogue'),
+                ('PUT','/api/vault/assistant/catalogue'),('DELETE','/api/vault/assistant/catalogue'),('GET','/api/vault/assistant/requests'),
+                ('GET','/api/vault/assistant/requests/{id}'),('POST','/api/vault/assistant/requests/{id}/decline')]
     elif group=='code-library':
         # R20a native owner; later Code stages and the runtime stream stay on Python.
         routes=[('GET','/api/code-library'),('GET','/api/code-library/capabilities'),('GET','/api/code-library/{id}'),
@@ -213,6 +226,8 @@ def test_native_routes_reach_gateway(tmp_path, group):
                                     ('PUT','/api/services/mcp/{id}/projects'),('PUT','/api/services/mcp/{id}/code'),('PUT','/api/services/mcp/{id}/routines')]:
                     path=re.sub(r'\{[^}]+\}',str(uuid4()),path)
                     assert client.request(method,path).text=='native',(method,path)
+                if group=='vault':
+                    assert client.post('/api/vault/assistant/requests/'+str(uuid4())+'/approve').text=='python'
                 if group=='code-library':
                     for method,path in [('GET','/api/code-library/event-catalog'),('GET','/api/code-library/event-sources'),
                                         ('POST','/api/code-library/{id}/runtime/turns'),('GET','/api/code-library/{id}/runtime/models'),

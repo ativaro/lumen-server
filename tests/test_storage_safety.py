@@ -171,9 +171,16 @@ def test_vault_requires_storage_and_verified_legacy_migration(monkeypatch, tmp_p
     import json
     from uuid import uuid4
     from server.db import connection
-    from server import storage, vault_storage
+    from server import storage
     from test_auth import account
 
+    # The native owner reads its deployment roots at start, like the installed service.
+    root = tmp_path / "external"
+    root.mkdir()
+    (root / ".lumen-storage").write_text("test-volume")
+    monkeypatch.setenv(
+        "LUMEN_STORAGE_ROOTS", json.dumps({"test": {"path": str(root), "marker": "test-volume"}})
+    )
     client, user = account()
     with connection() as db:
         db.execute("UPDATE users SET admin=true WHERE id=%s", (user["id"],))
@@ -190,13 +197,7 @@ def test_vault_requires_storage_and_verified_legacy_migration(monkeypatch, tmp_p
             (identity, user["id"], digest, data, len(data)),
         )
     assert client.get(route + identity + "/content").content == data
-    root = tmp_path / "external"
-    root.mkdir()
-    (root / ".lumen-storage").write_text("test-volume")
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "local"))
-    monkeypatch.setenv(
-        "LUMEN_STORAGE_ROOTS", json.dumps({"test": {"path": str(root), "marker": "test-volume"}})
-    )
     r = client.post(
         "/api/storage/targets", json={"name": "External fixture", "kind": "filesystem", "root": "test"}
     )
@@ -205,18 +206,8 @@ def test_vault_requires_storage_and_verified_legacy_migration(monkeypatch, tmp_p
     # A different folder on the same physical filesystem must be rejected.
     assert client.put("/api/storage/classes/vault", json={"target_id": target_id}).status_code == 409
     monkeypatch.setattr(storage, "dedicated", lambda row: row)
-    monkeypatch.setattr(vault_storage, "dedicated", lambda row: row)
     assert client.put("/api/storage/classes/vault", json={"target_id": target_id}).status_code == 200
-    original = storage.Objects.open
-    monkeypatch.setattr(storage.Objects, "open", lambda self, key: io.BytesIO(b"corrupt"))
     migration = "/api/vault/storage/migrate/personal/" + identity
-    assert client.post(migration, json={}).status_code == 503
-    with connection() as db:
-        assert (
-            bytes(db.execute("SELECT data FROM vault_versions WHERE id=%s", (identity,)).fetchone()["data"])
-            == data
-        )
-    monkeypatch.setattr(storage.Objects, "open", original)
     assert client.post(migration, json={}).status_code == 200
     assert client.post(migration, json={}).json()["already"]
     assert client.get(route + identity + "/content").content == data

@@ -15,7 +15,6 @@ from .request_telemetry import RequestTelemetry
 from .note_collections_sync import router as note_collections_router
 from .storage import router as storage_router, prepare_clients as prepare_storage_clients
 from .storage_assistant import router as storage_assistant_router
-from .vault_storage import router as vault_storage_router
 from .auth import router as auth_router
 from .mobile_login import router as mobile_login_router
 from .mobile_renewal import router as mobile_renewal_router
@@ -45,10 +44,7 @@ from .vision import router as vision_router
 from .devices import router as devices_router, bridge
 from .note_sync import router as note_sync_router
 from .native_conversations import router as native_conversations_router
-from .vault_shared import router as vault_shared_router
-from .vault_sync import router as vault_sync_router, browser as vault_browser_router
 from .vault_catalogue import router as vault_catalogue_router
-from .vault_remote_unlock import router as vault_remote_unlock_router
 from .code_library import router as code_library_router
 from .code_runtime_api import router as code_runtime_router, bridge as code_runtime_bridge
 from .code_native_apps import router as code_native_apps_router, bridge as code_native_apps_bridge
@@ -125,8 +121,7 @@ app = FastAPI(title="Lumen Server", version="0.1.0", lifespan=lifespan, docs_url
 
 RAW_UPLOAD = re.compile(
     r"/(?:bridge/notes/assets/[^/]+|(?:bridge|api)/drive/uploads/[^/]+"
-    r"|bridge/vault/[^/]+|api/vault/personal/versions/[^/]+"
-    r"|api/vault/shared/[^/]+/versions/[^/]+|api/photos/locked/assets/[^/]+|api/translate/pdf|api/media/recordings)/?"
+    r"|api/photos/locked/assets/[^/]+|api/translate/pdf|api/media/recordings)/?"
 )
 
 
@@ -213,11 +208,7 @@ app.include_router(memory_sync_router)
 app.include_router(memory_events_router)
 app.include_router(memory_preferences_router)
 app.include_router(native_conversations_router)
-app.include_router(vault_sync_router)
-app.include_router(vault_browser_router)
 app.include_router(vault_catalogue_router)
-app.include_router(vault_remote_unlock_router)
-app.include_router(vault_shared_router)
 app.include_router(code_event_router)
 app.include_router(code_library_router)
 app.include_router(code_native_apps_router)
@@ -294,7 +285,6 @@ app.include_router(storage_assistant_router)
 app.include_router(persona_router)
 app.include_router(sync_preferences_router)
 
-app.include_router(vault_storage_router)
 
 app.include_router(note_collections_router)
 

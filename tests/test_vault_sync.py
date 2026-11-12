@@ -56,34 +56,28 @@ def test_ciphertext_versions_cas_replay_scope_and_revocation():
     assert native.get("/bridge/vault").status_code == 401
 
 
-def test_partial_upload_and_size_limit_leave_no_version(monkeypatch):
-    import asyncio
-    from server.devices import token_user
-    from server.vault_sync import upload
+def test_partial_upload_and_size_limit_leave_no_version(rust_server):
+    import socket
 
     owner, _ = account()
     device = owner.post(
         "/api/devices", json=dict(name="Interrupted upload", capabilities=["vault_sync"])
     ).json()
-    user = token_user(device["token"])
-
-    class Interrupted:
-        async def stream(self):
-            yield b"partial ciphertext"
-            raise RuntimeError("connection lost")
-
-    try:
-        asyncio.run(upload(uuid4(), Interrupted(), None, user))
-    except __import__("fastapi").HTTPException as error:
-        assert error.status_code == 503
-    else:
-        raise AssertionError("Interrupted stream accepted")
     client = TestClient(app)
     client.headers["Authorization"] = "Bearer " + device["token"]
+    with connection() as db:
+        markers = db.execute("SELECT count(*) n FROM storage_gc").fetchone()["n"]
+    # A connection lost mid-body never publishes a version.
+    with socket.create_connection((rust_server.base_url.host, rust_server.base_url.port)) as raw:
+        raw.sendall(("POST /bridge/vault/" + str(uuid4()) + " HTTP/1.1\r\nHost: testserver\r\nAuthorization: Bearer "
+                     + device["token"] + "\r\nContent-Length: 4096\r\n\r\n").encode() + b"partial ciphertext")
     assert client.get("/bridge/vault").json() == []
-    monkeypatch.setattr("server.vault_sync.MAX_FILE", 12)
-    assert client.post("/bridge/vault/" + str(uuid4()), content=b"X" * 13).status_code == 413
+    oversized = bytes.fromhex("03d9a29a67fb4bb501000400") + b"X" * (64 * 1024**2 - 11)
+    response = client.post("/bridge/vault/" + str(uuid4()), content=oversized)
+    assert response.status_code == 413 and response.json()["detail"] == "Maximal 64 MiB pro Tresorfassung."
     assert client.get("/bridge/vault").json() == []
+    with connection() as db:
+        assert db.execute("SELECT count(*) n FROM storage_gc").fetchone()["n"] == markers
 
 
 def test_browser_personal_versions_share_native_cas_and_require_session_csrf():
@@ -115,26 +109,20 @@ def test_browser_personal_versions_share_native_cas_and_require_session_csrf():
 
 
 def test_device_revoked_during_upload_cannot_commit():
-    import asyncio
-    import pytest
-    from fastapi import HTTPException
-    from server.devices import token_user
-    from server.vault_sync import upload
-
     owner, _ = account()
     device = owner.post(
         "/api/devices", json={"name": "Revoked during upload", "capabilities": ["vault_sync"]}
     ).json()
-    user = token_user(device["token"])
+    client = TestClient(app)
+    client.headers["Authorization"] = "Bearer " + device["token"]
 
-    class InterruptedRights:
-        async def stream(self):
-            yield bytes.fromhex("03d9a29a67fb4bb501000400")
-            with connection() as db:
-                db.execute("UPDATE devices SET revoked=true WHERE id=%s", (device["id"],))
-            yield b"synthetic ciphertext"
+    def interrupted_rights():
+        yield bytes.fromhex("03d9a29a67fb4bb501000400")
+        with connection() as db:
+            db.execute("UPDATE devices SET revoked=true WHERE id=%s", (device["id"],))
+        yield b"synthetic ciphertext"
 
-    with pytest.raises(HTTPException) as error:
-        asyncio.run(upload(uuid4(), InterruptedRights(), None, user))
-    assert error.value.status_code == 403
+    # Revocation before the native owner authenticates (401) or during the transfer (403) both fail closed.
+    response = client.post("/bridge/vault/" + str(uuid4()), content=interrupted_rights())
+    assert response.status_code in (401, 403)
     assert owner.get("/api/vault/personal/versions").json() == []
