@@ -38,7 +38,6 @@ licenses or rights in your own document outputs.
 | anyio | 4.15.1 | MIT |
 | argon2-cffi | 25.1.0 | MIT |
 | argon2-cffi-bindings | 26.1.0 | MIT |
-| asgiref | 3.12.1 | BSD License |
 | attrs | 26.1.0 | MIT |
 | boto3 | 1.43.108 | See supplied notices |
 | botocore | 1.43.108 | See supplied notices |
@@ -66,8 +65,7 @@ licenses or rights in your own document outputs.
 | opentelemetry-api | 1.45.1 | Apache-2.0 |
 | opentelemetry-sdk | 1.45.1 | Apache-2.0 |
 | opentelemetry-semantic-conventions | 0.66b1 | Apache-2.0 |
-| packaging | 26.3 | Apache-2.0 OR BSD-2-Clause |
-| procrastinate | 3.10.0 | MIT License |
+| procrastinate (queue schema vendored in `rust/src/worker/procrastinate_schema.sql`, no Python package) | 3.10.0 | MIT License |
 | psycopg | 3.3.6 | LGPL-3.0-only |
 | psycopg-binary | 3.3.6 | LGPL-3.0-only |
 | psycopg-pool | 3.3.3 | LGPL-3.0-only |
