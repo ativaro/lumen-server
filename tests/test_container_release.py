@@ -120,7 +120,11 @@ def test_native_routes_reach_gateway(tmp_path, group):
                 ('POST','/api/code-library/block-proposal'),('GET','/api/code-library/block-proposal/{id}'),
                 ('POST','/api/code-library/{id}/block-proposal'),('GET','/api/code-library/{id}/block-proposal/{task}'),
                 ('POST','/api/code-library/{id}/block-preview'),('GET','/api/code-library/{id}/block-runs'),
-                ('POST','/api/code-library/{id}/block-runs'),('POST','/api/code-library/{id}/block-runs/{run}')]
+                ('POST','/api/code-library/{id}/block-runs'),('POST','/api/code-library/{id}/block-runs/{run}'),
+                # code-preview: preview tickets and the paired desktop preview.
+                ('POST','/api/code-library/{id}/runtime/preview'),('GET','/bridge/code-library/{id}/preview/'),
+                ('GET','/bridge/code-library/{id}/preview/src/main.js'),('POST','/bridge/code-library/{id}/preview/api'),
+                ('PUT','/bridge/code-library/{id}/preview/api'),('DELETE','/bridge/code-library/{id}/preview/api')]
     else:
         if group=='projects':
             # Retired Python registrations no longer appear in the inventory; the gateway still owns them.

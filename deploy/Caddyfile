@@ -20,6 +20,18 @@
   X-Frame-Options SAMEORIGIN
   Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; img-src blob:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'; sandbox allow-same-origin allow-popups allow-popups-to-escape-sandbox"
  }
+ # code-preview: browser preview tickets and the paired desktop preview are native.
+ @native_code_preview_issue {
+  method POST
+  path_regexp native_code_preview_issue ^/api/code-library/[^/]+/runtime/preview$
+ }
+ handle @native_code_preview_issue {
+  reverse_proxy lumen-proxy-api:8090
+ }
+ @native_code_preview_bridge path_regexp native_code_preview_bridge ^/bridge/code-library/[^/]+/preview/
+ handle @native_code_preview_bridge {
+  reverse_proxy lumen-proxy-api:8090
+ }
  @code_stream path /api/code-library/*/runtime/* /bridge/code-library/*/runtime/* /bridge/code-library/*/preview/*
  handle @code_stream {
   reverse_proxy lumen-proxy-api:8000

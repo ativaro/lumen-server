@@ -54,6 +54,9 @@ def native_presence_routes(monkeypatch, request):
             or inbox_rules.fullmatch(path)
             or projects.fullmatch(path) and method.upper() != "OPTIONS"
             or method.upper() in code and code[method.upper()].fullmatch(path)
+            # code-preview
+            or method.upper() == "POST" and re.fullmatch(r"/api/code-library/[^/]+/runtime/preview", path)
+            or re.fullmatch(r"/bridge/code-library/[^/]+/preview/.*", path)
         )
         if not native_path:
             return original(client, method, url, **kwargs)
