@@ -90,11 +90,4 @@ def test_full_task_list_stays_bounded_and_does_not_read_bodies(inbox_target,monk
         start=time.perf_counter();response=client.get('/api/inbox/tasks?status=open');timings.append((time.perf_counter()-start)*1000)
         assert response.status_code==200,response.text
         assert len(response.json()['items'])==100 and response.json()['next']==100
-    from server.code_block_sources import input_value
-    node=client.get('/api/inbox/task-templates',params={'identity':'task_day'}).json()['plan']['nodes'][0]
-    with connection(user['id']) as db:
-        context=input_value(db,node,user)
-    assert len(json.dumps(context))<10000
-    assert context['content_sources'][0]['count']==500
-    assert 'lumen_inbox_tasks' in context['text']
     print('500_TASKS_PERF',json.dumps({'median_ms':statistics.median(timings),'p95_ms':sorted(timings)[18],'samples_ms':timings,'rows':500,'page_size':100}))

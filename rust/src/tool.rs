@@ -263,6 +263,10 @@ pub(crate) async fn execute_with(
         "lumen_inbox_rule_templates" => {
             crate::inbox_templates::tool(&mut call.request, call.arguments.clone()).await?
         }
+        // code-events
+        "lumen_inbox_rule_sources" => {
+            crate::code_events::tool(database, &mut call.request, call.arguments.clone()).await?
+        }
         "lumen_inbox_organize" => {
             let args: Organize =
                 serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;

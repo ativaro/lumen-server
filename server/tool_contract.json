@@ -2830,7 +2830,7 @@
       "private": true,
       "writes": false,
       "external": false,
-      "native": false,
+      "native": true,
       "description": "Discover real sources for Inbox automations. For message: no account gives connections, account gives folders, account+mailbox gives actual samples. For calendar: no calendar_id gives native and connected calendars, a chosen calendar_id gives actual occurrence samples and complete source configs. Keep IDs opaque; never invent them. Does not activate or modify anything.",
       "inputSchema": {
         "additionalProperties": false,

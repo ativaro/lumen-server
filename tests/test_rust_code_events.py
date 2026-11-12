@@ -56,16 +56,6 @@ def test_calendar_event_proof_accepts_current_example_and_rejects_change(event_a
     ticket=service_access.service_cipher().encrypt(json.dumps({'purpose':'remote-mcp','user_id':str(user['id']),'task_id':identity,'generation':1,'connection_id':service['id'],'revision':service['revision']}).encode()).decode()
     headers={'Authorization':'Bearer '+ticket}
     url='/api/internal/remote-mcp/'+service['id']
-    from server.code_event_sources import calendar_rows
-    original=calendar_rows(source['trigger'],user,datetime.now(timezone.utc))
-    lower=datetime.now(timezone.utc).date()-timedelta(days=1)
-    native=rust_server.get(path,headers=auth(owner),params={'start':lower.isoformat(),'end':(lower+timedelta(days=90)).isoformat(),'timezone':zone})
-    native.raise_for_status()
-    value=native.json()['items'][0]
-    value.update(uid=value['id'],path=value['id'],etag=str(value['revision']))
-    for key in ('created','updated'):
-        value[key]=value[key].replace('T',' ',1)
-    assert value==json.loads(json.dumps(original[0],default=str))
     response=rust_server.head(url,headers=headers)
     assert response.status_code==204,response.status_code
     with connection(user['id']) as db:
@@ -74,6 +64,14 @@ def test_calendar_event_proof_accepts_current_example_and_rejects_change(event_a
     with connection(user['id']) as db:
         from psycopg.types.json import Jsonb
         db.execute("UPDATE code_block_runs SET value=jsonb_set(value,'{remote_proof}',%s) WHERE id=%s",(Jsonb(run['value']['remote_proof']),run['id']))
+    # The Python worker guard of the run's child task uses the same native event fence.
+    from server.rust_tools import code_event_check
+    from fastapi import HTTPException
+    guarded={'id':run['id'],'owner_id':user['id']}
+    assert code_event_check(guarded)=={'checked':True}
     changed=owner.delete(path+'/'+event['id'],params={'revision':event['revision']}) if change=='delete' else owner.put(path+'/'+event['id'],json={**body,'revision':event['revision'],'description':'The source appointment changed.'})
     changed.raise_for_status()
     assert rust_server.head(url,headers=headers).status_code==409
+    with pytest.raises(HTTPException) as denied:
+        code_event_check(guarded)
+    assert denied.value.status_code==409

@@ -110,6 +110,11 @@ def code_request(user, method, path, body=None):
                              method=method, path=path, body=body), mode='code-tool')
 
 
+def code_event_check(run):
+    """Python worker guards of typed block runs keep the native event-source fence."""
+    return _run('code-events', dict(actor=str(run['owner_id']), run=str(run['id'])), mode='code-events')
+
+
 def _code_tool(invocation):
     from .mcp_gateway import base_url
     from .service_access import service_cipher
@@ -164,11 +169,11 @@ def _run(name, invocation, *, mode="tool"):
         return _code_tool(invocation)
     if mode == 'browser-tool':
         return _browser_tool(invocation)
-    if mode in ('routine-jobs', 'service-jobs') or mode == 'tool' and name in ('lumen_project_watch_propose','lumen_observation_propose'):
+    if mode in ('routine-jobs', 'service-jobs', 'code-events') or mode == 'tool' and name in ('lumen_project_watch_propose','lumen_observation_propose'):
         from .mcp_gateway import base_url
         from .service_access import service_cipher
         import httpx
-        path, purpose, timeout = ('routine-job', 'routine-job', 275) if mode == 'routine-jobs' else ('service-job', 'service-job', 40) if mode == 'service-jobs' else ('source-proposal', 'source-proposal', 40)
+        path, purpose, timeout = ('routine-job', 'routine-job', 275) if mode == 'routine-jobs' else ('service-job', 'service-job', 40) if mode == 'service-jobs' else ('code-event-check', 'code-event-check', 60) if mode == 'code-events' else ('source-proposal', 'source-proposal', 40)
         payload = None
         if mode == 'service-jobs' and invocation.get('operation') in ('mcp-propose', 'propose'):
             invocation = dict(invocation)

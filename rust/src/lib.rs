@@ -30,6 +30,7 @@ mod code_block_triggers;
 mod code_condition;
 mod code_content;
 mod code_context;
+mod code_events; // code-events
 mod code_flow;
 mod code_library;
 mod code_mail;

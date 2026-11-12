@@ -48,7 +48,6 @@ from .vault_catalogue import router as vault_catalogue_router
 from .code_library import router as code_library_router
 from .code_runtime_api import router as code_runtime_router, bridge as code_runtime_bridge
 from .code_native_apps import router as code_native_apps_router, bridge as code_native_apps_bridge
-from .code_event_api import router as code_event_router
 from .mcp import transport, PairedMCP
 from .security import router as security_router
 from .pairing import router as pairing_router
@@ -209,7 +208,6 @@ app.include_router(memory_events_router)
 app.include_router(memory_preferences_router)
 app.include_router(native_conversations_router)
 app.include_router(vault_catalogue_router)
-app.include_router(code_event_router)
 app.include_router(code_library_router)
 app.include_router(code_native_apps_router)
 app.include_router(code_native_apps_bridge)

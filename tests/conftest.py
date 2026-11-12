@@ -144,6 +144,9 @@ def native_presence_routes(monkeypatch, request):
             # code-targets: personal remote MCP connections and their context grants.
             or path == "/api/services/mcp" and method.upper() in ("GET", "POST")
             or re.fullmatch(r"/api/services/mcp/[^/]+/(projects|code|routines)", path) and method.upper() == "PUT"
+            # code-events: event catalogue, source pickers and event test.
+            or method.upper() == "GET" and path in ("/api/code-library/event-catalog", "/api/code-library/event-sources")
+            or method.upper() == "POST" and re.fullmatch(r"/api/code-library/[^/]+/event-test", path)
         )
         if not native_path:
             return original(client, method, url, **kwargs)
@@ -165,7 +168,7 @@ def native_presence_routes(monkeypatch, request):
 
     def run(name, invocation, *, mode="tool"):
         nonlocal native
-        if mode in ("service-jobs", "code-tool", "routine-jobs", "browser-tool"):  # browsers: model browser tools
+        if mode in ("service-jobs", "code-tool", "routine-jobs", "code-events", "browser-tool"):  # browsers: model browser tools
             with lock:
                 if native is None:
                     native = request.getfixturevalue("rust_server")

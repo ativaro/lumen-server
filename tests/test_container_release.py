@@ -136,6 +136,8 @@ def test_native_routes_reach_gateway(tmp_path, group):
                 ('POST','/api/code-library/{id}/block-runs'),('POST','/api/code-library/{id}/block-runs/{run}'),
                 # R20b block triggers; their clock is the native routine timer.
                 ('GET','/api/code-library/{id}/block-trigger'),('PATCH','/api/code-library/{id}/block-trigger'),
+                # code-events: event catalogue, source pickers and event test.
+                ('GET','/api/code-library/event-catalog'),('GET','/api/code-library/event-sources'),('POST','/api/code-library/{id}/event-test'),
                 # code-preview: preview tickets, the paired desktop preview and confirmed results.
                 ('POST','/api/code-library/{id}/runtime/preview'),('GET','/bridge/code-library/{id}/preview/'),
                 ('GET','/bridge/code-library/{id}/preview/src/main.js'),('POST','/bridge/code-library/{id}/preview/api'),
@@ -234,14 +236,13 @@ def test_native_routes_reach_gateway(tmp_path, group):
                 if group=='vault':
                     assert client.post('/api/vault/assistant/requests/'+str(uuid4())+'/approve').text=='python'
                 if group=='code-library':
-                    for method,path in [('GET','/api/code-library/event-catalog'),('GET','/api/code-library/event-sources'),
-                                        ('POST','/api/code-library/{id}/runtime/turns'),('GET','/api/code-library/{id}/runtime/models'),
+                    for method,path in [('POST','/api/code-library/{id}/runtime/turns'),('GET','/api/code-library/{id}/runtime/models'),
                                         # code-runtime: project routes still owned by their Python modules.
                                         ('POST','/bridge/code-library/{id}/runtime/turns'),('GET','/bridge/code-library/{id}/runtime/models'),
                                         ('POST','/api/code-library/{id}/runtime/fork'),('POST','/bridge/code-library/{id}/runtime/fork'),
                                         ('POST','/api/code-library/{id}/runtime/app-snapshot'),('POST','/api/code-library/{id}/runtime/publish'),
                                         ('POST','/api/code-library/{id}/runtime/launch'),
-                                        ('PUT','/api/code-library/{id}'),('POST','/api/code-library/{id}/event-test')]:
+                                        ('PUT','/api/code-library/{id}')]:
                         path=re.sub(r'\{[^}]+\}',str(uuid4()),path)
                         assert client.request(method,path).text=='python',(method,path)
     finally:

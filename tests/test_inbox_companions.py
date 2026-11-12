@@ -50,6 +50,24 @@ def test_native_calendar_source_and_rule_use_shared_reader():
     assert item['id'] in [v['id'] for v in client.get('/api/inbox/rules').json()['items']]
 
 
+
+def test_rule_sources_tool_uses_the_native_picker(drive_tools):
+    from rust_tool_fixture import running
+    client,user=account()
+    calendar=client.post('/api/calendar/local',json={'id':str(uuid4()),'title':'Planning'}).json()
+    at=datetime.now(timezone.utc)+timedelta(minutes=45)
+    client.post('/api/calendar/local/'+calendar['id']+'/events',json={'id':str(uuid4()),'title':'Prepare meeting',
+        'start':at.isoformat(),'end':(at+timedelta(hours=1)).isoformat(),'description':'','location':'','attendees':[]}).raise_for_status()
+    task=running(client,user)
+    def call(args):
+        return assistant_tools.invoke(task,'lumen_inbox_rule_sources',args,receipt(task,'lumen_inbox_rule_sources',args))
+    listed=call({'category':'calendar'})
+    assert listed['step']=='calendar' and calendar['id'] in [v['id'] for v in listed['items']]
+    sample=call({'category':'calendar','calendar_id':calendar['id']})
+    picker=client.get('/api/code-library/event-sources',params={'category':'calendar','calendar_id':calendar['id']}).json()
+    assert sample==picker and sample['items'][0]['config']['trigger']['calendar_id']==calendar['id']
+    assert call({'category':'message'})=={'step':'connection','items':[]}
+
 def test_task_creation_tool_is_the_only_delegated_write(inbox_target, drive_tools):
     client,user=account()
     for mode in ['read','inbox_tasks']:

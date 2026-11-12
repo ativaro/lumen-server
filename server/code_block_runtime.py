@@ -1,7 +1,6 @@
 """Python worker guards for block child tasks; the native runner owns every run transition."""
 from uuid import UUID
 from fastapi import HTTPException
-from .code_block_v3 import config
 from . import code_block_sources as sources
 
 
@@ -12,9 +11,9 @@ def fence(db,item,run,user):
     from .code_app_access import run_actor
     principal=run_actor(db,run,user)
     sources.check(db,run['value']['plan'],principal,revisions=run['value'].get('project_revisions'),events=run['value'].get('project_events'),metadata=run['value'].get('project_metadata'),contents=run['value'].get('contents'))
-    if run['value'].get('remote_proof'):
-        from .code_event_sources import check_snapshot
-        check_snapshot(db,config(run['value']['plan']['nodes'][0]),principal,run['value']['remote_proof'])
+    # The selected event source and its run snapshot are checked by the native Code owner.
+    from .rust_tools import code_event_check
+    code_event_check(run)
     return principal
 
 

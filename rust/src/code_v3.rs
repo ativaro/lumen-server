@@ -467,7 +467,7 @@ fn ai_result(raw: &str, check: bool) -> Result<Value, ApiError> {
     Ok(value)
 }
 
-async fn file_context(
+pub(crate) async fn file_context(
     tx: &mut RequestTransaction,
     reference: &Value,
     prepared: Option<Result<Value, ApiError>>,
@@ -517,7 +517,10 @@ fn project_id(source: &Value) -> Result<uuid::Uuid, ApiError> {
         .and_then(|v| v.parse().ok())
         .ok_or_else(invalid)
 }
-async fn project_event(tx: &mut RequestTransaction, id: uuid::Uuid) -> Result<i64, ApiError> {
+pub(crate) async fn project_event(
+    tx: &mut RequestTransaction,
+    id: uuid::Uuid,
+) -> Result<i64, ApiError> {
     Ok(sqlx::query_scalar(
         "SELECT coalesce(max(id),0) FROM events WHERE project_id=$1 AND kind='project.changed'",
     )

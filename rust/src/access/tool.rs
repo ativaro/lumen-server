@@ -90,6 +90,7 @@ impl Database {
                     | "lumen_inbox_calendar_search"
                     | "lumen_inbox_calendar_availability"
                     | "lumen_inbox_rule_templates"
+                    | "lumen_inbox_rule_sources"
                     | "lumen_files_search"
                     | "lumen_drive_search"
                     | "lumen_files_versions"
@@ -184,6 +185,7 @@ impl Database {
                     | "lumen_inbox_draft"
                     | "lumen_inbox_organize"
                     | "lumen_inbox_rule_templates"
+                    | "lumen_inbox_rule_sources"
                     | "lumen_inbox_rule_prepare"
             ),
         )
@@ -492,6 +494,7 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         | "lumen_inbox_tasks"
         | "lumen_inbox_task_create"
         | "lumen_inbox_rule_templates"
+        | "lumen_inbox_rule_sources"
         | "lumen_inbox_contacts"
         | "lumen_inbox_recipients"
         | "lumen_inbox_contact_save"

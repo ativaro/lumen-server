@@ -75,6 +75,21 @@
  handle @native_code_library_get {
   reverse_proxy lumen-proxy-api:8090
  }
+ # code-events: event catalogue, source pickers and event test.
+ @native_code_events_get {
+  method GET
+  path /api/code-library/event-catalog /api/code-library/event-sources
+ }
+ handle @native_code_events_get {
+  reverse_proxy lumen-proxy-api:8090
+ }
+ @native_code_events_post {
+  method POST
+  path_regexp native_code_events_post ^/api/code-library/[^/]+/event-test$
+ }
+ handle @native_code_events_post {
+  reverse_proxy lumen-proxy-api:8090
+ }
  @native_code_library_post {
   method POST
   path_regexp native_code_library_post ^/api/code-library/(clock-preview|creation-plan|block-proposal|service-inputs/[^/]+|service-events/[^/]+|[^/]+/(runs|tool-test|block-proposal|block-preview|block-runs(/[^/]+)?))$

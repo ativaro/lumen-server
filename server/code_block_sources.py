@@ -1,12 +1,9 @@
-"""Typed v3 inputs use the common reader and existing project permissions."""
+"""Python worker checks of typed v3 sources; event sources and run inputs are native."""
 import hashlib
 import json
-from datetime import datetime
-from pathlib import PurePath
 from uuid import UUID
-from zoneinfo import ZoneInfo
 from fastapi import HTTPException
-from .code_block_v3 import config,source as source_shape
+from .code_block_v3 import config
 from .context import ContextRef,read
 from .project_collections import project
 
@@ -19,37 +16,6 @@ def references(plan):
             if value['kind']=='file' and value.get('ref'):result.append(value['ref'])
         elif node['kind']=='read_file' and node['config']:result.append(config(node))
     return [ContextRef(**ref).model_dump(mode='json') for ref in result]
-
-
-def configured(plan):
-    value=source_shape(config(plan['nodes'][0]))
-    if 'blocks' in value:
-        for block in value['blocks']:
-            if block['kind']=='text' and not block['text'].strip() or block['kind']=='sources' and not block.get('refs') or block['kind']=='conversations' and not block.get('ids') or block['kind'] in ('tasks','inbox_tasks') and block['scope']=='selected' and not block.get('ids'):
-                raise ValueError('Bitte den Inhalt jedes Bausteins auswählen.')
-    if value['kind']=='file' and not value.get('ref'):raise ValueError('Bitte eine Quelle auswählen.')
-    if value.get('trigger',{}).get('kind')=='folder' and not value['trigger']['folder_id']:raise ValueError('Bitte einen Drive-Ordner auswählen.')
-    if value['kind']=='project' and (not value.get('project_id') or not value.get('revision')):raise ValueError('Bitte eine Projektfassung auswählen.')
-    for node in plan['nodes']:
-        kind=node['kind']
-        if kind=='tool' and not node['config']:raise ValueError('Ein gespeichertes Werkzeug auswählen.')
-        if kind=='mail_action':
-            from .code_mail import validate
-            validate(config(node),bound=True)
-        if kind=='read_file':ContextRef(**config(node))
-        elif kind in ('ai','ai_check','agent') and not node['config'].strip():raise ValueError('Bitte den KI-Auftrag beschreiben.')
-        elif kind=='save_file':
-            from .files import FolderName
-            FolderName(name=node['config'])
-            if not node['config'].lower().endswith('.txt'):raise ValueError('Ergebnisdatei: bitte einen Namen mit .txt wählen.')
-        elif kind=='project_note':
-            target=config(node)
-            if not target.get('project_id') or not target.get('revision'):raise ValueError('Bitte eine Projektfassung auswählen.')
-        elif kind=='create_task':
-            target=config(node)
-            if set(target)!={'project_id','parent_id'}:raise ValueError('Bitte ein Vorhaben im Zielprojekt auswählen.')
-            UUID(target['project_id']);UUID(target['parent_id'])
-    return plan
 
 
 def folder_binding(db,source):
@@ -135,8 +101,6 @@ def check(db,plan,user,*,destination=None,revisions=None,events=None,metadata=No
     effects(db,user,plan)
     device_grants(user,plan)
     source=config(plan['nodes'][0]);folder=folder_binding(db,source)
-    from .code_event_sources import checked
-    checked(db,source,user)
     if 'blocks' in source:
         from .code_content import resolve
         current=resolve(db,source['blocks'],user,since=contents['since'] if contents else None,until=contents['until'] if contents else None,metadata_only=True,destination=destination,zone=contents['zone'] if contents else source.get('trigger',{}).get('timezone','Europe/Zurich'))
@@ -165,83 +129,3 @@ def check(db,plan,user,*,destination=None,revisions=None,events=None,metadata=No
             if info['archived'] or not parent:raise HTTPException(409,'Bitte ein verfügbares Vorhaben wählen.')
     if events is not None and project_events(db,plan)!=events:raise HTTPException(409,'Das ausgewählte Projekt wurde nach dem Start geändert. Bitte neu prüfen.')
     if metadata is not None and project_metadata(db,plan)!=metadata:raise HTTPException(409,'Der Aufgabenstatus im ausgewählten Projekt wurde nach dem Start geändert. Bitte neu prüfen.')
-
-
-def input_value(db,node,user,*,revisions=None,contents=None):
-    value=config(node);kind=value['kind'];now=datetime.now(ZoneInfo(value.get('trigger',{}).get('timezone','Europe/Zurich')))
-    result=dict(weekday=now.weekday(),hour=now.hour,success=True)
-    from .code_event_sources import sample
-    remote=sample(db,value,user) if value.get('trigger',{}).get('kind') in ('message','calendar','service') else None
-    if remote is not None:return {**result,**remote}
-    if 'blocks' in value:
-        if contents is None:
-            from .code_content import resolve
-            contents=resolve(db,value['blocks'],user)
-        if kind=='project':
-            current=project_value(db,value,revisions=revisions)
-            result.update(project_id=str(current['id']),project_status=project_state(db,current['id'])['status'])
-        elif kind=='file':
-            ref=value['ref'];meta=read(db,ref,metadata_only=True)
-            result.update(filename=meta['title'],extension=PurePath(meta['title']).suffix.lower().lstrip('.'))
-            row=db.execute('SELECT size FROM files WHERE id=%s AND NOT trashed',(UUID(ref['id']),)).fetchone()
-            result['size']=row['size'] if row else 0
-        sources=[{**g,'count':len(g['items']),'items':[]} if g['kind']=='inbox_tasks' and len(g['items'])>20 else g for g in contents['groups']]
-        return {**result,'text':contents['text'],'content_signature':contents['signature'],'content_sources':sources,'source_projects':contents['projects']}
-    if kind=='file':return {**result,**file_value(db,value['ref'])}
-    if kind=='project':
-        current=project_value(db,value,revisions=revisions)
-        state=project_state(db,current['id'])
-        return {**result,'text':current['title']+'\n\n'+current['notes'],'project_id':str(current['id']),'project_status':state['status'],'project_revision':current['revision'],'project_event':project_event(db,current['id']),'project_metadata':state['signature']}
-    return {**result,**{key:item for key,item in value.items() if key in ('text','sender','recipient','subject','attachment_names','has_attachment')}}
-
-
-def file_value(db,ref):
-    value=read(db,ref)
-    result=dict(text=value['text'],filename=value['title'],extension='',size=len(value['text'].encode()),source_ref=ref)
-    if ref['kind']=='file':
-        row=db.execute('SELECT name,size FROM files WHERE id=%s AND NOT trashed',(UUID(ref['id']),)).fetchone()
-        if not row:raise HTTPException(404,'Die Kontextdatei ist nicht mehr freigegeben.')
-        result.update(filename=row['name'],extension=PurePath(row['name']).suffix.lower().lstrip('.'),size=row['size'])
-    if value.get('evidence'):result['evidence']=value['evidence']
-    return result
-
-
-def labels(db,plan,user,contents=None):
-    check(db,plan,user,contents=contents);result=[]
-    for node in plan['nodes']:
-        kind=node['kind'];label=node['config']
-        if kind=='manual':
-            value=config(node)
-            if 'blocks' in value:
-                from .code_content import resolve
-                result_value=contents or resolve(db,value['blocks'],user,metadata_only=True,zone=value.get('trigger',{}).get('timezone','Europe/Zurich'))
-                label='\n'.join(group['kind']+': '+', '.join(x.get('title','Eigener Text') for x in group['items']) for group in result_value['groups'])
-            elif value.get('trigger',{}).get('kind')=='message':
-                from .inbox import owned
-                from .mail_transport import folder_name
-                chosen=value['trigger'];label=owned(db,UUID(chosen['account_id']),user)['title']+' · '+folder_name(chosen['mailbox']).decode('utf-8',errors='replace')+' · '+str(chosen['sample']['uid'])
-            elif value['kind']=='file':label=read(db,value['ref'],metadata_only=True)['title']+' · v'+str(value['ref']['revision'])
-            elif value['kind']=='project':label=project_value(db,value)['title']+' · v'+str(value['revision'])
-        elif kind=='read_file':
-            ref=config(node);label=read(db,ref,metadata_only=True)['title']+' · v'+str(ref['revision'])
-        elif kind in ('project_note','create_task'):
-            value=config(node);label=project(db,UUID(value['project_id']))['title']
-            if kind=='project_note':label+=' · v'+str(value['revision'])
-        elif kind=='tool':
-            from .code_library import record
-            label=record(db,UUID(config(node)['id']))['title']+' · v'+str(config(node)['revision'])
-        elif kind=='mail_action':
-            value=config(node);action=value['action']
-            names={'move':'In Ordner verschieben','label':'Label hinzufügen','important':'Wichtig markieren','read':'Als gelesen markieren','unread':'Als ungelesen markieren','snooze':'Später vorlegen','reply':'Antwortentwurf vorbereiten','attachments':'Anhänge in Drive ablegen','project':'Im Projekt verknüpfen'}
-            label=names[action]
-            if action=='project':label+=' · '+project(db,UUID(value['project_id']))['title']
-            elif action=='label':label+=' · '+value['label']
-            elif action=='snooze':label+=' · '+str(value['minutes'])+' min'
-            elif action=='move':
-                from .mail_transport import folder_name
-                label+=' · '+folder_name(value['folder']).decode('utf-8',errors='replace')
-        elif kind=='save_file':label='Persönliche Dateien · '+label
-        elif kind=='save_note':label='Lumen Notes · '+(label or node['title'])
-        elif kind=='notify':label='Persönliche Lumen-Benachrichtigungen'
-        result.append(label)
-    return result
