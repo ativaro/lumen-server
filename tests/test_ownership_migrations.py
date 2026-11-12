@@ -200,6 +200,8 @@ def test_final_schema_has_38_concrete_owners_and_no_old_entity(isolated_database
     with psycopg.connect(os.environ['LUMEN_DATABASE_URL']) as db:
         assert db.execute("SELECT to_regclass('workspaces'),to_regclass('memberships'),to_regprocedure('lumen_role(uuid)')").fetchone()==(None,None,None)
         assert db.execute("SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND column_name IN ('workspace_id','legacy_scope')").fetchone()[0]==0
+        assert db.execute("""SELECT (SELECT count(*) FROM pg_constraint WHERE connamespace='public'::regnamespace AND conname LIKE '%workspace%')
+            + (SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace AND relname LIKE '%workspace%')""").fetchone()[0]==0
         owners=db.execute("SELECT table_name,is_nullable FROM information_schema.columns WHERE table_schema='public' AND column_name='data_owner'").fetchall()
         assert len(owners)==38
         for table,nullable in owners:
