@@ -9,7 +9,6 @@ from fastapi import FastAPI, Request, HTTPException, WebSocket
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
 from .knowledge_permissions import router as knowledge_permissions_router, bridge as knowledge_context_router
-from .skill_catalog import router as skill_catalog_router
 from .engine_extensions import router as engine_extensions_router
 from .db import migrate
 from .request_telemetry import RequestTelemetry
@@ -87,7 +86,6 @@ from .voice import router as voice_router
 from .household import router as household_router
 from .persona import router as persona_router
 from .sync_preferences import router as sync_preferences_router
-from .assistant_tools import router as assistant_tools_router
 from .memory_retrieval import router as memory_search_router
 from .memory_sync import router as memory_sync_router
 from .memory_events import router as memory_events_router
@@ -205,7 +203,6 @@ async def boundaries(request: Request, call_next):
 
 app.add_middleware(RequestTelemetry)
 
-app.include_router(skill_catalog_router)
 app.include_router(engine_extensions_router)
 app.include_router(auth_router)
 app.include_router(mobile_renewal_router)
@@ -313,7 +310,6 @@ app.include_router(speech_router)
 app.include_router(media_router)
 app.include_router(audio_records_router)
 app.include_router(household_router)
-app.include_router(assistant_tools_router)
 
 app.include_router(voice_router)
 app.include_router(storage_router)

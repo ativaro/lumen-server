@@ -238,6 +238,14 @@
   reverse_proxy lumen-proxy-api:8090
  }
  # end backups-admin
+ # assistant-tools
+ @native_assistant_tools_get {
+  method GET
+  path_regexp native_assistant_tools_get ^(/api/skills/index\.json|/api/skills/[^/]+/SKILL\.md|/api/tasks/[^/]+/tools|/api/assistant/tools)$
+ }
+ handle @native_assistant_tools_get {
+  reverse_proxy lumen-proxy-api:8090
+ }
  @backend path /api/* /bridge/* /mcp* /backup/*
  handle @backend {
   request_body {

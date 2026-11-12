@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use uuid::Uuid;
 const MISSING: ApiError = ApiError(StatusCode::NOT_FOUND, "Auftrag nicht gefunden.");
 
-async fn begin(
+pub(crate) async fn begin(
     db: &Database,
     headers: &HeaderMap,
     uri: &Uri,

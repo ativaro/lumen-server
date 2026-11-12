@@ -1,0 +1,181 @@
+//! Safe tool execution evidence of one readable task; never arguments or result bodies.
+use crate::{
+    access::Database,
+    api::{ApiError, invalid},
+    task_read::Columns,
+};
+use axum::{
+    Json,
+    extract::{Path, State},
+    http::{HeaderMap, Uri},
+};
+use serde_json::{Value, json};
+use sqlx::types::Json as SqlJson;
+use uuid::Uuid;
+
+const RECEIPTS: &str = "SELECT jsonb_build_object('id',id,'name',name,'state',state,'created',created,'finished',finished,'error',error,'uncertain',result->'uncertain','remote',CASE WHEN jsonb_typeof(source_revisions)='object' AND source_revisions ? '_remote_mcp' THEN coalesce(source_revisions->'_remote_mcp','{}'::jsonb) END) FROM assistant_tool_calls WHERE task_id=$1 ORDER BY created,id";
+
+pub(crate) async fn tools(
+    State(db): State<Database>,
+    Path(id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = crate::task_api::begin(&db, &headers, &uri).await?;
+    let id: Uuid = id.parse().map_err(|_| invalid())?;
+    crate::task_api::result(&mut tx, id, db.origin(), Columns::Full).await?;
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(RECEIPTS)
+        .bind(id)
+        .fetch_all(tx.connection())
+        .await?;
+    let trace: Option<SqlJson<Value>> =
+        sqlx::query_scalar("SELECT engine_trace->'activity' FROM tasks WHERE id=$1")
+            .bind(id)
+            .fetch_optional(tx.connection())
+            .await?
+            .flatten();
+    crate::task_api::result(&mut tx, id, db.origin(), Columns::Full).await?;
+    tx.commit().await?;
+    let mut evidence = rows
+        .into_iter()
+        .map(|row| receipt(row.0))
+        .collect::<Vec<_>>();
+    // SDK and MCP request IDs are different; a shared tool name is not call identity.
+    evidence.extend(engine_rows(trace.map(|t| t.0)));
+    Ok(Json(json!(evidence)))
+}
+
+fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64() != Some(0.0),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(o) => !o.is_empty(),
+    }
+}
+
+fn word(value: &str, max: usize) -> bool {
+    (1..=max).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
+
+fn lower_hex(value: &str, len: usize) -> bool {
+    value.len() == len
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn receipt(row: Value) -> Value {
+    let uncertain = truthy(&row["uncertain"]);
+    let Some(meta) = row.get("remote").filter(|m| !m.is_null()) else {
+        return json!({"id":row["id"],"name":row["name"],"state":row["state"],"created":row["created"],
+            "finished":row["finished"],"error":row["error"],"source":"receipt","uncertain":uncertain});
+    };
+    let tool = meta["tool"]
+        .as_str()
+        .filter(|t| word(t, 128))
+        .unwrap_or("tool");
+    let alias = meta["id"]
+        .as_str()
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .map(|id| format!("m_{}", &id.simple().to_string()[..12]))
+        .unwrap_or_else(|| "remote_mcp".into());
+    json!({"id":row["id"],"state":row["state"],"created":row["created"],"finished":row["finished"],
+        "name":format!("{alias}_{tool}"),"source":"receipt","uncertain":uncertain,
+        "error":truthy(&row["error"]).then_some("MCP-Ausführung fehlgeschlagen oder Ausgang unklar.")})
+}
+
+/// Public lifecycle metadata only; never project tool input, output or model text.
+fn engine_rows(value: Option<Value>) -> Vec<Value> {
+    let Some(Value::Array(rows)) = value else {
+        return vec![];
+    };
+    let name = |n: &str| {
+        n == "skill"
+            || n.strip_prefix("m_").is_some_and(|rest| {
+                rest.get(..12).is_some_and(|h| lower_hex(h, 12))
+                    && rest.as_bytes().get(12) == Some(&b'_')
+                    && word(&rest[13..], 160)
+            })
+    };
+    rows[rows.len().saturating_sub(128)..]
+        .iter()
+        .filter(|row| {
+            row["name"].as_str().is_some_and(name)
+                && matches!(
+                    row["state"].as_str(),
+                    Some("queued" | "started" | "completed" | "failed")
+                )
+                && row["id"]
+                    .as_str()
+                    .and_then(|id| id.strip_prefix("engine:"))
+                    .is_some_and(|h| lower_hex(h, 24))
+        })
+        .map(|row| {
+            json!({"id":row["id"],"name":row["name"],"state":row["state"],"error":null,
+                "source":"engine","created":null,"finished":null})
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn engine_rows_keep_only_public_lifecycle_metadata() {
+        let id = "engine:".to_owned() + &"a".repeat(24);
+        let good =
+            json!({"id":id,"name":"m_0123456789ab_search.v2","state":"completed","input":"secret"});
+        let rows = super::engine_rows(Some(json!([
+            good,
+            {"id":id,"name":"skill","state":"queued"},
+            {"id":id,"name":"m_0123456789AB_x","state":"completed"},
+            {"id":id,"name":"m_0123456789ab_","state":"completed"},
+            {"id":id,"name":"lumen_notes_read","state":"completed"},
+            {"id":"engine:short","name":"skill","state":"completed"},
+            {"id":id,"name":"skill","state":"running"},
+            "text"
+        ])));
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows[0],
+            json!({"id":id,"name":"m_0123456789ab_search.v2","state":"completed","error":null,"source":"engine","created":null,"finished":null})
+        );
+        assert!(super::engine_rows(Some(json!({"activity":[]}))).is_empty());
+        let many = (0..130)
+            .map(|_| json!({"id":id,"name":"skill","state":"started"}))
+            .collect::<Vec<_>>();
+        assert_eq!(super::engine_rows(Some(json!(many))).len(), 128);
+    }
+
+    #[test]
+    fn remote_receipts_use_a_stable_alias_and_generic_error() {
+        let row = super::receipt(
+            json!({"id":"r","name":"x","state":"failed","created":"c","finished":null,
+            "error":"upstream said secret","uncertain":"yes",
+            "remote":{"id":"12345678-9ABC-4def-8123-456789abcdef","tool":"get_issue"}}),
+        );
+        assert_eq!(row["name"], "m_123456789abc_get_issue");
+        assert_eq!(
+            row["error"],
+            "MCP-Ausführung fehlgeschlagen oder Ausgang unklar."
+        );
+        assert_eq!(row["uncertain"], true);
+        let row = super::receipt(
+            json!({"id":"r","name":"x","state":"completed","error":null,"uncertain":null,"remote":{"id":7,"tool":"a b"}}),
+        );
+        assert_eq!(row["name"], "remote_mcp_tool");
+        assert_eq!(row["error"], serde_json::Value::Null);
+        let local = super::receipt(
+            json!({"id":"r","name":"lumen_wait","state":"completed","error":null,"uncertain":false,"remote":null}),
+        );
+        assert_eq!(local["source"], "receipt");
+        assert_eq!(local["uncertain"], false);
+    }
+}

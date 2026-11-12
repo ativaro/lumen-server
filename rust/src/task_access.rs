@@ -27,7 +27,10 @@ pub(crate) async fn reader(
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>();
     let details = segments.len() == 3 && segments[1] == "tasks";
-    let history = segments.len() == 4 && segments[1] == "tasks" && segments[3] == "history";
+    // assistant-tools: tool evidence follows the history reader apps.
+    let history = segments.len() == 4
+        && segments[1] == "tasks"
+        && matches!(segments[3], "history" | "tools");
     let activity = segments.len() == 4 && segments[1] == "tasks" && segments[3] == "events";
     let latest = segments.len() == 3 && segments[1] == "conversations";
     if !(details

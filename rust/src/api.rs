@@ -1894,6 +1894,23 @@ pub fn router(database: Database) -> Router {
         .route("/api/system", get(crate::backups_admin::system).head(not_allowed))
         .route("/api/installation", get(crate::backups_admin::installation).put(crate::backups_admin::advance).head(not_allowed))
         // end backups-admin
+        // assistant-tools
+        .route(
+            "/api/skills/index.json",
+            get(crate::assistant_skills::index).head(not_allowed),
+        )
+        .route(
+            "/api/skills/{name}/SKILL.md",
+            get(crate::assistant_skills::read).head(not_allowed),
+        )
+        .route(
+            "/api/tasks/{id}/tools",
+            get(crate::assistant_activity::tools).head(not_allowed),
+        )
+        .route(
+            "/api/assistant/tools",
+            get(crate::assistant_catalogue::catalogue).head(not_allowed),
+        )
         .layer(middleware::from_fn(boundaries))
         .with_state(database)
 }

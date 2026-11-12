@@ -16,6 +16,13 @@ pub(crate) fn get(name: &str) -> Result<&'static Value, ApiError> {
     ))
 }
 
+// assistant-tools: the complete builtin catalogue for native listings.
+pub(crate) fn all() -> &'static serde_json::Map<String, Value> {
+    CONTRACTS["tools"]
+        .as_object()
+        .expect("packaged tool contracts")
+}
+
 pub(crate) fn project(name: &str, research: bool) -> bool {
     CONTRACTS["project_tools"]
         .as_array()

@@ -7,10 +7,9 @@ from datetime import date
 from pathlib import Path
 from typing import Annotated, Literal, get_type_hints
 from uuid import UUID
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
 from pydantic import ConfigDict, Field, create_model
-from .auth import current_user
 from .content import access
 from .db import connection
 from .app_diagnostics import App as DiagnosticApp
@@ -24,7 +23,6 @@ from .calendar_recurrence import Recurrence as CalendarRecurrence
 from .calendar_shared import EventChange as CalendarChange
 from .project_watch import Watch as ProjectWatch, PersonalObservation, ReviewTime
 
-router = APIRouter(prefix="/api")
 TOOL_CONTRACTS = json.loads(Path(__file__).with_name("tool_contract.json").read_text())["tools"]
 TOOLS = {}
 Query = Annotated[str, Field(max_length=200)]
@@ -1063,36 +1061,6 @@ def lumen_media_speak(task, user, call_id, text: Annotated[str, Field(min_length
     from .media import Voice, speak
     value = speak(Voice(text=text, language=language, idempotency_key=str(call_id)), user)
     return {key: value[key] for key in ('id', 'title', 'state', 'kind')} | {'open_url': '/?app=media'}
-
-
-@router.get("/assistant/tools")
-def available(user=Depends(current_user)):
-    from .content import personal_owner
-    return catalogue(dict(actor_id=user["id"], data_owner=personal_owner(user)))
-
-
-@router.get("/tasks/{identity}/tools")
-def activity(identity: UUID, user=Depends(current_user)):
-    """Safe execution evidence and remaining engine observations; never result bodies."""
-    from .jobs import get_task
-    from .engine import activity_rows
-    from .remote_mcp_receipts import is_remote, public as remote_public
-
-    with connection(user["id"]) as db:
-        task = get_task(identity, user, transaction=db)
-        rows = db.execute(
-            "SELECT id,name,state,created,finished,error,jsonb_build_object('uncertain',result->'uncertain') AS result,source_revisions FROM assistant_tool_calls WHERE task_id=%s ORDER BY created,id",
-            (identity,),
-        ).fetchall()
-        get_task(identity, user, transaction=db)
-        evidence = [remote_public(row) if is_remote(row) else
-                    {key: row[key] for key in ('id', 'name', 'state', 'created', 'finished', 'error')} |
-                    {'source': 'receipt', 'uncertain': bool(isinstance(row['result'], dict) and row['result'].get('uncertain'))}
-                    for row in rows]
-        trace = task.get("engine_trace")
-        observed = activity_rows(trace.get("activity") if isinstance(trace, dict) else None)
-        # SDK and MCP request IDs are different; a shared tool name is not call identity.
-        return evidence + observed
 
 
 def checked_sources(db, row, destination, *, user=None):
