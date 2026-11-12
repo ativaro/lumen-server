@@ -162,6 +162,8 @@ def test_native_routes_reach_gateway(tmp_path, group):
         routes += [('POST','/api/code-library/{id}/runtime/targets'),('GET','/api/code-library/{id}/runtime/result'),
                    ('POST','/bridge/code-library/{id}/runtime/result'),('POST','/api/code-library/{id}/runtime/app-result/x'),
                    ('GET','/api/code-library/{id}/runtime/preview')]
+        # code-writes: R20a write paths.
+        routes+=[('POST','/api/code-library'),('POST','/api/code-library/import'),('POST','/api/code-library/from-task/{id}'),('PUT','/api/code-library/{id}')]
     elif group=='browsers':
         # browsers: R20e native browser sessions and paired-desktop browser hosts.
         routes=[(m,'/api/browsers/{kind}/{context_id}'+p) for m,p in [('GET',''),('POST',''),('PATCH','/{identity}'),
@@ -279,8 +281,7 @@ def test_native_routes_reach_gateway(tmp_path, group):
                                         ('POST','/bridge/code-library/{id}/runtime/turns'),('GET','/bridge/code-library/{id}/runtime/models'),
                                         ('POST','/api/code-library/{id}/runtime/fork'),('POST','/bridge/code-library/{id}/runtime/fork'),
                                         ('POST','/api/code-library/{id}/runtime/app-snapshot'),('POST','/api/code-library/{id}/runtime/publish'),
-                                        ('POST','/api/code-library/{id}/runtime/launch'),
-                                        ('PUT','/api/code-library/{id}')]:
+                                        ('POST','/api/code-library/{id}/runtime/launch')]:
                         path=re.sub(r'\{[^}]+\}',str(uuid4()),path)
                         assert client.request(method,path).text=='python',(method,path)
                 if group=='identity':

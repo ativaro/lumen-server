@@ -130,6 +130,21 @@
  handle @native_code_targets_mcp_put {
   reverse_proxy lumen-proxy-api:8090
  }
+ # code-writes: Code library create, import, save from task and edit
+ @native_code_writes_post {
+  method POST
+  path_regexp native_code_writes_post ^/api/code-library(/import|/from-task/[^/]+)?$
+ }
+ handle @native_code_writes_post {
+  reverse_proxy lumen-proxy-api:8090
+ }
+ @native_code_writes_put {
+  method PUT
+  path_regexp native_code_writes_put ^/api/code-library/[^/]+$
+ }
+ handle @native_code_writes_put {
+  reverse_proxy lumen-proxy-api:8090
+ }
  @native_notifications path /api/notifications /api/notifications/* /bridge/notifications /bridge/notifications/*
  handle @native_notifications {
   reverse_proxy lumen-proxy-api:8090

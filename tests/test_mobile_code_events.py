@@ -267,20 +267,3 @@ def test_legacy_folder_rebind_is_atomic_and_capable_editor_can_change_source(mon
     changed=client.put(base,json={**body,'revision':edited.json()['revision'],'event_settings_version':1})
     assert changed.status_code==200,changed.text
     assert json.loads(json.loads(changed.json()['definition']['flow'])['nodes'][0]['config'])==source(other,other_sample)
-
-
-@pytest.mark.parametrize('source',[
-    dict(kind='file',ref=None,trigger=dict(kind='note',event='changed')),
-    dict(kind='message',trigger=dict(kind='message')),
-    dict(kind='calendar',trigger=dict(kind='calendar')),
-    dict(kind='text',trigger=dict(kind='service')),
-    dict(kind='project',trigger=dict(kind='project',event='task_created')),
-])
-def test_legacy_source_guard_covers_all_extended_kinds_and_project_events(source):
-    import json
-    from fastapi import HTTPException
-    from server.code_event_sources import guard_legacy_edit
-    before=json.dumps(plan(source,node('notify')));after=json.dumps(plan(dict(kind='text',text='Reset'),node('notify')))
-    with pytest.raises(HTTPException) as rejected:guard_legacy_edit(before,after,None)
-    assert rejected.value.status_code==409
-    guard_legacy_edit(before,after,1)

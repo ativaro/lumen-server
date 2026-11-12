@@ -23,6 +23,8 @@ NATIVE_CODE_LIBRARY = {
     "PATCH": r"/api/code-library/[^/]+/block-trigger",
     "DELETE": r"/api/code-library/service-inputs/[^/]+/events",
 }
+# code-writes: create, import, save from task and edit.
+NATIVE_CODE_WRITES = {"POST": r"/api/code-library(/import|/from-task/[^/]+)?", "PUT": r"/api/code-library/[^/]+"}
 
 
 # code-runtime: project runtime operations owned by rust/src/code_runtime.rs.
@@ -108,6 +110,7 @@ def native_presence_routes(monkeypatch, request):
     lock = Lock()
     code = {method: re.compile(pattern) for method, pattern in NATIVE_CODE_LIBRARY.items()}
     runtime = {method: re.compile(pattern) for method, pattern in NATIVE_CODE_RUNTIME.items()}  # code-runtime
+    writes = {method: re.compile(pattern) for method, pattern in NATIVE_CODE_WRITES.items()}  # code-writes
     inbox_rules = re.compile(r"/api/inbox/(rules(/[^/]+)?|rule-templates|task-templates|task-automations|tasks/[^/]+/automation)")
     projects = re.compile(r"/api/project-collections/[^/]+/tasks(/.*)?")
     services = re.compile(r"^/api/services(/origins|/calls(/[a-fA-F0-9-]+/(approve|decline))?|/[a-fA-F0-9-]+(/unlock|/calls)?)?$")
@@ -183,6 +186,7 @@ def native_presence_routes(monkeypatch, request):
             or method.upper() == "POST" and path == "/api/media/recordings"
             or path.startswith("/api/media/records")
             # audio: end.
+            or method.upper() in writes and writes[method.upper()].fullmatch(path)  # code-writes
         )
         if not native_path:
             return original(client, method, url, **kwargs)

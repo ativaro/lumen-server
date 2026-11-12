@@ -302,7 +302,7 @@ pub(crate) async fn enable(
 }
 
 /// Paused runs no longer ask for a decision; only their own notice is resolved.
-async fn close_paused(tx: &mut RequestTransaction, entry: Uuid) -> Result<(), ApiError> {
+pub(crate) async fn close_paused(tx: &mut RequestTransaction, entry: Uuid) -> Result<(), ApiError> {
     let rows: Vec<(Uuid, i64)> = sqlx::query_as("SELECT id,(value->>'approval_notice_id')::bigint FROM code_block_runs WHERE entry_id=$1 AND state='paused' AND value ? 'approval_notice_id' FOR UPDATE")
         .bind(entry).fetch_all(tx.connection()).await?;
     for (run, notice) in rows {

@@ -53,6 +53,7 @@ mod code_targets_mcp;
 mod code_tree;
 mod code_v3;
 mod code_workflow;
+mod code_writes; // code-writes
 pub mod compose_pdf;
 pub mod document_export;
 mod document_index;

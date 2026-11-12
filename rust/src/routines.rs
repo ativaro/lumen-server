@@ -101,6 +101,21 @@ pub(crate) fn schedule(value: Value, now: Timestamp) -> Result<Value, ApiError> 
     Routine::parse(value, now)?.value()
 }
 
+/// code-writes: a Code flow's routine fields and service references under the routine checks.
+pub(crate) async fn code_flow_refs(
+    tx: &mut RequestTransaction,
+    value: Value,
+) -> Result<Value, ApiError> {
+    let body = Routine::parse(value, Timestamp::now()).map_err(|_| {
+        ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Zeitplan oder Quellen ungültig.",
+        )
+    })?;
+    let owner = crate::file_upload::Owner(tx.session.id, None).sql();
+    sources(tx, &body, &owner).await
+}
+
 fn missing() -> ApiError {
     ApiError(StatusCode::NOT_FOUND, "Routine nicht gefunden.")
 }

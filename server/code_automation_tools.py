@@ -2,9 +2,9 @@
 import json
 from uuid import UUID,uuid5
 from fastapi import HTTPException
-from .db import connection
-from .code_library import Entry,Edit,record,public,insert_entry,edit,listing
+from .code_library import record
 from .code_blocks import parse
+from .rust_tools import code_request
 
 
 def principal(user):
@@ -15,7 +15,7 @@ def principal(user):
 
 
 def entry(user,identity):
-    with connection(user['id']) as db:item=record(db,identity)
+    item=code_request(user,'GET','/api/code-library/'+str(identity))
     if item['archived'] or item['kind']!='automation':raise HTTPException(409,'Bitte eine verfügbare Automation auswählen.')
     return item
 
@@ -29,14 +29,13 @@ def typed_entry(user,identity):
 def list_entries(user,query='',offset=0):
     principal(user)
     from .code_blocks import capabilities
-    return {**listing(query=query,kind='automation',project_id=None,favorite=False,archived=False,attention=False,sort='recent',offset=offset,user=user),'capabilities':capabilities()}
+    return {**code_request(user,'GET','/api/code-library',query=dict(query=query,kind='automation',offset=offset)),'capabilities':capabilities()}
 
 
 def read(user,identity):
     principal(user);item=entry(user,identity)
-    from .rust_tools import code_request
     history=code_request(user,'GET','/api/code-library/'+str(identity)+'/block-runs')
-    result={**public(item),'url':'/?app=code&entry='+str(identity),'runs':[dict(id=run['id'],revision=run['revision'],entry_revision=run['entry_revision'],state=run['state'],cursor=run['cursor'],testing=run['testing'],errors=[dict(node_id=node['id'],error=step['error'][:240]) for node,step in zip(run['value']['plan']['nodes'],run['value']['steps']) if step['state']=='failed']) for run in history]}
+    result={**item,'url':'/?app=code&entry='+str(identity),'runs':[dict(id=run['id'],revision=run['revision'],entry_revision=run['entry_revision'],state=run['state'],cursor=run['cursor'],testing=run['testing'],errors=[dict(node_id=node['id'],error=step['error'][:240]) for node,step in zip(run['value']['plan']['nodes'],run['value']['steps']) if step['state']=='failed']) for run in history]}
     if item['definition'].get('flow') and parse(item['definition']['flow']).get('version')==3:
         result['trigger']=code_request(user,'GET','/api/code-library/'+str(identity)+'/block-trigger')
     return result
@@ -48,24 +47,21 @@ def prepare(user,title,plan,request_id,identity=None,revision=None):
     except ValueError:raise HTTPException(422,'Bitte einen gültigen neuen Bausteinplan verwenden.') from None
     if value.get('version')!=3:raise HTTPException(422,'Bitte einen gültigen neuen Bausteinplan verwenden.')
     if identity is None:
-        body=Entry(kind='automation',title=title,definition={'flow':plan})
-        identity=uuid5(UUID(str(user['id'])),'code-draft:'+str(request_id))
-        with connection(user['id']) as db:return public(insert_entry(db,body,user,identity))
+        return code_request(user,'POST','/api/code-library',dict(kind='automation',title=title,definition={'flow':plan}),
+                            entry=uuid5(UUID(str(user['id'])),'code-draft:'+str(request_id)))
     old=typed_entry(user,identity)
     body={key:old[key] for key in ('kind','description','definition','project_id','favorite','archived')}
-    result=edit(identity,Edit(**{**body,'title':title,'revision':revision,'definition':{**old['definition'],'flow':plan},'event_settings_version':1}),user)
+    result=code_request(user,'PUT','/api/code-library/'+str(identity),{**body,'title':title,'revision':revision,'definition':{**old['definition'],'flow':plan},'event_settings_version':1})
     return {**result,'previous_revision':revision}
 
 
 def preview(user,identity,revision):
     principal(user);typed_entry(user,identity)
-    from .rust_tools import code_request
     return code_request(user,'POST','/api/code-library/'+str(identity)+'/block-preview',dict(revision=revision))
 
 
 def start(user,identity,revision,request_id,testing=True):
     principal(user);typed_entry(user,identity)
-    from .rust_tools import code_request
     return code_request(user,'POST','/api/code-library/'+str(identity)+'/block-runs',
                         dict(revision=revision,testing=testing,idempotency_key='tool:'+str(request_id)))
 
@@ -73,13 +69,11 @@ def start(user,identity,revision,request_id,testing=True):
 def control(user,identity,run_id,revision,action):
     principal(user);typed_entry(user,identity)
     if action not in ('pause','resume','cancel'):raise HTTPException(422,'Bestätigungen werden im angezeigten Durchlauf erteilt.')
-    from .rust_tools import code_request
     return code_request(user,'POST','/api/code-library/'+str(identity)+'/block-runs/'+str(run_id),dict(revision=revision,action=action))
 
 
 def activation(user,identity,revision,trigger_revision,enabled):
     principal(user)
-    from .rust_tools import code_request
     return code_request(user,'PATCH','/api/code-library/'+str(identity)+'/block-trigger',
                         dict(revision=revision,trigger_revision=trigger_revision,enabled=enabled))
 
