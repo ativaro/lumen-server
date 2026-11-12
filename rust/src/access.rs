@@ -9,9 +9,11 @@ use sqlx::{
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
-// auth: session creation, renewal, revocation and pairing beside the verifier.
+// auth: session creation, renewal, revocation, pairing, desktop apps and second factor.
+pub(crate) mod auth_desktop;
 pub(crate) mod auth_mobile;
 pub(crate) mod auth_pairing;
+pub(crate) mod auth_security;
 pub(crate) mod auth_sessions;
 mod calendar_sync;
 mod compose_pdf;

@@ -224,17 +224,17 @@
  handle @native_mcp {
   reverse_proxy lumen-proxy-api:8090
  }
- # auth: session creation, renewal, revocation and pairing (R23).
+ # auth: session creation, renewal, revocation, pairing, desktop apps and second factor (R23).
  @native_auth_get {
   method GET
-  path_regexp native_auth_get ^/api/(status|health|me|people|mobile/catalog|auth/mobile/sessions|auth/mobile/[^/]+|device-pairings/[^/]+)$
+  path_regexp native_auth_get ^/api/(status|health|me|people|security|mobile/catalog|auth/mobile/sessions|auth/mobile/[^/]+|device-pairings/[^/]+)$
  }
  handle @native_auth_get {
   reverse_proxy lumen-proxy-api:8090
  }
  @native_auth_post {
   method POST
-  path_regexp native_auth_post ^(/api/auth/(setup|login|accept|logout|mobile|mobile/(password|revocation|revoke|enrol|claim|exchange|renew)|mobile/[^/]+/approve)|/api/people/(invitations|[^/]+/disable)|/api/device-pairings|/bridge/pairings/(preview|approve|decline))$
+  path_regexp native_auth_post ^(/api/auth/(setup|login|accept|logout|recover|desktop/exchange|mobile|mobile/(password|revocation|revoke|enrol|claim|exchange|renew)|mobile/[^/]+/approve)|/api/security/totp/(start|activate)|/api/people/(invitations|[^/]+/disable)|/api/device-pairings|/bridge/pairings/(preview|approve|decline)|/bridge/apps/session-(ticket|renew))$
  }
  handle @native_auth_post {
   reverse_proxy lumen-proxy-api:8090

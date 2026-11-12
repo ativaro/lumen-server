@@ -97,6 +97,13 @@ pub fn router(database: Database) -> Router {
         .route("/bridge/pairings/preview", axum::routing::post(crate::access::auth_pairing::preview))
         .route("/bridge/pairings/approve", axum::routing::post(crate::access::auth_pairing::approve))
         .route("/bridge/pairings/decline", axum::routing::post(crate::access::auth_pairing::decline))
+        .route("/api/auth/desktop/exchange", axum::routing::post(crate::access::auth_desktop::exchange))
+        .route("/bridge/apps/session-ticket", axum::routing::post(crate::access::auth_desktop::ticket))
+        .route("/bridge/apps/session-renew", axum::routing::post(crate::access::auth_desktop::renew))
+        .route("/api/security", get(crate::access::auth_security::state).head(not_allowed))
+        .route("/api/security/totp/start", axum::routing::post(crate::access::auth_security::start))
+        .route("/api/security/totp/activate", axum::routing::post(crate::access::auth_security::activate))
+        .route("/api/auth/recover", axum::routing::post(crate::access::auth_security::recover))
         .route(
             "/api/mobile/push",
             get(crate::mobile_push::status)

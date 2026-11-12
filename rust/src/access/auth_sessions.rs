@@ -43,7 +43,7 @@ pub(super) fn hash(value: &str) -> String {
     digest(value)
 }
 
-fn peer(request: &Request) -> String {
+pub(super) fn peer(request: &Request) -> String {
     request
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
@@ -203,10 +203,10 @@ pub(super) fn path_id(value: &str) -> Result<Uuid, ApiError> {
     value.parse().map_err(|_| invalid())
 }
 
-pub(super) fn cookie(token: &str) -> String {
+pub(super) fn cookie(token: &str, max_age: u32) -> String {
     let secure = std::env::var("LUMEN_COOKIE_SECURE").map_or(true, |value| value == "true");
     format!(
-        "lumen_session={token}; HttpOnly; Max-Age=604800; Path=/; SameSite=strict{}",
+        "lumen_session={token}; HttpOnly; Max-Age={max_age}; Path=/; SameSite=strict{}",
         if secure { "; Secure" } else { "" }
     )
 }
@@ -289,7 +289,7 @@ async fn create_user(
     }
 }
 
-fn base32(secret: &str) -> Option<Vec<u8>> {
+pub(super) fn base32(secret: &str) -> Option<Vec<u8>> {
     let (mut bits, mut value, mut out) = (0u32, 0u32, Vec::new());
     for byte in secret.trim_end_matches('=').bytes() {
         let digit = match byte.to_ascii_uppercase() {
@@ -309,7 +309,7 @@ fn base32(secret: &str) -> Option<Vec<u8>> {
 }
 
 /// RFC 6238 SHA-1/6 digits/30 s, identical to the pyotp defaults stored secrets use.
-fn totp(key: &[u8], counter: i64) -> String {
+pub(super) fn totp(key: &[u8], counter: i64) -> String {
     let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, key);
     let mac = ring::hmac::sign(&key, &counter.to_be_bytes());
     let mac = mac.as_ref();
@@ -418,7 +418,7 @@ pub(crate) async fn login(
     Ok(reply(
         StatusCode::OK,
         json!({"csrf":csrf}),
-        Some(cookie(&token)),
+        Some(cookie(&token, 604800)),
     ))
 }
 
@@ -488,7 +488,7 @@ pub(crate) async fn setup(
     Ok(reply(
         StatusCode::OK,
         json!({"csrf":csrf}),
-        Some(cookie(&token)),
+        Some(cookie(&token, 604800)),
     ))
 }
 
@@ -529,7 +529,7 @@ pub(crate) async fn accept(
     Ok(reply(
         StatusCode::OK,
         json!({"csrf":csrf}),
-        Some(cookie(&token)),
+        Some(cookie(&token, 604800)),
     ))
 }
 

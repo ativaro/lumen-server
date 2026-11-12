@@ -41,8 +41,8 @@ def native_presence_routes(monkeypatch, request):
     inbox_rules = re.compile(r"/api/inbox/(rules(/[^/]+)?|rule-templates|task-templates|task-automations|tasks/[^/]+/automation)")
     projects = re.compile(r"/api/project-collections/[^/]+/tasks(/.*)?")
     services = re.compile(r"^/api/services(/origins|/calls(/[a-fA-F0-9-]+/(approve|decline))?|/[a-fA-F0-9-]+(/unlock|/calls)?)?$")
-    # auth: the release gateway sends session lifecycle and pairing to the native owner.
-    auth = re.compile(r"/api/(status|health|me|people(/invitations|/[^/]+/disable)?|mobile/catalog|auth/(setup|login|accept|logout|mobile(/.*)?)|device-pairings(/[^/]+)?)|/bridge/pairings/(preview|approve|decline)")
+    # auth: the release gateway sends session lifecycle, pairing, app sessions and second factor natively.
+    auth = re.compile(r"/api/(status|health|me|people(/invitations|/[^/]+/disable)?|mobile/catalog|security(/totp/(start|activate))?|auth/(setup|login|accept|logout|recover|desktop/exchange|mobile(/.*)?)|device-pairings(/[^/]+)?)|/bridge/(pairings/(preview|approve|decline)|apps/session-(ticket|renew))")
     import weakref
     peers, transports = weakref.WeakKeyDictionary(), {}
 

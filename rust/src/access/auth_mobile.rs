@@ -164,7 +164,7 @@ pub(crate) async fn password(
     Ok(reply(
         StatusCode::OK,
         json!({"csrf":csrf,"revoke_token":revoke}),
-        Some(cookie(&session)),
+        Some(cookie(&session, 604800)),
     ))
 }
 
@@ -393,7 +393,7 @@ pub(crate) async fn exchange(
     Ok(reply(
         StatusCode::OK,
         json!({"csrf":csrf,"revoke_token":revoke}),
-        Some(cookie(&session)),
+        Some(cookie(&session, 604800)),
     ))
 }
 
@@ -640,7 +640,7 @@ pub(crate) async fn renew(
             return Ok(reply(
                 StatusCode::OK,
                 json!({"csrf":csrf}),
-                Some(cookie(token)),
+                Some(cookie(token, 604800)),
             ));
         }
     } else if saved != proof {
@@ -680,6 +680,6 @@ pub(crate) async fn renew(
     Ok(reply(
         StatusCode::OK,
         json!({"csrf":csrf}),
-        Some(cookie(&token)),
+        Some(cookie(&token, 604800)),
     ))
 }

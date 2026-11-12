@@ -269,69 +269,39 @@ def test_successful_reader_retains_authority_until_real_opposing_writer_finishes
 
 
 @pytest.mark.parametrize('writer', ['enrol', 'recover'])
-def test_real_reverse_order_writer_preheld_authority_causes_busy_then_preserves_recovery(published, monkeypatch, writer):
+def test_real_reverse_order_writer_preheld_authority_causes_busy_then_preserves_recovery(published, writer):
     env, task, _, _ = published
     owner = env[0]
     actor = principal(owner)
     if writer == 'enrol':
         # Native enrol: hold its first exclusive session-row lock, then let the writer run.
         gate = held('SELECT device_id FROM sessions WHERE csrf=%s AND user_id=%s FOR UPDATE', actor['csrf'], actor['id'])
-        try:
-            with pytest.raises(HTTPException) as busy:
-                with connection(actor['id']) as db:
-                    bound.read_result(db, task['id'], actor)
-            assert busy.value.status_code == 503
-        finally:
-            gate.rollback()
-            gate.close()
-        before = payload()
-        assert owner.post('/api/auth/mobile/enrol', json={}).status_code == 200
-        with pytest.raises(HTTPException) as denied:
-            with connection(actor['id']) as db:
-                bound.read_result(db, task['id'], actor)
-        assert denied.value.status_code == 403 and payload() == before
-        current = principal(owner)
-        assert current['device_kind'] == 'mobile'
-        with connection(current['id']) as db:
-            assert bound.read_result(db, task['id'], current) is True
-        return
+
+        def write():
+            return owner.post('/api/auth/mobile/enrol', json={})
     else:
         import pyotp
         password = 'a sufficiently long test phrase'
         secret = owner.post('/api/security/totp/start', json={'password': password}).json()['secret']
         activated = owner.post('/api/security/totp/activate', json={'password': password, 'code': pyotp.TOTP(secret).now()})
         activated.raise_for_status()
-        client, path = phone(), '/api/auth/recover'
         body = {'email': env[1]['email'], 'code': activated.json()['recovery_codes'][0],
                 'password': 'Another synthetic recovery password'}
-        query = 'SELECT id FROM users WHERE email=%s AND active FOR UPDATE'
-    entered, release = Event(), Event()
-    execute = psycopg.Connection.execute
+        # Native recovery: hold its first exclusive account-row lock, then let the writer run.
+        gate = held('SELECT id FROM users WHERE email=%s AND active FOR UPDATE', env[1]['email'].lower())
 
-    def pause_after_actual_lock(db, statement, *args, **kwargs):
-        cursor = execute(db, statement, *args, **kwargs)
-        if statement == query:
-            entered.set()
-            assert release.wait(5)
-        return cursor
-
-    monkeypatch.setattr(psycopg.Connection, 'execute', pause_after_actual_lock)
+        def write():
+            return phone().post('/api/auth/recover', json=body)
+    try:
+        with pytest.raises(HTTPException) as busy:
+            with connection(actor['id']) as db:
+                bound.read_result(db, task['id'], actor)
+        assert busy.value.status_code == 503
+    finally:
+        gate.rollback()
+        gate.close()
     before = payload()
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        future = pool.submit(client.post, path, json=body)
-        try:
-            assert entered.wait(3)
-
-            def reader():
-                with connection(actor['id']) as db:
-                    return bound.read_result(db, task['id'], actor)
-
-            with pytest.raises(HTTPException) as busy:
-                pool.submit(reader).result(timeout=2)
-            assert busy.value.status_code == 503 and not future.done()
-        finally:
-            release.set()
-        assert future.result(timeout=5).status_code == 200
+    assert write().status_code == 200
     with pytest.raises(HTTPException) as denied:
         with connection(actor['id']) as db:
             bound.read_result(db, task['id'], actor)
@@ -346,7 +316,8 @@ def test_real_reverse_order_writer_preheld_authority_causes_busy_then_preserves_
 @pytest.mark.parametrize('channel', ['browser', 'mobile', 'compose'])
 @pytest.mark.parametrize('operation', ['check', 'read'])
 def test_duplicate_csrf_identity_rows_are_all_prelocked(readers, channel, operation):
-    from server.identity import new_session, digest
+    from accounts import new_session
+    from server.identity import digest
     _, task, actors = readers
     actor = actors[channel]
     # CSRF is NOT UNIQUE. A legal duplicate identity is a DB edge fixture, not a QR claim.

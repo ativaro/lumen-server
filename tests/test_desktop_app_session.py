@@ -68,7 +68,7 @@ def test_native_renewal_keeps_the_same_cookie_csrf_and_app(expired):
 
 
 @pytest.mark.parametrize('change', ['logout', 'revoked', 'disabled', 'permissions', 'wrong_device', 'wrong_app', 'origin'])
-def test_renewal_cannot_restore_withdrawn_or_foreign_access(change, monkeypatch):
+def test_renewal_cannot_restore_withdrawn_or_foreign_access(change, rust_server):
     owner, user, device, native, client, body, result = connect()
     session_hash = hashlib.sha256(client.cookies.get('lumen_session').encode()).hexdigest()
     if change == 'logout':
@@ -76,7 +76,9 @@ def test_renewal_cannot_restore_withdrawn_or_foreign_access(change, monkeypatch)
     elif change == 'wrong_device':
         _, _, _, native = paired()
     elif change == 'origin':
-        monkeypatch.setenv('LUMEN_ORIGIN', 'https://other.invalid')
+        # The native API reads its origin at start, like a redeployed server.
+        rust_server.rust_env['LUMEN_ORIGIN'] = 'https://other.invalid'
+        rust_server.rust_restart()
     else:
         with connection() as db:
             if change == 'revoked': db.execute('UPDATE devices SET revoked=true WHERE id=%s', (device['id'],))
@@ -271,7 +273,7 @@ def test_parallel_ticket_requests_leave_one_pending_proof():
     assert sorted(web().post(EXCHANGE, json=body).status_code for body in bodies) == [200, 410]
 
 
-def test_secure_cookie_default_and_private_proof_storage(monkeypatch):
+def test_secure_cookie_default_and_private_proof_storage(rust_server):
     from psycopg.errors import InsufficientPrivilege
     owner, user, device, native = paired()
     body = ticket(native, user, device)
@@ -281,7 +283,8 @@ def test_secure_cookie_default_and_private_proof_storage(monkeypatch):
     with pytest.raises(InsufficientPrivilege):
         with connection(user['id']) as db:
             db.execute('SELECT * FROM desktop_app_logins')
-    monkeypatch.delenv('LUMEN_COOKIE_SECURE', raising=False)
+    rust_server.rust_env.pop('LUMEN_COOKIE_SECURE', None)
+    rust_server.rust_restart()
     response = web().post(EXCHANGE, json=body)
     assert response.status_code == 200
     assert 'secure' in response.headers['set-cookie'].lower()
