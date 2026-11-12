@@ -168,3 +168,75 @@ def test_second_factor_routes_refuse_paired_sessions(rust_server):
     assert mobile.get("/api/security").json() == {"detail": "Dieser Bereich ist für dieses mobile Gerät nicht freigegeben."}
     desktop = connect()[4]
     assert desktop.post("/api/security/totp/start", json={"password": PHRASE}).json() == {"detail": "Dieser Zugriff ist für die Lumen-App-Sitzung nicht freigegeben."}
+
+
+def forwarded_server(monkeypatch, request, trusted):
+    """A native API started with (or without) the one trusted gateway address."""
+    if trusted:
+        monkeypatch.setenv("FORWARDED_ALLOW_IPS", trusted)
+    else:
+        monkeypatch.delenv("FORWARDED_ALLOW_IPS", raising=False)
+    return request.getfixturevalue("rust_server")
+
+
+def attempts(address, subject):
+    with connection() as db:
+        row = db.execute("SELECT attempts FROM login_limits WHERE key=%s", (digest("account:" + address + ":" + subject),)).fetchone()
+    return row and row["attempts"]
+
+
+def test_login_budgets_follow_the_trusted_gateway_client(monkeypatch, request, tmp_path):
+    import ipaddress
+
+    gateway = "127.40.%d.%d" % (uuid.uuid4().int % 250 + 1, uuid.uuid4().int % 200 + 2)
+    server = forwarded_server(monkeypatch, request, gateway)
+    migrate()
+    email = uuid.uuid4().hex + "@test.invalid"
+    create_user(email, "Gateway", PHRASE)
+    first, second, third = (str(ipaddress.IPv6Address(0x20010DB8 << 96 | uuid.uuid4().int % 2**64)) for _ in range(3))
+    wrong = {"email": email, "password": "wrong"}
+
+    def login(client, path, xff):
+        headers = httpx.Headers([*ORIGIN.items(), *(("X-Forwarded-For", value) for value in xff)])
+        return client.post(path, json=wrong, headers=headers).status_code
+
+    with peer(server, gateway) as proxy:
+        # Two clients behind the gateway count separately: one exhausted budget does not refuse the other.
+        assert login(proxy, "/api/auth/login", [first]) == 401
+        assert login(proxy, "/api/auth/login", ["203.0.113.7, " + second]) == 401
+        assert attempts(first, email) == attempts(second, email) == 1 and attempts(gateway, email) is None
+        with connection() as db:
+            db.execute("UPDATE login_limits SET attempts=10 WHERE key=%s", (digest("account:" + first + ":" + email),))
+        assert login(proxy, "/api/auth/login", [first]) == 429
+        assert login(proxy, "/api/auth/login", [second]) == 401
+        # Mobile password login uses the same client address.
+        assert login(proxy, "/api/auth/mobile/password", [third]) == 401
+        assert attempts(third, email) == 1
+        # Malformed, list-with-garbage, port-suffixed and repeated headers never widen: they count on the gateway.
+        for xff in (["not-an-ip"], [first + ","], ["192.0.2.1:443"], ["", third], [first, second], []):
+            assert login(proxy, "/api/auth/login", xff) == 401
+        assert login(proxy, "/api/auth/mobile/password", [first, third]) == 401
+        assert attempts(gateway, email) == 7 and attempts(third, email) == 1
+        recover = {"email": email, "code": "0" * 24, "password": PHRASE}
+        assert proxy.post("/api/auth/recover", json=recover, headers={**ORIGIN, "X-Forwarded-For": second}).status_code == 403
+        assert attempts(second, "recover:" + email) == 1
+    untrusted = "127.41.%d.%d" % (uuid.uuid4().int % 250 + 1, uuid.uuid4().int % 200 + 2)
+    with peer(server, untrusted) as client:
+        # A spoofed header from anyone but the gateway is ignored, for both login forms.
+        assert login(client, "/api/auth/login", [third]) == 401
+        assert login(client, "/api/auth/mobile/password", [third]) == 401
+        assert attempts(untrusted, email) == 2 and attempts(third, email) == 1
+    assert "warning: FORWARDED_ALLOW_IPS" not in (tmp_path / "rust.log").read_text()
+
+
+def test_without_trusted_gateway_every_forwarded_header_is_ignored(monkeypatch, request, tmp_path):
+    server = forwarded_server(monkeypatch, request, None)
+    migrate()
+    email = uuid.uuid4().hex + "@test.invalid"
+    address = "127.42.%d.%d" % (uuid.uuid4().int % 250 + 1, uuid.uuid4().int % 200 + 2)
+    with peer(server, address) as client:
+        for path in ("/api/auth/login", "/api/auth/mobile/password"):
+            response = client.post(path, json={"email": email, "password": "wrong"}, headers={**ORIGIN, "X-Forwarded-For": "198.51.100.23"})
+            assert response.status_code == 401
+    assert attempts(address, email) == 2 and attempts("198.51.100.23", email) is None
+    assert (tmp_path / "rust.log").read_text().count("warning: FORWARDED_ALLOW_IPS is not one proxy IP address") == 1

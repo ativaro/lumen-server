@@ -79,6 +79,8 @@ def test_native_backend_package_resolves_with_private_shared_scratch(tmp_path,mo
     assert volume['driver_opts']['type']=='tmpfs'
     for name in ('worker','web'):
         assert services[name]['depends_on']['native-backend']['condition']=='service_healthy'
+    # auth: both API processes trust X-Forwarded-For only from Caddy's fixed proxy address.
+    assert native['environment']['FORWARDED_ALLOW_IPS']==services['api']['environment']['FORWARDED_ALLOW_IPS']==services['web']['networks']['proxy']['ipv4_address']
 
 
 @pytest.mark.skipif(not __import__('os').getenv('LUMEN_CADDY_TEST_IMAGE'),reason='Explicit pinned gateway image required')
@@ -185,6 +187,17 @@ def test_native_routes_reach_gateway(tmp_path, group):
                                         ('PATCH','/api/code-library/{id}/block-trigger')]:
                         path=re.sub(r'\{[^}]+\}',str(uuid4()),path)
                         assert client.request(method,path).text=='python',(method,path)
+                if group=='identity':
+                    # auth: without trusted_proxies Caddy replaces client-supplied X-Forwarded-For with the client address.
+                    seen=[]
+                    class Forwarded(servers[0].RequestHandlerClass):
+                        def do_POST(self):
+                            seen.append(self.headers.get_all('X-Forwarded-For'))
+                            super().do_POST()
+                    servers[0].RequestHandlerClass=Forwarded
+                    spoofed=[('X-Forwarded-For','203.0.113.9'),('X-Forwarded-For','198.51.100.1, 203.0.113.10')]
+                    assert client.post('/api/auth/login',headers=spoofed).text=='native'
+                    assert seen==[['127.0.0.1']]
     finally:
         subprocess.run(['docker','rm','-f',name],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=False,timeout=15)
         for server in servers:server.shutdown();server.server_close()

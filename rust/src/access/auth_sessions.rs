@@ -13,7 +13,8 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{Map, Value, json};
 use sqlx::{Postgres, Row, Transaction};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::OnceLock;
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -43,12 +44,45 @@ pub(super) fn hash(value: &str) -> String {
     digest(value)
 }
 
+/// The one gateway address whose `X-Forwarded-For` is believed, like uvicorn's `FORWARDED_ALLOW_IPS`.
+static TRUSTED_PROXY: OnceLock<Option<IpAddr>> = OnceLock::new();
+
+/// Read once at API startup. Anything but exactly one IP address trusts no proxy.
+pub fn trust_forwarding_proxy() {
+    let trusted = std::env::var("FORWARDED_ALLOW_IPS")
+        .ok()
+        .and_then(|value| value.trim().parse::<IpAddr>().ok())
+        .map(|address| address.to_canonical());
+    if trusted.is_none() {
+        eprintln!(
+            "lumen-backend warning: FORWARDED_ALLOW_IPS is not one proxy IP address; login budgets use the TCP peer"
+        );
+    }
+    let _ = TRUSTED_PROXY.set(trusted);
+}
+
+/// Budget key source: the TCP peer, or the gateway's single client entry when the peer is the gateway.
 pub(super) fn peer(request: &Request) -> String {
-    request
+    let Some(tcp) = request
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
-        .map(|info| info.0.ip().to_canonical().to_string())
-        .unwrap_or_else(|| "unknown".into())
+        .map(|info| info.0.ip().to_canonical())
+    else {
+        return "unknown".into();
+    };
+    if TRUSTED_PROXY.get().copied().flatten() != Some(tcp) {
+        return tcp.to_string();
+    }
+    forwarded(request.headers()).unwrap_or(tcp).to_string()
+}
+
+/// Exactly one header whose entries are all IP addresses; the gateway's own entry is the rightmost.
+fn forwarded(headers: &HeaderMap) -> Option<IpAddr> {
+    let entries = single_header(headers, "x-forwarded-for")?
+        .split(',')
+        .map(|entry| entry.trim().parse::<IpAddr>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    entries.last().map(|address| address.to_canonical())
 }
 
 /// Unauthenticated API writes keep the release origin boundary of the browser API.
