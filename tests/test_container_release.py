@@ -130,6 +130,21 @@ def test_native_routes_reach_gateway(tmp_path, group):
                 ('GET','/api/code-library/{id}/runtime/targets'),('GET','/bridge/code-library/{id}/runtime/targets'),
                 ('POST','/api/code-library/{id}/runtime/result'),('POST','/api/code-library/{id}/runtime/app-result'),
                 ('POST','/bridge/code-library/{id}/runtime/app-result')]
+        # code-runtime: native project runtime operations for sessions and paired devices.
+        routes += [(method,prefix+'/code-library/{id}/runtime/'+tail) for prefix in ('/api','/bridge') for method,tail in
+                   [('GET','info'),('GET','execution'),('GET','turns'),('GET','parallel'),('POST','create'),('POST','cancel-git'),
+                    ('POST','open'),('POST','mode'),('POST','git'),('POST','execution'),('POST','execution/check'),
+                    ('POST','apply'),('POST','merge-fork'),('POST','turns/stop'),('GET','file'),('PUT','file'),('GET','tree'),
+                    ('POST','jobs'),('GET','jobs/{job}'),('DELETE','jobs/{job}'),('GET','engine/session'),('POST','engine/session'),
+                    ('GET','engine/session/ses_a/events'),('POST','engine/permission/{p}/reply'),('PATCH','patch'),('GET','export'),
+                    ('GET','execution/{x}'),('GET','evidence/{x}'),('POST','runs'),('GET','block-runs')]]
+        routes += [('POST','/bridge/code-library/{id}/runtime/import')]
+        routes += [(method,'/bridge/code-library/{id}/preview/'+tail) for method in ('GET','POST','PUT','DELETE') for tail in ('','src/main.js')]
+        routes += [('GET','/bridge/code-library/{id}/runtime/preview/index.html'),('POST','/bridge/code-library/{id}/runtime/preview')]
+        # integ: neighbours of the native Code result/preview routes no longer fall back to Python; Rust answers 404/405.
+        routes += [('POST','/api/code-library/{id}/runtime/targets'),('GET','/api/code-library/{id}/runtime/result'),
+                   ('POST','/bridge/code-library/{id}/runtime/result'),('POST','/api/code-library/{id}/runtime/app-result/x'),
+                   ('GET','/api/code-library/{id}/runtime/preview')]
     elif group=='browsers':
         # browsers: R20e native browser sessions and paired-desktop browser hosts.
         routes=[(m,'/api/browsers/{kind}/{context_id}'+p) for m,p in [('GET',''),('POST',''),('PATCH','/{identity}'),
@@ -194,12 +209,13 @@ def test_native_routes_reach_gateway(tmp_path, group):
                     assert client.request(method,path).text==expected,(method,path)
                 if group=='code-library':
                     for method,path in [('GET','/api/code-library/event-catalog'),('GET','/api/code-library/event-sources'),
-                                        ('POST','/api/code-library/{id}/runtime/turns'),('GET','/api/code-library/{id}/runtime/info'),
-                                        ('POST','/api/code-library/{id}/runtime/runs'),('GET','/api/code-library/{id}/runtime/block-runs'),
-                                        ('PUT','/api/code-library/{id}'),('POST','/api/code-library/{id}/event-test'),
-                                        # code-preview: neighbouring runtime methods and paths stay with the runtime stream.
-                                        ('POST','/api/code-library/{id}/runtime/targets'),('GET','/api/code-library/{id}/runtime/result'),
-                                        ('POST','/bridge/code-library/{id}/runtime/result'),('POST','/api/code-library/{id}/runtime/app-result/x')]:
+                                        ('POST','/api/code-library/{id}/runtime/turns'),('GET','/api/code-library/{id}/runtime/models'),
+                                        # code-runtime: project routes still owned by their Python modules.
+                                        ('POST','/bridge/code-library/{id}/runtime/turns'),('GET','/bridge/code-library/{id}/runtime/models'),
+                                        ('POST','/api/code-library/{id}/runtime/fork'),('POST','/bridge/code-library/{id}/runtime/fork'),
+                                        ('POST','/api/code-library/{id}/runtime/app-snapshot'),('POST','/api/code-library/{id}/runtime/publish'),
+                                        ('POST','/api/code-library/{id}/runtime/launch'),
+                                        ('PUT','/api/code-library/{id}'),('POST','/api/code-library/{id}/event-test')]:
                         path=re.sub(r'\{[^}]+\}',str(uuid4()),path)
                         assert client.request(method,path).text=='python',(method,path)
     finally:

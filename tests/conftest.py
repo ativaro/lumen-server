@@ -25,6 +25,74 @@ NATIVE_CODE_LIBRARY = {
 }
 
 
+# code-runtime: project runtime operations owned by rust/src/code_runtime.rs.
+NATIVE_CODE_RUNTIME = {
+    "GET": r"/(api|bridge)/code-library/[^/]+/runtime/(info|execution|turns|parallel)",
+    "POST": r"/(api|bridge)/code-library/[^/]+/runtime/(create|cancel-git|open|mode|git|execution|execution/check|apply|merge-fork|turns/stop|import)",
+    # Streamed project functions and the paired preview, for every method.
+    "*": r"/(api|bridge)/code-library/[^/]+/runtime/(tree|file|status|diff|patch|engine|jobs|ports|export|execution|evidence)(/.*)?"
+         r"|/bridge/code-library/[^/]+/(runtime/)?preview(/.*)?",
+}
+
+
+@pytest.fixture
+def code_runtime(monkeypatch):
+    """A synthetic project runtime for native and Python callers; set `reply(method, path, body)`."""
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from types import SimpleNamespace
+
+    runtime = SimpleNamespace(calls=[], reply=lambda method, path, body: (200, {"head": "a" * 40}))
+
+    class Handler(BaseHTTPRequestHandler):
+        def answer(self):
+            size = int(self.headers.get("content-length") or 0)
+            raw = self.rfile.read(size) if size else b""
+            while self.headers.get("transfer-encoding") == "chunked":
+                size = int(self.rfile.readline().split(b";")[0], 16)
+                raw += self.rfile.read(size)
+                self.rfile.readline()
+                if not size:
+                    break
+            _, _, owner, entry, path = self.path.split("?")[0].split("/", 4)
+            try:
+                body = json.loads(raw) if raw else None
+            except ValueError:
+                body = raw
+            runtime.calls.append(dict(owner=owner, entry=entry, method=self.command, path=path, body=body,
+                                      head=self.headers.get("x-lumen-code-head"), authorization=self.headers.get("authorization"),
+                headers=self.headers, query=self.path.partition("?")[2]))
+            status, value = runtime.reply(self.command, path, body)
+            if callable(value):
+                # A streamed reply writes its own chunks, e.g. conversation events.
+                self.send_response(status)
+                self.send_header("content-type", "text/event-stream")
+                self.end_headers()
+                return value(self.wfile)
+            data = b"" if value is None else json.dumps(value).encode()
+            self.send_response(status)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = answer
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("LUMEN_CODE_RUNTIME_URL", f"http://127.0.0.1:{server.server_port}")
+    monkeypatch.setenv("LUMEN_CODE_RUNTIME_TOKEN", "synthetic-runtime-token-" * 2)
+    try:
+        yield runtime
+    finally:
+        server.shutdown()
+        server.server_close()
+# code-runtime end
+
+
 @pytest.fixture(autouse=True)
 def native_presence_routes(monkeypatch, request):
     """Existing consumer scenarios use the same native owner as the release proxy."""
@@ -39,6 +107,7 @@ def native_presence_routes(monkeypatch, request):
     native = None
     lock = Lock()
     code = {method: re.compile(pattern) for method, pattern in NATIVE_CODE_LIBRARY.items()}
+    runtime = {method: re.compile(pattern) for method, pattern in NATIVE_CODE_RUNTIME.items()}  # code-runtime
     inbox_rules = re.compile(r"/api/inbox/(rules(/[^/]+)?|rule-templates|task-templates|task-automations|tasks/[^/]+/automation)")
     projects = re.compile(r"/api/project-collections/[^/]+/tasks(/.*)?")
     services = re.compile(r"^/api/services(/origins|/calls(/[a-fA-F0-9-]+/(approve|decline))?|/[a-fA-F0-9-]+(/unlock|/calls)?)?$")
@@ -66,6 +135,7 @@ def native_presence_routes(monkeypatch, request):
             or re.fullmatch(r"/bridge/code-library/[^/]+/preview/.*", path)
             or method.upper() == "GET" and re.fullmatch(r"/(api|bridge)/code-library/[^/]+/runtime/targets", path)
             or method.upper() == "POST" and re.fullmatch(r"/api/code-library/[^/]+/runtime/(result|app-result)|/bridge/code-library/[^/]+/runtime/app-result", path)
+            or any(runtime[key].fullmatch(path) for key in (method.upper(), "*") if key in runtime)  # code-runtime
         )
         if not native_path:
             return original(client, method, url, **kwargs)

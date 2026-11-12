@@ -39,6 +39,8 @@ mod code_preview;
 mod code_preview_results;
 mod code_preview_socket;
 mod code_result;
+// code-runtime
+mod code_runtime;
 mod code_service_events;
 mod code_source;
 mod code_tree;

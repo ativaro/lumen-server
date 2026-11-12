@@ -151,10 +151,9 @@ async def boundaries(request: Request, call_next):
             reject_scope(request)
         # one buffered upload across API processes; increase only with measured RAM headroom.
         media = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
-        code_stream = bool(re.fullmatch(r'/(?:api|bridge)/code-library/[0-9a-fA-F-]{36}/runtime/(?:file|import)', request.url.path))
         # Inbox owns its streaming reservation; middleware must not acquire the same slot twice.
         inbox_stream = bool(re.fullmatch(r'/api/inbox/drafts/[0-9a-fA-F-]{36}/attachments/[0-9a-fA-F-]{36}', request.url.path))
-        buffered = not (code_stream or inbox_stream) and request.method in ("POST", "PUT") and (
+        buffered = not inbox_stream and request.method in ("POST", "PUT") and (
             media in ("multipart/form-data", "application/octet-stream")
             or RAW_UPLOAD.fullmatch(request.url.path)
         )

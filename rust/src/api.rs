@@ -1947,6 +1947,8 @@ pub fn router(database: Database) -> Router {
             "/api/assistant/tools",
             get(crate::assistant_catalogue::catalogue).head(not_allowed),
         )
+        // code-runtime: project runtime operations for /api and /bridge.
+        .merge(crate::code_runtime::router())
         .layer(middleware::from_fn(boundaries))
         // code-preview: preview windows and the bridge preview keep their own CSP/frame rules.
         .layer(middleware::from_fn_with_state(

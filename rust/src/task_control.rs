@@ -23,7 +23,11 @@ fn uuid(value: &Value) -> Result<Uuid, ApiError> {
         .ok_or_else(denied)
 }
 
-async fn reader(tx: &mut RequestTransaction, origin: &str, action: &str) -> Result<(), ApiError> {
+pub(crate) async fn reader(
+    tx: &mut RequestTransaction,
+    origin: &str,
+    action: &str,
+) -> Result<(), ApiError> {
     if let Device::Desktop { id, ref app } = tx.session.device {
         let app = app.clone();
         if action != "cancel" || !matches!(app.as_str(), "projects" | "code" | "audio" | "inbox") {

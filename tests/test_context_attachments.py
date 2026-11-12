@@ -17,7 +17,7 @@ def upload(client, data, name):
     return path
 
 
-def test_code_app_upload_and_reference_recheck_grants(isolated_database,tmp_path,monkeypatch):
+def test_code_app_upload_and_reference_recheck_grants(isolated_database,tmp_path,monkeypatch,code_runtime):
     monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
     owner,user,device,_,code,_=environment(('code','tasks','drive','artifacts'))
     path=upload(code,b'Clipboard text','Clipboard.txt')
@@ -27,10 +27,9 @@ def test_code_app_upload_and_reference_recheck_grants(isolated_database,tmp_path
     assert code.post('/api/context/capability',json=ref).status_code==200
     assert code.post('/api/context/preview',json=ref).json()['text']=='Clipboard text'
     assert row['id'] in {v['id'] for v in code.get('/api/context/sources?kind=file&query=Clipboard').json()['items']}
-    from server import code_native_turns, code_runtime_api, code_runtime_client, engine
+    from server import code_native_turns, code_runtime_client, engine
     monkeypatch.setattr(engine,'load_config',lambda *args:dict(provider='synthetic',model='synthetic/test'))
     monkeypatch.setattr(engine,'models',lambda **kwargs:[dict(id='synthetic/test',name='Test')])
-    monkeypatch.setattr(code_runtime_api,'runtime',lambda *args,**kwargs:{'head':'a'*40})
     monkeypatch.setattr(code_native_turns,'runtime',lambda *args,**kwargs:{'id':'ses_attachment'})
     monkeypatch.setattr(code_runtime_client,'request',lambda *args,**kwargs:{'id':'ses_attachment'})
     entry=code.post('/api/code-library',json={'kind':'code','title':'Attachment check'}).json()

@@ -46,10 +46,27 @@
  handle @native_code_preview_results {
   reverse_proxy lumen-proxy-api:8090
  }
- @code_stream path /api/code-library/*/runtime/* /bridge/code-library/*/runtime/* /bridge/code-library/*/preview/*
+ # code-runtime: Python keeps only these project routes; every other runtime and paired preview path is native.
+ @native_code_runtime_history {
+  method GET
+  path_regexp native_code_runtime_history ^/(api|bridge)/code-library/[^/]+/runtime/turns$
+ }
+ handle @native_code_runtime_history {
+  reverse_proxy lumen-proxy-api:8090
+ }
+ @code_stream {
+  path_regexp code_stream ^/(api|bridge)/code-library/[^/]+/runtime/(turns|models|fork|app-snapshot|publish|launch)$
+ }
  handle @code_stream {
   reverse_proxy lumen-proxy-api:8000
  }
+ @native_code_runtime {
+  path_regexp native_code_runtime ^/(api|bridge)/code-library/[^/]+/runtime/.+$|^/bridge/code-library/[^/]+/preview/.*$
+ }
+ handle @native_code_runtime {
+  reverse_proxy lumen-proxy-api:8090
+ }
+ # code-runtime end
  @native_code_library_get {
   method GET
   path_regexp native_code_library_get ^/api/code-library(/capabilities|/creation-plan/[^/]+|/block-proposal/[^/]+|/[^/]+(/template|/versions(/[^/]+)?|/tool-usages|/block-proposal/[^/]+|/block-runs|/block-trigger)?)?$

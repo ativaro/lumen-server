@@ -1,27 +1,6 @@
 """Project authority and execution remain separate from application infrastructure."""
-from pathlib import Path
 import pytest
 from fastapi import HTTPException
-
-
-def test_cancelled_authority_acquisition_releases_its_late_transaction():
-    import asyncio,threading
-    from contextlib import ExitStack,contextmanager
-    from server.code_runtime_api import retain_authority
-    entered=threading.Event();allow=threading.Event();released=threading.Event()
-    @contextmanager
-    def guard():
-        entered.set();assert allow.wait(3)
-        try:yield 'acquired'
-        finally:released.set()
-    async def run():
-        stack=ExitStack();pending=asyncio.create_task(retain_authority(stack,guard()))
-        assert await asyncio.to_thread(entered.wait,1)
-        pending.cancel()
-        with pytest.raises(asyncio.CancelledError):await pending
-        stack.close();allow.set()
-        assert await asyncio.to_thread(released.wait,2)
-    asyncio.run(run())
 
 
 def test_project_git_config_cannot_run_a_controller_command(tmp_path):
