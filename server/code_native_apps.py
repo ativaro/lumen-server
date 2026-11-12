@@ -1,7 +1,6 @@
 """A reviewed complete app receives its own private files and runtime."""
 from uuid import UUID, uuid5
 from typing import Annotated
-from psycopg.types.json import Jsonb
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from .code_runtime_api import principal
@@ -43,7 +42,12 @@ def snapshot(identity: UUID, body: Snapshot, user=Depends(principal)):
 @router.post('/{identity}/runtime/publish')
 def publish(identity: UUID, body: Publish, user=Depends(principal)):
     app_id = uuid5(identity, 'native-app:' + str(body.operation_id))
-    with authorized(identity, user) as (db, source):
+    with authorized(identity, user, lock=False) as (db, source):
+        db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))', ('code-publish:' + str(identity),))
+        # FOR SHARE keeps the reviewed revision and still lets the native owner reference the source.
+        current = db.execute('SELECT revision FROM code_library WHERE id=%s FOR SHARE', (identity,)).fetchone()
+        if not current or current['revision'] != source['revision']:
+            raise HTTPException(409, 'Code-Projekt inzwischen geändert. Bitte neu laden.')
         previous = db.execute('SELECT * FROM code_native_apps WHERE entry_id=%s', (app_id,)).fetchone()
         if previous:
             item = record(db, app_id)
@@ -52,15 +56,13 @@ def publish(identity: UUID, body: Publish, user=Depends(principal)):
             return public(item)
         result = runtime(user['id'], identity, 'POST', 'publish',
                          {'app_id': str(app_id), 'path': body.path, 'sha256': body.sha256})
-        # The native Code library owner saves the reviewed app under its signed derived ID.
+        # The native Code library owner saves the reviewed app and its runtime rows in one unit.
         item = code_request({'id': user['id']}, 'POST', '/api/code-library', dict(
             kind='app', title=body.title, project_id=str(source['project_id']) if source['project_id'] else None,
             definition={'runtime': 'native', 'code_entry': str(identity), 'code_revision': str(source['revision']),
-                        'code_sha256': body.sha256}), entry=app_id)
-        db.execute('INSERT INTO code_native_projects(entry_id,owner_id,head) VALUES(%s,%s,%s)',
-                   (app_id, user['id'], result['head']))
-        db.execute('''INSERT INTO code_native_apps(entry_id,owner_id,source_entry_id,source_path,sha256,command,ports,connect_ports)
-            VALUES(%s,%s,%s,%s,%s,%s,%s,%s)''', (app_id, user['id'], identity, body.path, body.sha256, body.command, Jsonb(body.ports),Jsonb(body.connect_ports)))
+                        'code_sha256': body.sha256}), entry=app_id, runtime=dict(head=result['head'], app=dict(
+                source=str(identity), path=body.path, sha256=body.sha256, command=body.command,
+                ports=body.ports, connect_ports=body.connect_ports)))
         return public(item)
 
 

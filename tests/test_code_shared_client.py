@@ -37,6 +37,37 @@ def test_shared_app_session_uses_all_code_workflow_routes(isolated_database,monk
     assert client.get(base+'/models').status_code==403
 
 
+def test_fork_and_publish_save_their_entry_only_with_the_finished_runtime_step(isolated_database,monkeypatch):
+    from fastapi import HTTPException
+    from server import code_native_apps
+    from server.db import connection
+    from test_auth import account
+    client,user=account()
+    entry=client.post('/api/code-library',json={'kind':'code','title':'Atomic source'}).json()
+    base='/api/code-library/'+entry['id']+'/runtime'
+    failing=[True]
+    def runtime(actor,identity,method,path,value=None):
+        if failing[0]:raise HTTPException(503,'Die OpenCode-Projektlaufzeit ist nicht erreichbar.')
+        return {'head':'b'*40}
+    monkeypatch.setattr(code_runtime_api,'runtime',runtime)
+    monkeypatch.setattr(code_native_apps,'runtime',runtime)
+    def saved():
+        with connection() as db:
+            return db.execute('''SELECT e.kind,p.head,a.sha256 FROM code_library e LEFT JOIN code_native_projects p ON p.entry_id=e.id
+                LEFT JOIN code_native_apps a ON a.entry_id=e.id WHERE e.owner_id=%s AND e.id<>%s ORDER BY e.kind''',(user['id'],entry['id'])).fetchall()
+    fork={'title':'Atomic copy','branch':'lumen/atomic','operation_id':str(uuid4())}
+    publish={'operation_id':str(uuid4()),'title':'Atomic app','path':'dist','sha256':'c'*64}
+    assert client.post(base+'/fork',json=fork).status_code==503
+    assert client.post(base+'/publish',json=publish).status_code==503
+    assert saved()==[] and [item['id'] for item in client.get('/api/code-library').json()['items']]==[entry['id']]
+    failing[0]=False
+    copies=[client.post(base+'/fork',json=fork) for _ in range(2)]
+    apps=[client.post(base+'/publish',json=publish) for _ in range(2)]
+    assert all(response.status_code==200 for response in copies+apps),[response.text for response in copies+apps]
+    assert copies[0].json()['id']==copies[1].json()['id'] and apps[0].json()['id']==apps[1].json()['id']
+    assert saved()==[{'kind':'app','head':'b'*40,'sha256':'c'*64},{'kind':'code','head':'b'*40,'sha256':None}]
+
+
 def test_mobile_runtime_paths_require_code_tasks_and_artifacts():
     from server.mobile_app_routes import areas
     for method,path in [('GET','/api/code-library/{identity}/runtime/models'),('POST','/api/code-library/{identity}/runtime/fork'),('POST','/api/code-library/{identity}/runtime/git'),('GET','/api/code-library/{identity}/runtime/{path:path}')]:

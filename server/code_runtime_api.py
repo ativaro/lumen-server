@@ -132,12 +132,12 @@ def fork_project(identity: UUID, body: Fork, user=Depends(principal)):
         lock(db,user,'code')
         count=db.execute("SELECT count(*) n FROM code_native_turns n JOIN tasks t ON t.id=n.task_id WHERE t.actor_id=%s AND t.state IN ('queued','running','waiting_approval')",(user['id'],)).fetchone()['n']
         if count>=4:raise HTTPException(409,'Es laufen bereits vier Code-Aufträge. Bitte einen davon beenden.')
-        # The copy is saved by the native Code library owner; this request already rechecked the device.
-        row=code_request({'id':user['id']},'POST','/api/code-library',
-                         dict(kind='code',title=body.title,project_id=str(source['project_id']) if source['project_id'] else None),entry=target)
+        db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('code-fork:'+str(target),))
         result=runtime(user['id'],identity,'POST','fork',{'other':str(target),'branch':body.branch})
-        db.execute('INSERT INTO code_native_projects(entry_id,owner_id,head) VALUES(%s,%s,%s) ON CONFLICT(entry_id) DO NOTHING',(target,user['id'],result['head']))
-        return row
+        # Only a finished runtime copy is saved: the native owner writes entry and head in one unit.
+        return code_request({'id':user['id']},'POST','/api/code-library',
+                            dict(kind='code',title=body.title,project_id=str(source['project_id']) if source['project_id'] else None),
+                            entry=target,runtime=dict(head=result['head']))
 
 
 @router.get('/{identity}/runtime/parallel')

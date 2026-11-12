@@ -352,6 +352,8 @@ enum Admission {
     Conversation,
     Inbox(Uuid),
     Routine,
+    /// The Code owner already admitted this device for its route; Code never continues a conversation.
+    Code,
 }
 
 async fn submit_to(
@@ -369,7 +371,7 @@ async fn submit_to(
             crate::inbox_messages::reference(tx, source, false).await?;
             None
         }
-        Admission::Routine => None,
+        Admission::Routine | Admission::Code => None,
         Admission::Conversation => project_inputs(tx, intent, origin).await?,
     };
     if intent.target != "server" {
@@ -699,7 +701,20 @@ pub(crate) async fn code(
 ) -> Result<Uuid, ApiError> {
     let mut intent: Intent = serde_json::from_value(value).map_err(|_| invalid())?;
     intent.validate()?;
-    submit(tx, &intent, origin, attachments).await
+    if intent.parent_id.is_some() {
+        return Err(invalid());
+    }
+    let owner = owner(tx, &intent, origin).await?;
+    submit_to(
+        tx,
+        &intent,
+        origin,
+        attachments,
+        owner,
+        false,
+        Admission::Code,
+    )
+    .await
 }
 
 /// Source snapshots for a Code producer are read before its writer order is entered again.

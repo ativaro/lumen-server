@@ -104,13 +104,17 @@ def _photo_diagnostics(raw, task):
         return
 
 
-def code_request(user, method, path, body=None, *, query=None, entry=None):
+def code_request(user, method, path, body=None, *, query=None, entry=None, runtime=None):
     """Account-bound Code callers use the native Code route as their own caller.
 
-    `entry` signs a draft ID the caller derived itself; `query` filters a listing."""
+    `entry` signs a draft ID the caller derived itself; `query` filters a listing; `runtime`
+    carries the rows of a finished runtime step that the entry is saved with. A tool
+    delegated from a bound Code task carries its locked grant revision to the native owner."""
+    from .code_app_access import REVISION
     return _run('code', dict(actor=str(user['id']), device=str(user['device_id']) if user.get('device_id') else None,
                              method=method, path=path, body=body, query=query,
-                             entry=str(entry) if entry else None), mode='code-tool')
+                             entry=str(entry) if entry else None, revision=user.get(REVISION),
+                             runtime=runtime), mode='code-tool')
 
 
 def _code_tool(invocation):
@@ -122,7 +126,8 @@ def _code_tool(invocation):
         raise RuntimeError('Invalid native Code route')
     ticket = service_cipher().encrypt(json.dumps(dict(purpose='code-tool', actor=invocation['actor'], device=invocation['device'],
                                                      method=invocation['method'], path=path,
-                                                     entry=invocation.get('entry'))).encode()).decode()
+                                                     entry=invocation.get('entry'), revision=invocation.get('revision'),
+                                                     runtime=invocation.get('runtime'))).encode()).decode()
     try:
         with httpx.Client(timeout=60, trust_env=False, follow_redirects=False) as client:
             response = client.request(invocation['method'], base_url()+path, headers={'X-Lumen-Code-Tool': ticket},

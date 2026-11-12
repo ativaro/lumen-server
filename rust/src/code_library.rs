@@ -253,6 +253,13 @@ struct ToolTicket {
     #[serde(default)]
     #[allow(dead_code)]
     entry: Option<Uuid>,
+    /// code-writes: the locked Code grant revision of a bound tool task that delegates this call.
+    #[serde(default)]
+    revision: Option<i32>,
+    /// code-writes: runtime rows a signed fork/app publication saves with its entry.
+    #[serde(default)]
+    #[allow(dead_code)]
+    runtime: Option<Value>,
 }
 
 /// Account-bound Code agent tools reach exactly one signed route as their own caller.
@@ -291,6 +298,15 @@ async fn tool(
         // The calling device stays the producer of every task the route admits.
         crate::code_content::device(&mut tx, device, &["tasks"]).await?;
         tx.session.device = Device::Paired(device);
+        if let Some(revision) = ticket.revision {
+            // bound() re-locks exactly this delegated grant revision for the route.
+            sqlx::query("SELECT set_config('lumen.code_tool_revision',$1,true)")
+                .bind(revision.to_string())
+                .execute(tx.connection())
+                .await?;
+        }
+    } else if ticket.revision.is_some() {
+        return Err(APP_DENIED);
     }
     Ok(Some(tx))
 }
@@ -372,18 +388,28 @@ pub(crate) async fn bound(
     let Some(device) = crate::task_read::device(tx) else {
         return Ok((Principal::default(), None));
     };
+    let mut delegated = None;
     if matches!(tx.session.device, Device::Paired(_)) {
-        // A signed agent-tool caller has no Code workflow grant to delegate.
-        return Ok((
-            Principal {
-                device: Some(device),
-                bound: false,
-            },
-            None,
-        ));
+        delegated = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT nullif(current_setting('lumen.code_tool_revision',true),'')",
+        )
+        .fetch_one(tx.connection())
+        .await?
+        .and_then(|v| v.parse::<i32>().ok());
+        if delegated.is_none() {
+            // A signed agent-tool caller without a bound tool task has no Code grant to delegate.
+            return Ok((
+                Principal {
+                    device: Some(device),
+                    bound: false,
+                },
+                None,
+            ));
+        }
     }
-    let revision = sqlx::query_scalar::<_, i32>("SELECT lumen_lock_code_workflow_device($1,NULL)")
+    let revision = sqlx::query_scalar::<_, i32>("SELECT lumen_lock_code_workflow_device($1,$2)")
         .bind(device)
+        .bind(delegated)
         .fetch_one(tx.connection())
         .await
         .map_err(|e| crate::task_read::policy(e, DEVICE_DENIED))?;
