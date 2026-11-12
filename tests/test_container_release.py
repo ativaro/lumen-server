@@ -122,7 +122,9 @@ def test_native_routes_reach_gateway(tmp_path, group):
                 ('POST','/api/code-library/{id}/block-preview'),('GET','/api/code-library/{id}/block-runs'),
                 ('POST','/api/code-library/{id}/block-runs'),('POST','/api/code-library/{id}/block-runs/{run}'),
                 # R20b block triggers; their clock is the native routine timer.
-                ('GET','/api/code-library/{id}/block-trigger'),('PATCH','/api/code-library/{id}/block-trigger')]
+                ('GET','/api/code-library/{id}/block-trigger'),('PATCH','/api/code-library/{id}/block-trigger'),
+                # code-events: event catalogue, source pickers and event test.
+                ('GET','/api/code-library/event-catalog'),('GET','/api/code-library/event-sources'),('POST','/api/code-library/{id}/event-test')]
     else:
         if group=='projects':
             # Retired Python registrations no longer appear in the inventory; the gateway still owns them.
@@ -168,10 +170,9 @@ def test_native_routes_reach_gateway(tmp_path, group):
                 for method,path,expected in [('GET','/api/services/mcp','native'),('POST','/api/services/mcp','python'),('POST','/api/internal/source-proposal','native'),('POST','/api/services/mcp/'+str(uuid4())+'/oauth','native'),('GET','/api/status','python'),('GET','/api/tasks/'+str(uuid4())+'/proposals','native'),('GET','/api/tasks/'+str(uuid4())+'/tools','python'),('POST','/api/inbox/targets','python'),('GET','/api/inbox/accounts/'+str(uuid4())+'/contacts','native'),('POST','/api/inbox/drafts','native')]:
                     assert client.request(method,path).text==expected,(method,path)
                 if group=='code-library':
-                    for method,path in [('GET','/api/code-library/event-catalog'),('GET','/api/code-library/event-sources'),
-                                        ('POST','/api/code-library/{id}/runtime/turns'),('GET','/api/code-library/{id}/runtime/info'),
+                    for method,path in [('POST','/api/code-library/{id}/runtime/turns'),('GET','/api/code-library/{id}/runtime/info'),
                                         ('POST','/api/code-library/{id}/runtime/runs'),('GET','/api/code-library/{id}/runtime/block-runs'),
-                                        ('PUT','/api/code-library/{id}'),('POST','/api/code-library/{id}/event-test')]:
+                                        ('PUT','/api/code-library/{id}')]:
                         path=re.sub(r'\{[^}]+\}',str(uuid4()),path)
                         assert client.request(method,path).text=='python',(method,path)
     finally:

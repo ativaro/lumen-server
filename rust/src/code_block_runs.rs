@@ -220,6 +220,32 @@ pub(crate) async fn start(
     let (headers, uri, value) = input(&db, request).await?;
     let id = identity(&id)?;
     let body: Start = serde_json::from_value(value).map_err(|_| invalid())?;
+    admit(&db, &headers, &uri, id, body).await.map(Json)
+}
+/// The saved test run of an event test, admitted exactly as `POST /block-runs`.
+pub(crate) async fn test_run(
+    db: &Database,
+    headers: &HeaderMap,
+    uri: &Uri,
+    id: Uuid,
+    revision: i64,
+    idempotency_key: String,
+) -> Result<Value, ApiError> {
+    let body = Start {
+        revision,
+        testing: true,
+        input: String::new(),
+        idempotency_key,
+    };
+    admit(db, headers, uri, id, body).await
+}
+async fn admit(
+    db: &Database,
+    headers: &HeaderMap,
+    uri: &Uri,
+    id: Uuid,
+    body: Start,
+) -> Result<Value, ApiError> {
     if !(1..=i64::from(i32::MAX)).contains(&body.revision)
         || !text(&body.input, 60000)
         || !(1..=80).contains(&body.idempotency_key.chars().count())
@@ -227,30 +253,30 @@ pub(crate) async fn start(
         return Err(invalid());
     }
     let method = Method::POST;
-    let mut tx = begin(&db, &headers, &method, &uri, Route::Runs).await?;
+    let mut tx = begin(db, headers, &method, uri, Route::Runs).await?;
     let (_, grant) = bound(&mut tx).await?;
     maintained()?;
     let mut item = locked(&mut tx, id).await?;
-    if let Some(run) = replay(&db, &mut tx, id, &body).await? {
+    if let Some(run) = replay(db, &mut tx, id, &body).await? {
         tx.commit().await?;
-        return Ok(Json(run));
+        return Ok(run);
     }
     let mut remote = None;
     if let Some(source) = admitted(&item, &body)? {
         // Mail and calendar reads happen before the entry and run rows are locked again.
         tx.commit().await?;
-        let mut read = begin(&db, &headers, &method, &uri, Route::Runs).await?;
+        let mut read = begin(db, headers, &method, uri, Route::Runs).await?;
         let (principal, _) = bound(&mut read).await?;
         let binding = crate::code_workflow::event_binding(&mut read, &source, principal).await?;
         read.commit().await?;
-        let mut read = begin(&db, &headers, &method, &uri, Route::Runs).await?;
+        let mut read = begin(db, headers, &method, uri, Route::Runs).await?;
         let (principal, _) = bound(&mut read).await?;
         let mut value =
-            crate::code_workflow::event_snapshot(&db, &mut read, &source, &Value::Null, principal)
+            crate::code_workflow::event_snapshot(db, &mut read, &source, &Value::Null, principal)
                 .await?;
         value["binding"] = binding;
         read.commit().await?;
-        tx = begin(&db, &headers, &method, &uri, Route::Runs).await?;
+        tx = begin(db, headers, &method, uri, Route::Runs).await?;
         if bound(&mut tx).await?.1 != grant {
             return Err(ApiError(
                 StatusCode::FORBIDDEN,
@@ -259,9 +285,9 @@ pub(crate) async fn start(
         }
         let revision = item["revision"].clone();
         item = locked(&mut tx, id).await?;
-        if let Some(run) = replay(&db, &mut tx, id, &body).await? {
+        if let Some(run) = replay(db, &mut tx, id, &body).await? {
             tx.commit().await?;
-            return Ok(Json(run));
+            return Ok(run);
         }
         if item["revision"] != revision {
             return Err(UNAVAILABLE);
@@ -270,7 +296,7 @@ pub(crate) async fn start(
         remote = Some(value);
     }
     let run = crate::code_flow::start(
-        &db,
+        db,
         &mut tx,
         &item,
         &proof(&item, grant)?,
@@ -281,7 +307,7 @@ pub(crate) async fn start(
     .await
     .map_err(configured)?;
     tx.commit().await?;
-    Ok(Json(run))
+    Ok(run)
 }
 
 #[derive(Deserialize)]

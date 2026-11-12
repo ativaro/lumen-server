@@ -1524,6 +1524,3 @@ def lumen_inbox_rule_templates(task,user,call_id,identity:str='',mode:Literal['s
 def lumen_inbox_rule_sources(task,user,call_id,category:Literal['message','calendar'],account_id:UUID|None=None,
                              calendar_id:UUID|None=None,mailbox:Query='',calendar:Query=''):
     """Discover real sources for Inbox automations. For message: no account gives connections, account gives folders, account+mailbox gives actual samples. For calendar: no calendar_id gives native and connected calendars, a chosen calendar_id gives actual occurrence samples and complete source configs. Keep IDs opaque; never invent them. Does not activate or modify anything."""
-    from .code_event_api import event_sources
-    return event_sources(category,account_id=account_id,folder_id=None,project_id=None,calendar_id=calendar_id,
-        unified=category=='calendar',mailbox=mailbox,calendar=calendar,user=user)

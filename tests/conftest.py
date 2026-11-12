@@ -55,6 +55,9 @@ def native_presence_routes(monkeypatch, request):
             or inbox_rules.fullmatch(path)
             or projects.fullmatch(path) and method.upper() != "OPTIONS"
             or method.upper() in code and code[method.upper()].fullmatch(path)
+            # code-events: event catalogue, source pickers and event test.
+            or method.upper() == "GET" and path in ("/api/code-library/event-catalog", "/api/code-library/event-sources")
+            or method.upper() == "POST" and re.fullmatch(r"/api/code-library/[^/]+/event-test", path)
         )
         if not native_path:
             return original(client, method, url, **kwargs)
@@ -76,7 +79,7 @@ def native_presence_routes(monkeypatch, request):
 
     def run(name, invocation, *, mode="tool"):
         nonlocal native
-        if mode in ("service-jobs", "code-tool", "routine-jobs"):
+        if mode in ("service-jobs", "code-tool", "routine-jobs", "code-events"):
             with lock:
                 if native is None:
                     native = request.getfixturevalue("rust_server")

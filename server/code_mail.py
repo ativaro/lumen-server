@@ -1,6 +1,5 @@
-"""Mail effects use Inbox's existing CAS, draft and attachment contracts."""
+"""Mail action shapes for the remaining Python editors; mail effects are native."""
 from uuid import UUID
-from fastapi import HTTPException
 from .mail_transport import folder_name
 
 
@@ -17,19 +16,3 @@ def validate(value, *, bound=False):
         if bound or value['project_id']:UUID(value['project_id'])
         if type(value['revision']) is not int or value['revision']<(1 if bound else 0):raise ValueError('Projektfassung fehlt.')
     return value
-
-
-def current(run,user):
-    from .inbox_messages import message
-    proof=run['value'].get('remote_proof',{})
-    identity=proof.get('message_id')
-    if not identity:raise HTTPException(422,'Eine tatsächlich eingegangene Mail als Quelle auswählen.')
-    row=message(UUID(identity),user)
-    return row
-
-
-def refresh(run,row):
-    from .code_event_sources import mail_data,signature
-    data=mail_data(row)
-    run['value']['remote_proof']={'kind':'message','signature':signature(dict(validity=row['validity'],uid=row['uid'],data=data)),
-        'message_id':str(row['reference_id']),'message_revision':row['reference_revision']}

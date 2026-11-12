@@ -59,7 +59,6 @@ from .code_preview_api import router as code_preview_router
 from .code_browser_preview import router as code_browser_preview_router
 from .code_native_results import router as code_native_results_router, bridge as code_native_results_bridge
 from .code_native_apps import router as code_native_apps_router, bridge as code_native_apps_bridge
-from .code_event_api import router as code_event_router
 from .backups import router as backup_router, LOCK_UPLOAD
 from .mcp import transport, PairedMCP
 from .security import router as security_router
@@ -250,7 +249,6 @@ app.include_router(vault_browser_router)
 app.include_router(vault_catalogue_router)
 app.include_router(vault_remote_unlock_router)
 app.include_router(vault_shared_router)
-app.include_router(code_event_router)
 app.include_router(code_library_router)
 app.include_router(code_native_results_router)
 app.include_router(code_native_results_bridge)

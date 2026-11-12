@@ -65,6 +65,23 @@ pub fn router(database: Database) -> Router {
                 .delete(crate::mobile_push::unregister)
                 .head(not_allowed),
         )
+        // code-events: event catalogue, source pickers, event test and the worker event fence.
+        .route(
+            "/api/code-library/event-catalog",
+            get(crate::code_events::catalog).head(not_allowed),
+        )
+        .route(
+            "/api/code-library/event-sources",
+            get(crate::code_events::sources).head(not_allowed),
+        )
+        .route(
+            "/api/code-library/{id}/event-test",
+            axum::routing::post(crate::code_events::test),
+        )
+        .route(
+            "/api/internal/code-event-check",
+            axum::routing::post(crate::code_events::internal),
+        )
         .route(
             "/api/code-library",
             get(crate::code_library::list).head(not_allowed),
