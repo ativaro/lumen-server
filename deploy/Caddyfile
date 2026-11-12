@@ -26,7 +26,7 @@
  }
  @native_code_library_get {
   method GET
-  path_regexp native_code_library_get ^/api/code-library(/capabilities|/creation-plan/[^/]+|/[^/]+(/template|/versions(/[^/]+)?|/tool-usages)?)?$
+  path_regexp native_code_library_get ^/api/code-library(/capabilities|/creation-plan/[^/]+|/block-proposal/[^/]+|/[^/]+(/template|/versions(/[^/]+)?|/tool-usages|/block-proposal/[^/]+|/block-runs)?)?$
   not path /api/code-library/event-catalog /api/code-library/event-sources
  }
  handle @native_code_library_get {
@@ -34,7 +34,7 @@
  }
  @native_code_library_post {
   method POST
-  path_regexp native_code_library_post ^/api/code-library/(clock-preview|creation-plan|service-inputs/[^/]+|service-events/[^/]+|[^/]+/(runs|tool-test))$
+  path_regexp native_code_library_post ^/api/code-library/(clock-preview|creation-plan|block-proposal|service-inputs/[^/]+|service-events/[^/]+|[^/]+/(runs|tool-test|block-proposal|block-preview|block-runs(/[^/]+)?))$
  }
  handle @native_code_library_post {
   reverse_proxy lumen-proxy-api:8090

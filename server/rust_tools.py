@@ -104,7 +104,38 @@ def _photo_diagnostics(raw, task):
         return
 
 
+def code_request(user, method, path, body=None):
+    """Account-bound Code agent tools use the native Code route as their own caller."""
+    return _run('code', dict(actor=str(user['id']), device=str(user['device_id']) if user.get('device_id') else None,
+                             method=method, path=path, body=body), mode='code-tool')
+
+
+def _code_tool(invocation):
+    from .mcp_gateway import base_url
+    from .service_access import service_cipher
+    import httpx
+    path = invocation['path']
+    if not path.startswith('/api/code-library/') or '?' in path:
+        raise RuntimeError('Invalid native Code route')
+    ticket = service_cipher().encrypt(json.dumps(dict(purpose='code-tool', actor=invocation['actor'], device=invocation['device'],
+                                                     method=invocation['method'], path=path)).encode()).decode()
+    try:
+        with httpx.Client(timeout=60, trust_env=False, follow_redirects=False) as client:
+            response = client.request(invocation['method'], base_url()+path, headers={'X-Lumen-Code-Tool': ticket},
+                                      json=invocation['body'])
+        value = response.json()
+    except (httpx.HTTPError, ValueError):
+        raise HTTPException(503, 'Die native Code-Verwaltung ist vorübergehend nicht erreichbar.') from None
+    if response.status_code != 200:
+        detail = value.get('detail') if isinstance(value, dict) else None
+        raise HTTPException(response.status_code if 400 <= response.status_code <= 599 else 503,
+                            detail if isinstance(detail, str) and len(detail) <= 500 else 'Die native Code-Verwaltung ist fehlgeschlagen.')
+    return value
+
+
 def _run(name, invocation, *, mode="tool"):
+    if mode == 'code-tool':
+        return _code_tool(invocation)
     if mode in ('routine-jobs', 'service-jobs') or mode == 'tool' and name in ('lumen_project_watch_propose','lumen_observation_propose'):
         from .mcp_gateway import base_url
         from .service_access import service_cipher

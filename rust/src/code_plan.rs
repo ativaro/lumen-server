@@ -109,6 +109,57 @@ pub(crate) fn parse(raw: &str) -> Result<Value, ApiError> {
 pub(crate) fn config(node: &Value) -> Result<Value, ApiError> {
     serde_json::from_str(node["config"].as_str().ok_or_else(invalid)?).map_err(|_| invalid())
 }
+/// The complete typed shape a saved or suggested v3 plan must have; unbound drafts pass.
+pub(crate) fn validate(plan: &Value) -> Result<(), ApiError> {
+    if plan["version"] != 3 {
+        return Err(invalid());
+    }
+    let plan = parse(&serde_json::to_string(plan).map_err(|_| invalid())?)?;
+    let nodes = plan["nodes"].as_array().ok_or_else(invalid)?;
+    let source = config(&nodes[0])?;
+    for node in nodes {
+        let text = node["config"].as_str().ok_or_else(invalid)?;
+        match node["kind"].as_str().ok_or_else(invalid)? {
+            "manual" => crate::code_source::validate(&config(node)?)?,
+            "mail_action" => {
+                crate::code_mail::validate(&config(node)?)?;
+                if source["trigger"]["kind"] != "message" {
+                    return Err(invalid());
+                }
+            }
+            "tool" if !text.is_empty() => {
+                let reference = config(node)?;
+                crate::code_source::fields(&reference, &["id", "revision"])?;
+                reference["id"]
+                    .as_str()
+                    .and_then(|v| v.parse::<Uuid>().ok())
+                    .ok_or_else(invalid)?;
+                if reference["revision"].as_i64().is_none_or(|v| v < 1) {
+                    return Err(invalid());
+                }
+            }
+            "read_file" if !text.is_empty() => crate::code_source::reference(&config(node)?)?,
+            "project_note" if !text.is_empty() => crate::code_source::project(&config(node)?)?,
+            "save_file" if !text.is_empty() => {
+                if text.chars().count() > 200
+                    || text.contains(['/', '\\'])
+                    || crate::file_upload::filename(text)? != text.trim()
+                {
+                    return Err(invalid());
+                }
+            }
+            "delay"
+                if text.is_empty()
+                    || !text.bytes().all(|b| b.is_ascii_digit())
+                    || text.parse::<u64>().map_or(true, |v| v > 3600) =>
+            {
+                return Err(invalid());
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
 pub(crate) async fn labels(
     tx: &mut RequestTransaction,
     plan: &Value,

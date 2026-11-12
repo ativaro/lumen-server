@@ -7,6 +7,7 @@ from server import assistant_tools
 from test_auth import account
 from test_code_block_v3 import node,plan
 from test_code_runtime_v3 import entry,start,advance
+from rust_tool_fixture import drive_tools as drive_tools
 
 pytestmark=pytest.mark.usefixtures('isolated_database')
 
@@ -50,7 +51,7 @@ def test_saved_tool_is_bound_to_exact_revision():
     assert response.status_code==409
 
 
-def test_agent_policy_limits_catalog_and_direct_calls(monkeypatch):
+def test_agent_policy_limits_catalog_and_direct_calls(monkeypatch,drive_tools):
     owner,user=account()
     note=owner.post('/api/documents',json={'title':'Meeting preparation','body':'Use variant B.','ai_override':True}).json()
     for policy in ('read','inbox_tasks'):

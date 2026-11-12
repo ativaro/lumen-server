@@ -169,6 +169,20 @@ pub(crate) async fn perform(
 ) -> Result<Value, ApiError> {
     let config = crate::code_plan::config(node)?;
     let action = validate(&config)?.to_owned();
+    if run["testing"] == true {
+        if run["value"]["remote_proof"]["message_id"]
+            .as_str()
+            .is_none()
+        {
+            return Err(ApiError(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Eine tatsächlich eingegangene Mail als Quelle auswählen.",
+            ));
+        }
+        let mut output = previous.clone();
+        output["effect"] = json!({"test":true,"kind":"mail_action","action":action});
+        return Ok(output);
+    }
     if matches!(action.as_str(), "important" | "read" | "unread" | "move") {
         let receipt = prepared.ok_or_else(invalid)??;
         let receipt = &receipt["mail_action"];

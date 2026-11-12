@@ -34,8 +34,8 @@ def list_entries(user,query='',offset=0):
 
 def read(user,identity):
     principal(user);item=entry(user,identity)
-    from .code_block_runs import listing as runs
-    history=runs(identity,user=user)
+    from .rust_tools import code_request
+    history=code_request(user,'GET','/api/code-library/'+str(identity)+'/block-runs')
     result={**public(item),'url':'/?app=code&entry='+str(identity),'runs':[dict(id=run['id'],revision=run['revision'],entry_revision=run['entry_revision'],state=run['state'],cursor=run['cursor'],testing=run['testing'],errors=[dict(node_id=node['id'],error=step['error'][:240]) for node,step in zip(run['value']['plan']['nodes'],run['value']['steps']) if step['state']=='failed']) for run in history]}
     if item['definition'].get('flow') and parse(item['definition']['flow']).get('version')==3:
         from .code_block_triggers import status
@@ -60,21 +60,22 @@ def prepare(user,title,plan,request_id,identity=None,revision=None):
 
 def preview(user,identity,revision):
     principal(user);typed_entry(user,identity)
-    from .code_block_runs import PreviewPlan,preview as inspect
-    return inspect(identity,PreviewPlan(revision=revision),user)
+    from .rust_tools import code_request
+    return code_request(user,'POST','/api/code-library/'+str(identity)+'/block-preview',dict(revision=revision))
 
 
 def start(user,identity,revision,request_id,testing=True):
     principal(user);typed_entry(user,identity)
-    from .code_block_runs import Start,start as run
-    return run(identity,Start(revision=revision,testing=testing,idempotency_key='tool:'+str(request_id)),user)
+    from .rust_tools import code_request
+    return code_request(user,'POST','/api/code-library/'+str(identity)+'/block-runs',
+                        dict(revision=revision,testing=testing,idempotency_key='tool:'+str(request_id)))
 
 
 def control(user,identity,run_id,revision,action):
     principal(user);typed_entry(user,identity)
     if action not in ('pause','resume','cancel'):raise HTTPException(422,'Bestätigungen werden im angezeigten Durchlauf erteilt.')
-    from .code_block_runs import Advance,advance
-    return advance(identity,run_id,Advance(revision=revision,action=action),user)
+    from .rust_tools import code_request
+    return code_request(user,'POST','/api/code-library/'+str(identity)+'/block-runs/'+str(run_id),dict(revision=revision,action=action))
 
 
 def activation(user,identity,revision,trigger_revision,enabled):

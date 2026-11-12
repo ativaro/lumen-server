@@ -133,9 +133,12 @@ impl Principal<'_> {
     pub(crate) async fn begin(&self, db: &Database) -> Result<RequestTransaction, ApiError> {
         match self {
             Self::Code(headers, source) => {
-                let mut tx = db
-                    .begin(headers, &Method::GET, Scope::Area("projects"))
-                    .await?;
+                let scope = if source.project.is_some() {
+                    Scope::Area("projects")
+                } else {
+                    Scope::Profile
+                };
+                let mut tx = db.begin(headers, &Method::GET, scope).await?;
                 source.check(&mut tx).await?;
                 Ok(tx)
             }

@@ -5,6 +5,7 @@ from fastapi import HTTPException
 from test_auth import account
 from test_code_block_v3 import node,plan
 from server.db import connection
+from rust_tool_fixture import drive_tools as drive_tools
 
 pytestmark=pytest.mark.usefixtures('isolated_database')
 
@@ -31,7 +32,7 @@ def test_code_draft_retry_cas_and_paired_grants():
     with connection(user['id']) as db:assert not db.execute("SELECT 1 FROM documents WHERE title='From tools'").fetchone()
 
 
-def test_native_code_tools_use_real_receipts_and_never_wait_on_child():
+def test_native_code_tools_use_real_receipts_and_never_wait_on_child(drive_tools):
     from server import native_tools
     from test_native_tools import running,rpc
     from server.code_automation_tools import prepare

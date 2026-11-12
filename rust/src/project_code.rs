@@ -25,6 +25,8 @@ pub(crate) struct CodeTask {
     pub entry: Uuid,
     pub revision: i32,
     pub device: Option<(Uuid, i32)>,
+    /// Library runs record a changed source as a failed step; linked actions reject the request.
+    pub library: bool,
 }
 impl CodeTask {
     pub(crate) async fn check(
@@ -61,23 +63,38 @@ impl CodeTask {
 }
 #[derive(Clone, Copy)]
 pub(crate) struct ActionSource {
-    pub project: Uuid,
-    pub item: Uuid,
+    /// The linked project and to-do; `None` for a run started from the Code library.
+    pub project: Option<(Uuid, Uuid)>,
     pub proof: CodeTask,
     pub run: Uuid,
     pub revision: i64,
 }
 impl ActionSource {
     pub(crate) async fn check(&self, tx: &mut RequestTransaction) -> Result<(), ApiError> {
-        let (project, todo, _, current) = entry(tx, self.project, self.item, false).await?;
-        if current != self.proof
-            || project["archived"] == true
-            || project["role"] == "reader"
-            || todo["archived"] == true
-        {
-            return Err(changed());
-        }
-        let row:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(r) FROM code_block_runs r JOIN project_task_actions a ON a.run_id=r.id AND a.entry_id=r.entry_id WHERE r.id=$1 AND r.entry_id=$2 AND r.revision=$3 AND r.state='running' AND a.item_id=$4 AND a.user_id=lumen_uid() FOR SHARE OF r").bind(self.run).bind(self.proof.entry).bind(self.revision).bind(self.item).fetch_optional(tx.connection()).await?.ok_or_else(changed)?;
+        let row: SqlJson<Value> = if let Some((project, item)) = self.project {
+            let (project, todo, _, current) = entry(tx, project, item, false).await?;
+            if current != self.proof
+                || project["archived"] == true
+                || project["role"] == "reader"
+                || todo["archived"] == true
+            {
+                return Err(changed());
+            }
+            sqlx::query_scalar("SELECT to_jsonb(r) FROM code_block_runs r JOIN project_task_actions a ON a.run_id=r.id AND a.entry_id=r.entry_id WHERE r.id=$1 AND r.entry_id=$2 AND r.revision=$3 AND r.state='running' AND a.item_id=$4 AND a.user_id=lumen_uid() FOR SHARE OF r").bind(self.run).bind(self.proof.entry).bind(self.revision).bind(item).fetch_optional(tx.connection()).await?.ok_or_else(changed)?
+        } else {
+            crate::code_library::authority(tx).await?;
+            let current: Option<(i32, bool)> =
+                sqlx::query_as("SELECT revision,archived FROM code_library WHERE id=$1 FOR SHARE")
+                    .bind(self.proof.entry)
+                    .fetch_optional(tx.connection())
+                    .await?;
+            if current != Some((self.proof.revision, false)) {
+                return Err(crate::code_content::changed());
+            }
+            sqlx::query_scalar("SELECT to_jsonb(r) FROM code_block_runs r WHERE r.id=$1 AND r.entry_id=$2 AND r.revision=$3 AND r.state='running' AND r.owner_id=lumen_uid() AND NOT r.testing FOR SHARE")
+                .bind(self.run).bind(self.proof.entry).bind(self.revision)
+                .fetch_optional(tx.connection()).await?.ok_or_else(crate::code_content::changed)?
+        };
         crate::code_flow::original(tx, &row.0).await?;
         crate::code_v3::guard(tx, &row.0, &self.proof).await?;
         crate::code_content::Principal {
@@ -202,6 +219,7 @@ async fn entry(
         entry: code,
         revision: item["revision"].as_i64().ok_or_else(invalid)? as i32,
         device,
+        library: false,
     };
     Ok((collection, current.0, item, proof))
 }
@@ -395,7 +413,7 @@ async fn publish(
             &code,
             &proof,
             if typed { "" } else { &input },
-            &key,
+            (&key, false),
             remote,
         )
         .await?;
@@ -708,8 +726,7 @@ pub(crate) async fn advance(
                     .and_then(|v| v.parse::<Uuid>().ok())
                     .ok_or_else(invalid)?;
                 let source = ActionSource {
-                    project,
-                    item: id,
+                    project: Some((project, id)),
                     proof,
                     run: run_id,
                     revision: body.revision,
@@ -750,8 +767,7 @@ pub(crate) async fn advance(
                     .and_then(|v| v.parse::<Uuid>().ok())
                     .ok_or_else(invalid)?;
                 let source = ActionSource {
-                    project,
-                    item: id,
+                    project: Some((project, id)),
                     proof,
                     run: run_id,
                     revision: body.revision,

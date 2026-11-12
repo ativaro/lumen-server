@@ -130,10 +130,11 @@ def test_pause_and_edit_close_their_pending_decision_cards():
 
 
 @pytest.mark.usefixtures('isolated_database')
-def test_producer_hold_rejects_new_work_and_preserves_pause_cancel(monkeypatch):
+def test_producer_hold_rejects_new_work_and_preserves_pause_cancel(request):
     client,_=account();item=entry(client,plan(dict(kind='text',text='Hold'),node('approval'),node('notify')))
     url,run,_=start(client,item)
-    monkeypatch.setenv('LUMEN_CODE_EVENTS','false')
+    # The native Code owner reads the operator hold from its own process environment.
+    native=request.getfixturevalue('rust_server');native.rust_env['LUMEN_CODE_EVENTS']='false';native.rust_restart()
     assert client.post(url,json=dict(revision=1,testing=True,idempotency_key=str(uuid4()))).status_code==503
     assert client.post(url+'/'+run['id'],json=dict(revision=run['revision'],action='next')).status_code==503
     paused=advance(client,url,run,'pause');assert paused['state']=='paused'

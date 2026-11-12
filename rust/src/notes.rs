@@ -281,6 +281,15 @@ pub(crate) async fn input(
             .commit()
             .await?;
     }
+    body(request, limit).await
+}
+
+/// A bounded JSON object body of an already authenticated request.
+pub(crate) async fn body(
+    request: Request,
+    limit: usize,
+) -> Result<(HeaderMap, Value, tokio::sync::SemaphorePermit<'static>), ApiError> {
+    let headers = request.headers().clone();
     let slot = work_slot().await?;
     let bytes = tokio::time::timeout(
         Duration::from_secs(60),

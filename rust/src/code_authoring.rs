@@ -22,10 +22,22 @@ fn text(value: &str, limit: usize) -> bool {
     (1..=limit).contains(&value.chars().count()) && !value.contains('\0')
 }
 
-async fn input(db: &Database, request: Request) -> Result<(HeaderMap, Uri, Value), ApiError> {
+pub(crate) async fn input(
+    db: &Database,
+    request: Request,
+) -> Result<(HeaderMap, Uri, Value), ApiError> {
     let uri = request.uri().clone();
-    let (headers, value, _slot) =
-        crate::notes::input(db, request, 256 * 1024, Some(Scope::Profile), "code").await?;
+    let (headers, value, _slot) = if request.headers().contains_key("x-lumen-code-tool") {
+        crate::api::reject_retired_scope(&uri)?;
+        // A signed Code agent-tool caller is authenticated by its exact route ticket.
+        begin(db, request.headers(), request.method(), &uri, Route::Runs)
+            .await?
+            .commit()
+            .await?;
+        crate::notes::body(request, 256 * 1024).await?
+    } else {
+        crate::notes::input(db, request, 256 * 1024, Some(Scope::Profile), "code").await?
+    };
     Ok((headers, uri, value))
 }
 

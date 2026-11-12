@@ -6,6 +6,7 @@ from test_auth import account
 from test_inbox import setup
 from test_code_block_v3 import node, plan
 from test_code_runtime_v3 import start, advance
+from test_rust_mail_folders import imap_server as imap_server
 
 
 def mailbox(monkeypatch,tmp_path):
@@ -118,11 +119,15 @@ def test_mail_reply_remains_a_pending_draft_and_changed_source_stops_effects(mon
     with connection(user['id']) as db:assert len(db.execute('SELECT id FROM mail_drafts').fetchall())==len(drafts)
 
 
-def test_common_scheduler_labels_only_new_mail_once(monkeypatch,tmp_path,isolated_database):
+def test_common_scheduler_labels_only_new_mail_once(imap_server,monkeypatch,tmp_path,isolated_database):
     from datetime import datetime,timedelta,timezone
     from server import code_block_triggers as triggers
     from test_code_triggers_v3 import test_saved,enable,due
-    owner,user,cfg,row,source=mailbox(monkeypatch,tmp_path)
+    from test_rust_mail_folders import mailbox as real_mailbox
+    from test_rust_mail_body import mixed
+    # The native run reads the same real IMAP server as the scheduler.
+    mixed(imap_server);owner,user,cfg,_=real_mailbox(imap_server,monkeypatch,tmp_path)
+    source=dict(kind='message',text='',trigger=dict(kind='message',account_id=cfg['id'],mailbox='INBOX',sender='',sample=dict(uid=1,validity='7')))
     item=owner.post('/api/inbox/rules',json=dict(id=str(uuid4()),name='New only',plan=plan(source,node('mail_action',{'action':'label','label':'Finanzen'})))).json()
     test_saved(owner,item);assert enable(owner,item).status_code==200
     now=datetime.now(timezone.utc)
@@ -132,7 +137,7 @@ def test_common_scheduler_labels_only_new_mail_once(monkeypatch,tmp_path,isolate
         for future in futures:future.result(timeout=5)
     tick(0)
     with connection(user['id']) as db:assert not db.execute('SELECT 1 FROM code_block_runs WHERE entry_id=%s AND NOT testing',(item['id'],)).fetchone()
-    row.update(uid=11,subject='New Invoice')
+    imap_server['messages']={**imap_server['messages'],11:imap_server['messages'][1].replace(b'MIME sample',b'New Invoice')}
     for i in range(1,6):tick(i)
     with connection(user['id']) as db:
         live=db.execute('SELECT * FROM code_block_runs WHERE entry_id=%s AND NOT testing',(item['id'],)).fetchall()
@@ -144,7 +149,7 @@ def test_common_scheduler_labels_only_new_mail_once(monkeypatch,tmp_path,isolate
 
 
 def test_generated_mail_plan_cannot_bind_guessed_accounts():
-    from server.code_block_proposals import generated
+    from code_proposal_oracle import generated
     source=dict(kind='message',trigger=dict(kind='message',account_id=str(uuid4()),mailbox='INBOX',sample=dict(uid=1,validity='2')))
     result=generated(json.dumps(plan(source,node('mail_action',{'action':'important'}))))
     trigger=json.loads(result['nodes'][0]['config'])['trigger']

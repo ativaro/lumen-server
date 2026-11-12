@@ -31,7 +31,8 @@ pub(crate) async fn start(
     code: &Value,
     proof: &CodeTask,
     input: &str,
-    key: &str,
+    // The idempotency key and whether this run only tests its result actions.
+    (key, testing): (&str, bool),
     remote: Option<&Value>,
 ) -> Result<Value, ApiError> {
     if std::env::var("LUMEN_CODE_EVENTS").is_ok_and(|v| v != "true") {
@@ -48,7 +49,7 @@ pub(crate) async fn start(
     .fetch_optional(tx.connection())
     .await?;
     if let Some(old) = old {
-        if old.0["testing"] != false
+        if old.0["testing"] != testing
             || old.0["value"]["initial"] != input
             || old.0["entry_revision"] != proof.revision
         {
@@ -82,9 +83,29 @@ pub(crate) async fn start(
     if let Some((device, revision)) = proof.device {
         value["device_id"] = json!(device);
         value["desktop_code_revision"] = json!(revision);
+    } else if let Some(device) = crate::task_read::device(tx)
+        && value["plan"]["version"] == 3
+    {
+        // A signed agent-tool caller keeps its own device on every later child task.
+        value["device_id"] = json!(device);
     }
     if value["plan"]["version"] == 3 {
         if let Some(remote) = remote {
+            let sender = crate::code_plan::config(&value["plan"]["nodes"][0])?["trigger"]["sender"]
+                .as_str()
+                .map(caseless::default_case_fold_str)
+                .unwrap_or_default();
+            if !sender.is_empty()
+                && !remote["data"]["sender"]
+                    .as_str()
+                    .map(caseless::default_case_fold_str)
+                    .is_some_and(|v| v.contains(&sender))
+            {
+                return Err(ApiError(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "Das gewählte Nachrichtenbeispiel passt nicht zum Absenderfilter.",
+                ));
+            }
             value["remote_input"] = remote["data"].clone();
             value["remote_proof"] = remote["proof"].clone();
             value["remote_binding"] = remote["binding"].clone();
@@ -94,7 +115,7 @@ pub(crate) async fn start(
         }
         crate::code_v3::capture(tx, &mut value, proof).await?;
     }
-    let run:SqlJson<Value>=sqlx::query_scalar("INSERT INTO code_block_runs(id,owner_id,entry_id,entry_revision,idempotency_key,testing,value) VALUES($1,$2,$3,$4,$5,false,$6) RETURNING to_jsonb(code_block_runs)").bind(Uuid::new_v4()).bind(tx.session.id).bind(proof.entry).bind(proof.revision).bind(key).bind(SqlJson(value)).fetch_one(tx.connection()).await?;
+    let run:SqlJson<Value>=sqlx::query_scalar("INSERT INTO code_block_runs(id,owner_id,entry_id,entry_revision,idempotency_key,testing,value) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING to_jsonb(code_block_runs)").bind(Uuid::new_v4()).bind(tx.session.id).bind(proof.entry).bind(proof.revision).bind(key).bind(testing).bind(SqlJson(value)).fetch_one(tx.connection()).await?;
     Ok(crate::drive::public_row(run))
 }
 pub(crate) async fn public(
@@ -198,7 +219,10 @@ pub(crate) async fn advance(
     if run["revision"] != revision {
         return Err(conflict());
     }
-    original(tx, &run).await?;
+    // Typed runs check their original device grant in the guarded step, as a visible failure.
+    if run["value"]["plan"]["version"] != 3 {
+        original(tx, &run).await?;
+    }
     if let Some((id, _)) = &prepared
         && run["id"] != id.to_string()
     {
@@ -769,7 +793,8 @@ pub(crate) async fn child(
             .as_i64()
             .ok_or_else(invalid)?
     );
-    let assistant = matches!(node["kind"].as_str(), Some("agent" | "tool"));
+    let assistant =
+        matches!(node["kind"].as_str(), Some("agent" | "tool")) && run["testing"] != true;
     if task["actor_id"] != run["owner_id"]
         || task["actor_id"] != tx.session.id.to_string()
         || task["idempotency_key"] != key

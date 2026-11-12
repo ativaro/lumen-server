@@ -7,6 +7,7 @@ from test_code_runtime_v3 import entry,start,advance
 from server.db import connection
 from server.data_ownership import DataOwner
 from server.code_block_triggers import tick
+from rust_tool_fixture import drive_tools as drive_tools
 
 pytestmark=pytest.mark.usefixtures('isolated_database')
 
@@ -290,7 +291,7 @@ def test_collection_metadata_distinguishes_active_trigger_from_completed_test():
 
 
 @pytest.mark.parametrize('scheduled',[True,False])
-def test_worker_completion_without_project_event_changes_snapshot_and_fences_effect(monkeypatch,scheduled):
+def test_worker_completion_without_project_event_changes_snapshot_and_fences_effect(monkeypatch,scheduled,drive_tools):
     import json
     from test_projects import collection,create,save
     from server.code_block_sources import project_event

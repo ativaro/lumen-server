@@ -59,6 +59,7 @@ def rust_server(tmp_path, request,monkeypatch):
             wait_ready()
             return previous, process.pid
         client.rust_restart = restart
+        client.rust_env = env
         client.rust_pid = lambda: process.pid
         def stop():
             if process.poll() is None:

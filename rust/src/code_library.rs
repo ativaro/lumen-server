@@ -191,6 +191,7 @@ pub(crate) enum Route {
     PlanRead,
     ToolTest,
     ToolUsages,
+    EntryProposal,
 }
 impl Route {
     fn mobile(self) -> Option<&'static [&'static str]> {
@@ -199,7 +200,7 @@ impl Route {
             List | Detail | Clock | Capabilities | Versions | Version | ToolUsages => &["code"],
             Runs | ToolTest | PlanRead | PlanCreate => &["code", "tasks"],
             ServiceSetup | ServiceClear => &["code", "tasks", "services"],
-            Template => return None,
+            Template | EntryProposal => return None,
         })
     }
     fn desktop(self, app: &str) -> bool {
@@ -216,6 +217,7 @@ impl Route {
                     | PlanRead
                     | ToolTest
                     | ToolUsages
+                    | EntryProposal
             ),
             "inbox" => matches!(self, List | Capabilities | Detail | Clock),
             _ => false,
@@ -230,6 +232,51 @@ const APP_DENIED: ApiError = ApiError(
 pub(crate) const DEVICE_DENIED: &str =
     "Die ursprüngliche Code-Gerätefreigabe ist nicht mehr gültig.";
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ToolTicket {
+    purpose: String,
+    actor: Uuid,
+    device: Option<Uuid>,
+    method: String,
+    path: String,
+}
+
+/// Account-bound Code agent tools reach exactly one signed route as their own caller.
+async fn tool(
+    db: &Database,
+    headers: &HeaderMap,
+    method: &Method,
+    uri: &Uri,
+    route: Route,
+) -> Result<Option<RequestTransaction>, ApiError> {
+    let mut values = headers.get_all("x-lumen-code-tool").iter();
+    let Some(value) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_some() || !matches!(route, Route::Runs) {
+        return Err(APP_DENIED);
+    }
+    let ticket: ToolTicket = serde_json::from_value(crate::service_config::ticket(
+        value.to_str().map_err(|_| APP_DENIED)?,
+        60,
+    )?)
+    .map_err(|_| APP_DENIED)?;
+    if ticket.purpose != "code-tool"
+        || ticket.method != method.as_str()
+        || ticket.path != uri.path()
+    {
+        return Err(APP_DENIED);
+    }
+    let mut tx = db.mcp_actor(ticket.actor).await?;
+    if let Some(device) = ticket.device {
+        // The calling device stays the producer of every task the route admits.
+        crate::code_content::device(&mut tx, device, &["tasks"]).await?;
+        tx.session.device = Device::Paired(device);
+    }
+    Ok(Some(tx))
+}
+
 pub(crate) async fn begin(
     db: &Database,
     headers: &HeaderMap,
@@ -238,6 +285,9 @@ pub(crate) async fn begin(
     route: Route,
 ) -> Result<RequestTransaction, ApiError> {
     crate::api::reject_retired_scope(uri)?;
+    if let Some(tx) = tool(db, headers, method, uri, route).await? {
+        return Ok(tx);
+    }
     let mut tx = db.begin(headers, method, Scope::Profile).await?;
     match &tx.session.device {
         Device::Browser => {}
@@ -304,6 +354,16 @@ pub(crate) async fn bound(
     let Some(device) = crate::task_read::device(tx) else {
         return Ok((Principal::default(), None));
     };
+    if matches!(tx.session.device, Device::Paired(_)) {
+        // A signed agent-tool caller has no Code workflow grant to delegate.
+        return Ok((
+            Principal {
+                device: Some(device),
+                bound: false,
+            },
+            None,
+        ));
+    }
     let revision = sqlx::query_scalar::<_, i32>("SELECT lumen_lock_code_workflow_device($1,NULL)")
         .bind(device)
         .fetch_one(tx.connection())

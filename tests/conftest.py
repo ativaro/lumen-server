@@ -18,8 +18,8 @@ from test_rust_api import rust_server as rust_server  # noqa: E402
 
 # The same method/path set the release gateway sends to the native Code library owner.
 NATIVE_CODE_LIBRARY = {
-    "GET": r"/api/code-library(/capabilities|/creation-plan/[^/]+|/(?!event-catalog$|event-sources$)[^/]+(/template|/versions(/[^/]+)?|/tool-usages)?)?",
-    "POST": r"/api/code-library/(clock-preview|creation-plan|service-inputs/[^/]+|service-events/[^/]+|[^/]+/(runs|tool-test))",
+    "GET": r"/api/code-library(/capabilities|/creation-plan/[^/]+|/block-proposal/[^/]+|/(?!event-catalog$|event-sources$)[^/]+(/template|/versions(/[^/]+)?|/tool-usages|/block-proposal/[^/]+|/block-runs)?)?",
+    "POST": r"/api/code-library/(clock-preview|creation-plan|block-proposal|service-inputs/[^/]+|service-events/[^/]+|[^/]+/(runs|tool-test|block-proposal|block-preview|block-runs(/[^/]+)?))",
     "DELETE": r"/api/code-library/service-inputs/[^/]+/events",
 }
 
@@ -59,6 +59,10 @@ def native_presence_routes(monkeypatch, request):
             return original(client, method, url, **kwargs)
         with lock:
             if native is None:
+                # Native Code runs read sources through the same isolated reader as production.
+                import sys
+                monkeypatch.setenv("LUMEN_READER_PYTHON", os.getenv("LUMEN_READER_PYTHON", str(Path(sys.prefix) / "bin/python")))
+                monkeypatch.setenv("LUMEN_READER_WORKER", os.getenv("LUMEN_READER_WORKER", str(Path(__file__).resolve().parents[1] / "server/resource_portion_worker.py")))
                 native = request.getfixturevalue("rust_server")
         headers = httpx.Headers(client.headers)
         if cookie := client.cookies.get("lumen_session"):
@@ -71,7 +75,7 @@ def native_presence_routes(monkeypatch, request):
 
     def run(name, invocation, *, mode="tool"):
         nonlocal native
-        if mode == "service-jobs":
+        if mode in ("service-jobs", "code-tool"):
             with lock:
                 if native is None:
                     native = request.getfixturevalue("rust_server")

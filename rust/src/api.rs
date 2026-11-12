@@ -110,6 +110,36 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::code_authoring::run),
         )
         .route(
+            "/api/code-library/block-proposal",
+            axum::routing::post(crate::code_block_runs::first_proposal),
+        )
+        .route(
+            "/api/code-library/block-proposal/{id}",
+            get(crate::code_block_runs::first_draft).head(not_allowed),
+        )
+        .route(
+            "/api/code-library/{id}/block-proposal",
+            axum::routing::post(crate::code_block_runs::proposal),
+        )
+        .route(
+            "/api/code-library/{id}/block-proposal/{task}",
+            get(crate::code_block_runs::proposal_draft).head(not_allowed),
+        )
+        .route(
+            "/api/code-library/{id}/block-preview",
+            axum::routing::post(crate::code_block_runs::preview),
+        )
+        .route(
+            "/api/code-library/{id}/block-runs",
+            get(crate::code_block_runs::runs)
+                .post(crate::code_block_runs::start)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/code-library/{id}/block-runs/{run}",
+            axum::routing::post(crate::code_block_runs::advance),
+        )
+        .route(
             "/api/code-library/{id}",
             get(crate::code_library::detail).head(not_allowed),
         )

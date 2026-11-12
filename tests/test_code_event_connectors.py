@@ -36,22 +36,35 @@ def calendar_case(monkeypatch,tmp_path):
     return client,user,source,rows,now
 
 
+def local_calendar(client):
+    """A real Lumen calendar event, read by the same native view as live runs."""
+    from test_calendar_sharing import event_body
+    chosen=client.post('/api/calendar/local',json={'id':str(uuid4()),'title':'Selected calendar'}).json()
+    stamp=(datetime.now(timezone.utc)+timedelta(days=1)).replace(microsecond=0)
+    body={**event_body(),'title':'Original calendar title','description':'Selected private event body','start':stamp.isoformat(),'end':(stamp+timedelta(minutes=30)).isoformat()}
+    events='/api/calendar/local/'+chosen['id']+'/events'
+    event=client.post(events,json=body);assert event.status_code==200,event.text
+    view=client.get('/api/calendar/view/'+chosen['id']+'/events',params={'start':stamp.date().isoformat(),'end':(stamp+timedelta(days=1)).date().isoformat(),'timezone':'UTC'}).json()['items'][0]
+    source=dict(kind='calendar',text='',trigger=dict(kind='calendar',calendar_id=chosen['id'],timezone='UTC',sample=dict(uid=view['id'],start=view['start'])))
+    return source,events+'/'+event.json()['id'],event.json(),body
+
+
 @pytest.mark.parametrize('change',['edit','delete'])
-def test_calendar_waiting_decision_fences_changed_or_deleted_source(monkeypatch,tmp_path,change):
-    client,user,source,rows,_=calendar_case(monkeypatch,tmp_path)
+def test_calendar_waiting_decision_fences_changed_or_deleted_source(change):
+    client,user=account();source,path,event,body=local_calendar(client)
     item=entry(client,plan(source,node('approval'),node('save_note','Calendar exact')))
     url,run,_=start(client,item)
     run=advance(client,url,run);assert run['value']['context']['text'].startswith('Original calendar title')
     run=advance(client,url,run);assert run['state']=='waiting_approval'
-    if change=='edit':rows[0].update(description='A different body',etag='"revision-two"')
-    else:rows.clear()
+    if change=='edit':assert client.put(path,json={**body,'revision':event['revision'],'description':'A different body'}).status_code==200
+    else:assert client.delete(path,params={'revision':event['revision']}).status_code==200
     shown=client.get(url).json()[0];assert shown['value']['redacted']
     run=advance(client,url,run,'approve');assert run['state']=='failed',run
     with connection(user['id']) as db:assert not db.execute("SELECT 1 FROM documents WHERE title='Calendar exact'").fetchone()
 
 
-def test_other_own_mobile_needs_inbox_to_read_remote_run(monkeypatch,tmp_path):
-    owner,user,source,_,_=calendar_case(monkeypatch,tmp_path)
+def test_other_own_mobile_needs_inbox_to_read_remote_run():
+    owner,user=account();source,_,_,_=local_calendar(owner)
     first,_,_=credential((owner,user),'mobile',['code','tasks','inbox','notes'])
     second,_,_=credential((owner,user),'mobile',['code','tasks'])
     item=entry(first,plan(source,node('approval'),node('save_note','Mobile calendar')))
@@ -113,10 +126,11 @@ def test_calendar_observation_cannot_bind_a_changed_remote_snapshot(monkeypatch,
         assert not db.execute('SELECT 1 FROM code_block_runs WHERE entry_id=%s',(item['id'],)).fetchone()
 
 
-def test_calendar_background_pool_drives_real_due_event_and_later_decision(monkeypatch,tmp_path):
+def test_calendar_background_pool_drives_real_due_event_and_later_decision():
     from server import code_block_triggers as triggers
     from test_code_triggers_v3 import enable,due
-    owner,user,source,rows,_=calendar_case(monkeypatch,tmp_path)
+    owner,user=account();source,_,event,_=local_calendar(owner)
+    source['trigger'].update(event='upcoming',minutes=0);rows=[dict(start=event['start'])]
     item=entry(owner,plan(source,node('approval'),node('save_note','Actual due calendar')))
     url,test,_=start(owner,item,True)
     test=advance(owner,url,test);test=advance(owner,url,test);test=advance(owner,url,test,'approve');test=advance(owner,url,test)
