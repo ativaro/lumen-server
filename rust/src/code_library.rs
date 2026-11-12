@@ -186,12 +186,18 @@ pub(crate) enum Route {
     Clock,
     ServiceSetup,
     ServiceClear,
+    Runs,
+    PlanCreate,
+    PlanRead,
+    ToolTest,
+    ToolUsages,
 }
 impl Route {
     fn mobile(self) -> Option<&'static [&'static str]> {
         use Route::*;
         Some(match self {
-            List | Detail | Clock | Capabilities | Versions | Version => &["code"],
+            List | Detail | Clock | Capabilities | Versions | Version | ToolUsages => &["code"],
+            Runs | ToolTest | PlanRead | PlanCreate => &["code", "tasks"],
             ServiceSetup | ServiceClear => &["code", "tasks", "services"],
             Template => return None,
         })
@@ -199,7 +205,18 @@ impl Route {
     fn desktop(self, app: &str) -> bool {
         use Route::*;
         match app {
-            "code" => matches!(self, List | Capabilities | Detail | Template | Clock),
+            "code" => matches!(
+                self,
+                List | Capabilities
+                    | Detail
+                    | Template
+                    | Clock
+                    | Runs
+                    | PlanCreate
+                    | PlanRead
+                    | ToolTest
+                    | ToolUsages
+            ),
             "inbox" => matches!(self, List | Capabilities | Detail | Clock),
             _ => false,
         }
@@ -277,18 +294,75 @@ pub(crate) async fn begin(
 
 /// The current Mobile/Lumen-App device acts only through its current Code workflow grant.
 pub(crate) async fn principal(tx: &mut RequestTransaction) -> Result<Principal, ApiError> {
+    Ok(bound(tx).await?.0)
+}
+
+/// The principal plus the locked grant revision a produced task is bound to.
+pub(crate) async fn bound(
+    tx: &mut RequestTransaction,
+) -> Result<(Principal, Option<(Uuid, i32)>), ApiError> {
     let Some(device) = crate::task_read::device(tx) else {
-        return Ok(Principal::default());
+        return Ok((Principal::default(), None));
     };
-    sqlx::query_scalar::<_, i32>("SELECT lumen_lock_code_workflow_device($1,NULL)")
+    let revision = sqlx::query_scalar::<_, i32>("SELECT lumen_lock_code_workflow_device($1,NULL)")
         .bind(device)
         .fetch_one(tx.connection())
         .await
         .map_err(|e| crate::task_read::policy(e, DEVICE_DENIED))?;
-    Ok(Principal {
-        device: Some(device),
-        bound: true,
-    })
+    Ok((
+        Principal {
+            device: Some(device),
+            bound: true,
+        },
+        Some((device, revision)),
+    ))
+}
+
+/// The scheduler takes Routine then Entry; every Code writer uses that order.
+pub(crate) async fn lock_entries(
+    tx: &mut RequestTransaction,
+    ids: &[Uuid],
+    routines: &[String],
+) -> Result<Vec<Value>, ApiError> {
+    let snapshots: Vec<String> = sqlx::query_scalar("SELECT definition->>'routine_id' FROM code_library WHERE id=ANY($1) AND coalesce(definition->>'routine_id','')<>'' ORDER BY id")
+        .bind(ids).fetch_all(tx.connection()).await?;
+    let mut bound = routines.to_vec();
+    bound.extend(snapshots);
+    bound.sort();
+    bound.dedup();
+    if !bound.is_empty() {
+        sqlx::query("SELECT id FROM routines WHERE id::text=ANY($1) AND user_id=lumen_uid() AND project_item_id IS NULL AND NOT watch_project ORDER BY id FOR UPDATE")
+            .bind(&bound).fetch_all(tx.connection()).await?;
+    }
+    let rows: Vec<Json<Value>> = sqlx::query_scalar(
+        "SELECT to_jsonb(e) FROM code_library e WHERE id=ANY($1) ORDER BY id FOR UPDATE",
+    )
+    .bind(ids)
+    .fetch_all(tx.connection())
+    .await?;
+    if rows.iter().any(|r| {
+        r.0["definition"]["routine_id"]
+            .as_str()
+            .is_some_and(|v| !v.is_empty() && !bound.iter().any(|b| b == v))
+    }) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Routine inzwischen geändert. Bitte neu laden.",
+        ));
+    }
+    Ok(rows.into_iter().map(|r| r.0).collect())
+}
+
+/// One locked own entry, as `record(db, identity, lock=True)`.
+pub(crate) async fn locked(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
+    lock_entries(tx, &[id], &[])
+        .await?
+        .into_iter()
+        .next()
+        .ok_or(ApiError(
+            StatusCode::NOT_FOUND,
+            "Sammlungseintrag nicht gefunden.",
+        ))
 }
 
 fn flag(params: &HashMap<String, String>, key: &str) -> Result<bool, ApiError> {

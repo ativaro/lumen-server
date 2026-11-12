@@ -20,6 +20,7 @@ mod calendar_sync;
 mod calendar_timezone;
 mod calendar_tool;
 mod calendar_view;
+mod code_authoring;
 mod code_condition;
 mod code_content;
 mod code_context;

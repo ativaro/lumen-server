@@ -90,6 +90,26 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::code_service_events::receive),
         )
         .route(
+            "/api/code-library/creation-plan",
+            axum::routing::post(crate::code_authoring::creation_plan),
+        )
+        .route(
+            "/api/code-library/creation-plan/{id}",
+            get(crate::code_authoring::planned).head(not_allowed),
+        )
+        .route(
+            "/api/code-library/{id}/tool-test",
+            axum::routing::post(crate::code_authoring::tool_test),
+        )
+        .route(
+            "/api/code-library/{id}/tool-usages",
+            get(crate::code_authoring::tool_usages).head(not_allowed),
+        )
+        .route(
+            "/api/code-library/{id}/runs",
+            axum::routing::post(crate::code_authoring::run),
+        )
+        .route(
             "/api/code-library/{id}",
             get(crate::code_library::detail).head(not_allowed),
         )

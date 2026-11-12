@@ -18,8 +18,8 @@ from test_rust_api import rust_server as rust_server  # noqa: E402
 
 # The same method/path set the release gateway sends to the native Code library owner.
 NATIVE_CODE_LIBRARY = {
-    "GET": r"/api/code-library(/capabilities|/(?!event-catalog$|event-sources$)[^/]+(/template|/versions(/[^/]+)?)?)?",
-    "POST": r"/api/code-library/(clock-preview|service-inputs/[^/]+|service-events/[^/]+)",
+    "GET": r"/api/code-library(/capabilities|/creation-plan/[^/]+|/(?!event-catalog$|event-sources$)[^/]+(/template|/versions(/[^/]+)?|/tool-usages)?)?",
+    "POST": r"/api/code-library/(clock-preview|creation-plan|service-inputs/[^/]+|service-events/[^/]+|[^/]+/(runs|tool-test))",
     "DELETE": r"/api/code-library/service-inputs/[^/]+/events",
 }
 

@@ -690,6 +690,56 @@ pub(crate) async fn routine(
     Ok(id)
 }
 
+/// A Code library producer admits an ordinary server task under the current principal.
+pub(crate) async fn code(
+    tx: &mut RequestTransaction,
+    value: Value,
+    attachments: &Value,
+    origin: &str,
+) -> Result<Uuid, ApiError> {
+    let mut intent: Intent = serde_json::from_value(value).map_err(|_| invalid())?;
+    intent.validate()?;
+    submit(tx, &intent, origin, attachments).await
+}
+
+/// Source snapshots for a Code producer are read before its writer order is entered again.
+pub(crate) async fn code_attachments(
+    db: &Database,
+    mut tx: RequestTransaction,
+    headers: &axum::http::HeaderMap,
+    value: Value,
+) -> Result<Result<Value, Response>, ApiError> {
+    let mut intent: Intent = serde_json::from_value(value).map_err(|_| invalid())?;
+    intent.validate()?;
+    if intent.attachments.is_empty() {
+        tx.commit().await?;
+        return Ok(Ok(json!([])));
+    }
+    let destination = owner(&mut tx, &intent, db.origin()).await?;
+    sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner,true)")
+        .bind(destination.sql())
+        .execute(tx.connection())
+        .await
+        .map_err(|e| task_read::policy(e, "Dieser Inhalt ist nicht zum Bearbeiten freigegeben."))?;
+    crate::translate::limits(&mut tx, &destination).await?;
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(14),
+        crate::task_sources::prepare(db, tx, headers, &intent.attachments, &destination),
+    )
+    .await
+    {
+        Ok(Ok((prepared, attachments))) => {
+            prepared.commit().await?;
+            Ok(Ok(attachments))
+        }
+        Ok(Err(error)) => crate::project_source::decoder(error).map(Err),
+        Err(_) => Err(ApiError(
+            StatusCode::GATEWAY_TIMEOUT,
+            "Das Lesen dieser Auswahl dauert zu lange. Bitte weniger Quellen auswählen.",
+        )),
+    }
+}
+
 pub(crate) async fn lock_submission(
     tx: &mut RequestTransaction,
     owner: &Owner,
