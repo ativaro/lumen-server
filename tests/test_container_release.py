@@ -82,7 +82,7 @@ def test_native_backend_package_resolves_with_private_shared_scratch(tmp_path,mo
 
 
 @pytest.mark.skipif(not __import__('os').getenv('LUMEN_CADDY_TEST_IMAGE'),reason='Explicit pinned gateway image required')
-@pytest.mark.parametrize("group", ["projects", "conversations", "inbox-read", "contacts-tasks", "code-library"])
+@pytest.mark.parametrize("group", ["projects", "conversations", "inbox-read", "contacts-tasks", "code-library", "browsers"])
 def test_native_routes_reach_gateway(tmp_path, group):
     import asyncio
     import os
@@ -121,6 +121,11 @@ def test_native_routes_reach_gateway(tmp_path, group):
                 ('POST','/api/code-library/{id}/block-proposal'),('GET','/api/code-library/{id}/block-proposal/{task}'),
                 ('POST','/api/code-library/{id}/block-preview'),('GET','/api/code-library/{id}/block-runs'),
                 ('POST','/api/code-library/{id}/block-runs'),('POST','/api/code-library/{id}/block-runs/{run}')]
+    elif group=='browsers':
+        # browsers: R20e native browser sessions and paired-desktop browser hosts.
+        routes=[(m,'/api/browsers/{kind}/{context_id}'+p) for m,p in [('GET',''),('POST',''),('PATCH','/{identity}'),
+                ('DELETE','/{identity}'),('POST','/{identity}/call'),('GET','/{identity}/view')]]
+        routes+=[('POST','/bridge/browser/'+p) for p in ('access','poll','reply')]
     else:
         if group=='projects':
             # Retired Python registrations no longer appear in the inventory; the gateway still owns them.

@@ -1,6 +1,8 @@
 pub mod access;
 pub mod api;
 mod automation_policy;
+// browsers
+mod browsers;
 mod calendar_accounts;
 mod calendar_dav;
 mod calendar_events;

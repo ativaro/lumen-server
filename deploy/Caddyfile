@@ -224,6 +224,11 @@
  handle @native_mcp {
   reverse_proxy lumen-proxy-api:8090
  }
+ # browsers: R20e isolated browser sessions and paired-desktop browser hosts.
+ @native_browsers path /api/browsers/* /bridge/browser/access /bridge/browser/poll /bridge/browser/reply
+ handle @native_browsers {
+  reverse_proxy lumen-proxy-api:8090
+ }
  @backend path /api/* /bridge/* /mcp* /backup/*
  handle @backend {
   request_body {

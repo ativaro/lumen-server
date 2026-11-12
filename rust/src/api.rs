@@ -58,6 +58,41 @@ impl IntoResponse for Error {
 pub fn router(database: Database) -> Router {
     Router::new()
         .route("/readyz", get(ready))
+        // browsers: R20e isolated browser sessions and paired-desktop browser hosts.
+        .route(
+            "/api/browsers/{kind}/{context_id}",
+            get(crate::browsers::listing)
+                .post(crate::browsers::start)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/browsers/{kind}/{context_id}/{identity}",
+            axum::routing::patch(crate::browsers::control).delete(crate::browsers::close),
+        )
+        .route(
+            "/api/browsers/{kind}/{context_id}/{identity}/call",
+            axum::routing::post(crate::browsers::manual_call),
+        )
+        .route(
+            "/api/browsers/{kind}/{context_id}/{identity}/view",
+            get(crate::browsers::view).head(not_allowed),
+        )
+        .route(
+            "/api/internal/browser-tool",
+            axum::routing::post(crate::browsers::tool),
+        )
+        .route(
+            "/bridge/browser/access",
+            axum::routing::post(crate::browsers::access),
+        )
+        .route(
+            "/bridge/browser/poll",
+            axum::routing::post(crate::browsers::poll),
+        )
+        .route(
+            "/bridge/browser/reply",
+            axum::routing::post(crate::browsers::reply),
+        )
         .route(
             "/api/mobile/push",
             get(crate::mobile_push::status)
