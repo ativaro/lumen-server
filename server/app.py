@@ -8,14 +8,10 @@ from contextlib import asynccontextmanager, nullcontext
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
-from .knowledge_permissions import router as knowledge_permissions_router, bridge as knowledge_context_router
-from .engine_extensions import router as engine_extensions_router
 from .db import migrate
 from .request_telemetry import RequestTelemetry
-from .note_collections_sync import router as note_collections_router
 from .storage import router as storage_router, prepare_clients as prepare_storage_clients
 from .storage_assistant import router as storage_assistant_router
-from .content import router as content_router
 from .photo_library import router as photo_library_router
 from .photos import router as photos_router
 from .photo_timeline import router as photo_timeline_router
@@ -27,49 +23,26 @@ from .photo_ocr import router as photo_ocr_router
 from .photo_edits import router as photo_edits_router
 from .photo_discover import router as photo_discover_router
 from .photo_locked import router as photo_locked_router
-from .document_export import router as document_export_router
-from .document_index import router as document_index_router
 from .files import router as files_router
 from .drive_folders import router as drive_folders_router
 from .drive_sharing import router as drive_sharing_router
 from .drive_sync import router as drive_sync_router, web_router as drive_web_router
 from .jobs import router as jobs_router
 from .task_control import router as task_control_router
-from .engine import router as engine_router
 from .devices import router as devices_router, bridge
-from .note_sync import router as note_sync_router
-from .native_conversations import router as native_conversations_router
 from .vault_catalogue import router as vault_catalogue_router
-from .code_library import router as code_library_router
 from .code_runtime_api import router as code_runtime_router, bridge as code_runtime_bridge
 from .code_native_apps import router as code_native_apps_router, bridge as code_native_apps_bridge
 from .mcp import transport, PairedMCP
-from .events import router as events_router
-from .proposals import router as proposals_router
 from .desktop_actions import router as desktop_actions_router
 from .device_management import router as management_router, bridge as management_bridge
 from .device_schedules import router as device_schedules_router
-from .sources import router as sources_router
-from .context import router as context_router
 from .handoffs import router as handoffs_router
-from .projects import router as projects_router
-from .project_collections import router as project_collections_router, bridge as project_collections_bridge
-from .project_material import router as project_material_router
-from .project_sync import router as project_sync_router
 from .translate import router as translate_router
-from .compose_pdf_jobs import router as compose_pdf_router
-from .reader import router as reader_router
 from .inbox import router as inbox_router
 from .calendar import router as calendar_router
 from .speech import router as speech_router
 from .voice import router as voice_router
-from .persona import router as persona_router
-from .sync_preferences import router as sync_preferences_router
-from .memory_retrieval import router as memory_search_router
-from .memory_sync import router as memory_sync_router
-from .memory_events import router as memory_events_router
-from .memory_preferences import router as memory_preferences_router
-from .memory_sources import router as memory_sources_router
 from .calendar_accounts import router as calendar_accounts_router
 from .calendar_shared import router as shared_calendar_router
 from .calendar_series import router as calendar_series_router
@@ -89,7 +62,6 @@ from .inbox_incoming import router as inbox_incoming_router
 from .inbox_sync import router as inbox_sync_router
 from .inbox_provider_contacts import router as inbox_provider_contacts_router
 from .inbox_attachments import router as inbox_attachments_router
-from .note_versions import router as note_versions_router
 
 
 @asynccontextmanager
@@ -108,8 +80,7 @@ app = FastAPI(title="Lumen Server", version="0.1.0", lifespan=lifespan, docs_url
 
 
 RAW_UPLOAD = re.compile(
-    r"/(?:bridge/notes/assets/[^/]+|(?:bridge|api)/drive/uploads/[^/]+"
-    r"|api/photos/locked/assets/[^/]+|api/translate/pdf|api/media/recordings)/?"
+    r"/(?:(?:bridge|api)/drive/uploads/[^/]+|api/photos/locked/assets/[^/]+|api/media/recordings)/?"
 )
 
 
@@ -170,28 +141,16 @@ async def boundaries(request: Request, call_next):
 
 app.add_middleware(RequestTelemetry)
 
-app.include_router(engine_extensions_router)
 
-
-app.include_router(content_router)
 
 app.include_router(files_router)
-app.include_router(document_index_router)
-app.include_router(document_export_router)
 app.include_router(jobs_router)
 app.include_router(task_control_router)
 
-app.include_router(engine_router)
 
 app.include_router(devices_router)
 app.include_router(bridge)
-app.include_router(note_sync_router)
-app.include_router(memory_sync_router)
-app.include_router(memory_events_router)
-app.include_router(memory_preferences_router)
-app.include_router(native_conversations_router)
 app.include_router(vault_catalogue_router)
-app.include_router(code_library_router)
 app.include_router(code_native_apps_router)
 app.include_router(code_native_apps_bridge)
 app.include_router(code_runtime_router)
@@ -200,31 +159,17 @@ app.mount("/mcp", PairedMCP())
 
 
 
-app.include_router(events_router)
 
-
-app.include_router(proposals_router)
 
 app.include_router(desktop_actions_router)
 app.include_router(management_router)
 app.include_router(management_bridge)
 app.include_router(device_schedules_router)
 
-app.include_router(sources_router)
-
-
-app.include_router(context_router)
 
 app.include_router(handoffs_router)
-app.include_router(project_collections_router)
-app.include_router(project_collections_bridge)
-app.include_router(project_material_router)
-app.include_router(projects_router)
 app.include_router(translate_router)
-app.include_router(compose_pdf_router)
 
-
-app.include_router(reader_router)
 
 
 app.include_router(inbox_router)
@@ -258,13 +203,8 @@ app.include_router(speech_router)
 app.include_router(voice_router)
 app.include_router(storage_router)
 app.include_router(storage_assistant_router)
-app.include_router(persona_router)
-app.include_router(sync_preferences_router)
 
 
-app.include_router(note_collections_router)
-
-app.include_router(project_sync_router)
 
 app.include_router(drive_folders_router)
 app.include_router(drive_sharing_router)
@@ -281,12 +221,3 @@ app.include_router(photo_edits_router)
 app.include_router(photo_discover_router)
 app.include_router(photo_library_router)
 app.include_router(photos_router)
-app.include_router(memory_search_router)
-app.include_router(memory_sources_router)
-
-app.include_router(knowledge_permissions_router)
-app.include_router(knowledge_context_router)
-
-
-
-app.include_router(note_versions_router)

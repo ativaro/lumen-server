@@ -32,6 +32,11 @@ mod code_block_runs;
 mod code_block_triggers;
 mod code_condition;
 mod code_content;
+// code-content
+mod code_content_api;
+mod code_content_extensions;
+mod code_content_preferences;
+mod code_content_tasks;
 mod code_context;
 mod code_events; // code-events
 mod code_flow;

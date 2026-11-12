@@ -11,17 +11,15 @@ from pathlib import Path
 import subprocess
 import threading
 import time
-from datetime import datetime, timezone
 from urllib.parse import urlsplit
 import httpx
 from cryptography.fernet import Fernet
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field
 from .auth import current_user
 from .db import connection
 from . import engine_bootstrap
 
-router = APIRouter(prefix="/api")
 _lock = threading.Lock()
 _processes = {}
 _pending = {}
@@ -70,7 +68,6 @@ def _stop_process(proc):
         stream = getattr(proc, name, None)
         if stream is not None:
             stream.close()
-
 
 
 @dataclasses.dataclass
@@ -220,22 +217,6 @@ class Provider(BaseModel):
     clear_key: bool = False
 
 
-@router.get("/provider")
-def provider(user=Depends(current_user)):
-    from .vision import image_config, public_config
-    cfg = load_config(user["id"])
-    return {
-        "provider": cfg.get("provider", ""),
-        "model": cfg.get("model", ""),
-        "vision": public_config(image_config(cfg)),
-        "has_key": bool(cfg.get("api_key")),
-        "base_url": cfg.get("base_url", ""),
-        "model_name": cfg.get("model_name", ""),
-        "verified_at": cfg.get("verified_at"),
-        "configured": bool(cfg.get("provider")) and not anonymous_opencode(cfg),
-    }
-
-
 def provider_origin_allowed(base_url):
     parsed = urlsplit(base_url)
     value = f"{parsed.scheme}://{parsed.netloc}"
@@ -296,17 +277,6 @@ def store_provider(user_id, cfg):
     _retire(lambda key: key[0] == str(user_id))
 
 
-@router.post("/provider")
-def save_provider(body: Provider, user=Depends(current_user)):
-    cfg = provider_config(body, load_config(user["id"]))
-    if anonymous_opencode(cfg):
-        raise HTTPException(400, ANONYMOUS_OPENCODE_DISABLED)
-    if cfg["base_url"] and not cfg["model"]:
-        raise HTTPException(400, "Bitte ein Modell auswählen oder die einfache Einrichtung verwenden.")
-    store_provider(user["id"], cfg)
-    return {"ok": True}
-
-
 def catalogue_models(data):
     if not isinstance(data, dict) or not isinstance(data.get("providers"), list):
         raise ValueError("Invalid engine catalogue")
@@ -335,7 +305,6 @@ def catalogue_models(data):
     return result
 
 
-@router.get("/provider/models")
 def models(user=Depends(current_user)):
     if not start_setup(user["id"]):
         raise HTTPException(429, "Eine Verbindung wird gerade geprüft. Bitte versuche es gleich noch einmal.")
@@ -767,28 +736,6 @@ def finish_setup(user_id, profile="setup"):
         _setup_users.discard(str(user_id))
 
 
-@router.post("/provider/models")
-def preview_models(body: Provider, user=Depends(current_user)):
-    """List models for a draft connection without testing inference or saving it."""
-    cfg = provider_config(body, load_config(user["id"]))
-    if anonymous_opencode(cfg):
-        raise HTTPException(400, ANONYMOUS_OPENCODE_DISABLED)
-    if cfg["provider"] != "opencode" and not cfg["api_key"] and not cfg["base_url"]:
-        raise HTTPException(400, "Bitte den API-Schlüssel deines Anbieters einfügen.")
-    if not start_setup(user["id"]):
-        raise HTTPException(429, "Eine Verbindung wird gerade geprüft. Bitte versuche es gleich noch einmal.")
-    try:
-        rows, _ = setup_models(cfg, user["id"])
-        return rows
-    except (RuntimeError, httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
-        raise HTTPException(
-            502,
-            "Modelle konnten nicht geladen werden. Prüfe Schlüssel und Anbieteradresse oder trage die Modell-ID manuell ein.",
-        ) from None
-    finally:
-        finish_setup(user["id"])
-
-
 def probe_model(cfg, user_id):
     """One explicit, context-free test request; never uploads notes or files."""
     require_model_connection(cfg)
@@ -837,54 +784,3 @@ def probe_model(cfg, user_id):
                 client.delete("/session/" + session)
             except httpx.HTTPError:
                 pass
-
-
-@router.post("/provider/setup")
-def setup_provider(body: Provider, user=Depends(current_user)):
-    cfg = provider_config(body, load_config(user["id"]))
-    if anonymous_opencode(cfg):
-        raise HTTPException(400, ANONYMOUS_OPENCODE_DISABLED)
-    if cfg["provider"] != "opencode" and not cfg["api_key"] and not cfg["base_url"]:
-        raise HTTPException(400, "Bitte den API-Schlüssel deines Anbieters einfügen.")
-    if not start_setup(user["id"]):
-        raise HTTPException(429, "Eine Verbindung wird gerade geprüft. Bitte versuche es gleich noch einmal.")
-    try:
-        if cfg["base_url"] and cfg["model"]:
-            rows, preferred = (
-                [
-                    {
-                        "id": cfg["model"],
-                        "name": cfg["model"].removeprefix(cfg["provider"] + "/"),
-                        "provider": cfg["provider"],
-                        "free": False,
-                    }
-                ],
-                cfg["model"],
-            )
-        else:
-            rows, preferred = setup_models(cfg, user["id"])
-        if not rows:
-            raise RuntimeError(
-                "Für diesen Anbieter ist gerade kein passendes Modell verfügbar. Wähle einen anderen Anbieter oder ein Modell unter Erweitert."
-            )
-        if cfg["model"]:
-            chosen = next((m for m in rows if m["id"] == cfg["model"]), None)
-            if not chosen:
-                raise HTTPException(400, "Dieses Modell ist für den ausgewählten Zugang nicht verfügbar.")
-        else:
-            chosen = next((m for m in rows if m["id"] == preferred), rows[0])
-        cfg["model"] = chosen["id"]
-        probe_model(cfg, user["id"])
-        cfg["model_name"] = chosen["name"]
-        cfg["verified_at"] = datetime.now(timezone.utc).isoformat()
-        store_provider(user["id"], cfg)
-        return {"ok": True, "model": chosen, "models": rows}
-    except RuntimeError as error:
-        raise HTTPException(502, str(error)) from None
-    except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
-        raise HTTPException(
-            502,
-            "Die Einrichtung konnte nicht abgeschlossen werden. Prüfe Schlüssel und Anbieteradresse oder versuche es erneut. Deine bisherige Verbindung bleibt erhalten.",
-        ) from None
-    finally:
-        finish_setup(user["id"])

@@ -197,13 +197,15 @@ pub(crate) enum Route {
     Import,
     FromTask,
     Edit,
+    // code-content: content catalogue and preview.
+    Content,
 }
 impl Route {
     fn mobile(self) -> Option<&'static [&'static str]> {
         use Route::*;
         Some(match self {
             List | Detail | Clock | Capabilities | Versions | Version | ToolUsages => &["code"],
-            Runs | ToolTest | PlanRead | PlanCreate | Create => &["code", "tasks"],
+            Runs | ToolTest | PlanRead | PlanCreate | Create | Content => &["code", "tasks"],
             Edit => &["code"],
             ServiceSetup | ServiceClear => &["code", "tasks", "services"],
             Template | EntryProposal | Import | FromTask => return None,
@@ -227,10 +229,32 @@ impl Route {
                     | Create
                     | Import
                     | Edit
+                    | Content
             ),
-            "inbox" => matches!(self, List | Capabilities | Detail | Clock | Edit),
+            "inbox" => matches!(self, List | Capabilities | Detail | Clock | Edit | Content),
             _ => false,
         }
+    }
+}
+
+/// The Inbox app keeps Python's `inbox_rules.CODE_ROUTES` block runs, previews and proposals.
+fn inbox_blocks(method: &Method, uri: &Uri) -> bool {
+    let Some(path) = uri.path().strip_prefix("/api/code-library/") else {
+        return false;
+    };
+    let parts = path.split('/').collect::<Vec<_>>();
+    match *method {
+        Method::GET => matches!(
+            parts.as_slice(),
+            [_, "block-runs"] | ["block-proposal", _] | [_, "block-proposal", _]
+        ),
+        Method::POST => matches!(
+            parts.as_slice(),
+            ["block-proposal"]
+                | [_, "block-proposal" | "block-preview" | "block-runs"]
+                | [_, "block-runs", _]
+        ),
+        _ => false,
     }
 }
 
@@ -350,7 +374,14 @@ pub(crate) async fn begin(
         }
         Device::Desktop { id, app } => {
             let (id, inbox) = (*id, app == "inbox");
-            if !route.desktop(app) {
+            if !route.desktop(app)
+                && !(inbox
+                    && matches!(
+                        route,
+                        Route::Runs | Route::PlanCreate | Route::PlanRead | Route::EntryProposal
+                    )
+                    && inbox_blocks(method, uri))
+            {
                 return Err(APP_DENIED);
             }
             let csrf = tx.session.csrf.clone();

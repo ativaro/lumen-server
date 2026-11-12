@@ -3,17 +3,14 @@
 from typing import Literal
 from datetime import date
 from uuid import UUID
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import HTTPException
 from pydantic import BaseModel, Field, field_validator
 from psycopg.types.json import Jsonb
-from .auth import current_user
 from .content import personal_owner
 from .context import ContextRef, prepare, validate
-from .db import connection
-from .jobs import NewTask, submit, public_task
-from .project_collections import project as collection, changed, linked_resources, resource, grant, visible_item
+from .jobs import NewTask, submit
+from .project_collections import project as collection, changed, visible_item
 
-router = APIRouter(prefix="/api/projects")
 TERMINAL = ("completed", "failed", "cancelled", "interrupted")
 
 
@@ -69,17 +66,6 @@ class EditItem(BaseModel):
     interval_minutes: int = Field(default=1440, ge=60, le=525600)
 
     _title_not_blank = field_validator("title")(CreateItem.title_not_blank.__func__)
-
-
-class ArchiveItem(BaseModel):
-    revision: int = Field(ge=0)
-    archived: bool
-
-
-class AutomationConfig(BaseModel):
-    revision: int = Field(ge=1)
-    routine_revision: int = Field(default=0, ge=0)
-    enabled: bool
 
 
 class StartItem(BaseModel):
@@ -157,49 +143,6 @@ def check_dependencies(item, items, runs):
             raise HTTPException(409, "Zuerst die abhängigen Aufgaben erledigen.")
 
 
-@router.get("/{project_id}")
-def overview(project_id: UUID, user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        info = collection(db, project_id)
-        items = db.execute(
-            "SELECT * FROM project_items WHERE project_id=%s ORDER BY created,id", (project_id,)
-        ).fetchall()
-        project = next((item for item in items if item["kind"] == "project"), None)
-        if not project:
-            project = dict(id=project_id, project_id=project_id, parent_id=None, kind="project",
-                           title=info["title"], notes=info["notes"], goal="", attachments=[],
-                           depends=[], done=False, archived=info["archived"], revision=0)
-
-        runs = latest_runs(db, project_id)
-        automations = {
-            r["project_item_id"]: r
-            for r in db.execute(
-                "SELECT project_item_id,enabled,next_run,revision,user_id,project_error FROM routines WHERE project_id=%s AND project_item_id IS NOT NULL",
-                (project_id,),
-            ).fetchall()
-        }
-        for item in items:
-            if item["kind"] in ("automation", "analysis", "research"):
-                item["automation"] = automations.get(item["id"])
-            item["state"] = "completed" if item["done"] else runs.get(item["id"], {}).get("state", "open")
-            item.update(visible_item(db, item, user))
-            for private in ("code_entry_id", "code_revision", "last_action"):item.pop(private,None)
-        resources = linked_resources(db, project_id, user)
-    return {
-        "project_id": project_id,
-        "role": info["role"],
-        **resources,
-        "project": project,
-        "items": [item for item in items if item["kind"] != "project"],
-    }
-
-
-@router.post("/{project_id}/items")
-def create_item(project_id: UUID, body: CreateItem, user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        return insert_item(db, project_id, body, user)
-
-
 def insert_item(db, project_id, body, user, *, notes=None):
     from .mobile_devices import lock
     lock(db,user,'projects')
@@ -229,138 +172,6 @@ def insert_item(db, project_id, body, user, *, notes=None):
         db.execute("UPDATE project_collections SET revision=revision+1,updated=now() WHERE id=%s", (project_id,))
     changed(db, project_id, {"id": str(body.id)})
     return visible_item(db, row, user)
-
-@router.put("/{project_id}/items/{identity}")
-def edit_item(project_id: UUID, identity: UUID, body: EditItem, user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        from .mobile_devices import lock
-        lock(db,user,'projects')
-        collection(db, project_id, write=True)
-        items = locked_items(db, project_id)
-        if identity == project_id:
-            root(db, project_id, items)
-        item = item_in(items, identity)
-        revision(item, body.revision)
-        active(item, items)
-        runs = latest_runs(db, project_id)
-        idle(identity, runs)
-        if item["kind"] in ("project", "initiative") and (body.depends or body.done or body.due):
-            raise HTTPException(400, "Nur Aufgaben haben Abhängigkeiten und einen Erledigt-Status.")
-        if body.done and item["kind"] != "manual":
-            raise HTTPException(400, "Nur manuelle Aufgaben werden von Hand erledigt.")
-        depends = list(dict.fromkeys(body.depends))
-        for dep in depends:
-            target = item_in(items, dep)
-            active(target, items)
-            if target["kind"] in ("project", "initiative"):
-                raise HTTPException(400, "Abhängigkeiten müssen Aufgaben sein.")
-        # Bounded project (1000 items), iterative walk also handles long dependency chains.
-        pending, seen = depends.copy(), set()
-        while pending:
-            dep = pending.pop()
-            if dep == identity:
-                raise HTTPException(400, "Abhängigkeiten dürfen keinen Kreis bilden.")
-            if dep not in seen:
-                seen.add(dep)
-                pending.extend(items[dep]["depends"])
-        if body.done:
-            check_dependencies({**item, "depends": depends}, items, runs)
-        # Validate changed material only: stale/withdrawn sources must not block editing notes.
-        refs = [ref.model_dump(mode="json") for ref in body.attachments]
-        old_refs = [{k: ref[k] for k in ("id", "kind", "revision", "mode")} for ref in item["attachments"]]
-        attachments = item["attachments"]
-        if refs != old_refs:
-            for ref in refs:grant(user,ref['kind'])
-            text_refs = [ref for ref in body.attachments if ref.kind != "photo"]
-            prepared = iter(prepare(db, text_refs))
-            attachments = [
-                photo_material(db, ref, project_id)
-                if ref["kind"] == "photo"
-                else next(prepared)
-                for ref in refs
-            ]
-            attachments = [{k: v for k, v in ref.items() if k != "text"} for ref in attachments]
-        if item["kind"] == "project":
-            db.execute("UPDATE project_collections SET title=%s,notes=%s,revision=revision+1,updated=now() WHERE id=%s", (body.title, body.notes, project_id))
-        row = db.execute(
-            """UPDATE project_items SET title=%s,notes=%s,goal=%s,attachments=%s,depends=%s,
-            done=%s,due=%s,operation=%s,interval_minutes=%s,revision=revision+1,updated=now() WHERE id=%s RETURNING *""",
-            (
-                body.title,
-                body.notes,
-                body.goal,
-                Jsonb(attachments),
-                depends,
-                body.done,
-                body.due if 'due' in body.model_fields_set else item.get('due'),
-                body.operation,
-                body.interval_minutes,
-                identity,
-            ),
-        ).fetchone()
-        from .project_automation import pause_related
-
-        pause_related(db, project_id, identity)
-        changed(db, project_id, {"id": str(identity)})
-        return visible_item(db, row, user)
-
-
-@router.patch("/{project_id}/items/{identity}/archive")
-def archive_item(project_id: UUID, identity: UUID, body: ArchiveItem, user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        from .mobile_devices import lock
-        lock(db,user,'projects')
-        collection(db, project_id, write=True)
-        items = locked_items(db, project_id)
-        if identity == project_id:
-            root(db, project_id, items)
-        item = item_in(items, identity)
-        revision(item, body.revision)
-        if not body.archived and item["parent_id"] and items[item["parent_id"]]["archived"]:
-            raise HTTPException(409, "Zuerst das Vorhaben wiederherstellen.")
-        runs = latest_runs(db, project_id)
-        for child in items.values():
-            if identity == project_id or child["id"] == identity or child["parent_id"] == identity:
-                idle(child["id"], runs)
-        row = db.execute(
-            "UPDATE project_items SET archived=%s,revision=revision+1,updated=now() WHERE id=%s RETURNING *",
-            (body.archived, identity),
-        ).fetchone()
-        if identity == project_id:
-            db.execute("UPDATE project_collections SET archived=%s,revision=revision+1,updated=now() WHERE id=%s", (body.archived, project_id))
-        from .project_automation import pause_related
-
-        pause_related(db, project_id, identity)
-        changed(db, project_id, {"id": str(identity)})
-        return visible_item(db, row, user)
-
-
-@router.get("/{project_id}/items/{identity}/runs")
-def item_runs(project_id: UUID, identity: UUID, user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        collection(db, project_id)
-        if not db.execute(
-            "SELECT 1 FROM project_items WHERE id=%s AND project_id=%s", (identity, project_id)
-        ).fetchone():
-            raise HTTPException(404, "Projekteintrag nicht gefunden.")
-        rows = db.execute(
-            """SELECT t.*,r.snapshot,lumen_data_role(t.data_owner) IN ('manager','editor') AS can_write FROM project_runs r JOIN tasks t ON t.id=r.task_id
-            WHERE r.project_id=%s AND r.item_id=%s ORDER BY t.created DESC,t.id DESC""",
-            (project_id, identity),
-        ).fetchall()
-        return [public_task(row) for row in rows]
-
-
-@router.post("/{project_id}/items/{identity}/runs")
-def start_item(project_id: UUID, identity: UUID, body: StartItem, user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        collection(db, project_id, write=True)
-        return public_task(start_run(db, project_id, identity, body, user))
-
-
-def start_run(db, project_id, identity, body, user):
-    prepared = _prepare_run(db, project_id, identity, body, user)
-    return _publish_run(db, project_id, identity, body, user, prepared)
 
 
 def _prepare_run(db, project_id, identity, body, user):
@@ -469,10 +280,3 @@ def run_context(db, project_id, item, items):
         {"id": str(level["id"]), "title": level["title"], "revision": level["revision"]} for level in levels
     ]
     return prompt, attachments, snapshot
-
-
-@router.put("/{project_id}/items/{identity}/automation")
-def configure_automation(project_id: UUID, identity: UUID, body: AutomationConfig, user=Depends(current_user)):
-    from .project_automation import configure
-
-    return configure(project_id, identity, body, user)

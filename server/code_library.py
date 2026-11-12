@@ -1,13 +1,5 @@
 """Shared Code entry reads for Python callers; the native owner writes and lists entries."""
-from typing import Literal
-from uuid import UUID
-from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field, model_validator
-from .auth import current_user
-from .db import connection
-from .mobile_devices import lock
-
-router = APIRouter(prefix='/api/code-library')
+from fastapi import HTTPException
 
 
 ROUTINE = """e.kind='automation' AND (coalesce(e.definition->>'editor','')='routine' OR
@@ -84,44 +76,3 @@ def check_task_entry(db, identity):
     rows=task_entries(db,identity)
     if any(r['archived'] for r in locked_entries(db,[r['id'] for r in rows],bound)):
         raise HTTPException(409,'Der Code-Eintrag liegt im Papierkorb. Zuerst wiederherstellen.')
-
-
-@router.get('/content/catalog')
-def content_catalog(kind: Literal['projects','tasks','inbox_tasks','conversations','sources'], project_id: UUID | None = None,
-                    offset: int = Query(0,ge=0,le=5000), user=Depends(current_user)):
-    from .code_app_access import request
-    from .code_content import catalog
-    with connection(user['id']) as db, request(db,user) as principal:
-        lock(db,principal,'code')
-        return catalog(db,principal,kind,project_id,offset)
-
-
-class ContentPreview(BaseModel):
-    model_config=ConfigDict(extra='forbid')
-    blocks: list[dict] = Field(min_length=1,max_length=6)
-    entry_id: UUID | None = None
-    revision: int | None = Field(default=None,ge=1)
-    timezone: str = Field(default='Europe/Zurich',min_length=1,max_length=80)
-
-    @model_validator(mode='after')
-    def checked(self):
-        from .code_content import validate
-        from zoneinfo import ZoneInfo,ZoneInfoNotFoundError
-        validate(self.blocks)
-        try:ZoneInfo(self.timezone)
-        except (ZoneInfoNotFoundError,ValueError):raise ValueError('Ungültige Zeitzone.') from None
-        return self
-
-
-@router.post('/content/preview')
-def content_preview(body: ContentPreview,user=Depends(current_user)):
-    from .code_app_access import request
-    from .code_content import baseline,resolve
-    with connection(user['id']) as db, request(db,user) as principal:
-        lock(db,principal,'code');since=None
-        if body.entry_id:
-            row=record(db,body.entry_id)
-            if row['revision']!=body.revision:raise HTTPException(409,'Ablauf inzwischen geändert. Bitte neu laden.')
-            since=baseline(db,row['id'],row['revision'])
-        value=resolve(db,body.blocks,principal,since=since,metadata_only=True,zone=body.timezone)
-        return dict(groups=value['groups'],projects=value['projects'],since=value['since'],until=value['until'],writes=False)

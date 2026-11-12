@@ -1,5 +1,6 @@
 import pytest
 import os
+import re  # code-content
 from pathlib import Path
 from dotenv import dotenv_values
 
@@ -102,6 +103,20 @@ NATIVE_DEVICES = {
     # Desktop app sessions (/api/auth/desktop/exchange, /bridge/apps/session-*) belong to auth.
     "POST": r"/api/devices/[^/]+/backup-disposition|/bridge/(sync-complete|ack|backup-complete|inventory|system-access|disconnect)",
 }
+# code-content: the gateway's @native_code_content paths and the retired residuals the gateway already routes.
+NATIVE_CODE_CONTENT = ("/api/code-library/content/catalog", "/api/code-library/content/preview")
+NATIVE_CODE_CONTENT_PATHS = re.compile(
+    r"/api/files/[^/]+/marks(/[^/]+)?|/api/notes/(trash|[^/]+/versions(/[^/]+)?|[^/]+/restore)"
+    r"|/bridge/memory-learning(/[^/]+)?|/api/project-collections/[^/]+/source-preview"
+    r"|/(api|bridge)/project-collections(/.*)?|/api/projects/.+|/bridge/projects(/.*)?|/api/sources(/.*)?|/api/source-options"
+    r"|/api/documents(/.*)?|/api/note-(collections|templates|drafts/tags|drafts/template)|/api/notes/daily|/bridge/notes(/.*)?"
+    r"|/bridge/note-collections|/api/drive/documents/(search|status|retry|settings|export|[^/]+/content)|/api/translate/pdf(/.*)?"
+    r"|/api/memory/(preferences|review|learning-status|permissions|search|search-status|search-setup)|/bridge/memories(/.*)?"
+    r"|/api/tasks/[^/]+/(sources|proposals)|/api/search|/api/events(/stream)?|/api/mobile/events/stream"
+    r"|/api/knowledge-permissions|/bridge/knowledge-context(/validate)?|/api/proposals/[^/]+(/approve|/undo)?|/api/persona"
+    r"|/api/context/(sources|folders/[^/]+/sources|capability|preview)|/bridge/models|/bridge/context-files/[^/]+"
+    r"|/bridge/context/capability|/api/provider(/models|/setup)?|/(api|bridge)/sync-preferences|/api/engine/extensions"
+)
 
 
 @pytest.fixture(autouse=True)
@@ -198,6 +213,8 @@ def native_presence_routes(monkeypatch, request):
             # audio: end.
             or method.upper() in writes and writes[method.upper()].fullmatch(path)  # code-writes
             or method.upper() in devices and devices[method.upper()].fullmatch(path)  # devices
+            or path in NATIVE_CODE_CONTENT  # code-content
+            or NATIVE_CODE_CONTENT_PATHS.fullmatch(path)  # code-content
         )
         if not native_path:
             return original(client, method, url, **kwargs)

@@ -1,26 +1,20 @@
 """Explicit PDF recipes; one offline export and an immutable personal Drive result."""
 
-import asyncio
 import hashlib
 import json
 import tempfile
-import threading
 from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from psycopg.types.json import Jsonb
 from psycopg.errors import UniqueViolation
-from starlette.concurrency import run_in_threadpool
 
-from .auth import current_user
 from .content import personal_owner
 from .db import connection
 from .files import FolderName
-
-router = APIRouter(prefix="/api/drive/documents")
 
 
 class PDFSource(BaseModel):
@@ -188,30 +182,3 @@ def export(body, user, check=lambda: None):
                 )
                 mobile_lock(db, user)
                 return dict(file=public_file({**saved, "can_write": True}), report=result["report"])
-
-
-@router.post("/export")
-async def create(request: Request, body: Export, user=Depends(current_user)):
-    stopped = threading.Event()
-
-    def check():
-        if stopped.is_set():
-            raise HTTPException(499, "PDF-Export abgebrochen.")
-
-    async def disconnect():
-        while True:
-            if await request.is_disconnected():
-                stopped.set()
-                return
-            await asyncio.sleep(0.25)
-
-    watcher = asyncio.create_task(disconnect())
-    try:
-        return await run_in_threadpool(export, body, user, check)
-    finally:
-        stopped.set()
-        watcher.cancel()
-        try:
-            await watcher
-        except asyncio.CancelledError:
-            pass

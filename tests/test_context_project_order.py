@@ -3,11 +3,11 @@ from server.data_ownership import DataOwner
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from time import monotonic, sleep
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
 from psycopg.errors import LockNotAvailable
-from server import jobs, projects, task_control
+from server import jobs, task_control
 from server.db import connection
 from server.worker import execute
 from test_auth import account
@@ -64,73 +64,6 @@ def assert_old_free(probe, identity):
         pytest.fail('Old task is already locked during actual source preparation')
 
 
-def test_project_prepares_actual_three_levels_before_old_task(project_case, monkeypatch, record_property):
-    owner, user, project, initiative, item = project_case
-    initial = start(owner, project, item)
-    initial.raise_for_status()
-    old = finished(owner, initial.json())
-    root = owner.get('/api/projects/' + project).json()['project']
-    current = []
-    for level, text in ((root, 'New root'), (initiative, 'New initiative'), (item, 'New item')):
-        ref = note(owner, text)
-        response = save(owner, project, level, notes=text, attachments=[ref])
-        response.raise_for_status()
-        current.append(response.json())
-    calls = []
-    original = projects.prepare
-
-    def checked(db, refs, **kwargs):
-        calls.append(db.info.backend_pid)
-        record_property('prepare_backend', db.info.backend_pid)
-        record_property('prepare_tx', db.execute('SELECT txid_current() AS id').fetchone()['id'])
-        with connection() as probe:
-            record_property('probe_backend', probe.info.backend_pid)
-            assert db.info.backend_pid != probe.info.backend_pid
-            for name, value in [('project', project), ('task-user', user['id']), ('task-space', DataOwner(user['id']))]:
-                assert not probe.execute('SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0)) AS ok', (name+':'+str(value),)).fetchone()['ok'], name
-            with pytest.raises(LockNotAvailable):
-                with probe.transaction():
-                    probe.execute('SELECT id FROM project_collections WHERE id=%s FOR UPDATE NOWAIT', (project,))
-            assert_old_free(probe, old['id'])
-        return original(db, refs, **kwargs)
-
-    monkeypatch.setattr(projects, 'prepare', checked)
-    monkeypatch.setattr(jobs, 'prepare', checked)
-    result = rerun(owner, old)
-    result.raise_for_status()
-    task = result.json()
-    assert len(calls) == 1
-    assert {a['text'] for a in task['attachments']} == {'New root', 'New initiative', 'New item'}
-    assert all(level['notes'] in task['prompt'] for level in current)
-    with connection() as db:
-        snapshot = db.execute('SELECT snapshot FROM project_runs WHERE task_id=%s', (task['id'],)).fetchone()['snapshot']
-    assert snapshot == [dict(id=level['id'], title=level['title'], revision=level['revision']) for level in current]
-    assert task['rerun_of'] == old['id']
-    assert owner.get('/api/tasks/' + old['id']).json()['attachments'] == old['attachments']
-
-
-def test_rerun_takes_collection_before_first_project_lock(project_case, monkeypatch):
-    owner, user, project, initiative, item = project_case
-    old = finished(owner, start(owner, project, item).json())
-    original = projects.locked_items
-    entered = []
-
-    def checked(db, identity):
-        if not entered:
-            with connection() as probe:
-                with pytest.raises(LockNotAvailable):
-                    with probe.transaction():
-                        probe.execute('SELECT id FROM project_collections WHERE id=%s FOR UPDATE NOWAIT', (project,))
-                assert probe.execute('SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0)) AS ok', ('project:'+project,)).fetchone()['ok']
-            entered.append(1)
-        return original(db, identity)
-
-    monkeypatch.setattr(projects, 'locked_items', checked)
-    response = rerun(owner, old)
-    response.raise_for_status()
-    assert entered == [1]
-
-
 def test_nonproject_validates_references_before_old_task(monkeypatch):
     owner, user = account()
     ref = {**note(owner), 'mode': 'reference'}
@@ -150,92 +83,6 @@ def test_nonproject_validates_references_before_old_task(monkeypatch):
     monkeypatch.setattr(task_control, 'validate', checked)
     rerun(owner, old).raise_for_status()
     assert calls == [1, 1]
-
-
-def request_for(owner, user, project, item, key):
-    with connection(user['id']) as db:
-        items = projects.locked_items(db, UUID(project))
-        prompt, refs, snapshot = projects.run_context(db, UUID(project), items[UUID(item['id'])], items)
-    return dict(prompt=prompt, attachments=[r.model_dump(mode='json') for r in refs], idempotency_key='project:'+key)
-
-
-def test_global_project_key_replay_without_association_keeps_deleted_copy(project_case, monkeypatch):
-    owner, user, project, initiative, item = project_case
-    ref = note(owner)
-    item = save(owner, project, item, attachments=[ref]).json()
-    key = str(uuid4())
-    payload = request_for(owner, user, project, item, key)
-    original = owner.post('/api/tasks', json=payload)
-    original.raise_for_status()
-    owner.delete('/api/documents/'+ref['id'], params={'revision': 1}).raise_for_status()
-    before = task_publication_snapshot(user)
-
-    def forbidden(*args, **kwargs):
-        pytest.fail('An existing global project:key replay must never re-read its old copy source')
-
-    monkeypatch.setattr(projects, 'prepare', forbidden)
-    monkeypatch.setattr(jobs, 'prepare', forbidden)
-    response = start(owner, project, item, key)
-    response.raise_for_status()
-    assert response.json()['id'] == original.json()['id']
-    assert response.json()['attachments'] == original.json()['attachments']
-    assert response.json()['request_hash'] == original.json()['request_hash']
-    assert task_publication_snapshot(user) == before
-    assert start(owner, project, item, key).json()['id'] == original.json()['id']
-    with connection() as db:
-        assert db.execute('SELECT count(*) AS n FROM project_runs WHERE task_id=%s', (original.json()['id'],)).fetchone()['n'] == 1
-    conflict = owner.post('/api/tasks', json={**payload, 'prompt': 'Different'})
-    assert conflict.status_code == 409
-    assert conflict.json()['detail'] == 'Auftrags-ID wurde bereits anders verwendet.'
-
-
-def test_project_replay_waits_for_ordinary_same_key_creator(project_case, monkeypatch, record_property):
-    owner, user, project, initiative, item = project_case
-    ref = note(owner)
-    item = save(owner, project, item, attachments=[ref]).json()
-    key = str(uuid4())
-    payload = request_for(owner, user, project, item, key)
-    ready, release = Event(), Event()
-    original = jobs.prepare
-    calls = []
-
-    def held(db, refs, **kwargs):
-        value = original(db, refs, **kwargs)
-        calls.append(db.info.backend_pid)
-        ready.set()
-        assert release.wait(8), 'Creator release timed out'
-        return value
-
-    monkeypatch.setattr(jobs, 'prepare', held)
-    monkeypatch.setattr(projects, 'prepare', held)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        creator = pool.submit(owner.post, '/api/tasks', json=payload)
-        assert ready.wait(8)
-        adopter = pool.submit(start, owner, project, item, key)
-        try:
-            deadline = monotonic()+6
-            blocked = None
-            while monotonic() < deadline:
-                with connection() as db:
-                    blocked = db.execute("SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND wait_event='advisory' AND %s=ANY(pg_blocking_pids(pid))", (calls[0],)).fetchone()
-                if blocked:
-                    break
-                sleep(.02)
-            assert blocked, 'Project must wait on the real ordinary creator advisory'
-            record_property('ordinary_backend', calls[0])
-            record_property('waiting_project_backend', blocked['pid'])
-            owner.delete('/api/documents/'+ref['id'], params={'revision': 1}).raise_for_status()
-        finally:
-            release.set()
-        created, adopted = creator.result(8), adopter.result(8)
-    created.raise_for_status(); adopted.raise_for_status()
-    assert created.json()['id'] == adopted.json()['id']
-    assert len(calls) == 1, 'Project must replay after waiting rather than prepare'
-    assert adopted.json()['attachments'] == created.json()['attachments']
-    with connection() as db:
-        assert db.execute('SELECT count(*) AS n FROM tasks WHERE actor_id=%s', (user['id'],)).fetchone()['n'] == 1
-        assert db.execute('SELECT count(*) AS n FROM outbox WHERE task_id=%s', (created.json()['id'],)).fetchone()['n'] == 1
-        assert db.execute("SELECT count(*) AS n FROM events WHERE data_owner=%s AND kind='task.created'", (DataOwner(user['id']),)).fetchone()['n'] == 1
 
 
 def test_rerun_replay_and_copies_survive_source_deletion(monkeypatch):
@@ -389,19 +236,4 @@ def test_rare_replay_branches_keep_s1_and_missing_conflict(monkeypatch, position
         assert str(submit()['id']) == existing.json()['id']
         assert checked == [existing.json()['id']]
     assert calls == [1, 1]
-    assert task_publication_snapshot(user) == before
-
-
-
-def test_project_task_limits_precede_source_preparation(project_case, monkeypatch):
-    owner, user, project, initiative, item = project_case
-    item = save(owner, project, item, attachments=[note(owner)]).json()
-    before = task_publication_snapshot(user)
-    monkeypatch.setenv('LUMEN_USER_PENDING_TASKS', '0')
-    def forbidden(*args, **kwargs):
-        pytest.fail('Rejected task limit must precede source extraction')
-    monkeypatch.setattr(projects, 'prepare', forbidden)
-    monkeypatch.setattr(jobs, 'prepare', forbidden)
-    response = start(owner, project, item)
-    assert response.status_code == 429, response.text
     assert task_publication_snapshot(user) == before

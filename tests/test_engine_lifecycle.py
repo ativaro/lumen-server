@@ -437,18 +437,12 @@ def test_different_users_discover_models_concurrently_and_same_user_stays_busy(e
     assert not e._setup_users
 
 
-@pytest.mark.parametrize('operation', ['models', 'preview', 'setup'])
-def test_all_provider_entry_points_share_only_the_current_user_claim(engines, monkeypatch, operation):
+def test_all_provider_entry_points_share_only_the_current_user_claim(engines, monkeypatch):
     monkeypatch.setattr(e, 'load_config', lambda _: dict(provider='opencode', api_key='synthetic-paid-key'))
     assert e.start_setup('current')
     try:
         with pytest.raises(e.HTTPException) as error:
-            if operation == 'models':
-                e.models(user={'id': 'current'})
-            elif operation == 'preview':
-                e.preview_models(e.Provider(), user={'id': 'current'})
-            else:
-                e.setup_provider(e.Provider(), user={'id': 'current'})
+            e.models(user={'id': 'current'})
         assert error.value.status_code == 429 and e._setup_users == {'current'}
         assert e.start_setup('other')
         e.finish_setup('other')

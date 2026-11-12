@@ -1,5 +1,5 @@
 """Native conversation sources retain both device-area and original-resource access."""
-from uuid import UUID, uuid4
+from uuid import uuid4
 import pytest
 from test_mobile_scopes import paired_mobile
 from test_auth import account
@@ -105,21 +105,3 @@ def test_picker_rejects_old_revisions_ai_denied_notes_and_foreign_conversations(
             revision = db.execute("UPDATE tasks SET state='completed',result='Earlier answer' WHERE id=%s RETURNING context_revision", (identity,)).fetchone()['context_revision']
         ref = dict(id=identity, kind='conversation', revision=revision, mode='reference')
         assert mobile.post('/api/context/capability', json=ref).status_code == expected
-
-
-def test_preview_rechecks_file_area_after_read_before_return(monkeypatch, tmp_path):
-    from server import context
-    monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
-    owner, _, mobile, device = paired_mobile()
-    ordinary = file(owner)
-    grants(owner, device, ['tasks', 'drive'])
-    original = context.read
-    def reclassified(db, ref, **kwargs):
-        value = original(db, ref, **kwargs)
-        with connection() as editor:
-            editor.execute("UPDATE files SET purpose='task_result' WHERE id=%s", (UUID(ref['id']),))
-        return value
-    monkeypatch.setattr(context, 'read', reclassified)
-    response = mobile.post('/api/context/preview', json=ordinary)
-    assert response.status_code == 403, response.text
-    assert 'Selected source' not in response.text

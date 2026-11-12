@@ -6,9 +6,8 @@ Preset IDs, traits and prompt contract mirror lumen-distribution/files/lumen_per
 import json
 from pathlib import Path
 from typing import Literal
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import Depends
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-from psycopg.types.json import Jsonb
 from .auth import current_user
 from .db import connection
 from .mobile_devices import lock as lock_mobile
@@ -69,7 +68,6 @@ def instruction(value):
 
 Preset = Literal["guide", "professional", "companion", "challenger", "maker", "kate"]
 Choice = Literal["", "guide", "professional", "companion", "challenger", "maker", "kate"]
-router = APIRouter(prefix="/api/persona")
 
 
 class Profile(BaseModel):
@@ -99,12 +97,6 @@ class Profile(BaseModel):
         return value or ("Lumen" if info.field_name == "name" else "")
 
 
-class SaveProfile(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    revision: int = Field(ge=0)
-    profile: Profile
-
-
 def load(db, user_id, choice=""):
     row = db.execute("SELECT profile FROM persona_preferences WHERE user_id=%s", (user_id,)).fetchone()
     value = normalize(row["profile"] if row else {})
@@ -114,7 +106,6 @@ def load(db, user_id, choice=""):
     return value
 
 
-@router.get("")
 def read(user=Depends(current_user)):
     with connection(user["id"]) as db:
         lock_mobile(db,user,'tasks')
@@ -143,26 +134,3 @@ def read(user=Depends(current_user)):
             for key, value in FIELDS.items()
         ],
     }
-
-
-@router.put("")
-def save(body: SaveProfile, user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        lock_mobile(db,user,'tasks')
-        values = (Jsonb(body.profile.model_dump()), user["id"])
-        if body.revision == 0:
-            row = db.execute(
-                "INSERT INTO persona_preferences(profile,user_id) VALUES(%s,%s) ON CONFLICT(user_id) DO NOTHING RETURNING profile,revision",
-                values,
-            ).fetchone()
-        else:
-            row = db.execute(
-                "UPDATE persona_preferences SET profile=%s,revision=revision+1 WHERE user_id=%s AND revision=%s RETURNING profile,revision",
-                (*values, body.revision),
-            ).fetchone()
-        if not row:
-            raise HTTPException(
-                409,
-                "Die Persona wurde inzwischen geändert. Lade den aktuellen Stand und vergleiche deine Änderungen.",
-            )
-    return row

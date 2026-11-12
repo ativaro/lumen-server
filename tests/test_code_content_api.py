@@ -68,7 +68,34 @@ def test_foreign_projects_and_selected_tasks_never_expand_scope():
     assert other.post('/api/code-library/content/preview',json=dict(blocks=blocks)).status_code==404
     other_pid,other_tasks=project_tasks(other)
     blocks[0]['ids']=[other_tasks[0]['id']]
-    assert client.post('/api/code-library/content/preview',json=dict(blocks=blocks)).status_code==403
+    response=client.post('/api/code-library/content/preview',json=dict(blocks=blocks))
+    assert response.status_code==403 and response.json()['detail']=='Eine ausgewählte Aufgabe ist nicht mehr freigegeben oder gehört nicht zum Projekt.',response.text
+    assert other_tasks[0]['title'] not in response.text
+
+
+def test_catalog_keeps_task_texts_source_eligibility_and_paging():
+    client,_=account()
+    pid,tasks=project_tasks(client)
+    response=client.get('/api/code-library/content/catalog',params=dict(kind='tasks',project_id=pid,offset=1))
+    assert response.status_code==200,response.text
+    page=response.json()
+    assert page['next_offset'] is None and len(page['items'])==1
+    assert {'notes','goal','due','state','updated','revision','project_id'}<=set(page['items'][0])
+    assert page['items'][0]['notes'].startswith('Konkreter Aufgabentext ')
+    blocked=client.post('/api/documents',json=dict(operation_id=str(uuid4()),title='Gesperrt',body='privat',ai_allowed=False)).json()
+    open_note=client.post('/api/documents',json=dict(operation_id=str(uuid4()),title='Offen',body='frei',ai_allowed=True)).json()
+    response=client.get('/api/code-library/content/catalog',params=dict(kind='sources'))
+    assert response.status_code==200,response.text
+    eligible={x['id']:x['eligible'] for x in response.json()['items']}
+    assert eligible[blocked['id']] is False and eligible[open_note['id']] is True
+    response=client.get('/api/code-library/content/catalog',params=dict(kind='inbox_tasks',project_id=pid))
+    assert response.status_code==422 and response.json()['detail']=='Persönliche Aufgaben haben kein Quellprojekt.'
+    for params in (dict(kind='unknown'),dict(kind='tasks',offset=5001),dict(kind='tasks',project_id='x')):
+        assert client.get('/api/code-library/content/catalog',params=params).status_code==422,params
+    with connection() as db:
+        db.execute('UPDATE project_collections SET archived=true WHERE id=%s',(pid,))
+    response=client.get('/api/code-library/content/catalog',params=dict(kind='tasks',project_id=pid))
+    assert response.status_code==409 and response.json()['detail']=='Das Quellprojekt ist archiviert.'
 
 
 def test_test_runs_do_not_consume_changes_and_successful_real_runs_do():

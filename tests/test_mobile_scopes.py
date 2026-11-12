@@ -44,7 +44,7 @@ def test_mobile_is_a_retained_device_with_revocable_area_grants():
     current = owner.get(path).json()
     assert owner.put(path, json={'areas': ['notes'], 'revision': current['revision']}).status_code == 200
     assert mobile.get('/api/documents').status_code == 200
-    for route in ['/api/devices', '/api/auth/mobile/sessions', '/api/vault/personal/versions', '/api/drive/inventory', '/api/search?q=x']:
+    for route in ['/api/devices', '/api/auth/mobile/sessions', '/api/vault/personal/versions', '/api/drive/inventory', '/api/search?q=xy']:
         assert mobile.get(route).status_code == 403, route
     retired = str(uuid4())
     for route in ['/api/drive/inventory?workspace='+retired, '/api/search?workspace='+retired+'&q=x']:

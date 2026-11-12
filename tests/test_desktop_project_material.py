@@ -3,11 +3,9 @@ import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from time import monotonic
-from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
-from psycopg.errors import LockNotAvailable
 from server.db import connection
 from server.data_ownership import DataOwner
 from server.files import immutable_file
@@ -117,69 +115,12 @@ def test_source_grant_removal_blocks_even_after_fresh_projects_login(material):
     assert owner.post(endpoint(project), json=ref).status_code == 200
 
 
-def test_revision_and_link_are_rechecked_after_read(material, monkeypatch):
-    from server import context
-    owner, user, device, native, client, project, ref, area, linked = material
-    assert client.post(endpoint(project), json={**ref, 'revision': ref['revision'] + 1}).status_code == 409
-    original = context.read
-
-    def remove_link_after_read(*args, **kwargs):
-        value = original(*args, **kwargs)
-        with connection() as db:
-            db.execute('DELETE FROM project_collection_links WHERE project_id=%s AND kind=%s AND resource_id=%s',
-                       (project['id'], ref['kind'], linked))
-        return value
-
-    monkeypatch.setattr(context, 'read', remove_link_after_read)
-    denied = client.post(endpoint(project), json=ref)
-    assert denied.status_code == 403, denied.text
-    assert 'Bound source content' not in denied.text
-
-
-def test_source_revocation_during_extraction_prevents_publication(material, monkeypatch):
-    from server import context
-    owner, user, device, native, client, project, ref, area, linked = material
-    original = context.read
-
-    def revoke_after_read(*args, **kwargs):
-        value = original(*args, **kwargs)
-        with connection() as db:
-            db.execute("SET LOCAL lock_timeout='200ms'")
-            db.execute('UPDATE devices SET capabilities=array_remove(capabilities,%s),permissions_revision=permissions_revision+1 WHERE id=%s',
-                       (area, device['id']))
-        return value
-
-    monkeypatch.setattr(context, 'read', revoke_after_read)
-    denied = client.post(endpoint(project), json=ref)
-    assert denied.status_code == 403, denied.text
-    assert 'Bound source content' not in denied.text
-
-
 def test_csrf_and_other_app_sessions_do_not_borrow_projects_access(material):
     owner, user, device, native, client, project, ref, area, linked = material
     assert client.post(endpoint(project), json=ref, headers={'X-Lumen-CSRF': 'invalid'}).status_code == 403
     areas(owner, device, ['projects', area, 'notes'])
     notes = app_client(native, user, device, 'notes')
     assert notes.post(endpoint(project), json=ref).status_code == 403
-
-
-def test_preview_proof_expires_during_read_without_falling_back(material, monkeypatch):
-    from time import sleep
-    from server import context
-    owner, user, device, native, client, project, ref, area, linked = material
-    with connection() as db:
-        db.execute("UPDATE sessions SET expires=clock_timestamp()+interval '400 milliseconds' WHERE csrf=%s", (client.headers['X-Lumen-CSRF'],))
-    original = context.read
-
-    def delayed(*args, **kwargs):
-        value = original(*args, **kwargs)
-        sleep(0.5)
-        return value
-
-    monkeypatch.setattr(context, 'read', delayed)
-    denied = client.post(endpoint(project), json=ref)
-    assert denied.status_code == 403, denied.text
-    assert 'Bound source content' not in denied.text
 
 
 def test_source_preview_refuses_hidden_file_versions_and_disabled_ai(material):
@@ -243,85 +184,6 @@ def test_folder_membership_is_current_and_cannot_reach_unlinked_files(material):
     assert client.post(endpoint(project), json=ref).status_code == 403
 
 
-@pytest.mark.parametrize('mode,material', [
-    (mode, kind) for kind in ('note', 'file', 'conversation')
-    for mode in ('link', 'membership', 'source_acl', 'source_changed')
-] + [('folder_link', 'file'), ('folder_move', 'file')], indirect=['material'])
-def test_rights_removal_after_last_metadata_waits_for_reader_commit(material, monkeypatch, mode):
-    from server import context
-    owner, user, device, native, client, project, ref, area, linked = material
-    if mode == 'source_acl':
-        source = shared_source(material, 'editor')
-    if mode == 'membership':
-        other, person = account()
-        project = create(other)
-        with connection() as db:
-            db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'reader')", (project['id'], user['id']))
-            db.execute('INSERT INTO project_collection_links(project_id,kind,resource_id) VALUES(%s,%s,%s)',
-                       (project['id'], ref['kind'], linked))
-    if mode in ('folder_link', 'folder_move'):
-        parent = owner.post('/api/file-folders', json={'name': 'Linked parent'}).json()
-        child = owner.post('/api/file-folders', json={'name': 'Child', 'parent_id': parent['id']}).json()
-        with connection() as db:
-            db.execute("DELETE FROM project_collection_links WHERE project_id=%s AND kind='file'", (project['id'],))
-            db.execute('UPDATE files SET folder_id=%s WHERE id=%s', (child['id'], ref['id']))
-            db.execute("INSERT INTO project_collection_links(project_id,kind,resource_id) VALUES(%s,'folder',%s)", (project['id'], parent['id']))
-    reached, release = Event(), Event()
-    original = context.read
-    readers = []
-
-    def hold_metadata(db, reference, **kwargs):
-        value = original(db, reference, **kwargs)
-        if kwargs.get('metadata_only'):
-            readers.append(db.info.backend_pid)
-            reached.set()
-            assert release.wait(5)
-        return value
-
-    def revoke():
-        with connection() as db:
-            if mode == 'link':
-                db.execute('DELETE FROM project_collection_links WHERE project_id=%s AND kind=%s AND resource_id=%s',
-                           (project['id'], ref['kind'], linked))
-            elif mode == 'folder_link':
-                db.execute("DELETE FROM project_collection_links WHERE project_id=%s AND kind='folder' AND resource_id=%s", (project['id'], parent['id']))
-            elif mode == 'folder_move':
-                db.execute('UPDATE file_folders SET parent_id=NULL WHERE id=%s', (child['id'],))
-            elif mode == 'membership':
-                db.execute('DELETE FROM project_collection_members WHERE project_id=%s AND user_id=%s', (project['id'], user['id']))
-            elif mode == 'source_acl':
-                db.execute('DELETE FROM project_collection_members WHERE project_id=%s AND user_id=%s', (source['id'], user['id']))
-            elif ref['kind'] == 'note':
-                db.execute('UPDATE documents SET ai_allowed=false WHERE id=%s', (ref['id'],))
-            elif ref['kind'] == 'file':
-                db.execute('UPDATE files SET trashed=true WHERE id=%s', (ref['id'],))
-            else:
-                db.execute('UPDATE tasks SET dismissed=true WHERE id=%s', (ref['id'],))
-
-    monkeypatch.setattr(context, 'read', hold_metadata)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        preview = pool.submit(client.post, endpoint(project), json=ref)
-        try:
-            assert reached.wait(5) and len(readers) == 1
-            removal = pool.submit(revoke)
-            deadline = monotonic() + 3
-            blocked = False
-            while monotonic() < deadline:
-                with connection() as db:
-                    blocked = db.execute('SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND %s=ANY(pg_blocking_pids(pid))', (readers[0],)).fetchone()
-                if blocked or removal.done():
-                    break
-                release.wait(0.01)
-            assert blocked and not removal.done(), 'Final project/source rights must be held through publication'
-        finally:
-            release.set()
-        result = preview.result(timeout=5)
-        removal.result(timeout=5)
-    assert result.status_code == 200 and 'Bound source content' in result.text, result.text
-    monkeypatch.setattr(context, 'read', original)
-    assert client.post(endpoint(project), json=ref).status_code in (403, 404, 409)
-
-
 def test_project_and_source_readers_keep_read_authority_without_write_policies(material):
     owner, user, device, native, client, project, ref, area, linked = material
     other, person = account()
@@ -338,26 +200,6 @@ def test_project_and_source_readers_keep_read_authority_without_write_policies(m
     }).status_code in (403, 404)
     with connection(user['id']) as db:
         assert not db.execute("UPDATE project_collections SET title='Denied by RLS' WHERE id=%s RETURNING id", (project['id'],)).fetchone()
-
-
-def test_source_fence_stays_held_while_preparing_the_returned_evidence(material, monkeypatch):
-    from server import project_material
-    owner, user, device, native, client, project, ref, area, linked = material
-    original = project_material.hashlib.sha256
-    seen = []
-
-    def evidence(data):
-        with pytest.raises(LockNotAvailable):
-            with connection() as db:
-                db.execute("SET LOCAL lock_timeout='100ms'")
-                db.execute('DELETE FROM project_collection_links WHERE project_id=%s AND kind=%s AND resource_id=%s',
-                           (project['id'], ref['kind'], linked))
-        seen.append(True)
-        return original(data)
-
-    monkeypatch.setattr(project_material, 'hashlib', SimpleNamespace(sha256=evidence))
-    result = client.post(endpoint(project), json=ref)
-    assert result.status_code == 200 and seen == [True], result.text
 
 
 @pytest.fixture
@@ -387,57 +229,6 @@ def blocked_reader(blocker, future):
             break
         Event().wait(0.01)
     raise AssertionError('Expected a real database lock wait')
-
-
-@pytest.mark.parametrize('material', ['file'], indirect=True)
-@pytest.mark.parametrize('tie,mutation', [(tie, mutation) for tie in (False, True) for mutation in ('link', 'anchor')])
-def test_family_preview_holds_the_selected_anchor_and_link(family_material, monkeypatch, tie, mutation):
-    from server import context, project_collections
-    material, ref, first, second = family_material
-    owner, user, device, native, client, project, *_ = material
-    if tie:
-        with connection() as db:
-            db.execute("UPDATE project_collection_links SET created='2000-01-01' WHERE project_id=%s AND resource_id=%s",
-                       (project['id'], second))
-    selected, other = (second, first) if tie else (first, second)
-    with connection(user['id']) as db:
-        assert str(project_collections.file_link_anchor(db, project['id'], ref['id'])['resource_id']) == selected
-    reached, release = Event(), Event()
-    readers = []
-    original = context.read
-
-    def hold(db, reference, **kwargs):
-        value = original(db, reference, **kwargs)
-        if kwargs.get('metadata_only'):
-            readers.append(db.info.backend_pid)
-            reached.set()
-            assert release.wait(5)
-        return value
-
-    def revoke():
-        with connection() as db:
-            if mutation == 'link':
-                db.execute("DELETE FROM project_collection_links WHERE project_id=%s AND kind='file' AND resource_id=%s",
-                           (project['id'], selected))
-            else:
-                db.execute('UPDATE files SET trashed=true WHERE id=%s', (selected,))
-
-    monkeypatch.setattr(context, 'read', hold)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        preview = pool.submit(client.post, endpoint(project), json=ref)
-        try:
-            assert reached.wait(5), preview.result(timeout=1).text if preview.done() else 'No payload boundary'
-            removal = pool.submit(revoke)
-            blocked_reader(readers[0], removal)
-            with connection() as db:
-                assert db.execute('SELECT id FROM files WHERE id=%s FOR UPDATE NOWAIT', (other,)).fetchone()
-        finally:
-            release.set()
-        result = preview.result(timeout=5)
-        removal.result(timeout=5)
-    assert result.status_code == 200 and result.json()['text'] == 'Current family content', result.text
-    monkeypatch.setattr(context, 'read', original)
-    assert client.post(endpoint(project), json=ref).status_code == 200
 
 
 @pytest.mark.parametrize('material', ['file'], indirect=True)

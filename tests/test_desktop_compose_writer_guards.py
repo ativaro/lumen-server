@@ -130,8 +130,9 @@ def test_original_session_retains_its_actual_control_authority(writer, operation
             assert access(db, result['id'], original)
 
 
-@pytest.mark.parametrize('channel', ['browser', 'original'])
-@pytest.mark.parametrize('operation', ['propose', 'apply', 'revoke', 'undo'])
+# Revoke and undo exist only as native routes; the original actor keeps the Python helpers.
+@pytest.mark.parametrize('channel,operation', [('browser', 'propose'), ('browser', 'apply'), ('browser', 'revoke'), ('browser', 'undo'),
+                                               ('original', 'propose'), ('original', 'apply')])
 def test_bound_text_has_no_task_linked_proposal_mutation(writer, channel, operation):
     owner, *_ = writer
     task = completed(writer)

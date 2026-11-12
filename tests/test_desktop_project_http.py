@@ -96,35 +96,6 @@ def test_every_project_http_write_requires_csrf_and_leaves_data_unchanged(mutati
     assert snapshot(project, user) == before
 
 
-@pytest.mark.parametrize('mode', ['grants', 'logout', 'expired'])
-def test_project_http_write_rechecks_session_after_request_authentication(isolated_database, monkeypatch, mode):
-    from server import mobile_devices
-    owner, user, device, native = grant_all()
-    client = app_client(native, user, device, 'projects')
-    original = mobile_devices.lock
-    identity = str(uuid4())
-    seen = []
-
-    def revoke_before_lock(db, actor, area):
-        if actor.get('desktop_app') == 'projects':
-            seen.append(area)
-            if mode == 'logout':
-                client.post('/api/auth/logout').raise_for_status()
-            elif mode == 'grants':
-                path = '/api/devices/' + device['id'] + '/data-access'
-                owner.put(path, json={'areas': [], 'revision': owner.get(path).json()['revision']}).raise_for_status()
-            else:
-                with connection() as admin:
-                    admin.execute("UPDATE sessions SET expires=clock_timestamp()-interval '1 second' WHERE csrf=%s", (actor['csrf'],))
-        return original(db, actor, area)
-
-    monkeypatch.setattr(mobile_devices, 'lock', revoke_before_lock)
-    response = client.post('/api/project-collections', json={'id': identity, 'title': 'Denied publication'})
-    assert response.status_code == 403 and seen == ['projects'], response.text
-    with connection() as db:
-        assert not db.execute('SELECT 1 FROM project_collections WHERE id=%s', (identity,)).fetchone()
-
-
 def test_project_http_metadata_reads_keep_source_grants_and_job_routes_closed(isolated_database):
     owner, user, device, native = grant_all()
     project = create(owner)

@@ -34,19 +34,6 @@ def test_unsupported_cpu_keeps_text_fallback_even_with_bundle(tmp_path, monkeypa
     assert retrieval.home() == tmp_path / "data/memory-search"
 
 
-def test_setup_does_not_try_to_modify_ready_read_only_bundle(tmp_path, monkeypatch):
-    bundle = tmp_path / "bundle"
-    ready(bundle)
-    monkeypatch.setattr(retrieval, "BUNDLED_HOME", bundle, raising=False)
-    monkeypatch.setattr(retrieval, "home", lambda: bundle)
-
-    def forbidden(*args, **kwargs):
-        raise AssertionError("Bundled runtime must stay immutable")
-
-    monkeypatch.setattr(memory_install, "install", forbidden)
-    assert retrieval.search_setup(user={"id": "synthetic", "admin": True}) == {"ready": True}
-
-
 def test_bundled_resident_keeps_model_lock_on_data_volume(tmp_path):
     import os
     import subprocess

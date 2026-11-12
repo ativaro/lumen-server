@@ -1,8 +1,8 @@
-"""Bounded, opaque invalidations; source data is fetched through its ordinary ACL."""
+"""Test-only reference of the retired Python mobile stream batch; the native owner serves the route."""
 from uuid import UUID
 from fastapi import HTTPException
-from .db import connection
-from .mobile_devices import AREAS, AUDIO_KINDS, file_area, task_sources
+from server.db import connection
+from server.mobile_devices import AREAS, AUDIO_KINDS, file_area, task_sources
 
 MAX_CURSOR = 9223372036854775807
 REPLAY_LIMIT = 200
@@ -50,7 +50,7 @@ def resource(db, row, user):
             files = {UUID(str(a['id'])) for a in found['attachments'] if a['kind'] == 'file'}
             turns = [a for a in found['attachments'] if a['kind'] == 'conversation' and a['mode']=='reference']
             try:
-                from .context import read
+                from server.context import read
                 for ref in turns:read(db,ref,metadata_only=True)
             except HTTPException:
                 return None

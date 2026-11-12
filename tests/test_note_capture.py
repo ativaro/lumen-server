@@ -1,13 +1,5 @@
-from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
-from server.note_capture import render_template
 from test_auth import account
-
-
-def test_template_is_single_pass_and_preserves_properties():
-    text = '---\nunknown: yes\ntags: [plan]\n---\n# Old\n\n{{title}} {{date}} {{time}} {{unknown}}'
-    result = render_template(text, '{{date}}', datetime.fromisoformat('2026-10-13T22:05:00+02:00'))
-    assert result['body'] == '---\nunknown: yes\ntags: [plan]\n---\n# {{date}}\n\n{{date}} 2026-10-13 22:05 {{unknown}}'
 
 
 def test_daily_reopens_without_overwriting_and_template_rights(isolated_database):

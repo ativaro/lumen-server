@@ -145,6 +145,36 @@ def test_native_routes_reach_gateway(tmp_path, group):
                 ('POST','/api/code-library/{id}/block-proposal'),('GET','/api/code-library/{id}/block-proposal/{task}'),
                 ('POST','/api/code-library/{id}/block-preview'),('GET','/api/code-library/{id}/block-runs'),
                 ('POST','/api/code-library/{id}/block-runs'),('POST','/api/code-library/{id}/block-runs/{run}'),
+                # code-content: content catalogue and metadata preview, retired note/reader residuals.
+                ('GET','/api/code-library/content/catalog'),('POST','/api/code-library/content/preview'),
+                ('GET','/api/files/{id}/marks'),('POST','/api/files/{id}/marks'),('DELETE','/api/files/{id}/marks/{m}'),
+                ('GET','/api/notes/trash'),('GET','/api/notes/{id}/versions'),('GET','/api/notes/{id}/versions/{r}'),
+                ('POST','/api/notes/{id}/restore'),('POST','/bridge/memory-learning'),('GET','/bridge/memory-learning/{id}'),
+                # code-content: retired Python note, document index/export and Compose PDF handlers (R10/R11 release paths).
+                ('GET','/api/documents'),('POST','/api/documents'),('GET','/api/documents/{id}'),('PATCH','/api/documents/{id}'),
+                ('DELETE','/api/documents/{id}'),('GET','/api/documents/{id}/export'),('GET','/api/documents/{id}/connections'),
+                ('GET','/api/note-collections'),('POST','/api/note-collections'),('PATCH','/api/note-collections'),('DELETE','/api/note-collections'),
+                ('GET','/api/note-templates'),('POST','/api/note-drafts/tags'),('POST','/api/note-drafts/template'),('POST','/api/notes/daily'),
+                ('GET','/bridge/notes'),('GET','/bridge/notes/{id}'),('POST','/bridge/notes/{id}'),('GET','/bridge/notes/assets/{c}'),
+                ('POST','/bridge/notes/assets/{c}'),('GET','/bridge/note-collections'),('POST','/bridge/note-collections'),
+                ('GET','/api/drive/documents/status'),('PUT','/api/drive/documents/settings'),('POST','/api/drive/documents/retry'),
+                ('GET','/api/drive/documents/search'),('GET','/api/drive/documents/{id}/content'),('POST','/api/drive/documents/export'),
+                ('GET','/api/translate/pdf'),('POST','/api/translate/pdf'),('GET','/api/translate/pdf/{id}'),('GET','/api/translate/pdf/{id}/{part}'),
+                ('POST','/api/translate/pdf/{id}/cancel'),
+                # code-content: retired Python memory preference, sync, search and source handlers.
+                ('GET','/api/memory/preferences'),('PUT','/api/memory/preferences'),('GET','/api/memory/review'),
+                ('GET','/api/memory/learning-status'),('POST','/api/memory/permissions'),('GET','/api/memory/search'),
+                ('GET','/api/memory/search-status'),('POST','/api/memory/search-setup'),('GET','/bridge/memories'),
+                ('GET','/bridge/memories/context'),('POST','/bridge/memories/context/validate'),('GET','/bridge/memories/{id}'),
+                ('POST','/bridge/memories/{id}'),('GET','/api/tasks/{id}/sources'),
+                # code-content: retired Python knowledge permission, proposal and persona handlers.
+                ('GET','/api/knowledge-permissions'),('PUT','/api/knowledge-permissions'),('GET','/bridge/knowledge-context'),
+                ('POST','/bridge/knowledge-context/validate'),('GET','/api/tasks/{id}/proposals'),('POST','/api/tasks/{id}/proposals'),
+                ('POST','/api/proposals/{id}/approve'),('POST','/api/proposals/{id}/undo'),('DELETE','/api/proposals/{id}'),
+                ('GET','/api/persona'),('PUT','/api/persona'),
+                # code-content: native account UI preferences and extension inventory.
+                ('GET','/api/sync-preferences'),('PUT','/api/sync-preferences'),('GET','/bridge/sync-preferences'),
+                ('POST','/bridge/sync-preferences'),('GET','/api/engine/extensions'),
                 # R20b block triggers; their clock is the native routine timer.
                 ('GET','/api/code-library/{id}/block-trigger'),('PATCH','/api/code-library/{id}/block-trigger'),
                 # code-events: event catalogue, source pickers and event test.
@@ -221,6 +251,27 @@ def test_native_routes_reach_gateway(tmp_path, group):
             routes += [(m,'/api/project-collections/{project_id}/tasks'+p) for m,p in [('GET',''),('POST',''),('GET','/actions'),
                        ('GET','/{identity}'),('PUT','/{identity}'),('PATCH','/{identity}/archive'),('PUT','/{identity}/reminder'),
                        ('POST','/{identity}/action'),('GET','/{identity}/action'),('GET','/{identity}/action/preview'),('POST','/{identity}/action/advance')]]
+            routes += [('POST','/api/project-collections/{project_id}/source-preview')]  # code-content: Python handler retired.
+            # code-content: retired Python project, project sync and source handlers.
+            routes += [(m,'/api/project-collections'+p) for m,p in [('GET',''),('POST',''),('GET','/resources/search'),('GET','/resources/project-task/{id}'),
+                       ('GET','/{id}'),('PUT','/{id}'),('POST','/{id}/links'),('DELETE','/{id}/links'),('GET','/{id}/members'),('PUT','/{id}/members'),
+                       ('DELETE','/{id}/members/{m}'),('POST','/{id}/capture'),('GET','/{id}/question-sources'),('POST','/{id}/questions'),
+                       ('POST','/{id}/web-links'),('GET','/{id}/conversations/{t}/file-updates'),('POST','/{id}/conversations/{t}/file-updates')]]
+            routes += [(m,'/bridge/project-collections'+p) for m,p in [('GET',''),('POST',''),('GET','/resources/search'),('GET','/{id}'),('PUT','/{id}'),
+                       ('POST','/{id}/links'),('DELETE','/{id}/links'),('GET','/{id}/question-sources'),('POST','/{id}/questions')]]
+            routes += [(m,'/bridge/projects'+p) for m,p in [('GET',''),('GET','/{p}'),('POST','/{p}'),('GET','/{p}/activity'),('POST','/{p}/links'),
+                       ('POST','/{p}/items'),('POST','/{p}/items/{i}'),('POST','/{p}/items/{i}/archive'),('POST','/{p}/items/{i}/automation'),
+                       ('GET','/{p}/items/{i}/runs'),('POST','/{p}/items/{i}/runs'),('POST','/{p}/tasks/{i}/cancel'),('POST','/{p}/tasks/{i}/rerun')]]
+            routes += [(m,'/api/projects/{p}'+p) for m,p in [('GET',''),('POST','/items'),('PUT','/items/{i}'),('PATCH','/items/{i}/archive'),
+                       ('PUT','/items/{i}/automation'),('GET','/items/{i}/runs'),('POST','/items/{i}/runs')]]
+            routes += [('GET','/api/source-options'),('GET','/api/sources'),('POST','/api/sources'),('DELETE','/api/sources/{i}'),
+                       ('GET','/api/sources/{i}/browse'),('GET','/api/sources/{i}/content')]
+        if group=='conversations':  # code-content: retired Python conversation residuals.
+            routes += [('GET','/api/events'),('GET','/api/events/stream'),('GET','/api/mobile/events/stream'),('GET','/api/provider'),
+                       ('POST','/api/provider'),('GET','/api/provider/models'),('POST','/api/provider/models'),('POST','/api/provider/setup'),
+                       ('GET','/bridge/models'),('POST','/bridge/context-files/{id}'),('POST','/bridge/context/capability'),
+                       ('GET','/api/context/sources'),('GET','/api/context/folders/{id}/sources'),('POST','/api/context/capability'),
+                       ('POST','/api/context/preview')]
         # audio: the two retired Python image setup handlers are appended below.
         assert len(routes)>=(64 if group=='projects' else 33 if group=='conversations' else 35)
     if group=='inbox-read':

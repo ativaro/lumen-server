@@ -107,6 +107,10 @@ pub(crate) async fn configure(
         let _slot = slot;
         let mut tx = project_collections::begin(&db, &headers, &method, &uri).await?;
         project_collections::paired_tasks(&tx,&uri)?;
+        // Python never admitted app sessions here; only browsers and paired task devices schedule.
+        if !uri.path().starts_with("/bridge/") && tx.session.device != crate::access::Device::Browser {
+            return Err(crate::access::Error::Scope.into());
+        }
         let (mut item, mut routine) = current(&mut tx, project, id, revision, routine_revision).await?;
         if body.enabled {
             let original = project_runs::plan(&mut tx, project, id, revision, false).await?;

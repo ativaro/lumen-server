@@ -49,30 +49,3 @@ def test_project_material_and_picker_hide_ungranted_photo_and_note_names(monkeyp
     assert rows[photo['id']]['available'] and rows[folder]['available']
     assert not rows[ordinary['id']]['available']
     assert mobile.get('/api/project-collections/resources/search',params={'kind':'note'}).status_code==403
-
-
-def test_project_catalog_checks_current_area_after_metadata_lookup(monkeypatch,tmp_path):
-    from server import project_collections
-    monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
-    owner,user,mobile,device=paired_mobile()
-    project=create(owner)
-    source=file(owner,'Area-changes.txt')
-    folder=configure(owner,DataOwner(user['id']))
-    response=owner.post(f"/api/project-collections/{project['id']}/links",json=dict(revision=1,kind='file',resource_id=source['id']))
-    assert response.status_code==200,response.text
-    grants(owner,device,['projects','drive'])
-    original=project_collections.grant
-    calls=0
-    def moved(user,kind,**kwargs):
-        nonlocal calls
-        result=original(user,kind,**kwargs)
-        if kind=='file':
-            calls+=1
-            if calls==1:
-                with connection() as writer:writer.execute('UPDATE files SET folder_id=%s WHERE id=%s',(folder,source['id']))
-        return result
-    monkeypatch.setattr(project_collections,'grant',moved)
-    response=mobile.get(f"/api/project-collections/{project['id']}")
-    assert response.status_code==200,response.text
-    assert response.json()['links'][0]['resource'] is None
-    assert 'Area-changes.txt' not in response.text
