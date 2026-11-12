@@ -1,5 +1,4 @@
 """Authenticated project operations; the runtime never receives a user session."""
-from typing import Literal
 from uuid import UUID
 from contextlib import ExitStack
 import asyncio
@@ -39,70 +38,6 @@ async def retain_authority(authority, context):
         raise
 
 
-class Create(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-    entry_revision: int
-    remote: str | None = None
-
-
-class Open(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-    mode: Literal['plan', 'build'] = 'build'
-
-
-class Execution(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-    target: str = Field(pattern=r'^([a-z][a-z0-9-]{0,39})?$')
-    mcp: list[str] = Field(default_factory=list, max_length=16)
-
-
-class GitAction(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-    operation: Literal['inspect','branch','review','commit','remote','prepare_push','push','pr_inspect','pr_create'] = 'inspect'
-    branch: str = Field(default='', max_length=200)
-    base: str = Field(default='', max_length=200)
-    expected_head: str = Field(default='', pattern=r'^([0-9a-f]{40}|[0-9a-f]{64})?$')
-    tree: str = Field(default='', pattern=r'^([0-9a-f]{40}|[0-9a-f]{64})?$')
-    message: str = Field(default='', max_length=4000)
-    remote: str = Field(default='', max_length=2048)
-    remote_head: str = Field(default='', pattern=r'^([0-9a-f]{40}|[0-9a-f]{64})?$')
-    provider: Literal['forgejo','github'] = 'forgejo'
-    title: str = Field(default='', max_length=300)
-    body: str = Field(default='', max_length=30000)
-
-
-@router.post('/{identity}/runtime/git')
-def git_action(identity: UUID, body: GitAction, user=Depends(principal)):
-    with authorized(identity,user) as (db,_):
-        if db.execute('''SELECT 1 FROM code_native_turns n JOIN tasks t ON t.id=n.task_id
-            WHERE n.entry_id=%s AND t.state IN ('queued','running','waiting_approval')''',(identity,)).fetchone():
-            raise HTTPException(409,'Bitte den laufenden Code-Auftrag zuerst beenden.')
-        return runtime(user['id'],identity,'POST','git',body.model_dump())
-
-
-@router.get('/{identity}/runtime/execution')
-def execution_targets(identity:UUID,user=Depends(principal)):
-    with authorized(identity,user,kinds=('code','app'),lock=False):pass
-    result=runtime(user['id'],identity,'GET','execution')
-    with authorized(identity,user,kinds=('code','app'),lock=False):return result
-
-
-@router.post('/{identity}/runtime/execution')
-def execution(identity: UUID, body: Execution, user=Depends(principal)):
-    with authorized(identity,user,kinds=('code','app')) as (db,_):
-        if db.execute('''SELECT 1 FROM code_native_turns n JOIN tasks t ON t.id=n.task_id WHERE n.entry_id=%s
-            AND t.state IN ('queued','running','waiting_approval')''',(identity,)).fetchone():
-            raise HTTPException(409,'Bitte den laufenden Code-Auftrag zuerst beenden.')
-        return runtime(user['id'],identity,'POST','execution',body.model_dump())
-
-
-@router.post('/{identity}/runtime/execution/check')
-def check_execution(identity: UUID, body: Execution, user=Depends(principal)):
-    with authorized(identity,user,kinds=('code','app'),lock=False):pass
-    result=runtime(user['id'],identity,'POST','execution-check',{'target':body.target})
-    with authorized(identity,user,kinds=('code','app'),lock=False):return result
-
-
 @router.get('/{identity}/runtime/models')
 def project_models(identity: UUID, user=Depends(principal)):
     from .engine import load_config, models, anonymous_opencode
@@ -138,82 +73,6 @@ def fork_project(identity: UUID, body: Fork, user=Depends(principal)):
         return public(row)
 
 
-@router.get('/{identity}/runtime/parallel')
-def parallel_projects(identity: UUID, user=Depends(principal)):
-    from .code_project_access import entry
-    with authorized(identity,user,lock=False):pass
-    value=runtime(user['id'],identity,'GET','parallel')
-    visible={}
-    with authorized(identity,user,lock=False) as (db,_):
-        for key in [value['source'],*value['children']]:
-            if not key:continue
-            try:
-                with db.transaction():row=entry(db,UUID(key),user,lock=False)
-            except HTTPException:continue
-            visible[key]=dict(id=key,title=row['title'])
-    return dict(source=visible.get(value['source']),children=[visible[k] for k in value['children'] if k in visible])
-
-
-class MergeFork(BaseModel):
-    model_config=ConfigDict(extra='forbid')
-    other: UUID
-
-
-@router.post('/{identity}/runtime/merge-fork')
-def merge_fork(identity: UUID, body: MergeFork, user=Depends(principal)):
-    if identity==body.other:raise HTTPException(409,'Bitte eine andere Arbeitskopie wählen.')
-    first,second=sorted([identity,body.other],key=str)
-    with authorized(first,user) as (db,_), authorized(second,user):
-        if db.execute("SELECT 1 FROM code_native_turns n JOIN tasks t ON t.id=n.task_id WHERE n.entry_id=ANY(%s) AND t.state IN ('queued','running','waiting_approval')",([identity,body.other],)).fetchone():
-            raise HTTPException(409,'Bitte laufende Aufträge in beiden Kopien zuerst beenden.')
-        return runtime(user['id'],identity,'POST','merge-fork',{'other':str(body.other)})
-
-
-@router.get('/{identity}/runtime/info')
-def info(identity: UUID, user=Depends(principal)):
-    with authorized(identity, user, kinds=('code','app')) as (_, entry):
-        return {key: entry[key] for key in ('id', 'revision', 'title', 'kind')}
-
-
-@router.post('/{identity}/runtime/create')
-def create(identity: UUID, body: Create, user=Depends(principal)):
-    with authorized(identity, user, revision=body.entry_revision) as (db, _):
-        existing = db.execute('SELECT head FROM code_native_projects WHERE entry_id=%s', (identity,)).fetchone()
-        if existing:
-            return existing
-        result = runtime(user['id'], identity, 'POST', 'create', {'remote': body.remote})
-        db.execute('INSERT INTO code_native_projects(entry_id,owner_id,head) VALUES(%s,%s,%s)',
-                   (identity, user['id'], result['head']))
-        return result
-
-
-@router.post('/{identity}/runtime/cancel-git')
-def cancel_git(identity:UUID,user=Depends(principal)):
-    with authorized(identity,user,lock=False):return runtime(user['id'],identity,'POST','cancel-git',{})
-
-
-@router.post('/{identity}/runtime/open')
-def open_project(identity: UUID, body: Open, user=Depends(principal)):
-    with authorized(identity, user):
-        pass
-    # OpenCode startup callbacks need the same entry; retain no writer across the runtime call.
-    result = runtime(user['id'], identity, 'POST', 'open', {'configuration': {
-        'permission': {'*': 'allow', 'external_directory': 'deny', 'lumen_*': 'ask'}},
-        'mode': body.mode if 'mode' in body.model_fields_set else None, 'passive': True})
-    with authorized(identity, user):
-        return result
-
-
-@router.post('/{identity}/runtime/mode')
-def mode(identity: UUID, body: Open, user=Depends(principal)):
-    with authorized(identity, user) as (db, _):
-        if db.execute('''SELECT 1 FROM code_native_turns n JOIN tasks t ON t.id=n.task_id WHERE n.entry_id=%s
-            AND t.state IN ('queued','running','waiting_approval')''', (identity,)).fetchone():
-            raise HTTPException(409, 'Bitte den laufenden Code-Auftrag zuerst beenden.')
-        return runtime(user['id'], identity, 'POST', 'open', {'configuration': {
-            'permission': {'*': 'allow', 'external_directory': 'deny', 'lumen_*': 'ask'}}, 'mode': body.mode})
-
-
 @router.post('/{identity}/runtime/turns')
 def start_turn(identity: UUID, body: Turn, user=Depends(principal)):
     from .code_native_turns import start
@@ -233,39 +92,6 @@ def stop_turns(identity: UUID, body: Conversation, user=Depends(principal)):
         rows=db.execute("SELECT t.id FROM code_native_turns n JOIN tasks t ON t.id=n.task_id WHERE n.entry_id=%s AND n.session_id=%s AND t.state IN ('queued','running','waiting_approval')",(identity,body.session_id)).fetchall()
         for row in rows:cancel_in_transaction(db,row['id'],user)
         return {'cancelled':len(rows)}
-
-
-@router.get('/{identity}/runtime/turns')
-def turns(identity: UUID, offset: int = 0, user=Depends(principal)):
-    if offset < 0:
-        raise HTTPException(422, 'Ungültige Verlaufsposition.')
-    with authorized(identity, user) as (db, _):
-        rows = db.execute('''SELECT n.session_id,n.mode,t.id,t.state,t.created,t.prompt,t.model FROM code_native_turns n
-            JOIN tasks t ON t.id=n.task_id WHERE n.entry_id=%s ORDER BY n.created DESC LIMIT 51 OFFSET %s''',
-            (identity, offset)).fetchall()
-        return dict(items=rows[:50], next=offset+50 if len(rows)>50 else None)
-
-
-class Apply(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-    head: str
-    tree: str
-
-
-@router.post('/{identity}/runtime/apply')
-def apply(identity: UUID, body: Apply, user=Depends(principal)):
-    with authorized(identity, user) as (db, _):
-        project = db.execute('SELECT head FROM code_native_projects WHERE entry_id=%s FOR UPDATE', (identity,)).fetchone()
-        if not project or project['head'] != body.head:
-            raise HTTPException(409, 'Die gespeicherte Fassung wurde inzwischen geändert. Bitte neu laden.')
-        active = db.execute('''SELECT 1 FROM code_native_turns n JOIN tasks t ON t.id=n.task_id
-            WHERE n.entry_id=%s AND t.state IN ('queued','running','waiting_approval') LIMIT 1''', (identity,)).fetchone()
-        if active:
-            raise HTTPException(409, 'Bitte den laufenden Code-Auftrag zuerst beenden.')
-        result = runtime(user['id'], identity, 'POST', 'apply', body.model_dump())
-        db.execute('''UPDATE code_native_projects SET head=%s,applied_through=(SELECT max(created)
-            FROM code_native_turns WHERE entry_id=%s) WHERE entry_id=%s''', (result['head'], identity, identity))
-        return result
 
 
 @router.api_route('/{identity}/runtime/{path:path}', methods=['GET', 'POST', 'PUT', 'PATCH', 'DELETE'])

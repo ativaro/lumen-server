@@ -1839,6 +1839,8 @@ pub fn router(database: Database) -> Router {
             "/bridge/drive/search",
             get(crate::drive::search).head(not_allowed),
         )
+        // code-runtime: project runtime operations for /api and /bridge.
+        .merge(crate::code_runtime::router())
         .layer(middleware::from_fn(boundaries))
         .with_state(database)
 }

@@ -121,6 +121,11 @@ def test_native_routes_reach_gateway(tmp_path, group):
                 ('POST','/api/code-library/{id}/block-proposal'),('GET','/api/code-library/{id}/block-proposal/{task}'),
                 ('POST','/api/code-library/{id}/block-preview'),('GET','/api/code-library/{id}/block-runs'),
                 ('POST','/api/code-library/{id}/block-runs'),('POST','/api/code-library/{id}/block-runs/{run}')]
+        # code-runtime: native project runtime operations for sessions and paired devices.
+        routes += [(method,prefix+'/code-library/{id}/runtime/'+tail) for prefix in ('/api','/bridge') for method,tail in
+                   [('GET','info'),('GET','execution'),('GET','turns'),('GET','parallel'),('POST','create'),('POST','cancel-git'),
+                    ('POST','open'),('POST','mode'),('POST','git'),('POST','execution'),('POST','execution/check'),
+                    ('POST','apply'),('POST','merge-fork')]]
     else:
         if group=='projects':
             # Retired Python registrations no longer appear in the inventory; the gateway still owns them.
@@ -167,7 +172,7 @@ def test_native_routes_reach_gateway(tmp_path, group):
                     assert client.request(method,path).text==expected,(method,path)
                 if group=='code-library':
                     for method,path in [('GET','/api/code-library/event-catalog'),('GET','/api/code-library/event-sources'),
-                                        ('POST','/api/code-library/{id}/runtime/turns'),('GET','/api/code-library/{id}/runtime/info'),
+                                        ('POST','/api/code-library/{id}/runtime/turns'),('GET','/api/code-library/{id}/runtime/models'),
                                         ('POST','/api/code-library/{id}/runtime/runs'),('GET','/api/code-library/{id}/runtime/block-runs'),
                                         ('PATCH','/api/code-library/{id}/block-trigger')]:
                         path=re.sub(r'\{[^}]+\}',str(uuid4()),path)
