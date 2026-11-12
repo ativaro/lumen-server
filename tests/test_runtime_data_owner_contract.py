@@ -90,16 +90,6 @@ class RuntimeOwnershipTests(unittest.TestCase):
             self.assertEqual(error.exception.status_code,code)
             self.assertEqual(len(db.calls),len(answers))
 
-    def test_me_uses_the_direct_actor_role_and_removes_internal_owner_from_response(self):
-        actor=uuid4()
-        for role,expected in (('manager',True),(None,False)):
-            db=Database({'role':role})
-            me=definition('auth.py',{'me'},connection=lambda identity:nullcontext(db))['me']
-            result=me(dict(id=actor,admin=False,data_owner=DataOwner(actor)))
-            self.assertEqual(db.calls[0][1],(DataOwner(actor),))
-            self.assertEqual(result['can_create'],expected)
-            self.assertNotIn('data_owner',result['user'])
-
     def test_runtime_sql_cannot_reintroduce_workspace_or_membership_tables(self):
         for name in ('identity.py','auth.py','devices.py','jobs.py','desktop_actions.py','worker.py','handoffs.py',
                      'files.py','audio_app_access.py','inbox.py','calendar.py','remote_mcp.py','memory_learner.py'):

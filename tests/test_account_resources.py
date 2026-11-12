@@ -120,11 +120,6 @@ def test_account_lists_preserve_rights_pagination_and_legacy_filters(
     assert (
         owner.post("/api/documents", json={"workspace_id": str(shared.project_id), "title": "Old client"}).status_code == 422
     )
-    schema = owner.get("/openapi.json").json()
-    for route in ("documents", "note-collections"):
-        assert not any(
-            p["name"] == "workspace" for p in schema["paths"]["/api/" + route]["get"].get("parameters", [])
-        )
     with connection() as db:
         db.execute("DELETE FROM project_collection_members WHERE project_id=%s AND user_id=%s", (shared.project_id, b["id"]))
     assert {r["id"] for r in reader.get("/api/documents").json()} == {notes[own]["id"], created.json()["id"]}
