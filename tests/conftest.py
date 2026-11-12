@@ -31,6 +31,8 @@ NATIVE_CODE_CONTENT_PATHS = re.compile(
     r"|/(api|bridge)/project-collections(/.*)?|/api/projects/.+|/bridge/projects(/.*)?|/api/sources(/.*)?|/api/source-options"
     r"|/api/documents(/.*)?|/api/note-(collections|templates|drafts/tags|drafts/template)|/api/notes/daily|/bridge/notes(/.*)?"
     r"|/bridge/note-collections|/api/drive/documents/(search|status|retry|settings|export|[^/]+/content)|/api/translate/pdf(/.*)?"
+    r"|/api/memory/(preferences|review|learning-status|permissions|search|search-status|search-setup)|/bridge/memories(/.*)?"
+    r"|/api/tasks/[^/]+/sources|/api/search|/api/events"
 )
 
 

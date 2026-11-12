@@ -1,17 +1,12 @@
 """Database adapter for the shared, bounded memory ranking contract."""
 
 import os
-import json
 from pathlib import Path
 from uuid import UUID
-from fastapi import APIRouter, Depends, HTTPException, Query
-from typing import Literal
-from .auth import current_user, admin_user
+from fastapi import HTTPException
 from .memory_core import Entry, search
-from .memory_local import availability, invalidate, RAM_MIB, MODEL_BYTES
-from .memory_service import BUNDLED_HOME, retrieve, status
-
-router = APIRouter(prefix="/api")
+from .memory_local import availability, invalidate
+from .memory_service import BUNDLED_HOME, retrieve
 
 
 def home():
@@ -40,63 +35,6 @@ def revoke(owner, user=None):
         for directory in [*root.glob("*"), *(root.parent / str(owner)).glob("*")]:
             if directory.is_dir():
                 invalidate(directory)
-
-
-@router.get("/memory/search-status")
-def search_status(user=Depends(current_user)):
-    import sqlite3
-    from contextlib import closing
-
-    loaded = bool(status().get('loaded'))
-    mode = ("ready" if loaded else "unavailable") if availability(home()) else "not_installed"
-    ready = total = 0
-    if mode == "ready":
-        try:
-            for path in cache(user["id"]).glob("*.sqlite3"):
-                with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.05)) as db:
-                    done, count = db.execute(
-                        "SELECT coalesce(sum(complete),0),count(*) FROM records"
-                    ).fetchone()
-                ready += done
-                total += count
-            if total:
-                mode = "hybrid" if ready == total else "indexing"
-            status_file = cache(user["id"]) / "status.json"
-            if status_file.is_file():
-                reason = json.loads(status_file.read_text()).get("reason")
-                if reason in ("unavailable", "capacity", "busy"):
-                    mode = reason
-        except (OSError, ValueError, sqlite3.Error):
-            mode = "unavailable"
-    from .memory_install import supported
-    return dict(mode=mode, ready=ready, total=total, ram_mib=RAM_MIB, model_bytes=MODEL_BYTES, model_loaded=loaded,
-                can_install=bool(user.get('admin')) and supported())
-
-
-@router.post('/memory/search-setup')
-def search_setup(user=Depends(admin_user)):
-    target = home()
-    if target == BUNDLED_HOME and availability(target):
-        return dict(ready=True)
-    import subprocess
-    from .memory_install import install
-    from .speech import install_model, admin_user_check
-
-    def run(command):
-        try:
-            subprocess.run(command, check=True, timeout=600, stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL,
-                           env=dict(os.environ, OPENBLAS_NUM_THREADS='1', TOKENIZERS_PARALLELISM='false'))
-        except (subprocess.SubprocessError, OSError):
-            raise HTTPException(502, 'Die Suchumgebung konnte nicht eingerichtet werden. Textsuche bleibt verfügbar.') from None
-    try:
-        install(target, run=run, report=lambda _: None, check=lambda: admin_user_check(user),
-                download=lambda url, path, digest, size:
-                    install_model(path, url, size, digest, lambda: admin_user_check(user)))
-    except (ValueError, OSError) as error:
-        raise HTTPException(409, str(error) if isinstance(error, ValueError) else
-                            'Die Suchumgebung konnte nicht eingerichtet werden. Textsuche bleibt verfügbar.') from None
-    return dict(ready=availability(home()))
 
 
 def memories(db, query, *, limit=30, offset=0, browse=False, destination=None, category=None, diagnostics=None):
@@ -195,37 +133,3 @@ def memory_category_matches(metadata, category):
     if category == 'correction':
         return metadata.get('correction') is True
     return kind == category
-
-
-@router.get('/memory/search')
-def search_memories(
-    q: str = Query('', max_length=200),
-    category: Literal['profile', 'correction', 'solution', 'preference', 'fact', 'decision'] | None = None,
-    offset: int = Query(0, ge=0, le=5000),
-    user=Depends(current_user),
-):
-    """Human browsing and shared semantic retrieval; neither changes learning consent."""
-    from .content import documents as browse_documents, public_document
-    from .db import connection
-    from .mobile_devices import lock
-    with connection(user['id']) as db:
-        lock(db, user, 'memory_sync')
-        if not q.strip():
-            items = browse_documents(kind='memory', q='', user=user, collection=None,
-                                     ai_only=False, memory_category=category, offset=offset)
-            return dict(items=items, mode='browse', next_offset=offset + len(items) if len(items) == 100 and offset < 5000 else None)
-        diagnostics = {'mode': 'text'}
-        matches = memories(db, q, limit=51, offset=offset, category=category, diagnostics=diagnostics)
-        rows = db.execute(
-            "SELECT *,lumen_data_role(data_owner) IN ('manager','editor') AS can_write FROM documents "
-            "WHERE id=ANY(%s::uuid[]) AND kind='memory' AND confirmed AND NOT deleted",
-            ([row['id'] for row in matches[:50]],),
-        ).fetchall()
-        by_id = {str(row['id']): row for row in rows}
-        items = []
-        for match in matches[:50]:
-            row = by_id.get(str(match['id']))
-            if row and row['revision'] == match['revision']:
-                items.append(dict(public_document(row), **({'excerpt': match['excerpt']} if match.get('excerpt') else {})))
-        lock(db, user, 'memory_sync')
-        return dict(items=items, mode=diagnostics['mode'], next_offset=offset + 50 if len(matches) > 50 and offset < 5000 else None)

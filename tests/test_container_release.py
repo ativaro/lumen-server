@@ -136,7 +136,13 @@ def test_native_routes_reach_gateway(tmp_path, group):
                 ('GET','/api/drive/documents/status'),('PUT','/api/drive/documents/settings'),('POST','/api/drive/documents/retry'),
                 ('GET','/api/drive/documents/search'),('GET','/api/drive/documents/{id}/content'),('POST','/api/drive/documents/export'),
                 ('GET','/api/translate/pdf'),('POST','/api/translate/pdf'),('GET','/api/translate/pdf/{id}'),('GET','/api/translate/pdf/{id}/{part}'),
-                ('POST','/api/translate/pdf/{id}/cancel')]
+                ('POST','/api/translate/pdf/{id}/cancel'),
+                # code-content: retired Python memory preference, sync, search and source handlers.
+                ('GET','/api/memory/preferences'),('PUT','/api/memory/preferences'),('GET','/api/memory/review'),
+                ('GET','/api/memory/learning-status'),('POST','/api/memory/permissions'),('GET','/api/memory/search'),
+                ('GET','/api/memory/search-status'),('POST','/api/memory/search-setup'),('GET','/bridge/memories'),
+                ('GET','/bridge/memories/context'),('POST','/bridge/memories/context/validate'),('GET','/bridge/memories/{id}'),
+                ('POST','/bridge/memories/{id}'),('GET','/api/tasks/{id}/sources')]
     else:
         if group=='projects':
             # Retired Python registrations no longer appear in the inventory; the gateway still owns them.

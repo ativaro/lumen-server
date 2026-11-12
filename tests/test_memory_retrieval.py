@@ -11,10 +11,6 @@ def test_authorized_search_and_current_revisions(isolated_database):
     visible = add(client,user,'Datenbank','Atlas verwendet PostgreSQL 17')
     add(client,user,'Nicht bestätigt','Atlas PostgreSQL',False)
     add(other,stranger,'Fremd','Atlas PostgreSQL')
-    state=client.get('/api/memory/search-status')
-    assert state.status_code==200
-    assert state.json()['ram_mib']==500
-    assert other.get('/api/memory/search-status').status_code==200
     with connection(user['id']) as db:
         assert [str(r['id']) for r in memories(db,'Atlas PostgreSQL')] == [visible['id']]
         assert memories(db,'') == []

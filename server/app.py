@@ -83,10 +83,6 @@ from .household import router as household_router
 from .persona import router as persona_router
 from .sync_preferences import router as sync_preferences_router
 from .assistant_tools import router as assistant_tools_router
-from .memory_retrieval import router as memory_search_router
-from .memory_sync import router as memory_sync_router
-from .memory_preferences import router as memory_preferences_router
-from .memory_sources import router as memory_sources_router
 from .installation import router as installation_router
 from .calendar_accounts import router as calendar_accounts_router
 from .calendar_shared import router as shared_calendar_router
@@ -224,8 +220,6 @@ app.include_router(devices_router)
 app.include_router(bridge)
 app.include_router(desktop_app_session_router)
 app.include_router(desktop_app_session_bridge)
-app.include_router(memory_sync_router)
-app.include_router(memory_preferences_router)
 app.include_router(native_conversations_router)
 app.include_router(vault_sync_router)
 app.include_router(vault_browser_router)
@@ -335,8 +329,6 @@ app.include_router(photo_edits_router)
 app.include_router(photo_discover_router)
 app.include_router(photo_library_router)
 app.include_router(photos_router)
-app.include_router(memory_search_router)
-app.include_router(memory_sources_router)
 
 app.include_router(knowledge_permissions_router)
 app.include_router(knowledge_context_router)
