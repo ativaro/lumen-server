@@ -24,6 +24,12 @@ use std::time::Duration;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+/// Proposal refusals that MCP renewal reports as an ended Vault session (as Python did).
+pub(crate) const STALE_CATALOGUE: &str =
+    "Eintragsverzeichnis fehlt oder ist veraltet. Tresor öffnen und abgleichen.";
+pub(crate) const UNSUPPORTED_ENTRY: &str =
+    "Dieser Eintrag hat keinen unterstützten HTTPS-API-Zugang.";
+
 fn not_found() -> ApiError {
     ApiError(StatusCode::NOT_FOUND, "Tresor nicht gefunden.")
 }
@@ -174,12 +180,7 @@ pub(crate) async fn propose(
             .bind(scope)
             .fetch_optional(tx.connection())
             .await?;
-    let missing = || {
-        ApiError(
-            StatusCode::CONFLICT,
-            "Eintragsverzeichnis fehlt oder ist veraltet. Tresor öffnen und abgleichen.",
-        )
-    };
+    let missing = || ApiError(StatusCode::CONFLICT, STALE_CATALOGUE);
     let SqlJson(catalogue) = catalogue.ok_or_else(missing)?;
     if json!(current(tx, scope, false).await?) != catalogue["version_id"] {
         return Err(missing());
@@ -199,10 +200,7 @@ pub(crate) async fn propose(
             e["kind"].as_str().is_some_and(|k| kinds.contains(&k))
                 && e["origin"].as_str().is_some_and(|o| !o.is_empty())
         })
-        .ok_or(ApiError(
-            StatusCode::BAD_REQUEST,
-            "Dieser Eintrag hat keinen unterstützten HTTPS-API-Zugang.",
-        ))?;
+        .ok_or(ApiError(StatusCode::BAD_REQUEST, UNSUPPORTED_ENTRY))?;
     let entry_origin = entry["origin"].as_str().ok_or_else(invalid)?;
     origin(entry_origin, http_plan)?;
     let recent: i64 = sqlx::query_scalar(

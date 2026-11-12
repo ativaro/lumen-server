@@ -293,7 +293,11 @@ pub(crate) async fn renew(
         action,
         "Die bestehende MCP-Verbindung für diese Anmeldung erneut freigeben.",
     )
-    .await?;
+    .await
+    .map_err(|e| match e.1 {
+        crate::vault_use::STALE_CATALOGUE | crate::vault_use::UNSUPPORTED_ENTRY => grants::ended(),
+        _ => e,
+    })?;
     let value = public_request(&mut tx, identity)
         .await?
         .ok_or_else(grants::ended)?;
