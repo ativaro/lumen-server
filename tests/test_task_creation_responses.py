@@ -14,6 +14,8 @@ from test_desktop_app_session import paired
 from test_desktop_app_tasks import environment as environment
 from test_desktop_compose_pause import principal, wait_blocked
 from test_mobile_login import phone, start
+from photo_fixtures import installed_photo_tools
+from test_photo_import import scan, source as source
 from test_photos import upload
 
 
@@ -221,9 +223,31 @@ def test_existing_active_photo_producer_is_reused_without_mutation(monkeypatch, 
     assert snapshot() == before
 
 
+@pytest.fixture(params=['task', 'analyze', 'edit', 'ocr', 'process', 'import'])
+def mobile_creation(request, monkeypatch, tmp_path):
+    """Mobile creation routes; the Photos producers are served natively since R09."""
+    if request.param == 'task':
+        return request.getfixturevalue('creation')
+    installed_photo_tools(monkeypatch, tmp_path)
+    if request.param == 'import':
+        inputs = request.getfixturevalue('source')
+        return inputs[0], None, '/api/photos/imports/' + scan(inputs)['id'] + '/start', {'request_id': str(uuid4())}
+    monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
+    client, user = account()
+    photo = upload(client, user['data_owner'])
+    routes = {'analyze': '/api/photos/discover/analyze/' + photo['id'],
+              'edit': '/api/photos/' + photo['id'] + '/variants',
+              'ocr': '/api/photos/' + photo['id'] + '/text',
+              'process': '/api/photos/' + photo['id'] + '/process'}
+    body = {'request_id': str(uuid4())}
+    if request.param == 'edit':
+        body['recipe'] = {'rotation': 1}
+    return client, None, routes[request.param], body
+
+
 @pytest.mark.parametrize('areas', [['photos'], ['photos', 'tasks']])
-def test_mobile_photo_scope_does_not_create_browser_tasks(creation, areas):
-    owner, actor, path, payload = creation
+def test_mobile_photo_processing_requires_selected_scope(mobile_creation, areas):
+    owner, actor, path, payload = mobile_creation
     ticket, body = start(owner)
     mobile = phone()
     mobile.post('/api/auth/mobile/claim', json=body).raise_for_status()
@@ -236,8 +260,16 @@ def test_mobile_photo_scope_does_not_create_browser_tasks(creation, areas):
     owner.put(grant, json={'areas': areas, 'revision': owner.get(grant).json()['revision']}).raise_for_status()
     before = snapshot()
     result = mobile.post(path, json=payload)
-    assert result.status_code == 403, result.text
-    assert snapshot() == before
+    if path.startswith('/api/photos/') and '/imports/' not in path and 'tasks' in areas:
+        assert result.status_code == 200, result.text
+        after = snapshot()
+        assert len(after['tasks']) == len(before['tasks']) + 1
+        assert len(after['outbox']) == len(before['outbox']) + 1
+        assert result.json()['tool_device_id'] == device
+        assert mobile.get('/api/tasks/' + result.json()['id']).status_code == 200
+    else:
+        assert result.status_code == 403, result.text
+        assert snapshot() == before
 
 
 def test_bearer_alone_does_not_authenticate_browser_creation_routes(creation):
