@@ -1,0 +1,211 @@
+"""The native paired MCP endpoint keeps the catalogue, wire format, grants and results."""
+import json
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from mcp.server.transport_security import TransportSecuritySettings
+
+from rust_tool_fixture import drive_tools as drive_tools
+from server import mcp
+from server.devices import token_user
+from test_auth import account
+from test_inbox_contacts import person
+
+pytestmark = pytest.mark.usefixtures("isolated_database", "drive_tools")
+HEADERS = {'Accept': 'application/json, text/event-stream', 'MCP-Protocol-Version': '2025-06-18'}
+
+
+def pair(owner, capabilities):
+    response = owner.post('/api/devices', json={'name': 'Native MCP', 'capabilities': capabilities})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def post(native, device, message, **headers):
+    return native.post('/mcp/', json=message, headers={**HEADERS, 'Authorization': 'Bearer ' + device['token'], **headers})
+
+
+def call(native, device, name, arguments=None):
+    response = post(native, device, {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                                     'params': {'name': name, 'arguments': arguments or {}}})
+    assert response.status_code == 200, response.text
+    return response.json()['result']
+
+
+def blocks(result):
+    assert result['isError'] is False, result
+    return [json.loads(b['text']) for b in result['content']]
+
+
+def value(result):
+    [item] = blocks(result)
+    return item
+
+
+def python(device):
+    transport = mcp.server.streamable_http_app(streamable_http_path='/', stateless_http=True, json_response=True,
+        transport_security=TransportSecuritySettings(allowed_hosts=['testserver'], allowed_origins=[]))
+    mcp.caller.set(token_user(device['token']))
+    return TestClient(transport)
+
+
+def test_catalogue_and_protocol_match_the_python_server(rust_server):
+    owner, _ = account()
+    device = pair(owner, ['tasks'])
+    messages = [
+        {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2025-06-18',
+            'capabilities': {}, 'clientInfo': {'name': 'test', 'version': '1'}}},
+        {'jsonrpc': '2.0', 'id': 'a', 'method': 'initialize', 'params': {'protocolVersion': '2030-01-01',
+            'capabilities': {}, 'clientInfo': {'name': 'test', 'version': '1'}}},
+        {'jsonrpc': '2.0', 'id': 2, 'method': 'initialize', 'params': {}},
+        {'jsonrpc': '2.0', 'id': 3, 'method': 'tools/list'},
+        {'jsonrpc': '2.0', 'id': 4, 'method': 'ping', 'params': {}},
+        {'jsonrpc': '2.0', 'id': 5, 'method': 'prompts/list'},
+        {'jsonrpc': '2.0', 'id': 6, 'method': 'resources/list'},
+        {'jsonrpc': '2.0', 'id': 7, 'method': 'resources/templates/list'},
+        {'jsonrpc': '2.0', 'id': 8, 'method': 'logging/setLevel', 'params': {'level': 'info'}},
+        {'jsonrpc': '2.0', 'id': 9, 'method': 'tools/call', 'params': {'name': 'lumen_missing'}},
+        {'jsonrpc': '2.0', 'id': 10, 'method': 'tools/call'},
+        {'jsonrpc': '2.0', 'id': 11, 'method': 'tools/call', 'params': {'name': 'lumen_server_projects',
+            'arguments': {'query': 'x' * 201}}},
+    ]
+    with python(device) as legacy:
+        for message in messages:
+            expected = legacy.post('/', json=message, headers=HEADERS)
+            actual = post(rust_server, device, message)
+            assert (actual.status_code, actual.json()) == (expected.status_code, expected.json()), message
+        notice = {'jsonrpc': '2.0', 'method': 'notifications/initialized'}
+        assert legacy.post('/', json=notice, headers=HEADERS).status_code == 202
+        assert post(rust_server, device, notice).status_code == 202
+    assert len(post(rust_server, device, messages[3]).json()['result']['tools']) == 84
+
+
+def test_bearer_and_transport_checks_precede_any_tool(rust_server):
+    owner, _ = account()
+    device = pair(owner, ['tasks'])
+    backup = pair(owner, ['backup'])
+    ping = {'jsonrpc': '2.0', 'id': 1, 'method': 'ping'}
+    missing = rust_server.post('/mcp/', json=ping, headers=HEADERS)
+    assert (missing.status_code, missing.json()['detail']) == (401, 'Geräteschlüssel fehlt.')
+    wrong = post(rust_server, {'token': 'x' * 40}, ping)
+    assert (wrong.status_code, wrong.json()['detail']) == (401, 'Gerät nicht verbunden oder Zugriff beendet.')
+    only = post(rust_server, backup, ping)
+    assert (only.status_code, only.json()['detail']) == (403, 'Dieses Gerät ist nur für Sicherungen freigegeben.')
+    assert post(rust_server, device, ping, Host='evil.test').status_code == 421
+    assert post(rust_server, device, ping, Origin='https://evil.test').status_code == 403
+    assert post(rust_server, device, ping, Origin='http://testserver').json()['result'] == {}
+    assert post(rust_server, device, ping, Accept='text/event-stream').status_code == 406
+    assert post(rust_server, device, ping, **{'MCP-Protocol-Version': '1999-01-01'}).status_code == 400
+    bearer = {'Authorization': 'Bearer ' + device['token']}
+    typed = rust_server.post('/mcp/', content=json.dumps(ping), headers={**bearer, 'Content-Type': 'text/plain'})
+    assert (typed.status_code, typed.text) == (400, 'Invalid Content-Type header')
+    assert rust_server.delete('/mcp/', headers=bearer).status_code == 405
+    assert rust_server.put('/mcp/', json=ping, headers=bearer).headers['allow'] == 'GET, POST, DELETE'
+    assert rust_server.get('/mcp/', headers={**bearer, 'Accept': 'application/json'}).status_code == 406
+    assert rust_server.post('/mcp', json=ping, headers=bearer).headers['location'] == '/mcp/'
+    assert rust_server.post('/mcp/other', json=ping, headers=bearer).status_code == 404
+    assert rust_server.post('/mcp/other', json=ping).status_code == 401
+
+
+def test_native_tools_share_results_grants_and_receipts_with_python(rust_server):
+    owner, _ = account()
+    device = pair(owner, ['tasks', 'notifications', 'projects', 'inbox', 'artifacts'])
+    status = value(call(rust_server, device, 'lumen_server_status'))
+    marker = mcp.caller.set(token_user(device['token']))
+    try:
+        assert status == json.loads(json.dumps(mcp.lumen_server_status()))
+        key = str(uuid4())
+        project = value(call(rust_server, device, 'lumen_server_project_create', {'title': 'Atlas', 'idempotency_key': key}))
+        assert mcp.lumen_server_project_create('Atlas', key) == project
+        listed = value(call(rust_server, device, 'lumen_server_projects', {'offset': '0'}))
+        assert listed == mcp.lumen_server_projects() and listed['items'][0]['id'] == project['id']
+        preview = {'name': 'Daily', 'source_ids': None}
+        native, legacy = value(call(rust_server, device, 'lumen_server_routine_preview', preview)), mcp.lumen_server_routine_preview(**preview)
+        assert len(native.pop('next_runs')) == len(legacy.pop('next_runs')) == 3 and native == legacy
+        saved = value(call(rust_server, device, 'lumen_inbox_contact_save', {'contact': person()}))
+        assert value(call(rust_server, device, 'lumen_inbox_contacts', {'search': 'Mara', 'after': ''})) == mcp.lumen_inbox_contacts('Mara')
+        assert blocks(call(rust_server, device, 'lumen_inbox_recipients', {'query': 'Mara'})) == mcp.lumen_inbox_recipients('Mara')
+        notice = {'kind': 'result', 'title': 'Done', 'body': 'Synthetic', 'idempotency_key': str(uuid4()).upper()}
+        sent = value(call(rust_server, device, 'lumen_notification_send', notice))
+        assert value(call(rust_server, device, 'lumen_notification_send', notice)) == sent
+        assert value(call(rust_server, device, 'lumen_notifications_list')) == mcp.lumen_notifications_list()
+    finally:
+        mcp.caller.reset(marker)
+    invalid = call(rust_server, device, 'lumen_server_project', {'project_id': 'x', 'offset': 'many'})
+    assert invalid['isError'] and invalid['content'][0]['text'].startswith(
+        'Error executing tool lumen_server_project: 1 validation error for lumen_server_projectArguments\noffset')
+    owner.put('/api/devices/' + device['id'] + '/permissions', json={'capabilities': ['tasks']}).raise_for_status()
+    denied = call(rust_server, device, 'lumen_inbox_contacts')
+    assert denied == {'content': [{'type': 'text', 'text': 'Error executing tool lumen_inbox_contacts'}], 'isError': True}
+    assert saved['name'] not in json.dumps(denied)
+
+
+def test_native_tasks_retry_cancel_and_stay_private(rust_server):
+    owner, _ = account()
+    device = pair(owner, ['tasks'])
+    outsider = pair(account()[0], ['tasks'])
+    request = {'prompt': 'Native MCP task', 'idempotency_key': str(uuid4())}
+    task = value(call(rust_server, device, 'lumen_server_submit', request))
+    assert value(call(rust_server, device, 'lumen_server_submit', request))['id'] == task['id']
+    assert value(call(rust_server, device, 'lumen_server_task', {'task_id': task['id']}))['prompt'] == request['prompt']
+    hidden = call(rust_server, outsider, 'lumen_server_task', {'task_id': task['id']})
+    assert hidden['isError'] and request['prompt'] not in json.dumps(hidden)
+    file = call(rust_server, device, 'lumen_server_submit', {**request, 'idempotency_key': str(uuid4()),
+        'references': [{'id': str(uuid4()), 'kind': 'file', 'revision': 1}]})
+    assert file['isError']
+    assert value(call(rust_server, device, 'lumen_server_cancel', {'task_id': task['id']}))['state'] == 'cancelled'
+    translated = value(call(rust_server, device, 'lumen_server_translate',
+        {'text': 'Hallo', 'idempotency_key': str(uuid4()), 'language': 'English'}))
+    assert translated['kind'] == 'text_transform'
+
+
+def test_native_inbox_reads_match_python_and_recheck_the_grant(request, monkeypatch, tmp_path):
+    from test_rust_inbox_messages import seed
+    owner, _, cfg, native, rows = seed(request, monkeypatch, tmp_path)
+    device = pair(owner, ['inbox'])
+    identity = str(rows[0]['reference_id'])
+    marker = mcp.caller.set(token_user(device['token']))
+    try:
+        accounts = blocks(call(native, device, 'lumen_inbox_accounts'))
+        assert accounts == json.loads(json.dumps(mcp.lumen_inbox_accounts(), default=str)) and accounts[0]['id'] == cfg['id']
+        organized = value(call(native, device, 'lumen_inbox_organize', {'message_id': identity,
+            'changes': {'revision': rows[0]['reference_revision'], 'labels': ['Native']}}))
+        assert organized['labels'] == ['Native']
+        for selected in ('', cfg['id']):
+            labels = value(call(native, device, 'lumen_inbox_labels', {'account_id': selected}))
+            assert labels == mcp.lumen_inbox_labels(selected or None) and labels['items'] == [{'name': 'Native', 'count': 1}]
+        thread = value(call(native, device, 'lumen_inbox_thread', {'message_id': identity}))
+        assert thread == json.loads(json.dumps(mcp.lumen_inbox_thread(identity), default=str))
+    finally:
+        mcp.caller.reset(marker)
+    other = pair(account()[0], ['inbox'])
+    assert call(native, other, 'lumen_inbox_thread', {'message_id': identity})['isError']
+    owner.put('/api/devices/' + device['id'] + '/permissions', json={'capabilities': ['tasks']}).raise_for_status()
+    assert call(native, device, 'lumen_inbox_labels')['isError']
+
+
+def test_native_change_proposal_matches_python_for_own_and_foreign_tasks(rust_server):
+    owner, _ = account()
+    device = pair(owner, ['tasks'])
+    outsider = pair(account()[0], ['tasks'])
+    tasks = [value(call(rust_server, device, 'lumen_server_submit', {'prompt': 'Remember', 'idempotency_key': str(uuid4())}))
+             for _ in range(2)]
+    change = {'title': 'Lieblingsfarbe', 'body': 'Blau'}
+    native = call(rust_server, device, 'lumen_server_propose_change', {'task_id': tasks[0]['id'], **change})
+    marker = mcp.caller.set(token_user(device['token']))
+    try:
+        try:
+            legacy = json.loads(json.dumps(mcp.lumen_server_propose_change(tasks[1]['id'], **change)))
+        except Exception:
+            legacy = None
+    finally:
+        mcp.caller.reset(marker)
+    if legacy is None:
+        assert native['isError']
+    else:
+        proposal = value(native)
+        assert set(proposal) == set(legacy) and proposal['task_id'] == tasks[0]['id']
+        varying = {'id', 'task_id', 'created', 'expires', 'updated'}
+        assert {k: v for k, v in proposal.items() if k not in varying} == {k: v for k, v in legacy.items() if k not in varying}
+    assert call(rust_server, outsider, 'lumen_server_propose_change', {'task_id': tasks[0]['id'], **change})['isError']

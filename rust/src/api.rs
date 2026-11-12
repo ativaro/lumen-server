@@ -662,6 +662,11 @@ pub fn router(database: Database) -> Router {
                 .head(crate::mcp_tasks::vault_proxy)
                 .layer(axum::extract::DefaultBodyLimit::disable()),
         )
+        // mcp: paired-desktop MCP endpoint (stateless JSON-RPC, bearer device as caller)
+        .route("/mcp/", axum::routing::any(crate::mcp_paired::endpoint))
+        .route("/mcp", axum::routing::any(crate::mcp_paired::other))
+        .route("/mcp/{*rest}", axum::routing::any(crate::mcp_paired::other))
+        // end mcp
         .route(
             "/api/internal/project-watch-mcp",
             axum::routing::post(crate::mcp_watch::internal),

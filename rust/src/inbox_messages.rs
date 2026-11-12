@@ -300,21 +300,29 @@ pub(crate) async fn labels(
     Query(query): Query<Labels>,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = begin(&db, &headers, &uri).await?;
+    let value = labels_in(&mut tx, query.account).await?;
+    tx.commit().await?;
+    Ok(Json(value))
+}
+/// Shared by the HTTP route and paired MCP; the caller commits.
+pub(crate) async fn labels_in(
+    tx: &mut RequestTransaction,
+    account_id: Option<Uuid>,
+) -> Result<Value, ApiError> {
     sqlx::query("SELECT lumen_lock_inbox_task($1)")
-        .bind(crate::task_read::device(&tx))
+        .bind(crate::task_read::device(tx))
         .execute(tx.connection())
         .await
         .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
-    if let Some(id) = query.account {
-        account(&mut tx, id).await?;
+    if let Some(id) = account_id {
+        account(tx, id).await?;
     }
-    let mut rows:Vec<(String,i64)>=sqlx::query_as("SELECT label,count(*) FROM inbox_message_states m JOIN mail_accounts a ON a.id=m.account_id CROSS JOIN LATERAL jsonb_array_elements_text(m.metadata->'labels') label WHERE NOT a.revoked AND ($1::uuid IS NULL OR m.account_id=$1) GROUP BY label ORDER BY label LIMIT 201").bind(query.account).fetch_all(tx.connection()).await?;
+    let mut rows:Vec<(String,i64)>=sqlx::query_as("SELECT label,count(*) FROM inbox_message_states m JOIN mail_accounts a ON a.id=m.account_id CROSS JOIN LATERAL jsonb_array_elements_text(m.metadata->'labels') label WHERE NOT a.revoked AND ($1::uuid IS NULL OR m.account_id=$1) GROUP BY label ORDER BY label LIMIT 201").bind(account_id).fetch_all(tx.connection()).await?;
     let limited = rows.len() > 200;
     rows.truncate(200);
-    tx.commit().await?;
-    Ok(Json(
+    Ok(
         json!({"items":rows.into_iter().map(|(name,count)|json!({"name":name,"count":count})).collect::<Vec<_>>(),"limited":limited}),
-    ))
+    )
 }
 
 fn sent_time(value: &Value) -> i128 {
@@ -339,7 +347,13 @@ pub(crate) async fn thread(
     uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = begin(&db, &headers, &uri).await?;
-    let selected = reference(&mut tx, id, false).await?;
+    let value = thread_in(&mut tx, id).await?;
+    tx.commit().await?;
+    Ok(Json(value))
+}
+/// Shared by the HTTP route and paired MCP; the caller commits.
+pub(crate) async fn thread_in(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
+    let selected = reference(tx, id, false).await?;
     let account = selected["account_id"]
         .as_str()
         .and_then(|v| v.parse::<Uuid>().ok())
@@ -386,9 +400,8 @@ pub(crate) async fn thread(
             .cmp(&sent_time(&b["sent"]))
             .then_with(|| a["reference_id"].as_str().cmp(&b["reference_id"].as_str()))
     });
-    let sync = crate::inbox_sync::public(&mut tx, account).await?;
-    tx.commit().await?;
-    Ok(Json(
+    let sync = crate::inbox_sync::public(tx, account).await?;
+    Ok(
         json!({"items":items,"truncated":truncated,"coverage":if sync["complete"]==true {"complete"} else {"known_headers"}}),
-    ))
+    )
 }

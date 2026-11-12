@@ -25,7 +25,7 @@ enum Method {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Input {
+pub(crate) struct Input {
     parent: i32,
     bearer: String,
     method: Method,
@@ -41,7 +41,7 @@ fn identity(args: &mut Value) -> Result<String, ApiError> {
     .map_err(|_| invalid())?;
     Ok(id.to_string())
 }
-async fn execute(db: &Database, mut input: Input) -> Result<Value, ApiError> {
+pub(crate) async fn execute(db: &Database, mut input: Input) -> Result<Value, ApiError> {
     if !(32..=512).contains(&input.bearer.len()) {
         return Err(invalid());
     }

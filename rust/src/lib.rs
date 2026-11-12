@@ -119,6 +119,7 @@ mod mcp_grants;
 mod mcp_oauth;
 mod mcp_oauth_protocol;
 mod mcp_oauth_tokens;
+mod mcp_paired;
 mod mcp_receipts;
 mod mcp_schema;
 mod mcp_sessions;
