@@ -5,7 +5,7 @@ import json
 import re
 from uuid import uuid4
 from contextlib import asynccontextmanager, nullcontext
-from fastapi import FastAPI, Request, HTTPException, WebSocket
+from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
 from .knowledge_permissions import router as knowledge_permissions_router, bridge as knowledge_context_router
@@ -55,8 +55,6 @@ from .vault_catalogue import router as vault_catalogue_router
 from .vault_remote_unlock import router as vault_remote_unlock_router
 from .code_library import router as code_library_router
 from .code_runtime_api import router as code_runtime_router, bridge as code_runtime_bridge
-from .code_preview_api import router as code_preview_router
-from .code_browser_preview import router as code_browser_preview_router
 from .code_native_results import router as code_native_results_router, bridge as code_native_results_bridge
 from .code_native_apps import router as code_native_apps_router, bridge as code_native_apps_bridge
 from .code_block_triggers import router as code_block_triggers_router
@@ -139,12 +137,6 @@ async def lifespan(app):
 app = FastAPI(title="Lumen Server", version="0.1.0", lifespan=lifespan, docs_url=None, redoc_url=None)
 
 
-@app.websocket('/{path:path}')
-async def preview_socket(socket:WebSocket,path:str):
-    from .code_browser_preview import handle_socket
-    await handle_socket(socket)
-
-
 RAW_UPLOAD = re.compile(
     r"/(?:bridge/notes/assets/[^/]+|(?:bridge|api)/drive/uploads/[^/]+"
     r"|bridge/vault/[^/]+|api/vault/personal/versions/[^/]+"
@@ -160,9 +152,6 @@ async def invalid_request(request: Request, error: RequestValidationError):
 
 @app.middleware("http")
 async def boundaries(request: Request, call_next):
-    from .code_browser_preview import matches,handle
-    if matches(request):
-        return await handle(request)
     if request.method not in ("GET", "HEAD", "OPTIONS") and request.url.path.startswith("/api/"):
         if request.headers.get("Origin") != os.environ.get("LUMEN_ORIGIN", "https://localhost:18443"):
             return JSONResponse({"detail": "Ungültiger Ursprung."}, status_code=403)
@@ -257,11 +246,9 @@ app.include_router(code_native_results_router)
 app.include_router(code_native_results_bridge)
 app.include_router(code_native_apps_router)
 app.include_router(code_native_apps_bridge)
-app.include_router(code_browser_preview_router)
 app.include_router(code_targets_router)
 app.include_router(code_runtime_router)
 app.include_router(code_runtime_bridge)
-app.include_router(code_preview_router)
 app.include_router(code_block_triggers_router)
 app.include_router(backup_router)
 app.mount("/mcp", PairedMCP())
