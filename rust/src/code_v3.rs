@@ -193,6 +193,33 @@ pub(crate) async fn advance(
             }
         }
     }
+    let background = run["value"]["event"]["background"] == true;
+    let model = matches!(
+        node["kind"].as_str(),
+        Some("agent" | "tool" | "ai" | "ai_check")
+    );
+    let fresh = run["value"]["steps"][cursor]["task_id"].is_null();
+    if background {
+        tx.originate(&run["value"]["event"]["automation_origin"])?;
+    }
+    if background && model && fresh && command != "approve" {
+        // Background model steps wait for the shared automatic budget instead of failing.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(format!("task-user:{}", tx.session.id))
+            .execute(tx.connection())
+            .await?;
+        let budget = crate::project_watch::budget(tx).await?;
+        if budget["remaining"].as_i64().ok_or_else(invalid)? <= 0 {
+            run["value"]["model_wait_until"] = budget["resumes_at"].clone();
+            if run == before {
+                return Ok(crate::drive::public_row(sqlx::types::Json(run)));
+            }
+            return crate::code_flow::save(tx, run).await;
+        }
+        if let Some(value) = run["value"].as_object_mut() {
+            value.remove("model_wait_until");
+        }
+    }
     if command != "approve" && run["state"] == "waiting_approval" {
         return Ok(crate::drive::public_row(sqlx::types::Json(run)));
     }
@@ -202,6 +229,7 @@ pub(crate) async fn advance(
         context["approval"] = json!("Bestätigt");
         run["state"] = json!("running");
         finish(&mut run, context)?;
+        crate::code_block_triggers::completed(tx, &run).await?;
         return crate::code_flow::save(tx, run).await;
     }
     if run["value"]["steps"][cursor]["state"] == "pending" {
@@ -345,6 +373,7 @@ pub(crate) async fn advance(
                         let mut current=crate::code_context::metadata(tx,&run["value"]["plan"],proof,Some(&old)).await?;
                         current["text"]=old["text"].clone();run["value"]["contents"]=current;
                     }
+                    crate::code_block_triggers::own_project_change(tx,&run,id).await?;
                     if run["value"]["project_events"].get(id.to_string()).is_some(){
                         run["value"]["project_events"][id.to_string()]=json!(project_event(tx,id).await?);
                         run["value"]["project_metadata"][id.to_string()]=crate::code_workflow::project_snapshot(tx,id).await?["signature"].clone();
@@ -363,6 +392,21 @@ pub(crate) async fn advance(
                 .await?;
             if let Some(output) = output {
                 finish(&mut run, output)?;
+            }
+            if model
+                && fresh
+                && let Some(task) = run["value"]["steps"][cursor]["task_id"]
+                    .as_str()
+                    .and_then(|v| v.parse::<uuid::Uuid>().ok())
+                && let Some(path) = run["value"]["event"]["automation_origin"]
+                    .as_array()
+                    .filter(|v| !v.is_empty())
+            {
+                let path = path
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect::<Vec<_>>();
+                crate::automation_policy::bind(tx, task, &path).await?;
             }
         }
         Err(error) => {
@@ -387,6 +431,7 @@ pub(crate) async fn advance(
     if run == before {
         return Ok(crate::drive::public_row(sqlx::types::Json(run)));
     }
+    crate::code_block_triggers::completed(tx, &run).await?;
     crate::code_flow::save(tx, run).await
 }
 
@@ -395,17 +440,18 @@ fn ai_result(raw: &str, check: bool) -> Result<Value, ApiError> {
     if raw.len() > 1024 * 1024 {
         return Err(invalid());
     }
-    if raw.starts_with("```") && raw.ends_with("```") {
-        raw = raw.split_once('\n').ok_or_else(invalid)?.1;
-        raw = raw[..raw.len() - 3].trim();
-    }
-    let mut value: Value = serde_json::from_str(raw).map_err(|_| {
+    let format = || {
         ApiError(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Die KI-Antwort hat nicht das angeforderte Ergebnisformat.",
         )
-    })?;
-    let object = value.as_object().ok_or_else(invalid)?;
+    };
+    if raw.starts_with("```") && raw.ends_with("```") {
+        raw = raw.split_once('\n').map_or("", |v| v.1);
+        raw = raw.rsplit_once("```").map_or(raw, |v| v.0).trim();
+    }
+    let mut value: Value = serde_json::from_str(raw).map_err(|_| format())?;
+    let object = value.as_object().ok_or_else(format)?;
     if object.len() != if check { 2 } else { 1 }
         || value["text"]
             .as_str()
@@ -516,13 +562,12 @@ pub(crate) async fn capture(
     }
     Ok(())
 }
-pub(crate) async fn guard(
-    tx: &mut RequestTransaction,
-    run: &Value,
-    proof: &CodeTask,
-) -> Result<(), ApiError> {
-    crate::code_flow::original(tx, run).await?;
-    let mut plan = run["value"]["plan"].clone();
+/// The plan as checked against the project revisions a run itself advanced or was started at.
+pub(crate) fn revised(plan: &Value, revisions: &Value) -> Result<Value, ApiError> {
+    let mut plan = plan.clone();
+    if revisions.as_object().is_none_or(|v| v.is_empty()) {
+        return Ok(plan);
+    }
     for node in plan["nodes"].as_array_mut().ok_or_else(invalid)? {
         if node["kind"] == "project_note"
             || node["kind"] == "manual"
@@ -530,13 +575,23 @@ pub(crate) async fn guard(
         {
             let mut config = crate::code_plan::config(node)?;
             if let Some(id) = config["project_id"].as_str()
-                && let Some(revision) = run["value"]["project_revisions"].get(id)
+                && let Some(revision) = revisions.get(id)
             {
                 config["revision"] = revision.clone();
                 node["config"] = json!(crate::file_upload::python_compact(&config));
             }
         }
     }
+    Ok(plan)
+}
+pub(crate) async fn guard(
+    tx: &mut RequestTransaction,
+    run: &Value,
+    proof: &CodeTask,
+) -> Result<(), ApiError> {
+    crate::code_flow::original(tx, run).await?;
+    crate::code_block_triggers::fence(tx, run).await?;
+    let plan = revised(&run["value"]["plan"], &run["value"]["project_revisions"])?;
     if let Some(contents) = run["value"].get("contents") {
         let current = crate::code_context::metadata(tx, &plan, proof, Some(contents)).await?;
         if current["signature"] != contents["signature"] {
@@ -563,11 +618,7 @@ pub(crate) async fn guard(
         },
     )
     .await?;
-    // runs admitted by the Python scheduler carry no binding until R20b moves its tick.
-    if !binding.is_null()
-        && run["value"].get("remote_binding").is_some()
-        && run["value"]["remote_binding"] != binding
-    {
+    if !binding.is_null() && run["value"]["remote_binding"] != binding {
         return Err(crate::code_content::changed());
     }
     if source["kind"] == "project" {
@@ -580,4 +631,30 @@ pub(crate) async fn guard(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_character_budget_counts_decoded_unicode_not_ascii_escapes() {
+        let text = "ä".repeat(60000);
+        let raw = crate::file_upload::python_ascii(&crate::file_upload::python_json(
+            &json!({ "text": text }),
+        ));
+        assert!(raw.contains("\\u00e4"));
+        assert!(ai_result(&raw, false).is_ok_and(|v| v["text"] == text));
+    }
+
+    #[test]
+    fn a_fenced_multiline_answer_keeps_its_typed_fields() {
+        for newline in ["\n", "\r\n"] {
+            let raw = ["```json", r#"{"text":"ok","matched":false}"#, "```"].join(newline);
+            assert!(
+                ai_result(&raw, true)
+                    .is_ok_and(|v| v == json!({"text":"ok","matched":false,"result":"ok"}))
+            );
+        }
+    }
 }

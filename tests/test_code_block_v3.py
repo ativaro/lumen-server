@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from server.code_block_v3 import (MAX_EXECUTIONS, MAX_LOOP_ITEMS, available, config,
+from server.code_block_v3 import (available, config,
                                   flatten, tree, validate, validate_empty_draft)
 
 
@@ -144,7 +144,6 @@ class Structure(unittest.TestCase):
         value = flatten([node('manual', {'kind': 'message', 'subject': 'Invoice'}), choice, node('notify')])
         self.assertEqual(validate(value), value)
         self.assertEqual(flatten(tree(value)), value)
-        self.assertEqual(MAX_LOOP_ITEMS, 20); self.assertEqual(MAX_EXECUTIONS, 1000)
 
     def test_typed_namespace_tracks_sources_checks_and_loop_scope(self):
         repeat = node('for_each'); repeat.update(steps=[node('ai_check', 'Check')], end=node('end_each', repeat['id']))

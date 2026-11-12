@@ -34,7 +34,7 @@ const REPLAYED: ApiError = ApiError(
     StatusCode::CONFLICT,
     "Auftrags-ID wurde bereits anders verwendet.",
 );
-const STALE: ApiError = ApiError(
+pub(crate) const STALE: ApiError = ApiError(
     StatusCode::CONFLICT,
     "Durchlauf inzwischen geändert. Bitte neu laden.",
 );
@@ -276,7 +276,7 @@ pub(crate) async fn start(
         &proof(&item, grant)?,
         &body.input,
         (&body.idempotency_key, body.testing),
-        remote.as_ref(),
+        (remote.as_ref(), None),
     )
     .await
     .map_err(configured)?;
@@ -290,12 +290,49 @@ struct Advance {
     revision: i64,
     action: String,
 }
+/// Who advances a run: the HTTP caller, or the native clock as the run's owner and stored device.
+#[derive(Clone, Copy)]
+pub(crate) enum Caller<'a> {
+    Http(&'a HeaderMap, &'a Uri),
+    Clock(Uuid, Option<(Uuid, bool)>),
+}
+impl Caller<'_> {
+    async fn begin(&self, db: &Database) -> Result<RequestTransaction, ApiError> {
+        match *self {
+            Self::Http(headers, uri) => begin(db, headers, &Method::POST, uri, Route::Runs).await,
+            Self::Clock(owner, device) => {
+                let mut tx = db.mcp_actor(owner).await?;
+                sqlx::query("SET LOCAL lock_timeout='250ms'")
+                    .execute(tx.connection())
+                    .await?;
+                if let Some((device, bound)) = device {
+                    tx.clock_device(device, bound).await.map_err(|_| {
+                        ApiError(StatusCode::FORBIDDEN, crate::code_library::DEVICE_DENIED)
+                    })?;
+                }
+                Ok(tx)
+            }
+        }
+    }
+    fn mail(&self, source: ActionSource) -> crate::mail_folders::Principal<'_> {
+        match *self {
+            Self::Http(headers, _) => crate::mail_folders::Principal::Code(headers, source),
+            Self::Clock(owner, device) => {
+                crate::mail_folders::Principal::CodeClock(owner, device, source)
+            }
+        }
+    }
+}
 async fn load(
     tx: &mut RequestTransaction,
     id: Uuid,
     run: Uuid,
+    caller: Caller<'_>,
 ) -> Result<(Value, Value, CodeTask), ApiError> {
-    let (_, grant) = bound(tx).await?;
+    let mut grant = match caller {
+        Caller::Http(..) => bound(tx).await?.1,
+        Caller::Clock(..) => None,
+    };
     let item = locked(tx, id).await?;
     let row: Option<SqlJson<Value>> = sqlx::query_scalar(
         "SELECT to_jsonb(r) FROM code_block_runs r WHERE id=$1 AND entry_id=$2 FOR UPDATE",
@@ -307,6 +344,18 @@ async fn load(
     let run = row
         .ok_or(ApiError(StatusCode::NOT_FOUND, "Durchlauf nicht gefunden."))?
         .0;
+    if matches!(caller, Caller::Clock(..))
+        && let Some(revision) = run["value"].get("desktop_code_revision")
+    {
+        // The stored grant is proven again by every guarded step.
+        grant = Some((
+            identity(run["value"]["device_id"].as_str().ok_or_else(invalid)?)?,
+            revision
+                .as_i64()
+                .filter(|v| *v > 0 && *v <= i64::from(i32::MAX))
+                .ok_or_else(invalid)? as i32,
+        ));
+    }
     let proof = proof(&item, grant)?;
     Ok((item, run, proof))
 }
@@ -359,26 +408,56 @@ pub(crate) async fn advance(
         return Err(invalid());
     }
     crate::telemetry::owned_request(async move {
-        let method = Method::POST;
-        let mut tx = begin(&db, &headers, &method, &uri, Route::Runs).await?;
-        if !matches!(body.action.as_str(), "pause" | "cancel") {
+        step(
+            &db,
+            Caller::Http(&headers, &uri),
+            id,
+            run_id,
+            body.revision,
+            &body.action,
+        )
+        .await
+        .map(Json)
+    })
+    .await
+}
+
+/// One persisted transition; provider and source reads happen between its transactions.
+pub(crate) async fn step(
+    db: &Database,
+    caller: Caller<'_>,
+    id: Uuid,
+    run_id: Uuid,
+    revision: i64,
+    action: &str,
+) -> Result<Value, ApiError> {
+    let db = db.clone();
+    let (empty, root) = (HeaderMap::new(), Uri::from_static("/"));
+    let (headers, uri): (&HeaderMap, &Uri) = match caller {
+        Caller::Http(headers, uri) => (headers, uri),
+        Caller::Clock(..) => (&empty, &root),
+    };
+    let method = Method::POST;
+    {
+        let mut tx = caller.begin(&db).await?;
+        if !matches!(action, "pause" | "cancel") {
             maintained()?;
         }
-        let (item, mut run, mut proof) = load(&mut tx, id, run_id).await?;
-        if run["revision"] != body.revision {
+        let (item, mut run, mut proof) = load(&mut tx, id, run_id, caller).await?;
+        if run["revision"] != revision {
             return Err(STALE);
         }
-        if body.action == "approve" {
+        if action == "approve" {
             approver(&mut tx, &run).await?;
         }
         let terminal = matches!(run["state"].as_str(), Some("completed" | "cancelled"));
         if !terminal
-            && !matches!(body.action.as_str(), "pause" | "cancel")
+            && !matches!(action, "pause" | "cancel")
             && (item["archived"] == true || item["revision"] != run["entry_revision"])
         {
             return Err(EDITED);
         }
-        let live = body.action == "next" && run["state"] == "running";
+        let live = action == "next" && run["state"] == "running";
         let testing = run["testing"] == true;
         let reopen = |before: (Value, Value, CodeTask), run: &Value, proof: &CodeTask| {
             if before != (run["id"].clone(), run["revision"].clone(), *proof) {
@@ -397,7 +476,7 @@ pub(crate) async fn advance(
             }
         }
         // A changed mail or calendar event ends the run visibly before any further step.
-        if matches!(body.action.as_str(), "next" | "approve")
+        if matches!(action, "next" | "approve")
             && matches!(run["state"].as_str(), Some("running" | "waiting_approval"))
             && !run["value"]["remote_proof"].is_null()
         {
@@ -405,7 +484,7 @@ pub(crate) async fn advance(
             let source = crate::code_plan::config(&run["value"]["plan"]["nodes"][0])?;
             let remote_proof = run["value"]["remote_proof"].clone();
             tx.commit().await?;
-            let mut read = begin(&db, &headers, &method, &uri, Route::Runs).await?;
+            let mut read = caller.begin(&db).await?;
             let (principal, _) = bound(&mut read).await?;
             let current = crate::code_workflow::event_snapshot(
                 &db,
@@ -416,13 +495,18 @@ pub(crate) async fn advance(
             )
             .await;
             read.commit().await?;
-            tx = begin(&db, &headers, &method, &uri, Route::Runs).await?;
-            (_, run, proof) = load(&mut tx, id, run_id).await?;
+            tx = caller.begin(&db).await?;
+            (_, run, proof) = load(&mut tx, id, run_id, caller).await?;
             reopen(before, &run, &proof)?;
             let failure = match current {
                 Ok(current) if current["proof"] == remote_proof => None,
                 Ok(_) => Some(crate::code_content::changed()),
-                Err(error) if error.0.is_client_error() => Some(error),
+                // A busy mailbox is retried; it is no evidence of a changed source.
+                Err(error)
+                    if error.0.is_client_error() && error.0 != StatusCode::TOO_MANY_REQUESTS =>
+                {
+                    Some(error)
+                }
                 Err(error) => return Err(error),
             };
             if let Some(error) = failure {
@@ -432,7 +516,7 @@ pub(crate) async fn advance(
                 run["state"] = json!("failed");
                 let saved = crate::code_flow::save(&mut tx, run).await?;
                 tx.commit().await?;
-                return Ok(Json(saved));
+                return Ok(saved);
             }
         }
         let mut prepared = None;
@@ -441,7 +525,7 @@ pub(crate) async fn advance(
                 project: None,
                 proof,
                 run: identity(run["id"].as_str().ok_or_else(invalid)?)?,
-                revision: body.revision,
+                revision,
             })
         };
         if live && !testing {
@@ -451,19 +535,14 @@ pub(crate) async fn advance(
                 let before = (run["id"].clone(), run["revision"].clone(), proof);
                 let action = source(&run, proof)?;
                 tx.commit().await?;
-                let result = crate::mail_actions::perform(
-                    &db,
-                    crate::mail_folders::Principal::Code(&headers, action),
-                    request,
-                )
-                .await;
-                tx = begin(&db, &headers, &method, &uri, Route::Runs).await?;
-                (_, run, proof) = load(&mut tx, id, run_id).await?;
+                let result = crate::mail_actions::perform(&db, caller.mail(action), request).await;
+                tx = caller.begin(&db).await?;
+                (_, run, proof) = load(&mut tx, id, run_id, caller).await?;
                 reopen(before, &run, &proof)?;
                 if result.as_ref().is_ok_and(|v| v["state"] == "sending") {
                     let public = crate::code_flow::public(&db, &mut tx, run).await?;
                     tx.commit().await?;
-                    return Ok(Json(public));
+                    return Ok(public);
                 }
                 prepared = Some((
                     action.run,
@@ -484,9 +563,9 @@ pub(crate) async fn advance(
                     ))?;
                 let token = crate::code_flow::token(&run, &node)?;
                 tx.commit().await?;
-                let result = crate::mail_copy::all(&db, &headers, action, message, token).await;
-                tx = begin(&db, &headers, &method, &uri, Route::Runs).await?;
-                (_, run, proof) = load(&mut tx, id, run_id).await?;
+                let result = crate::mail_copy::all(&db, caller.mail(action), message, token).await;
+                tx = caller.begin(&db).await?;
+                (_, run, proof) = load(&mut tx, id, run_id, caller).await?;
                 reopen(before, &run, &proof)?;
                 prepared = Some((action.run, result));
             }
@@ -515,7 +594,7 @@ pub(crate) async fn advance(
                 crate::code_plan::labels(&mut tx, &run["value"]["plan"], &proof).await?;
             }
             let before = (run["id"].clone(), run["revision"].clone(), proof);
-            let access = (&headers, &method, &uri);
+            let access = (headers, &method, uri);
             let read = if let Some(blocks) = reference.get("blocks") {
                 crate::code_context::read(&db, tx, access, &run["value"]["contents"], blocks)
                     .await
@@ -543,30 +622,22 @@ pub(crate) async fn advance(
                 )),
             };
             prepared = Some((identity(run["id"].as_str().ok_or_else(invalid)?)?, value));
-            tx = begin(&db, &headers, &method, &uri, Route::Runs).await?;
-            (_, run, proof) = load(&mut tx, id, run_id).await?;
+            tx = caller.begin(&db).await?;
+            (_, run, proof) = load(&mut tx, id, run_id, caller).await?;
             reopen(before, &run, &proof)?;
         }
-        let run = crate::code_flow::advance(
-            &db,
-            &mut tx,
-            run,
-            &proof,
-            body.revision,
-            &body.action,
-            prepared,
-        )
-        .await?;
-        // Typed results are shown only against the caller's current and original permissions.
-        let run = if run["value"]["plan"]["version"] == 3 {
+        let run = crate::code_flow::advance(&db, &mut tx, run, &proof, revision, action, prepared)
+            .await?;
+        // Typed results are shown only against the caller's current and original permissions;
+        // the clock has no viewer and must not read the provider again inside its locks.
+        let run = if run["value"]["plan"]["version"] == 3 && matches!(caller, Caller::Http(..)) {
             crate::code_flow::public(&db, &mut tx, run).await?
         } else {
             run
         };
         tx.commit().await?;
-        Ok(Json(run))
-    })
-    .await
+        Ok(run)
+    }
 }
 
 #[derive(Deserialize)]

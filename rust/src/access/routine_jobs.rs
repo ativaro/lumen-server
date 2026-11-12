@@ -149,3 +149,90 @@ impl RequestTransaction {
         Ok(result.rows_affected() > 0)
     }
 }
+
+impl Database {
+    /// One clock owner: due block triggers and running typed runs, under the global trigger lock.
+    pub(crate) async fn block_trigger_schedule(
+        &self,
+        now: &str,
+    ) -> Result<Option<RoutineSchedule>, Error> {
+        let mut guard = self.transaction().await?;
+        let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(86249008)")
+            .fetch_one(&mut *guard)
+            .await?;
+        if !acquired {
+            return Ok(None);
+        }
+        let rows:Vec<Json<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('trigger',true,'entry_id',t.entry_id,'owner_id',t.owner_id,'revision',t.revision,'entry_revision',t.entry_revision) FROM code_block_triggers t JOIN users u ON u.id=t.owner_id WHERE t.enabled AND u.active AND t.next_run<=$1::text::timestamptz ORDER BY t.updated LIMIT 20")
+            .bind(now).fetch_all(&mut *guard).await?;
+        Ok(Some(RoutineSchedule {
+            _guard: guard,
+            rows: rows.into_iter().map(|v| v.0).collect(),
+        }))
+    }
+}
+
+impl RoutineSchedule {
+    /// Running typed runs, read after this tick's trigger starts were committed.
+    pub(crate) async fn block_runs(&mut self, now: &str) -> Result<Vec<Value>, Error> {
+        let rows: Vec<Json<Value>> = sqlx::query_scalar::<_,Json<Value>>("SELECT jsonb_build_object('trigger',false,'id',b.id,'entry_id',b.entry_id,'owner_id',b.owner_id,'revision',b.revision,'remote',b.value->'remote_proof'->>'kind') FROM code_block_runs b JOIN users u ON u.id=b.owner_id WHERE u.active AND b.state='running' AND b.value->'plan'->>'version'='3' AND (b.value->>'model_wait_until' IS NULL OR (b.value->>'model_wait_until')::timestamptz<=$1::text::timestamptz) ORDER BY b.updated LIMIT 20")
+            .bind(now).fetch_all(&mut *self._guard).await?;
+        Ok(rows.into_iter().map(|v| v.0).collect())
+    }
+}
+
+impl RequestTransaction {
+    /// The clock acts through a run's stored device grant exactly as that device's own request.
+    pub(crate) async fn clock_device(&mut self, device: Uuid, bound: bool) -> Result<(), Error> {
+        if self.session.device != Device::Worker {
+            return Err(Error::Scope);
+        }
+        let actor = self.session.id;
+        sqlx::query("RESET ROLE").execute(self.connection()).await?;
+        let row: Result<Option<(String, Vec<String>)>, _> = sqlx::query_as(
+            "SELECT kind,capabilities FROM devices WHERE id=$1 AND user_id=$2 AND NOT revoked",
+        )
+        .bind(device)
+        .bind(actor)
+        .fetch_optional(self.connection())
+        .await;
+        sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(self.connection())
+            .await?;
+        let Some((kind, capabilities)) = row? else {
+            return Err(Error::Scope);
+        };
+        self.session.device = match kind.as_str() {
+            "desktop" if bound => Device::Desktop {
+                id: device,
+                app: "code".into(),
+            },
+            "mobile" if bound => Device::Mobile(device),
+            _ if bound => return Err(Error::Scope),
+            _ => Device::Paired(device),
+        };
+        self.session.capabilities = capabilities;
+        Ok(())
+    }
+
+    /// Events written for a background run carry its stored causal chain.
+    pub(crate) fn originate(&mut self, origin: &Value) -> Result<(), Error> {
+        if origin.is_null() {
+            return Ok(());
+        }
+        let origin: Vec<String> =
+            serde_json::from_value(origin.clone()).map_err(|_| Error::Scope)?;
+        if origin.len() > 32
+            || origin.iter().any(|v| {
+                v.len() != 24
+                    || !v
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            })
+        {
+            return Err(Error::Scope);
+        }
+        self.automation_origin = origin;
+        Ok(())
+    }
+}

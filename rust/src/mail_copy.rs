@@ -3,12 +3,11 @@ use crate::{
     access::{Database, RequestTransaction, Scope},
     api::{ApiError, invalid},
     mail_folders::{Principal, Read},
-    project_code::ActionSource,
 };
 use axum::{
     Json as ResponseJson,
     extract::{Path, Request, State},
-    http::{HeaderMap, StatusCode},
+    http::StatusCode,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -18,7 +17,7 @@ use tokio::io::AsyncSeekExt;
 use uuid::Uuid;
 
 async fn drive(tx: &mut RequestTransaction, principal: Principal<'_>) -> Result<(), ApiError> {
-    if let Principal::Code(_, source) = principal {
+    if let Principal::Code(_, source) | Principal::CodeClock(_, _, source) = principal {
         crate::code_content::Principal {
             device: crate::task_read::device(tx),
             bound: source.proof.device.is_some(),
@@ -261,12 +260,10 @@ async fn copy(
 }
 pub(crate) async fn all(
     db: &Database,
-    headers: &HeaderMap,
-    source: ActionSource,
+    principal: Principal<'_>,
     message: Uuid,
     token: Uuid,
 ) -> Result<Value, ApiError> {
-    let principal = Principal::Code(headers, source);
     let mut tx = principal.begin(db).await?;
     drive(&mut tx, principal).await?;
     let row = crate::mail_actions::reference(&mut tx, message).await?;

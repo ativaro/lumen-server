@@ -6,9 +6,8 @@ import pytest
 from fastapi import HTTPException
 
 from server.db import connection
-from server.code_app_access import REVISION, request
-from server.code_block_runs import Start
-from server.code_block_runtime import start, advance
+from server.code_app_access import REVISION
+from code_clock import tick
 from test_desktop_app_scopes import app_client, grant_all
 from test_code_block_v3 import node, plan
 
@@ -21,7 +20,7 @@ def environment(areas=('code','tasks','notes','notifications')):
     assert saved.status_code==200,saved.text
     client=app_client(native,user,device,'code')
     actor={**user,'device_kind':'desktop','device_id':UUID(device['id']),
-           'desktop_app':'code','csrf':client.headers['X-Lumen-CSRF'],'capabilities':['code']}
+           'desktop_app':'code','csrf':client.headers['X-Lumen-CSRF'],'capabilities':['code'],'client':client}
     return owner,user,device,native,client,actor
 
 
@@ -34,13 +33,17 @@ def stored(owner,user,value):
 
 
 def begin(user,actor,item,testing=True):
-    with connection(user['id']) as db,request(db,actor) as principal:
-        return start(db,item,Start(revision=item['revision'],testing=testing,idempotency_key=str(uuid4())),principal)
+    response=actor['client'].post('/api/code-library/'+str(item['id'])+'/block-runs',
+                                  json=dict(revision=item['revision'],testing=testing,idempotency_key=str(uuid4())))
+    if response.status_code!=200:raise HTTPException(response.status_code,response.json()['detail'])
+    return response.json()
 
 
 def next_step(user,item,run):
+    """The worker clock continues the saved run without any UI session."""
+    tick()
     with connection(user['id']) as db:
-        return advance(db,item,run,'next',{'id':user['id']})
+        return db.execute('SELECT * FROM code_block_runs WHERE id=%s',(UUID(str(run['id'])),)).fetchone()
 
 
 def test_saved_automation_can_continue_after_ui_cookie_expires():

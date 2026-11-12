@@ -5,6 +5,7 @@ from uuid import uuid4
 import json
 import pytest
 from server import automation_policy as policy
+import automation_policy_oracle as oracle
 from server.db import connection
 from server.worker import execute
 from test_auth import account
@@ -83,8 +84,8 @@ def test_causal_feedback_survives_events_and_pauses_one_routine():
         client.patch('/api/routines/'+row['id'],json=dict(revision=row['revision'],enabled=True)).raise_for_status()
         return row
     first,second=routine('First'),routine('Healthy')
-    chain=policy.next_origin([],user['id'],first['id'])
-    chain=policy.next_origin(chain,user['id'],uuid4())
+    chain=oracle.next_origin([],user['id'],first['id'])
+    chain=oracle.next_origin(chain,user['id'],uuid4())
     with connection(user['id']) as db, policy.originating(chain):
         event(db,personal_owner(user),'document.changed',{'kind':'note','id':str(uuid4())})
     with connection() as db:
@@ -92,10 +93,10 @@ def test_causal_feedback_survives_events_and_pauses_one_routine():
     tick()
     with connection() as db:
         bad=db.execute('SELECT enabled,project_error FROM routines WHERE id=%s',(first['id'],)).fetchone()
-        assert not bad['enabled'] and bad['project_error']==policy.LOOP_REASON
+        assert not bad['enabled'] and bad['project_error']==oracle.LOOP_REASON
         assert not db.execute('SELECT id FROM tasks WHERE routine_id=%s',(first['id'],)).fetchone()
         row=db.execute('SELECT engine_trace FROM tasks WHERE routine_id=%s',(second['id'],)).fetchone()
-        assert row['engine_trace']['automation_origin']==policy.next_origin(chain,user['id'],second['id'])
+        assert row['engine_trace']['automation_origin']==oracle.next_origin(chain,user['id'],second['id'])
 
 
 def test_two_project_automations_stop_at_first_return_to_origin():
@@ -103,7 +104,7 @@ def test_two_project_automations_stop_at_first_return_to_origin():
     from test_code_triggers_v3 import test_saved, enable
     from test_code_block_v3 import node,plan
     from test_code_runtime_v3 import entry
-    from server.code_block_triggers import tick
+    from code_clock import tick
     client,user=account()
     left,right=collection(client,'Left'),collection(client,'Right')
     parents={p['id']:create(client,p['id'],p['id'],'Activities')['id'] for p in (left,right)}
@@ -121,7 +122,7 @@ def test_two_project_automations_stop_at_first_return_to_origin():
         at=now+timedelta(seconds=20*turn)
         tick(at)
     status=lambda item:client.get('/api/code-library/'+item['id']+'/block-trigger').json()
-    assert status(a)['error']==policy.LOOP_REASON and not status(a)['enabled']
+    assert status(a)['error']==oracle.LOOP_REASON and not status(a)['enabled']
     assert status(b)['enabled']
     with connection(user['id']) as db:
         for item in (a,b):
@@ -132,7 +133,7 @@ def test_two_project_automations_stop_at_first_return_to_origin():
 
 
 def test_code_waits_at_model_step_then_continues_once(monkeypatch):
-    from server.code_block_triggers import tick
+    from code_clock import tick
     from test_code_block_v3 import node,plan
     from test_code_runtime_v3 import entry,start,advance
     from test_code_triggers_v3 import enable, clock_source, due as trigger_due
@@ -182,7 +183,7 @@ def test_final_regular_slot_serializes_competing_starts():
     def admit():
         with connection(user['id']) as db:
             barrier.wait(timeout=5)
-            if not policy.budget_status(db,user['id'],lock=True)['remaining']:
+            if not oracle.budget_status(db,user['id'],lock=True)['remaining']:
                 return False
             db.execute("""INSERT INTO tasks(id,idempotency_key,request_hash,conversation_id,data_owner,actor_id,
                 kind,prompt,title,state,routine_id) SELECT gen_random_uuid(),gen_random_uuid(),request_hash,
@@ -208,7 +209,7 @@ def test_independent_events_are_deferred_without_pausing_or_consuming_the_cursor
     assert len(due(watch))==6
     with connection() as db:
         row=db.execute('SELECT enabled,project_error,last_event,next_run FROM routines WHERE id=%s',(watch['id'],)).fetchone()
-        assert row['enabled'] and row['project_error']==policy.BURST_REASON
+        assert row['enabled'] and row['project_error']==oracle.BURST_REASON
         assert now < row['next_run'] <= now+timedelta(minutes=5)
         db.execute("UPDATE tasks SET created=now()-interval '6 minutes' WHERE routine_id=%s",(watch['id'],))
     assert len(due(watch))==7

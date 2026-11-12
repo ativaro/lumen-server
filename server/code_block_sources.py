@@ -206,26 +206,6 @@ def file_value(db,ref):
     return result
 
 
-def project_audience(db,plan,target,contents=None):
-    recipients=db.execute('SELECT user_id FROM project_collection_members WHERE project_id=%s UNION SELECT owner_id AS user_id FROM project_collections WHERE id=%s',(target,target)).fetchall()
-    for ref in references(plan)+([r for r in contents['refs'] if r['kind']!='url'] if contents else []):
-        table={'note':'documents','file':'files','conversation':'tasks'}[ref['kind']]
-        row=db.execute('SELECT data_owner FROM '+table+' WHERE id=%s',(UUID(ref['id']),)).fetchone()
-        if not row:raise HTTPException(403,'Quelle nicht mehr freigegeben.')
-        for member in recipients:
-            if not db.execute('SELECT 1 FROM lumen_data_members(%s) WHERE user_id=%s',(row['data_owner'],member['user_id'])).fetchone():raise HTTPException(403,'Eine Quelle ist nicht für alle Projektmitglieder freigegeben.')
-    source=config(plan['nodes'][0])
-    if contents:
-        for member in recipients:
-            for identity in contents['projects']:
-                if not db.execute('SELECT 1 FROM project_collections WHERE id=%s AND (owner_id=%s OR EXISTS(SELECT 1 FROM project_collection_members WHERE project_id=%s AND user_id=%s))',(UUID(identity),member['user_id'],UUID(identity),member['user_id'])).fetchone():raise HTTPException(403,'Das Quellprojekt ist nicht für alle Zielprojektmitglieder freigegeben.')
-            for ref in contents['refs']:
-                if ref['kind']=='url' and not db.execute('SELECT 1 FROM project_web_links w CROSS JOIN LATERAL lumen_data_members(w.data_owner) m WHERE w.id=%s AND m.user_id=%s',(UUID(ref['id']),member['user_id'])).fetchone():raise HTTPException(403,'Die Webadresse ist nicht für alle Zielprojektmitglieder freigegeben.')
-    if source['kind']=='project':
-        for member in recipients:
-            if not db.execute('SELECT 1 FROM project_collections WHERE id=%s AND (owner_id=%s OR EXISTS(SELECT 1 FROM project_collection_members WHERE project_id=%s AND user_id=%s))',(UUID(source['project_id']),member['user_id'],UUID(source['project_id']),member['user_id'])).fetchone():raise HTTPException(403,'Das Quellprojekt ist nicht für alle Zielprojektmitglieder freigegeben.')
-
-
 def labels(db,plan,user,contents=None):
     check(db,plan,user,contents=contents);result=[]
     for node in plan['nodes']:

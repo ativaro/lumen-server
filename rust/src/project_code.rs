@@ -95,6 +95,9 @@ impl ActionSource {
                 .bind(self.run).bind(self.proof.entry).bind(self.revision)
                 .fetch_optional(tx.connection()).await?.ok_or_else(crate::code_content::changed)?
         };
+        if row.0["value"]["event"]["background"] == true {
+            tx.originate(&row.0["value"]["event"]["automation_origin"])?;
+        }
         crate::code_flow::original(tx, &row.0).await?;
         crate::code_v3::guard(tx, &row.0, &self.proof).await?;
         crate::code_content::Principal {
@@ -414,7 +417,7 @@ async fn publish(
             &proof,
             if typed { "" } else { &input },
             (&key, false),
-            remote,
+            (remote, None),
         )
         .await?;
         remember(
@@ -778,7 +781,13 @@ pub(crate) async fn advance(
                     .ok_or_else(invalid)?;
                 let token = crate::code_flow::token(&run, &node)?;
                 tx.commit().await?;
-                let result = crate::mail_copy::all(&db, &headers, source, message, token).await;
+                let result = crate::mail_copy::all(
+                    &db,
+                    crate::mail_folders::Principal::Code(&headers, source),
+                    message,
+                    token,
+                )
+                .await;
                 tx = project_collections::begin(&db, &headers, &method, &uri).await?;
                 let (_, _, _, current) = entry(&mut tx, project, id, true).await?;
                 proof = current;

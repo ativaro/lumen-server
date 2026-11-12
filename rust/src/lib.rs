@@ -26,6 +26,7 @@ mod calendar_tool;
 mod calendar_view;
 mod code_authoring;
 mod code_block_runs;
+mod code_block_triggers;
 mod code_condition;
 mod code_content;
 mod code_context;

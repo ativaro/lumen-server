@@ -18,8 +18,9 @@ from test_rust_api import rust_server as rust_server  # noqa: E402
 
 # The same method/path set the release gateway sends to the native Code library owner.
 NATIVE_CODE_LIBRARY = {
-    "GET": r"/api/code-library(/capabilities|/creation-plan/[^/]+|/block-proposal/[^/]+|/(?!event-catalog$|event-sources$)[^/]+(/template|/versions(/[^/]+)?|/tool-usages|/block-proposal/[^/]+|/block-runs)?)?",
+    "GET": r"/api/code-library(/capabilities|/creation-plan/[^/]+|/block-proposal/[^/]+|/(?!event-catalog$|event-sources$)[^/]+(/template|/versions(/[^/]+)?|/tool-usages|/block-proposal/[^/]+|/block-runs|/block-trigger)?)?",
     "POST": r"/api/code-library/(clock-preview|creation-plan|block-proposal|service-inputs/[^/]+|service-events/[^/]+|[^/]+/(runs|tool-test|block-proposal|block-preview|block-runs(/[^/]+)?))",
+    "PATCH": r"/api/code-library/[^/]+/block-trigger",
     "DELETE": r"/api/code-library/service-inputs/[^/]+/events",
 }
 
@@ -81,7 +82,7 @@ def native_presence_routes(monkeypatch, request):
 
     def run(name, invocation, *, mode="tool"):
         nonlocal native
-        if mode in ("service-jobs", "code-tool", "browser-tool"):  # browsers: model browser tools
+        if mode in ("service-jobs", "code-tool", "routine-jobs", "browser-tool"):  # browsers: model browser tools
             with lock:
                 if native is None:
                     native = request.getfixturevalue("rust_server")

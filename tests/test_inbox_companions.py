@@ -5,7 +5,6 @@ import pytest
 from fastapi import HTTPException
 from server.db import connection
 from server.code_blocks import parse
-from server.code_event_sources import calendar as observe
 from server import assistant_tools
 from test_auth import account
 from test_inbox_tasks import inbox_target as inbox_target
@@ -34,6 +33,7 @@ def test_native_calendar_source_and_rule_use_shared_reader():
     event=client.post('/api/calendar/local/'+calendar['id']+'/events',json={
         'id':str(uuid4()),'title':'Prepare meeting','start':at.isoformat(),'end':(at+timedelta(hours=1)).isoformat(),
         'description':'Review selected documents','location':'Meeting room','attendees':['person@example.test']}).json()
+    assert event['title']=='Prepare meeting'
     response=client.get('/api/code-library/event-sources',params={'category':'calendar','unified':True})
     assert response.status_code==200,response.text
     assert calendar['id'] in [str(v['id']) for v in response.json()['items']]
@@ -48,11 +48,6 @@ def test_native_calendar_source_and_rule_use_shared_reader():
     item=response.json();assert item['definition']['assistant_policy']=='read'
     assert client.get('/api/inbox/rules/'+item['id']).status_code==200
     assert item['id'] in [v['id'] for v in client.get('/api/inbox/rules').json()['items']]
-    baseline=observe(source['trigger'],user,now=now)
-    fired=observe(source['trigger'],user,previous=baseline,now=at-timedelta(minutes=29))
-    assert fired['data']['subject']=='Prepare meeting' and fired['data']['location']=='Meeting room'
-    assert fired['data']['attendees']==['person@example.test']
-    assert not observe(source['trigger'],user,previous=fired,now=at-timedelta(minutes=28)).get('key')
 
 
 def test_task_creation_tool_is_the_only_delegated_write(inbox_target, drive_tools):

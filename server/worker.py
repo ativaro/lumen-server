@@ -752,9 +752,6 @@ async def dispatch():
             from .device_schedules import tick as device_tick
 
             await asyncio.to_thread(device_tick)
-            from .code_block_triggers import tick as block_tick
-
-            await asyncio.to_thread(block_tick)
         except ImportError:
             pass
         storage_tick += 1

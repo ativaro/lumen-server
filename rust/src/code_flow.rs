@@ -33,7 +33,8 @@ pub(crate) async fn start(
     input: &str,
     // The idempotency key and whether this run only tests its result actions.
     (key, testing): (&str, bool),
-    remote: Option<&Value>,
+    // The checked remote event, and background admission data (event, project revisions).
+    (remote, extra): (Option<&Value>, Option<&Value>),
 ) -> Result<Value, ApiError> {
     if std::env::var("LUMEN_CODE_EVENTS").is_ok_and(|v| v != "true") {
         return Err(ApiError(
@@ -58,7 +59,8 @@ pub(crate) async fn start(
         return public(db, tx, old.0).await;
     }
     let plan = crate::code_plan::parse(code["definition"]["flow"].as_str().ok_or_else(invalid)?)?;
-    crate::code_plan::labels(tx, &plan, proof).await?;
+    let revisions = extra.map_or(&Value::Null, |v| &v["project_revisions"]);
+    crate::code_plan::labels(tx, &crate::code_v3::revised(&plan, revisions)?, proof).await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("code-runs:{}", tx.session.id))
         .execute(tx.connection())
@@ -88,6 +90,11 @@ pub(crate) async fn start(
     {
         // A signed agent-tool caller keeps its own device on every later child task.
         value["device_id"] = json!(device);
+    }
+    if let Some(extra) = extra.and_then(Value::as_object) {
+        for (key, item) in extra {
+            value[key] = item.clone();
+        }
     }
     if value["plan"]["version"] == 3 {
         if let Some(remote) = remote {

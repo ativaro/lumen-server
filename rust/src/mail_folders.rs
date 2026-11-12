@@ -125,6 +125,12 @@ pub(crate) enum Principal<'a> {
     Inbox(&'a HeaderMap),
     InboxProject(&'a HeaderMap, Uuid),
     Code(&'a HeaderMap, crate::project_code::ActionSource),
+    /// The native clock acting as a background run's owner and stored device grant.
+    CodeClock(
+        Uuid,
+        Option<(Uuid, bool)>,
+        crate::project_code::ActionSource,
+    ),
     Project(&'a HeaderMap, Uuid),
     Personal(&'a HeaderMap),
     Observation(Uuid, Option<Uuid>),
@@ -139,6 +145,14 @@ impl Principal<'_> {
                     Scope::Profile
                 };
                 let mut tx = db.begin(headers, &Method::GET, scope).await?;
+                source.check(&mut tx).await?;
+                Ok(tx)
+            }
+            Self::CodeClock(owner, device, source) => {
+                let mut tx = db.mcp_actor(*owner).await?;
+                if let Some((device, bound)) = device {
+                    tx.clock_device(*device, *bound).await?;
+                }
                 source.check(&mut tx).await?;
                 Ok(tx)
             }

@@ -9,8 +9,6 @@ from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from .code_conditions import validate as condition
 
-MAX_LOOP_ITEMS = 20
-MAX_EXECUTIONS = 1000
 KINDS = frozenset(('manual', 'read_file', 'if_pdf', 'ai', 'condition', 'choose',
                    'ai_check', 'for_each', 'end_each', 'delay', 'filter_text',
                    'project_note', 'approval', 'save_file', 'save_note', 'create_task', 'notify', 'mail_action', 'agent', 'tool'))

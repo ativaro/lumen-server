@@ -42,7 +42,7 @@ def edit_body(entry, **changes):
 
 
 def test_routine_roundtrip_starts_inactive_and_reuses_existing_test_activation_and_restore():
-    from server.code_block_triggers import tick
+    from code_clock import tick
 
     client, _ = account()
     created = client.post('/api/code-library', json=routine())

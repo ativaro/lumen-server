@@ -120,7 +120,9 @@ def test_native_routes_reach_gateway(tmp_path, group):
                 ('POST','/api/code-library/block-proposal'),('GET','/api/code-library/block-proposal/{id}'),
                 ('POST','/api/code-library/{id}/block-proposal'),('GET','/api/code-library/{id}/block-proposal/{task}'),
                 ('POST','/api/code-library/{id}/block-preview'),('GET','/api/code-library/{id}/block-runs'),
-                ('POST','/api/code-library/{id}/block-runs'),('POST','/api/code-library/{id}/block-runs/{run}')]
+                ('POST','/api/code-library/{id}/block-runs'),('POST','/api/code-library/{id}/block-runs/{run}'),
+                # R20b block triggers; their clock is the native routine timer.
+                ('GET','/api/code-library/{id}/block-trigger'),('PATCH','/api/code-library/{id}/block-trigger')]
     elif group=='browsers':
         # browsers: R20e native browser sessions and paired-desktop browser hosts.
         routes=[(m,'/api/browsers/{kind}/{context_id}'+p) for m,p in [('GET',''),('POST',''),('PATCH','/{identity}'),
@@ -187,7 +189,7 @@ def test_native_routes_reach_gateway(tmp_path, group):
                     for method,path in [('GET','/api/code-library/event-catalog'),('GET','/api/code-library/event-sources'),
                                         ('POST','/api/code-library/{id}/runtime/turns'),('GET','/api/code-library/{id}/runtime/info'),
                                         ('POST','/api/code-library/{id}/runtime/runs'),('GET','/api/code-library/{id}/runtime/block-runs'),
-                                        ('PATCH','/api/code-library/{id}/block-trigger')]:
+                                        ('PUT','/api/code-library/{id}'),('POST','/api/code-library/{id}/event-test')]:
                         path=re.sub(r'\{[^}]+\}',str(uuid4()),path)
                         assert client.request(method,path).text=='python',(method,path)
     finally:

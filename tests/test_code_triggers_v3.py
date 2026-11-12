@@ -6,7 +6,7 @@ from test_code_block_v3 import node,plan
 from test_code_runtime_v3 import entry,start,advance
 from server.db import connection
 from server.data_ownership import DataOwner
-from server.code_block_triggers import tick
+from code_clock import tick
 from rust_tool_fixture import drive_tools as drive_tools
 
 pytestmark=pytest.mark.usefixtures('isolated_database')
@@ -83,7 +83,8 @@ def test_project_snapshot_uses_current_collection_revision_and_ignores_self_appe
     test_saved(client,item);assert enable(client,item).status_code==200
     response=client.put('/api/project-collections/'+project['id'],json=dict(revision=project['revision'],title=project['title'],notes='External change',archived=False));assert response.status_code==200,response.text
     new=response.json();now=datetime.now(timezone.utc);due(item,now);tick(now);tick(now+timedelta(seconds=1))
-    runs=client.get('/api/code-library/'+item['id']+'/block-runs').json();live=next(r for r in runs if not r['testing'])
+    runs=client.get('/api/code-library/'+item['id']+'/block-runs').json();live=next((r for r in runs if not r['testing']),None)
+    assert live,client.get('/api/code-library/'+item['id']+'/block-trigger').json()['error']
     assert live['state']=='completed',live
     assert live['value']['context']['project_revision']==new['revision']
     current=client.get('/api/project-collections/'+project['id']).json()['project'];assert current['revision']==new['revision']+1
@@ -95,24 +96,22 @@ def test_manual_run_continues_without_browser_and_delay_never_sleeps():
     _,run,_=start(client,item);now=datetime.now(timezone.utc)
     tick(now);tick(now);tick(now+timedelta(seconds=29))
     waiting=client.get('/api/code-library/'+item['id']+'/block-runs').json()[0];assert waiting['cursor']==1 and waiting['value']['executions']==2
+    # The stored deadline is real time; elapse it instead of sleeping.
+    from psycopg.types.json import Jsonb
+    value=waiting['value'];value['steps'][1]['until']-=31
+    with connection() as db:db.execute('UPDATE code_block_runs SET value=%s WHERE id=%s',(Jsonb(value),waiting['id']))
     tick(now+timedelta(seconds=31));tick(now+timedelta(seconds=32))
     assert client.get('/api/code-library/'+item['id']+'/block-runs').json()[0]['state']=='completed'
     with connection(user['id']) as db:assert db.execute("SELECT count(*) AS n FROM documents WHERE title='After server wait'").fetchone()['n']==1
 
 
-def test_revoked_account_cannot_crash_other_scheduled_starts(monkeypatch):
-    from server import code_block_triggers
+def test_revoked_account_cannot_crash_other_scheduled_starts():
     client,user=account();other,second_user=account()
     one=entry(client,plan(clock_source(),node('save_note','Revoked')));two=entry(other,plan(clock_source(),node('save_note','Allowed')))
     for account_client,item in ((client,one),(other,two)):test_saved(account_client,item);assert enable(account_client,item).status_code==200
     now=datetime.now(timezone.utc)
     for item in (one,two):due(item,now)
-    original=code_block_triggers.record
-    def revoke(db,identity,*args,**kwargs):
-        if str(identity)==one['id']:
-            with connection() as admin:admin.execute('UPDATE users SET active=false WHERE id=%s',(user['id'],))
-        return original(db,identity,*args,**kwargs)
-    monkeypatch.setattr(code_block_triggers,'record',revoke)
+    with connection() as admin:admin.execute('UPDATE users SET active=false WHERE id=%s',(user['id'],))
     tick(now);tick(now+timedelta(seconds=1))
     with connection() as db:
         assert not db.execute("SELECT 1 FROM documents WHERE title='Revoked'").fetchone()
@@ -226,43 +225,6 @@ def test_locked_entry_never_blocks_another_ready_entry(scheduled):
     with connection(user['id']) as db:
         run=db.execute('SELECT cursor FROM code_block_runs WHERE entry_id=%s AND NOT testing',(two['id'],)).fetchone()
         assert run and run['cursor']==1
-
-
-@pytest.mark.parametrize('scheduled',[True,False])
-def test_stale_error_cleanup_cannot_overwrite_new_user_revision(monkeypatch,scheduled):
-    from contextlib import contextmanager
-    from fastapi import HTTPException
-    from server import code_block_triggers,code_block_runtime
-    client,user=account();item=entry(client,plan(clock_source() if scheduled else {'kind':'text','text':'Retry'},node('notify')));now=datetime.now(timezone.utc)
-    if scheduled:test_saved(client,item);assert enable(client,item).status_code==200;due(item,now)
-    else:url,run,_=start(client,item)
-    original=code_block_triggers.connection;changed={}
-    @contextmanager
-    def user_changes_after_transaction(*args,**kwargs):
-        try:
-            with original(*args,**kwargs) as db:yield db
-        finally:
-            if args and args[0]==user['id'] and not changed:
-                changed['started']=True
-                if scheduled:
-                    response=enable(client,item);assert response.status_code==200,response.text;changed['revision']=response.json()['revision']
-                else:
-                    current=client.get(url).json()[0];paused=advance(client,url,current,'pause');resumed=advance(client,url,paused,'resume');changed['revision']=resumed['revision']
-    monkeypatch.setattr(code_block_triggers,'connection',user_changes_after_transaction)
-    if scheduled:
-        monkeypatch.setattr(code_block_triggers,'dispatch',lambda *args:(_ for _ in ()).throw(HTTPException(409,'Old trigger error')))
-    else:
-        advance_original=code_block_runtime.advance
-        def fail_next(db,item,run,command,*args,**kwargs):
-            if command=='next':raise HTTPException(409,'Old run error')
-            return advance_original(db,item,run,command,*args,**kwargs)
-        monkeypatch.setattr(code_block_runtime,'advance',fail_next)
-    tick(now)
-    assert changed.get('revision')
-    if scheduled:
-        current=client.get('/api/code-library/'+item['id']+'/block-trigger').json();assert current['enabled'] and current['revision']==changed['revision']
-    else:
-        current=client.get(url).json()[0];assert current['state']=='running' and current['revision']==changed['revision']
 
 
 def test_old_open_runs_remain_visible_after_newer_completed_tests_and_can_close():

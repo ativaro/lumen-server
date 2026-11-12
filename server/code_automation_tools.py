@@ -38,8 +38,7 @@ def read(user,identity):
     history=code_request(user,'GET','/api/code-library/'+str(identity)+'/block-runs')
     result={**public(item),'url':'/?app=code&entry='+str(identity),'runs':[dict(id=run['id'],revision=run['revision'],entry_revision=run['entry_revision'],state=run['state'],cursor=run['cursor'],testing=run['testing'],errors=[dict(node_id=node['id'],error=step['error'][:240]) for node,step in zip(run['value']['plan']['nodes'],run['value']['steps']) if step['state']=='failed']) for run in history]}
     if item['definition'].get('flow') and parse(item['definition']['flow']).get('version')==3:
-        from .code_block_triggers import status
-        result['trigger']=status(identity,user)
+        result['trigger']=code_request(user,'GET','/api/code-library/'+str(identity)+'/block-trigger')
     return result
 
 
@@ -80,8 +79,9 @@ def control(user,identity,run_id,revision,action):
 
 def activation(user,identity,revision,trigger_revision,enabled):
     principal(user)
-    from .code_block_triggers import Enabled,enable
-    return enable(identity,Enabled(revision=revision,trigger_revision=trigger_revision,enabled=enabled),user)
+    from .rust_tools import code_request
+    return code_request(user,'PATCH','/api/code-library/'+str(identity)+'/block-trigger',
+                        dict(revision=revision,trigger_revision=trigger_revision,enabled=enabled))
 
 
 def receipts(result):

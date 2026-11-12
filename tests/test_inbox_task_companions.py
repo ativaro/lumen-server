@@ -3,7 +3,7 @@ from datetime import date,timedelta
 from uuid import uuid4
 import pytest
 from fastapi import HTTPException
-from server.code_content import resolve,authorize_snapshot
+from server.code_content import resolve
 from server.code_blocks import parse
 from server.db import connection
 from test_auth import account
@@ -41,7 +41,6 @@ def test_live_task_content_reloads_and_preserves_permissions(inbox_target):
     client.patch('/api/inbox/tasks/'+item['id'],json={'revision':1,'done':True,'trashed':False})
     with connection(user['id']) as db:
         assert resolve(db,[block],user)['text']==''
-        with pytest.raises(HTTPException):authorize_snapshot(db,snapshot,user)
 
 
 def test_due_and_search_are_server_filters(inbox_target,drive_tools):

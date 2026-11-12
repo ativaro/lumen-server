@@ -73,7 +73,7 @@ async def registered_entries():
     from server.mcp import server as mcp
     from server.worker import queue, dispatch, _dispatch_pending, main
     from server import (code_runner, code_ssh, native_tools, memory_service,
-                        routines, device_schedules, code_block_triggers, photo_previews,
+                        routines, device_schedules, photo_previews,
                         code_runtime_client, storage, inbox_processing, inbox_sync,
                         calendar_cache, document_index, vault_remote_unlock)
     from starlette.routing import Mount
@@ -118,7 +118,7 @@ async def registered_entries():
         entries.append({"id": "lifecycle:" + symbol(fn), "kind": "lifecycle", **source_facts(fn)})
     for fn in (code_runner.Handler.route, code_ssh.serve, native_tools.binding, memory_service.run):
         entries.append({"id": "service:" + symbol(fn), "kind": "service", **source_facts(fn)})
-    for fn in (routines.tick, device_schedules.tick, code_block_triggers.tick, photo_previews.tick,
+    for fn in (routines.tick, device_schedules.tick, photo_previews.tick,
                code_runtime_client.reconcile, storage.collect_deleted, inbox_processing.enqueue,
                inbox_sync.enqueue, calendar_cache.enqueue, document_index.enqueue, vault_remote_unlock.cleanup):
         entries.append({"id": "scheduled:" + symbol(fn), "kind": "scheduled", **source_facts(fn)})

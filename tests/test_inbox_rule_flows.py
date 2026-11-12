@@ -121,7 +121,7 @@ def test_mail_reply_remains_a_pending_draft_and_changed_source_stops_effects(mon
 
 def test_common_scheduler_labels_only_new_mail_once(imap_server,monkeypatch,tmp_path,isolated_database):
     from datetime import datetime,timedelta,timezone
-    from server import code_block_triggers as triggers
+    from code_clock import tick as clock
     from test_code_triggers_v3 import test_saved,enable,due
     from test_rust_mail_folders import mailbox as real_mailbox
     from test_rust_mail_body import mixed
@@ -132,16 +132,14 @@ def test_common_scheduler_labels_only_new_mail_once(imap_server,monkeypatch,tmp_
     test_saved(owner,item);assert enable(owner,item).status_code==200
     now=datetime.now(timezone.utc)
     def tick(offset):
-        due(item,now+timedelta(seconds=offset));triggers.tick(now+timedelta(seconds=offset))
-        with triggers._connector_lock:futures=list(triggers._connector_polls.values())
-        for future in futures:future.result(timeout=5)
+        due(item,now+timedelta(seconds=offset));clock(now+timedelta(seconds=offset))
     tick(0)
     with connection(user['id']) as db:assert not db.execute('SELECT 1 FROM code_block_runs WHERE entry_id=%s AND NOT testing',(item['id'],)).fetchone()
     imap_server['messages']={**imap_server['messages'],11:imap_server['messages'][1].replace(b'MIME sample',b'New Invoice')}
     for i in range(1,6):tick(i)
     with connection(user['id']) as db:
         live=db.execute('SELECT * FROM code_block_runs WHERE entry_id=%s AND NOT testing',(item['id'],)).fetchall()
-        assert len(live)==1 and live[0]['state']=='completed',[(r['state'],r['value']) for r in live]
+        assert len(live)==1 and live[0]['state']=='completed',[(r['state'],[v['error'] for v in r['value']['steps']]) for r in live]
         changed=db.execute('SELECT metadata FROM inbox_message_states WHERE account_id=%s AND uid=11',(UUID(cfg['id']),)).fetchone()
         assert changed['metadata']['labels']==['Finanzen']
     tick(7)
