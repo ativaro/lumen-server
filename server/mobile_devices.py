@@ -226,10 +226,6 @@ def authorize(request, user):
         required = 'vault_sync'
     elif (method, path) in {('GET','/api/conversations'),('GET','/api/conversations/{identity}'),('GET','/api/tasks/{identity}/history'),('POST','/api/tasks')}:
         required = 'tasks'
-    if path in ('/api/media/records', '/api/media/records/{identity}', '/api/media/records/{identity}/archive'):
-        required = 'media'
-        if method != 'GET' or path in ('/api/media/records', '/api/media/records/{identity}'):
-            area(user, 'tasks')
     if path in ('/api/tasks/{identity}', '/api/tasks/{identity}/history', '/api/tasks/{identity}/tools', '/api/tasks/{identity}/proposals'):
         with connection(user['id']) as db:
             job = db.execute('SELECT * FROM tasks WHERE id=%s', (object_id(request),)).fetchone()

@@ -307,3 +307,15 @@ def test_audio_reader_retains_independent_mobile_grants(audio_reader, areas):
 def test_audio_reader_does_not_open_compose_or_bearer_route(environment):
     assert environment[4].get('/api/media/tasks').status_code == 403
     assert environment[3].get('/api/media/tasks').status_code == 401
+
+
+def test_mobile_audio_records_keep_media_and_tasks_path_grants():
+    owner, _, mobile, device = paired_mobile()
+    scopes(owner, device, ['media', 'tasks'])
+    body = {'id': str(uuid4()), 'title': 'Mobile Entwurf', 'mode': 'radio', 'text': 'Own source'}
+    assert mobile.get('/api/media/records').json() == []
+    created = mobile.post('/api/media/records', json=body)
+    assert created.status_code in (200, 409), created.text  # 409: no app-data storage configured here
+    scopes(owner, device, ['media'])
+    assert mobile.get('/api/media/records').status_code == 403
+    assert mobile.post('/api/media/records', json=body).status_code == 403

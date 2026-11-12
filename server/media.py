@@ -10,31 +10,6 @@ from .db import connection
 from .jobs import TaskRequest, submit, public_task
 from . import audio_app_access
 
-AUDIO_MIMES = {'audio/wav', 'audio/x-wav', 'audio/wave', 'audio/mpeg', 'audio/ogg',
-               'audio/webm', 'audio/mp4', 'audio/flac'}
-MAX_RECORDING = 64 * 1024**2
-
-
-def recording_record(db, identity, user):
-    from . import files
-    from .mobile_devices import file_area
-    if user.get('desktop_app') == 'audio':
-        audio_app_access.reader(db, user)
-    from .desktop_app_tasks import check_reader
-    check_reader(db, user)
-    row, _ = files._read_file(db, identity, user)
-    if row['mime'] not in AUDIO_MIMES or row['purpose'] not in ('user', 'task_result') or row['trashed']:
-        raise HTTPException(404, 'Die Aufnahme ist nicht verfügbar.')
-    if not 0 <= row['size'] <= MAX_RECORDING:
-        raise HTTPException(413, 'Maximal 64 MB pro Datei.')
-    if user.get('desktop_app') == 'audio':
-        photo = db.execute('SELECT lumen_photo_contains(%s,%s) AS photo', (row['data_owner'], row['folder_id'])).fetchone()['photo']
-        audio_app_access.grant(db, user, file_area(dict(row, photo=photo)))
-        audio_app_access.reader(db, user)
-    check_reader(db, user)
-    return row
-
-
 # Native `GET /api/media/library` (rust/src/audio_media.rs) serves HTTP; this in-process
 # reader remains only for the Python MCP/assistant tools.
 def list_library(user, *, destination=None, name=None):

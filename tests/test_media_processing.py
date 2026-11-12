@@ -1,5 +1,4 @@
 """Audio model selection uses the existing account engine and bounded media authority."""
-from threading import Event
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 

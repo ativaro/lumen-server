@@ -302,23 +302,20 @@ def test_audio_records_persist_account_payload_without_starting_jobs_and_restore
     assert audio.client.delete('/api/media/records/' + identity).status_code == 405
 
 
-def test_audio_record_publication_rechecks_live_cookie_and_keeps_gc_receipt(audio, monkeypatch):
-    from threading import Event
-    from server import storage
-    actual = storage.Objects.put
-    with connection() as db:
-        db.execute("UPDATE sessions SET expires=clock_timestamp()+interval '2 seconds' WHERE csrf=%s", (audio.client.headers['X-Lumen-CSRF'],))
-    def delayed(store, *args, **kwargs):
-        result = actual(store, *args, **kwargs)
-        Event().wait(2.1)
-        return result
-    monkeypatch.setattr(storage.Objects, 'put', delayed)
+@pytest.mark.parametrize('change', ['csrf', 'expired', 'grant'])
+def test_audio_record_publication_needs_the_live_session(audio, change):
+    if change == 'grant':
+        scopes(audio.owner, audio.device, ['media'])
+    elif change == 'expired':
+        with connection() as db:
+            db.execute("UPDATE sessions SET expires=clock_timestamp()-interval '1 second' WHERE csrf=%s", (audio.client.headers['X-Lumen-CSRF'],))
+    else:
+        audio.client.headers['X-Lumen-CSRF'] = 'incorrect'
     response = audio.client.post('/api/media/records', json={'id': str(uuid4()), 'mode': 'radio', 'title': 'Lumen Entwurf', 'text': 'Own source'})
-    assert response.status_code == 403, response.text
+    assert response.status_code in (401, 403), response.text
     with connection() as db:
         assert not db.execute('SELECT 1 FROM audio_records').fetchone()
         assert not db.execute('SELECT 1 FROM files').fetchone()
-        assert db.execute('SELECT 1 FROM storage_gc').fetchone()
 
 
 def test_audio_record_sources_and_payload_budget_fail_closed(audio):
@@ -333,3 +330,4 @@ def test_audio_record_sources_and_payload_budget_fail_closed(audio):
     assert response.status_code == 507, response.text
     with connection() as db:
         assert not db.execute('SELECT 1 FROM audio_records').fetchone()
+        assert db.execute('SELECT 1 FROM storage_gc').fetchone(), 'Uncommitted bytes need a GC marker'

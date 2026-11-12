@@ -87,7 +87,6 @@ from .remote_mcp import router as remote_mcp_router
 from .inbox import router as inbox_router
 from .calendar import router as calendar_router
 from .speech import router as speech_router
-from .audio_records import router as audio_records_router
 from .voice import router as voice_router
 from .household import router as household_router
 from .persona import router as persona_router
@@ -326,7 +325,6 @@ app.include_router(inbox_incoming_router)
 app.include_router(inbox_sync_router)
 app.include_router(inbox_provider_contacts_router)
 app.include_router(speech_router)
-app.include_router(audio_records_router)
 app.include_router(household_router)
 app.include_router(assistant_tools_router)
 app.include_router(browsers_router)
