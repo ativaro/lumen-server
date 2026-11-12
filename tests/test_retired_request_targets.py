@@ -8,7 +8,6 @@ from server.household import Entry
 from server.knowledge_permissions import Permission
 from server.note_collections_sync import Folders
 from server.note_sync import Change
-from server.sources import Source
 
 
 @pytest.mark.parametrize('model,valid', [
@@ -17,7 +16,6 @@ from server.sources import Source
     (Permission, dict(collection='Notes',allowed=True,revision=0)),
     (Folders, dict(before=[],after=['Notes'])),
     (Change, dict(revision=0,title='Keep',body='Keep')),
-    (Source, dict(root_key='fixture')),
     (Entry, dict(id=uuid4(),title='Keep')),
 ])
 @pytest.mark.parametrize('key', ['workspace', 'workspace_id', 'data_owner', 'owner_user_id', 'owner_project_id', 'legacy_receipt_owner'])

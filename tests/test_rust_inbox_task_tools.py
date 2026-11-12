@@ -144,8 +144,7 @@ def test_native_task_reader_cannot_escape_limited_conversation(task_tools, scope
     task = running(owner, user)
     with connection(user["id"]) as db:
         if scope == "project":
-            from server.project_collections import Create, create
-            project = create(Create(id=uuid4(), title="Limited conversation"), user)
+            project = db.execute("INSERT INTO project_collections(id,owner_id,title,notes) VALUES(%s,%s,'Limited conversation','') RETURNING id,revision", (uuid4(), user["id"])).fetchone()
             db.execute("INSERT INTO project_chat_contexts(task_id,project_id,project_revision,metadata,sources) VALUES(%s,%s,%s,'{}','[]')", (task["id"], project["id"], project["revision"]))
         else:
             from psycopg.types.json import Jsonb

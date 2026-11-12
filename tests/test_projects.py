@@ -154,38 +154,6 @@ def test_project_dependencies_runs_context_and_replay(monkeypatch, tmp_path):
     assert len(owner.get(start).json()) == 2
 
 
-def test_project_run_rolls_back_with_association_failure(monkeypatch):
-    from server import projects
-
-    owner, user = account()
-    space = collection(owner)["id"]
-    parent = create(owner, space, space, "Atomic")
-    item = create(owner, space, parent["id"], "Research", "research")
-    item = save(owner, space, item, goal="Synthetic goal").json()
-    real_submit = projects.submit
-
-    def failing_submit(*args, **kwargs):
-        real_submit(*args, **kwargs)
-        from fastapi import HTTPException
-
-        raise HTTPException(503, "Synthetic failure after queue insertion")
-
-    monkeypatch.setattr(projects, "submit", failing_submit)
-    response = owner.post(
-        f"/api/projects/{space}/items/{item['id']}/runs",
-        json={"revision": item["revision"], "request_id": str(uuid4())},
-    )
-    assert response.status_code == 503
-    assert owner.get("/api/tasks").json() == []
-    with connection() as db:
-        assert (
-            db.execute("SELECT count(*) AS n FROM project_runs WHERE project_id=%s", (space,)).fetchone()[
-                "n"
-            ]
-            == 0
-        )
-
-
 def test_project_drafts_are_not_implicitly_shared_with_paired_mcp():
     from server.devices import token_user
     from server.mcp import caller, lumen_server_project

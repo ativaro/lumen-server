@@ -1,68 +1,15 @@
 """Read-only server/NAS mounts, explicitly attached by an administrator to the administrator account."""
 
 import json
-import mimetypes
 import os
-from pathlib import PurePosixPath
 import stat
-from uuid import UUID, uuid4
-from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import StreamingResponse
-from starlette.background import BackgroundTask
-from urllib.parse import quote
-from pydantic import Field
-from .auth import current_user, admin_user
-from .content import access, personal_owner
+from fastapi import HTTPException
 from .db import connection
-from .sync_migration import ResourceRequest
-
-router = APIRouter(prefix="/api")
 
 
 def roots():
     # Admin deployment configuration, never a browser-supplied filesystem path.
     return json.loads(os.getenv("LUMEN_SOURCE_ROOTS") or "{}")
-
-
-@router.get("/source-options")
-def options(user=Depends(admin_user)):
-    return [{"key": key, "title": value.get("title", key)} for key, value in roots().items()]
-
-
-class Source(ResourceRequest):
-    root_key: str = Field(min_length=1, max_length=80)
-
-
-@router.post("/sources")
-def attach(body: Source, user=Depends(admin_user)):
-    owner = personal_owner(user)
-    if access(user, owner) != "manager":
-        raise HTTPException(403, "Nur für die Kontoverwaltung.")
-    configured = roots().get(body.root_key)
-    if not configured:
-        raise HTTPException(400, "Diese Quelle ist nicht vom Server freigegeben.")
-    with connection(user["id"]) as db:
-        return db.execute(
-            "INSERT INTO sources(id,data_owner,root_key,title) VALUES(%s,%s,%s,%s) ON CONFLICT(data_owner,root_key) DO UPDATE SET title=excluded.title RETURNING id,title",
-            (uuid4(), owner, body.root_key, configured.get("title", body.root_key)),
-        ).fetchone()
-
-
-@router.get("/sources")
-def sources(user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        return db.execute(
-            "SELECT id,title FROM sources ORDER BY title"
-        ).fetchall()
-
-
-@router.delete("/sources/{identity}")
-def detach(identity: UUID, user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        row = db.execute("DELETE FROM sources WHERE id=%s RETURNING id", (identity,)).fetchone()
-        if not row:
-            raise HTTPException(404, "Quelle nicht gefunden oder nicht freigegeben.")
-    return {"ok": True}
 
 
 def open_source(identity, path, user, directory=False):
@@ -99,78 +46,3 @@ def open_source(identity, path, user, directory=False):
     finally:
         if fd is not None:
             os.close(fd)
-
-
-@router.get("/sources/{identity}/browse")
-def browse(identity: UUID, path: str = Query("", max_length=2048), user=Depends(current_user)):
-    fd, source, _ = open_source(identity, path, user, True)
-    entries = []
-    truncated = False
-    try:
-        with os.scandir(fd) as items:
-            for item in items:
-                if len(entries) >= 1000:
-                    truncated = True
-                    break
-                try:
-                    info = item.stat(follow_symlinks=False)
-                    if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
-                        continue
-                    item.name.encode("utf-8")
-                    entries.append(
-                        dict(
-                            name=item.name,
-                            path=str(PurePosixPath(path) / item.name),
-                            directory=stat.S_ISDIR(info.st_mode),
-                            size=info.st_size,
-                            modified=info.st_mtime,
-                        )
-                    )
-                except (OSError, UnicodeError):
-                    continue
-    finally:
-        os.close(fd)
-    return {
-        "source": source["title"],
-        "path": path,
-        "entries": sorted(entries, key=lambda e: (not e["directory"], e["name"].casefold())),
-        "truncated": truncated,
-    }
-
-
-@router.get("/sources/{identity}/content")
-def content(
-    identity: UUID,
-    path: str = Query(min_length=1, max_length=2048),
-    preview: bool = False,
-    user=Depends(current_user),
-):
-    fd, _, info = open_source(identity, path, user)
-    if info.st_size > 64 * 1024**2:
-        os.close(fd)
-        raise HTTPException(413, "Die Web-Vorschau ist auf 64 MB begrenzt.")
-    source = os.fdopen(fd, "rb")
-    name = PurePosixPath(path).name
-    mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
-    inline = preview and mime in ("image/png", "image/jpeg", "image/webp", "image/gif", "text/plain")
-
-    def chunks():
-        remaining = info.st_size
-        while remaining > 0:
-            chunk = source.read(min(128 * 1024, remaining))
-            if not chunk:
-                break
-            remaining -= len(chunk)
-            yield chunk
-
-    return StreamingResponse(
-        chunks(),
-        media_type=mime if inline else "application/octet-stream",
-        headers={
-            "Content-Security-Policy": "default-src 'none'; sandbox",
-            "Content-Disposition": ("inline" if inline else "attachment")
-            + "; filename*=UTF-8''"
-            + quote(name),
-        },
-        background=BackgroundTask(source.close),
-    )

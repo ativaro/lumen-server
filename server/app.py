@@ -74,12 +74,8 @@ from .proposals import router as proposals_router
 from .desktop_actions import router as desktop_actions_router
 from .device_management import router as management_router, bridge as management_bridge
 from .device_schedules import router as device_schedules_router
-from .sources import router as sources_router
 from .context import router as context_router
 from .handoffs import router as handoffs_router
-from .projects import router as projects_router
-from .project_collections import router as project_collections_router, bridge as project_collections_bridge
-from .project_sync import router as project_sync_router
 from .translate import router as translate_router
 from .compose_pdf_jobs import router as compose_pdf_router
 from .remote_mcp import router as remote_mcp_router
@@ -279,15 +275,11 @@ app.include_router(management_router)
 app.include_router(management_bridge)
 app.include_router(device_schedules_router)
 
-app.include_router(sources_router)
 
 
 app.include_router(context_router)
 
 app.include_router(handoffs_router)
-app.include_router(project_collections_router)
-app.include_router(project_collections_bridge)
-app.include_router(projects_router)
 app.include_router(translate_router)
 app.include_router(compose_pdf_router)
 
@@ -339,7 +331,6 @@ app.include_router(vault_storage_router)
 
 app.include_router(note_collections_router)
 
-app.include_router(project_sync_router)
 
 app.include_router(drive_folders_router)
 app.include_router(drive_sharing_router)

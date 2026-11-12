@@ -133,6 +133,20 @@ def test_native_routes_reach_gateway(tmp_path, group):
                        ('GET','/{identity}'),('PUT','/{identity}'),('PATCH','/{identity}/archive'),('PUT','/{identity}/reminder'),
                        ('POST','/{identity}/action'),('GET','/{identity}/action'),('GET','/{identity}/action/preview'),('POST','/{identity}/action/advance')]]
             routes += [('POST','/api/project-collections/{project_id}/source-preview')]  # code-content: Python handler retired.
+            # code-content: retired Python project, project sync and source handlers.
+            routes += [(m,'/api/project-collections'+p) for m,p in [('GET',''),('POST',''),('GET','/resources/search'),('GET','/resources/project-task/{id}'),
+                       ('GET','/{id}'),('PUT','/{id}'),('POST','/{id}/links'),('DELETE','/{id}/links'),('GET','/{id}/members'),('PUT','/{id}/members'),
+                       ('DELETE','/{id}/members/{m}'),('POST','/{id}/capture'),('GET','/{id}/question-sources'),('POST','/{id}/questions'),
+                       ('POST','/{id}/web-links'),('GET','/{id}/conversations/{t}/file-updates'),('POST','/{id}/conversations/{t}/file-updates')]]
+            routes += [(m,'/bridge/project-collections'+p) for m,p in [('GET',''),('POST',''),('GET','/resources/search'),('GET','/{id}'),('PUT','/{id}'),
+                       ('POST','/{id}/links'),('DELETE','/{id}/links'),('GET','/{id}/question-sources'),('POST','/{id}/questions')]]
+            routes += [(m,'/bridge/projects'+p) for m,p in [('GET',''),('GET','/{p}'),('POST','/{p}'),('GET','/{p}/activity'),('POST','/{p}/links'),
+                       ('POST','/{p}/items'),('POST','/{p}/items/{i}'),('POST','/{p}/items/{i}/archive'),('POST','/{p}/items/{i}/automation'),
+                       ('GET','/{p}/items/{i}/runs'),('POST','/{p}/items/{i}/runs'),('POST','/{p}/tasks/{i}/cancel'),('POST','/{p}/tasks/{i}/rerun')]]
+            routes += [(m,'/api/projects/{p}'+p) for m,p in [('GET',''),('POST','/items'),('PUT','/items/{i}'),('PATCH','/items/{i}/archive'),
+                       ('PUT','/items/{i}/automation'),('GET','/items/{i}/runs'),('POST','/items/{i}/runs')]]
+            routes += [('GET','/api/source-options'),('GET','/api/sources'),('POST','/api/sources'),('DELETE','/api/sources/{i}'),
+                       ('GET','/api/sources/{i}/browse'),('GET','/api/sources/{i}/content')]
         assert len(routes)>=(64 if group=='projects' else 35)
     if group=='inbox-read':
         routes += [('GET','/api/inbox/rules'),('GET','/api/inbox/rules/{id}'),('POST','/api/inbox/rules'),('GET','/api/inbox/rule-templates'),

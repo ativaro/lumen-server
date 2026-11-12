@@ -28,6 +28,7 @@ NATIVE_CODE_CONTENT = ("/api/code-library/content/catalog", "/api/code-library/c
 NATIVE_CODE_CONTENT_PATHS = re.compile(
     r"/api/files/[^/]+/marks(/[^/]+)?|/api/notes/(trash|[^/]+/versions(/[^/]+)?|[^/]+/restore)"
     r"|/bridge/memory-learning(/[^/]+)?|/api/project-collections/[^/]+/source-preview"
+    r"|/(api|bridge)/project-collections(/.*)?|/api/projects/.+|/bridge/projects(/.*)?|/api/sources(/.*)?|/api/source-options"
 )
 
 
