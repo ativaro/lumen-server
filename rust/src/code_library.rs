@@ -228,6 +228,27 @@ impl Route {
     }
 }
 
+/// The Inbox app keeps Python's `inbox_rules.CODE_ROUTES` block runs, previews and proposals.
+fn inbox_blocks(method: &Method, uri: &Uri) -> bool {
+    let Some(path) = uri.path().strip_prefix("/api/code-library/") else {
+        return false;
+    };
+    let parts = path.split('/').collect::<Vec<_>>();
+    match *method {
+        Method::GET => matches!(
+            parts.as_slice(),
+            [_, "block-runs"] | ["block-proposal", _] | [_, "block-proposal", _]
+        ),
+        Method::POST => matches!(
+            parts.as_slice(),
+            ["block-proposal"]
+                | [_, "block-proposal" | "block-preview" | "block-runs"]
+                | [_, "block-runs", _]
+        ),
+        _ => false,
+    }
+}
+
 const APP_DENIED: ApiError = ApiError(
     StatusCode::FORBIDDEN,
     "Dieser Zugriff ist für die Lumen-App-Sitzung nicht freigegeben.",
@@ -319,7 +340,14 @@ pub(crate) async fn begin(
         }
         Device::Desktop { id, app } => {
             let (id, inbox) = (*id, app == "inbox");
-            if !route.desktop(app) {
+            if !route.desktop(app)
+                && !(inbox
+                    && matches!(
+                        route,
+                        Route::Runs | Route::PlanCreate | Route::PlanRead | Route::EntryProposal
+                    )
+                    && inbox_blocks(method, uri))
+            {
                 return Err(APP_DENIED);
             }
             let csrf = tx.session.csrf.clone();
