@@ -36,6 +36,5 @@ registration and does not provide background file synchronization.
 
 See [photo validators](mobile-photo-cache.md). Downloads reuse the existing
 authenticated Range/If-Range endpoint; this change adds no public file URLs,
-dependencies or database migration. Internal `workspace_id`/`workspaces` SQL in
-`server/mobile_events.py` remains legacy storage/RLS compatibility, not a product
-workspace selector. Account ownership and resource permissions remain unchanged.
+dependencies or database migration. Account ownership (`data_owner`) and
+resource permissions remain unchanged.

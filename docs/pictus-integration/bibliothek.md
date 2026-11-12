@@ -111,7 +111,7 @@ abgebaut. Bei Rückkehr werden die bisher besuchten Seiten und das gewählte Fot
 frisch über die autorisierten APIs geladen, bevor die Position zurückgesetzt
 wird. Kein dauerhaft gespeicherter Fotocache, keine zusätzlichen Abhängigkeiten.
 
-Konto-, Arbeitsraumwechsel und Abmeldung verwerfen diesen Rückkehrzustand.
+Kontowechsel und Abmeldung verwerfen diesen Rückkehrzustand.
 Ein neuer direkter Fotoaufruf hat Vorrang. Formulare, Mehrfachauswahl und
 entsperrte Ordnerschlüssel werden nicht wiederhergestellt. Bei weniger Fotos
 wird die Scrollposition an die verbleibende Länge angepasst. Nach Browser-

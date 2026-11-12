@@ -29,8 +29,8 @@ Eigener Git-Worktree; bestehende Quellen und persönliche Geräte bleiben erhalt
 Animation/mehrseitige Bilddateien erhalten eine Standbildvorschau des ersten
 bzw. primären Bildes. RAW-Vorschauen ersetzen keine verlustfreie Entwicklung.
 Nicht jeder Kamera-/Videocodec ist durch die Dateiendung allein garantiert.
-Keine neue globale Arbeitsraum-Auswahl; bestehende technische ACL-Zuordnungen
-und Originaldateiversionen bleiben erhalten.
+Keine globale Bereichsauswahl; Besitz, Rechte und Originaldateiversionen bleiben
+erhalten.
 
 ## Fortschritt
 

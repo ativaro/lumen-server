@@ -17,8 +17,8 @@ Bibliothek nicht auf ganz Drive. Der persönliche gesperrte Ordner bleibt getren
 - `GET /api/photos/settings` liefert `libraries`, `can_create`, `enabled` und
   `available`; mit `?library_id=<uuid>` eine konkret berechtigte Bibliothek.
 - `PUT /api/photos/settings` erhält `library_id` (bei Neuanlage `null`),
-  `enabled`, `folder_id` und die zuletzt gelesene `revision`. Ein alter
-  `workspace`-Parameter ist kein aktueller Bedien- oder Schreibvertrag.
+  `enabled`, `folder_id` und die zuletzt gelesene `revision`. Unbekannte
+  Parameter wählen kein Ziel.
 - Aktivieren benötigt einen gültigen Ordner. Fehlendes Verwaltungsrecht,
   eine inzwischen geänderte Revision und ein fremder/ungültiger Ordner werden
   abgewiesen. Neue Uploads und Imports prüfen das Ziel erneut vor dem Schreiben.

@@ -32,7 +32,7 @@ Kein Secret-Feld im lesenden API-/MCP-Schema und keine Anfragekörper in Logs.
 - Geräte erhalten eine eigene, standardmäßig ausgeschaltete Fähigkeit
   „Dienstzugänge“. Bestehende Verbindungen bekommen sie nicht automatisch.
 
-Abnahmefälle vor Nutzung echter Token: fremder Benutzer/Workspace, geänderte
+Abnahmefälle vor Nutzung echter Token: fremder Benutzer/fremdes Projekt, geänderte
 Revision, Widerruf, Neustart/Unlock, konkurrierende Bestätigung, Redirect,
 DNS-Rebinding/Metadatenziel, ungültiges Zertifikat, Secret-Echo, Größenlimit und
 Transportabbruch. Tests verwenden nur synthetische Zugangswerte und lokale

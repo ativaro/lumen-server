@@ -25,7 +25,7 @@ Keine Laufzeitdownloads. OCR-Modelle und die Bildbearbeitungsmodelle sind unabh�
 ## Nachweise
 
 - 24 Backendtests: echte Texterkennung, manuelle Korrektur, Zeit/Quelle, KI-Sperre,
-  Idempotenz, fremder Arbeitsraum, Widerruf vor Veröffentlichung, Import/Aufträge.
+  Idempotenz, fremdes Konto, Widerruf vor Veröffentlichung, Import/Aufträge.
 - Container ohne Netzwerk, 1 GiB/2 CPUs/read-only: deutsches und englisches
   synthetisches Dokument in 0,26 Sekunden erkannt.
 - Go-Ausgabe einschließlich EXIF-orientierter OCR-Datei und unveränderter Quelle.
