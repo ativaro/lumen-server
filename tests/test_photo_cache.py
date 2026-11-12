@@ -7,7 +7,6 @@ from uuid import uuid4
 
 import pytest
 
-from server import photos
 from server.db import connection
 from test_auth import account
 from test_mobile_scopes import paired_mobile
@@ -26,26 +25,6 @@ def prepared(client, user):
     with connection() as db:
         seed_previews(db, task, {"metadata": {"width": 16, "height": 12}, "images": dict(thumbnail=payload, preview=payload)})
     return source, payload, '"' + hashlib.sha256(payload).hexdigest() + '"'
-
-
-def test_private_photo_validator_saves_body_and_does_not_open_storage(monkeypatch, tmp_path):
-    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
-    owner, user = account()
-    assert owner.get("/api/me").headers["cache-control"] == "no-store"
-    source, content, etag = prepared(owner, user)
-    for kind in ("thumbnail", "preview"):
-        path = f"/api/photos/{source['id']}/{kind}"
-        initial = owner.get(path)
-        assert initial.status_code == 200 and initial.content == content
-        assert initial.headers["etag"] == etag
-        assert initial.headers["cache-control"] == "private, no-store"
-        assert initial.headers["vary"] == "Cookie"
-        with monkeypatch.context() as patch:
-            patch.setattr(photos, "_download", lambda *a, **k: pytest.fail("304 opened object storage"))
-            cached = owner.get(path, headers={"If-None-Match": etag})
-        assert cached.status_code == 304 and cached.content == b""
-        assert cached.headers["etag"] == etag
-        assert owner.get(path, headers={"If-None-Match": '"' + "0" * 64 + '"'}).content == content
 
 
 def test_cached_photo_validator_cannot_escape_account_or_current_original(monkeypatch, tmp_path):

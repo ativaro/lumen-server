@@ -1,8 +1,17 @@
+import os
+from pathlib import Path
 import hashlib
 from uuid import uuid4
 from test_auth import account
 from test_project_sync import paired
 from server.db import connection
+
+
+def stage(key):
+    """The native owner's stage path below LUMEN_DATA, for direct byte checks."""
+    root = Path(os.getenv("LUMEN_DATA", ".runtime/data")) / "drive-uploads"
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return root / str(key)
 
 
 def test_resumable_large_encrypted_upload_and_ranges(isolated_database, tmp_path, monkeypatch):
@@ -87,7 +96,6 @@ def test_upload_cancel_quota_checksum_and_empty(isolated_database, tmp_path, mon
 
 
 def test_busy_session_web_csrf_and_crash_cleanup(isolated_database, tmp_path, monkeypatch):
-    from server import drive_uploads
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
@@ -102,28 +110,24 @@ def test_busy_session_web_csrf_and_crash_cleanup(isolated_database, tmp_path, mo
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,1))", (key,))
         assert owner.post("/api/drive/uploads/" + key + "/finish").status_code == 409
     assert client.get("/bridge/drive/uploads/" + key).status_code == 404
-    # Finalization must never allocate a second whole-file temporary copy.
-    monkeypatch.setattr(
-        "server.files.tempfile.TemporaryFile",
-        lambda *a, **k: (_ for _ in ()).throw(AssertionError("temporary copy")),
-    )
     saved = owner.post("/api/drive/uploads/" + key + "/finish")
     assert saved.status_code == 200, saved.text
-    stage = drive_uploads.stage(key)
-    stage.write_bytes(b"left behind after commit")
+    staged = stage(key)
+    staged.write_bytes(b"left behind after commit")
     assert owner.post("/api/drive/uploads/" + key + "/finish").status_code == 200
-    assert not stage.exists()
-    stage.write_bytes(b"left behind after crash")
-    orphan = drive_uploads.stage(uuid4())
+    assert not staged.exists()
+    staged.write_bytes(b"left behind after crash")
+    orphan = stage(uuid4())
     orphan.write_bytes(b"orphan")
-    drive_uploads.reconcile()
-    assert not stage.exists() and not orphan.exists()
+    # The native owner reconciles completed and orphan stages before each new transfer.
+    assert owner.post("/api/drive/uploads/" + str(uuid4()), json=body).status_code == 200
+    assert not staged.exists() and not orphan.exists()
     csrf = owner.headers.pop("X-Lumen-CSRF")
     assert owner.post("/api/drive/uploads/" + str(uuid4()), json=body).status_code == 403
     owner.headers["X-Lumen-CSRF"] = csrf
     pending = client.post("/bridge/drive/uploads/" + str(uuid4()), json={**body, "size": 4}).json()
     with connection() as db:
         db.execute("UPDATE devices SET revoked=true WHERE user_id=%s", (user["id"],))
-    drive_uploads.reconcile()
+    assert owner.post("/api/drive/uploads/" + str(uuid4()), json=body).status_code == 200
     with connection() as db:
         assert db.execute("SELECT 1 FROM drive_uploads WHERE id=%s", (pending["id"],)).fetchone() is None

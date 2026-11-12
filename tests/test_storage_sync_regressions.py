@@ -8,7 +8,6 @@ from contextlib import contextmanager
 import hashlib
 import io
 import os
-from pathlib import Path
 import tempfile
 import threading
 from types import SimpleNamespace
@@ -21,7 +20,7 @@ from psycopg.pq import TransactionStatus
 from psycopg.sql import Composable
 from fastapi.responses import JSONResponse
 from starlette.datastructures import UploadFile
-from server import app, drive_uploads, files, note_sync, storage
+from server import app, files, note_sync, storage
 from server.data_ownership import DataOwner
 
 
@@ -93,105 +92,6 @@ class UploadBoundaries(unittest.IsolatedAsyncioTestCase):
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-
-
-class StageCapacity(unittest.TestCase):
-    def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory(prefix='lumen-stage-regression-')
-        self.addCleanup(self.temporary.cleanup)
-        self.env = patch.dict(os.environ, {
-            'HOME': self.temporary.name, 'LUMEN_DATA': self.temporary.name,
-            'LUMEN_EXTERNAL_CONTENT_ONLY': 'true',
-            'LUMEN_DRIVE_STAGE_BUDGET_BYTES': '1000',
-            'LUMEN_DRIVE_STAGE_RESERVE_BYTES': '200',
-            'LUMEN_DRIVE_STAGE_RESERVE_PERCENT': '10',
-        })
-        self.env.start()
-        self.addCleanup(self.env.stop)
-
-    def check(self, *, reserved=0, remaining=0, free=900, total=1000, extra=0, locked=True):
-        class DB:
-            def execute(self, sql, args=()):
-                value = {'ok': locked} if 'advisory' in sql else {'reserved': reserved, 'remaining': remaining}
-                return SimpleNamespace(fetchone=lambda: value)
-
-        with patch.object(drive_uploads.shutil, 'disk_usage', return_value=SimpleNamespace(free=free, total=total)):
-            drive_uploads.check_staging(DB(), extra)
-
-    def test_low_actual_space_rejected_before_creating_body(self):
-        with self.assertRaises(HTTPException) as raised:
-            self.check(free=201, extra=2)
-        self.assertEqual(raised.exception.status_code, 507)
-        self.assertEqual(list((Path(self.temporary.name) / 'drive-uploads').iterdir()), [])
-
-    def test_pending_uploads_of_other_users_share_budget(self):
-        with self.assertRaises(HTTPException) as raised:
-            self.check(reserved=800, remaining=300, extra=201)
-        self.assertEqual(raised.exception.status_code, 507)
-
-    def test_space_is_reserved_for_all_remaining_chunks(self):
-        with self.assertRaises(HTTPException) as raised:
-            self.check(reserved=900, remaining=701, extra=0)
-        self.assertEqual(raised.exception.status_code, 507)
-
-    def test_percentage_reserve_applies_on_actual_filesystem(self):
-        with self.assertRaises(HTTPException):
-            self.check(free=999, total=10000)
-
-    def test_existing_reservation_can_continue_and_cancellation_frees_budget(self):
-        self.check(reserved=1000, remaining=600, free=800)
-        self.check(reserved=0, remaining=0, free=800, extra=600)
-
-    def test_concurrent_admission_fails_closed(self):
-        with self.assertRaises(HTTPException) as raised:
-            self.check(locked=False)
-        self.assertEqual(raised.exception.status_code, 503)
-
-    def test_low_space_append_preserves_offset_and_resumes_without_data_loss(self):
-        key = uuid4()
-        row = {'id': key, 'completed': False, 'received': 0, 'size': 4}
-        stats = SimpleNamespace(free=201, total=1000)
-
-        class DB:
-            def execute(self, sql, args=()):
-                if 'advisory' in sql:
-                    value = {'ok': True}
-                elif sql.startswith('UPDATE'):
-                    row['received'] = args[0]
-                    value = row
-                else:
-                    value = {'reserved': 4, 'remaining': 4 - row['received']}
-                return SimpleNamespace(fetchone=lambda: value)
-
-        @contextmanager
-        def session(*args, **kwargs):
-            self.assertEqual(kwargs, {'hold_mobile_authority': True})
-            yield DB(), row
-
-        class Request:
-            def __init__(self, body):
-                self.body = body
-
-            async def stream(self):
-                yield self.body
-
-        with patch.object(drive_uploads, 'session', session), patch.object(drive_uploads.shutil, 'disk_usage', return_value=stats):
-            with self.assertRaises(HTTPException):
-                asyncio.run(drive_uploads.append(key, Request(b'ab'), 0, {}))
-            path = drive_uploads.stage(key)
-            self.assertFalse(path.exists())
-            self.assertEqual(row['received'], 0)
-            stats.free = 1000
-            asyncio.run(drive_uploads.append(key, Request(b'ab'), 0, {}))
-            stats.free = 201
-            with self.assertRaises(HTTPException):
-                asyncio.run(drive_uploads.append(key, Request(b'cd'), 2, {}))
-            self.assertEqual(row['received'], 2)
-            self.assertEqual(path.read_bytes(), b'ab')
-            stats.free = 1000
-            asyncio.run(drive_uploads.append(key, Request(b'cd'), 2, {}))
-            self.assertEqual(path.read_bytes(), b'abcd')
-            self.assertEqual(row['received'], 4)
 
 
 class UploadJournal(unittest.IsolatedAsyncioTestCase):

@@ -79,8 +79,9 @@ def test_restore_obeys_quota_before_temporary_copy(destination,request,monkeypat
         db.execute("UPDATE storage_targets SET reserve_bytes=0,reserve_percent=0 WHERE id='local-data'")
     first = owner.post('/api/files',files={'file':('Quota.txt',b'original')}).json()
     current = owner.post('/api/files',data={'replaces':first['id']},files={'file':('Quota.txt',b'changed')}).json()
-    monkeypatch.setenv('LUMEN_USER_QUOTA_BYTES','15')
     rust = request.getfixturevalue('rust_server')
+    rust.rust_env['LUMEN_USER_QUOTA_BYTES'] = '15'
+    rust.rust_restart()
     response = rust.post('/api/files/'+first['id']+'/restore',headers=auth(owner),params={'replaces':current['id']})
     assert response.status_code == 413, response.text
     assert owner.get('/api/files/'+current['id']).json()['current']

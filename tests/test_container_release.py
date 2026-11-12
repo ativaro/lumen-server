@@ -82,7 +82,7 @@ def test_native_backend_package_resolves_with_private_shared_scratch(tmp_path,mo
 
 
 @pytest.mark.skipif(not __import__('os').getenv('LUMEN_CADDY_TEST_IMAGE'),reason='Explicit pinned gateway image required')
-@pytest.mark.parametrize("group", ["projects", "conversations", "inbox-read", "contacts-tasks", "code-library"])
+@pytest.mark.parametrize("group", ["projects", "conversations", "inbox-read", "contacts-tasks", "code-library", "drive-photos"])
 def test_native_routes_reach_gateway(tmp_path, group):
     import asyncio
     import os
@@ -121,6 +121,43 @@ def test_native_routes_reach_gateway(tmp_path, group):
                 ('POST','/api/code-library/{id}/block-proposal'),('GET','/api/code-library/{id}/block-proposal/{task}'),
                 ('POST','/api/code-library/{id}/block-preview'),('GET','/api/code-library/{id}/block-runs'),
                 ('POST','/api/code-library/{id}/block-runs'),('POST','/api/code-library/{id}/block-runs/{run}')]
+    elif group=='drive-photos':
+        # drive-photos: Python Drive, Files and Photos handlers retired; the gateway sends these to the native owner.
+        routes=[tuple(item.split(' ')) for item in [
+                'DELETE /api/drive/shares/{kind}/{identity}/{share}','DELETE /api/drive/uploads/{key}',
+                'DELETE /api/photos/albums/{identity}','DELETE /bridge/drive/uploads/{key}','GET /api/drive/browse',
+                'GET /api/drive/inventory','GET /api/drive/shares/{kind}/{identity}','GET /api/drive/uploads/{key}',
+                'GET /api/file-destinations','GET /api/file-folders','GET /api/files','GET /api/files-storage','GET /api/files/{identity}',
+                'GET /api/files/{identity}/access','GET /api/files/{identity}/activity','GET /api/files/{identity}/content',
+                'GET /api/files/{identity}/versions','GET /api/photos','GET /api/photos/albums','GET /api/photos/albums/{identity}',
+                'GET /api/photos/collections','GET /api/photos/comparisons','GET /api/photos/discover','GET /api/photos/discover/people',
+                'GET /api/photos/discover/photo/{identity}','GET /api/photos/duplicates','GET /api/photos/editing',
+                'GET /api/photos/formats','GET /api/photos/imports','GET /api/photos/imports/{identity}','GET /api/photos/locked',
+                'GET /api/photos/locked/assets','GET /api/photos/locked/assets/{identity}/content',
+                'GET /api/photos/locked/assets/{identity}/header','GET /api/photos/places','GET /api/photos/series',
+                'GET /api/photos/settings','GET /api/photos/text-recognition','GET /api/photos/thumbnails','GET /api/photos/timeline',
+                'GET /api/photos/{identity}','GET /api/photos/{identity}/labels','GET /api/photos/{identity}/similar',
+                'GET /api/photos/{identity}/text','GET /api/photos/{identity}/variants','GET /api/photos/{identity}/{kind}',
+                'GET /bridge/drive/changes','GET /bridge/drive/files/{identity}/content','GET /bridge/drive/inventory',
+                'GET /bridge/drive/search','GET /bridge/drive/uploads/{key}','PATCH /api/file-folders/{identity}',
+                'PATCH /api/files/{identity}','PATCH /api/photos/albums/{identity}','PATCH /api/photos/discover/faces/{identity}',
+                'PATCH /api/photos/discover/people/{identity}','PATCH /api/photos/locked','PATCH /api/photos/locked/assets/{identity}',
+                'POST /api/drive/shares/{kind}/{identity}','POST /api/drive/uploads/{key}/finish','POST /api/drive/uploads/{request_id}',
+                'POST /api/file-folders','POST /api/files','POST /api/files/{identity}/copy','POST /api/files/{identity}/restore',
+                'POST /api/files/{identity}/save','POST /api/photos/albums','POST /api/photos/comparisons',
+                'POST /api/photos/discover/analyze/{identity}','POST /api/photos/discover/people/{identity}/merge',
+                'POST /api/photos/imports','POST /api/photos/imports/{identity}/start','POST /api/photos/locked',
+                'POST /api/photos/locked/assets/{identity}/move-in','POST /api/photos/locked/assets/{identity}/move-out',
+                'POST /api/photos/organize','POST /api/photos/text/{task_id}/note','POST /api/photos/{identity}/prepare',
+                'POST /api/photos/{identity}/process','POST /api/photos/{identity}/text','POST /api/photos/{identity}/variants',
+                'POST /bridge/drive/documents/read','POST /bridge/drive/files/{identity}','POST /bridge/drive/folders',
+                'POST /bridge/drive/folders/{identity}','POST /bridge/drive/upload','POST /bridge/drive/uploads/{key}/finish',
+                'POST /bridge/drive/uploads/{request_id}','PUT /api/drive/uploads/{key}','PUT /api/files/{identity}/favorite',
+                'PUT /api/photos/albums/{identity}/items','PUT /api/photos/discover/faces/{identity}/visibility',
+                'PUT /api/photos/discover/photo/{identity}/categories','PUT /api/photos/locked/assets/{identity}',
+                'PUT /api/photos/locked/deposit','PUT /api/photos/settings','PUT /api/photos/{identity}/labels',
+                'PUT /bridge/drive/uploads/{key}']]
+        assert len(routes)==98
     else:
         if group=='projects':
             # Retired Python registrations no longer appear in the inventory; the gateway still owns them.
@@ -165,6 +202,14 @@ def test_native_routes_reach_gateway(tmp_path, group):
                     assert client.request(method,path).text=='native',(method,path)
                 for method,path,expected in [('GET','/api/services/mcp','native'),('POST','/api/services/mcp','python'),('POST','/api/internal/source-proposal','native'),('POST','/api/services/mcp/'+str(uuid4())+'/oauth','native'),('GET','/api/status','python'),('GET','/api/tasks/'+str(uuid4())+'/proposals','native'),('GET','/api/tasks/'+str(uuid4())+'/tools','python'),('POST','/api/inbox/targets','python'),('GET','/api/inbox/accounts/'+str(uuid4())+'/contacts','native'),('POST','/api/inbox/drafts','native')]:
                     assert client.request(method,path).text==expected,(method,path)
+                if group=='drive-photos':
+                    # Historical binding and Mobile upload migrations keep their Python owner.
+                    for method,path in [('GET','/bridge/drive/migrations/{id}'),('POST','/bridge/drive/migrations/{id}'),
+                                        ('DELETE','/bridge/drive/migrations/{id}'),('POST','/bridge/drive/migrations/preview'),
+                                        ('POST','/bridge/drive/migrations/uploads/{id}/resume'),('POST','/api/drive/uploads/{id}/review'),
+                                        ('POST','/api/drive/uploads/{id}/adopt'),('GET','/api/files/{id}/marks'),('GET','/api/drive/documents/status')]:
+                        path=re.sub(r'\{[^}]+\}',str(uuid4()),path)
+                        assert client.request(method,path).text=='python',(method,path)
                 if group=='code-library':
                     for method,path in [('GET','/api/code-library/event-catalog'),('GET','/api/code-library/event-sources'),
                                         ('POST','/api/code-library/{id}/runtime/turns'),('GET','/api/code-library/{id}/runtime/info'),

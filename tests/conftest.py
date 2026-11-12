@@ -41,6 +41,10 @@ def native_presence_routes(monkeypatch, request):
     inbox_rules = re.compile(r"/api/inbox/(rules(/[^/]+)?|rule-templates|task-templates|task-automations|tasks/[^/]+/automation)")
     projects = re.compile(r"/api/project-collections/[^/]+/tasks(/.*)?")
     services = re.compile(r"^/api/services(/origins|/calls(/[a-fA-F0-9-]+/(approve|decline))?|/[a-fA-F0-9-]+(/unlock|/calls)?)?$")
+    # drive-photos: the exact gateway method/path sets for native Drive, Files and Photos.
+    gateway = (Path(__file__).parents[1] / "deploy/Caddyfile").read_text()
+    drive_photos = {match[1].upper(): re.compile(match[2]) for match in re.finditer(
+        r"@native_drive_photos_(\w+) \{\n  method \w+\n  path_regexp \S+ (\S+)", gateway)}
 
     def route(client, method, url, **kwargs):
         nonlocal native
@@ -54,6 +58,7 @@ def native_presence_routes(monkeypatch, request):
             or inbox_rules.fullmatch(path)
             or projects.fullmatch(path) and method.upper() != "OPTIONS"
             or method.upper() in code and code[method.upper()].fullmatch(path)
+            or method.upper() in drive_photos and drive_photos[method.upper()].fullmatch(path)
         )
         if not native_path:
             return original(client, method, url, **kwargs)
@@ -64,11 +69,21 @@ def native_presence_routes(monkeypatch, request):
                 monkeypatch.setenv("LUMEN_READER_PYTHON", os.getenv("LUMEN_READER_PYTHON", str(Path(sys.prefix) / "bin/python")))
                 monkeypatch.setenv("LUMEN_READER_WORKER", os.getenv("LUMEN_READER_WORKER", str(Path(__file__).resolve().parents[1] / "server/resource_portion_worker.py")))
                 native = request.getfixturevalue("rust_server")
+            # drive-photos: like the deployed pair, the native process follows later API configuration changes.
+            own = ("LUMEN_DATABASE_URL", "LUMEN_RUST_LISTEN", "LUMEN_ORIGIN", "LUMEN_VAULT_CONNECTOR_URL")
+            current = {key: value for key, value in os.environ.items() if key.startswith("LUMEN_") and key not in own}
+            seen = getattr(native, "api_env", current)
+            if current != seen:
+                for key in seen.keys() - current.keys():
+                    native.rust_env.pop(key, None)
+                native.rust_env.update({key: value for key, value in current.items() if seen.get(key) != value})
+                native.rust_restart()
+            native.api_env = current
         headers = httpx.Headers(client.headers)
         if cookie := client.cookies.get("lumen_session"):
             headers["Cookie"] = "lumen_session=" + cookie
         headers.update(kwargs.get("headers") or {})
-        return native.request(method, str(url), headers=headers, **{
+        return native.request(method, str(url), headers=headers, timeout=60, **{
             key: kwargs[key] for key in ("params", "content", "data", "files", "json")
             if kwargs.get(key) is not None
         })

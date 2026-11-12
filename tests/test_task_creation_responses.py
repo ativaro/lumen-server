@@ -8,41 +8,23 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from server import jobs
 from server.app import app
-from server.content import personal_owner
 from server.db import connection
 from test_auth import account
 from test_desktop_app_session import paired
 from test_desktop_app_tasks import environment as environment
 from test_desktop_compose_pause import principal, wait_blocked
 from test_mobile_login import phone, start
-from test_photo_import import scan, source as source
 from test_photos import upload
 
 
-@pytest.fixture(params=['task', 'analyze', 'edit', 'ocr', 'process', 'import'])
-def creation(request, monkeypatch, tmp_path):
+# Photo task creation is native (R09); its creation/response contracts live in tests/test_rust_photos.py.
+@pytest.fixture
+def creation(monkeypatch, tmp_path):
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
-    monkeypatch.setattr('server.photos.ready', lambda: True)
-    monkeypatch.setattr('server.photo_analysis.ready', lambda: True)
-    monkeypatch.setattr('server.photo_ocr.ready', lambda: True)
-    if request.param == 'import':
-        inputs = request.getfixturevalue('source')
-        manifest = scan(inputs)
-        return inputs[0], principal(inputs[0]), '/api/photos/imports/' + manifest['id'] + '/start', {'request_id': str(uuid4())}
     client, user = account()
-    if request.param == 'task':
-        return client, principal(client), '/api/tasks', {
-            'kind': 'summary', 'prompt': 'Synthetic creation 世界', 'idempotency_key': str(uuid4()),
-        }
-    photo = upload(client, user['data_owner'])
-    routes = {'analyze': '/api/photos/discover/analyze/' + photo['id'],
-              'edit': '/api/photos/' + photo['id'] + '/variants',
-              'ocr': '/api/photos/' + photo['id'] + '/text',
-              'process': '/api/photos/' + photo['id'] + '/process'}
-    body = {'request_id': str(uuid4())}
-    if request.param == 'edit':
-        body['recipe'] = {'rotation': 1}
-    return client, principal(client), routes[request.param], body
+    return client, principal(client), '/api/tasks', {
+        'kind': 'summary', 'prompt': 'Synthetic creation 世界', 'idempotency_key': str(uuid4()),
+    }
 
 
 def snapshot():
@@ -207,16 +189,7 @@ def test_task_request_conflict_remains_409(creation):
     client, actor, path, body = creation
     first = client.post(path, json=body)
     assert first.status_code == 200, first.text
-    if path == '/api/tasks':
-        body = {**body, 'prompt': 'Different'}
-    elif path.startswith('/api/photos/imports/'):
-        manifest = client.get(path.removesuffix('/start')).json()
-        other = client.post('/api/photos/imports', json={'source_id': manifest['source_id']})
-        other.raise_for_status()
-        path = path.replace(manifest['id'], other.json()['id'])
-    else:
-        other = upload(client, personal_owner(actor), 'Other.png')
-        path = path.replace(first.json()['media_file'], other['id'])
+    body = {**body, 'prompt': 'Different'}
     before = snapshot()
     response = client.post(path, json=body)
     assert response.status_code == 409, response.text
@@ -233,8 +206,7 @@ def test_creation_keeps_the_shared_queue_limit(creation, monkeypatch):
 
 
 @pytest.mark.parametrize('kind', ['photo_process', 'photo_analyze', 'photo_ocr'])
-@pytest.mark.parametrize('expire', [False, True])
-def test_existing_active_photo_producer_is_reused_without_mutation(monkeypatch, tmp_path, kind, expire):
+def test_existing_active_photo_producer_is_reused_without_mutation(monkeypatch, tmp_path, kind):
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     monkeypatch.setattr('server.photos.ready', lambda: True)
     monkeypatch.setattr('server.photo_analysis.ready', lambda: True)
@@ -244,18 +216,13 @@ def test_existing_active_photo_producer_is_reused_without_mutation(monkeypatch, 
     task = jobs.submit(jobs.NewTask(data_owner=user['data_owner'], kind=kind,
                        media_file=photo['id'], prompt='Existing preview', idempotency_key=str(uuid4())), principal(client))
     before = snapshot()
-    if expire:
-        inserted, built = expires_during_response(monkeypatch, client, 'payload')
     response = client.post('/api/photos/' + photo['id'] + '/process', json={'request_id': str(uuid4())})
-    if expire:
-        assert response.status_code == 403 and not inserted and built, response.text
-    else:
-        assert response.status_code == 200 and response.json()['id'] == str(task['id']), response.text
+    assert response.status_code == 200 and response.json()['id'] == str(task['id']), response.text
     assert snapshot() == before
 
 
 @pytest.mark.parametrize('areas', [['photos'], ['photos', 'tasks']])
-def test_mobile_photo_processing_requires_selected_scope(creation, areas):
+def test_mobile_photo_scope_does_not_create_browser_tasks(creation, areas):
     owner, actor, path, payload = creation
     ticket, body = start(owner)
     mobile = phone()
@@ -269,15 +236,8 @@ def test_mobile_photo_processing_requires_selected_scope(creation, areas):
     owner.put(grant, json={'areas': areas, 'revision': owner.get(grant).json()['revision']}).raise_for_status()
     before = snapshot()
     result = mobile.post(path, json=payload)
-    if path.startswith('/api/photos/') and '/imports/' not in path and 'tasks' in areas:
-        assert result.status_code == 200, result.text
-        after = snapshot()
-        assert len(after['tasks']) == len(before['tasks']) + 1
-        assert len(after['outbox']) == len(before['outbox']) + 1
-        assert mobile.get('/api/tasks/' + result.json()['id']).status_code == 200
-    else:
-        assert result.status_code == 403, result.text
-        assert snapshot() == before
+    assert result.status_code == 403, result.text
+    assert snapshot() == before
 
 
 def test_bearer_alone_does_not_authenticate_browser_creation_routes(creation):

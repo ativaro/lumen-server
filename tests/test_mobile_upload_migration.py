@@ -1,17 +1,17 @@
 """A current Mobile confirmation resumes one existing stage without redirecting it."""
 import hashlib
 import json
-from uuid import UUID,uuid4,uuid5
+from uuid import uuid4,uuid5
 from pathlib import Path
 import pytest
 from psycopg.types.json import Jsonb
-from server import drive_uploads
 from server.data_ownership import DataOwner
 from server.db import close_pool, connection, migrate as migrate_current
-from test_mobile_drive_uploads import upload_mobile
 from test_mobile_panorama import grants
-from test_mobile_scopes import mobile_storage
-from test_ownership_migrations import legacy_database
+from test_drive_uploads import stage as upload_stage
+from test_ownership_migrations import legacy_database as legacy_database
+from test_mobile_drive_uploads import upload_mobile as upload_mobile
+from test_mobile_scopes import mobile_storage as mobile_storage
 
 
 @pytest.fixture
@@ -24,7 +24,7 @@ def old_upload(upload_mobile):
     with connection() as db:
         db.execute('''INSERT INTO drive_uploads(id,user_id,device_id,data_owner,size,received,metadata)
             VALUES(%s,%s,%s,%s,%s,4,%s)''',(key,user['id'],user['id'],DataOwner(user['id']),len(payload),Jsonb(metadata)))
-    drive_uploads.stage(key).write_bytes(payload[:4])
+    upload_stage(key).write_bytes(payload[:4])
     return dict(owner=owner,user=user,mobile=mobile,device=device,request=request,key=key,payload=payload,expected=expected,metadata=metadata)
 
 
@@ -68,7 +68,7 @@ def test_preview_confirmation_is_bound_to_stage_metadata_device_and_session(old_
         elif change=='grant':db.execute('UPDATE devices SET permissions_revision=permissions_revision+1 WHERE id=%s',(c['device'],))
         else:db.execute("UPDATE sessions SET expires=now()-interval '1 hour' WHERE csrf=%s",(c['mobile'].headers['X-Lumen-CSRF'],))
     assert approve(c,view).status_code in (401,403,409)
-    assert drive_uploads.stage(c['key']).read_bytes()==c['payload'][:4]
+    assert upload_stage(c['key']).read_bytes()==c['payload'][:4]
 
 
 def test_current_grant_revocation_after_approval_blocks_chunk_and_finish(old_upload):
@@ -77,7 +77,7 @@ def test_current_grant_revocation_after_approval_blocks_chunk_and_finish(old_upl
     key='/api/drive/uploads/'+str(c['key'])
     assert c['mobile'].put(key,params={'offset':4},content=c['payload'][4:]).status_code==403
     assert c['mobile'].post(key+'/finish').status_code==403
-    assert drive_uploads.stage(c['key']).read_bytes()==c['payload'][:4]
+    assert upload_stage(c['key']).read_bytes()==c['payload'][:4]
 
 
 def complete(c):
@@ -111,7 +111,6 @@ def test_uncertain_old_completed_reply_returns_exact_original_file_without_rewri
 @pytest.mark.parametrize('change',['metadata','bytes'])
 def test_original_completed_file_or_bytes_change_invalidates_confirmation(old_upload,change):
     import os
-    from pathlib import Path
     c=old_upload;complete(c);view=preview(c)
     if change=='metadata':
         with connection() as db:db.execute("UPDATE files SET name='changed.txt' WHERE id=%s",(c['key'],))
@@ -123,29 +122,6 @@ def test_original_completed_file_or_bytes_change_invalidates_confirmation(old_up
     with connection() as db:assert db.execute('SELECT count(*) n FROM files').fetchone()['n']==1
 
 
-@pytest.mark.parametrize('change',['revision','session','receipt'])
-def test_late_publication_fence_blocks_changed_authority_or_receipt(old_upload,monkeypatch,change):
-    from server import files
-    c=old_upload;assert approve(c,preview(c)).status_code==200
-    key='/api/drive/uploads/'+str(c['key'])
-    assert c['mobile'].put(key,params={'offset':4},content=c['payload'][4:]).status_code==200
-    actual=files.event;changed=[]
-    def revoke(db,*args,**kwargs):
-        actual(db,*args,**kwargs)
-        db.execute('RESET ROLE')
-        if change=='revision':db.execute('UPDATE devices SET permissions_revision=permissions_revision+1 WHERE id=%s',(c['device'],))
-        elif change=='session':db.execute("UPDATE sessions SET expires=clock_timestamp()-interval '1 second' WHERE csrf=%s",(c['mobile'].headers['X-Lumen-CSRF'],))
-        else:db.execute("UPDATE drive_binding_receipts SET result='{}' WHERE user_id=%s",(c['user']['id'],))
-        db.execute('SET LOCAL ROLE lumen_app');changed.append(True)
-    monkeypatch.setattr(files,'event',revoke)
-    result=c['mobile'].post(key+'/finish')
-    assert changed and result.status_code in (403,409),result.text
-    with connection() as db:
-        assert db.execute('SELECT count(*) n FROM files').fetchone()['n']==0
-        assert not db.execute('SELECT completed FROM drive_uploads WHERE id=%s',(c['key'],)).fetchone()['completed']
-    assert drive_uploads.stage(c['key']).read_bytes()==c['payload']
-
-
 def test_missing_or_foreign_stage_cannot_start_a_replacement_or_select_old_owner(old_upload):
     from test_mobile_scopes import paired_mobile
     c=old_upload
@@ -154,7 +130,7 @@ def test_missing_or_foreign_stage_cannot_start_a_replacement_or_select_old_owner
     assert c['mobile'].post(route(c,'review'),json={**c['expected'],'workspace':str(uuid4())}).status_code==422
     with connection() as db:db.execute('DELETE FROM drive_uploads WHERE id=%s',(c['key'],))
     assert c['mobile'].post(route(c,'review'),json=c['expected']).status_code==409
-    assert drive_uploads.stage(c['key']).read_bytes()==c['payload'][:4]
+    assert upload_stage(c['key']).read_bytes()==c['payload'][:4]
     with connection() as db:assert db.execute('SELECT count(*) n FROM drive_uploads').fetchone()['n']==0
 
 
@@ -217,30 +193,6 @@ def test_ordinary_old_mobile_stage_without_transport_workspace_key_resumes_same_
     assert c['mobile'].put(key,params={'offset':4},content=c['payload'][4:]).status_code==200
     result=c['mobile'].post(key+'/finish');assert result.status_code==200,result.text
     assert result.json()['id']==str(c['key'])
-
-
-@pytest.mark.parametrize('change',['revision','session','receipt'])
-def test_chunk_holds_current_mobile_authority_through_fsync_and_stage_commit(old_upload,monkeypatch,change):
-    from psycopg.errors import LockNotAvailable
-    c=old_upload;assert approve(c,preview(c)).status_code==200
-    original=drive_uploads.check_staging;held=[]
-    def mutate(db):
-        if change=='revision':db.execute('UPDATE devices SET permissions_revision=permissions_revision+1 WHERE id=%s',(c['device'],))
-        elif change=='session':db.execute("UPDATE sessions SET expires=clock_timestamp()-interval '1 second' WHERE csrf=%s",(c['mobile'].headers['X-Lumen-CSRF'],))
-        else:db.execute("UPDATE drive_binding_receipts SET result='{}' WHERE user_id=%s",(c['user']['id'],))
-    def check(db,*args):
-        with pytest.raises(LockNotAvailable),connection() as contender:
-            contender.execute("SET LOCAL lock_timeout='50ms'")
-            mutate(contender)
-        held.append(True);return original(db,*args)
-    monkeypatch.setattr(drive_uploads,'check_staging',check)
-    key='/api/drive/uploads/'+str(c['key'])
-    response=c['mobile'].put(key,params={'offset':4},content=c['payload'][4:])
-    assert held and response.status_code==200,response.text
-    assert drive_uploads.stage(c['key']).read_bytes()==c['payload']
-    with connection() as db:mutate(db)
-    assert c['mobile'].post(key+'/finish').status_code in (401,403,409)
-    with connection() as db:assert not db.execute('SELECT 1 FROM files WHERE id=%s',(c['key'],)).fetchone()
 
 
 def test_resume_requires_exact_confirmed_fingerprint_and_current_completed_snapshot(old_upload):

@@ -117,8 +117,6 @@ def test_share_management_rejects_forged_stale_and_machine_requests(monkeypatch,
 
 @pytest.mark.parametrize("role",["reader","editor"])
 def test_native_cursor_and_open_download_lose_revoked_access(monkeypatch, tmp_path, isolated_database, role):
-    import io
-    from server import files
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, who = account(); reader, recipient = account()
     desktop, _ = paired(reader, ["drive"])
@@ -127,14 +125,9 @@ def test_native_cursor_and_open_download_lose_revoked_access(monkeypatch, tmp_pa
     share = grant(owner,file,recipient,role=role)
     assert desktop.get("/bridge/drive/changes",params={"cursor":cursor}).status_code == 409
     assert desktop.get("/bridge/drive/inventory").json()["items"][0]["id"] == str(file["id"])
-    source = io.BytesIO(b"Shared content")
-    def revoke_after_open(identity):
-        assert identity == file["id"]
-        assert owner.delete(endpoint("file",file["id"])+"/"+share["id"],params={"revision":1}).status_code == 200
-        return source
-    monkeypatch.setattr(files,"open_content",revoke_after_open)
+    # Revocation during an open native stream is covered by the native download contracts.
+    assert owner.delete(endpoint("file",file["id"])+"/"+share["id"],params={"revision":1}).status_code == 200
     assert reader.get(f"/api/files/{file['id']}/content").status_code == 404
-    assert source.closed
     assert desktop.get("/bridge/drive/inventory").json()["items"] == []
 
 

@@ -1,6 +1,5 @@
 from photo_fixtures import private_owner
-from photo_fixtures import shared_library,revoke,project_folder,project_album
-from uuid import uuid4
+from photo_fixtures import shared_library,project_folder,project_album
 from test_auth import account
 from test_photos import png, start
 from server.db import connection
@@ -23,7 +22,6 @@ def settings(client, data_owner, **data):
     data.setdefault('revision',current.json()['revision'])
     if row:data['library_id']=str(row['id'])
     return client.put(route,json=data)
-
 
 
 def put(client, data_owner, name, **data):
@@ -78,28 +76,6 @@ def test_directory_scope_reader_and_settings_permissions(monkeypatch, tmp_path):
     assert owner.get('/api/photos', params=query).json()['items'] == []
     assert put(owner,space,'Disabled.png',photos='true',folder=root['id']).status_code==409
     assert owner.get('/api/files/' + inside['id'] + '/content').status_code == 200
-
-
-def test_upload_rechecks_directory_before_commit(monkeypatch, tmp_path):
-    from server.storage import Objects
-    monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
-    owner, user = account()
-    space = private_owner(user)
-    root = folder(owner, space, 'Pictures')
-    settings(owner, space, enabled=True, folder_id=root['id'])
-    original = Objects.put
-    def change(*args, **kwargs):
-        result = original(*args, **kwargs)
-        # The settings API serializes on the same upload lock. Commit an independent
-        # external configuration change here to exercise the later publication check.
-        with connection() as db:
-            assert db.execute('UPDATE photo_libraries SET enabled=false WHERE data_owner=%s',(space,)).rowcount==1
-        return result
-    monkeypatch.setattr(Objects, 'put', change)
-    r = put(owner, space, 'Late.png', photos='true')
-    assert r.status_code == 409, r.text
-    with connection(user['id']) as db:
-        assert db.execute('SELECT 1 FROM files WHERE data_owner=%s', (space,)).fetchone() is None
 
 
 def test_publication_and_unavailable_folder_fail_closed(monkeypatch, tmp_path):

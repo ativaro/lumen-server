@@ -9,17 +9,14 @@ import stat
 from pathlib import Path
 from urllib.parse import quote
 from uuid import UUID, uuid4, uuid5, NAMESPACE_URL
-from pydantic import BaseModel, ConfigDict, Field, field_validator
-from psycopg.errors import UniqueViolation, InsufficientPrivilege
+from pydantic import BaseModel, Field, field_validator
+from psycopg.errors import InsufficientPrivilege
 from psycopg.pq import TransactionStatus
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, Form, Query, Request
+from fastapi import HTTPException
 from starlette.concurrency import run_in_threadpool
-from .auth import current_user
 from .content import access, event, personal_owner
 from .db import connection
 from .storage import Objects, target as storage_target, _register_publication, _publication_lock
-
-router = APIRouter(prefix="/api")
 
 
 def hide_photos(user):
@@ -59,31 +56,6 @@ def storage():
     root = Path(os.getenv("LUMEN_DATA", ".runtime/data")).resolve() / "files"
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     return root
-
-
-@router.get("/files")
-def files(
-    name: str | None = Query(None, max_length=200),
-    user=Depends(current_user),
-    trash: bool = False,
-    folder: UUID | None = None,
-    destination: bool = False,
-):
-    owner = upload_destination(user, folder) if destination else None
-    with connection(user["id"]) as db:
-        rows = db.execute(
-            """SELECT f.*,(coalesce(lumen_data_role(f.data_owner) IN ('manager','editor'),false) OR f.family IN(SELECT family FROM lumen_drive_shared_families(true))) AS can_write, EXISTS(SELECT 1 FROM file_favorites v WHERE v.family=f.family
-            AND v.user_id=%s) AS favorite FROM files f
-            WHERE (%s::lumen_data_owner IS NULL OR data_owner=%s) AND purpose='user' AND current AND trashed=%s
-            AND (%s::text IS NULL OR name=%s)
-            AND (%s::uuid IS NULL OR folder_id=%s)
-            AND (NOT %s OR folder_id IS NOT DISTINCT FROM %s::uuid)
-            AND (NOT %s OR NOT lumen_photo_contains(f.data_owner,f.folder_id))
-            ORDER BY updated DESC LIMIT 1000""",
-            (user["id"], owner, owner, trash, name, name, folder, folder, destination, folder, hide_photos(user)),
-        ).fetchall()
-
-    return [public_file(row) for row in rows]
 
 
 def search(user, query="", offset=0, *, destination=None, folder=None):
@@ -140,13 +112,6 @@ def staged_upload_mime(db, owner, folder, name, mime):
     if folder and normalized and db.execute("SELECT lumen_photo_contains(%s,%s) yes", (owner,folder)).fetchone()["yes"]:
         return normalized
     return mime
-
-
-class FileEdit(FolderName):
-    model_config = ConfigDict(extra="forbid")
-    revision: int = Field(ge=1)
-    folder_id: UUID | None = None
-    trashed: bool = False
 
 
 def check_folder(db, owner, folder, *, existing=False):
@@ -265,11 +230,6 @@ def public_file(row):
     return {key: value for key, value in row.items() if key not in ("data_owner", "owner_user_id", "owner_project_id")}
 
 
-@router.get("/file-folders")
-def folders(user=Depends(current_user)):
-    return list_folders(user)
-
-
 def list_folders(user, *, destination=None):
     from .context import file_audience_storages
     with connection(user["id"]) as db:
@@ -280,74 +240,6 @@ def list_folders(user, *, destination=None):
             FROM file_folders d WHERE NOT trashed AND (%s::lumen_data_owner[] IS NULL OR d.data_owner=ANY(%s::lumen_data_owner[]))
             AND (NOT %s OR NOT lumen_photo_contains(d.data_owner,d.id)) ORDER BY name,id""", (allowed,allowed,hide_photos(user))).fetchall()
     return [public_file(row) for row in rows]
-
-
-@router.get("/file-destinations")
-def destinations(file: list[UUID] = Query(default=[], max_length=1000), folder: UUID | None = None, library: UUID | None = None, personal: bool = False, user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        scopes = set()
-        if library:
-            if hide_photos(user):
-                raise HTTPException(403, 'Photos ist für dieses Gerät nicht freigegeben.')
-            from .photo_library import library_record
-            scopes.add(library_record(db, library)["data_owner"])
-        for identity in set(file):
-            row = db.execute("SELECT data_owner FROM files WHERE id=%s AND purpose='user' AND current AND (NOT %s OR NOT lumen_photo_contains(data_owner,folder_id))", (identity,hide_photos(user))).fetchone()
-            if not row:
-                raise HTTPException(404, "Datei nicht verfügbar.")
-            scopes.add(row["data_owner"])
-        if folder:
-            row = db.execute("SELECT data_owner FROM file_folders WHERE id=%s AND NOT trashed AND (NOT %s OR NOT lumen_photo_contains(data_owner,id))", (folder,hide_photos(user))).fetchone()
-            if not row:
-                raise HTTPException(404, "Ordner nicht verfügbar.")
-            scopes.add(row["data_owner"])
-        if len(scopes) > 1:
-            return []
-        scope = personal_owner(user) if personal else next(iter(scopes), None)
-        rows = db.execute("""SELECT *,true AS can_write FROM file_folders WHERE NOT trashed
-            AND lumen_drive_folder_write(data_owner,id) AND (%s::lumen_data_owner IS NULL OR data_owner=%s)
-            AND (NOT %s OR NOT lumen_photo_contains(data_owner,id)) ORDER BY name,id""", (scope, scope,hide_photos(user))).fetchall()
-    return [public_file(row) for row in rows]
-
-
-@router.post("/file-folders")
-def new_folder(body: "CreateFolder", user=Depends(current_user)):
-    from .drive_folders import create
-    target = upload_destination(user, folder=body.parent_id)
-    return public_file({**create(body, target, user), "can_write": True})
-
-
-@router.get("/files-storage")
-def usage(user=Depends(current_user)):
-    owner = None
-    with connection(user["id"]) as db:
-        row = db.execute(
-            """SELECT coalesce(sum(size),0) AS used,
-            coalesce(sum(size) FILTER(WHERE purpose='user'),0) AS files,
-            coalesce(sum(size) FILTER(WHERE purpose!='user'),0) AS application
-            FROM files WHERE (%s::lumen_data_owner IS NULL OR data_owner=%s)""",
-            (owner, owner),
-        ).fetchone()
-        knowledge = db.execute(
-            "SELECT coalesce(sum(octet_length(body)),0) AS n FROM documents WHERE (%s::lumen_data_owner IS NULL OR data_owner=%s) AND NOT deleted",
-            (owner, owner),
-        ).fetchone()["n"]
-    with connection() as db:
-        backups = db.execute(
-            "SELECT coalesce(sum(b.size),0) AS n FROM storage_backup_objects b JOIN devices d ON d.id=b.device_id WHERE d.user_id=%s",
-            (user["id"],),
-        ).fetchone()["n"]
-        legacy = db.execute(
-            "SELECT 1 FROM devices WHERE user_id=%s AND backup_target='local-backup' LIMIT 1", (user["id"],)
-        ).fetchone()
-    return {
-        **row,
-        "knowledge": knowledge,
-        "cache": cache_usage(user["id"], owner) if owner else None,
-        "backups": backups,
-        "backups_complete": not bool(legacy),
-        "limit": 0 if owner is None else int(os.getenv("LUMEN_USER_QUOTA_BYTES", str(10 * 1024**3))),
-    }
 
 
 def cache_usage(user_id, owner):
@@ -379,88 +271,6 @@ def cache_usage(user_id, owner):
     except OSError:
         return None
     return total
-
-
-@router.patch("/files/{identity}")
-def edit_file(identity: UUID, body: FileEdit, user=Depends(current_user)):
-    row = file_record(identity, user)
-    user_file(row)
-    from .drive_sharing import write_access
-    with connection(user["id"]) as db:
-        write_access(db,row["data_owner"],file=identity)
-    try:
-        with connection(user["id"]) as db:
-            db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(row["data_owner"]),))
-            write_access(db,row["data_owner"],file=identity)
-            row = db.execute("SELECT * FROM files WHERE id=%s FOR UPDATE", (identity,)).fetchone()
-            if not row or not row["current"] or row["revision"] != body.revision:
-                raise HTTPException(409, "Die Datei wurde inzwischen geändert. Bitte neu laden.")
-            if body.folder_id != row["folder_id"]:
-                write_access(db,row["data_owner"],folder=body.folder_id)
-                mobile_folder_access(db, user, row['data_owner'], body.folder_id)
-            mobile_folder_access(db, user, row['data_owner'], row['folder_id'])
-            check_folder(db,row["data_owner"],body.folder_id,existing=body.folder_id==row["folder_id"])
-            db.execute(
-                """UPDATE files SET name=%s,folder_id=%s,trashed=%s,revision=revision+1,updated=now()
-                WHERE data_owner=%s AND family=%s""",
-                (body.name, body.folder_id, body.trashed, row["data_owner"], row["family"]),
-            )
-            kind = (
-                "file.restored"
-                if row["trashed"] and not body.trashed
-                else "file.trashed"
-                if body.trashed
-                else "file.updated"
-            )
-            event(db, row["data_owner"], kind, {"id": str(identity), "family": str(row["family"]),
-                "folder_id": str(body.folder_id) if body.folder_id else None,
-                "previous_folder_id": str(row["folder_id"]) if row["folder_id"] else None})
-            return public_file({**db.execute("SELECT * FROM files WHERE id=%s", (identity,)).fetchone(), "can_write": True})
-    except UniqueViolation:
-        raise HTTPException(409, "Im Zielordner existiert bereits eine Datei mit diesem Namen.") from None
-
-
-class Favorite(BaseModel):
-    favorite: bool
-
-
-@router.put("/files/{identity}/favorite")
-def favorite(identity: UUID, body: Favorite, user=Depends(current_user)):
-    row = file_record(identity, user)
-    user_file(row)
-    with connection(user["id"]) as db:
-        if body.favorite:
-            db.execute(
-                "INSERT INTO file_favorites(user_id,family,data_owner) VALUES(%s,%s,%s) ON CONFLICT DO NOTHING",
-                (user["id"], row["family"], row["data_owner"]),
-            )
-        else:
-            db.execute(
-                "DELETE FROM file_favorites WHERE user_id=%s AND family=%s", (user["id"], row["family"])
-            )
-    return {"favorite": body.favorite}
-
-
-@router.post("/files")
-async def upload(
-    request: Request,
-    file: UploadFile,
-    replaces: UUID | None = Form(None),
-    user=Depends(current_user),
-    folder: UUID | None = Form(None),
-    request_id: UUID | None = Form(None),
-    expected_revision: int | None = Form(None),
-    sha256: str | None = Form(None),
-    photos: bool = Form(False),
-):
-    try:
-        from .sync_migration import legacy_form_scope
-        await legacy_form_scope(request, user)
-        owner = upload_destination(user, folder, replaces)
-    except BaseException:
-        await file.close()
-        raise
-    return public_file({**await accept_upload(file, owner, replaces, user, folder, request_id, expected_revision, sha256, photos), "can_write": True})
 
 
 async def accept_upload(file, owner, replaces, user, folder=None, request_id=None,
@@ -784,54 +594,7 @@ def _consumer_file(db, identity, user, *, expected=None):
     return row
 
 
-@router.get("/files/{identity}")
-def metadata(identity: UUID, user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        binding = _artifact_binding(db, identity, user)
-        result = public_file(_read_file(db, identity, user, expected=binding)[0])
-        source = db.execute(
-            "SELECT message_id FROM inbox_handoff_receipts WHERE result->>'id'=%s AND result->>'source_id'=message_id::text ORDER BY created LIMIT 1",
-            (str(identity),),
-        ).fetchone()
-        if source:
-            result["inbox_source"] = str(source["message_id"])
-        _artifact_binding(db, identity, user, binding)
-        return result
-
-
-@router.get("/files/{identity}/access")
-def file_access(identity: UUID, user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        binding = _artifact_binding(db, identity, user)
-        row, _ = _read_file(db, identity, user, expected=binding)
-        members = {member["user_id"]: member["role"] for member in db.execute(
-            "SELECT user_id,role FROM lumen_data_members(%s)", (row["data_owner"],)).fetchall()}
-        result = []
-        if members:
-            # Names are resolved only for the actor-visible member IDs on this transaction.
-            with db.transaction(force_rollback=True):
-                db.execute("RESET ROLE")
-                db.execute("SELECT set_config('lumen.user_id','',true)")
-                result = [dict(member, role=members[member["id"]]) for member in db.execute(
-                    "SELECT id,name FROM users WHERE id=ANY(%s::uuid[]) ORDER BY name,id", (list(members),)).fetchall()]
-        if row["purpose"] == "user" and not row["trashed"]:
-            from .drive_sharing import view
-            shares = view(db,"file",identity,user)
-            people={person["id"]:person for person in result}
-            owner=shares["owner"]
-            people.setdefault(owner["id"],dict(id=owner["id"],name=owner["name"],role="manager"))
-            for grant in shares["members"]+shares["inherited"]:
-                person=grant["recipient"]
-                old=people.get(person["id"])
-                if not old or (old["role"]=="reader" and grant["role"]=="editor"):
-                    people[person["id"]]=dict(id=person["id"],name=person["name"],role=grant["role"])
-            result=list(people.values())
-        _artifact_binding(db, identity, user, binding)
-        return result
-
-
-@router.get("/files/{identity}/content")
-def download(identity: UUID, preview: bool = False, user=Depends(current_user), request: Request = None):
+def download(identity, preview=False, user=None, request=None):
     return _download(identity, preview, user, request)
 
 
@@ -971,59 +734,6 @@ def result_artifact(db, task, result, audio=None):
     return identity
 
 
-@router.get("/files/{identity}/activity")
-def activity(identity: UUID, user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        binding = _artifact_binding(db, identity, user)
-        row, bound = _read_file(db, identity, user, expected=binding)
-        result = db.execute(
-            """SELECT kind,created FROM events WHERE data_owner=%s
-            AND kind LIKE 'file.%%' AND (payload->>'family'=%s OR payload->>'id' IN
-            (SELECT id::text FROM files WHERE family=%s AND data_owner=%s))
-            ORDER BY id DESC LIMIT 50""",
-            (row["data_owner"], str(row["family"]), row["family"], row["data_owner"]),
-        ).fetchall()
-        if bound:
-            _read_file(db, identity, user, expected=binding)
-        _artifact_binding(db, identity, user, binding)
-        return result
-
-
-@router.get("/files/{identity}/versions")
-def versions(identity: UUID, user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        binding = _artifact_binding(db, identity, user)
-        row, bound = _read_file(db, identity, user, expected=binding)
-        if bound:
-            result = [public_file(row)]
-        else:
-            rows = db.execute(
-                "SELECT *,(coalesce(lumen_data_role(data_owner) IN ('manager','editor'),false) OR family IN(SELECT family FROM lumen_drive_shared_families(true))) AS can_write FROM files WHERE family=%s AND data_owner=%s ORDER BY version DESC",
-                (row["family"], row["data_owner"]),
-            ).fetchall()
-            result = [public_file(row) for row in rows]
-        _artifact_binding(db, identity, user, binding)
-        return result
-
-
-@router.post("/files/{identity}/restore")
-async def restore(identity: UUID, replaces: UUID, user=Depends(current_user)):
-    from starlette.datastructures import Headers
-
-    row = file_record(identity, user)
-    current = file_record(replaces, user)
-    user_file(row)
-    user_file(current)
-    if row["family"] != current["family"]:
-        raise HTTPException(409, "Das ist eine andere Datei.")
-    if current["trashed"]:
-        raise HTTPException(409, "Bitte zuerst die Datei aus dem Papierkorb wiederherstellen.")
-    source = UploadFile(
-        file=open_content(identity), filename=current["name"], headers=Headers({"content-type": row["mime"]})
-    )
-    return public_file({**await accept_upload(source, row["data_owner"], replaces, user, current["folder_id"]), "can_write": True})
-
-
 def immutable_file(
     identity,
     owner,
@@ -1121,170 +831,3 @@ def immutable_file(
                 verified(row)
                 event(db, owner, "file.created", {"id": str(identity)})
             return row
-
-
-@router.post("/files/{identity}/save")
-def save_in_files(identity: UUID, user=Depends(current_user)):
-    from uuid import uuid5, NAMESPACE_URL
-
-    with connection(user["id"]) as db:
-        binding = _artifact_binding(db, identity, user)
-        row, bound = _read_file(db, identity, user, expected=binding)
-        limit = (64 if row['mime'] == 'application/pdf' and bound else 2) * 1024**2
-        if bound:
-            copy_id = uuid5(NAMESPACE_URL, "lumen-file-copy:" + str(user["id"]) + ":" + str(identity))
-            fields = ("id", "family", "version", "revision", "purpose", "author_id", "data_owner", "name",
-                      "mime", "current", "trashed", "size", "sha256", "storage_target", "storage_key")
-
-            def validate(db):
-                current = _consumer_file(db, identity, user, expected=binding)
-                _, current_bound = _read_file(db, identity, user, expected=binding)
-                if current_bound != bound or any(current[key] != row[key] for key in fields):
-                    raise HTTPException(409, "Die Ergebnisdatei wurde während des Speicherns geändert.")
-
-            def receipt(db):
-                previous = db.execute(
-                    "SELECT *,(coalesce(lumen_data_role(data_owner) IN ('manager','editor'),false) OR family IN(SELECT family FROM lumen_drive_shared_families(true))) AS can_write FROM files WHERE id=%s",
-                    (copy_id,),
-                ).fetchone()
-                if previous and (previous["purpose"] != "user" or previous["author_id"] != user["id"]
-                                 or previous["saved_from"] != identity):
-                    raise HTTPException(409, "Diese Dateikennung wurde bereits anders verwendet.")
-                return previous
-
-            previous = receipt(db)
-            if previous:
-                result = public_file(previous)
-                validate(db)
-                return result
-    if bound:
-        destination = personal_owner(user)
-        if bound and row['mime'] == 'application/pdf':
-            from .compose_pdf_jobs import verified_snapshot
-            source = verified_snapshot(row)
-        else:
-            with Objects(storage_target(row["storage_target"])).open(row["storage_key"] or str(identity)) as stored:
-                data = stored.read(limit + 1)
-            if len(data) != row["size"] or hashlib.sha256(data).hexdigest() != row["sha256"]:
-                raise HTTPException(409, "Die Quelldatei stimmt nicht mit ihrer gespeicherten Fassung überein.")
-            source = io.BytesIO(data)
-        with source, connection(user["id"]) as db:
-            validate(db)
-            if destination != row["data_owner"]:
-                raise HTTPException(409, "Der persönliche Dateibereich wurde geändert.")
-            # A rerun holds the source task before event() takes this same quota key.
-            if not db.execute("SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0)) AS ok",
-                              (str(destination),)).fetchone()["ok"]:
-                raise HTTPException(503, "Speicher ist beschäftigt. Bitte später erneut versuchen.")
-            check_quota(db, destination, 0)
-            previous = receipt(db)
-            if previous:
-                result = public_file(previous)
-                validate(db)
-                return result
-
-            def publish(name):
-                with db.transaction():
-                    source.seek(0)
-                    return immutable_file(copy_id, destination, user, name, source, row["mime"],
-                                          saved_from=identity, transaction=db)
-
-            try:
-                saved = publish(row["name"])
-            except UniqueViolation as error:
-                if error.diag.constraint_name != "files_current_name":
-                    raise HTTPException(409, "Diese Dateikennung wurde bereits anders verwendet.") from None
-                validate(db)
-                original = Path(row["name"])
-                name = original.stem[:145] + " · " + str(copy_id)[:8] + original.suffix[:15]
-                try:
-                    saved = publish(name)
-                except UniqueViolation:
-                    raise HTTPException(409, "Dieser Dateiname ist bereits belegt.") from None
-            if (saved["id"] != copy_id or saved["purpose"] != "user" or saved["author_id"] != user["id"]
-                    or saved["saved_from"] != identity or saved["size"] != row["size"]
-                    or saved["sha256"] != row["sha256"]):
-                raise HTTPException(409, "Die gespeicherte Kopie stimmt nicht mit der Ergebnisdatei überein.")
-            result = public_file({**saved, "can_write": True})
-            validate(db)
-            return result
-    if row["purpose"] == "user":
-        return public_file(row)
-    copy_id = uuid5(NAMESPACE_URL, "lumen-file-copy:" + str(user["id"]) + ":" + str(identity))
-    with connection(user["id"]) as db:
-        previous = db.execute("SELECT * FROM files WHERE id=%s", (copy_id,)).fetchone()
-        if previous:
-            return public_file({**previous, "can_write": access(user, previous["data_owner"]) in ("manager","editor")})
-    destination = personal_owner(user)
-    with open_content(identity) as source:
-        source.seek(0, 2)
-        size = source.tell()
-        source.seek(0)
-        if size != row["size"] or hashlib.file_digest(source, "sha256").hexdigest() != row["sha256"]:
-            raise HTTPException(409, "Die Quelldatei stimmt nicht mit ihrer gespeicherten Fassung überein.")
-        try:
-            return public_file({**immutable_file(
-                copy_id, destination, user, row["name"], source, row["mime"], saved_from=identity
-            ), "can_write": True})
-        except UniqueViolation:
-            original = Path(row["name"])
-            name = original.stem[:145] + " · " + str(copy_id)[:8] + original.suffix[:15]
-            return public_file({**immutable_file(
-                copy_id, destination, user, name, source, row["mime"], saved_from=identity
-            ), "can_write": True})
-
-
-class FileCopy(FolderName):
-    model_config = ConfigDict(extra='forbid')
-    operation_id: UUID
-    revision: int = Field(ge=1)
-    folder_id: UUID | None = None
-
-
-def locked_user_file(db, identity, user, revision):
-    """Keep current source rights and metadata fixed through a derived-file publication."""
-    row, _ = _read_file(db, identity, user)
-    user_file(row)
-    db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))', (str(row['data_owner']),))
-    if db.execute('SELECT lumen_data_role(%s) AS role',(row['data_owner'],)).fetchone()['role']:
-        db.execute('SELECT lumen_lock_data_owner(%s)',(row['data_owner'],))
-    row, _ = _read_file(db, identity, user)
-    mobile_folder_access(db,user,row['data_owner'],row['folder_id'])
-    if not row['current'] or row['trashed'] or row['revision'] != revision:
-        raise HTTPException(409,'Die Dateiauswahl wurde geändert. Bitte erneut auswählen.')
-    return row
-
-
-@router.post('/files/{identity}/copy')
-def copy_file(identity: UUID, body: FileCopy, user=Depends(current_user)):
-    from .compose_pdf_jobs import scratch
-    from .source_stream import verified_copy,processing_slot
-    owner=personal_owner(user)
-    try:
-        with connection(user['id']) as db:
-            source,_=_read_file(db,identity,user)
-            for scope in sorted({str(source['data_owner']),str(owner)}):
-                db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',(scope,))
-            row=locked_user_file(db,identity,user,body.revision)
-            check_folder(db,owner,body.folder_id)
-            mobile_folder_access(db,user,owner,body.folder_id)
-            if row['size']>512*1024**2:
-                raise HTTPException(413,'Bitte Dateien bis 512 MiB kopieren.')
-            previous=db.execute('SELECT folder_id FROM files WHERE id=%s',(body.operation_id,)).fetchone()
-            if previous and previous['folder_id']!=body.folder_id:
-                raise HTTPException(409,'Diese Kopierkennung wurde mit einem anderen Ziel verwendet.')
-            try:directory=scratch()
-            except RuntimeError:raise HTTPException(503,"Für Dokumentwerkzeuge fehlt ein separater Verarbeitungsbereich.") from None
-            with processing_slot(),tempfile.TemporaryFile(dir=directory) as pinned, open_content(identity) as original:
-                verified_copy(original,pinned,row,directory)
-                saved=immutable_file(body.operation_id,owner,user,body.name,pinned,row['mime'],
-                                     saved_from=identity,transaction=db,require_dedicated=True)
-            db.execute('UPDATE files SET folder_id=%s WHERE id=%s',(body.folder_id,saved['id']))
-            mobile_folder_access(db,user,row['data_owner'],row['folder_id'])
-            return public_file({**saved,'folder_id':body.folder_id,'can_write':True})
-    except UniqueViolation:
-        raise HTTPException(409,'Im Zielordner existiert bereits eine Datei mit diesem Namen.') from None
-    except ValueError:
-        raise HTTPException(409,'Die Quelldatei stimmt nicht mit dieser Fassung überein.') from None
-    except OSError:
-        raise HTTPException(503,'Der Verarbeitungsbereich ist nicht erreichbar oder hat zu wenig freien Speicher.') from None

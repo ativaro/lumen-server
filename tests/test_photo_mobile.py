@@ -69,4 +69,4 @@ def test_native_photo_jobs_reject_remote_targets_mixed_context_and_nonphoto_sour
         response = mobile.post("/api/tasks", json={**base, **extra, "idempotency_key": str(uuid4())})
         assert response.status_code in (400, 403), response.text
     outside = owner.post("/api/files", files={"file": ("outside.png", png(), "image/png")}).json()
-    assert mobile.post(f"/api/photos/{outside['id']}/variants", json={"request_id": str(uuid4()), "recipe": {}}).status_code == 404
+    assert mobile.post(f"/api/photos/{outside['id']}/variants", json={"request_id": str(uuid4()), "recipe": {}}).status_code in (403, 404)

@@ -6,7 +6,6 @@ from uuid import uuid4
 import pytest
 
 from server.db import connection
-from server import drive_uploads
 from test_auth import account
 from test_project_sync import paired
 from test_mobile_scopes import paired_mobile
@@ -15,6 +14,7 @@ from test_rust_content import destination as destination
 from test_mobile_scopes import mobile_storage as mobile_storage
 from test_mobile_drive_uploads import upload_mobile as upload_mobile
 from test_mobile_upload_migration import old_upload as old_upload, preview, approve, complete
+from test_drive_uploads import stage as upload_stage
 
 
 def test_mobile_confirmation_has_no_native_bridge_alias(old_upload, request):
@@ -73,7 +73,7 @@ def test_cancel_existing_python_transfer_preserves_published_file(resume, reques
     if completed:
         saved = client.post(path + "/finish")
         assert saved.status_code == 200, saved.text
-        drive_uploads.stage(key).write_bytes(b"left after commit")
+        upload_stage(key).write_bytes(b"left after commit")
     rust = request.getfixturevalue("rust_server")
     stranger_headers = dict(other.headers) if kind == "bridge" else auth(other)
     assert rust.delete(other_base + key, headers=stranger_headers).status_code == 404
@@ -84,7 +84,7 @@ def test_cancel_existing_python_transfer_preserves_published_file(resume, reques
     assert response.status_code == 200 and response.json() == {"cancelled": True, "completed": completed}, (
         response.text
     )
-    assert not drive_uploads.stage(key).exists()
+    assert not upload_stage(key).exists()
     assert client.get(path).status_code == 404
     if completed:
         route = ("/bridge/drive/files/" if kind == "bridge" else "/api/files/") + key + "/content"
@@ -99,7 +99,7 @@ def test_cancel_unlinks_only_own_stage_and_rejects_changed_stage_root(resume, re
     ).json()
     key = begun["id"]
     path = "/api/drive/uploads/" + key
-    stage = drive_uploads.stage(key)
+    stage = upload_stage(key)
     outside = tmp_path / "original"
     outside.write_bytes(b"untouched")
     stage.symlink_to(outside)
@@ -111,7 +111,7 @@ def test_cancel_unlinks_only_own_stage_and_rejects_changed_stage_root(resume, re
     ).json()
     key = begun["id"]
     path = "/api/drive/uploads/" + key
-    root = drive_uploads.stage(key).parent
+    root = upload_stage(key).parent
     root.rename(root.with_name("drive-uploads-original"))
     foreign = tmp_path / "foreign"
     foreign.mkdir()
@@ -135,7 +135,7 @@ def test_cancel_retry_after_unlink_and_database_rollback(resume, request):
     ).json()
     key = begun["id"]
     path = "/api/drive/uploads/" + key
-    drive_uploads.stage(key).write_bytes(b"x")
+    upload_stage(key).write_bytes(b"x")
     rust = request.getfixturevalue("rust_server")
     with connection() as db:
         db.execute(
@@ -146,7 +146,7 @@ def test_cancel_retry_after_unlink_and_database_rollback(resume, request):
         )
     try:
         assert rust.delete(path, headers=auth(owner)).status_code == 503
-        assert not drive_uploads.stage(key).exists()
+        assert not upload_stage(key).exists()
         with connection() as db:
             assert db.execute("SELECT 1 FROM drive_uploads WHERE id=%s", (key,)).fetchone()
     finally:
@@ -219,14 +219,14 @@ def test_chunk_sql_rollback_truncates_uncommitted_bytes_and_preserves_offset(res
         )
     try:
         assert rust.put(path, headers=auth(owner), params={"offset": 0}, content=b"badbad").status_code == 503
-        assert drive_uploads.stage(key).read_bytes() == b"badbad"
+        assert upload_stage(key).read_bytes() == b"badbad"
         assert owner.get(path).json()["offset"] == 0
     finally:
         with connection() as db:
             db.execute("DROP TRIGGER test_receive_fault ON drive_uploads")
             db.execute("DROP FUNCTION test_receive_fail()")
     assert rust.put(path, headers=auth(owner), params={"offset": 0}, content=b"one").status_code == 200
-    assert drive_uploads.stage(key).read_bytes() == b"one"
+    assert upload_stage(key).read_bytes() == b"one"
     assert owner.put(path, params={"offset": 3}, content=b"two").status_code == 200
     assert owner.post(path + "/finish").status_code == 200
 
@@ -237,12 +237,13 @@ def test_chunk_budget_and_stranger(resume, request, monkeypatch):
         "/api/drive/uploads/" + str(uuid4()), json={"name": "Bounds.txt", "size": 6, "sha256": "0" * 64}
     ).json()["id"]
     path = "/api/drive/uploads/" + key
-    monkeypatch.setenv("LUMEN_DRIVE_STAGE_BUDGET_BYTES", "5")
     rust = request.getfixturevalue("rust_server")
+    rust.rust_env["LUMEN_DRIVE_STAGE_BUDGET_BYTES"] = "5"
+    rust.rust_restart()
     stranger = account()[0]
     assert rust.put(path, headers=auth(stranger), params={"offset": 0}, content=b"one").status_code == 404
     assert rust.put(path, headers=auth(owner), params={"offset": 0}, content=b"one").status_code == 507
-    assert not drive_uploads.stage(key).exists()
+    assert not upload_stage(key).exists()
 
 
 @pytest.mark.parametrize("completed", [False, True])
@@ -329,7 +330,7 @@ def test_chunk_does_not_follow_symlinks_or_trust_missing_committed_bytes(resume,
         "/api/drive/uploads/" + str(uuid4()), json={"name": "Safe.txt", "size": 6, "sha256": "0" * 64}
     ).json()["id"]
     path = "/api/drive/uploads/" + key
-    stage = drive_uploads.stage(key)
+    stage = upload_stage(key)
     outside = tmp_path / "outside"
     outside.write_bytes(b"original")
     stage.symlink_to(outside)
@@ -375,7 +376,7 @@ def test_native_resumable_publication_and_uncertain_retry(resume, request, kind)
     saved = rust.post(path + "/finish", headers=headers, timeout=15)
     assert saved.status_code == 200, saved.text
     assert saved.json() == client.post(path + "/finish").json()
-    assert not drive_uploads.stage(key).exists()
+    assert not upload_stage(key).exists()
     # A completed reply and stage update can be lost in the old publisher.
     with connection() as db:
         db.execute("UPDATE drive_uploads SET completed=false WHERE id=%s", (key,))
@@ -402,20 +403,21 @@ def test_native_begin_reserves_quota_cleans_orphans_and_keeps_active_transfers(r
     active = owner.post("/api/drive/uploads/" + str(uuid4()), json={**body, "name": "active.txt"}).json()[
         "id"
     ]
-    drive_uploads.stage(revoked).write_bytes(b"pending")
-    drive_uploads.stage(active).write_bytes(b"own")
-    orphan = drive_uploads.stage(uuid4())
+    upload_stage(revoked).write_bytes(b"pending")
+    upload_stage(active).write_bytes(b"own")
+    orphan = upload_stage(uuid4())
     orphan.write_bytes(b"orphan")
     with connection() as db:
         db.execute("UPDATE devices SET revoked=true WHERE id=%s", (device["id"],))
-    monkeypatch.setenv("LUMEN_USER_QUOTA_BYTES", "8")
     rust = request.getfixturevalue("rust_server")
+    rust.rust_env["LUMEN_USER_QUOTA_BYTES"] = "8"
+    rust.rust_restart()
     headers = auth(owner)
     base = "/api/drive/uploads/"
     response = rust.post(base + str(uuid4()), headers=headers, json=body)
     assert response.status_code == 200, response.text
-    assert not orphan.exists() and not drive_uploads.stage(revoked).exists()
-    assert drive_uploads.stage(active).read_bytes() == b"own"
+    assert not orphan.exists() and not upload_stage(revoked).exists()
+    assert upload_stage(active).read_bytes() == b"own"
     assert rust.post(base + str(uuid4()), headers=headers, json=body).status_code == 413
     assert rust.delete(base + response.json()["id"], headers=headers).status_code == 200
     assert rust.post(base + str(uuid4()), headers=headers, json=body).status_code == 200
@@ -433,7 +435,7 @@ def test_native_finish_rejects_changed_bytes_and_completes_empty_file(resume, re
     key = rust.post(base + str(uuid4()), headers=headers, json=body).json()["id"]
     assert rust.put(base + key, headers=headers, params={"offset": 0}, content=b"bad").status_code == 200
     assert rust.post(base + key + "/finish", headers=headers).status_code == 409
-    assert drive_uploads.stage(key).read_bytes() == b"bad"
+    assert upload_stage(key).read_bytes() == b"bad"
     with connection() as db:
         assert not db.execute("SELECT 1 FROM files WHERE id=%s", (key,)).fetchone()
     body = {"name": "Empty.txt", "size": 0, "sha256": hashlib.sha256(b"").hexdigest()}
@@ -674,7 +676,7 @@ def test_native_mobile_confirmation_rejects_changed_preview(old_upload, request,
         base + "/adopt", headers=headers, json={"expected": c["expected"], "fingerprint": view["fingerprint"]}
     )
     assert response.status_code in (401, 403, 409), response.text
-    assert drive_uploads.stage(c["key"]).read_bytes() == c["payload"][:4]
+    assert upload_stage(c["key"]).read_bytes() == c["payload"][:4]
     with connection() as db:
         assert not db.execute(
             "SELECT 1 FROM drive_binding_receipts WHERE user_id=%s", (c["user"]["id"],)

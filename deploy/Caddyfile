@@ -224,6 +224,57 @@
  handle @native_mcp {
   reverse_proxy lumen-proxy-api:8090
  }
+ # drive-photos: Drive, Files and Photos (R05/R08/R09) are served natively; historical binding/Mobile upload migrations stay on Python.
+ @native_drive_photos_get {
+  method GET
+  path_regexp native_drive_photos_get ^(/api/drive/browse|/api/drive/inventory|/api/drive/shares/[^/]+/[^/]+|/api/drive/uploads/[^/]+|/api/file-destinations|/api/file-folders|/api/files|/api/files-storage|/api/files/[^/]+|/api/files/[^/]+/access|/api/files/[^/]+/activity|/api/files/[^/]+/content|/api/files/[^/]+/versions|/api/photos|/api/photos/[^/]+|/api/photos/[^/]+/[^/]+|/api/photos/[^/]+/labels|/api/photos/[^/]+/similar|/api/photos/[^/]+/text|/api/photos/[^/]+/variants|/api/photos/albums|/api/photos/albums/[^/]+|/api/photos/collections|/api/photos/comparisons|/api/photos/discover|/api/photos/discover/people|/api/photos/discover/photo/[^/]+|/api/photos/duplicates|/api/photos/editing|/api/photos/formats|/api/photos/imports|/api/photos/imports/[^/]+|/api/photos/locked|/api/photos/locked/assets|/api/photos/locked/assets/[^/]+/content|/api/photos/locked/assets/[^/]+/header|/api/photos/places|/api/photos/series|/api/photos/settings|/api/photos/text-recognition|/api/photos/thumbnails|/api/photos/timeline|/bridge/drive/changes|/bridge/drive/files/[^/]+/content|/bridge/drive/inventory|/bridge/drive/search|/bridge/drive/uploads/[^/]+)$
+ }
+ handle @native_drive_photos_get {
+  request_body {
+   max_size 130MB
+  }
+  reverse_proxy lumen-proxy-api:8090
+ }
+ @native_drive_photos_post {
+  method POST
+  path_regexp native_drive_photos_post ^(/api/drive/shares/[^/]+/[^/]+|/api/drive/uploads/[^/]+|/api/drive/uploads/[^/]+/finish|/api/file-folders|/api/files|/api/files/[^/]+/copy|/api/files/[^/]+/restore|/api/files/[^/]+/save|/api/photos/[^/]+/prepare|/api/photos/[^/]+/process|/api/photos/[^/]+/text|/api/photos/[^/]+/variants|/api/photos/albums|/api/photos/comparisons|/api/photos/discover/analyze/[^/]+|/api/photos/discover/people/[^/]+/merge|/api/photos/imports|/api/photos/imports/[^/]+/start|/api/photos/locked|/api/photos/locked/assets/[^/]+/move-in|/api/photos/locked/assets/[^/]+/move-out|/api/photos/organize|/api/photos/text/[^/]+/note|/bridge/drive/documents/read|/bridge/drive/files/[^/]+|/bridge/drive/folders|/bridge/drive/folders/[^/]+|/bridge/drive/upload|/bridge/drive/uploads/[^/]+|/bridge/drive/uploads/[^/]+/finish)$
+ }
+ handle @native_drive_photos_post {
+  request_body {
+   max_size 130MB
+  }
+  reverse_proxy lumen-proxy-api:8090
+ }
+ @native_drive_photos_put {
+  method PUT
+  path_regexp native_drive_photos_put ^(/api/drive/uploads/[^/]+|/api/files/[^/]+/favorite|/api/photos/[^/]+/labels|/api/photos/albums/[^/]+/items|/api/photos/discover/faces/[^/]+/visibility|/api/photos/discover/photo/[^/]+/categories|/api/photos/locked/assets/[^/]+|/api/photos/locked/deposit|/api/photos/settings|/bridge/drive/uploads/[^/]+)$
+ }
+ handle @native_drive_photos_put {
+  request_body {
+   max_size 130MB
+  }
+  reverse_proxy lumen-proxy-api:8090
+ }
+ @native_drive_photos_patch {
+  method PATCH
+  path_regexp native_drive_photos_patch ^(/api/file-folders/[^/]+|/api/files/[^/]+|/api/photos/albums/[^/]+|/api/photos/discover/faces/[^/]+|/api/photos/discover/people/[^/]+|/api/photos/locked|/api/photos/locked/assets/[^/]+)$
+ }
+ handle @native_drive_photos_patch {
+  request_body {
+   max_size 130MB
+  }
+  reverse_proxy lumen-proxy-api:8090
+ }
+ @native_drive_photos_delete {
+  method DELETE
+  path_regexp native_drive_photos_delete ^(/api/drive/shares/[^/]+/[^/]+/[^/]+|/api/drive/uploads/[^/]+|/api/photos/albums/[^/]+|/bridge/drive/uploads/[^/]+)$
+ }
+ handle @native_drive_photos_delete {
+  request_body {
+   max_size 130MB
+  }
+  reverse_proxy lumen-proxy-api:8090
+ }
  @backend path /api/* /bridge/* /mcp* /backup/*
  handle @backend {
   request_body {

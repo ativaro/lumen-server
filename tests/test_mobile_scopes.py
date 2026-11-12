@@ -1,6 +1,6 @@
 from test_auth import account
 from test_mobile_login import phone, start
-from uuid import UUID, uuid4
+from uuid import uuid4
 import pytest
 from server.db import connection
 from server.data_ownership import DataOwner
@@ -168,108 +168,6 @@ def test_drive_does_not_leak_photo_area_or_foreign_account(mobile_storage):
     assert mobile.post('/api/files',data={'folder':photo['folder_id']},files={'file':('secret.png',b'x','image/png')}).status_code == 403
 
 
-def test_revoked_during_upload_cannot_commit(monkeypatch, mobile_storage):
-    from fastapi import HTTPException
-    from server import files, mobile_devices
-    from server.storage import Objects, target
-    from server.drive_uploads import identity as upload_identity
-    owner, user, mobile, identity = paired_mobile()
-    request_id = uuid4()
-    actor = dict(id=user['id'],device_kind='mobile',device_id=UUID(identity))
-    file_id = upload_identity(actor, DataOwner(user['id']), request_id)
-    run = files.run_in_threadpool
-    lock = mobile_devices.lock
-    phases = []
-
-    async def revoke_after_staging(publish, source):
-        # Auth and body staging finished; publish has not acquired its device row lock.
-        assert publish.__name__ == 'publish'
-        source.seek(0)
-        assert source.read() == b'test'
-        source.seek(0)
-        phases.append('staged')
-        assert owner.delete('/api/auth/mobile/sessions/'+identity).status_code == 200
-        phases.append('revoked')
-        return await run(publish, source)
-
-    def original_guard(db, actor, area):
-        assert phases == ['staged', 'revoked']
-        assert str(actor['device_id']) == identity and area == 'drive'
-        phases.append('guard')
-        return lock(db, actor, area)
-
-    monkeypatch.setattr(files, 'run_in_threadpool', revoke_after_staging)
-    monkeypatch.setattr(mobile_devices, 'lock', original_guard)
-    monkeypatch.setattr(Objects, 'put', lambda *args: pytest.fail('Revoked upload reached object publication'))
-    result = mobile.post('/api/files',data={'request_id':str(request_id)},files={'file':('revoke.txt',b'test','text/plain')})
-    assert result.status_code == 403, result.text
-    assert phases == ['staged', 'revoked', 'guard']
-    with connection(user['id']) as db:
-        assert not db.execute("SELECT 1 FROM files WHERE name='revoke.txt'").fetchone()
-        assert not db.execute('SELECT 1 FROM files WHERE id=%s', (file_id,)).fetchone()
-    with pytest.raises(HTTPException) as error:
-        Objects(target(category='data')).open(str(file_id))
-    assert error.value.status_code == 404
-
-
-def test_mobile_publish_lock_orders_commit_before_waiting_revocation(monkeypatch, mobile_storage):
-    from concurrent.futures import ThreadPoolExecutor
-    from threading import Event
-    from time import monotonic
-    from server import mobile_devices
-    from server.storage import Objects
-    owner, user, mobile, identity = paired_mobile()
-    written, release = Event(), Event()
-    put, lock = Objects.put, mobile_devices.lock
-    publishers = []
-
-    def capture_guard(db, actor, area):
-        lock(db, actor, area)
-        if str(actor.get('device_id')) == identity:
-            publishers.append(db.info.backend_pid)
-
-    def hold_after_put(store, key, source):
-        put(store, key, source)
-        written.set()
-        assert release.wait(5)
-
-    monkeypatch.setattr(mobile_devices, 'lock', capture_guard)
-    monkeypatch.setattr(Objects, 'put', hold_after_put)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        upload = pool.submit(mobile.post, '/api/files', data={'request_id':str(uuid4())},
-                             files={'file':('ordered.txt',b'keep','text/plain')})
-        try:
-            assert written.wait(5) and len(publishers) == 1
-            revoke = pool.submit(owner.delete, '/api/auth/mobile/sessions/'+identity)
-            deadline = monotonic() + 4
-            blocked = None
-            while monotonic() < deadline:
-                with connection() as db:
-                    blocked = db.execute("""SELECT pid FROM pg_stat_activity
-                        WHERE datname=current_database() AND %s=ANY(pg_blocking_pids(pid))
-                        AND query LIKE 'UPDATE devices SET revoked=true%%'""", (publishers[0],)).fetchone()
-                if blocked:
-                    break
-                release.wait(0.01)
-            assert blocked and not revoke.done(), 'Revocation must wait for the acquired publish lock'
-            with connection(user['id']) as db:
-                assert not db.execute("SELECT 1 FROM files WHERE name='ordered.txt'").fetchone()
-            with connection() as db:
-                assert not db.execute('SELECT revoked FROM devices WHERE id=%s', (UUID(identity),)).fetchone()['revoked']
-        finally:
-            release.set()
-        result = upload.result(timeout=5)
-        revoked = revoke.result(timeout=5)
-    assert result.status_code == 200, result.text
-    assert revoked.status_code == 200, revoked.text
-    assert owner.get('/api/files/'+result.json()['id']+'/content').content == b'keep'
-    assert next(d for d in owner.get('/api/devices').json() if d['id']==identity)['revoked']
-    assert mobile.get('/api/me').status_code == 401
-    assert mobile.post('/api/files',files={'file':('after-revoke.txt',b'no','text/plain')}).status_code == 401
-    with connection(user['id']) as db:
-        assert not db.execute("SELECT 1 FROM files WHERE name='after-revoke.txt'").fetchone()
-
-
 def test_failed_mobile_bind_does_not_leave_browser_session():
     owner, user = account()
     with connection() as db:
@@ -280,35 +178,6 @@ def test_failed_mobile_bind_does_not_leave_browser_session():
     assert mobile.get('/api/me').status_code == 401
     with connection() as db:
         assert db.execute('SELECT count(*) n FROM sessions WHERE user_id=%s',(user['id'],)).fetchone()['n'] == count
-
-
-def test_parallel_mobile_upload_retries_cannot_delete_committed_blob(monkeypatch, mobile_storage):
-    from concurrent.futures import ThreadPoolExecutor
-    from threading import Event
-    from server.storage import Objects
-    owner, user, mobile, _ = paired_mobile()
-    written, release = Event(), Event()
-    put = Objects.put
-    def slow_put(store,key,source):
-        put(store,key,source); written.set()
-        assert release.wait(10)
-    monkeypatch.setattr(Objects,'put',slow_put)
-    def send():
-        client = phone()
-        client.cookies.update(mobile.cookies); client.headers.update(mobile.headers)
-        return client.post('/api/files',data=payload,files={'file':('parallel.txt',b'keep','text/plain')})
-    payload = {'request_id':str(uuid4())}
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        first = pool.submit(send)
-        try:
-            assert written.wait(10)
-            assert pool.submit(send).result(timeout=10).status_code == 503
-        finally:
-            release.set()
-        response = first.result(timeout=10)
-    assert response.status_code == 200, response.text
-    assert send().json()['id'] == response.json()['id']
-    assert mobile.get('/api/files/'+response.json()['id']+'/content').content == b'keep'
 
 
 def test_legacy_qr_session_migration_preserves_identity_and_expires_safely():

@@ -24,22 +24,8 @@ from .mobile_login import router as mobile_login_router
 from .mobile_renewal import router as mobile_renewal_router
 from .desktop_app_session import router as desktop_app_session_router, bridge as desktop_app_session_bridge
 from .content import router as content_router
-from .photo_library import router as photo_library_router
-from .photos import router as photos_router
-from .photo_timeline import router as photo_timeline_router
-from .photo_organize import router as photo_organize_router
-from .photo_labels import router as photo_labels_router
-from .photo_import import router as photo_import_router
-from .photo_similarity import router as photo_similarity_router
-from .photo_ocr import router as photo_ocr_router
-from .photo_edits import router as photo_edits_router
-from .photo_discover import router as photo_discover_router
-from .photo_locked import router as photo_locked_router
 from .document_export import router as document_export_router
 from .document_index import router as document_index_router
-from .files import router as files_router
-from .drive_folders import router as drive_folders_router
-from .drive_sharing import router as drive_sharing_router
 from .drive_sync import router as drive_sync_router, web_router as drive_web_router
 from .jobs import router as jobs_router
 from .task_control import router as task_control_router
@@ -130,8 +116,6 @@ async def lifespan(app):
     await asyncio.to_thread(prepare_storage_clients)
     from .code_runtime_auth import prepare
     prepare()
-    from .drive_uploads import reconcile
-    await asyncio.to_thread(reconcile)
     async with transport.router.lifespan_context(transport):
         yield
 
@@ -146,9 +130,9 @@ async def preview_socket(socket:WebSocket,path:str):
 
 
 RAW_UPLOAD = re.compile(
-    r"/(?:bridge/notes/assets/[^/]+|(?:bridge|api)/drive/uploads/[^/]+"
+    r"/(?:bridge/notes/assets/[^/]+"
     r"|bridge/vault/[^/]+|api/vault/personal/versions/[^/]+"
-    r"|api/vault/shared/[^/]+/versions/[^/]+|api/photos/locked/assets/[^/]+|api/translate/pdf|api/media/recordings)/?"
+    r"|api/vault/shared/[^/]+/versions/[^/]+|api/translate/pdf|api/media/recordings)/?"
 )
 
 
@@ -228,7 +212,6 @@ app.include_router(mobile_login_router)
 
 app.include_router(content_router)
 
-app.include_router(files_router)
 app.include_router(document_index_router)
 app.include_router(document_export_router)
 app.include_router(jobs_router)
@@ -348,21 +331,8 @@ app.include_router(note_collections_router)
 
 app.include_router(project_sync_router)
 
-app.include_router(drive_folders_router)
-app.include_router(drive_sharing_router)
 app.include_router(drive_sync_router)
 app.include_router(drive_web_router)
-app.include_router(photo_locked_router)
-app.include_router(photo_timeline_router)
-app.include_router(photo_organize_router)
-app.include_router(photo_labels_router)
-app.include_router(photo_import_router)
-app.include_router(photo_similarity_router)
-app.include_router(photo_ocr_router)
-app.include_router(photo_edits_router)
-app.include_router(photo_discover_router)
-app.include_router(photo_library_router)
-app.include_router(photos_router)
 app.include_router(memory_search_router)
 app.include_router(memory_sources_router)
 

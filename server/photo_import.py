@@ -1,38 +1,15 @@
 """Previewed, resumable copies from explicitly attached read-only sources."""
 
 import os
-from pathlib import PurePosixPath
-import stat
-import time
-from uuid import UUID, uuid4, uuid5
+from uuid import UUID, uuid5
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field
-from psycopg.types.json import Jsonb
+from fastapi import HTTPException
 
-from .auth import current_user
 from .db import connection
-from .files import FolderName, check_quota, upload_destination
-from .photos import get_album, ELIGIBLE
+from .photos import get_album
 from .photo_library import destination as library_destination
 from .sources import open_source
 from .storage import target
-
-router = APIRouter(prefix="/api/photos/imports")
-from .photo_formats import FORMATS
-
-
-def stamp(info):
-    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
-
-
-class Scan(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    source_id: UUID
-    path: str = Field(default="", max_length=2048)
-    recursive: bool = True
-    folder_id: UUID | None = None
-    album_id: UUID | None = None
 
 
 def manifest(db, identity, write=False):
@@ -55,180 +32,6 @@ def source_root(row, user):
         os.close(fd)
         raise HTTPException(409, "Die Importquelle wurde geändert. Bitte Vorschau neu erstellen.")
     return fd
-
-
-@router.post("")
-def scan(body: Scan, user=Depends(current_user)):
-    owner = upload_destination(user, body.folder_id)
-    destination = target(category="photos")
-    with connection(user["id"]) as db:
-        body.folder_id = library_destination(db, owner, body.folder_id)
-        if body.album_id:
-            get_album(db, body.album_id, write=True)
-    fd, source, root_info = open_source(body.source_id, body.path, user, True)
-    items, began = [], time.monotonic()
-
-    def walk(directory, prefix, depth=0):
-        if depth > 32:
-            raise HTTPException(413, "Zu viele Unterordner. Bitte einen kleineren Ordner wählen.")
-        with os.scandir(directory) as entries:
-            for entry in entries:
-                # A bounded preview is complete or rejected, never silently truncated.
-                if len(items) >= 10000 or time.monotonic() - began > 20:
-                    raise HTTPException(413, "Die Vorschau ist zu groß. Bitte einen Unterordner wählen.")
-                path = str(PurePosixPath(prefix) / entry.name)
-                try:
-                    path.encode("utf-8")
-                    if len(path) > 2048:
-                        raise OSError("long path")
-                    info = entry.stat(follow_symlinks=False)
-                    if stat.S_ISDIR(info.st_mode):
-                        if body.recursive:
-                            child = os.open(
-                                entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory
-                            )
-                            try:
-                                walk(child, path, depth + 1)
-                            finally:
-                                os.close(child)
-                        continue
-                    mime = FORMATS.get(PurePosixPath(path).suffix.lower(), "")
-                    error = ""
-                    if not stat.S_ISREG(info.st_mode):
-                        error = "Symlinks und Spezialdateien werden nicht importiert."
-                    elif not mime:
-                        error = "Dieses Format wird noch nicht unterstützt."
-                    elif info.st_size <= 0:
-                        error = "Die Datei ist leer."
-                    try:
-                        FolderName(name=entry.name)
-                    except ValueError:
-                        error = "Ungültiger Dateiname."
-                    items.append(
-                        dict(path=path, size=info.st_size, stamp=stamp(info), mime=mime, error=error)
-                    )
-                except (OSError, UnicodeError):
-                    items.append(
-                        dict(
-                            path=path.encode("utf-8", "replace").decode(),
-                            size=0,
-                            stamp=[],
-                            mime="",
-                            error="Datei oder Ordner nicht lesbar.",
-                        )
-                    )
-
-    try:
-        from .context import ensure_audience
-        with connection(user["id"]) as db:
-            ensure_audience(db, [source["data_owner"]], owner)
-        walk(fd, body.path)
-    finally:
-        os.close(fd)
-    identity = uuid4()
-    with connection(user["id"]) as db:
-        check_quota(db, owner, 0)
-        db.execute(
-            "INSERT INTO photo_imports(id,data_owner,source_id,source_path,source_device,source_inode,storage_target,folder_id,album_id) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-            (
-                identity,
-                owner,
-                body.source_id,
-                body.path,
-                root_info.st_dev,
-                root_info.st_ino,
-                destination["id"],
-                body.folder_id,
-                body.album_id,
-            ),
-        )
-        for position, item in enumerate(sorted(items, key=lambda v: v["path"])):
-            db.execute(
-                "INSERT INTO photo_import_items(import_id,data_owner,position,path,size,stamp,mime,state,error) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-                (
-                    identity,
-                    owner,
-                    position,
-                    item["path"],
-                    item["size"],
-                    Jsonb(item["stamp"]),
-                    item["mime"],
-                    "skipped" if item["error"] else "pending",
-                    item["error"],
-                ),
-            )
-    return report(identity, user=user)
-
-
-@router.get("")
-def listing(user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        return db.execute(
-            "SELECT id,source_path,created FROM photo_imports ORDER BY created DESC,id DESC LIMIT 50",
-        ).fetchall()
-
-
-@router.get("/{identity}")
-def report(identity: UUID, after: int = Query(-1, ge=-1), user=Depends(current_user)):
-    after = after if isinstance(after, int) else -1
-    with connection(user["id"]) as db:
-        row = manifest(db, identity)
-        summary = db.execute(
-            "SELECT state,count(*) AS count,coalesce(sum(size),0) AS bytes FROM photo_import_items WHERE import_id=%s GROUP BY state",
-            (identity,),
-        ).fetchall()
-        items = db.execute(
-            "SELECT position,path,size,mime,state,error,file_id,sha256 FROM photo_import_items WHERE import_id=%s AND position>%s ORDER BY position LIMIT 101",
-            (identity, after),
-        ).fetchall()
-        task = db.execute(
-            "SELECT id,state,error FROM tasks WHERE photo_import_id=%s ORDER BY created DESC,id DESC LIMIT 1",
-            (identity,),
-        ).fetchone()
-        pending_previews = db.execute(
-            "SELECT count(DISTINCT i.file_id) AS n FROM photo_import_items i JOIN files f ON f.id=i.file_id LEFT JOIN photos p ON p.file_id=f.id WHERE i.import_id=%s AND " + ELIGIBLE + " AND p.file_id IS NULL",
-            (identity,),
-        ).fetchone()["n"]
-    with connection() as db:
-        storage = db.execute(
-            "SELECT name FROM storage_targets WHERE id=%s", (row["storage_target"],)
-        ).fetchone()
-    return {
-        **{key:value for key,value in row.items() if key not in ("data_owner", "owner_user_id", "owner_project_id")},
-        "storage_name": storage["name"],
-        "summary": summary,
-        "previews_pending": pending_previews,
-        "items": items[:100],
-        "next_cursor": items[99]["position"] if len(items) > 100 else None,
-        "task": task,
-    }
-
-
-class Start(BaseModel):
-    request_id: UUID
-
-
-@router.post("/{identity}/start")
-def start(identity: UUID, body: Start, user=Depends(current_user)):
-    from .jobs import NewTask, submit, get_task, public_task
-    from .desktop_app_tasks import check_reader, read_result
-
-    with connection(user["id"]) as db:
-        check_reader(db, user)
-        row = manifest(db, identity, True)
-        task = submit(
-            NewTask(
-                data_owner=row["data_owner"],
-                kind="photo_import",
-                photo_import_id=identity,
-                prompt="Lumen Fotos: Ordner importieren",
-                idempotency_key="photo-import:" + str(body.request_id),
-            ),
-            user, transaction=db,
-        )
-        result = public_task(get_task(task['id'], user, transaction=db))
-        read_result(db, task['id'], user)
-        return result
 
 
 def validate(identity, owner, user):
