@@ -149,7 +149,8 @@ Subscriptions sind in dieser Brücke nicht freigegeben; sie werden nicht vorget�
 
 Die Serververwaltung setzt `LUMEN_CODE_PREVIEW_ORIGIN=https://preview.example.invalid`
 auf API/Worker. Für `*.preview.example.invalid` sind DNS, ein gültiges TLS-Zertifikat
-und ein ausschließlich zum Lumen-API-Dienst leitender Reverse Proxy erforderlich.
+und ein ausschließlich zum nativen Lumen-Backend (`lumen-proxy-api:8090`) leitender
+Reverse Proxy erforderlich; er reicht den `Host` und WebSocket-Upgrades unverändert durch.
 Diese Adresse darf nicht die Anmeldeadresse sein. Sie wird nicht zur Lumen-Webseite
 weitergeleitet. Idealerweise verwendet die Vorschau eine eigene registrierte Domain.
 

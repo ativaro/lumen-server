@@ -1739,6 +1739,8 @@ dependencies = [
  "h2",
  "hmac 0.13.0",
  "html5ever",
+ "hyper",
+ "hyper-util",
  "icalendar",
  "jiff",
  "jsonschema",

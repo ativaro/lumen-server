@@ -180,6 +180,31 @@ pub fn router(database: Database) -> Router {
             "/api/code-library/{id}/block-runs/{run}",
             axum::routing::post(crate::code_block_runs::advance),
         )
+        // code-preview
+        .route(
+            "/api/code-library/{id}/runtime/preview",
+            axum::routing::post(crate::code_preview::issue),
+        )
+        .route(
+            "/api/code-library/{id}/runtime/targets",
+            get(crate::code_preview_results::targets).head(not_allowed),
+        )
+        .route(
+            "/bridge/code-library/{id}/runtime/targets",
+            get(crate::code_preview_results::targets).head(not_allowed),
+        )
+        .route(
+            "/api/code-library/{id}/runtime/result",
+            axum::routing::post(crate::code_preview_results::result),
+        )
+        .route(
+            "/api/code-library/{id}/runtime/app-result",
+            axum::routing::post(crate::code_preview_results::app_result),
+        )
+        .route(
+            "/bridge/code-library/{id}/runtime/app-result",
+            axum::routing::post(crate::code_preview_results::app_result),
+        )
         .route(
             "/api/code-library/{id}",
             get(crate::code_library::detail).head(not_allowed),
@@ -1923,6 +1948,11 @@ pub fn router(database: Database) -> Router {
             get(crate::assistant_catalogue::catalogue).head(not_allowed),
         )
         .layer(middleware::from_fn(boundaries))
+        // code-preview: preview windows and the bridge preview keep their own CSP/frame rules.
+        .layer(middleware::from_fn_with_state(
+            database.clone(),
+            crate::code_preview::boundary,
+        ))
         .with_state(database)
 }
 

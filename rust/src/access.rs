@@ -636,6 +636,11 @@ impl Database {
         Ok(tx)
     }
 
+    // code-preview: a preview window holds only the issuing session's digest, never its cookie.
+    pub(crate) async fn preview_session(&self, hash: &str) -> Result<RequestTransaction, Error> {
+        self.session(hash, None, Scope::Profile).await
+    }
+
     /// A configured service may only deliver to its own current input; it never gains a session.
     pub(crate) async fn service_event(
         &self,

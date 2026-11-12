@@ -43,6 +43,9 @@ async-imap = { version = "=0.12.0", default-features = false, features = ["runti
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
 rustls-native-certs = "=0.8.5"
 futures-util = "=0.3.34"
+# code-preview: preview sockets take over the upgraded browser connection.
+hyper = { version = "=1.12.0", default-features = false }
+hyper-util = { version = "=0.1.21", default-features = false, features = ["tokio"] }
 # Protocol traces may contain login commands; keep them out of credential-handling binaries.
 log = { version = "=0.4.35", features = ["max_level_off"] }
 jsonschema = { version = "=0.60.2", default-features = false }

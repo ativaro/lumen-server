@@ -61,6 +61,11 @@ def native_presence_routes(monkeypatch, request):
             or path.startswith(("/api/backups/", "/bridge/backup-", "/backup/"))
             or path in ("/api/system", "/api/installation")
             or re.fullmatch(r"/api/skills/.*|/api/tasks/[^/]+/tools|/api/assistant/tools", path)  # assistant-tools
+            # code-preview
+            or method.upper() == "POST" and re.fullmatch(r"/api/code-library/[^/]+/runtime/preview", path)
+            or re.fullmatch(r"/bridge/code-library/[^/]+/preview/.*", path)
+            or method.upper() == "GET" and re.fullmatch(r"/(api|bridge)/code-library/[^/]+/runtime/targets", path)
+            or method.upper() == "POST" and re.fullmatch(r"/api/code-library/[^/]+/runtime/(result|app-result)|/bridge/code-library/[^/]+/runtime/app-result", path)
         )
         if not native_path:
             return original(client, method, url, **kwargs)

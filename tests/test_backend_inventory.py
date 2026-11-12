@@ -52,7 +52,7 @@ def test_registered_inventory_is_offline_and_includes_hidden_routes_and_tools(mo
 
     ids = {item["id"] for item in entries}
     assert len(ids) == len(entries)
-    assert {"mount:/mcp", "framework:/openapi.json", "WEBSOCKET:/{path:path}"} <= ids
+    assert {"mount:/mcp", "framework:/openapi.json"} <= ids  # code-preview: preview sockets are native
     assert {"queue:" + name for name in queue.tasks} <= ids
     assert {"service:server.code_runner.Handler.route", "service:server.code_ssh.serve",
             "service:server.native_tools.binding", "service:server.memory_service.run"} <= ids
