@@ -26,6 +26,8 @@ mod tool;
 pub(crate) use tool::ToolCall;
 mod transfer;
 mod upload;
+// vault: privileged Vault storage metadata
+pub(crate) mod vault;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {

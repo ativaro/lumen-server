@@ -51,12 +51,15 @@ async fn current(tx: &mut RequestTransaction, scope: &str) -> Result<Option<Uuid
             .and_then(|s| s.parse::<Uuid>().ok())
             .filter(|id| scope == format!("shared/{id}"))
             .ok_or_else(invalid)?;
-        Ok(sqlx::query_scalar(
-            "SELECT id FROM shared_vault_versions WHERE vault_id=$1 AND current FOR SHARE",
+        // vault: no row lock; the UPDATE policy would hide versions from readers (shared row locks).
+        Ok(
+            sqlx::query_scalar(
+                "SELECT id FROM shared_vault_versions WHERE vault_id=$1 AND current",
+            )
+            .bind(id)
+            .fetch_optional(tx.connection())
+            .await?,
         )
-        .bind(id)
-        .fetch_optional(tx.connection())
-        .await?)
     }
 }
 
@@ -167,5 +170,24 @@ pub(crate) async fn remove(
     if selection.scope == "personal" {
         mcp_grants::hub().catalogue(user, None, &Value::Null);
     }
+    Ok(Json(json!({"ok":true})))
+}
+
+// vault: declining a pending intent needs no Vault secret and no network effect.
+pub(crate) async fn decline(
+    State(db): State<Database>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx =
+        crate::vault_sync::browser(&db, &headers, &Method::POST, &uri, crate::vault_sync::ALL)
+            .await?;
+    let id = crate::vault_sync::uuid(&id)?;
+    sqlx::query("UPDATE vault_use_requests SET state='declined' WHERE id=$1 AND state='pending'")
+        .bind(id)
+        .execute(tx.connection())
+        .await?;
+    tx.commit().await?;
     Ok(Json(json!({"ok":true})))
 }
