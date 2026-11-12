@@ -1,11 +1,9 @@
-"""Pure proposal contracts; no model, account, database or execution fixtures."""
+"""Proposal contracts; generated drafts pass through the native draft reader, no model fixture."""
 import copy
 import json
 import unittest
-from unittest.mock import patch
-
 from pydantic import ValidationError
-from server.code_block_proposals import generated, prompt
+from code_proposal_oracle import generated, prompt
 from server.code_blocks import capabilities
 from server.code_block_v3 import source
 
@@ -19,11 +17,6 @@ def draft(value):
 
 
 class ProposalContract(unittest.TestCase):
-    def setUp(self):
-        self.no_database = patch('server.db.connection', side_effect=AssertionError('No database calls'))
-        self.no_database.start()
-        self.addCleanup(self.no_database.stop)
-
     def test_complete_start_templates_cover_every_source_and_allowed_trigger(self):
         contract = capabilities()
         examples = contract['start_config_examples']
@@ -77,12 +70,14 @@ class ProposalContract(unittest.TestCase):
                 generated(json.dumps(draft(value)))
 
     def test_internal_examples_do_not_expand_public_input_limits(self):
-        from server.code_block_runs import Proposal
+        from uuid import uuid4
         from server.jobs import TaskRequest
+        from test_auth import account
         request = 'x' * 12000
-        self.assertEqual(Proposal(request=request, idempotency_key='description-limit').request, request)
-        with self.assertRaises(ValidationError):
-            Proposal(request=request + 'x', idempotency_key='description-limit')
+        client, _ = account()
+        url = '/api/code-library/block-proposal'
+        self.assertEqual(client.post(url, json={'request': request, 'idempotency_key': uuid4().hex}).status_code, 200)
+        self.assertEqual(client.post(url, json={'request': request + 'x', 'idempotency_key': uuid4().hex}).status_code, 422)
         compiled = prompt(request)
         self.assertTrue(compiled.endswith(request))
         self.assertEqual(len(TaskRequest(prompt='x' * 20000, idempotency_key='public-limit').prompt), 20000)

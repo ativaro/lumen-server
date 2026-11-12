@@ -12,7 +12,7 @@ pytestmark = pytest.mark.usefixtures('isolated_database')
 
 def test_ui_catalogue_is_the_same_declarative_contract_as_model_tools():
     from server.code_blocks import capabilities
-    from server.code_block_proposals import prompt
+    from code_proposal_oracle import prompt
     client, _ = account()
     value = client.get('/api/code-library/capabilities')
     assert value.status_code == 200, value.text

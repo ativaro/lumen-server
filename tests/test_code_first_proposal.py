@@ -8,7 +8,7 @@ from test_code_block_v3 import node,plan
 from test_code_runtime_v3 import entry
 from server.app import app
 from server.db import connection
-from server.code_block_proposals import prompt
+from code_proposal_oracle import prompt
 
 pytestmark=pytest.mark.usefixtures('isolated_database')
 BASE='/api/code-library/block-proposal'

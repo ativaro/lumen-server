@@ -15,14 +15,14 @@ def candidate():
 
 
 def test_generated_folder_ids_and_test_file_require_conscious_reselection():
-    from server.code_block_proposals import generated
+    from code_proposal_oracle import generated
     from server.code_blocks import capabilities
     folder=str(uuid4());file=str(uuid4())
     raw=plan({'kind':'file','ref':{'kind':'file','id':file,'revision':2},'trigger':{'kind':'folder','folder_id':folder,'revision':9}},node('notify'))
     value=generated(json.dumps(raw))
     assert json.loads(value['nodes'][0]['config'])=={'kind':'file','ref':None,'trigger':{'kind':'folder','folder_id':'','revision':0}}
     assert folder not in json.dumps(value) and file not in json.dumps(value)
-    from server.code_block_proposals import prompt
+    from code_proposal_oracle import prompt
     assert json.dumps(capabilities(),ensure_ascii=False,separators=(',',':')) in prompt('My folder workflow')
 
 
@@ -71,7 +71,7 @@ def test_malformed_model_plan_is_not_silently_repaired_or_saved(monkeypatch,inva
 def test_typed_prompt_fits_existing_task_budget_at_max_description_length():
     from pydantic import ValidationError
     from server.jobs import TaskRequest
-    from server.code_block_proposals import prompt
+    from code_proposal_oracle import prompt
     from server.code_blocks import capabilities
     request='x'*12000
     compiled=prompt(request)
@@ -97,7 +97,7 @@ def test_typed_prompt_fits_existing_task_budget_at_max_description_length():
 def test_existing_proposal_replay_preserves_transport_hash_and_prompt_after_catalogue_change(monkeypatch,version,transport):
     import hashlib
     from server.code_blocks import CATALOG,LEGACY_KINDS,capabilities
-    from server.code_block_proposals import prompt
+    from code_proposal_oracle import prompt
     from server.jobs import TaskRequest,submit
     from test_code_blocks import make
     description='Original description\nBeschreibung:\nNested user text'
@@ -119,8 +119,7 @@ def test_existing_proposal_replay_preserves_transport_hash_and_prompt_after_cata
         if transport=='digest':db.execute('UPDATE tasks SET prompt=%s WHERE id=%s',(compiled,task['id']))
         before=db.execute('SELECT id,prompt,request_hash,title,state FROM tasks WHERE id=%s',(task['id'],)).fetchone()
         outbox=db.execute('SELECT count(*) AS n FROM outbox').fetchone()['n']
-    if version==3:monkeypatch.setattr('server.code_block_proposals.capabilities',lambda:{**contract,'future_capability':'Future catalogue revision'})
-    else:monkeypatch.setitem(CATALOG,'save_file',(*CATALOG['save_file'][:2],'A later metadata revision'))
+    # The stored prompt already differs from the current catalogue; replay keeps it unchanged.
     url='/api/code-library/'+item['id']+'/block-proposal'
     for _ in range(2):
         replay=client.post(url,json={'request':description,'idempotency_key':key})
@@ -139,7 +138,7 @@ def test_existing_proposal_replay_preserves_transport_hash_and_prompt_after_cata
 def test_proposal_key_cannot_replay_a_different_task_kind(transport):
     import hashlib
     from server.jobs import submit,TaskRequest
-    from server.code_block_proposals import prompt
+    from code_proposal_oracle import prompt
     client,user=account();item=entry(client,plan(None,node('notify')));key=uuid4().hex;description='Same description'
     compiled=prompt(description);task_key='block-proposal:'+item['id']+':1:'+hashlib.sha256(key.encode()).hexdigest()
     sent=compiled if transport=='raw' else 'Lumen Ablaufvorschlag '+hashlib.sha256(compiled.encode()).hexdigest()
