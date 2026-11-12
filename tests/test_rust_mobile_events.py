@@ -9,7 +9,7 @@ from server.data_ownership import DataOwner
 from server.db import connection
 from test_auth import account
 from test_mobile_audio import scopes
-from test_mobile_events import event, frames
+from test_mobile_events import event
 from test_mobile_scopes import paired_mobile
 from test_rust_api import auth, rust_server as rust_server
 from test_rust_events import read_frame
@@ -20,15 +20,29 @@ def decode(raw):
     return {"event": fields["event"], "data": json.loads(fields["data"])}
 
 
-def native_frames(rust_server, mobile, after):
-    expected = frames(mobile, after)["frames"]
+# Grant order of the mobile catalogue; a fully granted test device sees all of them.
+AREAS = ["notes", "memory", "memory_sync", "drive", "drive_sharing", "photos", "vault_sync", "tasks", "artifacts",
+         "projects", "code", "notifications", "translate", "media", "services", "inbox", "household", "backup",
+         "device_control"]
+
+
+def invalidate(identity, kind, area, resource):
+    return dict(event="invalidate", data=dict(id=identity, kind=kind, area=area, resource_id=str(resource)))
+
+
+def cursor(identity):
+    return dict(event="cursor", data=dict(id=identity))
+
+
+def native_frames(rust_server, mobile, after, areas, expected):
+    """Expected frames were taken from the retired Python stream for the same scenario."""
     with rust_server.stream(
         "GET", "/api/mobile/events/stream", headers=auth(mobile), params={"after": after}
     ) as response:
         assert response.status_code == 200, response.read()
         lines = response.iter_lines()
         ready = decode(read_frame(lines))
-        assert ready == dict(event="ready", data=dict(cursor=after, areas=frames(mobile, after)["areas"]))
+        assert ready == dict(event="ready", data=dict(cursor=after, areas=areas))
         actual = [decode(read_frame(lines)) for _ in expected]
     assert actual == expected
     return actual
@@ -40,14 +54,14 @@ def test_mobile_events_current_objects_never_emit_payloads(rust_server):
     note = owner.post("/api/documents", json=dict(title="Secret title", body="Private body")).json()
     stranger = other.post("/api/documents", json=dict(title="Foreign")).json()
     start = event(user, "irrelevant", {})
-    event(user, "document.changed", dict(id=note["id"], body="Never send"))
+    changed = event(user, "document.changed", dict(id=note["id"], body="Never send"))
     event(foreign, "document.changed", dict(id=stranger["id"]))
-    event(user, "document.changed", dict(id=stranger["id"]))
-    result = native_frames(rust_server, mobile, start)
-    assert any(r["event"] == "invalidate" for r in result)
+    last = event(user, "document.changed", dict(id=stranger["id"]))
+    result = native_frames(rust_server, mobile, start, AREAS,
+                           [invalidate(changed, "document.changed", "notes", note["id"]), cursor(last)])
     assert not any(s in json.dumps(result) for s in ["Secret title", "Private body", "Never send", "Foreign"])
     scopes(owner, device, ["tasks"])
-    native_frames(rust_server, mobile, start)
+    native_frames(rust_server, mobile, start, ["tasks"], [cursor(last)])
 
 
 def test_mobile_events_file_areas_and_current_task_sources(rust_server):
@@ -68,10 +82,20 @@ def test_mobile_events_file_areas_and_current_task_sources(rust_server):
     for grants in [["tasks", "media", "photos"], ["notes", "tasks"], ["tasks", "media", "drive"]]:
         scopes(owner, device, grants)
         start = event(user, "irrelevant", {})
-        for identity in ids.values():
-            event(user, "file.created", dict(id=identity))
-        event(user, "task.changed", dict(id=job["id"]))
-        native_frames(rust_server, mobile, start)
+        created = {purpose: event(user, "file.created", dict(id=identity)) for purpose, identity in ids.items()}
+        last = event(user, "task.changed", dict(id=job["id"]))
+
+        def file(purpose, area):
+            return invalidate(created[purpose], "file.created", area, ids[purpose])
+        if "photos" in grants:
+            areas, expected = ["photos", "tasks", "media"], [file("context", "tasks"), file("photo_locked", "photos"), cursor(last)]
+        elif "notes" in grants:
+            areas, expected = ["notes", "tasks"], [file("note_asset", "notes"), file("context", "tasks"), cursor(last)]
+        else:
+            # The task's media file is a current Drive file, so the task itself is visible as media.
+            areas, expected = ["drive", "tasks", "media"], [file("user", "drive"), file("context", "tasks"),
+                                                            invalidate(last, "task.changed", "media", job["id"])]
+        native_frames(rust_server, mobile, start, areas, expected)
 
 
 def test_mobile_events_gap_future_and_initial_reset(rust_server):
@@ -82,8 +106,10 @@ def test_mobile_events_gap_future_and_initial_reset(rust_server):
 
         for _ in range(202):
             publish(db, DataOwner(user["id"]), "ignored", {"large": "Never send"})
-    for after in [0, start, start + 10000]:
-        native_frames(rust_server, mobile, after)
+        latest = db.execute("SELECT max(id) AS id FROM events").fetchone()["id"]
+    for after, reason in [(0, "initial"), (start, "gap"), (start + 10000, "future")]:
+        native_frames(rust_server, mobile, after, AREAS,
+                      [dict(event="reset", data=dict(id=latest, reason=reason, areas=AREAS))])
 
 
 def test_mobile_events_scope_change_and_live_revocation(rust_server):
