@@ -243,7 +243,7 @@ def authorize(request, user):
             required = 'tasks'
         elif path in ('/api/project-collections', '/api/project-collections/{identity}'):
             required = 'projects'
-        elif path in ('/api/code-library/{identity}/document', '/api/code-library/{identity}/block-runs', '/api/code-library/{identity}/sources'):
+        elif path in ('/api/code-library/{identity}/document', '/api/code-library/{identity}/sources'):
             required = 'code'
         elif path == '/api/notifications':
             required = 'notifications'
