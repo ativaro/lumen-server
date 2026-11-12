@@ -109,8 +109,6 @@ permit('photos', 'DELETE', '/api/photos/albums/{identity}')
 for inbox_method, inbox_paths in inbox_routes.items():
     # Shared task URLs check the task's actual source in read_result/guard.
     permit("inbox", inbox_method, *sorted(path for path in inbox_paths if not path.startswith('/api/tasks/')))
-permit('household', 'GET', '/api/household')
-permit('household', 'PUT', '/api/household/{identity}')
 permit('backup', 'GET', '/api/backups/catalogue', '/api/backups/overview', '/api/backups/devices', '/api/backups/{device}/usage',
        '/api/backups/{device}/retention-preview', '/api/backups/recovery')
 permit('backup', 'POST', '/api/backups/{device}/snapshots/{snapshot}/mark', '/api/backups/{source}/recovery')

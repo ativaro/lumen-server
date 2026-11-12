@@ -91,7 +91,6 @@ from .speech import router as speech_router
 from .media import router as media_router
 from .audio_records import router as audio_records_router
 from .voice import router as voice_router
-from .household import router as household_router
 from .persona import router as persona_router
 from .sync_preferences import router as sync_preferences_router
 from .assistant_tools import router as assistant_tools_router
@@ -331,7 +330,6 @@ app.include_router(inbox_provider_contacts_router)
 app.include_router(speech_router)
 app.include_router(media_router)
 app.include_router(audio_records_router)
-app.include_router(household_router)
 app.include_router(assistant_tools_router)
 app.include_router(browsers_router)
 app.include_router(desktop_browser_router)

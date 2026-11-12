@@ -4,7 +4,6 @@ import pytest
 from pydantic import ValidationError
 from server.content import Collection, Document, DocumentRequest, Edit
 from server.data_ownership import DataOwner
-from server.household import Entry
 from server.knowledge_permissions import Permission
 from server.note_collections_sync import Folders
 from server.note_sync import Change
@@ -18,7 +17,6 @@ from server.sources import Source
     (Folders, dict(before=[],after=['Notes'])),
     (Change, dict(revision=0,title='Keep',body='Keep')),
     (Source, dict(root_key='fixture')),
-    (Entry, dict(id=uuid4(),title='Keep')),
 ])
 @pytest.mark.parametrize('key', ['workspace', 'workspace_id', 'data_owner', 'owner_user_id', 'owner_project_id', 'legacy_receipt_owner'])
 def test_retired_or_internal_destination_is_rejected(model,valid,key):
@@ -32,8 +30,6 @@ def test_existing_web_response_roundtrips_keep_ignoring_display_fields():
     note = Edit(revision=1,title='Keep',body='Keep',id=str(uuid4()),kind='note',can_write=True,
                 note_path='Keep.md',author_id=str(uuid4()),memory_meta={})
     assert note.model_dump()['body'] == 'Keep' and 'can_write' not in note.model_dump()
-    entry = Entry(id=uuid4(),title='Keep',can_write=True,linked_files=[],updated='display only')
-    assert entry.model_dump()['title'] == 'Keep' and 'linked_files' not in entry.model_dump()
     owner = DataOwner(uuid4())
     assert Document(data_owner=owner,title='Internal').data_owner == owner
     with pytest.raises(ValidationError):
