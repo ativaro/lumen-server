@@ -51,6 +51,20 @@
  handle @native_code_targets {
   reverse_proxy lumen-proxy-api:8090
  }
+ @native_code_targets_mcp_post {
+  method POST
+  path /api/services/mcp
+ }
+ handle @native_code_targets_mcp_post {
+  reverse_proxy lumen-proxy-api:8090
+ }
+ @native_code_targets_mcp_put {
+  method PUT
+  path /api/services/mcp/*/projects /api/services/mcp/*/code /api/services/mcp/*/routines
+ }
+ handle @native_code_targets_mcp_put {
+  reverse_proxy lumen-proxy-api:8090
+ }
  @native_notifications path /api/notifications /api/notifications/* /bridge/notifications /bridge/notifications/*
  handle @native_notifications {
   reverse_proxy lumen-proxy-api:8090

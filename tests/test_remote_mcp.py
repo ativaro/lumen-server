@@ -10,14 +10,16 @@ from server.data_ownership import DataOwner
 from test_auth import account
 from test_native_tools import running
 
-URL = "https://remote.test/private-secret-path?key=synthetic-url-secret"
+# IP-literal origins: the native owner resolves them without a synthetic DNS hook.
+ORIGIN, PLAIN, OTHER = "https://192.168.120.30", "http://192.168.120.31:8123", "https://192.168.120.32"
+URL = ORIGIN + "/private-secret-path?key=synthetic-url-secret"
 HEADER = "Bearer synthetic-mcp-header-secret"
 
 
 @pytest.fixture(autouse=True)
 def isolated(isolated_database, monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_SERVICE_KEY_FILE", str(tmp_path / "key"))
-    monkeypatch.setenv("LUMEN_SERVICE_ORIGINS", "https://remote.test,http://plain.test:8123")
+    monkeypatch.setenv("LUMEN_SERVICE_ORIGINS", ",".join((ORIGIN, PLAIN, OTHER, "https://127.0.0.1")))
     monkeypatch.setattr(broker, "resolve", lambda parsed: "192.168.120.30")
 
 
@@ -137,22 +139,22 @@ def test_metadata_cipher_edit_revision_revoke_and_fixed_operation_separation():
     owner, user, body = setup()
     saved = save(owner, body)
     assert saved["revision"] == 1 and saved["enabled"] and saved["has_headers"]
-    assert saved["origin"] == "https://remote.test" and saved["allow_tools"] is True
+    assert saved["origin"] == ORIGIN and saved["allow_tools"] is True
     assert owner.get("/api/services").json() == []
     other, _ = account()
     assert other.get("/api/services/mcp").json() == []
     assert other.post("/api/services/mcp", json={**body, "revision": 1}).status_code == 409
     assert other.post("/api/services/mcp", json={**body, "revision": 0}).status_code == 409
-    assert owner.post("/api/services", json=dict(id=body["id"], revision=1,title="Wrong kind",origin="https://remote.test",
+    assert owner.post("/api/services", json=dict(id=body["id"], revision=1,title="Wrong kind",origin=ORIGIN,
                       token_secret="synthetic-legacy-token",operations=[dict(id="status",title="Status",path="/status")])).status_code == 409
     task = running(owner, user)
     config = remote_mcp.configuration(task)
     alias = "m_" + body["id"].replace("-", "")[:12]
     assert config == dict(entries={alias:dict(type="remote",url="remote-mcp:"+body["id"],headers={},enabled=True,oauth=False)},
-                          refs=[dict(id=body["id"],revision=1,origin="https://remote.test")],ports=[])
+                          refs=[dict(id=body["id"],revision=1,origin=ORIGIN)],ports=[])
     with connection() as db:
         row = db.execute("SELECT origin,config_cipher FROM service_access WHERE id=%s", (body["id"],)).fetchone()
-        assert row["origin"] == "https://remote.test" and URL not in row["config_cipher"] and HEADER not in row["config_cipher"]
+        assert row["origin"] == ORIGIN and URL not in row["config_cipher"] and HEADER not in row["config_cipher"]
     remote_mcp.check(task, config["refs"])
     edit = dict(id=body["id"],revision=1,title="Lumen renamed",allow_tools=True,enabled=True)
     assert save(owner, edit)["revision"] == 2
@@ -166,9 +168,9 @@ def test_metadata_cipher_edit_revision_revoke_and_fixed_operation_separation():
 
 
 @pytest.mark.parametrize("change", [dict(allow_tools=False),dict(allow_tools=1),dict(type="local",command=["sh"]),
-    dict(url="https://u:p@remote.test/private"),dict(url="https://remote.test/private#fragment"),
+    dict(url="https://u:p@192.168.120.30/private"),dict(url=ORIGIN + "/private#fragment"),
     dict(headers={"Host":"other.test"}),dict(headers={"Authorization":"Bearer secret\r\nInjected: yes"}),
-    dict(headers={"Authorization":HEADER,"authorization":HEADER}),dict(url="http://plain.test:8123/private")])
+    dict(headers={"Authorization":HEADER,"authorization":HEADER}),dict(url=PLAIN + "/private")])
 def test_invalid_or_implicit_grants_never_create_connection(change):
     owner, _, body = setup()
     response = owner.post("/api/services/mcp",json={**body,**change})
@@ -179,19 +181,17 @@ def test_invalid_or_implicit_grants_never_create_connection(change):
 def test_http_requires_plaintext_consent_and_current_approved_origin(monkeypatch):
     from server import remote_mcp
     owner, user, body = setup()
-    body.update(url="http://plain.test:8123/private?secret=synthetic",allow_plaintext=True)
+    body.update(url=PLAIN + "/private?secret=synthetic",allow_plaintext=True)
     save(owner,body);task=running(owner,user);cfg=remote_mcp.configuration(task)
     assert cfg["ports"] == []
-    monkeypatch.setenv("LUMEN_SERVICE_ORIGINS", "https://remote.test")
+    monkeypatch.setenv("LUMEN_SERVICE_ORIGINS", ORIGIN)
     with pytest.raises(HTTPException):remote_mcp.check(task,cfg["refs"])
 
 
 def test_endpoint_change_never_inherits_other_origin_headers_and_header_clear_is_explicit():
     owner,user,body=setup();saved=save(owner,body)
     # A separately authorized origin still needs deliberately supplied credentials.
-    import os
-    os.environ["LUMEN_SERVICE_ORIGINS"] += ",https://other.test"
-    change=dict(id=body["id"],revision=saved["revision"],title="Lumen changed",allow_tools=True,url="https://other.test/mcp")
+    change=dict(id=body["id"],revision=saved["revision"],title="Lumen changed",allow_tools=True,url=OTHER + "/mcp")
     assert owner.post("/api/services/mcp",json=change).status_code==400
     save(owner,{**change,"headers":{}})
     from server import remote_mcp
@@ -241,10 +241,8 @@ def test_forbidden_address_revision_disabled_and_empty_default(monkeypatch):
     from server import remote_mcp
     owner,user,body=setup();task=running(owner,user)
     assert remote_mcp.configuration(task)==dict(entries={},refs=[],ports=[])
-    def unsafe(parsed):raise ValueError("Synthetic unsafe address")
-    monkeypatch.setattr(broker,"resolve",unsafe)
-    assert owner.post("/api/services/mcp",json=body).status_code==400
-    monkeypatch.setattr(broker,"resolve",lambda parsed:"192.168.120.30")
+    # An approved origin with a forbidden address never becomes a connection.
+    assert owner.post("/api/services/mcp",json={**body,"url":"https://127.0.0.1/mcp"}).status_code==400
     save(owner,body);cfg=remote_mcp.configuration(task)
     save(owner,dict(id=body["id"],revision=1,title=body["title"],enabled=False,allow_tools=True))
     with pytest.raises(HTTPException):remote_mcp.check(task,cfg["refs"])

@@ -34,6 +34,7 @@ mod code_service_events;
 mod code_source;
 // code-targets
 mod code_targets;
+mod code_targets_mcp;
 mod code_tree;
 mod code_v3;
 mod code_workflow;

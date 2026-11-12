@@ -154,6 +154,23 @@ pub fn router(database: Database) -> Router {
             "/api/code-build-targets/{identity}/{operation}",
             axum::routing::post(crate::code_targets::operate),
         )
+        // code-targets: personal remote MCP writes (R20c).
+        .route(
+            "/api/services/mcp",
+            axum::routing::post(crate::code_targets_mcp::save),
+        )
+        .route(
+            "/api/services/mcp/{id}/projects",
+            axum::routing::put(crate::code_targets_mcp::projects),
+        )
+        .route(
+            "/api/services/mcp/{id}/code",
+            axum::routing::put(crate::code_targets_mcp::code),
+        )
+        .route(
+            "/api/services/mcp/{id}/routines",
+            axum::routing::put(crate::code_targets_mcp::routines),
+        )
         // code-targets end.
         .route(
             "/api/code-library/{id}",
