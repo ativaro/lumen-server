@@ -994,6 +994,600 @@ pub(crate) async fn parallel(
     ))
 }
 
+const MATERIAL: &str = "Die ursprüngliche Code-Materialfreigabe ist nicht mehr gültig.";
+
+fn conversation(value: &str) -> bool {
+    value.len() > 4
+        && value.starts_with("ses_")
+        && value[4..].bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+/// A replay rechecks the sources in its native session and parent sessions.
+async fn materials(
+    tx: &mut RequestTransaction,
+    origin: &str,
+    id: Uuid,
+    session: Option<&str>,
+    lineage: Option<Vec<String>>,
+) -> Result<Vec<String>> {
+    let lineage = match lineage {
+        Some(lineage) => lineage,
+        None => {
+            let (owner, head) = (tx.session.id, saved_head(tx, id).await?);
+            let (mut lineage, mut next) = (Vec::<String>::new(), session.map(str::to_owned));
+            while let Some(current) = next.filter(|v| !v.is_empty()) {
+                if lineage.contains(&current) {
+                    return Err(conflict("Die Gesprächszuordnung ist widersprüchlich."));
+                }
+                let path = format!("engine/session/{current}");
+                lineage.push(current);
+                let info = runtime(owner, id, Method::GET, &path, None, Some(&head)).await?;
+                next = info["parentID"].as_str().map(str::to_owned);
+            }
+            lineage
+        }
+    };
+    let device = crate::task_read::device(tx);
+    for session in &lineage {
+        let rows: Vec<(Uuid, SqlJson<Value>, SqlJson<Value>)> = sqlx::query_as("SELECT n.task_id,t.attachments,to_jsonb(t.data_owner) FROM code_native_turns n JOIN tasks t ON t.id=n.task_id WHERE n.entry_id=$1 AND n.session_id=$2")
+            .bind(id).bind(session).fetch_all(tx.connection()).await?;
+        for (task, attachments, owner) in rows {
+            let valid: bool = sqlx::query_scalar("SELECT lumen_lock_code_native_turn($1,false)")
+                .bind(task)
+                .fetch_one(tx.connection())
+                .await
+                .map_err(|e| crate::task_read::policy(e, MATERIAL))?;
+            if !valid {
+                return Err(fail(StatusCode::FORBIDDEN, MATERIAL));
+            }
+            let references: Vec<Value> = attachments
+                .0
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|r| r["mode"] == "reference")
+                .cloned()
+                .collect();
+            let sources: Vec<crate::task_sources::Source> =
+                serde_json::from_value(json!(references)).map_err(|_| invalid())?;
+            let user = owner.0["user_id"].as_str().and_then(|v| v.parse().ok());
+            let project = owner.0["project_id"].as_str().and_then(|v| v.parse().ok());
+            let destination = crate::file_upload::Owner(user.ok_or_else(invalid)?, project);
+            crate::task_sources::validate(tx, &sources, &[], &destination, origin).await?;
+            if let Some(device) = device {
+                sqlx::query("SELECT lumen_lock_code_workflow_device($1,NULL)")
+                    .bind(device)
+                    .execute(tx.connection())
+                    .await
+                    .map_err(|e| crate::task_read::policy(e, crate::code_library::DEVICE_DENIED))?;
+                crate::code_authoring::source_access(tx, device, &[], &references).await?;
+            }
+        }
+    }
+    Ok(lineage)
+}
+
+pub(crate) async fn stop_turns(
+    State(db): State<Database>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Result<Json<Value>> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Conversation {
+        session_id: String,
+    }
+    let id = identity(&id)?;
+    let (headers, method, uri, value) = input(&db, request).await?;
+    let body: Conversation = parse(value)?;
+    if !conversation(&body.session_id) {
+        return Err(invalid().into());
+    }
+    let r = Call {
+        db: &db,
+        headers: &headers,
+        method: &method,
+        uri: &uri,
+        id,
+    };
+    let (mut tx, _) = r.authorized(true, false).await?;
+    materials(&mut tx, db.origin(), id, Some(&body.session_id), None).await?;
+    let tasks: Vec<Uuid> = sqlx::query_scalar("SELECT t.id FROM code_native_turns n JOIN tasks t ON t.id=n.task_id WHERE n.entry_id=$1 AND n.session_id=$2 AND t.state IN ('queued','running','waiting_approval')")
+        .bind(id).bind(&body.session_id).fetch_all(tx.connection()).await?;
+    let origin = db.origin().to_owned();
+    for task in &tasks {
+        // As the task cancel route: current reader and originating workflow locks throughout.
+        let row: SqlJson<Value> =
+            sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t WHERE id=$1 FOR UPDATE")
+                .bind(task)
+                .fetch_one(tx.connection())
+                .await?;
+        crate::task_api::result(&mut tx, *task, &origin, crate::task_read::Columns::Full).await?;
+        let owner = &row.0["data_owner"];
+        let owner = crate::file_upload::Owner(
+            owner["user_id"]
+                .as_str()
+                .and_then(|v| v.parse().ok())
+                .ok_or_else(invalid)?,
+            owner["project_id"].as_str().and_then(|v| v.parse().ok()),
+        );
+        sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner,true)")
+            .bind(owner.sql())
+            .execute(tx.connection())
+            .await
+            .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
+        crate::task_control::original(&db, &mut tx, *task, &row.0, &origin, true).await?;
+        crate::task_control::reader(&mut tx, &origin, "cancel").await?;
+        let changed = sqlx::query("UPDATE tasks SET state='cancelled',revision=revision+1,updated=now() WHERE id=$1 AND state NOT IN ('completed','cancelled','failed','interrupted')")
+            .bind(task).execute(tx.connection()).await?.rows_affected() > 0;
+        if changed {
+            crate::drive_edit::event(
+                &mut tx,
+                &owner,
+                "task.changed",
+                json!({"id":task,"state":"cancelled"}),
+            )
+            .await?;
+        }
+        crate::task_api::result(&mut tx, *task, &origin, crate::task_read::Columns::Full).await?;
+        crate::task_control::reader(&mut tx, &origin, "cancel").await?;
+        crate::task_control::original(&db, &mut tx, *task, &row.0, &origin, true).await?;
+    }
+    r.finish(tx).await?;
+    Ok(Json(json!({"cancelled":tasks.len()})))
+}
+
+const FUNCTIONS: [&str; 11] = [
+    "tree",
+    "file",
+    "status",
+    "diff",
+    "patch",
+    "engine",
+    "jobs",
+    "ports",
+    "export",
+    "execution",
+    "evidence",
+];
+/// Path text sent on, as `quote(path, safe='/')`.
+const PATH: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+    .remove(b'/')
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~');
+
+fn io(detail: &'static str) -> std::io::Error {
+    std::io::Error::other(detail)
+}
+
+fn lumen_session(headers: &HeaderMap) -> bool {
+    headers.get_all("cookie").iter().any(|v| {
+        v.to_str()
+            .unwrap_or_default()
+            .split(';')
+            .any(|pair| pair.trim().split('=').next() == Some("lumen_session"))
+    })
+}
+
+/// Owned authority for the rechecks a stream performs after its handler returned.
+#[derive(Clone)]
+struct Guard {
+    db: Database,
+    headers: HeaderMap,
+    method: Method,
+    uri: Uri,
+    id: Uuid,
+    apps: bool,
+    lineage: Option<Vec<String>>,
+}
+impl Guard {
+    fn call(&self) -> Call<'_> {
+        Call {
+            db: &self.db,
+            headers: &self.headers,
+            method: &self.method,
+            uri: &self.uri,
+            id: self.id,
+        }
+    }
+    async fn check(&self) -> Result<()> {
+        let call = self.call();
+        let (mut tx, _) = call
+            .authorized(self.method != Method::GET, self.apps)
+            .await?;
+        if let Some(lineage) = &self.lineage {
+            materials(
+                &mut tx,
+                self.db.origin(),
+                self.id,
+                None,
+                Some(lineage.clone()),
+            )
+            .await?;
+        }
+        call.finish(tx).await
+    }
+}
+
+type Held = std::sync::Arc<tokio::sync::Mutex<(Option<RequestTransaction>, Option<Failure>)>>;
+
+/// The request body, rechecked at most every second; a write ends holding the entry.
+fn upload(
+    body: axum::body::Body,
+    guard: Guard,
+    held: Held,
+) -> impl futures_util::Stream<Item = std::io::Result<axum::body::Bytes>> + Send {
+    use futures_util::StreamExt;
+    let start = (body.into_data_stream(), std::time::Instant::now(), false);
+    futures_util::stream::unfold(start, move |(mut body, mut checked, done)| {
+        let (guard, held) = (guard.clone(), held.clone());
+        async move {
+            if done {
+                return None;
+            }
+            loop {
+                match body.next().await {
+                    Some(Ok(chunk)) if chunk.is_empty() => continue,
+                    Some(Ok(chunk)) => {
+                        if checked.elapsed() >= std::time::Duration::from_secs(1) {
+                            if let Err(error) = guard.check().await {
+                                held.lock().await.1 = Some(error);
+                                return Some((Err(io("revoked")), (body, checked, true)));
+                            }
+                            checked = std::time::Instant::now();
+                        }
+                        return Some((Ok(chunk), (body, checked, false)));
+                    }
+                    Some(Err(_)) => return Some((Err(io("upload")), (body, checked, true))),
+                    None => {
+                        // Retain authority only across the atomic replacement, not the whole transfer.
+                        match guard.call().authorized(true, guard.apps).await {
+                            Ok((tx, _)) => held.lock().await.0 = Some(tx),
+                            Err(error) => {
+                                held.lock().await.1 = Some(error);
+                                return Some((Err(io("revoked")), (body, checked, true)));
+                            }
+                        }
+                        return None;
+                    }
+                }
+            }
+        }
+    })
+}
+
+/// The runtime's response; event streams are rechecked every second even while silent.
+fn download(
+    upstream: reqwest::Response,
+    guard: Guard,
+    events: bool,
+) -> impl futures_util::Stream<Item = std::io::Result<axum::body::Bytes>> + Send {
+    use futures_util::StreamExt;
+    let second = std::time::Duration::from_secs(1);
+    let start = (
+        upstream.bytes_stream().boxed(),
+        std::time::Instant::now(),
+        false,
+    );
+    futures_util::stream::unfold(start, move |(mut stream, mut checked, done)| {
+        let guard = guard.clone();
+        async move {
+            if done {
+                return None;
+            }
+            loop {
+                let next = if events {
+                    let next = tokio::time::timeout(second, stream.next()).await;
+                    if guard.check().await.is_err() {
+                        return Some((Err(io("revoked")), (stream, checked, true)));
+                    }
+                    match next {
+                        Err(_) => continue,
+                        Ok(next) => next,
+                    }
+                } else {
+                    stream.next().await
+                };
+                return match next {
+                    Some(Ok(chunk)) => {
+                        if !events && checked.elapsed() >= second {
+                            if guard.check().await.is_err() {
+                                return Some((Err(io("revoked")), (stream, checked, true)));
+                            }
+                            checked = std::time::Instant::now();
+                        }
+                        Some((Ok(chunk), (stream, checked, false)))
+                    }
+                    Some(Err(_)) => Some((Err(io("runtime")), (stream, checked, true))),
+                    None => None,
+                };
+            }
+        }
+    })
+}
+
+/// Project files, Git state, jobs, exports and conversation events of the private runtime.
+async fn forward(db: Database, id: Uuid, path: String, request: Request) -> Result<Response> {
+    let (parts, body) = request.into_parts();
+    let (headers, method, uri) = (parts.headers, parts.method, parts.uri);
+    // FastAPI resolved the caller before the path rules.
+    caller(&db, &headers, &method, &uri).await?.commit().await?;
+    let pieces: Vec<&str> = path.split('/').collect();
+    let root = pieces[0];
+    let preview =
+        root == "preview" && uri.path().starts_with("/bridge/") && !lumen_session(&headers);
+    if !FUNCTIONS.contains(&root) && !preview {
+        return Err(fail(
+            StatusCode::NOT_FOUND,
+            "Projektfunktion nicht gefunden.",
+        ));
+    }
+    if root == "execution" && method != Method::GET {
+        return Err(fail(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "Ausführungsziel über die Projekteinstellung ändern.",
+        ));
+    }
+    let query: HashMap<String, String> =
+        form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+            .into_owned()
+            .collect();
+    let mut session = None;
+    if root == "engine" && pieces[1..] != ["session"] {
+        if pieces.len() < 2 || !matches!(pieces[1], "session" | "question" | "permission") {
+            return Err(fail(
+                StatusCode::NOT_FOUND,
+                "Diese OpenCode-Funktion gehört nicht zum Gespräch.",
+            ));
+        }
+        let value = if pieces[1] == "session" && pieces.len() > 2 {
+            pieces[2].to_owned()
+        } else {
+            query.get("session").cloned().unwrap_or_default()
+        };
+        if !conversation(&value) {
+            return Err(fail(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Bitte ein konkretes OpenCode-Gespräch auswählen.",
+            ));
+        }
+        session = Some(value);
+    }
+    // A model turn always comes from the durable producer and worker, never this proxy.
+    if root == "engine" && method != Method::GET {
+        let four = pieces.len() == 4;
+        let permitted = path == "engine/session" && method == Method::POST
+            || four
+                && matches!(pieces[1], "permission" | "question")
+                && matches!(pieces[3], "reply" | "reject")
+            || four && pieces[1] == "session" && pieces[3] == "abort";
+        if !permitted {
+            return Err(fail(
+                StatusCode::FORBIDDEN,
+                "Diese Änderung gehört zum bestätigten Code-Auftrag.",
+            ));
+        }
+    }
+    let token = token()?;
+    let mut forwarded = HeaderMap::new();
+    let mut names = vec!["content-type", "content-length", "if-match", "x-executable"];
+    if preview {
+        names.extend([
+            "accept",
+            "range",
+            "cookie",
+            "origin",
+            "x-lumen-preview-host",
+            "x-lumen-app-authorization",
+        ]);
+    }
+    for name in names {
+        if let Some(value) = headers.get(name) {
+            forwarded.insert(name, value.clone());
+        }
+    }
+    if preview && let Some(value) = headers.get("x-lumen-app-cookie").filter(|v| !v.is_empty()) {
+        forwarded.append("cookie", value.clone());
+    }
+    let write = method != Method::GET;
+    let mut guard = Guard {
+        db: db.clone(),
+        headers,
+        method: method.clone(),
+        uri: uri.clone(),
+        id,
+        apps: preview,
+        lineage: None,
+    };
+    let call = guard.call();
+    let mut sessions = None;
+    if path == "engine/session" && method == Method::GET {
+        let (mut tx, _) = call.authorized(true, false).await?;
+        let (owner, head) = (tx.session.id, saved_head(&mut tx, id).await?);
+        call.finish(tx).await?;
+        sessions =
+            Some(runtime(owner, id, Method::GET, "engine/session", None, Some(&head)).await?);
+    }
+    let (mut tx, _) = call.authorized(write, preview).await?;
+    let owner = tx.session.id;
+    if path == "engine/session" && method == Method::POST && active(&mut tx, &[id]).await? {
+        return Err(conflict(ACTIVE));
+    }
+    if let Some(sessions) = sessions {
+        let mut visible = Vec::new();
+        for info in sessions.as_array().into_iter().flatten() {
+            let session = info["id"].as_str().ok_or_else(invalid)?;
+            sqlx::query("SAVEPOINT code_runtime_session")
+                .execute(tx.connection())
+                .await?;
+            match materials(&mut tx, db.origin(), id, Some(session), None).await {
+                Ok(_) => {
+                    sqlx::query("RELEASE SAVEPOINT code_runtime_session")
+                        .execute(tx.connection())
+                        .await?;
+                    visible.push(info.clone());
+                }
+                Err(Failure::Api(ApiError(status, _)) | Failure::Runtime(status, _))
+                    if matches!(status.as_u16(), 403 | 404 | 409) =>
+                {
+                    sqlx::query("ROLLBACK TO SAVEPOINT code_runtime_session")
+                        .execute(tx.connection())
+                        .await?;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        let position = || {
+            fail(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Ungültige Verlaufsposition.",
+            )
+        };
+        let limit = match query.get("limit") {
+            None => visible.len(),
+            Some(v) => usize::try_from(v.trim().parse::<i64>().map_err(|_| position())?)
+                .map_err(|_| position())?,
+        };
+        call.finish(tx).await?;
+        visible.truncate(limit);
+        return Ok(([("cache-control", "no-store")], Json(json!(visible))).into_response());
+    }
+    let lineage = match &session {
+        Some(session) => Some(materials(&mut tx, db.origin(), id, Some(session), None).await?),
+        None => None,
+    };
+    let head = saved_head(&mut tx, id).await?;
+    call.finish(tx).await?;
+    guard.lineage = lineage;
+    forwarded.insert("x-lumen-code-head", head.parse().map_err(|_| invalid())?);
+    forwarded.insert(
+        "authorization",
+        format!("Bearer {token}").parse().map_err(|_| invalid())?,
+    );
+    let encoded = percent_encoding::utf8_percent_encode(&path, PATH).to_string();
+    let url =
+        endpoint(owner, id, &encoded) + &uri.query().map(|q| format!("?{q}")).unwrap_or_default();
+    let held: Held = Default::default();
+    let mut request = client().request(method.clone(), url).headers(forwarded);
+    if !matches!(method, Method::GET | Method::HEAD) {
+        request = request.body(reqwest::Body::wrap_stream(upload(
+            body,
+            guard.clone(),
+            held.clone(),
+        )));
+    }
+    let sent = request.send().await;
+    let (authority, failure) = std::mem::take(&mut *held.lock().await);
+    if let Some(failure) = failure {
+        return Err(failure);
+    }
+    let upstream = sent.map_err(|_| fail(StatusCode::SERVICE_UNAVAILABLE, UNREACHABLE))?;
+    // Release the acquired writer before the response streams.
+    if let Some(tx) = authority {
+        guard.call().finish(tx).await?;
+    }
+    guard.check().await?;
+    let mut allowed = vec![
+        "content-type",
+        "content-length",
+        "etag",
+        "link",
+        "content-disposition",
+        "x-accel-buffering",
+    ];
+    if preview {
+        allowed.extend([
+            "location",
+            "content-security-policy",
+            "content-range",
+            "accept-ranges",
+        ]);
+    }
+    let mut output = HeaderMap::new();
+    for name in allowed {
+        if let Some(value) = upstream.headers().get(name) {
+            output.insert(name, value.clone());
+        }
+    }
+    if preview {
+        for value in upstream.headers().get_all("set-cookie") {
+            output.append("set-cookie", value.clone());
+        }
+    }
+    output.insert(
+        "cache-control",
+        "no-store".parse().expect("constant header"),
+    );
+    output.insert(
+        "x-content-type-options",
+        "nosniff".parse().expect("constant header"),
+    );
+    if root == "file" && method == Method::GET {
+        output.insert(
+            "content-disposition",
+            "attachment".parse().expect("constant header"),
+        );
+    }
+    let status = upstream.status();
+    let events = path.ends_with("/events");
+    let mut response = Response::new(axum::body::Body::from_stream(download(
+        upstream, guard, events,
+    )));
+    *response.status_mut() = status;
+    *response.headers_mut() = output;
+    Ok(response)
+}
+
+pub(crate) async fn project(
+    State(db): State<Database>,
+    Path((id, path)): Path<(String, String)>,
+    request: Request,
+) -> Result<Response> {
+    forward(db, identity(&id)?, path, request).await
+}
+
+/// Static preview for paired native clients; browser previews use their own origin.
+pub(crate) async fn preview(
+    State(db): State<Database>,
+    Path(params): Path<HashMap<String, String>>,
+    request: Request,
+) -> Result<Response> {
+    if !matches!(
+        *request.method(),
+        Method::GET
+            | Method::HEAD
+            | Method::POST
+            | Method::PUT
+            | Method::PATCH
+            | Method::DELETE
+            | Method::OPTIONS
+    ) {
+        return Ok(head_not_allowed().await.into_response());
+    }
+    let id = identity(params.get("id").map(String::as_str).unwrap_or_default())?;
+    db.begin_device(request.headers(), "code")
+        .await
+        .map_err(|e| {
+            if e == Error::DeviceCapability {
+                denied()
+            } else {
+                e.into()
+            }
+        })?
+        .commit()
+        .await?;
+    if lumen_session(request.headers()) {
+        return Err(fail(
+            StatusCode::FORBIDDEN,
+            "Die Vorschau benötigt einen eigenen Browserbereich.",
+        ));
+    }
+    let path = params.get("path").cloned().unwrap_or_default();
+    forward(db, id, format!("preview/{path}"), request).await
+}
+
 async fn head_not_allowed() -> impl IntoResponse {
     (
         StatusCode::METHOD_NOT_ALLOWED,
@@ -1022,9 +1616,23 @@ pub(crate) fn router() -> Router<Database> {
             )
             .route(&path("execution/check"), post(check_execution))
             .route(&path("turns"), get(turns).head(head_not_allowed))
+            .route(&path("turns/stop"), post(stop_turns))
             .route(&path("apply"), post(apply))
             .route(&path("merge-fork"), post(merge_fork))
-            .route(&path("parallel"), get(parallel).head(head_not_allowed));
+            .route(&path("parallel"), get(parallel).head(head_not_allowed))
+            .route(
+                &path("{*path}"),
+                get(project)
+                    .post(project)
+                    .put(project)
+                    .patch(project)
+                    .delete(project)
+                    .head(head_not_allowed)
+                    .layer(axum::extract::DefaultBodyLimit::disable()),
+            );
     }
+    let preview = axum::routing::any(preview).layer(axum::extract::DefaultBodyLimit::disable());
     router
+        .route("/bridge/code-library/{id}/preview/", preview.clone())
+        .route("/bridge/code-library/{id}/preview/{*path}", preview)
 }

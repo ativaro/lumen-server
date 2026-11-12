@@ -476,7 +476,7 @@ async fn admit(
 }
 
 /// Lock the concrete source capabilities before reading or snapshotting any content.
-async fn source_access(
+pub(crate) async fn source_access(
     tx: &mut RequestTransaction,
     device: Uuid,
     identities: &[Uuid],

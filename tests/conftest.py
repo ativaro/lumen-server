@@ -27,7 +27,10 @@ NATIVE_CODE_LIBRARY = {
 # code-runtime: project runtime operations owned by rust/src/code_runtime.rs.
 NATIVE_CODE_RUNTIME = {
     "GET": r"/(api|bridge)/code-library/[^/]+/runtime/(info|execution|turns|parallel)",
-    "POST": r"/(api|bridge)/code-library/[^/]+/runtime/(create|cancel-git|open|mode|git|execution|execution/check|apply|merge-fork)",
+    "POST": r"/(api|bridge)/code-library/[^/]+/runtime/(create|cancel-git|open|mode|git|execution|execution/check|apply|merge-fork|turns/stop)",
+    # Streamed project functions and the paired preview, for every method.
+    "*": r"/(api|bridge)/code-library/[^/]+/runtime/(tree|file|status|diff|patch|engine|jobs|ports|export|execution|evidence)(/.*)?"
+         r"|/bridge/code-library/[^/]+/(runtime/)?preview(/.*)?",
 }
 
 
@@ -46,10 +49,20 @@ def code_runtime(monkeypatch):
             size = int(self.headers.get("content-length") or 0)
             raw = self.rfile.read(size) if size else b""
             _, _, owner, entry, path = self.path.split("?")[0].split("/", 4)
-            body = json.loads(raw) if raw else None
+            try:
+                body = json.loads(raw) if raw else None
+            except ValueError:
+                body = raw
             runtime.calls.append(dict(owner=owner, entry=entry, method=self.command, path=path, body=body,
-                                      head=self.headers.get("x-lumen-code-head"), authorization=self.headers.get("authorization")))
+                                      head=self.headers.get("x-lumen-code-head"), authorization=self.headers.get("authorization"),
+                headers=self.headers, query=self.path.partition("?")[2]))
             status, value = runtime.reply(self.command, path, body)
+            if callable(value):
+                # A streamed reply writes its own chunks, e.g. conversation events.
+                self.send_response(status)
+                self.send_header("content-type", "text/event-stream")
+                self.end_headers()
+                return value(self.wfile)
             data = b"" if value is None else json.dumps(value).encode()
             self.send_response(status)
             self.send_header("content-type", "application/json")
@@ -104,7 +117,7 @@ def native_presence_routes(monkeypatch, request):
             or inbox_rules.fullmatch(path)
             or projects.fullmatch(path) and method.upper() != "OPTIONS"
             or method.upper() in code and code[method.upper()].fullmatch(path)
-            or method.upper() in runtime and runtime[method.upper()].fullmatch(path)  # code-runtime
+            or any(runtime[key].fullmatch(path) for key in (method.upper(), "*") if key in runtime)  # code-runtime
         )
         if not native_path:
             return original(client, method, url, **kwargs)

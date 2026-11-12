@@ -55,7 +55,6 @@ from .vault_catalogue import router as vault_catalogue_router
 from .vault_remote_unlock import router as vault_remote_unlock_router
 from .code_library import router as code_library_router
 from .code_runtime_api import router as code_runtime_router, bridge as code_runtime_bridge
-from .code_preview_api import router as code_preview_router
 from .code_browser_preview import router as code_browser_preview_router
 from .code_native_results import router as code_native_results_router, bridge as code_native_results_bridge
 from .code_native_apps import router as code_native_apps_router, bridge as code_native_apps_bridge
@@ -174,7 +173,7 @@ async def boundaries(request: Request, call_next):
             reject_scope(request)
         # one buffered upload across API processes; increase only with measured RAM headroom.
         media = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
-        code_stream = bool(re.fullmatch(r'/(?:api|bridge)/code-library/[0-9a-fA-F-]{36}/runtime/(?:file|import)', request.url.path))
+        code_stream = bool(re.fullmatch(r'/(?:api|bridge)/code-library/[0-9a-fA-F-]{36}/runtime/import', request.url.path))
         # Inbox owns its streaming reservation; middleware must not acquire the same slot twice.
         inbox_stream = bool(re.fullmatch(r'/api/inbox/drafts/[0-9a-fA-F-]{36}/attachments/[0-9a-fA-F-]{36}', request.url.path))
         buffered = not (code_stream or inbox_stream) and request.method in ("POST", "PUT") and (
@@ -261,7 +260,6 @@ app.include_router(code_browser_preview_router)
 app.include_router(code_targets_router)
 app.include_router(code_runtime_router)
 app.include_router(code_runtime_bridge)
-app.include_router(code_preview_router)
 app.include_router(code_block_triggers_router)
 app.include_router(backup_router)
 app.mount("/mcp", PairedMCP())

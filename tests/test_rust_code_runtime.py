@@ -53,7 +53,6 @@ def test_project_operations_reach_the_runtime_with_the_saved_head(code_runtime, 
     assert code_runtime.calls[0]["owner"] == str(user["id"]) and code_runtime.calls[0]["head"] is None
     assert code_runtime.calls[0]["authorization"] == "Bearer " + "synthetic-runtime-token-" * 2
     assert client.get(base + "/info").json() == {k: entry[k] for k in ("id", "revision", "title", "kind")}
-    assert client.head(base + "/info").status_code == 405
     for route, body, sent in [("open", {}, {"mode": None, "passive": True}), ("open", {"mode": "plan"}, {"mode": "plan", "passive": True}),
                               ("mode", {}, {"mode": "build"})]:
         code_runtime.calls.clear()
@@ -154,3 +153,84 @@ def test_paired_bridge_needs_desktop_code_and_artifacts(code_runtime):
     assert denied.status_code == 403 and denied.json()["detail"] == "Die Coding-Lesefreigabe oder Sitzung ist nicht mehr gültig."
     assert client.put(path, json={"areas": ["tasks", "artifacts"], "revision": client.get(path).json()["revision"]}).status_code == 200
     assert native.get(base + "/info").json()["detail"] == "Die Coding-Lesefreigabe oder Sitzung ist nicht mehr gültig."
+
+
+def test_streamed_project_functions_keep_path_rules_headers_and_sessions(code_runtime, monkeypatch):
+    client, user = account()
+    stranger, _ = account()
+    entry, base = project(client)
+    assert client.get(base + "/status").json()["detail"] == "Bitte zuerst einen Projektordner anlegen oder importieren."
+    assert client.post(base + "/create", json={"entry_revision": 1}).status_code == 200
+    replies(code_runtime, **{"file": {"sha256": "x"}, "engine/session": [{"id": "ses_a"}, {"id": "ses_b"}, {"id": "ses_c"}],
+                             "engine/session/ses_b": {"parentID": "ses_b"}, "engine/session/ses_a": {}, "engine/session/ses_c": {}})
+    code_runtime.calls.clear()
+    data = bytes(range(256)) * 64
+    saved = client.put(base + "/file?path=assets/a%20b.bin", content=data, headers={"Content-Type": "application/octet-stream", "If-Match": "e"})
+    assert saved.status_code == 200 and saved.json() == {"sha256": "x"}, saved.text
+    call = code_runtime.calls[-1]
+    assert call["path"] == "file" and call["query"] == "path=assets/a%20b.bin" and call["body"] == data and call["head"] == HEAD
+    assert call["headers"]["if-match"] == "e" and "cookie" not in call["headers"]
+    read = client.get(base + "/file?path=x")
+    assert read.headers["content-disposition"] == "attachment" and read.headers["cache-control"] == "no-store"
+    assert read.headers["x-content-type-options"] == "nosniff"
+    assert stranger.get(base + "/status").status_code == 404
+    for method, path, status in [("GET", "/engine/config", 404), ("GET", "/secrets", 404), ("POST", "/execution/x", 405),
+                                 ("GET", "/engine/session/other", 422), ("GET", "/engine/question", 422),
+                                 ("POST", "/engine/session/ses_a/message", 403), ("PUT", "/engine/session", 403)]:
+        assert client.request(method, base + path, json={}).status_code == status, (method, path)
+    listed = client.get(base + "/engine/session?limit=5")
+    assert listed.status_code == 200 and listed.json() == [{"id": "ses_a"}, {"id": "ses_c"}]
+    assert client.get(base + "/engine/session?limit=1").json() == [{"id": "ses_a"}]
+    assert client.get(base + "/engine/session?limit=-1").status_code == 422
+    turn(client, base, monkeypatch, "ses_a")
+    assert client.post(base + "/engine/session", json={}).json()["detail"] == "Bitte den laufenden Code-Auftrag zuerst beenden."
+    assert client.post(base + "/engine/session/ses_a/abort", json={}).status_code == 200
+    stopped = client.post(base + "/turns/stop", json={"session_id": "ses_a"})
+    assert stopped.status_code == 200 and stopped.json() == {"cancelled": 1}, stopped.text
+    assert client.post(base + "/turns/stop", json={"session_id": "bad"}).status_code == 422
+
+
+def test_event_stream_rechecks_revocation_during_silence(code_runtime, rust_server):
+    import time
+    from test_rust_api import auth
+    client, user = account()
+    entry, base = project(client)
+    assert client.post(base + "/create", json={"entry_revision": 1}).status_code == 200
+
+    def events(output):
+        output.write(b'data: {"type":"ready"}\n\n')
+        output.flush()
+        time.sleep(6)
+    code_runtime.reply = lambda method, path, body: (200, events if path.endswith("/events") else {})
+    started = time.monotonic()
+    with rust_server.stream("GET", base + "/engine/session/ses_live/events", headers=auth(client), timeout=10) as response:
+        assert response.status_code == 200 and response.headers["content-type"] == "text/event-stream"
+        stream = response.iter_raw()
+        assert next(stream).startswith(b"data:")
+        with connection(user["id"]) as db:
+            db.execute("UPDATE code_library SET archived=true WHERE id=%s", (entry["id"],))
+        with pytest.raises(Exception):
+            for _ in stream:
+                pass
+    assert time.monotonic() - started < 5
+
+
+def test_paired_preview_forwards_only_its_own_cookies(code_runtime):
+    client, _ = account()
+    device = client.post("/api/devices", json={"name": "Preview", "capabilities": ["tasks", "artifacts"]}).json()
+    path = "/api/devices/" + device["id"] + "/data-access"
+    assert client.put(path, json={"areas": ["code", "tasks", "artifacts"], "revision": client.get(path).json()["revision"]}).status_code == 200
+    native = TestClient(app, headers={"Authorization": "Bearer " + device["token"]})
+    entry, _ = project(client)
+    base = "/bridge/code-library/" + entry["id"]
+    assert native.post(base + "/runtime/create", json={"entry_revision": 1}).status_code == 200
+    code_runtime.calls.clear()
+    response = native.get(base + "/preview/src/main.js", headers={"X-Lumen-App-Cookie": "app=1", "Range": "bytes=0-1"})
+    assert response.status_code == 200, response.text
+    call = code_runtime.calls[-1]
+    assert call["path"] == "preview/src/main.js" and call["headers"]["range"] == "bytes=0-1"
+    assert call["headers"].get_all("cookie") == ["app=1"]
+    assert native.get(base + "/preview/").status_code == 200 and code_runtime.calls[-1]["path"] == "preview/"
+    denied = native.get(base + "/preview/", headers={"Cookie": "lumen_session=x"})
+    assert denied.status_code == 403 and denied.json()["detail"] == "Die Vorschau benötigt einen eigenen Browserbereich."
+    assert client.get(base + "/preview/").status_code == 401

@@ -20,26 +20,27 @@
   X-Frame-Options SAMEORIGIN
   Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; img-src blob:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'; sandbox allow-same-origin allow-popups allow-popups-to-escape-sandbox"
  }
- # code-runtime: native project runtime operations (rust/src/code_runtime.rs).
- @native_code_runtime_get {
+ # code-runtime: Python keeps only these project routes; every other runtime and paired preview path is native.
+ @native_code_runtime_history {
   method GET
-  path_regexp native_code_runtime_get ^/(api|bridge)/code-library/[^/]+/runtime/(info|execution|turns|parallel)$
+  path_regexp native_code_runtime_history ^/(api|bridge)/code-library/[^/]+/runtime/turns$
  }
- handle @native_code_runtime_get {
+ handle @native_code_runtime_history {
   reverse_proxy lumen-proxy-api:8090
  }
- @native_code_runtime_post {
-  method POST
-  path_regexp native_code_runtime_post ^/(api|bridge)/code-library/[^/]+/runtime/(create|cancel-git|open|mode|git|execution|execution/check|apply|merge-fork)$
+ @code_stream {
+  path_regexp code_stream ^/(api|bridge)/code-library/[^/]+/runtime/(turns|models|fork|import|targets|result|app-result|app-snapshot|publish|launch)$|^/api/code-library/[^/]+/runtime/preview$
  }
- handle @native_code_runtime_post {
-  reverse_proxy lumen-proxy-api:8090
- }
- # code-runtime end
- @code_stream path /api/code-library/*/runtime/* /bridge/code-library/*/runtime/* /bridge/code-library/*/preview/*
  handle @code_stream {
   reverse_proxy lumen-proxy-api:8000
  }
+ @native_code_runtime {
+  path_regexp native_code_runtime ^/(api|bridge)/code-library/[^/]+/runtime/.+$|^/bridge/code-library/[^/]+/preview/.*$
+ }
+ handle @native_code_runtime {
+  reverse_proxy lumen-proxy-api:8090
+ }
+ # code-runtime end
  @native_code_library_get {
   method GET
   path_regexp native_code_library_get ^/api/code-library(/capabilities|/creation-plan/[^/]+|/block-proposal/[^/]+|/[^/]+(/template|/versions(/[^/]+)?|/tool-usages|/block-proposal/[^/]+|/block-runs)?)?$
