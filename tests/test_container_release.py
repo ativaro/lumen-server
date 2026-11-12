@@ -129,6 +129,7 @@ def test_native_routes_reach_gateway(tmp_path, group):
                     ('POST','jobs'),('GET','jobs/{job}'),('DELETE','jobs/{job}'),('GET','engine/session'),('POST','engine/session'),
                     ('GET','engine/session/ses_a/events'),('POST','engine/permission/{p}/reply'),('PATCH','patch'),('GET','export'),
                     ('GET','execution/{x}'),('GET','evidence/{x}'),('POST','runs'),('GET','block-runs')]]
+        routes += [('POST','/bridge/code-library/{id}/runtime/import')]
         routes += [(method,'/bridge/code-library/{id}/preview/'+tail) for method in ('GET','POST','PUT','DELETE') for tail in ('','src/main.js')]
         routes += [('GET','/bridge/code-library/{id}/runtime/preview/index.html'),('POST','/bridge/code-library/{id}/runtime/preview')]
     else:
@@ -180,7 +181,7 @@ def test_native_routes_reach_gateway(tmp_path, group):
                                         ('POST','/api/code-library/{id}/runtime/turns'),('GET','/api/code-library/{id}/runtime/models'),
                                         # code-runtime: project routes still owned by their Python modules.
                                         ('POST','/bridge/code-library/{id}/runtime/turns'),('POST','/api/code-library/{id}/runtime/fork'),
-                                        ('POST','/bridge/code-library/{id}/runtime/import'),('GET','/api/code-library/{id}/runtime/targets'),
+                                        ('GET','/api/code-library/{id}/runtime/targets'),
                                         ('POST','/api/code-library/{id}/runtime/result'),('POST','/bridge/code-library/{id}/runtime/app-result'),
                                         ('POST','/api/code-library/{id}/runtime/app-snapshot'),('POST','/api/code-library/{id}/runtime/publish'),
                                         ('POST','/api/code-library/{id}/runtime/launch'),('POST','/api/code-library/{id}/runtime/preview'),

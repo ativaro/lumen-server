@@ -29,7 +29,7 @@
   reverse_proxy lumen-proxy-api:8090
  }
  @code_stream {
-  path_regexp code_stream ^/(api|bridge)/code-library/[^/]+/runtime/(turns|models|fork|import|targets|result|app-result|app-snapshot|publish|launch)$|^/api/code-library/[^/]+/runtime/preview$
+  path_regexp code_stream ^/(api|bridge)/code-library/[^/]+/runtime/(turns|models|fork|targets|result|app-result|app-snapshot|publish|launch)$|^/api/code-library/[^/]+/runtime/preview$
  }
  handle @code_stream {
   reverse_proxy lumen-proxy-api:8000

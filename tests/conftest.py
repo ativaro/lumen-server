@@ -27,7 +27,7 @@ NATIVE_CODE_LIBRARY = {
 # code-runtime: project runtime operations owned by rust/src/code_runtime.rs.
 NATIVE_CODE_RUNTIME = {
     "GET": r"/(api|bridge)/code-library/[^/]+/runtime/(info|execution|turns|parallel)",
-    "POST": r"/(api|bridge)/code-library/[^/]+/runtime/(create|cancel-git|open|mode|git|execution|execution/check|apply|merge-fork|turns/stop)",
+    "POST": r"/(api|bridge)/code-library/[^/]+/runtime/(create|cancel-git|open|mode|git|execution|execution/check|apply|merge-fork|turns/stop|import)",
     # Streamed project functions and the paired preview, for every method.
     "*": r"/(api|bridge)/code-library/[^/]+/runtime/(tree|file|status|diff|patch|engine|jobs|ports|export|execution|evidence)(/.*)?"
          r"|/bridge/code-library/[^/]+/(runtime/)?preview(/.*)?",
@@ -48,6 +48,12 @@ def code_runtime(monkeypatch):
         def answer(self):
             size = int(self.headers.get("content-length") or 0)
             raw = self.rfile.read(size) if size else b""
+            while self.headers.get("transfer-encoding") == "chunked":
+                size = int(self.rfile.readline().split(b";")[0], 16)
+                raw += self.rfile.read(size)
+                self.rfile.readline()
+                if not size:
+                    break
             _, _, owner, entry, path = self.path.split("?")[0].split("/", 4)
             try:
                 body = json.loads(raw) if raw else None

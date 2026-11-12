@@ -234,3 +234,29 @@ def test_paired_preview_forwards_only_its_own_cookies(code_runtime):
     denied = native.get(base + "/preview/", headers={"Cookie": "lumen_session=x"})
     assert denied.status_code == 403 and denied.json()["detail"] == "Die Vorschau benötigt einen eigenen Browserbereich."
     assert client.get(base + "/preview/").status_code == 401
+
+
+def test_paired_folder_import_is_revision_bound_and_never_replaces(code_runtime):
+    client, user = account()
+    device = client.post("/api/devices", json={"name": "Import", "capabilities": ["tasks", "artifacts"]}).json()
+    path = "/api/devices/" + device["id"] + "/data-access"
+    assert client.put(path, json={"areas": ["code", "tasks", "artifacts"], "revision": client.get(path).json()["revision"]}).status_code == 200
+    native = TestClient(app, headers={"Authorization": "Bearer " + device["token"]})
+    entry, _ = project(client)
+    url = "/bridge/code-library/" + entry["id"] + "/runtime/import"
+    archive = b"synthetic tar " * 4096
+    assert native.post(url, content=archive).status_code == 422
+    assert native.post(url + "?revision=2", content=archive).json()["detail"] == "Code-Projekt inzwischen geändert. Bitte neu laden."
+    replies(code_runtime, **{"import": (400, {"detail": "Ungültiges Archiv."})})
+    failed = native.post(url + "?revision=1", content=archive)
+    assert failed.status_code == 400 and failed.json() == {"detail": "Ungültiges Archiv."}
+    replies(code_runtime, **{"import": {"head": "e" * 40}})
+    imported = native.post(url + "?revision=1", content=archive)
+    assert imported.status_code == 200 and imported.json() == {"head": "e" * 40}, imported.text
+    call = code_runtime.calls[-1]
+    assert call["path"] == "import" and call["body"] == archive and call["head"] is None
+    with connection(user["id"]) as db:
+        assert db.execute("SELECT head FROM code_native_projects WHERE entry_id=%s", (entry["id"],)).fetchone()["head"] == "e" * 40
+    again = native.post(url + "?revision=1", content=archive)
+    assert again.status_code == 409 and "bereits angelegt" in again.json()["detail"]
+    assert client.post("/api/code-library/" + entry["id"] + "/runtime/import?revision=1", content=archive).status_code in (404, 405)

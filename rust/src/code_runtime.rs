@@ -1181,8 +1181,19 @@ struct Guard {
     id: Uuid,
     apps: bool,
     lineage: Option<Vec<String>>,
+    /// The folder import is bound to the entry revision it was started for.
+    revision: Option<i64>,
 }
 impl Guard {
+    async fn entry(&self, lock: bool) -> Result<RequestTransaction> {
+        let (tx, item) = self.call().authorized(lock, self.apps).await?;
+        if self.revision.is_some_and(|r| item["revision"] != json!(r)) {
+            return Err(conflict(
+                "Code-Projekt inzwischen geändert. Bitte neu laden.",
+            ));
+        }
+        Ok(tx)
+    }
     fn call(&self) -> Call<'_> {
         Call {
             db: &self.db,
@@ -1194,9 +1205,7 @@ impl Guard {
     }
     async fn check(&self) -> Result<()> {
         let call = self.call();
-        let (mut tx, _) = call
-            .authorized(self.method != Method::GET, self.apps)
-            .await?;
+        let mut tx = self.entry(self.method != Method::GET).await?;
         if let Some(lineage) = &self.lineage {
             materials(
                 &mut tx,
@@ -1243,8 +1252,8 @@ fn upload(
                     Some(Err(_)) => return Some((Err(io("upload")), (body, checked, true))),
                     None => {
                         // Retain authority only across the atomic replacement, not the whole transfer.
-                        match guard.call().authorized(true, guard.apps).await {
-                            Ok((tx, _)) => held.lock().await.0 = Some(tx),
+                        match guard.entry(true).await {
+                            Ok(tx) => held.lock().await.0 = Some(tx),
                             Err(error) => {
                                 held.lock().await.1 = Some(error);
                                 return Some((Err(io("revoked")), (body, checked, true)));
@@ -1400,6 +1409,7 @@ async fn forward(db: Database, id: Uuid, path: String, request: Request) -> Resu
         id,
         apps: preview,
         lineage: None,
+        revision: None,
     };
     let call = guard.call();
     let mut sessions = None;
@@ -1588,6 +1598,94 @@ pub(crate) async fn preview(
     forward(db, id, format!("preview/{path}"), request).await
 }
 
+/// A complete folder from a paired device becomes the project's first saved state.
+pub(crate) async fn import_folder(
+    State(db): State<Database>,
+    Path(id): Path<String>,
+    Query(params): Query<HashMap<String, String>>,
+    request: Request,
+) -> Result<Json<Value>> {
+    let id = identity(&id)?;
+    let (parts, body) = request.into_parts();
+    caller(&db, &parts.headers, &parts.method, &parts.uri)
+        .await?
+        .commit()
+        .await?;
+    let revision = params
+        .get("revision")
+        .ok_or_else(invalid)?
+        .trim()
+        .parse::<i64>()
+        .map_err(|_| invalid())?;
+    let guard = Guard {
+        db: db.clone(),
+        headers: parts.headers,
+        method: parts.method,
+        uri: parts.uri,
+        id,
+        apps: false,
+        lineage: None,
+        revision: Some(revision),
+    };
+    let mut tx = guard.entry(true).await?;
+    let owner = tx.session.id;
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM code_native_projects WHERE entry_id=$1)")
+            .bind(id)
+            .fetch_one(tx.connection())
+            .await?;
+    if exists {
+        return Err(conflict(
+            "Dieser Projektordner wurde bereits angelegt. Vorhandene Dateien werden nicht ersetzt.",
+        ));
+    }
+    guard.call().finish(tx).await?;
+    let token = token()?;
+    let held: Held = Default::default();
+    let sent = client()
+        .post(endpoint(owner, id, "import"))
+        .bearer_auth(token)
+        .body(reqwest::Body::wrap_stream(upload(
+            body,
+            guard.clone(),
+            held.clone(),
+        )))
+        .send()
+        .await;
+    let (authority, failure) = std::mem::take(&mut *held.lock().await);
+    if let Some(failure) = failure {
+        return Err(failure);
+    }
+    let unreachable = || fail(StatusCode::SERVICE_UNAVAILABLE, UNREACHABLE);
+    let response = sent.map_err(|_| unreachable())?;
+    let status = response.status();
+    let value: Value = serde_json::from_slice(&response.bytes().await.map_err(|_| unreachable())?)
+        .map_err(|_| unreachable())?;
+    // Complete or release the writer acquired at the end of the transfer.
+    if !status.is_success() {
+        if let Some(tx) = authority {
+            guard.call().finish(tx).await?;
+        }
+        let detail = value
+            .get("detail")
+            .cloned()
+            .unwrap_or_else(|| json!("Ordnerimport fehlgeschlagen."));
+        return Err(Failure::Runtime(status, detail));
+    }
+    let Some(mut tx) = authority else {
+        return Err(unreachable());
+    };
+    sqlx::query(
+        "INSERT INTO code_native_projects(entry_id,owner_id,head) VALUES($1,lumen_uid(),$2)",
+    )
+    .bind(id)
+    .bind(value["head"].as_str())
+    .execute(tx.connection())
+    .await?;
+    guard.call().finish(tx).await?;
+    Ok(Json(value))
+}
+
 async fn head_not_allowed() -> impl IntoResponse {
     (
         StatusCode::METHOD_NOT_ALLOWED,
@@ -1631,6 +1729,10 @@ pub(crate) fn router() -> Router<Database> {
                     .layer(axum::extract::DefaultBodyLimit::disable()),
             );
     }
+    let router = router.route(
+        "/bridge/code-library/{id}/runtime/import",
+        post(import_folder).layer(axum::extract::DefaultBodyLimit::disable()),
+    );
     let preview = axum::routing::any(preview).layer(axum::extract::DefaultBodyLimit::disable());
     router
         .route("/bridge/code-library/{id}/preview/", preview.clone())
