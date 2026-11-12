@@ -63,8 +63,6 @@ from .code_native_apps import router as code_native_apps_router, bridge as code_
 from .code_block_runs import router as code_block_runs_router
 from .code_block_triggers import router as code_block_triggers_router
 from .code_event_api import router as code_event_router
-from .code_service_events import router as code_service_events_router
-from .code_schedule import router as code_schedule_router
 from .backups import router as backup_router, LOCK_UPLOAD
 from .mcp import transport, PairedMCP
 from .security import router as security_router
@@ -170,8 +168,7 @@ async def boundaries(request: Request, call_next):
     if matches(request):
         return await handle(request)
     if request.method not in ("GET", "HEAD", "OPTIONS") and request.url.path.startswith("/api/"):
-        service_event = re.fullmatch(r'/api/code-library/service-events/[0-9a-fA-F-]{36}', request.url.path) and request.method == 'POST' and request.headers.get('Authorization', '').startswith('Bearer ')
-        if not service_event and request.headers.get("Origin") != os.environ.get("LUMEN_ORIGIN", "https://localhost:18443"):
+        if request.headers.get("Origin") != os.environ.get("LUMEN_ORIGIN", "https://localhost:18443"):
             return JSONResponse({"detail": "Ungültiger Ursprung."}, status_code=403)
     request_id = uuid4().hex
     request.state.request_id = request_id
@@ -270,10 +267,8 @@ app.include_router(code_targets_router)
 app.include_router(code_runtime_router)
 app.include_router(code_runtime_bridge)
 app.include_router(code_preview_router)
-app.include_router(code_schedule_router)
 app.include_router(code_block_runs_router)
 app.include_router(code_block_triggers_router)
-app.include_router(code_service_events_router)
 app.include_router(backup_router)
 app.mount("/mcp", PairedMCP())
 

@@ -24,6 +24,28 @@
  handle @code_stream {
   reverse_proxy lumen-proxy-api:8000
  }
+ @native_code_library_get {
+  method GET
+  path_regexp native_code_library_get ^/api/code-library(/capabilities|/[^/]+(/template|/versions(/[^/]+)?)?)?$
+  not path /api/code-library/event-catalog /api/code-library/event-sources
+ }
+ handle @native_code_library_get {
+  reverse_proxy lumen-proxy-api:8090
+ }
+ @native_code_library_post {
+  method POST
+  path_regexp native_code_library_post ^/api/code-library/(clock-preview|service-inputs/[^/]+|service-events/[^/]+)$
+ }
+ handle @native_code_library_post {
+  reverse_proxy lumen-proxy-api:8090
+ }
+ @native_code_library_delete {
+  method DELETE
+  path_regexp native_code_library_delete ^/api/code-library/service-inputs/[^/]+/events$
+ }
+ handle @native_code_library_delete {
+  reverse_proxy lumen-proxy-api:8090
+ }
  @native_notifications path /api/notifications /api/notifications/* /bridge/notifications /bridge/notifications/*
  handle @native_notifications {
   reverse_proxy lumen-proxy-api:8090

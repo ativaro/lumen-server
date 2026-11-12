@@ -61,19 +61,6 @@ def definition(kind, title, description='', value=None):
     return {'kind': kind, 'title': title.strip(), 'description': description.strip(), 'definition': dict(value)}
 
 
-def export_template(item):
-    if item['kind']=='app':raise ValueError('Vollständige Apps werden über das Code-Projekt exportiert.')
-    # Local paths, identity references, grants and run history never travel with a template.
-    portable = {key: value for key, value in item['definition'].items() if key=='prompt'}
-    if item['definition'].get('flow'):
-        if __package__:
-            from .code_flow import parse,prompt
-        else:
-            from code_flow import parse,prompt
-        portable['prompt']=prompt(parse(item['definition']['flow']))
-    return {'format': TEMPLATE_FORMAT, **definition(item['kind'], item['title'], item['description'], portable)}
-
-
 def import_template(value):
     if isinstance(value, str):
         if len(value.encode('utf-8')) > 2000000:

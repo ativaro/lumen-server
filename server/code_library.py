@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from psycopg.types.json import Jsonb
 from .auth import current_user
 from .db import connection
-from .code_library_contract import definition, export_template, import_template
+from .code_library_contract import definition, import_template
 from .context import ContextRef
 from .jobs import TaskRequest, submit, get_task, public_task
 from .project_collections import project
@@ -158,7 +158,6 @@ def check_task_entry(db, identity):
         raise HTTPException(409,'Der Code-Eintrag liegt im Papierkorb. Zuerst wiederherstellen.')
 
 
-@router.get('')
 def listing(query: str = Query(default='', max_length=200), kind: str = '', project_id: str | None = None,
             favorite: bool = False, archived: bool = False, attention: bool = False,
             sort: Literal['recent', 'name', 'kind'] = 'recent', offset: int = Query(default=0, ge=0),
@@ -244,10 +243,6 @@ def from_task(identity: UUID, user=Depends(current_user)):
     return create(Entry(kind='tool', title=task['title'][:160], definition={'prompt': task['prompt'], 'source_task': str(identity)}), user)
 
 
-@router.get('/capabilities')
-def capabilities(user=Depends(current_user)):
-    from .code_blocks import capabilities as catalog
-    return catalog()
 
 
 @router.get('/content/catalog')
@@ -291,7 +286,6 @@ def content_preview(body: ContentPreview,user=Depends(current_user)):
         return dict(groups=value['groups'],projects=value['projects'],since=value['since'],until=value['until'],writes=False)
 
 
-@router.get('/{identity}')
 def details(identity: UUID, user=Depends(current_user)):
     with connection(user['id']) as db: return public(record(db, identity))
 
@@ -349,11 +343,6 @@ def edit(identity: UUID, body: Edit, user=Depends(current_user)):
         return result
 
 
-@router.get('/{identity}/template')
-def template(identity: UUID, user=Depends(current_user)):
-    with connection(user['id']) as db:
-        try:return export_template(record(db,identity))
-        except ValueError as error:raise HTTPException(422,str(error)) from None
 
 
 class Run(BaseModel):
@@ -412,23 +401,3 @@ def run_entry(db, identity, body, user):
         task = db.execute('UPDATE tasks SET routine_id=%s,routine_revision=%s,manual_run=true,tools_enabled=false WHERE id=%s RETURNING *', (r['id'], r['revision'], task['id'])).fetchone()
     db.execute('UPDATE code_library SET last_used=now(),last_task=%s WHERE id=%s', (task['id'], identity))
     return public_task(task)
-
-
-@router.get('/{identity}/versions')
-def versions(identity: UUID, offset: int = Query(0,ge=0), user=Depends(current_user)):
-    with connection(user['id']) as db:
-        lock(db,user,'code');record(db,identity)
-        rows=db.execute('''SELECT revision,value->>'title' AS title,saved_at,recorded_at
-            FROM code_library_versions WHERE entry_id=%s ORDER BY revision DESC LIMIT 101 OFFSET %s''',(identity,offset)).fetchall()
-        lock(db,user,'code')
-        return dict(items=rows[:100],next=offset+100 if len(rows)>100 else None)
-
-
-@router.get('/{identity}/versions/{version}')
-def version(identity: UUID, version: int, user=Depends(current_user)):
-    with connection(user['id']) as db:
-        lock(db,user,'code');record(db,identity)
-        row=db.execute('SELECT * FROM code_library_versions WHERE entry_id=%s AND revision=%s',(identity,version)).fetchone()
-        if not row:raise HTTPException(404,'Diese gespeicherte Fassung ist nicht vorhanden.')
-        lock(db,user,'code')
-        return dict(**row['value'],id=str(identity),revision=version,saved_at=row['saved_at'],recorded_at=row['recorded_at'])
