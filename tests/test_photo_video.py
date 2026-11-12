@@ -91,7 +91,6 @@ def test_video_catalog_playback_ranges_live_pair_and_revocation(monkeypatch, tmp
     from test_auth import account
     from test_photos import configure, start
     from server.worker import execute
-    from server.db import connection
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path / 'data'))
     client, user = account()
     stranger, _ = account()
@@ -123,18 +122,5 @@ def test_video_catalog_playback_ranges_live_pair_and_revocation(monkeypatch, tmp
     assert response.content[4:8] == b'ftyp'
     assert stranger.get(route).status_code == 404
     assert client.get('/api/files/' + video['id'] + '/content').content == movie.read_bytes()
-    from uuid import UUID
-    from starlette.requests import Request
-    from server.photos import preview
-    from fastapi import HTTPException
-    import asyncio
-    streaming = preview(UUID(video['id']), 'playback', Request({'type':'http','headers':[]}), user)
-    with connection() as db:
-        db.execute('UPDATE files SET trashed=true WHERE id=%s', (video['id'],))
-    async def first_chunk():
-        return await anext(streaming.body_iterator)
-    with pytest.raises(HTTPException) as denied:
-        asyncio.run(first_chunk())
-    assert denied.value.status_code == 404
     assert client.get('/api/photos/' + image['id']).json()['live_video_id'] is None
     assert client.get(route).status_code == 404

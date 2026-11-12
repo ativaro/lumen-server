@@ -278,14 +278,40 @@ async fn submit(tx: &mut RequestTransaction, request: Submission<'_>) -> Result<
     if created.is_none() {
         return replay(tx, &request).await?.ok_or(CONFLICT);
     }
-    // Browser/native tasks stay unbound; the same result-reader fences are checked before commit.
-    task_read::result(tx, id, origin).await?;
+    // Browser/Mobile tasks stay unbound; the same result-reader fences are checked before commit.
+    task_read::result_area(tx, id, origin, "tasks").await?;
     sqlx::query("INSERT INTO outbox(task_id) VALUES($1)")
         .bind(id)
         .execute(tx.connection())
         .await?;
     drive_edit::event(tx, owner, "task.created", json!({"id":id})).await?;
     Ok(id)
+}
+
+/// Mobile producers keep their reviewed admission: live `photos` and `tasks` grants, checked
+/// again before commit with the current-session clock of the result reader.
+async fn mobile(tx: &mut RequestTransaction, origin: &str) -> Result<(), ApiError> {
+    mobile_grants(tx, origin, &["photos", "tasks"]).await
+}
+
+/// The reviewed Mobile route grants (always including `tasks`) and the live current session.
+pub(crate) async fn mobile_grants(
+    tx: &mut RequestTransaction,
+    origin: &str,
+    areas: &[&str],
+) -> Result<(), ApiError> {
+    let Device::Mobile(device) = tx.session.device else {
+        return Ok(());
+    };
+    for &area in areas {
+        sqlx::query("SELECT lumen_lock_mobile($1,$2)")
+            .bind(device)
+            .bind(area)
+            .execute(tx.connection())
+            .await
+            .map_err(|e| task_read::policy(e, "Diese Gerätefähigkeit ist nicht freigegeben."))?;
+    }
+    task_read::check_reader_area(tx, origin, "tasks").await
 }
 
 async fn source(
@@ -344,12 +370,10 @@ pub(crate) async fn create(
     let uri = request.uri().clone();
     let headers = request.headers().clone();
     reject_retired_scope(&uri)?;
-    let access = db
+    let mut access = db
         .begin(&headers, &Method::POST, Scope::Area("photos"))
         .await?;
-    if matches!(access.session.device, Device::Mobile(_)) {
-        return Err(Error::Scope.into());
-    }
+    mobile(&mut access, db.origin()).await?;
     access.commit().await?;
     let prepare = uri.path().ends_with("/prepare");
     let job = if uri.path().starts_with("/api/photos/discover/analyze/") {
@@ -409,11 +433,9 @@ pub(crate) async fn create(
     let mut tx = db
         .begin(&headers, &Method::POST, Scope::Area("photos"))
         .await?;
-    if matches!(tx.session.device, Device::Mobile(_)) {
-        return Err(Error::Scope.into());
-    }
+    mobile(&mut tx, db.origin()).await?;
     if !prepare {
-        task_read::check_reader(&mut tx, db.origin()).await?;
+        task_read::check_reader_area(&mut tx, db.origin(), "tasks").await?;
     }
     let row = source(&mut tx, id, db.origin()).await?;
     let owner = Owner::row(&row)?;
@@ -437,6 +459,7 @@ pub(crate) async fn create(
                 .fetch_one(tx.connection())
                 .await?;
         if ready {
+            mobile(&mut tx, db.origin()).await?;
             tx.commit().await?;
             return Ok(Json(json!({"ready":true,"task":null})));
         }
@@ -501,6 +524,7 @@ pub(crate) async fn create(
     } else {
         public(&mut tx, task, db.origin()).await?
     };
+    mobile(&mut tx, db.origin()).await?;
     tx.commit().await?;
     Ok(Json(result))
 }
@@ -521,9 +545,6 @@ pub(crate) async fn import_start(
     let initial = db
         .begin(&headers, &Method::POST, Scope::Area("photos"))
         .await?;
-    if matches!(initial.session.device, Device::Mobile(_)) {
-        return Err(Error::Scope.into());
-    }
     initial.commit().await?;
     let raw = tokio::time::timeout(
         std::time::Duration::from_secs(60),
@@ -540,6 +561,15 @@ pub(crate) async fn import_start(
     let mut tx = db
         .begin(&headers, &Method::POST, Scope::Area("photos"))
         .await?;
+    if matches!(tx.session.device, Device::Mobile(_)) {
+        // Python order: the tasks reader check, the manifest, then the Mobile job-kind refusal.
+        task_read::check_reader_area(&mut tx, db.origin(), "tasks").await?;
+        manifest(&mut tx, id).await?;
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Dieser Auftrag ist für mobile Geräte nicht freigegeben.",
+        ));
+    }
     task_read::check_reader(&mut tx, db.origin()).await?;
     let owner = import_source(&mut tx, id).await?;
     let task = submit(
@@ -562,6 +592,18 @@ pub(crate) async fn import_start(
     Ok(Json(result))
 }
 
+/// The import manifest with its writable data owner (former `photo_import.manifest(write=True)`).
+pub(crate) async fn manifest(tx: &mut RequestTransaction, id: Uuid) -> Result<Owner, ApiError> {
+    let row=sqlx::query("SELECT (data_owner).user_id AS owner,(data_owner).project_id AS project,coalesce(lumen_data_role(data_owner) IN ('manager','editor'),false) AS can_write FROM photo_imports WHERE id=$1").bind(id).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Import nicht gefunden."))?;
+    if !row.try_get::<bool, _>("can_write")? {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Dieser Bereich ist schreibgeschützt.",
+        ));
+    }
+    Owner::row(&row)
+}
+
 pub(crate) async fn import_source(
     tx: &mut RequestTransaction,
     id: Uuid,
@@ -569,11 +611,7 @@ pub(crate) async fn import_source(
     if matches!(tx.session.device, Device::Mobile(_)) {
         return Err(Error::Scope.into());
     }
-    let row=sqlx::query("SELECT (data_owner).user_id AS owner,(data_owner).project_id AS project,lumen_data_role(data_owner) IN ('manager','editor') AS can_write FROM photo_imports WHERE id=$1").bind(id).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Import nicht gefunden."))?;
-    if !row.try_get::<bool, _>("can_write")? {
-        return Err(WRITE);
-    }
-    let owner = Owner::row(&row)?;
+    let owner = manifest(tx, id).await?;
     for key in [
         format!("task-user:{}", tx.session.id),
         format!("task-owner:{}", owner.key()),
@@ -628,12 +666,10 @@ pub(crate) async fn compare(
 ) -> Result<Json<Value>, ApiError> {
     reject_retired_scope(request.uri())?;
     let headers = request.headers().clone();
-    let initial = db
+    let mut initial = db
         .begin(&headers, &Method::POST, Scope::Area("photos"))
         .await?;
-    if matches!(initial.session.device, Device::Mobile(_)) {
-        return Err(Error::Scope.into());
-    }
+    mobile(&mut initial, db.origin()).await?;
     initial.commit().await?;
     let raw = tokio::time::timeout(
         std::time::Duration::from_secs(60),
@@ -648,6 +684,7 @@ pub(crate) async fn compare(
     let mut tx = db
         .begin(&headers, &Method::POST, Scope::Area("photos"))
         .await?;
+    mobile(&mut tx, db.origin()).await?;
     let actor = tx.session.id;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("task-user:{actor}"))
@@ -690,10 +727,11 @@ pub(crate) async fn compare(
     }
     let mut result = Vec::new();
     for id in tasks {
-        task_read::result(&mut tx, id, db.origin()).await?;
+        task_read::result_area(&mut tx, id, db.origin(), "tasks").await?;
         let row:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(t)-'data_owner'-'owner_user_id'-'owner_project_id'-'legacy_receipt_owner'-'photo_background' FROM tasks t WHERE id=$1").bind(id).fetch_one(tx.connection()).await?;
         result.push(crate::drive::public_row(row));
     }
+    mobile(&mut tx, db.origin()).await?;
     tx.commit().await?;
     Ok(Json(json!(result)))
 }
@@ -774,9 +812,9 @@ pub(crate) async fn background(
 }
 
 async fn public(tx: &mut RequestTransaction, id: Uuid, origin: &str) -> Result<Value, ApiError> {
-    let bound = task_read::result(tx, id, origin).await?;
+    let bound = task_read::result_area(tx, id, origin, "tasks").await?;
     let value = task_read::public_row(tx, id, bound).await?;
-    task_read::result(tx, id, origin).await?;
+    task_read::result_area(tx, id, origin, "tasks").await?;
     Ok(value)
 }
 

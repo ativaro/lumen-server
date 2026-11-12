@@ -82,3 +82,19 @@ def running_photo(client, source, kind='photo_process'):
     task=client.post(route,json={'request_id':str(uuid4())});assert task.status_code==200,task.text
     with connection() as db:
         return db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '60 seconds' WHERE id=%s RETURNING *",(task.json()['id'],)).fetchone()
+
+
+def installed_photo_tools(monkeypatch, root):
+    """Present photo tools for request-only contracts; the native API checks their files, not their output."""
+    import sys
+    tool = Path(root) / 'photo-tool'
+    tool.write_text('#!/bin/sh\nexit 1\n')
+    tool.chmod(0o700)
+    models = Path(root) / 'photo-models'
+    models.mkdir(exist_ok=True)
+    for name in ('shape_predictor_5_face_landmarks.dat', 'dlib_face_recognition_resnet_model_v1.dat',
+                 'open_clip_model.safetensors'):
+        (models / name).touch()
+    for key, value in (('LUMEN_PHOTO_BIN', tool), ('LUMEN_PHOTO_OCR_BIN', tool),
+                       ('LUMEN_PHOTO_AI_PYTHON', sys.executable), ('LUMEN_PHOTO_MODELS', models)):
+        monkeypatch.setenv(key, str(value))

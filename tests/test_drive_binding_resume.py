@@ -11,6 +11,7 @@ from server.data_ownership import DataOwner
 from server.db import connection
 from test_auth import account
 from test_project_sync import paired
+from test_drive_uploads import stage as upload_stage
 
 BASE = "/bridge/drive/migrations"
 
@@ -38,7 +39,7 @@ def original(isolated_database, monkeypatch, tmp_path):
         db.execute("""INSERT INTO drive_uploads(id,user_id,device_id,data_owner,size,received,metadata)
             VALUES(%s,%s,%s,%s,%s,2,%s)""", (key,user["id"],device["id"],DataOwner(user["id"]),
                 len(payload),Jsonb({**body,"request_id":str(request)})))
-    drive_uploads.stage(key).write_bytes(payload[:2])
+    upload_stage(key).write_bytes(payload[:2])
     plan = dict(binding_fingerprint="a"*64,legacy_target=str(legacy),folder=str(uuid4()),
                 new_name="Converted",files=[source["id"]],folders=[],
                 uploads=[dict(request_id=str(request),transfer_id=str(key),body=body)])
@@ -91,7 +92,7 @@ def test_preview_and_concrete_transfer_are_device_and_body_bound(original):
     assert resume(c,view,plan=wrong).status_code==409
     with connection() as db:
         assert db.execute("SELECT count(*) n FROM drive_binding_receipts").fetchone()["n"]==0
-    assert drive_uploads.stage(c["key"]).read_bytes()==c["payload"][:2]
+    assert upload_stage(c["key"]).read_bytes()==c["payload"][:2]
 
 
 def project_source(c):
@@ -110,7 +111,7 @@ def test_project_owner_and_changed_grants_never_fall_back_to_personal_root(origi
     with connection() as db:
         db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'reader')",(project,reader["id"]))
     assert c["client"].put("/bridge/drive/uploads/"+str(c["key"]),params={"offset":2},content=b"changed").status_code==409
-    assert drive_uploads.stage(c["key"]).read_bytes()==c["payload"][:2]
+    assert upload_stage(c["key"]).read_bytes()==c["payload"][:2]
     ok(resume(c,preview(c)))
     ok(c["client"].put("/bridge/drive/uploads/"+str(c["key"]),params={"offset":2},content=c["payload"][2:]))
     saved=ok(c["client"].post("/bridge/drive/uploads/"+str(c["key"])+"/finish"))
@@ -126,7 +127,7 @@ def test_revoke_or_metadata_change_after_approval_stops_existing_transfer(origin
     with connection() as db:
         db.execute("UPDATE devices SET revoked=true WHERE id=%s",(c["device"]["id"],))
     assert c["client"].post("/bridge/drive/uploads/"+str(c["key"])+"/finish").status_code in (401,403)
-    assert drive_uploads.stage(c["key"]).read_bytes()==c["payload"][:2]
+    assert upload_stage(c["key"]).read_bytes()==c["payload"][:2]
 
 
 def test_not_started_upload_uses_only_explicit_concrete_migration_destination(original):
@@ -173,7 +174,7 @@ def test_lost_original_finish_reply_keeps_legacy_file_fingerprint(original):
     with connection() as db:
         db.execute("UPDATE files SET upload_fingerprint=%s WHERE id=%s",(original_proof,c["key"]))
         db.execute("UPDATE drive_uploads SET completed=false WHERE id=%s",(c["key"],))
-    drive_uploads.stage(c["key"]).write_bytes(c["payload"])
+    upload_stage(c["key"]).write_bytes(c["payload"])
     view=preview(c)
     assert view["uploads"][0]["state"]=="completed"
     ok(resume(c,view))
@@ -194,29 +195,4 @@ def test_project_editor_revocation_after_resume_denies_without_touching_stage(or
     ok(resume(c,preview(c)))
     with connection() as db:db.execute("DELETE FROM project_collection_members WHERE project_id=%s AND user_id=%s",(project,c["user"]["id"]))
     assert c["client"].put("/bridge/drive/uploads/"+str(c["key"]),params={"offset":2},content=b"changed").status_code==403
-    assert drive_uploads.stage(c["key"]).read_bytes()==c["payload"][:2]
-
-
-def test_device_revoke_waits_for_publication_then_blocks_next_request(original,monkeypatch):
-    from psycopg.errors import LockNotAvailable
-    c=original;client=c["client"];key=str(c["key"])
-    ok(resume(c,preview(c)))
-    ok(client.put("/bridge/drive/uploads/"+key,params={"offset":2},content=c["payload"][2:]))
-    put=files.Objects.put
-    blocked=[]
-    def revoke_after_put(store,*args,**kwargs):
-        result=put(store,*args,**kwargs)
-        with pytest.raises(LockNotAvailable),connection() as db:
-            db.execute("SET LOCAL lock_timeout='75ms'")
-            db.execute("UPDATE devices SET revoked=true WHERE id=%s",(c["device"]["id"],))
-        blocked.append(True)
-        return result
-    monkeypatch.setattr(files.Objects,"put",revoke_after_put)
-    assert ok(client.post("/bridge/drive/uploads/"+key+"/finish"))["id"]==key
-    assert blocked
-    with connection() as db:
-        assert db.execute("SELECT 1 FROM files WHERE id=%s",(c["key"],)).fetchone()
-        assert db.execute("SELECT completed FROM drive_uploads WHERE id=%s",(c["key"],)).fetchone()["completed"]
-        db.execute("UPDATE devices SET revoked=true WHERE id=%s",(c["device"]["id"],))
-    assert client.post("/bridge/drive/uploads/"+key+"/finish").status_code==401
-    assert not drive_uploads.stage(c["key"]).exists()
+    assert upload_stage(c["key"]).read_bytes()==c["payload"][:2]

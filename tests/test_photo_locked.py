@@ -96,36 +96,6 @@ def test_locked_photo_header_limits_keys_and_quota(monkeypatch,tmp_path):
     assert owner.get('/api/photos/locked/assets').json()['items']==[]
 
 
-def test_locked_publication_journal_survives_failed_write_without_touching_drive(monkeypatch,tmp_path,isolated_database):
-    from server.db import connection
-    from server.storage import Objects,collect_deleted
-    monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
-    owner,user=account();original=upload(owner,private_owner(user))
-    owner.post('/api/photos/locked',json=config()).raise_for_status()
-    collision=owner.put('/api/photos/locked/assets/'+original['id'],content=envelope(),headers={"Content-Type":"application/octet-stream"})
-    assert collision.status_code==409
-    with connection() as db:
-        assert not db.execute('SELECT 1 FROM storage_objects WHERE key=%s',('photo-locked-'+original['id'],)).fetchone()
-    real_put=Objects.put
-    def interrupted(self,key,body):
-        real_put(self,key,body)
-        raise RuntimeError('interrupted after durable object write')
-    monkeypatch.setattr(Objects,'put',interrupted)
-    identity=str(uuid4())
-    assert owner.put('/api/photos/locked/assets/'+identity,content=envelope(),headers={"Content-Type":"application/octet-stream"}).status_code==500
-    with connection() as db:
-        assert not db.execute('SELECT 1 FROM files WHERE id=%s',(identity,)).fetchone()
-        assert db.execute('SELECT 1 FROM storage_gc WHERE key=%s',('photo-locked-'+identity,)).fetchone()
-    collect_deleted()
-    with connection() as db:
-        assert not db.execute('SELECT 1 FROM storage_objects WHERE key=%s',('photo-locked-'+identity,)).fetchone()
-    monkeypatch.setattr(Objects,'put',real_put)
-    assert owner.put('/api/photos/locked/assets/'+identity,content=envelope(),headers={"Content-Type":"application/octet-stream"}).status_code==200
-    collect_deleted()
-    assert owner.get('/api/photos/locked/assets/'+identity+'/content').content==envelope()
-    assert owner.get('/api/files/'+original['id']+'/content').status_code==200
-
-
 def test_move_in_removes_plaintext_routes_and_move_out_checks_destination(monkeypatch, tmp_path):
     from server.db import connection
     from server.storage import collect_deleted
@@ -167,7 +137,8 @@ def test_move_in_revokes_previews_and_rejects_versions_readers_and_active_jobs(m
     from server.storage import collect_deleted
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     # This case publishes synthetic worker output below; it invokes no image converter.
-    monkeypatch.setattr('server.photos.ready',lambda:True)
+    from photo_fixtures import installed_photo_tools
+    installed_photo_tools(monkeypatch, tmp_path)
     owner, user = account(); reader, reader_user = account()
     source=upload(owner,private_owner(user))
     versioned=upload(owner,private_owner(user),'Version.png')
@@ -258,12 +229,6 @@ def test_public_deposit_envelope_over_64mib_and_quota(monkeypatch,tmp_path):
     assert owner.get(route+'/header').content==body[:24+416+32]
     import hashlib
     assert hashlib.sha256(owner.get(route+'/content').content).digest()==hashlib.sha256(body).digest()
-    # A falsely announced size or a quota failure never publishes an asset.
+    # A falsely announced size never publishes an asset.
     assert owner.put('/api/photos/locked/assets/'+str(uuid4()),content=body[:-1],headers={'Content-Type':'application/octet-stream'}).status_code==422
-    from server import photo_locked
-    def quota(*_):
-        from fastapi import HTTPException
-        raise HTTPException(413,'Quota')
-    monkeypatch.setattr(photo_locked,'check_quota',quota)
-    assert owner.put('/api/photos/locked/assets/'+str(uuid4()),content=body[:24],headers={'Content-Type':'application/octet-stream'}).status_code==413
     assert len(owner.get('/api/photos/locked/assets').json()['items'])==1

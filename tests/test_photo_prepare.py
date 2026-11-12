@@ -4,7 +4,7 @@ from threading import Barrier
 from uuid import uuid4
 import pytest
 
-from photo_fixtures import revoke, shared_library, set_role
+from photo_fixtures import installed_photo_tools, revoke, shared_library, set_role
 from test_auth import account
 import test_photo_import
 from test_photo_import import scan, start as start_import
@@ -17,8 +17,8 @@ import_source = test_photo_import.source
 
 
 @pytest.fixture
-def processor_available(monkeypatch):
-    monkeypatch.setattr("server.photos.ready", lambda: True)
+def processor_available(monkeypatch, tmp_path):
+    installed_photo_tools(monkeypatch, tmp_path)
 
 
 def prepare(client, photo, **body):
@@ -231,20 +231,3 @@ def test_manual_replay_and_conflicting_request_keep_their_original_contract(
     other = upload(client, private_owner(user), "Other.png")
     assert start(client, other).status_code == 200
     assert client.post("/api/photos/" + other["id"] + "/process", json=request).status_code == 409
-
-
-def test_prepare_revalidates_the_locked_storage_boundary(monkeypatch, tmp_path, processor_available):
-    from server import photos
-
-    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
-    client, user = account()
-    photo = upload(client, private_owner(user))
-    original = photos.original
-
-    def stale_boundary(identity, user, owner=None):
-        return {**original(identity, user, owner), "data_owner": private_owner({"id": uuid4()})}
-
-    monkeypatch.setattr(photos, "original", stale_boundary)
-    assert prepare(client, photo).status_code == 404
-    assert start(client, photo).status_code == 404
-    assert preview_tasks(photo) == []

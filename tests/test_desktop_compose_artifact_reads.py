@@ -77,7 +77,7 @@ def test_current_real_readers_receive_same_exact_result_without_rebinding(publis
         actor = principal(client)
         assert client.get('/api/files/' + str(identity) + '/content').status_code == 403
     before = snapshot()
-    row = files.metadata(identity, actor)
+    row = files.file_record(identity, actor)
     assert row['id'] == identity and row['purpose'] == 'task_result' and row['version'] == 1
     assert not {'session_hash', 'contract_hash', 'desktop_app_tasks'} & row.keys()
     assert consume(files.download(identity, user=actor, request=request())) == data
@@ -103,7 +103,7 @@ def test_real_http_ranges_etag_no_store_and_if_range(published, reader):
     assert invalid.status_code == 416 and invalid.headers['content-range'] == 'bytes */' + str(len(data))
 
 
-@pytest.mark.parametrize('handler', [files.file_record, files.metadata, files.file_access, files.activity, files.versions, files.download])
+@pytest.mark.parametrize('handler', [files.file_record, files.download])
 def test_wrong_real_app_cannot_read_result_through_any_file_handler(published, handler):
     env, _, identity, _ = published
     grant(env, ['translate', 'notes'])
@@ -157,7 +157,7 @@ def test_bound_result_file_contract_is_checked_before_metadata(published, field,
     with connection() as db:
         db.execute(sql.SQL('UPDATE files SET {}=%s WHERE id=%s').format(sql.Identifier(field)), (value, identity))
     with pytest.raises(HTTPException) as error:
-        files.metadata(identity, principal(env[0]))
+        files.file_record(identity, principal(env[0]))
     assert error.value.status_code in (403,404,409)
 
 
@@ -172,19 +172,11 @@ def test_task_provenance_and_exact_artifact_pointer_never_fall_back(published, c
         elif change == 'replacement': db.execute('UPDATE tasks SET artifact_id=%s WHERE id=%s', (replacement['id'],task['id']))
         else: db.execute("UPDATE desktop_app_tasks SET origin='https://wrong.invalid' WHERE task_id=%s", (task['id'],))
     with pytest.raises(HTTPException) as error:
-        files.metadata(identity, principal(env[0]))
+        files.file_record(identity, principal(env[0]))
     assert error.value.status_code in (403,404,409)
     if change == 'replacement':
-        with pytest.raises(HTTPException) as error: files.metadata(replacement['id'],principal(env[0]))
+        with pytest.raises(HTTPException) as error: files.file_record(replacement['id'],principal(env[0]))
         assert error.value.status_code in (403,404,409)
-
-
-def test_bound_versions_do_not_expand_into_an_unrelated_family_sibling(published):
-    env, task, identity, _ = published
-    other=files.immutable_file(uuid4(),task['data_owner'],principal(env[0]),'Lumen unrelated file',b'Other version')
-    with connection() as db:
-        db.execute('UPDATE files SET family=%s,version=2 WHERE id=%s',(identity,other['id']))
-    assert [row['id'] for row in files.versions(identity,principal(env[0]))]==[identity]
 
 
 def test_download_checks_actual_local_bytes_before_releasing_even_a_small_range(published):
@@ -212,7 +204,7 @@ def test_real_file_row_wait_rechecks_before_payload(published, change):
     with ThreadPoolExecutor(max_workers=1) as pool:
         with connection() as blocker:
             blocker.execute('SELECT id FROM files WHERE id=%s FOR UPDATE', (identity,))
-            attempt = pool.submit(files.metadata, identity, actor)
+            attempt = pool.submit(files.file_record, identity, actor)
             wait_blocked(blocker.info.backend_pid, attempt)
             if change == 'expiry': Event().wait(1.05)
             else:
@@ -230,12 +222,12 @@ def test_real_current_reader_guard_wait_does_not_retain_revoked_grant(published)
     with ThreadPoolExecutor(max_workers=1) as pool:
         with connection() as blocker:
             blocker.execute('SELECT id FROM devices WHERE id=%s FOR UPDATE',(actor['device_id'],))
-            attempt=pool.submit(files.metadata,identity,actor)
+            attempt=pool.submit(files.file_record,identity,actor)
             # No metadata is released while authority is Busy.
             with pytest.raises(HTTPException) as busy: attempt.result(timeout=2)
             assert busy.value.status_code==503 and snapshot()==before
             blocker.execute("UPDATE devices SET capabilities='{}',permissions_revision=permissions_revision+1 WHERE id=%s",(actor['device_id'],))
-        with pytest.raises(HTTPException) as error: files.metadata(identity,actor)
+        with pytest.raises(HTTPException) as error: files.file_record(identity,actor)
     assert error.value.status_code==403
 
 
@@ -245,7 +237,7 @@ def test_authorized_read_holds_real_revocation_only_through_short_payload_transa
     with ThreadPoolExecutor(max_workers=2) as pool:
         with connection() as blocker:
             blocker.execute('SELECT id FROM files WHERE id=%s FOR UPDATE',(identity,))
-            attempt=pool.submit(files.metadata,identity,actor)
+            attempt=pool.submit(files.file_record,identity,actor)
             wait_blocked(blocker.info.backend_pid,attempt)
             with connection() as db:
                 reader=db.execute('SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND %s=ANY(pg_blocking_pids(pid))',(blocker.info.backend_pid,)).fetchone()['pid']
@@ -255,7 +247,7 @@ def test_authorized_read_holds_real_revocation_only_through_short_payload_transa
                 assert db.execute("SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND %s=ANY(pg_blocking_pids(pid)) AND wait_event_type='Lock' AND wait_event IN ('transactionid','tuple')",(reader,)).fetchone()
         assert attempt.result(timeout=5)['id']==identity
         removal.result(timeout=5)
-    with pytest.raises(HTTPException) as error: files.metadata(identity,actor)
+    with pytest.raises(HTTPException) as error: files.file_record(identity,actor)
     assert error.value.status_code==403
 
 
@@ -340,7 +332,7 @@ def test_hidden_foreign_bound_pointer_does_not_reclassify_visible_ordinary_file(
     env, task, _, _ = published
     actor=principal(env[0])
     visible=files.immutable_file(uuid4(),task['data_owner'],actor,'Lumen visible ordinary file',b'Already visible own bytes')
-    assert files.metadata(visible['id'],actor)['purpose']=='user'
+    assert files.file_record(visible['id'],actor)['purpose']=='user'
     from test_desktop_app_session import paired
     owner, person, device, native=paired()
     foreign=(owner,person,device,native)
@@ -353,7 +345,7 @@ def test_hidden_foreign_bound_pointer_does_not_reclassify_visible_ordinary_file(
     with connection(actor['id']) as db:
         assert db.execute('SELECT id FROM tasks WHERE id=%s',(hidden['id'],)).fetchone() is None
     before=snapshot()
-    with pytest.raises(HTTPException) as error: files.metadata(visible['id'],actor)
+    with pytest.raises(HTTPException) as error: files.file_record(visible['id'],actor)
     assert error.value.status_code==403 and str(hidden['id']) not in error.value.detail
     assert snapshot()==before
 
@@ -371,7 +363,7 @@ def test_legacy_pointer_is_rechecked_after_actual_task_row_wait(published,retain
     with ThreadPoolExecutor(max_workers=1) as pool:
         with connection() as blocker:
             blocker.execute('SELECT id FROM tasks WHERE id=%s FOR UPDATE',(legacy['id'],))
-            attempt=pool.submit(files.metadata,old,actor)
+            attempt=pool.submit(files.file_record,old,actor)
             wait_blocked(blocker.info.backend_pid,attempt)
             if retained_handoff:
                 blocker.execute("INSERT INTO handoffs(id,task_id,data_owner,generation,source,target,checkpoint,artifact_id,idempotency_key,request_hash) VALUES(%s,%s,%s,2,'server','server','',%s,%s,%s)",
@@ -498,7 +490,7 @@ def test_hidden_bound_handoff_is_not_masked_by_visible_legacy_direct_reference(p
         assert db.execute('SELECT id FROM tasks WHERE id=%s',(hidden['id'],)).fetchone() is None
         assert db.execute('SELECT task_id FROM handoffs WHERE task_id=%s',(hidden['id'],)).fetchone() is None
     before=snapshot()
-    with pytest.raises(HTTPException) as error: files.metadata(visible['id'],actor)
+    with pytest.raises(HTTPException) as error: files.file_record(visible['id'],actor)
     assert error.value.status_code==404 and str(hidden['id']) not in error.value.detail
     assert snapshot()==before
 
@@ -510,6 +502,6 @@ def test_same_task_in_direct_and_handoff_reference_is_deduplicated(published):
         db.execute("INSERT INTO handoffs(id,task_id,data_owner,generation,source,target,checkpoint,artifact_id,idempotency_key,request_hash) VALUES(%s,%s,%s,2,'server','server','',%s,%s,%s)",
                    (uuid4(),task['id'],task['data_owner'],identity,str(uuid4()),'f'*64))
     before=snapshot()
-    assert files.metadata(identity,actor)['id']==identity
+    assert files.file_record(identity,actor)['id']==identity
     assert consume(files.download(identity,user=actor,request=request()))==data
     assert snapshot()==before

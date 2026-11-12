@@ -173,10 +173,6 @@ PYTHON_MAIL_APP_ROUTES = {
         "messages", "search", "folders", "messages/{uid}", "messages/{uid}/attachments/{part}")},
     "POST": {"/api/inbox/messages/{identity}/attachments/{part}/copy"},
 }
-NATIVE_SCENARIO_ENV = ("LUMEN_SERVICE_KEY_FILE", "LUMEN_TEST_OAUTH_PROVIDER", "LUMEN_INBOX_MICROSOFT_TENANT",
-                       "LUMEN_CODE_RUNTIME_URL", "LUMEN_CODE_RUNTIME_TOKEN", *(  # integ: code_runtime may start after the native owner
-    "LUMEN_INBOX_%s_CLIENT_%s" % (name, part) for name in ("GOOGLE", "MICROSOFT") for part in ("ID", "SECRET")))
-
 
 @pytest.fixture(autouse=True)
 def native_presence_routes(monkeypatch, request):
@@ -230,6 +226,10 @@ def native_presence_routes(monkeypatch, request):
             token = rest.split(";", 1)[0]
             if "max-age=0" not in value.lower():
                 client.cookies.set("lumen_session", token)
+    # drive-photos: the exact gateway method/path sets for native Drive, Files and Photos.
+    gateway = (Path(__file__).parents[1] / "deploy/Caddyfile").read_text()
+    drive_photos = {match[1].upper(): re.compile(match[2]) for match in re.finditer(
+        r"@native_drive_photos_(\w+) \{\n  method \w+\n  path_regexp \S+ (\S+)", gateway)}
 
     def route(client, method, url, **kwargs):
         nonlocal native
@@ -283,6 +283,8 @@ def native_presence_routes(monkeypatch, request):
             # inbox-calendar: retired Python Inbox/Calendar handlers.
             or path.startswith(("/api/inbox/", "/api/calendar/"))
             and method.upper() != "OPTIONS"
+            or method.upper() in drive_photos and drive_photos[method.upper()].fullmatch(path)
+            or method.upper() == "GET" and path == "/api/inbox/drive"  # drive-photos: native Inbox Drive browser
         )
         if native_path and python_mail.fullmatch(path) and transport() != faked:
             from server import inbox_routes
@@ -310,22 +312,22 @@ def native_presence_routes(monkeypatch, request):
                     key = str(Path(".runtime/service-keys/key").resolve())
                     monkeypatch.setenv("LUMEN_SERVICE_KEY_FILE", key)
                 native = request.getfixturevalue("rust_server")
-            # inbox-calendar: a scenario changed the service key, provider registration or fake provider after
-            # the native owner started.
-            changed = {name for name in NATIVE_SCENARIO_ENV if native.rust_env.get(name) != os.environ.get(name)}
-            for name in changed:
-                if name in os.environ:
-                    native.rust_env[name] = os.environ[name]
-                else:
-                    native.rust_env.pop(name, None)
-            if changed:
+            # drive-photos: like the deployed pair, the native process follows later API configuration changes.
+            own = ("LUMEN_DATABASE_URL", "LUMEN_RUST_LISTEN", "LUMEN_ORIGIN", "LUMEN_VAULT_CONNECTOR_URL")
+            current = {key: value for key, value in os.environ.items() if key.startswith("LUMEN_") and key not in own}
+            seen = getattr(native, "api_env", current)
+            if current != seen:
+                for key in seen.keys() - current.keys():
+                    native.rust_env.pop(key, None)
+                native.rust_env.update({key: value for key, value in current.items() if seen.get(key) != value})
                 native.rust_restart()
+            native.api_env = current
         headers = httpx.Headers(client.headers)
         if cookie := client.cookies.get("lumen_session"):
             headers["Cookie"] = "lumen_session=" + cookie
         headers.update(kwargs.get("headers") or {})
         target = peer(client) if auth.fullmatch(path) else native
-        response = target.request(method, httpx.URL(str(url)).raw_path.decode(), headers=headers, **{
+        response = target.request(method, httpx.URL(str(url)).raw_path.decode(), headers=headers, timeout=60, **{
             key: kwargs[key] for key in ("params", "content", "data", "files", "json")
             if kwargs.get(key) is not None
         })

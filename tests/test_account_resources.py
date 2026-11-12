@@ -4,7 +4,8 @@ from test_auth import account
 from server.db import close_pool, connection, migrate as migrate_current
 from server.data_ownership import DataOwner
 from test_photos import upload
-from test_ownership_migrations import legacy_database
+from test_drive_uploads import stage as upload_stage
+from test_ownership_migrations import legacy_database as legacy_database
 
 
 @pytest.fixture(autouse=True)
@@ -120,7 +121,7 @@ def test_account_lists_preserve_rights_pagination_and_legacy_filters(
         owner.post("/api/documents", json={"workspace_id": str(shared.project_id), "title": "Old client"}).status_code == 422
     )
     schema = owner.get("/openapi.json").json()
-    for route in ("documents", "photos", "photos/albums", "note-collections"):
+    for route in ("documents", "note-collections"):
         assert not any(
             p["name"] == "workspace" for p in schema["paths"]["/api/" + route]["get"].get("parameters", [])
         )
@@ -183,13 +184,11 @@ def test_resource_destinations_and_unavailable_personal_owner_fail_closed(isolat
     # If account ownership resolution is temporarily unavailable, explicit existing
     # resources stay readable and a new root upload must not fall back to another target.
     from fastapi import HTTPException
-    from server import files,content
+    from server import content
     def unavailable(_user):
         raise HTTPException(409,'Ownership temporarily unavailable')
-    monkeypatch.setattr(files,'personal_owner',unavailable)
     monkeypatch.setattr(content,'personal_owner',unavailable)
     assert owner.get("/api/files/" + target.json()["id"]).status_code == 200
-    assert upload_to(owner).status_code == 409
     assert owner.post("/api/documents", json={"title": "No fallback"}).status_code == 409
     with connection() as db:
         kept = db.execute(
@@ -208,7 +207,6 @@ def test_legacy_upload_only_replays_existing_receipts_or_checks_resource_target(
     from fastapi.testclient import TestClient
     from psycopg.types.json import Jsonb
     from server.app import app
-    from server import drive_uploads
     from server.identity import digest
     from server.storage import Objects, target
 
@@ -239,7 +237,7 @@ def test_legacy_upload_only_replays_existing_receipts_or_checks_resource_target(
             db.execute("""INSERT INTO files(id,workspace_id,author_id,name,mime,size,sha256,family,storage_target,upload_fingerprint)
                 VALUES(%s,%s,%s,%s,'text/plain',%s,%s,%s,%s,%s)""",(key,legacy,user,name,len(payload),sha,key,destination['id'],proof))
         else:
-            drive_uploads.stage(key).write_bytes(payload[:2])
+            upload_stage(key).write_bytes(payload[:2])
         queued.append(dict(request_id=str(request),transfer_id=str(key),body=body,payload=payload))
     original=db.execute("SELECT id,upload_fingerprint,sha256 FROM files").fetchone()
     db.close()

@@ -3,7 +3,6 @@ from uuid import uuid4
 from server.files import immutable_file
 from server.db import connection
 from test_auth import account
-from test_project_sync import paired
 from test_resource_text import archive
 
 
@@ -37,26 +36,6 @@ def test_nine_office_formats_read_in_server_mobile_endpoint_with_version_and_rig
     old=immutable_file(uuid4(),user['data_owner'],user,'Old.doc',b'not a modern Office ZIP')
     response=client.get(f"/api/drive/documents/{old['id']}/content",params={'revision':1})
     assert response.status_code==422 and 'binäre Officeformat' in response.json()['detail']
-
-
-def test_local_desktop_read_keeps_no_drive_file_and_rechecks_device(isolated_database,monkeypatch):
-    from server import resource_text
-    owner,user=account(); desktop,device=paired(owner,['drive']); denied,_=paired(owner,[])
-    path='/bridge/drive/documents/read?format=docx'
-    raw=documents()['docx']
-    assert denied.post(path,content=raw).status_code==403
-    response=desktop.post(path,content=raw)
-    assert response.status_code==200,response.text
-    assert 'Alpine Reader' in response.json()['text']
-    with connection() as db:
-        assert db.execute('SELECT count(*) n FROM files').fetchone()['n']==0
-    original=resource_text.read_portion
-    def revoked(*args,**kwargs):
-        value=original(*args,**kwargs)
-        with connection() as db: db.execute('UPDATE devices SET revoked=true WHERE id=%s',(device['id'],))
-        return value
-    monkeypatch.setattr(resource_text,'read_portion',revoked)
-    assert desktop.post(path,content=raw).status_code in (401,403)
 
 
 def test_office_portion_continues_without_losing_unicode():

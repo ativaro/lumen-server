@@ -9,6 +9,7 @@ from server import drive_uploads
 from test_auth import account
 from test_project_sync import paired
 from server.db import connection
+from test_drive_uploads import stage as upload_stage
 
 BASE = "/bridge/drive/migrations"
 
@@ -66,7 +67,6 @@ def upload_body(user, payload=b"queued", **extra):
     )
 
 
-
 def historical_stage(user, device, request, body, payload=b"queued", received=0):
     """Persist one original pre-cut contract; a retired normal POST is never intercepted."""
     device=UUID(device['id'] if isinstance(device,dict) else str(device))
@@ -79,9 +79,8 @@ def historical_stage(user, device, request, body, payload=b"queued", received=0)
         db.execute("""INSERT INTO drive_uploads(id,user_id,device_id,data_owner,size,received,metadata)
             VALUES(%s,%s,%s,%s,%s,%s,%s)""",
             (identity,user['id'],device,user['data_owner'],len(payload),received,Jsonb(metadata)))
-    drive_uploads.stage(identity).write_bytes(payload[:received])
+    upload_stage(identity).write_bytes(payload[:received])
     return dict(id=str(identity),offset=received,size=len(payload),completed=False)
-
 
 
 def historical_file(user, device, request, name, payload):

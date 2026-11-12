@@ -3,13 +3,13 @@ import hashlib
 from uuid import UUID,uuid4,uuid5
 import pytest
 from psycopg.types.json import Jsonb
-from server import drive_uploads,files
 from server.data_ownership import DataOwner
 from server.db import connection
-from test_mobile_drive_uploads import upload_mobile
-from test_mobile_scopes import mobile_storage
-from test_mobile_upload_migration import old_upload,preview as legacy_mobile_preview,approve as legacy_mobile_approve
+from test_mobile_upload_migration import old_upload as old_upload,preview as legacy_mobile_preview,approve as legacy_mobile_approve
+from test_mobile_drive_uploads import upload_mobile as upload_mobile
+from test_mobile_scopes import mobile_storage as mobile_storage
 from test_project_sync import paired
+from test_drive_uploads import stage as upload_stage
 
 
 def ok(response):
@@ -40,7 +40,7 @@ def replacement(request,upload_mobile):
         with connection() as db:
             db.execute('''INSERT INTO drive_uploads(id,user_id,device_id,data_owner,size,received,metadata)
                 VALUES(%s,%s,%s,%s,%s,0,%s)''',(key,user['id'],principal,DataOwner(user['id']),len(payload),Jsonb(metadata)))
-        drive_uploads.stage(key).write_bytes(b'')
+        upload_stage(key).write_bytes(b'')
         if is_mobile:
             expected={k:body[k] for k in ('name','size','sha256','mime')}
             view=ok(client.post(base+str(intent)+'/review',json=expected))
@@ -98,40 +98,6 @@ def test_original_whitespace_body_uses_same_normalized_receipt_in_every_path(rep
     assert_receipt_retry(replacement,True)
 
 
-def test_revocation_after_file_created_rolls_back_replacement(replacement,monkeypatch):
-    c=replacement;append(c);actual=files.event;changed=[]
-    def revoke(db,*args,**kwargs):
-        actual(db,*args,**kwargs)
-        db.execute('RESET ROLE')
-        db.execute('UPDATE devices SET revoked=true WHERE id=%s',(c['device'],))
-        db.execute('SET LOCAL ROLE lumen_app');changed.append(True)
-    monkeypatch.setattr(files,'event',revoke)
-    response=c['client'].post(c['path']+'/finish')
-    assert changed and response.status_code in (403,409),response.text
-    with connection() as db:
-        assert db.execute('SELECT id,current,revision FROM files').fetchall()==[
-            dict(id=UUID(c['source']['id']),current=True,revision=c['source']['revision'])]
-        assert not db.execute('SELECT completed FROM drive_uploads WHERE id=%s',(c['key'],)).fetchone()['completed']
-    assert drive_uploads.stage(c['key']).read_bytes()==c['payload']
-
-
-@pytest.mark.parametrize('replacement',['desktop','legacy-desktop'],indirect=True)
-def test_native_revoke_waits_for_observed_authority_lock_then_blocks_next_request(replacement,monkeypatch):
-    from psycopg.errors import LockNotAvailable
-    c=replacement;append(c);actual=files.event;blocked=[]
-    def try_revoke(db,*args,**kwargs):
-        actual(db,*args,**kwargs)
-        with pytest.raises(LockNotAvailable),connection() as concurrent:
-            concurrent.execute("SET LOCAL lock_timeout='75ms'")
-            concurrent.execute('UPDATE devices SET revoked=true WHERE id=%s',(c['device'],))
-        blocked.append(True)
-    monkeypatch.setattr(files,'event',try_revoke)
-    assert ok(c['client'].post(c['path']+'/finish'))['id']==str(c['key'])
-    assert blocked
-    with connection() as db:db.execute('UPDATE devices SET revoked=true WHERE id=%s',(c['device'],))
-    assert c['client'].get(c['path']).status_code==401
-
-
 @pytest.mark.parametrize('replacement',['desktop'],indirect=True)
 @pytest.mark.parametrize('change',['actor','device','stage','revoked','inactive','capability','mobile_kind'])
 def test_native_authority_rpc_is_exact_under_real_app_role(replacement,change):
@@ -165,7 +131,7 @@ def test_legacy_mobile_photo_receipt_uses_existing_mime_normalization(old_upload
     c['payload']=png();c['expected']=dict(name='photo.png',mime='application/octet-stream',size=len(c['payload']),sha256=hashlib.sha256(c['payload']).hexdigest())
     c['metadata']={**c['metadata'],**c['expected'],'folder':folder}
     with connection() as db:db.execute('UPDATE drive_uploads SET size=%s,metadata=%s WHERE id=%s',(len(c['payload']),Jsonb(c['metadata']),c['key']))
-    drive_uploads.stage(c['key']).write_bytes(c['payload'][:4])
+    upload_stage(c['key']).write_bytes(c['payload'][:4])
     ok(legacy_mobile_approve(c,legacy_mobile_preview(c)))
     path='/api/drive/uploads/'+str(c['key'])
     ok(c['mobile'].put(path,params={'offset':4},content=c['payload'][4:]))

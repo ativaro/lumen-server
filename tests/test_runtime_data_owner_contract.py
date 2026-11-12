@@ -102,7 +102,7 @@ class RuntimeOwnershipTests(unittest.TestCase):
 
     def test_runtime_sql_cannot_reintroduce_workspace_or_membership_tables(self):
         for name in ('identity.py','auth.py','devices.py','jobs.py','desktop_actions.py','worker.py','handoffs.py',
-                     'files.py','audio_app_access.py','inbox.py','calendar.py','remote_mcp.py','memory_learner.py','photo_locked.py'):
+                     'files.py','audio_app_access.py','inbox.py','calendar.py','remote_mcp.py','memory_learner.py'):
             for node in ast.walk(ast.parse((ROOT/name).read_text())):
                 if isinstance(node,ast.Constant) and isinstance(node.value,str):
                     with self.subTest(module=name,line=node.lineno):

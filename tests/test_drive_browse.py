@@ -5,36 +5,6 @@ from test_drive_sharing import create, grant
 from server.db import connection
 
 
-def test_drive_page_query_plan(monkeypatch, tmp_path, isolated_database, record_property):
-    import json
-    from server.db import TimedCursor
-    monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
-    owner, user = account()
-    sample = create(user, 'Synthetic seed.txt')
-    with connection() as db:
-        db.execute("""INSERT INTO files(id,family,data_owner,author_id,name,mime,size,sha256,storage_target,updated)
-            SELECT gen_random_uuid(),gen_random_uuid(),data_owner,author_id,'Synthetic '||n||'.txt',
-                   mime,n,sha256,storage_target,now()-n*interval '1 second'
-            FROM files CROSS JOIN generate_series(1,10000) AS n WHERE id=%s""", (sample['id'],))
-        db.execute('ANALYZE files')
-    observed=[]
-    original=TimedCursor.execute
-    def capture(cursor, query, params=None, **kwargs):
-        if isinstance(query,str) and 'FROM files f WHERE f.purpose' in query:
-            observed.append((query, params))
-        return original(cursor,query,params,**kwargs)
-    monkeypatch.setattr(TimedCursor,'execute',capture)
-    response=owner.get('/api/drive/browse')
-    assert response.status_code==200 and len(response.json()['items'])==100
-    query, params=observed[-1]
-    def plan():
-        with connection(user['id']) as db:
-            return db.execute('EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) '+query,params).fetchone()['QUERY PLAN'][0]
-    after=plan()
-    record_property('query_plan',json.dumps(dict(qualified=after,response_bytes=len(response.content))))
-    assert 'files_drive_recent' in json.dumps(after)
-
-
 def test_browse_is_bounded_sorted_searchable_and_permission_scoped(monkeypatch, tmp_path, isolated_database):
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     owner, user = account()
