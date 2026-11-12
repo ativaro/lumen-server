@@ -224,6 +224,21 @@
  handle @native_mcp {
   reverse_proxy lumen-proxy-api:8090
  }
+ # vault: native Vault versions, shared vaults, remote unlock, storage, catalogue and decline
+ @native_vault path /bridge/vault /bridge/vault/* /api/vault/personal/versions /api/vault/personal/versions/* /api/vault/shared /api/vault/shared/* /api/vault/unlock-requests /api/vault/unlock-requests/* /api/vault/storage /api/vault/storage/* /api/vault/assistant/catalogue
+ handle @native_vault {
+  request_body {
+   max_size 130MB
+  }
+  reverse_proxy lumen-proxy-api:8090
+ }
+ @native_vault_decline {
+  method POST
+  path /api/vault/assistant/requests/*/decline
+ }
+ handle @native_vault_decline {
+  reverse_proxy lumen-proxy-api:8090
+ }
  @backend path /api/* /bridge/* /mcp* /backup/*
  handle @backend {
   request_body {

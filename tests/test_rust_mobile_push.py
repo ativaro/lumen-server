@@ -446,7 +446,7 @@ def test_native_pending_cursor_reaches_later_notifications_without_success(push_
     + [("use", case) for case in ("hidden", "origin", "kind")],
 )
 def test_native_vault_hints_are_bounded_and_recheck_authority(
-    push_api, vault_storage, private_key, monkeypatch, kind, case
+    isolated_database, vault_storage, push_api, private_key, monkeypatch, kind, case
 ):
     from test_vault_catalogue import setup, request
 
@@ -529,7 +529,7 @@ def test_native_sender_leader_and_shutdown_use_existing_lock(isolated_database, 
 
 
 @pytest.mark.parametrize("revoked", [False, True])
-def test_native_shared_vault_hint_remains_with_request_owner(push_api, vault_storage, monkeypatch, revoked):
+def test_native_shared_vault_hint_remains_with_request_owner(isolated_database, vault_storage, push_api, monkeypatch, revoked):
     from test_vault_catalogue import setup
     from server import vault_catalogue
 

@@ -17,15 +17,10 @@ pytestmark = pytest.mark.usefixtures('vault_storage')
 @pytest.fixture
 def vault(monkeypatch, tmp_path):
     monkeypatch.setenv('LUMEN_SERVICE_KEY_FILE', str(tmp_path / 'service-key'))
-    client, user, body, entry = setup(monkeypatch)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
         probe.connect(('192.0.2.1', 9))
         host = probe.getsockname()[0]
-    origin = 'https://' + host
-    monkeypatch.setenv('LUMEN_SERVICE_ORIGINS', origin)
-    entry = {**entry, 'origin': origin}
-    body = {**body, 'entries': [entry]}
-    client.put('/api/vault/assistant/catalogue', json=body).raise_for_status()
+    client, user, body, entry = setup(monkeypatch, 'https://' + host)
     service_access.service_cipher()  # Isolated test key; production code must only read it.
     return client, user, body, entry
 

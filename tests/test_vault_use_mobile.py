@@ -37,8 +37,15 @@ def test_unapproved_target_persists_intent_and_stays_blocked_before_network(monk
             db.execute("SELECT state FROM vault_use_requests WHERE id=%s", (row["id"],)).fetchone()["state"]
             == "pending"
         )
-    monkeypatch.setenv("LUMEN_SERVICE_ORIGINS", entry["origin"])
-    assert client.get(route).json()["target_approval_required"] is False
+    # The native owner reads deployment defaults at start; an administrator approval is live.
+    with connection() as db:
+        db.execute("INSERT INTO service_origins(origin,approved_by,purpose) VALUES(%s,%s,'service')", (entry["origin"], user["id"]))
+    try:
+        monkeypatch.setenv("LUMEN_SERVICE_ORIGINS", entry["origin"])
+        assert client.get(route).json()["target_approval_required"] is False
+    finally:
+        with connection() as db:
+            db.execute("DELETE FROM service_origins WHERE origin=%s AND approved_by=%s", (entry["origin"], user["id"]))
 
 
 def test_target_approval_capability_requires_full_browser_admin(monkeypatch):

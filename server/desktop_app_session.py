@@ -179,39 +179,8 @@ def authorize(request, user):
         from .inbox_routes import ROUTES as inbox_routes
 
         routes = {
-            "vault": {
-                "GET": {
-                    "/api/vault/unlock-requests/{identity}",
-                    "/api/vault/storage",
-                    "/api/vault/personal/versions",
-                    "/api/vault/personal/versions/{identity}/content",
-                    "/api/vault/shared",
-                    "/api/vault/shared/{identity}/members",
-                    "/api/vault/shared/{identity}/versions",
-                    "/api/vault/shared/{identity}/versions/{version}/content",
-                    "/api/vault/assistant/catalogue",
-                    "/api/vault/assistant/requests",
-                    "/api/vault/assistant/requests/{identity}",
-                },
-                "POST": {
-                    "/api/vault/unlock-requests",
-                    "/api/vault/unlock-requests/{identity}/consume",
-                    "/api/vault/unlock-requests/{identity}/cancel",
-                    "/api/vault/unlock-requests/{identity}/decline",
-                    "/api/vault/personal/versions/{identity}",
-                    "/api/vault/shared",
-                    "/api/vault/shared/{identity}/members",
-                    "/api/vault/shared/{identity}/versions/{version}",
-                    "/api/vault/assistant/requests/{identity}/approve",
-                    "/api/vault/assistant/requests/{identity}/decline",
-                },
-                "PUT": {"/api/vault/assistant/catalogue"},
-                "DELETE": {
-                    "/api/vault/personal/versions/{identity}",
-                    "/api/vault/shared/{identity}/versions/{version}",
-                    "/api/vault/assistant/catalogue",
-                },
-            },
+            # The native API owns all other Vault routes; only consent execution remains here.
+            "vault": {"POST": {"/api/vault/assistant/requests/{identity}/approve"}},
             "inbox": inbox_routes,
         }
         if path in routes[app].get(request.method, set()):

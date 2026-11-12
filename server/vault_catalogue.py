@@ -1,15 +1,18 @@
-"""Published entry labels and one-use consent. No stored/decrypted Vault credentials."""
+"""One-use Vault consent execution and the tool views of published labels.
+
+The native API owns catalogue publication, request listing and decline; only approval
+stays here until its HTTP plan connector moves. No stored/decrypted Vault credentials.
+"""
 
 import base64
 import http.client
 import json
 import re
-from typing import Literal
 from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import ConfigDict, ValidationError, model_validator
 from psycopg.types.json import Jsonb
 from .auth import current_user
 from .db import connection
@@ -18,27 +21,6 @@ from . import service_access, vault_http
 
 router = APIRouter(prefix="/api/vault/assistant")
 USE_CHANNEL = 'lumen_vault_use'
-
-
-class Entry(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    id: str = Field(pattern=r"^[A-Za-z0-9+/=_-]{16,64}$")
-    title: str = Field(max_length=200)
-    kind: Literal["login", "token", "note", "recovery", "other"]
-    origin: str = Field(default="", max_length=300)
-
-    @model_validator(mode="after")
-    def service_origin(self):
-        if self.origin:
-            service_access.origin(self.origin, check=False, allow_http=True)
-        return self
-
-
-class Catalogue(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    scope: str = Field(pattern=r"^(personal|shared/[0-9a-f-]{36})$")
-    version_id: UUID
-    entries: list[Entry] = Field(max_length=10000)
 
 
 class Action(service_access.Operation):
@@ -75,25 +57,7 @@ def current_version(db, scope, lock=False):
     return row["id"]
 
 
-@router.put("/catalogue")
-def publish(body: Catalogue, user=Depends(current_user)):
-    if len({e.id for e in body.entries}) != len(body.entries):
-        raise HTTPException(422, "Doppelte Eintragsreferenz.")
-    with connection(user["id"]) as db:
-        lock(db, user, 'vault_sync')
-        if current_version(db, body.scope) != body.version_id:
-            raise HTTPException(409, "Tresor inzwischen geändert. Erst abgleichen.")
-        db.execute(
-            "INSERT INTO vault_catalogues(user_id,scope,version_id,entries) VALUES(%s,%s,%s,%s) "
-            "ON CONFLICT(user_id,scope) DO UPDATE SET version_id=excluded.version_id,entries=excluded.entries,updated=now()",
-            (user["id"], body.scope, body.version_id, Jsonb([e.model_dump() for e in body.entries])),
-        )
-        lock(db, user, 'vault_sync')
-    return {"ok": True}
-
-
-@router.get("/catalogue")
-def catalogues(user=Depends(current_user)):
+def catalogues(user):
     with connection(user["id"]) as db:
         lock(db, user, 'vault_sync')
         rows = db.execute(
@@ -109,15 +73,6 @@ def catalogues(user=Depends(current_user)):
                 continue  # Membership revoked: no labels or old results are exposed.
             result.append(row)
         return result
-
-
-@router.delete("/catalogue")
-def remove(scope: str, user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        lock(db, user, 'vault_sync')
-        db.execute("DELETE FROM vault_catalogues WHERE scope=%s", (scope,))
-        lock(db, user, 'vault_sync')
-    return {"ok": True}
 
 
 def entries(user, query="", offset=0):
@@ -194,8 +149,7 @@ def propose(user, identity, scope, entry_id, action, reason):
     return status(identity, user)
 
 
-@router.get("/requests")
-def requests(user=Depends(current_user)):
+def requests(user):
     visible = {(c["scope"], c["version_id"], e["id"]) for c in catalogues(user) for e in c["entries"]}
     with connection(user["id"]) as db:
         lock(db, user, 'vault_sync')
@@ -216,23 +170,11 @@ def requests(user=Depends(current_user)):
 
 
 
-@router.get("/requests/{identity}")
-def status(identity: UUID, user=Depends(current_user)):
+def status(identity: UUID, user):
     row = next((r for r in requests(user) if r["id"] == identity), None)
     if not row:
         raise HTTPException(404, "Tresoranfrage nicht gefunden.")
     return row
-
-
-@router.post("/requests/{identity}/decline")
-def decline(identity: UUID, user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        lock(db, user, 'vault_sync')
-        db.execute(
-            "UPDATE vault_use_requests SET state='declined' WHERE id=%s AND state='pending'", (identity,)
-        )
-        lock(db, user, 'vault_sync')
-    return {"ok": True}
 
 
 def credentials(value, expected_origin):
