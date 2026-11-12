@@ -1,6 +1,10 @@
+import pytest
 from fastapi.testclient import TestClient
 from server.app import app
+from server.system import system_status
 from test_auth import account
+
+pytestmark = pytest.mark.usefixtures("isolated_database")
 
 
 def test_host_metrics_require_login_and_handle_missing_proc(monkeypatch):
@@ -14,5 +18,6 @@ def test_host_metrics_require_login_and_handle_missing_proc(monkeypatch):
     def unavailable(*args, **kwargs):
         raise FileNotFoundError()
 
+    # The remaining agent tool reader fails closed the same way as the native route.
     monkeypatch.setattr("server.system.Path.read_text", unavailable)
-    assert client.get("/api/system").json() == {"scope": "host", "unavailable": True}
+    assert system_status(None) == {"scope": "host", "unavailable": True}

@@ -82,7 +82,7 @@ def test_native_backend_package_resolves_with_private_shared_scratch(tmp_path,mo
 
 
 @pytest.mark.skipif(not __import__('os').getenv('LUMEN_CADDY_TEST_IMAGE'),reason='Explicit pinned gateway image required')
-@pytest.mark.parametrize("group", ["projects", "conversations", "inbox-read", "contacts-tasks", "code-library", "browsers"])
+@pytest.mark.parametrize("group", ["projects", "conversations", "inbox-read", "contacts-tasks", "code-library", "browsers", "backups-admin"])
 def test_native_routes_reach_gateway(tmp_path, group):
     import asyncio
     import os
@@ -126,6 +126,16 @@ def test_native_routes_reach_gateway(tmp_path, group):
         routes=[(m,'/api/browsers/{kind}/{context_id}'+p) for m,p in [('GET',''),('POST',''),('PATCH','/{identity}'),
                 ('DELETE','/{identity}'),('POST','/{identity}/call'),('GET','/{identity}/view')]]
         routes+=[('POST','/bridge/browser/'+p) for p in ('access','poll','reply')]
+    # backups-admin: R22 native owner; the Python handlers are retired.
+    elif group=='backups-admin':
+        routes=[('GET','/api/backups/devices'),('GET','/api/backups/catalogue'),('GET','/api/backups/overview'),
+                ('GET','/api/backups/recovery'),('DELETE','/api/backups/recovery/{id}'),('GET','/api/backups/{id}/usage'),
+                ('GET','/api/backups/{id}/retention-preview'),('POST','/api/backups/{id}/snapshots/{s}/mark'),
+                ('POST','/api/backups/{id}/recovery'),('POST','/bridge/backup-catalogue'),('POST','/bridge/backup-status'),
+                ('GET','/bridge/backup-targets'),('POST','/bridge/backup-recovery/{id}/catalogue'),
+                ('POST','/bridge/backup-recovery/{id}/status'),('GET','/backup/{id}/config'),('POST','/backup/{id}/'),
+                ('DELETE','/backup/{id}/locks/{l}'),('GET','/api/system'),('GET','/api/installation'),('PUT','/api/installation')]
+    # end backups-admin
     else:
         if group=='projects':
             # Retired Python registrations no longer appear in the inventory; the gateway still owns them.

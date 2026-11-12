@@ -5,10 +5,19 @@ from fastapi.testclient import TestClient
 from server.app import app
 from server.db import connection
 from server.storage import Objects, target, collect_deleted
-from server.storage_backups import request
 from test_auth import account
 from test_backup_recovery import paired
 from test_storage import KINDS, configure
+
+
+def stored_backup(destination, device, owner, content):
+    """The repository rows the native restic endpoint records for one object."""
+    import hashlib
+
+    Objects(destination).put(f"backups/{owner}/{device}/config", io.BytesIO(content))
+    with connection() as db:
+        db.execute("INSERT INTO storage_backup_objects(device_id,path,size,sha256) VALUES(%s,'config',%s,%s)",
+                   (device, len(content), hashlib.sha256(content).hexdigest()))
 
 
 def test_disconnect_preserves_visible_device_and_scopes_retry():
@@ -84,7 +93,7 @@ def test_backup_delete_uses_existing_gc_and_never_deletes_account_or_other_devic
             (storage, [device["id"], other["id"]]),
         )
     for dev in (device, other):
-        request(destination, dev["id"], user["id"], "POST", "config", {}, {}, io.BytesIO(b"encrypted backup"))
+        stored_backup(destination, dev["id"], user["id"], b"encrypted backup")
     Objects(destination).put("unrelated-account-object", io.BytesIO(b"keep"))
     path = "/api/devices/" + device["id"]
     before = client.get(path + "/disconnection").json()
@@ -114,8 +123,6 @@ def test_backup_delete_uses_existing_gc_and_never_deletes_account_or_other_devic
     )
     from fastapi import HTTPException
 
-    with pytest.raises(HTTPException, match="Sicherungszugriff beendet"):
-        request(destination, device["id"], user["id"], "POST", "config", {}, {}, io.BytesIO(b"late"))
     with monkeypatch.context() as patch:
         patch.setattr(Objects, "delete", lambda *_: (_ for _ in ()).throw(HTTPException(503, "offline")))
         collect_deleted()

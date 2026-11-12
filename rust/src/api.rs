@@ -1874,6 +1874,26 @@ pub fn router(database: Database) -> Router {
             "/bridge/drive/search",
             get(crate::drive::search).head(not_allowed),
         )
+        // backups-admin
+        .route("/api/backups/devices", get(crate::backups_admin::devices).head(not_allowed))
+        .route("/api/backups/catalogue", get(crate::backups_admin::catalogue).head(not_allowed))
+        .route("/api/backups/overview", get(crate::backups_admin::overview).head(not_allowed))
+        .route("/api/backups/recovery", get(crate::backups_admin::grants).head(not_allowed))
+        .route("/api/backups/recovery/{identity}", axum::routing::delete(crate::backups_admin::revoke))
+        .route("/api/backups/{device}/usage", get(crate::backups_admin::usage).head(not_allowed))
+        .route("/api/backups/{device}/retention-preview", get(crate::backups_admin::retention).head(not_allowed))
+        .route("/api/backups/{device}/snapshots/{snapshot}/mark", axum::routing::post(crate::backups_admin::mark))
+        .route("/api/backups/{source}/recovery", axum::routing::post(crate::backups_admin::grant))
+        .route("/bridge/backup-catalogue", axum::routing::post(crate::backups_admin::report_catalogue))
+        .route("/bridge/backup-status", axum::routing::post(crate::backups_admin::status))
+        .route("/bridge/backup-targets", get(crate::backups_admin::targets).head(not_allowed))
+        .route("/bridge/backup-recovery/{identity}/catalogue", axum::routing::post(crate::backups_admin::recovery_catalogue))
+        .route("/bridge/backup-recovery/{identity}/status", axum::routing::post(crate::backups_admin::recovery_status))
+        .route("/backup/{device}/", axum::routing::any(crate::backups_admin::repository_root).layer(axum::extract::DefaultBodyLimit::disable()))
+        .route("/backup/{device}/{*path}", axum::routing::any(crate::backups_admin::repository).layer(axum::extract::DefaultBodyLimit::disable()))
+        .route("/api/system", get(crate::backups_admin::system).head(not_allowed))
+        .route("/api/installation", get(crate::backups_admin::installation).put(crate::backups_admin::advance).head(not_allowed))
+        // end backups-admin
         .layer(middleware::from_fn(boundaries))
         .with_state(database)
 }

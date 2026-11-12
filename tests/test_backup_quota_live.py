@@ -10,6 +10,8 @@ from server.app import app
 from test_auth import account
 from test_backup_recovery import paired
 
+pytestmark = pytest.mark.usefixtures("isolated_database")
+
 
 @pytest.mark.skipif(not os.getenv("LUMEN_QUOTA_TEST_URL"), reason="Disposable 1 KiB rest-server required")
 def test_real_full_repository_keeps_read_access_and_reports_quota(monkeypatch):

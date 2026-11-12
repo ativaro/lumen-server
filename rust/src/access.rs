@@ -9,6 +9,9 @@ use sqlx::{
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
+// backups-admin
+mod backups_admin;
+pub(crate) use backups_admin::{BackupStore, CatalogueFilter, Principal, Report, Snapshot, Target};
 mod calendar_sync;
 mod compose_pdf;
 mod document_index;

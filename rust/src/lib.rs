@@ -1,5 +1,7 @@
 pub mod access;
 pub mod api;
+// backups-admin
+mod backups_admin;
 mod automation_policy;
 // browsers
 mod browsers;

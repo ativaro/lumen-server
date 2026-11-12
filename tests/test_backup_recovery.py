@@ -1,10 +1,45 @@
 from uuid import uuid4
 import base64
-import httpx
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import pytest
 from fastapi.testclient import TestClient
 from server.app import app
 from server.db import connection
 from test_auth import account
+
+pytestmark = pytest.mark.usefixtures("isolated_database")
+
+
+@pytest.fixture
+def rest(monkeypatch):
+    """A disposable stand-in for the internal rest-server, reached through LUMEN_REST_URL."""
+    class Handler(BaseHTTPRequestHandler):
+        def respond(self):
+            body = self.rfile.read(int(self.headers.get("content-length") or 0))
+            self.server.calls.append((self.command, self.path, body))
+            status, headers, content = self.server.answer(self.command, self.path, body)
+            self.send_response(status)
+            for name, value in headers.items():
+                self.send_header(name, value)
+            self.send_header("content-length", str(len(content)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(content)
+
+        do_GET = do_HEAD = do_POST = do_DELETE = respond
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.calls = []
+    server.answer = lambda method, path, body: (404, {}, b"")
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("LUMEN_REST_URL", f"http://127.0.0.1:{server.server_port}")
+    yield server
+    server.shutdown()
+    server.server_close()
 
 
 def paired(client, name):
@@ -12,7 +47,7 @@ def paired(client, name):
     return data, TestClient(app, headers={"Authorization": "Bearer " + data["token"]})
 
 
-def test_recovery_is_owner_scoped_read_only_expiring_and_revocable(monkeypatch):
+def test_recovery_is_owner_scoped_read_only_expiring_and_revocable(rest):
     a, user = account()
     b, _ = account()
     old, _ = paired(a, "Lost desktop")
@@ -27,26 +62,12 @@ def test_recovery_is_owner_scoped_read_only_expiring_and_revocable(monkeypatch):
     assert grant.status_code == 200
     assert "token" not in grant.text and "cipher" not in a.get("/api/backups/recovery").text
     target = bridge.get("/bridge/backup-targets").json()[0]
-    original = httpx.AsyncClient
-
-    async def backend(request):
-        assert str(user["id"]) in request.url.path
-        assert old["id"] in request.url.path
-
-        class Stream(httpx.AsyncByteStream):
-            async def __aiter__(self):
-                yield b"synthetic encrypted content"
-
-        return httpx.Response(200, stream=Stream())
-
-    monkeypatch.setattr(
-        "server.backups.httpx.AsyncClient",
-        lambda **kwargs: original(**kwargs, transport=httpx.MockTransport(backend)),
-    )
+    rest.answer = lambda method, path, body: (200, {}, b"synthetic encrypted content")
     auth = "Basic " + base64.b64encode((old["id"] + ":" + target["backup_token"]).encode()).decode()
     url = "/backup/" + old["id"] + "/"
     client = TestClient(app, headers={"Authorization": auth})
-    assert client.get(url + "config").status_code == 200
+    assert client.get(url + "config").content == b"synthetic encrypted content"
+    assert all(path.startswith(f"/{user['id']}/{old['id']}/") for _, path, _ in rest.calls)
     assert client.get("/bridge/me").status_code == 401
     assert client.post(url + "data/" + "a" * 64, content=b"bad").status_code == 403
     assert client.post(url + "locks/" + "a" * 64, content=b"lock").status_code == 200
@@ -90,30 +111,23 @@ def test_backup_status_tracks_checks_and_rejects_stale_reports():
     assert a.get("/api/devices").json()[0]["backup_state"] == "interrupted"
 
 
-def test_transport_quota_and_outage_are_visible_without_raw_errors(monkeypatch):
-    from server.backup_status import transfer_status
-
+def test_transport_quota_and_outage_are_visible_without_raw_errors(rest):
     a, _ = account()
     device, bridge = paired(a, "Errors")
     run = dict(run=str(uuid4()), operation="backup", state="running")
     bridge.post("/bridge/backup-status", json=run)
-    transfer_status(device["id"], "quota")
+    auth = "Basic " + base64.b64encode((device["id"] + ":" + device["backup_token"]).encode()).decode()
+    repository = TestClient(app, headers={"Authorization": auth})
+    rest.answer = lambda method, path, body: (507, {}, b"internal secret never displayed")
+    assert repository.post("/backup/" + device["id"] + "/locks/" + "a" * 64, content=b"lock").status_code == 507
     bridge.post("/bridge/backup-status", json=dict(run, state="failed", error="client"))
     assert a.get("/api/devices").json()[0]["backup_error"] == "quota"
     assert bridge.post("/bridge/backup-status", json=dict(run, state="completed")).status_code == 409
     assert bridge.post("/bridge/backup-status", json=run).status_code == 409
     new = dict(run, run=str(uuid4()))
     bridge.post("/bridge/backup-status", json=new)
-    original = httpx.AsyncClient
-
-    async def unavailable(request):
-        raise httpx.ConnectError("internal secret never displayed")
-
-    monkeypatch.setattr(
-        "server.backups.httpx.AsyncClient",
-        lambda **kwargs: original(**kwargs, transport=httpx.MockTransport(unavailable)),
-    )
-    auth = "Basic " + base64.b64encode((device["id"] + ":" + device["backup_token"]).encode()).decode()
-    response = TestClient(app, headers={"Authorization": auth}).get("/backup/" + device["id"] + "/config")
+    rest.shutdown()
+    rest.server_close()
+    response = repository.get("/backup/" + device["id"] + "/config")
     assert response.status_code == 502 and "secret" not in response.text
     assert a.get("/api/devices").json()[0]["backup_error"] == "unavailable"

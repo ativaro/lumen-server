@@ -737,17 +737,15 @@ def collect_deleted():
 
 
 @contextmanager
-def upload_slot(*, backup_lock=False):
+def upload_slot():
     import tempfile
 
     with connection() as db:
-        # Restic renews its lock separately; reserve one bounded metadata upload alongside bulk data.
-        if not db.execute(
-            "SELECT pg_try_advisory_xact_lock(%s) ok", (86249063 if backup_lock else 86249062,)
-        ).fetchone()["ok"]:
+        # The same cross-process key as the native restic endpoint's bulk uploads.
+        if not db.execute("SELECT pg_try_advisory_xact_lock(86249062) ok").fetchone()["ok"]:
             raise HTTPException(503, "Eine Übertragung läuft bereits. Bitte erneut versuchen.")
         stats = os.statvfs(tempfile.gettempdir())
-        if stats.f_bavail * stats.f_frsize < (4096 if backup_lock else 136 * 1024**2):
+        if stats.f_bavail * stats.f_frsize < 136 * 1024**2:
             raise HTTPException(507, "Nicht genügend temporärer Speicher für die Übertragung.")
         yield
 

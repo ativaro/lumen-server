@@ -1,10 +1,15 @@
 from datetime import datetime, timedelta, timezone
+from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
-import httpx
+import threading
+
+import pytest
 
 from server.db import connection
 from test_auth import account
-from test_backup_recovery import paired
+from test_backup_recovery import paired, rest as rest
+
+pytestmark = pytest.mark.usefixtures("isolated_database")
 
 
 def report(bridge, count=1):
@@ -108,26 +113,23 @@ def test_retention_preview_preserves_pins_and_latest_without_deleting():
     assert outsider.get(path + "/retention-preview").status_code == 404
 
 
-def test_legacy_usage_is_owner_scoped_bounded_and_never_guessed(monkeypatch):
+def test_legacy_usage_is_owner_scoped_bounded_and_never_guessed(rest):
+    import json
     owner, _ = account()
     outsider, _ = account()
     device, _ = paired(owner, "Storage")
-    original = httpx.AsyncClient
-    calls = []
-    async def storage(request):
-        calls.append(request.url.path)
-        if request.method == "HEAD":
-            return httpx.Response(200, headers={"Content-Length": "100"})
-        return httpx.Response(200, json=[{"name": "a"*64,"size": 200}])
-    monkeypatch.setattr("server.backup_catalogue.httpx.AsyncClient", lambda **kw: original(**kw,transport=httpx.MockTransport(storage)))
+
+    def storage(method, path, body):
+        if method == "HEAD":
+            return 200, {}, b"x" * 100
+        return 200, {}, json.dumps([{"name": "a" * 64, "size": 200}]).encode()
+    rest.answer = storage
     path = f"/api/backups/{device['id']}/usage"
-    assert outsider.get(path).status_code == 404 and calls == []
+    assert outsider.get(path).status_code == 404 and rest.calls == []
     result = owner.get(path)
     assert result.status_code == 200 and result.json()["stored_bytes"] == 1100
-    assert len(calls) == 6
-    async def unavailable(request):
-        return httpx.Response(500, text="private internal backend details")
-    monkeypatch.setattr("server.backup_catalogue.httpx.AsyncClient", lambda **kw: original(**kw,transport=httpx.MockTransport(unavailable)))
+    assert len(rest.calls) == 6
+    rest.answer = lambda method, path, body: (500, {}, b"private internal backend details")
     error = owner.get(path)
     assert error.status_code == 503 and "private" not in error.text
 
@@ -193,14 +195,22 @@ def test_backup_metadata_does_not_block_authorized_device_purge(isolated_databas
         assert db.execute('SELECT count(*) AS n FROM backup_activity').fetchone()['n']==0
 
 
-def test_usage_measurement_capacity_is_bounded_and_recovers():
-    from server.backup_catalogue import USAGE_SLOTS
+def test_usage_measurement_capacity_is_bounded_and_recovers(rest):
     owner, _ = account()
     device, _ = paired(owner, "Capacity")
-    assert USAGE_SLOTS.acquire(blocking=False)
-    assert USAGE_SLOTS.acquire(blocking=False)
-    try:
-        assert owner.get(f"/api/backups/{device['id']}/usage").status_code==503
-    finally:
-        USAGE_SLOTS.release()
-        USAGE_SLOTS.release()
+    path = f"/api/backups/{device['id']}/usage"
+    owner.get(path)  # Start the native owner before blocking its storage backend.
+    release, waiting = threading.Event(), threading.Semaphore(0)
+
+    def slow(method, path, body):
+        waiting.release()
+        release.wait(10)
+        return 404, {}, b""
+    rest.answer = slow
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        running = [pool.submit(owner.get, path) for _ in range(2)]
+        assert waiting.acquire(timeout=5) and waiting.acquire(timeout=5)
+        assert owner.get(path).status_code == 503
+        release.set()
+        assert [r.result().status_code for r in running] == [200, 200]
+    assert owner.get(path).json()["stored_bytes"] == 0

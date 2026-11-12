@@ -1,14 +1,13 @@
-"""Read-only Linux host counters; no process names or per-user information."""
+"""Read-only Linux host counters for the agent tool; no process names or per-user information.
+
+The HTTP route is served natively (rust/src/backups_admin/admin.rs). This function only remains
+for the Python `lumen_system_status` tool until that tool moves to the native tool host.
+"""
 
 from pathlib import Path
-from fastapi import APIRouter, Depends
-from .auth import current_user
-
-router = APIRouter(prefix="/api")
 
 
-@router.get("/system")
-def system_status(user=Depends(current_user)):
+def system_status(user):
     try:
         # /proc reports host totals in Docker, not this API container's limits.
         cpu = [int(n) for n in Path("/proc/stat").read_text().splitlines()[0].split()[1:9]]
