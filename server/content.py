@@ -2,16 +2,14 @@ from contextlib import nullcontext
 from typing import Annotated, Literal
 from pathlib import PurePosixPath
 from uuid import UUID, uuid4
-from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from fastapi import Depends, HTTPException, Query
+from pydantic import ConfigDict, Field, field_validator
 from psycopg.types.json import Jsonb
 from .auth import current_user
 from .db import connection
 from .data_ownership import DataOwner
 from .sync_migration import ResourceRequest
 from . import note_tags
-
-router = APIRouter(prefix="/api")
 
 
 def access(user, owner, write=False, *, transaction=None):
@@ -89,74 +87,6 @@ class Collection(NoteOptions):
     collection: str = Field(min_length=1, max_length=512)
 
 
-def collection_storage(user, name, document_id=None):
-    if document_id is not None:
-        row = get_document(document_id, user)
-        if row["kind"] != "note" or not (row["collection"] == name or row["collection"].startswith(name + "/")):
-            raise HTTPException(409, "Diese Notiz gehört nicht zu dieser Sammlung.")
-        return row["data_owner"]
-    with connection(user["id"]) as db:
-        rows = db.execute("""SELECT data_owner FROM note_collections WHERE name=%s
-            UNION SELECT data_owner FROM documents WHERE kind='note' AND NOT deleted AND (collection=%s OR starts_with(collection,%s))
-            UNION SELECT data_owner FROM knowledge_permissions WHERE collection=%s AND allowed IS NOT NULL""",
-            (name, name, name + "/", name)).fetchall()
-    if len(rows) != 1:
-        raise HTTPException(409, "Bitte zuerst eine Notiz dieser Sammlung auswählen; die Zuordnung ist nicht eindeutig.")
-    return rows[0]["data_owner"]
-
-
-@router.get("/note-collections")
-def collections(user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        return db.execute("""WITH c AS (
-            SELECT data_owner,name FROM note_collections
-            UNION SELECT data_owner,collection FROM documents WHERE kind='note' AND NOT deleted
-            UNION SELECT data_owner,collection FROM knowledge_permissions WHERE allowed IS NOT NULL)
-            SELECT c.name,count(d.id) AS count,
-            count(DISTINCT c.data_owner)=1 AND bool_and(lumen_data_role(c.data_owner) IN ('manager','editor')) AS can_write
-            FROM c LEFT JOIN documents d ON d.data_owner=c.data_owner AND d.collection=c.name AND d.kind='note' AND NOT d.deleted
-            GROUP BY c.name ORDER BY c.name""").fetchall()
-
-
-@router.post("/note-collections")
-def create_collection(body: Collection, user=Depends(current_user)):
-    owner = personal_owner(user)
-    access(user, owner, True)
-    with connection(user["id"]) as db:
-        from .mobile_devices import lock as lock_device
-        lock_device(db, user, 'notes')
-        from .note_collections_sync import lock
-
-        lock(db, owner)
-        db.execute(
-            "INSERT INTO note_collections(data_owner,name) VALUES(%s,%s) ON CONFLICT DO NOTHING", (owner, body.collection)
-        )
-    return {"name": body.collection}
-
-
-@router.delete("/note-collections")
-def delete_collection(body: Collection, document_id: UUID | None = None, user=Depends(current_user)):
-    owner = collection_storage(user, body.collection, document_id)
-    access(user, owner, True)
-    with connection(user["id"]) as db:
-        from .mobile_devices import lock as lock_device
-        lock_device(db, user, 'notes')
-        from .note_collections_sync import lock
-
-        lock(db, owner)
-        if db.execute("SELECT 1 FROM knowledge_permissions WHERE data_owner=%s AND collection=%s AND allowed IS NOT NULL", (owner, body.collection)).fetchone():
-            raise HTTPException(409, "Vor dem Entfernen die Sammlungsfreigabe aufheben.")
-        if db.execute(
-            "SELECT 1 FROM documents WHERE data_owner=%s AND kind='note' AND NOT deleted AND collection=%s",
-            (owner, body.collection),
-        ).fetchone():
-            raise HTTPException(409, "Bitte die Notizen zuerst in eine andere Sammlung verschieben.")
-        db.execute(
-            "DELETE FROM note_collections WHERE data_owner=%s AND name=%s", (owner, body.collection)
-        )
-    return {"ok": True}
-
-
 def assigned_path(db, owner, identity, collection, previous=None):
     if collection is None:
         return previous
@@ -173,27 +103,6 @@ def assigned_path(db, owner, identity, collection, previous=None):
     return path
 
 
-class NoteTagDraft(BaseModel):
-    body: str = Field(max_length=200000)
-    tag: str = Field(default="", max_length=200)
-    action: Literal["list", "add", "remove"]
-
-
-@router.post("/note-drafts/tags")
-def transform_note_tags(body: NoteTagDraft, user=Depends(current_user)):
-    from . import note_drafts
-    if user.get("device_kind") == "mobile":
-        from .mobile_devices import area
-        area(user, "notes")
-    try:
-        text = body.body if body.action == "list" else note_drafts.add_tag(body.body, body.tag) if body.action == "add" else note_drafts.rename_tag(body.body, body.tag, "", descendants=False)
-    except ValueError as error:
-        raise HTTPException(422, str(error)) from error
-    if len(text) > 200000:
-        raise HTTPException(422, "Die Notiz ist zu groß.")
-    return {"body": text, "tags": note_tags.tags(text)}
-
-
 class DocumentRequest(NoteOptions):
     model_config = ConfigDict(extra="forbid")
     operation_id: UUID | None = None
@@ -208,16 +117,6 @@ class Document(DocumentRequest):
     data_owner: DataOwner
 
 
-class Edit(NoteOptions):
-    operation_id: UUID | None = None
-    memory_kind: Literal["fact", "preference", "decision", "solution"] | None = None
-    revision: int = Field(ge=1)
-    title: str = Field(min_length=1, max_length=200)
-    body: str = Field(max_length=200000)
-    confirmed: bool = False
-
-
-@router.get("/documents")
 def documents(
     kind: Literal["note", "memory", "project"] = "note",
     q: str = Query("", max_length=200),
@@ -244,7 +143,6 @@ def documents(
         return [public_document(note_tags.annotated(row)) for row in rows]
 
 
-@router.post("/documents")
 def create_document(body: DocumentRequest, user=Depends(current_user)):
     internal = Document(**body.model_dump(exclude_unset=True), data_owner=personal_owner(user))
     return public_document(store_document(internal, user))
@@ -297,11 +195,6 @@ def store_document(body: Document, user, *, transaction=None):
     return document_view(row, user)
 
 
-@router.get("/documents/{identity}")
-def document_details(identity: UUID, user=Depends(current_user)):
-    return public_document(get_document(identity, user))
-
-
 def get_document(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
         row = db.execute("SELECT *,lumen_data_role(data_owner) IN ('manager','editor') AS can_write FROM documents WHERE id=%s AND NOT deleted", (identity,)).fetchone()
@@ -310,52 +203,6 @@ def get_document(identity: UUID, user=Depends(current_user)):
     return document_view(row, user)
 
 
-@router.patch("/documents/{identity}")
-def edit_document(identity: UUID, body: Edit, user=Depends(current_user)):
-    old = get_document(identity, user)
-    access(user, old["data_owner"], True)
-    if old["kind"] == "memory" and len(body.body) > 16000:
-        raise HTTPException(413, "Erinnerungen sind auf 16.000 Zeichen begrenzt.")
-    with connection(user["id"]) as db:
-        from .mobile_devices import lock as lock_mobile
-        lock_mobile(db, user, {'note':'notes','memory':'memory_sync','project':'projects'}[old['kind']])
-        from .note_receipts import begin, finish
-        replay = begin(db, user, body, identity)
-        if replay is not None:
-            return public_document(document_view(replay, user))
-        from .memory_lifecycle import lock
-        lock(db, old["data_owner"])
-        path = (
-            assigned_path(db, old["data_owner"], identity, body.collection, old["note_path"])
-            if old["kind"] == "note"
-            else old["note_path"]
-        )
-        override = body.ai_override if "ai_override" in body.model_fields_set else body.ai_allowed
-        # Older clients submit the full document plus their changed ai_allowed value.
-        if body.ai_allowed is not None and body.ai_allowed != old["ai_allowed"]:
-            override = body.ai_allowed
-        memory_meta = {"kind": body.memory_kind} if body.memory_kind else {}
-        if (body.title, body.body) != (old["title"], old["body"]) or (
-            body.memory_kind and body.memory_kind != old["memory_meta"].get("kind", "fact")
-        ):
-            memory_meta.update(automatic=False, verification="")
-        row = db.execute(
-            "UPDATE documents SET title=%s,body=%s,confirmed=%s,note_path=%s,ai_override=CASE WHEN %s THEN %s ELSE ai_override END,memory_meta=CASE WHEN kind='memory' THEN memory_meta || %s::jsonb ELSE memory_meta END,revision=revision+1,updated=now() WHERE id=%s AND revision=%s AND NOT deleted RETURNING *",
-            (body.title, body.body, body.confirmed, path, bool({"ai_override", "ai_allowed"} & body.model_fields_set), override, Jsonb(memory_meta), identity, body.revision),
-        ).fetchone()
-        if not row:
-            raise HTTPException(409, "Inzwischen geändert. Bitte den aktuellen Stand laden.")
-        event(
-            db,
-            row["data_owner"],
-            "document.changed",
-            {"id": str(identity), "kind": row["kind"], "revision": row["revision"]},
-        )
-        finish(db, user, body, row, identity)
-    return public_document(document_view(row, user))
-
-
-@router.delete("/documents/{identity}")
 def delete_document(identity: UUID, revision: int, user=Depends(current_user)):
     old = get_document(identity, user)
     access(user, old["data_owner"], True)
@@ -382,7 +229,6 @@ def delete_document(identity: UUID, revision: int, user=Depends(current_user)):
     return {"ok": True}
 
 
-@router.get("/events")
 def events(after: int = Query(0, ge=0), user=Depends(current_user)):
     with connection(user["id"]) as db:
         # All authorized writers finish before the account cursor advances.
@@ -390,95 +236,3 @@ def events(after: int = Query(0, ge=0), user=Depends(current_user)):
             db.execute("SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))", (str(row["data_owner"]),))
         rows = db.execute("SELECT * FROM events WHERE id>%s ORDER BY id LIMIT 200", (after,)).fetchall()
     return [{key: value for key, value in row.items() if key not in ("data_owner", "owner_user_id", "owner_project_id")} for row in rows]
-
-
-@router.get("/search")
-def search(q: str = Query(min_length=2, max_length=200), user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        return db.execute(
-            """SELECT id,title,kind FROM documents WHERE NOT deleted AND (title ILIKE %s OR body ILIKE %s)
-          UNION ALL SELECT id,name AS title,'file' AS kind FROM files WHERE purpose='user' AND current AND NOT trashed AND name ILIKE %s LIMIT 8""",
-            ("%" + q + "%", "%" + q + "%", "%" + q + "%"),
-        ).fetchall()
-
-
-@router.get("/documents/{identity}/export")
-def export_document(identity: UUID, user=Depends(current_user)):
-    from fastapi.responses import Response
-
-    row = get_document(identity, user)
-    if row["deleted"]:
-        raise HTTPException(404, "Dokument nicht gefunden.")
-    name = "Lumen-" + ("Erinnerung-" if row["kind"] == "memory" else "Notiz-") + str(identity) + ".md"
-    return Response(
-        ("# " + row["title"] + "\n\n" + row["body"] + "\n").encode(),
-        media_type="text/markdown",
-        headers={
-            "Content-Disposition": 'attachment; filename="' + name + '"',
-            "Content-Security-Policy": "default-src 'none'; sandbox",
-        },
-    )
-
-
-class RenameCollection(Collection):
-    target: str = Field(min_length=1, max_length=512)
-
-    @field_validator("target")
-    @classmethod
-    def valid_target(cls, value):
-        return Collection(collection=value).collection
-
-
-@router.patch("/note-collections")
-def rename_collection(body: RenameCollection, document_id: UUID | None = None, user=Depends(current_user)):
-    owner = collection_storage(user, body.collection, document_id)
-    access(user, owner, True)
-    source, target = body.collection, body.target
-    if source == target:
-        return {"name": target}
-    if target.startswith(source + "/"):
-        raise HTTPException(422, "Eine Sammlung kann nicht in sich selbst verschoben werden.")
-    from .note_collections_sync import lock
-
-    with connection(user["id"]) as db:
-        from .mobile_devices import lock as lock_device
-        lock_device(db, user, 'notes')
-        from .memory_lifecycle import lock as permission_lock
-        permission_lock(db, owner)
-        lock(db, owner)
-        if db.execute("SELECT 1 FROM knowledge_permissions WHERE data_owner=%s AND allowed IS NOT NULL AND (collection=%s OR starts_with(collection,%s))", (owner, source, source + "/")).fetchone():
-            raise HTTPException(409, "Vor dem Umbenennen die Sammlungsfreigabe entfernen.")
-        known = {
-            r["name"]
-            for r in db.execute(
-                "SELECT name FROM note_collections WHERE data_owner=%s UNION SELECT collection AS name FROM documents WHERE data_owner=%s AND kind='note' AND NOT deleted",
-                (owner, owner),
-            ).fetchall()
-        }
-        moved = {name for name in known if name == source or name.startswith(source + "/")}
-        if not moved:
-            raise HTTPException(409, "Die Sammlung wurde inzwischen geändert. Bitte neu laden.")
-        if any(name == target or name.startswith(target + "/") for name in known - moved):
-            raise HTTPException(409, "Die Zielsammlung existiert bereits.")
-        rows = db.execute(
-            "SELECT id,note_path FROM documents WHERE data_owner=%s AND kind='note' AND NOT deleted AND (collection=%s OR starts_with(collection,%s)) FOR UPDATE",
-            (owner, source, source + "/"),
-        ).fetchall()
-        for row in rows:
-            path = note_path(target + row["note_path"][len(source) :])
-            db.execute(
-                "UPDATE documents SET note_path=%s,revision=revision+1,updated=now() WHERE id=%s",
-                (path, row["id"]),
-            )
-        for name in moved:
-            renamed = Collection(collection=target + name[len(source) :]).collection
-            db.execute("DELETE FROM note_collections WHERE data_owner=%s AND name=%s", (owner, name))
-            db.execute(
-                "INSERT INTO note_collections(data_owner,name) VALUES(%s,%s) ON CONFLICT DO NOTHING", (owner, renamed)
-            )
-        event(db, owner, "collection.renamed", {"from": source, "to": target})
-    return {"name": target}
-
-
-from .note_capture import register as register_note_capture  # noqa: E402 - requires the document types above
-register_note_capture(router)

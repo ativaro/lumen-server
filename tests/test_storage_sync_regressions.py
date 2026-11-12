@@ -5,7 +5,6 @@ Run with python -B -m unittest discover -s tests -p test_storage_sync_regression
 
 import asyncio
 from contextlib import contextmanager
-import hashlib
 import io
 import os
 from pathlib import Path
@@ -21,14 +20,13 @@ from psycopg.pq import TransactionStatus
 from psycopg.sql import Composable
 from fastapi.responses import JSONResponse
 from starlette.datastructures import UploadFile
-from server import app, drive_uploads, files, note_sync, storage
+from server import app, drive_uploads, files, storage
 from server.data_ownership import DataOwner
 
 
 class UploadBoundaries(unittest.IsolatedAsyncioTestCase):
     async def test_raw_uploads_use_slot_even_without_binary_content_type(self):
         routes = [
-            ('POST', '/bridge/notes/assets/' + 'a' * 64),
             ('PUT', '/bridge/drive/uploads/' + str(uuid4())),
             ('PUT', '/api/drive/uploads/' + str(uuid4())),
             ('PUT', '/api/photos/locked/assets/' + str(uuid4())),
@@ -56,43 +54,6 @@ class UploadBoundaries(unittest.IsolatedAsyncioTestCase):
                         response = await app.boundaries(request, next_request)
                     self.assertEqual(response.status_code, 200)
                     self.assertEqual(len(acquired), 1)
-
-    async def test_note_storage_does_not_block_other_coroutines(self):
-        released = threading.Event()
-        entered = threading.Event()
-
-        def save(*args, **kwargs):
-            entered.set()
-            self.assertTrue(released.wait(.5), 'storage blocked the event loop')
-            return {'saved': True}
-
-        class Request:
-            async def stream(self):
-                yield b'attachment'
-
-        async def release():
-            while not entered.is_set():
-                await asyncio.sleep(.001)
-            released.set()
-
-        owner = DataOwner(uuid4())
-        checksum = hashlib.sha256(b'attachment').hexdigest()
-        @contextmanager
-        def connection(actor):
-            self.assertEqual(actor, owner.user_id)
-            def execute(sql, args):
-                self.assertEqual(args, (owner, checksum))
-                self.assertIn("purpose='note_asset' AND data_owner=", sql)
-                return SimpleNamespace(fetchone=lambda: None)
-            yield SimpleNamespace(execute=execute)
-        task = asyncio.create_task(release())
-        try:
-            with patch.object(files, 'immutable_file', save), patch.object(note_sync, 'authorized', return_value=owner), patch.object(note_sync, 'connection', connection), patch('server.sync_migration.legacy_query_scope', return_value=None):
-                result = await note_sync.upload_asset(checksum, Request(), None, {'id': owner.user_id})
-            self.assertTrue(result['saved'])
-        finally:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
 
 
 class StageCapacity(unittest.TestCase):

@@ -13,7 +13,6 @@ from .skill_catalog import router as skill_catalog_router
 from .engine_extensions import router as engine_extensions_router
 from .db import migrate
 from .request_telemetry import RequestTelemetry
-from .note_collections_sync import router as note_collections_router
 from .storage import router as storage_router, prepare_clients as prepare_storage_clients
 from .storage_assistant import router as storage_assistant_router
 from .vault_storage import router as vault_storage_router
@@ -23,7 +22,6 @@ from .auth import router as auth_router
 from .mobile_login import router as mobile_login_router
 from .mobile_renewal import router as mobile_renewal_router
 from .desktop_app_session import router as desktop_app_session_router, bridge as desktop_app_session_bridge
-from .content import router as content_router
 from .photo_library import router as photo_library_router
 from .photos import router as photos_router
 from .photo_timeline import router as photo_timeline_router
@@ -35,8 +33,6 @@ from .photo_ocr import router as photo_ocr_router
 from .photo_edits import router as photo_edits_router
 from .photo_discover import router as photo_discover_router
 from .photo_locked import router as photo_locked_router
-from .document_export import router as document_export_router
-from .document_index import router as document_index_router
 from .files import router as files_router
 from .drive_folders import router as drive_folders_router
 from .drive_sharing import router as drive_sharing_router
@@ -47,7 +43,6 @@ from .engine import router as engine_router
 from .vision import router as vision_router
 from .devices import router as devices_router, bridge
 from .desktop_browser import router as desktop_browser_router
-from .note_sync import router as note_sync_router
 from .native_conversations import router as native_conversations_router
 from .vault_shared import router as vault_shared_router
 from .vault_sync import router as vault_sync_router, browser as vault_browser_router
@@ -77,7 +72,6 @@ from .device_schedules import router as device_schedules_router
 from .context import router as context_router
 from .handoffs import router as handoffs_router
 from .translate import router as translate_router
-from .compose_pdf_jobs import router as compose_pdf_router
 from .remote_mcp import router as remote_mcp_router
 from .inbox import router as inbox_router
 from .calendar import router as calendar_router
@@ -138,9 +132,9 @@ async def preview_socket(socket:WebSocket,path:str):
 
 
 RAW_UPLOAD = re.compile(
-    r"/(?:bridge/notes/assets/[^/]+|(?:bridge|api)/drive/uploads/[^/]+"
+    r"/(?:(?:bridge|api)/drive/uploads/[^/]+"
     r"|bridge/vault/[^/]+|api/vault/personal/versions/[^/]+"
-    r"|api/vault/shared/[^/]+/versions/[^/]+|api/photos/locked/assets/[^/]+|api/translate/pdf|api/media/recordings)/?"
+    r"|api/vault/shared/[^/]+/versions/[^/]+|api/photos/locked/assets/[^/]+|api/media/recordings)/?"
 )
 
 
@@ -218,11 +212,8 @@ app.include_router(mobile_renewal_router)
 app.include_router(mobile_login_router)
 
 
-app.include_router(content_router)
 
 app.include_router(files_router)
-app.include_router(document_index_router)
-app.include_router(document_export_router)
 app.include_router(jobs_router)
 app.include_router(task_control_router)
 
@@ -231,7 +222,6 @@ app.include_router(vision_router)
 
 app.include_router(devices_router)
 app.include_router(bridge)
-app.include_router(note_sync_router)
 app.include_router(desktop_app_session_router)
 app.include_router(desktop_app_session_bridge)
 app.include_router(memory_sync_router)
@@ -281,7 +271,6 @@ app.include_router(context_router)
 
 app.include_router(handoffs_router)
 app.include_router(translate_router)
-app.include_router(compose_pdf_router)
 
 
 
@@ -329,7 +318,6 @@ app.include_router(sync_preferences_router)
 
 app.include_router(vault_storage_router)
 
-app.include_router(note_collections_router)
 
 
 app.include_router(drive_folders_router)

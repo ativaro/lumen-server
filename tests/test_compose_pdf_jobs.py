@@ -1,13 +1,11 @@
 """Typed PDF jobs use real isolated PostgreSQL, file reservations and queue execution."""
 import hashlib
-import asyncio
 import json
 import os
 from pathlib import Path
 import shutil
 import sys
 from uuid import uuid4
-from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
@@ -18,7 +16,7 @@ from server import storage, worker
 from server.db import connection
 from server.engine import cipher
 from test_compose_pdf_core import document
-from test_desktop_app_tasks import environment
+from test_desktop_app_tasks import environment as environment
 
 
 @pytest.fixture
@@ -272,63 +270,3 @@ def test_existing_global_upload_admission_rejects_before_body_read_and_releases(
                  headers={'Content-Type': 'application/pdf', 'X-Lumen-Operation': uuid4().hex})
         assert result.status_code == 503 and not consumed
     assert upload(ready).status_code == 200
-
-
-def test_pdf_snapshots_hold_two_global_slots_until_stream_cleanup_without_ram_copy(ready, monkeypatch):
-    task = create(ready)
-    reads = []
-    original = storage.Objects.open
-    class Limited:
-        def __init__(self, source): self.source = source
-        def __enter__(self): return self
-        def __exit__(self, *args): self.source.close()
-        def read(self, size=-1):
-            reads.append(size)
-            assert 0 < size <= 128 * 1024
-            return self.source.read(size)
-    monkeypatch.setattr(storage.Objects, 'open', lambda self, key: Limited(original(self, key)))
-    request = SimpleNamespace(headers={'range': 'bytes=0-0'})
-    first = pdf.pdf_content(task['id'], 'original', request, ready['actor'])
-    second = pdf.pdf_content(task['id'], 'original', request, ready['actor'])
-    assert reads and first.headers['content-length'] == '1'
-    with pytest.raises(HTTPException) as full:
-        pdf.pdf_content(task['id'], 'original', request, ready['actor'])
-    assert full.value.status_code == 503
-    asyncio.run(first.background())
-    third = pdf.pdf_content(task['id'], 'original', request, ready['actor'])
-    asyncio.run(second.background())
-    asyncio.run(third.background())
-    assert list(ready['scratch'].iterdir()) == []
-
-
-def test_pdf_slow_stream_lifetime_releases_snapshot_slot(ready, monkeypatch):
-    task = create(ready)
-    response = pdf.pdf_content(task['id'], 'original', SimpleNamespace(headers={}), ready['actor'])
-    timeout = asyncio.timeout
-    monkeypatch.setattr(asyncio, 'timeout', lambda seconds: timeout(.03 if seconds == 180 else seconds))
-    async def run():
-        async def receive(): await asyncio.Event().wait()
-        async def send(message): await asyncio.Event().wait()
-        await response({'type':'http','asgi':{'spec_version':'2.4'}}, receive, send)
-    asyncio.run(run())
-    assert list(ready['scratch'].iterdir()) == []
-    with connection() as db:
-        assert db.execute('SELECT pg_try_advisory_xact_lock(86249067) AS ok').fetchone()['ok']
-        assert db.execute('SELECT pg_try_advisory_xact_lock(86249068) AS ok').fetchone()['ok']
-
-
-def test_abandoned_pdf_response_releases_slots_without_waiting_for_gc(ready):
-    import gc
-    import weakref
-    task = create(ready)
-    gc.disable()
-    try:
-        response = pdf.pdf_content(task['id'], 'original', SimpleNamespace(headers={}), ready['actor'])
-        source = weakref.ref(response.background.func.__self__)
-        del response
-        assert source() is None
-        with connection() as db:
-            assert db.execute('SELECT pg_try_advisory_xact_lock(86249067) AS ok').fetchone()['ok']
-            assert db.execute('SELECT pg_try_advisory_xact_lock(86249068) AS ok').fetchone()['ok']
-    finally:
-        gc.enable()

@@ -8,21 +8,18 @@ from pathlib import Path
 import tempfile
 from contextlib import ExitStack, nullcontext
 from typing import Literal
-from uuid import UUID, uuid4, uuid5
+from uuid import uuid4, uuid5
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
-from starlette.concurrency import run_in_threadpool
+from fastapi import HTTPException
 from psycopg.errors import InsufficientPrivilege
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .db import connection
 from .desktop_app_session import origin
-from .auth import current_user
 
 MAX_INPUT = 50 * 1024**2
 MAX_OUTPUT = 64 * 1024**2
-router = APIRouter(prefix='/api/translate/pdf')
 
 
 class _Snapshot(io.BufferedIOBase):
@@ -214,91 +211,3 @@ def result(identity, user, *, transaction=None):
             'result_url': '/api/translate/pdf/' + str(identity) + '/result' if proof['output_id'] else None}
         read(db, identity, user)
         return response
-
-
-@router.post('')
-async def create_pdf(request: Request, mode: Literal['translate', 'rewrite', 'correct'] = Query('translate'),
-                     language: str = Query('', max_length=100), style: str = Query('', max_length=100),
-                     x_lumen_operation: str = Header(min_length=1, max_length=128), user=Depends(current_user)):
-    # Raw streaming avoids UploadFile's unbounded accumulation of system-disk spool files.
-    if request.headers.get('Content-Type', '').split(';')[0] != 'application/pdf':
-        raise HTTPException(415, 'Bitte eine PDF-Datei senden.')
-    try:
-        options = Options(mode=mode, language=language, style=style)
-    except ValueError:
-        raise HTTPException(422, 'Bitte eine gültige Zielsprache und Bearbeitung angeben.') from None
-    with connection(user['id']) as db:
-        _request_reader(db, user)
-    raw = bytearray()
-    async for chunk in request.stream():
-        if len(raw) + len(chunk) > MAX_INPUT:
-            raise HTTPException(413, 'PDF-Dateien dürfen höchstens 50 MiB groß sein.')
-        raw.extend(chunk)
-    return await run_in_threadpool(submit, bytes(raw), options.model_dump(), x_lumen_operation, user)
-
-
-@router.get('')
-def pdf_history(user=Depends(current_user)):
-    with connection(user['id']) as db:
-        _request_reader(db, user)
-        rows = db.execute("SELECT id FROM tasks WHERE actor_id=%s AND kind='compose_pdf' AND NOT dismissed ORDER BY created DESC,id DESC LIMIT 20",
-                          (user['id'],)).fetchall()
-        items = []
-        for row in rows:
-            try:
-                with db.transaction():
-                    items.append(result(row['id'], user, transaction=db))
-            except HTTPException as error:
-                if error.status_code not in (403, 404):
-                    raise
-        _request_reader(db, user)
-        return items
-
-
-@router.get('/{identity}')
-def pdf_details(identity: UUID, user=Depends(current_user)):
-    return result(identity, user)
-
-
-@router.get('/{identity}/{part}')
-def pdf_content(identity: UUID, part: Literal['original', 'result'], request: Request, user=Depends(current_user)):
-    from .file_ranges import response
-    source = None
-    with connection(user['id']) as db:
-        _request_reader(db, user)
-        proof = read(db, identity, user, area='artifacts')
-        if proof is None:
-            raise HTTPException(404, 'PDF-Auftrag nicht gefunden.')
-        row = proof['source' if part == 'original' else 'output']
-        if row is None:
-            raise HTTPException(409, 'Das PDF-Ergebnis ist noch nicht bereit.')
-        source = verified_snapshot(row)
-        try:
-            read(db, identity, user, area='artifacts')
-        except BaseException:
-            source.close()
-            raise
-
-    def validate():
-        with connection(user['id']) as db:
-            current = read(db, identity, user, area='artifacts')
-            if not current or current['source' if part == 'original' else 'output'] != row:
-                raise HTTPException(409, 'Die PDF-Dateifreigabe wurde geändert.')
-    return response(source, row['size'], row['sha256'], request, media_type='application/pdf', lifetime=180,
-                    validate=validate, headers={'Content-Security-Policy': "default-src 'none'; sandbox",
-                     'Content-Disposition': 'inline; filename="Lumen-Compose-' + part + '.pdf"'})
-
-
-@router.post('/{identity}/cancel')
-def cancel_pdf(identity: UUID, user=Depends(current_user)):
-    from .content import event
-    with connection(user['id']) as db:
-        _request_reader(db, user)
-        if read(db, identity, user) is None:
-            raise HTTPException(404, 'PDF-Auftrag nicht gefunden.')
-        changed = db.execute("UPDATE tasks SET state='cancelled',revision=revision+1,updated=now(),lease_until=NULL WHERE id=%s AND kind='compose_pdf' AND state IN ('queued','running') RETURNING data_owner",
-                             (identity,)).fetchone()
-        if changed:
-            event(db, changed['data_owner'], 'task.changed', {'id': str(identity), 'state': 'cancelled'})
-        read(db, identity, user)
-    return result(identity, user)

@@ -51,26 +51,40 @@
  handle @native_code_content {
   reverse_proxy lumen-proxy-api:8090
  }
- # code-content: retired Python note, reader and memory residuals.
+ # code-content: retired Python note, document, reader and memory residuals (release gateway R10/R11 paths).
  @native_code_content_get {
-  method GET HEAD
-  path_regexp native_code_content_get ^(/api/files/[^/]+/marks|/api/notes/trash|/api/notes/[^/]+/versions|/api/notes/[^/]+/versions/[^/]+)$
+  method GET
+  path_regexp native_code_content_get ^(/api/files/[^/]+/marks|/api/notes/trash|/api/notes/[^/]+/versions|/api/notes/[^/]+/versions/[^/]+|/api/documents|/api/documents/[^/]+|/api/documents/[^/]+/connections|/api/documents/[^/]+/export|/api/note-collections|/api/note-templates|/bridge/note-collections|/bridge/notes|/bridge/notes/assets/[^/]+|/bridge/notes/[^/]+|/api/drive/documents/search|/api/drive/documents/status|/api/drive/documents/[^/]+/content|/api/translate/pdf|/api/translate/pdf/[^/]+|/api/translate/pdf/[^/]+/[^/]+)$
  }
  handle @native_code_content_get {
   reverse_proxy lumen-proxy-api:8090
  }
  @native_code_content_post {
   method POST
-  path_regexp native_code_content_post ^(/api/files/[^/]+/marks|/api/notes/[^/]+/restore)$
+  path_regexp native_code_content_post ^(/api/files/[^/]+/marks|/api/notes/[^/]+/restore|/api/documents|/api/note-collections|/api/note-drafts/tags|/api/note-drafts/template|/api/notes/daily|/bridge/note-collections|/bridge/notes/assets/[^/]+|/bridge/notes/[^/]+|/api/drive/documents/export|/api/drive/documents/retry|/api/translate/pdf|/api/translate/pdf/[^/]+/cancel)$
  }
  handle @native_code_content_post {
   reverse_proxy lumen-proxy-api:8090
  }
  @native_code_content_delete {
   method DELETE
-  path_regexp native_code_content_delete ^(/api/files/[^/]+/marks/[^/]+)$
+  path_regexp native_code_content_delete ^(/api/files/[^/]+/marks/[^/]+|/api/documents/[^/]+|/api/note-collections)$
  }
  handle @native_code_content_delete {
+  reverse_proxy lumen-proxy-api:8090
+ }
+ @native_code_content_put {
+  method PUT
+  path_regexp native_code_content_put ^(/api/drive/documents/settings)$
+ }
+ handle @native_code_content_put {
+  reverse_proxy lumen-proxy-api:8090
+ }
+ @native_code_content_patch {
+  method PATCH
+  path_regexp native_code_content_patch ^(/api/documents/[^/]+|/api/note-collections)$
+ }
+ handle @native_code_content_patch {
   reverse_proxy lumen-proxy-api:8090
  }
  @native_notifications path /api/notifications /api/notifications/* /bridge/notifications /bridge/notifications/*

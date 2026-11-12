@@ -125,7 +125,18 @@ def test_native_routes_reach_gateway(tmp_path, group):
                 ('GET','/api/code-library/content/catalog'),('POST','/api/code-library/content/preview'),
                 ('GET','/api/files/{id}/marks'),('POST','/api/files/{id}/marks'),('DELETE','/api/files/{id}/marks/{m}'),
                 ('GET','/api/notes/trash'),('GET','/api/notes/{id}/versions'),('GET','/api/notes/{id}/versions/{r}'),
-                ('POST','/api/notes/{id}/restore'),('POST','/bridge/memory-learning'),('GET','/bridge/memory-learning/{id}')]
+                ('POST','/api/notes/{id}/restore'),('POST','/bridge/memory-learning'),('GET','/bridge/memory-learning/{id}'),
+                # code-content: retired Python note, document index/export and Compose PDF handlers (R10/R11 release paths).
+                ('GET','/api/documents'),('POST','/api/documents'),('GET','/api/documents/{id}'),('PATCH','/api/documents/{id}'),
+                ('DELETE','/api/documents/{id}'),('GET','/api/documents/{id}/export'),('GET','/api/documents/{id}/connections'),
+                ('GET','/api/note-collections'),('POST','/api/note-collections'),('PATCH','/api/note-collections'),('DELETE','/api/note-collections'),
+                ('GET','/api/note-templates'),('POST','/api/note-drafts/tags'),('POST','/api/note-drafts/template'),('POST','/api/notes/daily'),
+                ('GET','/bridge/notes'),('GET','/bridge/notes/{id}'),('POST','/bridge/notes/{id}'),('GET','/bridge/notes/assets/{c}'),
+                ('POST','/bridge/notes/assets/{c}'),('GET','/bridge/note-collections'),('POST','/bridge/note-collections'),
+                ('GET','/api/drive/documents/status'),('PUT','/api/drive/documents/settings'),('POST','/api/drive/documents/retry'),
+                ('GET','/api/drive/documents/search'),('GET','/api/drive/documents/{id}/content'),('POST','/api/drive/documents/export'),
+                ('GET','/api/translate/pdf'),('POST','/api/translate/pdf'),('GET','/api/translate/pdf/{id}'),('GET','/api/translate/pdf/{id}/{part}'),
+                ('POST','/api/translate/pdf/{id}/cancel')]
     else:
         if group=='projects':
             # Retired Python registrations no longer appear in the inventory; the gateway still owns them.
@@ -147,6 +158,8 @@ def test_native_routes_reach_gateway(tmp_path, group):
                        ('PUT','/items/{i}/automation'),('GET','/items/{i}/runs'),('POST','/items/{i}/runs')]]
             routes += [('GET','/api/source-options'),('GET','/api/sources'),('POST','/api/sources'),('DELETE','/api/sources/{i}'),
                        ('GET','/api/sources/{i}/browse'),('GET','/api/sources/{i}/content')]
+        if group=='conversations':  # code-content: retired Python conversation residuals.
+            routes += [('GET','/api/events')]
         assert len(routes)>=(64 if group=='projects' else 35)
     if group=='inbox-read':
         routes += [('GET','/api/inbox/rules'),('GET','/api/inbox/rules/{id}'),('POST','/api/inbox/rules'),('GET','/api/inbox/rule-templates'),
