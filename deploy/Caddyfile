@@ -143,6 +143,8 @@
   path_regexp native_code_writes_put ^/api/code-library/[^/]+$
  }
  handle @native_code_writes_put {
+  reverse_proxy lumen-proxy-api:8090
+ }
  # code-content: Code content catalogue and metadata preview.
  @native_code_content path /api/code-library/content/catalog /api/code-library/content/preview
  handle @native_code_content {
