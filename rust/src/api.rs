@@ -139,6 +139,22 @@ pub fn router(database: Database) -> Router {
             "/api/code-library/{id}/block-runs/{run}",
             axum::routing::post(crate::code_block_runs::advance),
         )
+        // code-targets: operator build targets (R20c).
+        .route(
+            "/api/code-build-targets",
+            get(crate::code_targets::list)
+                .post(crate::code_targets::create)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/code-build-targets/{identity}",
+            axum::routing::delete(crate::code_targets::remove),
+        )
+        .route(
+            "/api/code-build-targets/{identity}/{operation}",
+            axum::routing::post(crate::code_targets::operate),
+        )
+        // code-targets end.
         .route(
             "/api/code-library/{id}",
             get(crate::code_library::detail).head(not_allowed),

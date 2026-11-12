@@ -54,6 +54,8 @@ def native_presence_routes(monkeypatch, request):
             or inbox_rules.fullmatch(path)
             or projects.fullmatch(path) and method.upper() != "OPTIONS"
             or method.upper() in code and code[method.upper()].fullmatch(path)
+            # code-targets: operator build targets.
+            or path == "/api/code-build-targets" or path.startswith("/api/code-build-targets/")
         )
         if not native_path:
             return original(client, method, url, **kwargs)

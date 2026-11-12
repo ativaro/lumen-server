@@ -46,6 +46,11 @@
  handle @native_code_library_delete {
   reverse_proxy lumen-proxy-api:8090
  }
+ # code-targets: operator build targets (R20c)
+ @native_code_targets path /api/code-build-targets /api/code-build-targets/*
+ handle @native_code_targets {
+  reverse_proxy lumen-proxy-api:8090
+ }
  @native_notifications path /api/notifications /api/notifications/* /bridge/notifications /bridge/notifications/*
  handle @native_notifications {
   reverse_proxy lumen-proxy-api:8090

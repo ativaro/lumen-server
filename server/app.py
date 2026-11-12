@@ -17,7 +17,6 @@ from .note_collections_sync import router as note_collections_router
 from .storage import router as storage_router, prepare_clients as prepare_storage_clients
 from .storage_assistant import router as storage_assistant_router
 from .vault_storage import router as vault_storage_router
-from .code_targets_api import router as code_targets_router
 from .browsers import router as browsers_router
 from .auth import router as auth_router
 from .mobile_login import router as mobile_login_router
@@ -258,7 +257,6 @@ app.include_router(code_native_results_bridge)
 app.include_router(code_native_apps_router)
 app.include_router(code_native_apps_bridge)
 app.include_router(code_browser_preview_router)
-app.include_router(code_targets_router)
 app.include_router(code_runtime_router)
 app.include_router(code_runtime_bridge)
 app.include_router(code_preview_router)
