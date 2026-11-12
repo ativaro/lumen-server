@@ -224,6 +224,15 @@
  handle @native_mcp {
   reverse_proxy lumen-proxy-api:8090
  }
+ # audio: R21 native Audio routes.
+ @native_audio_get {
+  method GET
+  path_regexp native_audio_get ^/api/(speech|voice)/status$
+ }
+ handle @native_audio_get {
+  reverse_proxy lumen-proxy-api:8090
+ }
+ # audio: end.
  @backend path /api/* /bridge/* /mcp* /backup/*
  handle @backend {
   request_body {

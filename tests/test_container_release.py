@@ -82,7 +82,7 @@ def test_native_backend_package_resolves_with_private_shared_scratch(tmp_path,mo
 
 
 @pytest.mark.skipif(not __import__('os').getenv('LUMEN_CADDY_TEST_IMAGE'),reason='Explicit pinned gateway image required')
-@pytest.mark.parametrize("group", ["projects", "conversations", "inbox-read", "contacts-tasks", "code-library"])
+@pytest.mark.parametrize("group", ["projects", "conversations", "inbox-read", "contacts-tasks", "code-library", "audio"])
 def test_native_routes_reach_gateway(tmp_path, group):
     import asyncio
     import os
@@ -121,13 +121,18 @@ def test_native_routes_reach_gateway(tmp_path, group):
                 ('POST','/api/code-library/{id}/block-proposal'),('GET','/api/code-library/{id}/block-proposal/{task}'),
                 ('POST','/api/code-library/{id}/block-preview'),('GET','/api/code-library/{id}/block-runs'),
                 ('POST','/api/code-library/{id}/block-runs'),('POST','/api/code-library/{id}/block-runs/{run}')]
+    # audio: R21 native Audio owner; the remaining Audio routes stay on Python.
+    elif group=='audio':
+        routes=[('GET','/api/speech/status'),('GET','/api/voice/status')]
+    # audio: end.
     else:
         if group=='projects':
             # Retired Python registrations no longer appear in the inventory; the gateway still owns them.
             routes += [(m,'/api/project-collections/{project_id}/tasks'+p) for m,p in [('GET',''),('POST',''),('GET','/actions'),
                        ('GET','/{identity}'),('PUT','/{identity}'),('PATCH','/{identity}/archive'),('PUT','/{identity}/reminder'),
                        ('POST','/{identity}/action'),('GET','/{identity}/action'),('GET','/{identity}/action/preview'),('POST','/{identity}/action/advance')]]
-        assert len(routes)>=(64 if group=='projects' else 35)
+        # audio: the two retired Python image setup handlers are appended below.
+        assert len(routes)>=(64 if group=='projects' else 33 if group=='conversations' else 35)
     if group=='inbox-read':
         routes += [('GET','/api/inbox/rules'),('GET','/api/inbox/rules/{id}'),('POST','/api/inbox/rules'),('GET','/api/inbox/rule-templates'),
                    ('GET','/api/inbox/task-templates'),('POST','/api/inbox/task-automations')]  # Python handlers retired in R20.
@@ -165,6 +170,12 @@ def test_native_routes_reach_gateway(tmp_path, group):
                     assert client.request(method,path).text=='native',(method,path)
                 for method,path,expected in [('GET','/api/services/mcp','native'),('POST','/api/services/mcp','python'),('POST','/api/internal/source-proposal','native'),('POST','/api/services/mcp/'+str(uuid4())+'/oauth','native'),('GET','/api/status','python'),('GET','/api/tasks/'+str(uuid4())+'/proposals','native'),('GET','/api/tasks/'+str(uuid4())+'/tools','python'),('POST','/api/inbox/targets','python'),('GET','/api/inbox/accounts/'+str(uuid4())+'/contacts','native'),('POST','/api/inbox/drafts','native')]:
                     assert client.request(method,path).text==expected,(method,path)
+                # audio: Python-owned Audio routes must not reach the native owner yet.
+                if group=='audio':
+                    for method,path in [('POST','/api/speech/setup'),('POST','/api/voice/setup'),('POST','/api/speech/dictate'),
+                                        ('GET','/api/media/processing'),('GET','/api/media/records')]:
+                        assert client.request(method,path).text=='python',(method,path)
+                # audio: end.
                 if group=='code-library':
                     for method,path in [('GET','/api/code-library/event-catalog'),('GET','/api/code-library/event-sources'),
                                         ('POST','/api/code-library/{id}/runtime/turns'),('GET','/api/code-library/{id}/runtime/info'),

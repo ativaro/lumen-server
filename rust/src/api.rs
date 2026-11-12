@@ -1839,6 +1839,16 @@ pub fn router(database: Database) -> Router {
             "/bridge/drive/search",
             get(crate::drive::search).head(not_allowed),
         )
+        // audio: R21 speech/voice availability.
+        .route(
+            "/api/speech/status",
+            get(crate::audio::speech_status).head(not_allowed),
+        )
+        .route(
+            "/api/voice/status",
+            get(crate::audio::voice_status).head(not_allowed),
+        )
+        // audio: end.
         .layer(middleware::from_fn(boundaries))
         .with_state(database)
 }

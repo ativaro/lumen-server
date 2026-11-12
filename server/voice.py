@@ -13,7 +13,7 @@ import textwrap
 import time
 import wave
 from fastapi import APIRouter, Depends, HTTPException
-from .auth import admin_user, current_user
+from .auth import admin_user
 from .db import connection
 from .speech import install_model, admin_user_check
 from .voice_model import MODELS, BASE_URL, LANGUAGES, VERSION
@@ -48,8 +48,8 @@ def ready():
     )
 
 
-@router.get("/status")
-def status(user=Depends(current_user)):
+def status():
+    """Setup reply; GET /api/voice/status is served natively (R21)."""
     return {
         "ready": ready(),
         "resources": resources(),
@@ -79,7 +79,7 @@ def setup(user=Depends(admin_user)):
             if shutil.disk_usage(root()).free < size + 256 * 1024**2:
                 raise HTTPException(507, "Nicht genug Speicher für das Sprachmodell.")
             install_model(path, BASE_URL + name, size, expected, lambda: admin_user_check(user))
-    return status(user)
+    return status()
 
 
 def chunks(text):

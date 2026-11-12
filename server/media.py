@@ -24,7 +24,7 @@ def processing(user=Depends(current_user)):
     with connection(user['id']) as db:
         authorize(db, user)
         config = engine.load_config(user['id'])
-        transcription = speech.status(user=user)
+        transcription = speech.status()
         models = engine.models(user=user)
         result = {
             'transcription': {key: transcription[key] for key in ('ready', 'model', 'local')},

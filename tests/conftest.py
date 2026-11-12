@@ -54,6 +54,9 @@ def native_presence_routes(monkeypatch, request):
             or inbox_rules.fullmatch(path)
             or projects.fullmatch(path) and method.upper() != "OPTIONS"
             or method.upper() in code and code[method.upper()].fullmatch(path)
+            # audio: R21 native Audio routes.
+            or method.upper() == "GET" and path in ("/api/speech/status", "/api/voice/status")
+            # audio: end.
         )
         if not native_path:
             return original(client, method, url, **kwargs)

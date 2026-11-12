@@ -233,8 +233,6 @@ def authorize(request, user):
         ("POST", "/api/media/recordings"),
         ("GET", "/api/media/recordings/{identity}"),
         ("GET", "/api/media/recordings/{identity}/content"),
-        ("GET", "/api/speech/status"),
-        ("GET", "/api/voice/status"),
         ("GET", "/api/context/sources"),
         ("POST", "/api/context/preview"),
         ("POST", "/api/context/capability"),
