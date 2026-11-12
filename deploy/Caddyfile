@@ -224,6 +224,15 @@
  handle @native_mcp {
   reverse_proxy lumen-proxy-api:8090
  }
+ # backups-admin
+ @native_backups_admin path /api/backups/* /bridge/backup-catalogue /bridge/backup-status /bridge/backup-targets /bridge/backup-recovery/* /backup/*
+ handle @native_backups_admin {
+  request_body {
+   max_size 130MB
+  }
+  reverse_proxy lumen-proxy-api:8090
+ }
+ # end backups-admin
  @backend path /api/* /bridge/* /mcp* /backup/*
  handle @backend {
   request_body {

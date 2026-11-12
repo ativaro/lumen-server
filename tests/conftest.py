@@ -54,6 +54,8 @@ def native_presence_routes(monkeypatch, request):
             or inbox_rules.fullmatch(path)
             or projects.fullmatch(path) and method.upper() != "OPTIONS"
             or method.upper() in code and code[method.upper()].fullmatch(path)
+            # backups-admin
+            or path.startswith(("/api/backups/", "/bridge/backup-", "/backup/"))
         )
         if not native_path:
             return original(client, method, url, **kwargs)

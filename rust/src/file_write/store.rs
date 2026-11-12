@@ -246,6 +246,8 @@ pub async fn put(
 
 fn valid_key(key: &str) -> bool {
     uuid::Uuid::parse_str(key).is_ok()
+        // backups-admin: restic repository objects of one owner device.
+        || crate::backups_admin::object_key(key)
         || ["inbox-attachment-", "inbox-edit-", "inbox-"]
             .iter()
             .any(|prefix| {
