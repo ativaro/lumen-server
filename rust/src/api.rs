@@ -928,10 +928,24 @@ pub fn router(database: Database) -> Router {
             "/api/inbox/accounts/{identity}",
             axum::routing::delete(crate::inbox_accounts::revoke),
         )
+        // inbox-calendar: allow-list writes and explicit mail analyses.
         .route(
             "/api/inbox/targets",
-            get(crate::inbox_accounts::targets).head(not_allowed),
+            get(crate::inbox_accounts::targets)
+                .post(crate::inbox_calendar::allow_target)
+                .head(not_allowed),
         )
+        .route(
+            "/api/inbox/targets/{identity}",
+            axum::routing::delete(crate::inbox_calendar::revoke_target),
+        )
+        .route(
+            "/api/inbox/messages/{identity}/analyses",
+            get(crate::inbox_calendar::analyses)
+                .post(crate::inbox_calendar::analyze)
+                .head(not_allowed),
+        )
+        // inbox-calendar end
         .route(
             "/api/inbox/accounts",
             get(crate::inbox_metadata::accounts)
