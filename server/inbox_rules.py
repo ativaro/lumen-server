@@ -10,13 +10,11 @@ from .code_blocks import parse
 CODE_ROUTES = {
     'GET': {'/api/context/sources',
             '/api/code-library/{identity}/block-runs','/api/code-library/{identity}/block-trigger',
-            '/api/code-library/event-catalog','/api/code-library/event-sources',
-            '/api/code-library/content/catalog','/api/code-library/block-proposal/{task_id}',
+            '/api/code-library/event-catalog','/api/code-library/event-sources','/api/code-library/block-proposal/{task_id}',
             '/api/code-library/{identity}/block-proposal/{task_id}'},
     'POST': {'/api/context/capability','/api/code-library/block-proposal','/api/code-library/{identity}/block-proposal',
              '/api/code-library/{identity}/block-preview','/api/code-library/{identity}/block-runs',
-             '/api/code-library/{identity}/block-runs/{run_id}','/api/code-library/content/preview',
-             '/api/code-library/{identity}/event-test'},
+             '/api/code-library/{identity}/block-runs/{run_id}','/api/code-library/{identity}/event-test'},
     'PUT': {'/api/code-library/{identity}'},
     'PATCH': {'/api/code-library/{identity}/block-trigger'},
 }

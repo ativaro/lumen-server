@@ -70,8 +70,6 @@ permit('code', 'GET POST PUT PATCH DELETE',
        '/api/code-library/{identity}/runtime/{path:path}', extra=('tasks', 'artifacts'))
 permit('code', 'POST', '/api/code-library', '/api/code-library/{identity}/block-preview', '/api/code-library/{identity}/block-runs', '/api/code-library/{identity}/block-runs/{run_id}', extra=('tasks',))
 permit('code', 'PUT', '/api/code-library/{identity}')
-permit('code', 'GET', '/api/code-library/content/catalog')
-permit('code', 'POST', '/api/code-library/content/preview')
 permit('code', 'GET', '/api/code-library/{identity}/block-runs', '/api/code-library/{identity}/block-trigger')
 permit('code', 'PATCH', '/api/code-library/{identity}/block-trigger')
 permit('code', 'GET', '/api/code-library/event-catalog', '/api/code-library/event-sources')
