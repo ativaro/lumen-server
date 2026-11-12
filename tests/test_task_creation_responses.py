@@ -304,6 +304,40 @@ def test_import_start_checks_the_manifest_before_the_mobile_refusal(source, rust
     assert snapshot() == before
 
 
+REFUSED = 'Dieser Auftrag ist für mobile Geräte nicht freigegeben.'
+
+
+@pytest.mark.parametrize('case', [
+    ('summary', {}, 403, REFUSED),
+    ('summary', {'parent_id': '<missing>'}, 404, 'Auftrag nicht gefunden.'),
+    ('backup_check', {}, 403, REFUSED),
+    ('household_check', {}, 403, REFUSED),
+    ('photo_import', {'photo_import_id': '<manifest>'}, 403, REFUSED),
+    ('photo_import', {'photo_import_id': '<missing>'}, 404, 'Import nicht gefunden.'),
+    ('assistant', {'target': '<missing>'}, 403, REFUSED),
+    ('assistant', {'service_ids': ['<missing>']}, 403, REFUSED),
+], ids=lambda case: case[0] + '-' + ('-'.join(case[1]) or 'plain'))
+def test_native_mobile_task_refusal_follows_the_target_resolution(request, case):
+    kind, extra, status, detail = case
+    if extra.get('photo_import_id') == '<manifest>':
+        source = request.getfixturevalue('source')
+        owner = source[0]
+        extra = {'photo_import_id': scan(source)['id']}
+    else:
+        owner, _ = account()
+    def swap(value):
+        return str(uuid4()) if value == '<missing>' else value
+    extra = {key: [swap(v) for v in value] if isinstance(value, list) else swap(value) for key, value in extra.items()}
+    mobile, _ = mobile_login(owner, ['tasks'])
+    rust_server = request.getfixturevalue('rust_server')  # after the source roots are configured
+    before = snapshot()
+    # POST /api/tasks is native in the gateway; ask the native owner directly.
+    response = rust_server.post('/api/tasks', headers=auth(mobile), json={
+        'kind': kind, 'prompt': 'Synthetic mobile task', 'idempotency_key': str(uuid4()), **extra})
+    assert response.status_code == status and response.json()['detail'] == detail, response.text
+    assert snapshot() == before
+
+
 def test_bearer_alone_does_not_authenticate_browser_creation_routes(creation):
     owner, actor, path, body = creation
     response = owner.post('/api/devices', json={'name': 'Synthetic Photos device', 'capabilities': ['photos']})

@@ -777,6 +777,41 @@ pub(crate) async fn notification_reply(
     submit(tx, &intent, origin, &json!([])).await
 }
 
+// drive-photos: like `jobs._request`, a Mobile job outside the reviewed kinds first resolves its
+// target (`resolve_task`: parent, import manifest or personal) and write access, then is refused.
+async fn refuse_mobile(tx: &mut RequestTransaction, intent: &Intent, origin: &str) -> ApiError {
+    let resolved = async {
+        let owner = if let Some(parent) = intent.parent_id {
+            let row = sqlx::query("SELECT (data_owner).user_id AS owner,(data_owner).project_id AS project FROM tasks WHERE id=$1")
+                .bind(parent).fetch_optional(tx.connection()).await?
+                .ok_or(ApiError(StatusCode::NOT_FOUND, "Auftrag nicht gefunden."))?;
+            task_read::result_area(tx, parent, origin, "tasks").await?;
+            Owner::row(&row)?
+        } else if let Some(import) = intent.photo_import_id {
+            crate::photo_submit::manifest(tx, import).await?
+        } else {
+            Owner(tx.session.id, None)
+        };
+        let writable: bool = sqlx::query_scalar(
+            "SELECT coalesce(lumen_data_role($1::text::lumen_data_owner)<>'reader',false)",
+        )
+        .bind(owner.sql())
+        .fetch_one(tx.connection())
+        .await?;
+        if !writable {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Dieser Bereich ist nicht freigegeben.",
+            ));
+        }
+        Ok::<_, ApiError>(())
+    };
+    resolved.await.err().unwrap_or(ApiError(
+        StatusCode::FORBIDDEN,
+        "Dieser Auftrag ist für mobile Geräte nicht freigegeben.",
+    ))
+}
+
 pub(crate) async fn create(
     State(db): State<Database>,
     request: Request,
@@ -810,7 +845,7 @@ pub(crate) async fn create(
             || intent.target != "server"
             || !intent.service_ids.is_empty())
     {
-        return Err(crate::access::Error::Scope.into());
+        return Err(refuse_mobile(&mut tx, &intent, db.origin()).await); // drive-photos
     }
     project_inputs(&mut tx, &intent, db.origin()).await?;
     if let Some(model) = &intent.model {

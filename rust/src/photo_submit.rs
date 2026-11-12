@@ -593,7 +593,7 @@ pub(crate) async fn import_start(
 }
 
 /// The import manifest with its writable data owner (former `photo_import.manifest(write=True)`).
-async fn manifest(tx: &mut RequestTransaction, id: Uuid) -> Result<Owner, ApiError> {
+pub(crate) async fn manifest(tx: &mut RequestTransaction, id: Uuid) -> Result<Owner, ApiError> {
     let row=sqlx::query("SELECT (data_owner).user_id AS owner,(data_owner).project_id AS project,coalesce(lumen_data_role(data_owner) IN ('manager','editor'),false) AS can_write FROM photo_imports WHERE id=$1").bind(id).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Import nicht gefunden."))?;
     if !row.try_get::<bool, _>("can_write")? {
         return Err(ApiError(
