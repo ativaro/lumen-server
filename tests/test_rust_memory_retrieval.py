@@ -37,6 +37,9 @@ def test_native_general_search_is_human_only_and_matches_current_visible_rows(ru
     mobile_owner,_,mobile,device=paired_mobile()
     grants(mobile_owner,device,['tasks','notes','memory_sync','drive'])
     assert rust_server.get('/api/search',params=dict(q='Cobalt'),headers=auth(mobile)).status_code==403
+    # The session is denied before the query is validated, as in Python.
+    denied=rust_server.get('/api/search',params=dict(q='x'),headers=auth(mobile))
+    assert denied.status_code==403 and denied.json()['detail']=='Dieser Bereich ist für dieses mobile Gerät nicht freigegeben.'
 
 
 def test_native_memory_tool_keeps_visibility_order_and_body(drive_tools):

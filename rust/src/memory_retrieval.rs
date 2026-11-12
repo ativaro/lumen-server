@@ -74,13 +74,12 @@ pub(crate) async fn general(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     reject_retired_scope(&uri)?;
+    // Python authorized the session before validating the query.
+    let mut tx = db.begin(&headers, &Method::GET, Scope::Profile).await?;
+    crate::code_content_preferences::browser(&tx)?;
     let Query(query) = Query::<GeneralQuery>::try_from_uri(&uri).map_err(|_| invalid())?;
     if !(2..=200).contains(&query.q.chars().count()) {
         return Err(invalid());
-    }
-    let mut tx = db.begin(&headers, &Method::GET, Scope::Profile).await?;
-    if tx.session.device != crate::access::Device::Browser {
-        return Err(crate::access::Error::Scope.into());
     }
     let pattern = format!("%{}%", query.q);
     let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(r) FROM (SELECT id,title,kind FROM documents WHERE NOT deleted AND (title ILIKE $1 OR body ILIKE $1) UNION ALL SELECT id,name AS title,'file' AS kind FROM files WHERE purpose='user' AND current AND NOT trashed AND name ILIKE $1 LIMIT 8) r")
