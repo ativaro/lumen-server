@@ -209,3 +209,34 @@ def test_native_change_proposal_matches_python_for_own_and_foreign_tasks(rust_se
         varying = {'id', 'task_id', 'created', 'expires', 'updated'}
         assert {k: v for k, v in proposal.items() if k not in varying} == {k: v for k, v in legacy.items() if k not in varying}
     assert call(rust_server, outsider, 'lumen_server_propose_change', {'task_id': tasks[0]['id'], **change})['isError']
+
+
+def test_native_household_tools_keep_grants_revisions_and_receipt_rights(rust_server):
+    owner, _ = account()
+    device = pair(owner, ['household'])
+    entry = {'id': str(uuid4()), 'revision': 0, 'title': 'Strom', 'due': '2026-12-31', 'remind_days': '14'}
+    saved = value(call(rust_server, device, 'lumen_household_save', {'entry': json.dumps(entry)}))
+    assert (saved['revision'], saved['due'], saved['can_write']) == (1, '2026-12-31', True)
+    assert value(call(rust_server, device, 'lumen_household_save', {'entry': entry}))['revision'] == 1
+    assert call(rust_server, device, 'lumen_household_save', {'entry': {**entry, 'title': 'Stale'}})['isError']
+    assert call(rust_server, device, 'lumen_household_save', {'entry': {**entry, 'data_owner': 'x'}})['isError']
+    archived = value(call(rust_server, device, 'lumen_household_save', {'entry': {**saved, 'archived': True}}))
+    assert blocks(call(rust_server, device, 'lumen_household_entries')) == []
+    [listed] = blocks(call(rust_server, device, 'lumen_household_entries', {'archived': 'true'}))
+    assert listed['id'] == entry['id'] and listed['revision'] == 2 and listed['linked_files'] == []
+    assert call(rust_server, device, 'lumen_household_entries', {'offset': 1000001})['isError']
+    marker = mcp.caller.set(token_user(device['token']))
+    try:
+        assert mcp.lumen_household_entries(True) == [listed]
+        # Linked receipts additionally need the artifacts grant, as before.
+        file_id = owner.post('/api/files', files={'file': ('bill.txt', b'Bill')}).json()['id']
+        receipt = {**archived, 'archived': False, 'file_ids': [file_id]}
+        assert call(rust_server, device, 'lumen_household_save', {'entry': receipt})['isError']
+        owner.put('/api/devices/' + device['id'] + '/permissions', json={'capabilities': ['household', 'artifacts']}).raise_for_status()
+        assert mcp.lumen_household_save(receipt)['file_ids'] == [file_id]
+    finally:
+        mcp.caller.reset(marker)
+    other = pair(account()[0], ['household'])
+    assert blocks(call(rust_server, other, 'lumen_household_entries', {'archived': True})) == []
+    owner.put('/api/devices/' + device['id'] + '/permissions', json={'capabilities': ['tasks']}).raise_for_status()
+    assert call(rust_server, device, 'lumen_household_entries')['isError']

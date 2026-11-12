@@ -310,6 +310,7 @@ def test_shared_search_filters_private_candidates_before_pagination():
     assert [row['id'] for row in assistant_tools.invoke(task, 'lumen_tasks_list', {}, uuid4()) if row['id'] != str(task['id'])] == [str(shared_task)]
 
 
+@pytest.mark.usefixtures("isolated_database", "drive_tools")
 def test_household_receipts_recheck_linked_file_access():
     _, user = account()
     _, owner = account()
@@ -319,7 +320,7 @@ def test_household_receipts_recheck_linked_file_access():
         db.execute("INSERT INTO files(id,family,data_owner,author_id,name,mime,size,sha256) VALUES(%s,%s,%s,%s,'Linked evidence','text/plain',0,%s)", (file_id,file_id,shared,owner['id'],'0'*64))
         db.execute("INSERT INTO household(id,data_owner,kind,title,file_ids) VALUES(%s,%s,'contract','Own entry',%s)", (household_id,user['data_owner'],[file_id]))
     task = task_for(user)
-    result = assistant_tools.invoke(task, 'lumen_household_list', {}, uuid4())
+    result = document_invoke(task, 'lumen_household_list', {})
     with connection(user['id']) as db:
         references = assistant_tools.result_sources(db, task, 'lumen_household_list', {}, result)
         assert set(references) == {'household:' + str(household_id), 'file:' + str(file_id)}

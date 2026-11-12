@@ -631,6 +631,14 @@ pub fn router(database: Database) -> Router {
         .route("/mcp/", axum::routing::any(crate::mcp_paired::endpoint))
         .route("/mcp", axum::routing::any(crate::mcp_paired::other))
         .route("/mcp/{*rest}", axum::routing::any(crate::mcp_paired::other))
+        .route(
+            "/api/household",
+            get(crate::mcp_household::entries).head(not_allowed),
+        )
+        .route(
+            "/api/household/{id}",
+            axum::routing::put(crate::mcp_household::save),
+        )
         // end mcp
         .route(
             "/api/internal/project-watch-mcp",

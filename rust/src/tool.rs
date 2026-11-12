@@ -13,6 +13,9 @@ const INPUT_LIMIT: usize = 1024 * 1024;
 fn output_limit(name: &str) -> usize {
     if name == "lumen_reader_marks" {
         52 * 1024 * 1024
+    } else if name.starts_with("lumen_household_") {
+        // 500 entries with 8,000-character notes and 20 linked files, JSON-escaped.
+        48 * 1024 * 1024
     } else if name == "lumen_inbox_contacts" {
         16 * 1024 * 1024 + 4096
     } else if name.starts_with("lumen_calendar") || name.starts_with("lumen_inbox_calendar") {
@@ -225,6 +228,10 @@ pub(crate) async fn execute_with(
             crate::notification_tool::execute(database, &mut call, operation).await?
         }
         "lumen_inbox_tasks" => crate::inbox_task_tool::list(database, &mut call).await?,
+        "lumen_household_list" | "lumen_household_entries" | "lumen_household_save" => {
+            call.workflow(database).await?;
+            crate::mcp_household::tool(&mut call, operation).await?
+        }
         "lumen_inbox_contacts"
         | "lumen_inbox_contact_save"
         | "lumen_inbox_contact_archive"

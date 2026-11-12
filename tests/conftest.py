@@ -54,6 +54,9 @@ def native_presence_routes(monkeypatch, request):
             or inbox_rules.fullmatch(path)
             or projects.fullmatch(path) and method.upper() != "OPTIONS"
             or method.upper() in code and code[method.upper()].fullmatch(path)
+            # mcp: household records
+            or path == "/api/household" or path.startswith("/api/household/")
+            # end mcp
         )
         if not native_path:
             return original(client, method, url, **kwargs)

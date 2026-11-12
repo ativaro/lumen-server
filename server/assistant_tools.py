@@ -806,9 +806,6 @@ def lumen_desktop_wake(task, user, call_id, id: UUID):
 @tool()
 def lumen_household_list(task, user, call_id, offset: Offset = 0):
     """Read household contracts/devices/deadlines across accessible content. No cancellation, payments or automatic reminders."""
-    from .household import list_entries
-
-    return list_entries(user=user, archived=False, offset=offset, destination=task["data_owner"])
 
 
 @tool()

@@ -1525,7 +1525,7 @@
       "private": false,
       "writes": false,
       "external": false,
-      "native": false,
+      "native": true,
       "description": "Read household contracts/devices/deadlines across accessible content. No cancellation, payments or automatic reminders.",
       "inputSchema": {
         "additionalProperties": false,

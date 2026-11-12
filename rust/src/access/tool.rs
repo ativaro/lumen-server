@@ -66,6 +66,7 @@ impl Database {
                     | "lumen_project_task_create"
                     | "lumen_project_link"
                     | "lumen_project_unlink"
+                    | "lumen_household_save"
             )
         } else {
             matches!(
@@ -112,6 +113,8 @@ impl Database {
                     | "lumen_projects_list"
                     | "lumen_project_tasks"
                     | "lumen_project_task_read"
+                    | "lumen_household_list"
+                    | "lumen_household_entries"
             )
         };
         if !permitted {
@@ -185,6 +188,9 @@ impl Database {
                     | "lumen_inbox_organize"
                     | "lumen_inbox_rule_templates"
                     | "lumen_inbox_rule_prepare"
+                    | "lumen_household_list"
+                    | "lumen_household_entries"
+                    | "lumen_household_save"
             ),
         )
         .await?;
@@ -521,6 +527,9 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         "lumen_drive_search" | "lumen_drive_info" | "lumen_drive_edit" | "lumen_drive_copy" => {
             ("drive", true, &["drive"])
         }
+        // Mobile devices never received the assistant household tool; MCP keeps its own grant.
+        "lumen_household_list" => ("household", false, &[]),
+        "lumen_household_entries" | "lumen_household_save" => ("household", false, &["household"]),
         _ => return Err(crate::api::invalid()),
     })
 }
