@@ -30,8 +30,6 @@ def run():
     )
     assert r.status_code == 200, r.status_code
     client.headers["X-Lumen-CSRF"] = r.json()["csrf"]
-    me = client.get("/api/me").json()
-    workspace = me["workspaces"][0]["id"]
     d = client.post("/api/devices", json={"name": "Synthetic backup test"}).json()
     config = {
         "server": BASE,
@@ -46,14 +44,12 @@ def run():
     note = client.post(
         "/api/documents",
         json={
-            "workspace_id": workspace,
             "title": "Synthetischer Prüfbericht",
             "body": "Nur Testdaten: Keine persönlichen Dateien.",
         },
     ).json()
     assert "id" in note, note
     payload = {
-        "workspace_id": workspace,
         "kind": "summary",
         "prompt": "Dauerhafte Ausführung prüfen",
         "idempotency_key": "stack-" + uuid.uuid4().hex,
@@ -68,8 +64,8 @@ def run():
         time.sleep(1)
     assert status["state"] == "completed", status
     assert note["title"] in status["result"]
-    print("PASS: HTTPS, setup, private workspace, durable worker and deduplicated submission.")
-    return client, config, workspace
+    print("PASS: HTTPS, setup, personal account, durable worker and deduplicated submission.")
+    return client, config
 
 
 if __name__ == "__main__":

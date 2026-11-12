@@ -26,7 +26,7 @@ from server.db import connection
 """ + (Path(__file__).resolve().parents[1] / "tests/accounts.py").read_text() + """
 u=create_user('desktop-sync-'+uuid.uuid4().hex+'@test.invalid','Desktop sync verification',secrets.token_urlsafe(32))
 with connection() as db: token,csrf=new_session(db,u['id'])
-print(json.dumps(dict(user=str(u['id']),workspace=str(u['workspace_id']),token=token,csrf=csrf)))
+print(json.dumps(dict(user=str(u['id']),token=token,csrf=csrf)))
 """)
     )
     base = "https://localhost:18443"
@@ -90,11 +90,11 @@ print(json.dumps(dict(user=str(u['id']),workspace=str(u['workspace_id']),token=t
             )
             import uuid
 
-            workspace = str(uuid.UUID(project))
-            remote = api("/projects/" + workspace)["project"]
+            project_id = str(uuid.UUID(project))
+            remote = api("/projects/" + project_id)["project"]
             assert remote["notes"] == "Created on desktop"
             api(
-                "/projects/" + workspace + "/items/" + workspace,
+                "/projects/" + project_id + "/items/" + project_id,
                 dict(
                     title="HTTPS Server project", notes="Edited in browser API", revision=remote["revision"]
                 ),
@@ -114,12 +114,10 @@ print(json.dumps(dict(user=str(u['id']),workspace=str(u['workspace_id']),token=t
                     i,
                     "import drive_sync as s; r=s.configure("
                     + repr(str(roots[i] / "local-drive"))
-                    + ","
-                    + repr(fixture["workspace"])
-                    + "); s.synchronize(r['id']); assert not s.read()['roots'][0]['conflicts']",
+                    + ",None); s.synchronize(r['id']); assert not s.read()['roots'][0]['conflicts']",
                 )
             assert (roots[1] / "local-drive/Photos/hello.txt").read_text() == "Native HTTPS upload"
-            row = api("/drive/inventory?workspace=" + fixture["workspace"])["items"][0]
+            row = api("/drive/inventory")["items"][0]
             api(
                 "/files/" + row["id"],
                 dict(name="server-name.txt", folder_id=row["folder_id"], revision=row["revision"]),
@@ -173,11 +171,10 @@ with connection() as db:
  assert db.execute("SELECT 1 FROM users WHERE id=%%s AND email LIKE 'desktop-sync-%%%%@test.invalid'",(u,)).fetchone()
  for row in db.execute('SELECT storage_target,coalesce(storage_key,id::text) key FROM files WHERE author_id=%%s',(u,)).fetchall():Objects(target(row['storage_target'])).delete(row['key'])
  db.execute('DELETE FROM files WHERE author_id=%%s',(u,))
- db.execute('DELETE FROM project_items WHERE workspace_id IN (SELECT id FROM workspaces WHERE owner_id=%%s)',(u,))
- db.execute('DELETE FROM file_folders WHERE workspace_id IN (SELECT id FROM workspaces WHERE owner_id=%%s)',(u,))
- db.execute('DELETE FROM events WHERE workspace_id IN (SELECT id FROM workspaces WHERE owner_id=%%s)',(u,))
- for table in ('devices','sessions','memberships'):db.execute('DELETE FROM '+table+' WHERE user_id=%%s',(u,))
- db.execute('DELETE FROM workspaces WHERE owner_id=%%s',(u,))
+ db.execute('DELETE FROM project_items WHERE project_id IN (SELECT id FROM project_collections WHERE owner_id=%%s)',(u,))
+ db.execute('DELETE FROM file_folders WHERE owner_user_id=%%s',(u,))
+ db.execute('DELETE FROM events WHERE owner_user_id=%%s',(u,))
+ for table in ('devices','sessions'):db.execute('DELETE FROM '+table+' WHERE user_id=%%s',(u,))
  db.execute('DELETE FROM users WHERE id=%%s',(u,))
 """
             % fixture["user"]

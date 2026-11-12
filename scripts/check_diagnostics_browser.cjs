@@ -13,7 +13,7 @@ const code = String.raw`async page => {
     const path = new URL(route.request().url()).pathname;
     let data=[];
     if(path==='/api/events/stream') return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});
-    if(path==='/api/me')data={user:{id:'fixture',name:'Testkonto',email:'fixture@test.invalid',admin:true,csrf:'fixture'},workspaces:[{id:'private',title:'Mein Bereich',private:true,role:'owner'}]};
+    if(path==='/api/me')data={user:{id:'fixture',name:'Testkonto',email:'fixture@test.invalid',admin:true,csrf:'fixture'}};
     if(path==='/api/conversations')data={items:[],next:null};
     if(path==='/api/provider')data={configured:false};
     if(path==='/api/security')data={totp:false};

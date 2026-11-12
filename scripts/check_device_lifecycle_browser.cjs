@@ -14,7 +14,7 @@ let failDisconnect=true,failDelete=true,decisions=0;
 await page.route('**/api/**',async route=>{
 const r=route.request(),p=new URL(r.url()).pathname;let data=[];
 if(p==='/api/events/stream')return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});
-if(p==='/api/me')data={user:{id:'fixture',name:'Tester',email:'test@example.invalid',admin:true,csrf:'fixture'},workspaces:[{id:'private',title:'Mein Bereich',private:true,role:'owner'}]};
+if(p==='/api/me')data={user:{id:'fixture',name:'Tester',email:'test@example.invalid',admin:true,csrf:'fixture'}};
 if(p==='/api/conversations')data={items:[],next:null};
 if(p==='/api/provider')data={configured:false};
 if(p==='/api/security')data={totp:false};

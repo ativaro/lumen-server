@@ -40,7 +40,7 @@ from server.db import connection
 """ + (Path(__file__).resolve().parents[1] / "tests/accounts.py").read_text() + """
 u=create_user('native-inference-'+uuid.uuid4().hex+'@test.invalid','Native inference test',secrets.token_urlsafe(32))
 with connection() as db: token,csrf=new_session(db,u['id'])
-print(json.dumps(dict(user=str(u['id']),workspace=str(u['workspace_id']),token=token,csrf=csrf)))
+print(json.dumps(dict(user=str(u['id']),token=token,csrf=csrf)))
 """)
     )
     base = "https://localhost:18443"
@@ -92,7 +92,6 @@ print(json.dumps(dict(user=str(u['id']),workspace=str(u['workspace_id']),token=t
             report = api(
                 "/tasks",
                 dict(
-                    workspace_id=fixture["workspace"],
                     kind="backup_check",
                     prompt="Synthetic native transport check",
                     idempotency_key=str(uuid4()),
@@ -131,9 +130,8 @@ with connection() as db:
  db.execute('DELETE FROM outbox WHERE task_id IN(SELECT id FROM tasks WHERE actor_id=%%s)',(u,))
  db.execute('DELETE FROM tasks WHERE actor_id=%%s',(u,))
  db.execute('DELETE FROM files WHERE author_id=%%s',(u,))
- db.execute('DELETE FROM events WHERE workspace_id IN(SELECT id FROM workspaces WHERE owner_id=%%s)',(u,))
- for table in ('devices','sessions','memberships'): db.execute('DELETE FROM '+table+' WHERE user_id=%%s',(u,))
- db.execute('DELETE FROM workspaces WHERE owner_id=%%s',(u,))
+ db.execute('DELETE FROM events WHERE owner_user_id=%%s',(u,))
+ for table in ('devices','sessions'): db.execute('DELETE FROM '+table+' WHERE user_id=%%s',(u,))
  db.execute('DELETE FROM users WHERE id=%%s',(u,))
 for row in files:(storage()/str(row['id'])).unlink(missing_ok=True)
 """

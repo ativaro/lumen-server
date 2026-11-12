@@ -30,8 +30,7 @@ from server.db import connection
 u=UUID(%r)
 with connection() as db:
  assert db.execute("SELECT 1 FROM users WHERE id=%%s AND email LIKE 'notification-check-%%%%@test.invalid'",(u,)).fetchone()
- for table in ('notifications','devices','sessions','memberships'):db.execute('DELETE FROM '+table+' WHERE user_id=%%s',(u,))
- db.execute('DELETE FROM workspaces WHERE owner_id=%%s',(u,))
+ for table in ('notifications','devices','sessions'):db.execute('DELETE FROM '+table+' WHERE user_id=%%s',(u,))
  db.execute('DELETE FROM users WHERE id=%%s',(u,))
 """
         % fixture["user"]

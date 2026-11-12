@@ -16,7 +16,7 @@ const code=String.raw`async page=>{
   const req=route.request(),p=new URL(req.url()).pathname;let data=[];
   if(req.method()!=='GET')writes.push(p);
   if(p==='/api/events/stream')return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});
-  if(p==='/api/me')data={user:{id:'fixture',name:'Alex',email:'alex@example.test',csrf:'fixture',admin},workspaces:[{id:'space',title:'Privat',private:true,role:'manager'}]};
+  if(p==='/api/me')data={user:{id:'fixture',name:'Alex',email:'alex@example.test',csrf:'fixture',admin}};
   if(p==='/api/sync-preferences'){if(req.method()==='PUT')syncPrefs={...req.postDataJSON(),revision:syncPrefs.revision+1};data=syncPrefs;}
   if(p==='/api/health')data={worker:true};
   if(p==='/api/provider')data={provider:'opencode',model:'',base_url:'',configured:false,has_key:false};
@@ -30,7 +30,6 @@ const code=String.raw`async page=>{
   if(p==='/api/storage')data={targets:[],classes:{},roots:[],origins:[]};
   if(p==='/api/files-storage')data={files:0,application:0,knowledge:0,cache:0,backups:0};
   if(p==='/api/note-collections')data=[{name:'Projekte'}];
-  if(p==='/api/workspaces/space/members')data=[{name:'Alex',email:'alex@example.test',role:'manager'}];
   if(p==='/api/notifications')data={items:[],next:null,unread:0};
   await route.fulfill({json:data});
  });
@@ -54,7 +53,7 @@ const code=String.raw`async page=>{
  for(const width of [360,768,1440]){await page.setViewportSize({width,height:1024});assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'Overflow '+width);await page.screenshot({path:'output/playwright/settings-'+width+'.png',fullPage:true})}
  await nav.getByRole('button',{name:'Persona',exact:true}).click();await shell.getByRole('combobox',{name:'Persönlichkeitsvorlage',exact:true}).selectOption('companion');
  await nav.getByRole('button',{name:'Allgemein',exact:true}).click();await nav.getByRole('button',{name:/Persona/}).click();assert(await shell.getByRole('combobox',{name:'Persönlichkeitsvorlage',exact:true}).inputValue()==='companion','Persona draft lost');await shell.getByRole('button',{name:'Auf Lotse zurücksetzen',exact:true}).click();
- for(const scope of ['Persönlich','Arbeitsraum','Server']){
+ for(const scope of ['Persönlich','Lumen Apps','Server']){
   await shell.getByRole('button',{name:scope,exact:true}).click();
   const categories=await nav.getByRole('button').allTextContents();
   for(const title of categories){await nav.getByRole('button',{name:title.trim(),exact:true}).click();await shell.locator('.settings-heading h1').waitFor()}

@@ -131,9 +131,8 @@ with connection() as db:
  uid=UUID(%r)
  row=db.execute('SELECT email FROM users WHERE id=%%s',(uid,)).fetchone()
  assert row and row['email'].startswith('snapshot-') and row['email'].endswith('@test.invalid')
- for table in ('desktop_actions','devices','sessions','memberships'):
+ for table in ('desktop_actions','devices','sessions'):
   db.execute('DELETE FROM '+table+' WHERE user_id=%%s',(uid,))
- db.execute('DELETE FROM workspaces WHERE owner_id=%%s',(uid,))
  db.execute('DELETE FROM users WHERE id=%%s',(uid,))
 """ % fixture["id"]
         subprocess.run(

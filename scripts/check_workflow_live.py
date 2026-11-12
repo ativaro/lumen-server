@@ -41,7 +41,7 @@ from uuid import uuid4
 from server.db import connection
 u=create_user('workflow-'+uuid4().hex+'@test.invalid','Workflow check',secrets.token_urlsafe(32))
 with connection() as db: token,csrf=new_session(db,u['id'])
-print(json.dumps(dict(user=str(u['id']),workspace=str(u['workspace_id']),token=token,csrf=csrf)))
+print(json.dumps(dict(user=str(u['id']),token=token,csrf=csrf)))
 """)
     )
     user = fixture["user"]
@@ -63,18 +63,16 @@ print(json.dumps(dict(user=str(u['id']),workspace=str(u['workspace_id']),token=t
                 assert setup.json()["ready"]
                 dictated = client.post(
                     "/api/speech/dictate",
-                    params={"workspace": fixture["workspace"]},
                     content=Path(sample).read_bytes(),
                     headers={"Content-Type": "audio/wav"},
                     timeout=140,
                 )
                 dictated.raise_for_status()
                 assert "country" in dictated.json()["text"].lower() and "[00:" not in dictated.json()["text"]
-                assert client.get("/api/files", params={"workspace": fixture["workspace"]}).json() == []
+                assert client.get("/api/files").json() == []
                 print("PASS: deployed ephemeral dictation, no recording or task retained.")
                 upload = client.post(
                     "/api/files",
-                    data={"workspace": fixture["workspace"]},
                     files={"file": ("public-speech-fixture.wav", Path(sample).read_bytes(), "audio/wav")},
                 )
                 upload.raise_for_status()
@@ -82,7 +80,6 @@ print(json.dumps(dict(user=str(u['id']),workspace=str(u['workspace_id']),token=t
                 speech = client.post(
                     "/api/media/transcribe",
                     json={
-                        "workspace_id": fixture["workspace"],
                         "file_id": recording["id"],
                         "language": "en",
                         "idempotency_key": str(uuid4()),
@@ -109,7 +106,6 @@ print(json.dumps(dict(user=str(u['id']),workspace=str(u['workspace_id']),token=t
                 voice_job = client.post(
                     "/api/media/speak",
                     json={
-                        "workspace_id": fixture["workspace"],
                         "text": "Guten Morgen. Deine Sicherung wurde erfolgreich abgeschlossen.",
                         "language": "de",
                         "idempotency_key": voice_key,
@@ -134,7 +130,6 @@ print(json.dumps(dict(user=str(u['id']),workspace=str(u['workspace_id']),token=t
                 )
             paired = client.post("/api/devices", json={"name": "Synthetic MCP client"}).json()
             payload = dict(
-                workspace_id=fixture["workspace"],
                 prompt="Synthetic persistent report",
                 kind="summary",
                 idempotency_key=str(uuid4()),
@@ -185,15 +180,12 @@ print(json.dumps(dict(user=str(u['id']),workspace=str(u['workspace_id']),token=t
                 connection = native.request(config, "/bridge/connection")
                 assert connection["memory"]["memory_synced_count"] == 1
                 assert connection["memory"]["memory_synced_at"]
-            with client.stream(
-                "GET", "/api/events/stream", params={"workspace": fixture["workspace"]}
-            ) as stream:
+            with client.stream("GET", "/api/events/stream") as stream:
                 assert stream.status_code == 200
                 assert any(line.startswith("id: ") for line in stream.iter_lines())
 
             reader_file = client.post(
                 "/api/files",
-                data={"workspace": fixture["workspace"]},
                 files={
                     "file": (
                         "reader-fixture.pdf",
@@ -376,13 +368,11 @@ with connection() as db:
  db.execute('DELETE FROM outbox WHERE task_id IN(SELECT id FROM tasks WHERE actor_id=%s)',(u,))
  db.execute('DELETE FROM documents WHERE author_id=%s',(u,))
  db.execute('DELETE FROM tasks WHERE actor_id=%s',(u,))
- db.execute('DELETE FROM household WHERE workspace_id IN(SELECT id FROM workspaces WHERE owner_id=%s)',(u,))
+ db.execute('DELETE FROM household WHERE owner_user_id=%s',(u,))
  db.execute('DELETE FROM files WHERE author_id=%s',(u,))
- db.execute('DELETE FROM events WHERE workspace_id IN(SELECT id FROM workspaces WHERE owner_id=%s)',(u,))
+ db.execute('DELETE FROM events WHERE owner_user_id=%s',(u,))
  db.execute('DELETE FROM routines WHERE user_id=%s',(u,))
  db.execute('DELETE FROM devices WHERE user_id=%s',(u,))
- db.execute('DELETE FROM memberships WHERE user_id=%s',(u,))
- db.execute('DELETE FROM workspaces WHERE owner_id=%s',(u,))
  db.execute('DELETE FROM sessions WHERE user_id=%s',(u,))
  db.execute('DELETE FROM users WHERE id=%s',(u,))
 for row in files:(storage()/str(row['id'])).unlink(missing_ok=True)

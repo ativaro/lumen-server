@@ -10,7 +10,7 @@ const devices=[{id:'target',name:'Arbeitsplatz',revoked:false,capabilities:[],la
 await page.route('**/api/**',async r=>{
  const p=new URL(r.request().url()).pathname, method=r.request().method();let data=[];
  if(p==='/api/events/stream')return r.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});
- if(p==='/api/me')data={user:{id:'fixture',name:'Test',email:'test@test.invalid',admin:false,csrf:'fixture'},workspaces:[{id:'private',title:'Mein Bereich',private:true,role:'owner'}]};
+ if(p==='/api/me')data={user:{id:'fixture',name:'Test',email:'test@test.invalid',admin:false,csrf:'fixture'}};
  if(p==='/api/conversations')data={items:[],next:null};
  if(p==='/api/provider')data={configured:false};
  if(p==='/api/security')data={totp:false};

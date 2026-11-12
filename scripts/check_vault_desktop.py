@@ -234,9 +234,8 @@ with connection() as db:
  uid=UUID(%r)
  row=db.execute('SELECT email FROM users WHERE id=%%s',(uid,)).fetchone()
  assert row and row['email'].startswith('vault-') and row['email'].endswith('@test.invalid')
- for table in ('backup_recovery','device_pairings','devices','sessions','memberships'):
+ for table in ('backup_recovery','device_pairings','devices','sessions'):
   db.execute('DELETE FROM '+table+' WHERE user_id=%%s',(uid,))
- db.execute('DELETE FROM workspaces WHERE owner_id=%%s',(uid,))
  db.execute('DELETE FROM users WHERE id=%%s',(uid,))
 """
             % fixture["user_id"]
