@@ -1231,6 +1231,20 @@ async fn dispatch(db: &Database, caller: &Caller, name: &str, a: Args) -> Result
             tx.commit().await?;
             Ok(value)
         }
+        "lumen_server_propose_change" => {
+            let task = a.uuid("task_id")?;
+            // Same bridge task check as before: the task must be visible to this device.
+            paired_task(caller, db, "task", json!({"task_id":task.to_string()})).await?;
+            let body = serde_json::from_value(
+                json!({"document_id":a.get("document_id"),"document_revision":a.get("document_revision"),
+                    "title":a.get("title"),"body":a.get("body")}),
+            )
+            .map_err(|_| invalid())?;
+            let mut tx = device_tx(db, caller, "tasks").await?;
+            let value = Box::pin(crate::proposal_api::create_in(db, &mut tx, task, body)).await?;
+            tx.commit().await?;
+            Ok(value)
+        }
         // Not yet native: still served by the Python MCP mount until their owners are ported.
         _ => Err(ApiError(
             StatusCode::NOT_IMPLEMENTED,

@@ -84,6 +84,17 @@ pub(crate) async fn create(
     let mut tx = db
         .begin(&headers, &Method::POST, Scope::Area("tasks"))
         .await?;
+    let result = create_in(&db, &mut tx, task, body).await?;
+    tx.commit().await?;
+    Ok(Json(result))
+}
+/// Shared by the HTTP route and paired MCP; the caller commits.
+pub(crate) async fn create_in(
+    db: &Database,
+    tx: &mut crate::access::RequestTransaction,
+    task: Uuid,
+    body: crate::memory_proposals::Proposal,
+) -> Result<Value, ApiError> {
     let kind: Option<String> = if let Some(id) = body.document_id {
         sqlx::query_scalar("SELECT kind FROM documents WHERE id=$1 AND NOT deleted")
             .bind(id)
@@ -93,10 +104,8 @@ pub(crate) async fn create(
         Some("memory".into())
     };
     let visible = json!({"before":{"kind":kind.ok_or(ApiError(StatusCode::NOT_FOUND,"Freigegebener Eintrag nicht gefunden."))?,"review":{"targets":body.related_notes}}});
-    crate::proposal_decision::authorize(&db, &mut tx, task, &visible, true, false).await?;
-    let result = crate::memory_proposals::create(&mut tx, task, body).await?;
-    tx.commit().await?;
-    Ok(Json(result))
+    crate::proposal_decision::authorize(db, tx, task, &visible, true, false).await?;
+    crate::memory_proposals::create(tx, task, body).await
 }
 pub(crate) async fn approve(
     State(db): State<Database>,

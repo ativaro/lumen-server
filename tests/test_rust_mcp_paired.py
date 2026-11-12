@@ -183,3 +183,29 @@ def test_native_inbox_reads_match_python_and_recheck_the_grant(request, monkeypa
     assert call(native, other, 'lumen_inbox_thread', {'message_id': identity})['isError']
     owner.put('/api/devices/' + device['id'] + '/permissions', json={'capabilities': ['tasks']}).raise_for_status()
     assert call(native, device, 'lumen_inbox_labels')['isError']
+
+
+def test_native_change_proposal_matches_python_for_own_and_foreign_tasks(rust_server):
+    owner, _ = account()
+    device = pair(owner, ['tasks'])
+    outsider = pair(account()[0], ['tasks'])
+    tasks = [value(call(rust_server, device, 'lumen_server_submit', {'prompt': 'Remember', 'idempotency_key': str(uuid4())}))
+             for _ in range(2)]
+    change = {'title': 'Lieblingsfarbe', 'body': 'Blau'}
+    native = call(rust_server, device, 'lumen_server_propose_change', {'task_id': tasks[0]['id'], **change})
+    marker = mcp.caller.set(token_user(device['token']))
+    try:
+        try:
+            legacy = json.loads(json.dumps(mcp.lumen_server_propose_change(tasks[1]['id'], **change)))
+        except Exception:
+            legacy = None
+    finally:
+        mcp.caller.reset(marker)
+    if legacy is None:
+        assert native['isError']
+    else:
+        proposal = value(native)
+        assert set(proposal) == set(legacy) and proposal['task_id'] == tasks[0]['id']
+        varying = {'id', 'task_id', 'created', 'expires', 'updated'}
+        assert {k: v for k, v in proposal.items() if k not in varying} == {k: v for k, v in legacy.items() if k not in varying}
+    assert call(rust_server, outsider, 'lumen_server_propose_change', {'task_id': tasks[0]['id'], **change})['isError']
