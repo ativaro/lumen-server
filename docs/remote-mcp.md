@@ -17,7 +17,8 @@ verschlüsselt. Die API gibt nur Ursprung, Namen, Revision und Status zurück;
 auch die Bearbeitung liest Secrets nicht zurück. Die Serververwaltung kann
 Dienstzugänge entschlüsseln. Ein eingeschränktes Dienstkonto ist angemessen.
 
-`server/remote_mcp.py` verwendet die vorhandene Dienstablage und RLS. Die echte
+Anlegen, Bearbeiten und Kontextfreigaben laufen nativ (`rust/src/code_targets_mcp.rs`);
+`server/remote_mcp.py` prüft nur noch Aufträge. Beide verwenden die vorhandene Dienstablage und RLS. Die echte
 laufende Aufgabe, Generation, persönliche Zuordnung, Geräteberechtigungen,
 Revision und Zielzulassung werden vor Start und während der Ausführung geprüft.
 Projektgespräche erhalten nur ausdrücklich unter **Projektfreigaben** ausgewählte

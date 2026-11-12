@@ -136,6 +136,11 @@ def native_presence_routes(monkeypatch, request):
             or method.upper() == "GET" and re.fullmatch(r"/(api|bridge)/code-library/[^/]+/runtime/targets", path)
             or method.upper() == "POST" and re.fullmatch(r"/api/code-library/[^/]+/runtime/(result|app-result)|/bridge/code-library/[^/]+/runtime/app-result", path)
             or any(runtime[key].fullmatch(path) for key in (method.upper(), "*") if key in runtime)  # code-runtime
+            # code-targets: operator build targets.
+            or path == "/api/code-build-targets" or path.startswith("/api/code-build-targets/")
+            # code-targets: personal remote MCP connections and their context grants.
+            or path == "/api/services/mcp" and method.upper() in ("GET", "POST")
+            or re.fullmatch(r"/api/services/mcp/[^/]+/(projects|code|routines)", path) and method.upper() == "PUT"
         )
         if not native_path:
             return original(client, method, url, **kwargs)

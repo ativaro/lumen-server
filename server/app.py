@@ -16,7 +16,6 @@ from .note_collections_sync import router as note_collections_router
 from .storage import router as storage_router, prepare_clients as prepare_storage_clients
 from .storage_assistant import router as storage_assistant_router
 from .vault_storage import router as vault_storage_router
-from .code_targets_api import router as code_targets_router
 from .auth import router as auth_router
 from .mobile_login import router as mobile_login_router
 from .mobile_renewal import router as mobile_renewal_router
@@ -72,7 +71,6 @@ from .project_sync import router as project_sync_router
 from .translate import router as translate_router
 from .compose_pdf_jobs import router as compose_pdf_router
 from .reader import router as reader_router
-from .remote_mcp import router as remote_mcp_router
 from .inbox import router as inbox_router
 from .calendar import router as calendar_router
 from .speech import router as speech_router
@@ -224,7 +222,6 @@ app.include_router(code_event_router)
 app.include_router(code_library_router)
 app.include_router(code_native_apps_router)
 app.include_router(code_native_apps_bridge)
-app.include_router(code_targets_router)
 app.include_router(code_runtime_router)
 app.include_router(code_runtime_bridge)
 app.mount("/mcp", PairedMCP())
@@ -259,7 +256,6 @@ app.include_router(compose_pdf_router)
 
 app.include_router(reader_router)
 
-app.include_router(remote_mcp_router)
 
 app.include_router(inbox_router)
 app.include_router(calendar_router)

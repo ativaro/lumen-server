@@ -10,13 +10,13 @@ from server.db import connection
 from test_auth import account
 from test_mobile_login import phone
 from test_native_tools import running
-from test_remote_mcp import HEADER, URL, save
+from test_remote_mcp import HEADER, ORIGIN, URL, save
 
 
 @pytest.fixture(autouse=True)
 def isolated(isolated_database, monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_SERVICE_KEY_FILE", str(tmp_path / "key"))
-    monkeypatch.setenv("LUMEN_SERVICE_ORIGINS", "https://remote.test")
+    monkeypatch.setenv("LUMEN_SERVICE_ORIGINS", ORIGIN)
     monkeypatch.setattr(service_access, "resolve", lambda _: "192.168.120.30")
 
 
