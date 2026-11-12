@@ -1558,46 +1558,6 @@ pub(crate) async fn project(
     forward(db, identity(&id)?, path, request).await
 }
 
-/// Static preview for paired native clients; browser previews use their own origin.
-pub(crate) async fn preview(
-    State(db): State<Database>,
-    Path(params): Path<HashMap<String, String>>,
-    request: Request,
-) -> Result<Response> {
-    if !matches!(
-        *request.method(),
-        Method::GET
-            | Method::HEAD
-            | Method::POST
-            | Method::PUT
-            | Method::PATCH
-            | Method::DELETE
-            | Method::OPTIONS
-    ) {
-        return Ok(head_not_allowed().await.into_response());
-    }
-    let id = identity(params.get("id").map(String::as_str).unwrap_or_default())?;
-    db.begin_device(request.headers(), "code")
-        .await
-        .map_err(|e| {
-            if e == Error::DeviceCapability {
-                denied()
-            } else {
-                e.into()
-            }
-        })?
-        .commit()
-        .await?;
-    if lumen_session(request.headers()) {
-        return Err(fail(
-            StatusCode::FORBIDDEN,
-            "Die Vorschau benötigt einen eigenen Browserbereich.",
-        ));
-    }
-    let path = params.get("path").cloned().unwrap_or_default();
-    forward(db, id, format!("preview/{path}"), request).await
-}
-
 /// A complete folder from a paired device becomes the project's first saved state.
 pub(crate) async fn import_folder(
     State(db): State<Database>,
@@ -1729,12 +1689,9 @@ pub(crate) fn router() -> Router<Database> {
                     .layer(axum::extract::DefaultBodyLimit::disable()),
             );
     }
-    let router = router.route(
+    // The paired `/bridge/code-library/{id}/preview/` window is served by `code_preview::boundary`.
+    router.route(
         "/bridge/code-library/{id}/runtime/import",
         post(import_folder).layer(axum::extract::DefaultBodyLimit::disable()),
-    );
-    let preview = axum::routing::any(preview).layer(axum::extract::DefaultBodyLimit::disable());
-    router
-        .route("/bridge/code-library/{id}/preview/", preview.clone())
-        .route("/bridge/code-library/{id}/preview/{*path}", preview)
+    )
 }
