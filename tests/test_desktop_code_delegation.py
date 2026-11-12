@@ -89,14 +89,14 @@ def test_workflow_needs_tasks_grant_in_addition_to_code():
 
 
 def test_actual_worker_rechecks_original_device_before_publishing(monkeypatch):
-    from server.worker import execute
+    from server.task_execution import execute
     owner,user,device,native,client,actor=environment()
     item=stored(owner,user,plan({'kind':'text','text':'Lumen Eingabe'},node('ai','Fasse die Eingabe zusammen.')))
     run=begin(user,actor,item)
     run=next_step(user,item,run)
     run=next_step(user,item,run)
     identity=UUID(run['value']['steps'][run['cursor']]['task_id'])
-    monkeypatch.setattr('server.worker.respond',lambda *args:'{"text":"Lumen geprüft"}')
+    monkeypatch.setattr('server.task_execution.respond',lambda *args:'{"text":"Lumen geprüft"}')
     execute(identity)
     with connection(user['id']) as db:
         assert db.execute('SELECT state FROM tasks WHERE id=%s',(identity,)).fetchone()['state']=='completed'
@@ -150,7 +150,7 @@ def test_null_stored_revision_never_recaptures_regranted_authority_for_an_effect
 
 
 def test_worker_never_recaptures_a_null_stored_revision_after_regrant(monkeypatch):
-    from server.worker import execute
+    from server.task_execution import execute
     owner,user,device,native,client,actor=environment()
     item=stored(owner,user,plan({'kind':'text','text':'Lumen Eingabe'},node('ai','Fasse zusammen.')))
     run=next_step(user,item,begin(user,actor,item))
@@ -159,7 +159,7 @@ def test_worker_never_recaptures_a_null_stored_revision_after_regrant(monkeypatc
     null_saved_revision(user,run)
     revoke_and_regrant(owner,device)
     calls=[]
-    monkeypatch.setattr('server.worker.respond',lambda *args:calls.append(True) or '{"text":"Kein neuer Zugriff"}')
+    monkeypatch.setattr('server.task_execution.respond',lambda *args:calls.append(True) or '{"text":"Kein neuer Zugriff"}')
     execute(identity)
     assert calls==[]
     with connection(user['id']) as db:

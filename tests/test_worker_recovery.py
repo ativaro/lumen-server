@@ -8,11 +8,14 @@ import time
 from uuid import uuid4
 from test_auth import account
 from server.db import connection
-from server.worker import recover_expired, execute
+from server.task_execution import execute
+from native_worker import recover_expired
+from rust_tool_fixture import native_routines as native_routines, drive_tools as drive_tools
+from test_rust_api import rust_server as rust_server
 
 
-def test_hard_worker_exit_stops_at_durable_task_boundary(tmp_path, monkeypatch):
-    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")  # The child deliberately mocks worker.respond.
+def test_hard_worker_exit_stops_at_durable_task_boundary(isolated_database, tmp_path, monkeypatch, rust_server):
+    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")  # The child deliberately mocks task_execution.respond.
     a, _ = account()
     response = a.post(
         "/api/tasks",
@@ -23,12 +26,12 @@ def test_hard_worker_exit_stops_at_durable_task_boundary(tmp_path, monkeypatch):
     marker = tmp_path / "entered"
     code = """import sys,time
 from pathlib import Path
-from server import worker
+from server import task_execution
 def pause(task,context,check,progress):
  Path(sys.argv[2]).write_text('entered')
  while True: time.sleep(1)
-worker.respond=pause
-worker.execute(sys.argv[1])
+task_execution.respond=pause
+task_execution.execute(sys.argv[1])
 """
     proc = subprocess.Popen(
         [sys.executable, "-c", code, task["id"], str(marker)],

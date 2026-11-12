@@ -189,8 +189,7 @@ def test_automatic_edits_only_after_success_and_with_current_generation():
 
 def test_worker_keeps_read_sources_valid_until_answer_then_applies(monkeypatch, tmp_path):
     import json
-    from server import worker
-
+    from server import task_execution
     monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
@@ -222,8 +221,8 @@ def test_worker_keeps_read_sources_valid_until_answer_then_applies(monkeypatch, 
         assert owner.get("/api/documents/" + doc["id"]).json()["body"] == "Take the train"
         return json.dumps(next(decisions))
 
-    monkeypatch.setattr(worker, "respond", respond)
-    worker.execute(job["id"])
+    monkeypatch.setattr(task_execution, "respond", respond)
+    task_execution.execute(job["id"])
     result = owner.get("/api/tasks/" + job["id"]).json()
     assert result["state"] == "completed", result
     assert owner.get("/api/documents/" + doc["id"]).json()["body"] == "Take the bus"

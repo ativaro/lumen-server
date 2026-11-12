@@ -1,8 +1,7 @@
-"""Pinned Procrastinate SDK -> Rust transport, actual SIGKILL and existing recovery.
+"""Procrastinate 3.10 wire format -> Rust transport, actual SIGKILL and native recovery.
 
 The synthetic Rust handler is test-only: it touches no providers, sources or files.
 """
-import asyncio
 import json
 import os
 from pathlib import Path
@@ -10,10 +9,9 @@ import subprocess
 import time
 from uuid import uuid4
 
-import procrastinate
 import pytest
 
-from server import worker
+import native_worker
 from server.db import connection
 from test_auth import account
 from test_rust_access import rust_test_database_url
@@ -37,17 +35,16 @@ def queue_binary():
 def queue_fixture(isolated_database, tmp_path):
     url = rust_test_database_url()
     with connection() as db:
-        db.execute(worker.queue.schema_manager.get_schema())
+        native_worker.apply_schema(db)
     browser, _ = account()
     response = browser.post("/api/tasks", json={"kind": "summary", "prompt": "Rust queue contract",
                                                "idempotency_key": str(uuid4())})
     assert response.status_code == 200, response.text
     task = response.json()
-    app = procrastinate.App(connector=procrastinate.SyncPsycopgConnector(conninfo=os.environ["LUMEN_DATABASE_URL"]))
-    with app.open():
-        job = app.configure_task("lumen.rust.contract", queue="rust-contract", lock=task["id"],
-                                 queueing_lock=task["id"] + ":1").defer(task_id=task["id"], generation=1)
-        unknown = app.configure_task("python.only", queue="default").defer()
+    with connection() as db:
+        job = native_worker.defer(db, "lumen.rust.contract", {"task_id": task["id"], "generation": 1},
+                                  queue="rust-contract", lock=task["id"], queueing_lock=task["id"] + ":1")
+        unknown = native_worker.defer(db, "foreign.only", {}, queue="default")
     fixture = {"url": url, "task_id": task["id"], "job_id": job, "unknown_job": unknown,
                "marker": str(tmp_path / "checkpoint"), "pause": ""}
     path = tmp_path / "fixture.json"
@@ -112,18 +109,10 @@ def test_rust_process_crash_publication_recovery(queue_binary, queue_fixture, ph
             assert task["result"] == "Synthetic progress", "Uncommitted publication escaped"
         db.execute("UPDATE procrastinate_workers SET last_heartbeat=now()-interval '31 seconds'")
         db.execute("UPDATE tasks SET lease_until=now()-interval '1 second' WHERE id=%s", (fixture["task_id"],))
-        worker.recover_expired(db)
+        native_worker.recover_expired(db)
 
-    async def recover_transport():
-        app = procrastinate.App(connector=procrastinate.PsycopgConnector(conninfo=os.environ["LUMEN_DATABASE_URL"]))
-        async with app.open_async():
-            stalled = await app.job_manager.get_stalled_jobs(queue="rust-contract", task_name="lumen.rust.contract")
-            assert len(stalled) == int(phase not in ("before_claim", "committed"))
-            # The handler is synthetic, has no remote effect, and task generations fence publication.
-            for job in stalled:
-                await app.job_manager.retry_job(job)
-            await app.job_manager.prune_stalled_workers(30)
-    asyncio.run(recover_transport())
+    # The native worker prunes the dead owner and returns its cut-off delivery to the queue.
+    assert native_worker.step("stalled")["recovered"] == int(phase not in ("before_claim", "committed"))
     fixture["pause"] = ""
     run_probe(queue_binary, fixture, path)
     with connection() as db:
@@ -133,10 +122,9 @@ def test_rust_process_crash_publication_recovery(queue_binary, queue_fixture, ph
         assert publications == int(task["state"] == "completed")
         assert db.execute("SELECT status FROM procrastinate_jobs WHERE id=%s", (fixture["unknown_job"],)).fetchone()["status"] == "todo"
         assert db.execute("SELECT status FROM procrastinate_jobs WHERE id=%s", (fixture["job_id"],)).fetchone()["status"] == "succeeded"
-    app = procrastinate.App(connector=procrastinate.SyncPsycopgConnector(conninfo=os.environ["LUMEN_DATABASE_URL"]))
-    with app.open():
-        duplicate = app.configure_task("lumen.rust.contract", queue="rust-contract", lock=fixture["task_id"]).defer(
-            task_id=fixture["task_id"], generation=1)
+    with connection() as db:
+        duplicate = native_worker.defer(db, "lumen.rust.contract", {"task_id": fixture["task_id"], "generation": 1},
+                                        queue="rust-contract", lock=fixture["task_id"])
     run_probe(queue_binary, fixture, path)
     with connection() as db:
         assert db.execute("SELECT status FROM procrastinate_jobs WHERE id=%s", (duplicate,)).fetchone()["status"] == "succeeded"
@@ -157,7 +145,7 @@ def test_rust_delivery_cannot_overwrite_new_generation_or_cancel(queue_binary, q
         assert row == {"state": "queued" if change == "generation" else "cancelled", "result": ""}
 
 
-def test_python_and_rust_cannot_own_same_delivery(queue_binary, queue_fixture):
+def test_two_queue_owners_cannot_own_same_delivery(queue_binary, queue_fixture):
     _, fixture, path = queue_fixture
     fixture["pause"] = "claimed"
     path.write_text(json.dumps(fixture))
@@ -171,17 +159,16 @@ def test_python_and_rust_cannot_own_same_delivery(queue_binary, queue_fixture):
                 assert time.monotonic() < deadline
                 time.sleep(.01)
 
-            async def python_claim():
-                app = procrastinate.App(connector=procrastinate.PsycopgConnector(conninfo=os.environ["LUMEN_DATABASE_URL"]))
-                async with app.open_async():
-                    manager = app.job_manager
-                    identity = await manager.register_worker()
-                    assert await manager.fetch_job(queues=["rust-contract"], worker_id=identity) is None
-                    own = await manager.fetch_job(queues=["default"], worker_id=identity)
-                    assert own.id == fixture["unknown_job"]
-                    await manager.finish_job(own, procrastinate.jobs.Status.SUCCEEDED, delete_job=False)
-                    await manager.unregister_worker(identity)
-            asyncio.run(python_claim())
+            # A second queue owner sees neither the claimed delivery nor anything but its own job.
+            with connection() as db:
+                identity = db.execute("SELECT worker_id FROM procrastinate_register_worker_v1()").fetchone()["worker_id"]
+                assert db.execute("SELECT id FROM procrastinate_fetch_job_v2(ARRAY['rust-contract'],%s)",
+                                  (identity,)).fetchone()["id"] is None
+                own = db.execute("SELECT id FROM procrastinate_fetch_job_v2(ARRAY['default'],%s)",
+                                 (identity,)).fetchone()["id"]
+                assert own == fixture["unknown_job"]
+                db.execute("SELECT procrastinate_finish_job_v1(%s,'succeeded',false)", (own,))
+                db.execute("SELECT procrastinate_unregister_worker_v1(%s)", (identity,))
             Path(fixture["marker"]).with_suffix(".resume").touch()
             assert process.wait(timeout=10) == 0
             log.seek(0)

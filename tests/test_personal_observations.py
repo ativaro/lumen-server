@@ -4,7 +4,7 @@ from uuid import uuid4
 
 from server.db import connection
 from server.project_watch_external import InboxTask, identity
-from server.worker import execute
+from server.task_execution import execute
 from test_auth import account
 from test_inbox_tasks import inbox_target as inbox_target, create
 from test_project_watch import due
@@ -44,7 +44,7 @@ def test_selected_inbox_task_uses_real_body_and_current_revision(inbox_target, m
         return json.dumps(dict(summary='Unterlagen nachfassen.',findings=[dict(
             key=identity(InboxTask(**selected))+':promise',title='Unterlagen fehlen',detail='Die zugesagten Unterlagen stehen aus.',
             next_step='Die Zusage prüfen.',evidence=[dict(id=task['id'],kind='inbox_task',revision=task['revision'],quote=text)])]))
-    monkeypatch.setattr('server.worker.respond', respond)
+    monkeypatch.setattr('server.task_execution.respond', respond)
     execute(run['id'])
     rows = client.get('/api/notifications/feed?view=proactive').json()['items']
     assert rows[0]['evidence'][0]['kind'] == 'inbox_task'
@@ -61,7 +61,7 @@ def test_selected_inbox_task_uses_real_body_and_current_revision(inbox_target, m
         assert json.loads(selected_source['body'])['done'] is True
         return json.dumps({'summary':'Zusagen erledigt.', 'findings':[],
                            'new_attention_reason':None, 'new_preparation_reason':None})
-    monkeypatch.setattr('server.worker.respond', finish)
+    monkeypatch.setattr('server.task_execution.respond', finish)
     followup = due(response.json())[0]
     assert followup['id'] != run['id']
     execute(followup['id'])
@@ -82,7 +82,7 @@ def test_personal_model_proposal_is_reviewed_without_creating_a_goal(isolated_da
     config = dict(revision=0,enabled=True,title='Meine Zusagen',prompt='Behalte Zusagen im Blick.',source_ids=[note['id']])
     decisions=iter([dict(action='tool',tool='lumen_observation_propose',arguments=dict(configuration=config)),
                     dict(action='answer',text='Der Vorschlag ist bereit.')])
-    monkeypatch.setattr('server.worker.respond',lambda *args:json.dumps(next(decisions)))
+    monkeypatch.setattr('server.task_execution.respond',lambda *args:json.dumps(next(decisions)))
     task=client.post('/api/tasks',json=dict(prompt='Bereite eine persönliche Beobachtung vor.',idempotency_key=str(uuid4()))).json()
     execute(task['id'])
     assert client.get('/api/tasks/'+task['id']).json()['state']=='completed'

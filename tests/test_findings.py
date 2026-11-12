@@ -83,8 +83,7 @@ def test_quiet_notifications_do_not_skip_cursor(isolated_database):
 def test_proactive_worker_emits_one_finding_and_reports_invalid_output(
     isolated_database, monkeypatch, tmp_path
 ):
-    from server.worker import execute
-
+    from server.task_execution import execute
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
     routine = client.post(
@@ -112,7 +111,7 @@ def test_proactive_worker_emits_one_finding_and_reports_invalid_output(
             db.execute(
                 "UPDATE tasks SET routine_id=%s,routine_revision=2 WHERE id=%s", (routine["id"], task["id"])
             )
-        monkeypatch.setattr("server.worker.respond", lambda *args: output)
+        monkeypatch.setattr("server.task_execution.respond", lambda *args: output)
         execute(task["id"])
         if output != "invalid model output":
             with connection() as db:

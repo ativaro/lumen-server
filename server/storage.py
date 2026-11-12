@@ -17,7 +17,6 @@ from uuid import UUID, uuid4
 
 import httpx
 from psycopg import sql
-from psycopg.errors import InsufficientPrivilege, UndefinedColumn, UndefinedTable
 from psycopg.pq import TransactionStatus
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
@@ -698,42 +697,6 @@ def _publication_lock(db, target_id, key):
             raise HTTPException(503, "Die Übertragung wurde bereinigt. Bitte erneut versuchen.")
         yield
         db.execute(sql.SQL('SET LOCAL ROLE {}').format(sql.Identifier(role)))
-
-
-def collect_deleted():
-    # Only objects explicitly deleted or replaced after verification; no guessed orphan cleanup.
-    with connection() as db:
-        rows = db.execute(
-            "SELECT target_id,key FROM storage_gc ORDER BY created FOR UPDATE SKIP LOCKED LIMIT 10"
-        ).fetchall()
-        references = {}
-        for row in rows:
-            pair = row['target_id'], row['key']
-            # A publication always wins over a stale cleanup marker.
-            db.execute('SAVEPOINT gc_file_reference')
-            try:
-                file = db.execute(
-                    "SELECT 1 FROM files WHERE storage_target=%s AND coalesce(storage_key,id::text)=%s",
-                    (row['target_id'], row['key']),
-                ).fetchone()
-            except (UndefinedTable, UndefinedColumn, InsufficientPrivilege):
-                db.execute('ROLLBACK TO SAVEPOINT gc_file_reference')
-                db.execute('RELEASE SAVEPOINT gc_file_reference')
-                references[pair] = None
-                continue
-            db.execute('RELEASE SAVEPOINT gc_file_reference')
-            references[pair] = bool(file)
-        for row in rows:
-            pair = row['target_id'], row['key']
-            referenced = references[pair]
-            if referenced is None:
-                continue
-            if not referenced:
-                try:
-                    Objects(target(row["target_id"])).delete(row["key"])
-                except HTTPException:
-                    continue
-            db.execute("DELETE FROM storage_gc WHERE target_id=%s AND key=%s", (row["target_id"], row["key"]))
 
 
 @contextmanager

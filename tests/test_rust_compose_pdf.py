@@ -86,7 +86,7 @@ def test_native_pdf_stream_limit_and_mobile_deny_publish_nothing(ready,request):
 def test_native_pdf_upload_runs_actual_queue_layout_and_publication(ready,request,monkeypatch):
     import json
     from test_rust_document_export import text
-    from server import worker
+    from server import task_execution
     rust=request.getfixturevalue('rust_server')
     created=submit(rust,ready)
     assert created.status_code==200,created.text
@@ -96,8 +96,8 @@ def test_native_pdf_upload_runs_actual_queue_layout_and_publication(ready,reques
         segments=json.loads(task['prompt'].split('<source_data>\n',1)[1].split('\n</source_data>')[0])
         calls.append(segments)
         return json.dumps({'segments':[dict(id=s['id'],parts=['Grüezi']*len(s['parts'])) for s in segments]})
-    monkeypatch.setattr(worker,'respond',model)
-    worker.execute(created.json()['id'])
+    monkeypatch.setattr(task_execution,'respond',model)
+    task_execution.execute(created.json()['id'])
     path='/api/translate/pdf/'+created.json()['id']
     details=rust.get(path,headers=auth(ready['client']))
     assert details.status_code==200,details.text

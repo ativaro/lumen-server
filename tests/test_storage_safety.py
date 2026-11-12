@@ -3,6 +3,7 @@ import os
 import pytest
 from cryptography.exceptions import InvalidTag
 from server.storage_crypto import ObjectStream, header, CHUNK
+import native_worker
 
 
 @pytest.mark.parametrize('encrypted',[False,True])
@@ -252,7 +253,7 @@ def test_existing_file_encryption_is_verified_before_replacing(monkeypatch, tmp_
     assert client.post("/api/storage/encrypt/" + identity, json={}).status_code == 200
     assert client.get("/api/files/" + identity + "/content").content == plain
     assert (tmp_path / "files" / identity).read_bytes() == plain
-    storage.collect_deleted()
+    native_worker.collect_deleted()
     assert not (tmp_path / "files" / identity).exists()
     assert client.get("/api/files/" + identity + "/content").content == plain
     assert client.post("/api/storage/encrypt/" + identity, json={}).json()["already"]

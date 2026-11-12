@@ -24,6 +24,7 @@ from server.data_ownership import DataOwner
 from server.engine import cipher
 from server.storage_crypto import encoded_size
 from test_auth import account
+import native_worker
 
 
 @pytest.fixture
@@ -99,7 +100,7 @@ def collect_orphan(env, encrypted):
     assert item['size'] == len(env.raw) and item['sha256'] == hashlib.sha256(env.raw).hexdigest()
     assert (item['header'] is not None) == encrypted
     assert storage.capacity(env.target)['used'] == (encoded_size(len(env.raw)) if encrypted else len(env.raw))
-    storage.collect_deleted()
+    native_worker.collect_deleted()
     assert state(env) == (None, None, None)
     assert storage.capacity(env.target)['used'] == 0
     with pytest.raises(HTTPException) as error:
@@ -179,7 +180,7 @@ def test_legacy_contract_gc_cannot_collect_inflight_publication(env, monkeypatch
         original(store, key, source)
         before = state(env)
         assert before[0] is not None and before[1] is not None and before[2] is None
-        storage.collect_deleted()
+        native_worker.collect_deleted()
         assert state(env) == before
         with storage.Objects(env.target).open(key) as existing:
             assert existing.read() == env.raw
@@ -216,7 +217,7 @@ def test_borrowed_publication_keeps_principal_xid_and_marker_until_outer_end(ded
             assert principal(db) == before and db.info.transaction_status == TransactionStatus.INTRANS
             pending = state(env)
             assert pending[0] is not None and pending[1] is not None and pending[2] is None
-            storage.collect_deleted()
+            native_worker.collect_deleted()
             assert state(env) == pending
             if ending == 'python_rollback':
                 raise RuntimeError('outer caller rollback')
@@ -226,7 +227,7 @@ def test_borrowed_publication_keeps_principal_xid_and_marker_until_outer_end(ded
         collect_orphan(env, encrypted)
     else:
         assert state(env)[0] is None and state(env)[2] == row
-        storage.collect_deleted()
+        native_worker.collect_deleted()
         assert state(env)[2] == row
 
 
@@ -338,7 +339,7 @@ def test_valid_replay_keeps_saved_target_key_header_despite_new_class(env, monke
         db.execute('INSERT INTO storage_gc(target_id,key) VALUES(%s,%s)', (env.target['id'], str(env.identity)))
         db.execute("INSERT INTO storage_targets(id,name,kind,reserve_bytes,reserve_percent) VALUES(%s,'Replacement','local',0,0)", (replacement,))
         db.execute("UPDATE storage_classes SET target_id=%s WHERE name='data'", (replacement,))
-    storage.collect_deleted()
+    native_worker.collect_deleted()
     before = state(env, alternate)
     assert before[0] is None and before[1] is not None and state(env)[1] is None
 
@@ -405,7 +406,7 @@ def test_marker_remains_locked_during_real_caller_wait_then_outer_rollback(env, 
             assert 'pg_advisory_xact_lock' in wait_blocked(writer.info.backend_pid, execution)
             pending = state(env)
             assert pending[0] is not None and pending[1] is not None and pending[2] is None
-            storage.collect_deleted()
+            native_worker.collect_deleted()
             assert state(env) == pending and not execution.done()
         with pytest.raises(RuntimeError, match='outer rollback after actual SQL wait'):
             execution.result(timeout=5)
@@ -486,7 +487,7 @@ def test_gc_winning_before_publication_lock_refuses_put_without_changing_caller(
         def execute(self, query, args=()):
             if isinstance(query, str) and query.startswith('SELECT 1 FROM storage_gc') and 'FOR UPDATE' in query and not self.collected:
                 self.collected = True
-                storage.collect_deleted()
+                native_worker.collect_deleted()
             return self.db.execute(query, args)
 
     with connection(env.user['id']) as db:
@@ -538,7 +539,7 @@ def test_global_id_collision_preserves_foreign_row_bytes_and_cleanup_owner(env, 
         assert item['sha256'] == hashlib.sha256(env.raw).hexdigest() and (item['header'] is not None) == encrypted
     with storage.Objects(env.target).open(foreign_key) as source:
         assert source.read() == foreign_body
-    storage.collect_deleted()
+    native_worker.collect_deleted()
     assert state(env) == (None, None, collision[0])
     with storage.Objects(env.target).open(foreign_key) as source:
         assert source.read() == foreign_body

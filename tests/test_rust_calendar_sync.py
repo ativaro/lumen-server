@@ -1,12 +1,10 @@
 """Private native scheduler refreshes real TLS calendars without a browser."""
 
-import os
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from rust_tool_fixture import drive_tools as drive_tools
 from server.db import connection
-from server.rust_tools import _run
 from test_calendar import dav_server as dav_server
 from test_rust_api import auth, rust_server as rust_server
 from test_rust_calendar_remote import calendar_account as calendar_account
@@ -18,11 +16,8 @@ def separate_database(isolated_database):
 
 
 def run(operation="process", account=None):
-    return _run(
-        "calendar-sync",
-        {"parent": os.getpid(), "operation": operation, "account": account},
-        mode="calendar-sync",
-    )
+    import native_worker
+    return native_worker.calendar_due() if operation == "enqueue" else native_worker.calendar_sync(account)
 
 
 def opened(calendar_account, request):

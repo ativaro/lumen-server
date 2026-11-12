@@ -1,10 +1,8 @@
 """The Rust ownership inventory must see the same API that FastAPI exposes."""
 
 import asyncio
-import ast
 import copy
 import json
-import inspect
 import socket
 import subprocess
 
@@ -48,14 +46,16 @@ def test_registered_inventory_is_offline_and_includes_hidden_routes_and_tools(mo
     from server.app import app
     from server.assistant_tools import TOOLS
     from server.mcp import server as mcp
-    from server.worker import queue
 
     ids = {item["id"] for item in entries}
     assert len(ids) == len(entries)
     assert {"mount:/mcp", "framework:/openapi.json"} <= ids  # code-preview: preview sockets are native
-    assert {"queue:" + name for name in queue.tasks} <= ids
+    # worker: the native worker owns every queue and timer; no Python queue or schedule remains.
+    assert not any(row["kind"] in ("queue", "queue-library", "scheduled") for row in entries)
+    assert "lifecycle:server.worker.main" not in ids
     assert {"service:server.code_runner.Handler.route", "service:server.code_ssh.serve",
-            "service:server.native_tools.binding", "service:server.memory_service.run"} <= ids
+            "service:server.native_tools.binding", "service:server.memory_service.run",
+            "service:server.task_execution.serve"} <= ids
     assert {"agent:" + name for name in TOOLS} <= ids
     assert {"mcp:" + tool.name for tool in asyncio.run(mcp.list_tools())} <= ids
     documented = {(method.upper(), path) for path, methods in app.openapi()["paths"].items()
@@ -79,17 +79,8 @@ def test_registered_inventory_is_offline_and_includes_hidden_routes_and_tools(mo
     broken["groups"]["drive"]["contract_tests"] = ["tests/does_not_exist.py"]
     with pytest.raises(ValueError, match="Missing contract test"):
         assign_ownership(entries, broken)
-    from server import worker
-    scheduled = {row["owner"] for row in entries if row["kind"] in ("lifecycle", "scheduled")}
-    tree = ast.parse(inspect.getsource(worker.dispatch))
-    imports = {alias.asname or alias.name: "server." + node.module + "." + alias.name
-               for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
-               for alias in node.names}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and ast.unparse(node.func) == "asyncio.to_thread":
-            name = node.args[0].id
-            assert imports.get(name, "server.worker." + name) in scheduled
-
+    # A reintroduced Python clock or dispatcher would need its own inventory entry.
+    assert not (ROOT / "server/worker.py").exists()
 
 def test_client_evidence_is_bounded_and_absence_is_not_dead_code(tmp_path):
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)

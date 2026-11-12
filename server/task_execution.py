@@ -1,61 +1,27 @@
-"""Durable dispatcher and worker; task state, not browser lifetime, owns execution."""
+"""Python execution body of model tasks: the documented bridge of the native worker.
 
-import asyncio
+`lumen-backend worker` owns the clock, outbox dispatch, every queue claim, heartbeat, abort and
+crash recovery. It starts this module as one supervised child and sends one JSON operation per
+line; each answer is `{"id": n, "ok": bool}`. Bodies keep their task-state/generation fences,
+so a repeat after a lost child is a no-op. No queue, timer or HTTP endpoint lives here.
+"""
+
 import hashlib
 import json
 import logging
-import os
+import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-from functools import partial
-import procrastinate
 from fastapi import HTTPException
-from .db import connection, migrate
+from .db import connection
 from .content import event
 from .engine import respond
 from .jobs import check_private_sources, ConversationContextUnavailable
 from .service_tasks import WaitingForService
 from . import desktop_app_tasks
 
-queue = procrastinate.App(connector=procrastinate.PsycopgConnector(conninfo=os.environ["LUMEN_DATABASE_URL"]))
-# Dispatch owns a synchronous transaction even while the worker's async pool is open.
-_dispatch_queue = procrastinate.App(connector=procrastinate.SyncPsycopgConnector())
 
-_wake_photo_scheduler = None
-
-
-@queue.task(name="lumen.watch.capture", retry=procrastinate.RetryStrategy(
-    max_attempts=3, wait=2, retry_exceptions=(HTTPException,)))
-def capture_watch(routine_id, revision, occurrence=None):
-    from .project_watch import probe
-    return probe(routine_id, revision, occurrence)
-
-
-@queue.task(name="lumen.inbox.process")
-def process_inbox():
-    from .inbox_processing import process
-
-    process()
-
-
-@queue.task(name="lumen.inbox.sync")
-def sync_inbox():
-    from .inbox_sync import process
-    process()
-
-
-@queue.task(name='lumen.calendar.sync')
-def sync_calendar():
-    from .calendar_cache import process
-    process()
-
-
-@queue.task(name="lumen.document.prepare")
-def prepare_document(file_id, offset=0):
-    from .document_index import prepare
-    prepare(file_id, offset)
-
-
-@queue.task(name="lumen.memory.learn")
 def memory_learn(task_id, generation=1):
     from .memory_learner import learn
     with connection() as db:
@@ -76,6 +42,7 @@ def memory_learn(task_id, generation=1):
             db.execute("UPDATE tasks SET memory_learning=%s WHERE id=%s AND generation=%s AND memory_learning=''", (state, task_id, generation))
 
 
+
 def _app_denied(db, task_id, generation):
     row = db.execute(
         "UPDATE tasks SET state='cancelled',error='Die App-Sitzung oder Auftragsfreigabe wurde entzogen.',lease_until=NULL,updated=now(),revision=revision+1 WHERE id=%s AND generation=%s AND state IN ('queued','running') RETURNING data_owner",
@@ -85,7 +52,7 @@ def _app_denied(db, task_id, generation):
         event(db, row['data_owner'], 'task.changed', {'id': str(task_id)})
 
 
-@queue.task(name="lumen.execute")
+
 def execute(task_id, generation=1):
     try:
         with connection() as db:
@@ -541,296 +508,88 @@ def execute(task_id, generation=1):
             ).fetchone()
             if paused:
                 event(db, paused["data_owner"], "task.changed", {"id": str(task_id)})
-        wake = _wake_photo_scheduler
-        if task.get("photo_background") and wake is not None:
-            wake()
 
 
-def recover_expired(db):
-    db.execute("UPDATE tasks SET memory_learning='failed' WHERE memory_learning='running' AND state='completed' AND updated<now()-interval '5 minutes'")
-    rows = db.execute("""UPDATE tasks SET state='interrupted',
-      error='Ausführung unterbrochen. Ergebnis prüfen und bei Bedarf neu starten.',revision=revision+1
-      WHERE state IN ('running','device_running','pause_requested') AND lease_until<now() RETURNING id,data_owner,kind""").fetchall()
-    if rows:
-        stopped=db.execute("""UPDATE tasks t SET state='interrupted',
-            error='Vorheriger Code-Beitrag unterbrochen. Prüfe den Stand vor einer ausdrücklichen Fortsetzung.',
-            revision=t.revision+1,updated=now() FROM code_native_turns pending
-            WHERE pending.task_id=t.id AND t.state='queued' AND EXISTS(
-                SELECT 1 FROM code_native_turns previous WHERE previous.task_id=ANY(%s)
-                AND previous.entry_id=pending.entry_id AND previous.session_id=pending.session_id)
-            RETURNING t.id,t.data_owner""",([row['id'] for row in rows],)).fetchall()
-        for pending in stopped:
-            event(db,pending['data_owner'],'task.changed',{'id':str(pending['id'])})
-    for row in rows:
-        if row["kind"] == "photo_edit":
-            from .photo_edits import cleanup
-            cleanup(row["id"])
-        if row["kind"] == "photo_import":
-            from .photo_import import cleanup
-            cleanup(row["id"])
-        if row["kind"] in ("photo_process", "photo_analyze", "photo_ocr"):
-            from .photo_jobs import cleanup
+def process_inbox():
+    from .inbox_processing import process
 
-            cleanup(row["id"])
-        if row["kind"] == "speech":
-            from .voice import cleanup
-
-            cleanup(row["id"])
-        if row["kind"] == "transcription":
-            from .speech import cleanup
-
-            cleanup(row["id"])
-        event(db, row["data_owner"], "task.changed", {"id": str(row["id"])})
-
-    from .photo_jobs import cleanup_finished
-
-    cleanup_finished(db)
+    process()
 
 
-def _queue_receipt(db, task_id, generation, queue_name="default", task_name="lumen.execute"):
-    key = f"{task_id}:{generation}"
-    matched = False
-    for job in db.execute(
-        """SELECT task_name,queue_name,queueing_lock,args FROM procrastinate_jobs
-        WHERE status='todo' AND queueing_lock IN (%s,%s) ORDER BY id FOR UPDATE""",
-        (key, task_id),
-    ).fetchall():
-        args = job["args"]
-        known = (
-            job["task_name"] == task_name
-            and job.get("queue_name", "default") == queue_name
-            and isinstance(args, dict)
-            and args.get("task_id") == task_id
-            and set(args) <= {"task_id", "generation"}
-            and type(args.get("generation", 1)) is int
-            and args.get("generation", 1) > 0
-            and ("generation" in args or job["queueing_lock"] == task_id)
-        )
-        if known and args.get("generation", 1) == generation:
-            matched = True
-        elif job["queueing_lock"] == key or not known or args.get("generation", 1) >= generation:
-            return False
-    return True if matched else None
+def cleanup(tasks):
+    """Scratch of interrupted Python bodies; the native clock already committed the recovery."""
+    for row in tasks:
+        identity, kind = row["id"], row["kind"]
+        if kind == "photo_edit":
+            from .photo_edits import cleanup as remove
+        elif kind == "photo_import":
+            from .photo_import import cleanup as remove
+        elif kind in ("photo_process", "photo_analyze", "photo_ocr"):
+            from .photo_jobs import cleanup as remove
+        elif kind == "speech":
+            from .voice import cleanup as remove
+        elif kind == "transcription":
+            from .speech import cleanup as remove
+        else:
+            continue
+        remove(identity)
 
 
-def _enqueue(db, row):
-    task_id, generation = str(row["task_id"]), row["generation"]
-    try:
-        desktop_app_tasks.worker_lock(db, task_id)
-        with db.transaction():
-            task = db.execute("SELECT kind,actor_id,photo_background,watch_snapshot FROM tasks WHERE id=%s AND generation=%s AND state='queued'", (task_id, generation)).fetchone()
-            if not task:
-                return
-            queue_name = "photo-previews" if task.get("photo_background") else "observations" if task.get("watch_snapshot") else "default"
-            task_name = 'lumen.memory.learn' if task.get('kind') == 'memory_learning' else 'lumen.execute'
-            receipt = _queue_receipt(db, task_id, generation, queue_name, task_name)
-            if receipt is None:
-                try:
-                    # Queue INSERT and outbox ACK must commit together; isolate a racing unique violation.
-                    with db.transaction():
-                        _dispatch_queue.configure_task(
-                            task_name, connection=db, queue=queue_name, queueing_lock=f"{task_id}:{generation}",
-                            lock='memory:'+str(task['actor_id']) if task_name == 'lumen.memory.learn' else None,
-                        ).defer(task_id=task_id, generation=generation)
-                    receipt = True
-                except procrastinate.exceptions.AlreadyEnqueued:
-                    receipt = _queue_receipt(db, task_id, generation, queue_name, task_name)
-            if receipt is not True:
-                logging.warning(
-                    "Queue receipt mismatch for task %s generation %s; outbox remains pending", task_id, generation
-                )
-                return
-            db.execute("UPDATE outbox SET queued=true WHERE task_id=%s", (row["task_id"],))
-            desktop_app_tasks.worker_lock(db, task_id)
-    except desktop_app_tasks.Denied:
-        _app_denied(db, task_id, generation)
+def cleanup_finished():
+    from .photo_jobs import cleanup_finished as remove
 
-
-PENDING_TASKS = """SELECT o.task_id,t.generation FROM outbox o JOIN tasks t ON t.id=o.task_id
-                LEFT JOIN code_native_turns code ON code.task_id=t.id
-                WHERE NOT o.queued AND t.state='queued'
-                AND NOT EXISTS(SELECT 1 FROM tasks active JOIN outbox sent ON sent.task_id=active.id
-                  LEFT JOIN code_native_turns active_code ON active_code.task_id=active.id
-                  WHERE active.actor_id=t.actor_id AND active.photo_background=t.photo_background
-                  AND (active.watch_snapshot IS NULL)=(t.watch_snapshot IS NULL)
-                  AND sent.queued AND active.state IN ('queued','running','waiting_approval')
-                  AND CASE WHEN code.entry_id IS NULL THEN active_code.entry_id IS NULL ELSE active_code.entry_id=code.entry_id END)
-                AND NOT EXISTS(SELECT 1 FROM tasks earlier JOIN outbox waiting ON waiting.task_id=earlier.id
-                  LEFT JOIN code_native_turns earlier_code ON earlier_code.task_id=earlier.id
-                  WHERE earlier.actor_id=t.actor_id AND earlier.photo_background=t.photo_background
-                  AND (earlier.watch_snapshot IS NULL)=(t.watch_snapshot IS NULL)
-                  AND NOT waiting.queued AND earlier.state='queued'
-                  AND CASE WHEN code.entry_id IS NULL THEN earlier_code.entry_id IS NULL ELSE earlier_code.entry_id=code.entry_id END
-                  AND (earlier.created,earlier.id)<(t.created,t.id))
-                ORDER BY t.created,t.id FOR UPDATE OF o SKIP LOCKED LIMIT 20"""
-
-
-def _dispatch_outbox(db):
-    for row in db.execute(PENDING_TASKS).fetchall():
-        _enqueue(db, row)
-
-
-def _dispatch_ready_photos():
-    from .photo_previews import tick
-    if tick():
-        with connection() as db:
-            _dispatch_outbox(db)
-
-
-async def dispatch_photos():
-    global _wake_photo_scheduler
-    loop = asyncio.get_running_loop()
-    wake = asyncio.Event()
-    _wake_photo_scheduler = partial(loop.call_soon_threadsafe, wake.set)
-    try:
-        while True:
-            wake.clear()
-            active = asyncio.create_task(asyncio.to_thread(_dispatch_ready_photos))
-            try:
-                await asyncio.shield(active)
-            finally:
-                await active
-            try:
-                await asyncio.wait_for(wake.wait(), timeout=2)
-            except TimeoutError:
-                pass  # Discover uploads even if nobody has opened Photos.
-    finally:
-        _wake_photo_scheduler = None
-
-
-def _dispatch_pending():
     with connection() as db:
-        db.execute(
-            "INSERT INTO service_health(name) VALUES ('worker'),(%s) ON CONFLICT(name) DO UPDATE SET seen=now()",
-            (
-                "photos-producer-enabled"
-                if os.getenv("LUMEN_PHOTO_PREVIEWS", "true") == "true"
-                else "photos-producer-paused",
-            ),
-        )
-        db.execute(
-            "INSERT INTO service_health(name) VALUES(%s) ON CONFLICT(name) DO UPDATE SET seen=now()",
-            (
-                "code-events-producer-enabled"
-                if os.getenv("LUMEN_CODE_EVENTS", "true") == "true"
-                else "code-events-producer-paused",
-            ),
-        )
-        db.execute(
-            "UPDATE tasks SET state='interrupted',error='Die Frist für die Desktop-Übergabe ist abgelaufen.',revision=revision+1 WHERE state='waiting_device' AND expires<now()"
-        )
-        _dispatch_outbox(db)
-        recover_expired(db)
-        from .vault_remote_unlock import cleanup as cleanup_vault_unlocks
-
-        cleanup_vault_unlocks(db)
-        from .inbox_processing import enqueue as enqueue_inbox
-
-        enqueue_inbox(db, _dispatch_queue)
-        from .inbox_sync import enqueue as enqueue_mail_sync
-        enqueue_mail_sync(db,_dispatch_queue)
-        from .calendar_cache import enqueue as enqueue_calendar_sync
-        enqueue_calendar_sync(db,_dispatch_queue)
-    if os.getenv("LUMEN_DOCUMENT_PREPARATION", "true") == "true":
-        from .document_index import enqueue
-
-        enqueue()
+        remove(db)
 
 
-async def dispatch():
-    storage_tick = 0
-    runtime_cleanup = None
-    while True:
-        await asyncio.to_thread(_dispatch_pending)
+OPERATIONS = {
+    "execute": lambda op: execute(op["task_id"], op["generation"]),
+    "memory_learn": lambda op: memory_learn(op["task_id"], op["generation"]),
+    "inbox_process": lambda op: process_inbox(),
+    "cleanup": lambda op: cleanup(op["tasks"]),
+    "cleanup_finished": lambda op: cleanup_finished(),
+}
+
+
+def _bind_parent():
+    """Die with the native worker; an orphaned body must not outlive its claim owner."""
+    import ctypes
+    import os
+    import signal
+
+    parent = os.environ.get("LUMEN_EXECUTOR_PARENT")
+    if not parent:
+        return
+    if ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL) != 0 or os.getppid() != int(parent):
+        raise SystemExit("The native worker is gone")
+
+
+def serve(source=sys.stdin, sink=sys.stdout):
+    _bind_parent()
+    lock = threading.Lock()
+
+    def answer(identity, ok):
+        with lock:
+            sink.write(json.dumps({"id": identity, "ok": ok}) + "\n")
+            sink.flush()
+
+    def run(identity, operation):
         try:
-            from .routines import tick
+            OPERATIONS[operation["op"]](operation)
+        except Exception as error:
+            logging.getLogger("lumen.worker").error(
+                json.dumps({"event": "operation.failed", "op": operation.get("op"), "error_type": type(error).__name__}))
+            answer(identity, False)
+        else:
+            answer(identity, True)
 
-            try:
-                await asyncio.to_thread(tick)
-            except HTTPException as error:
-                logging.getLogger('lumen.worker').warning('routine_clock_unavailable status=%s', error.status_code)
-            from .device_schedules import tick as device_tick
-
-            await asyncio.to_thread(device_tick)
-        except ImportError:
-            pass
-        storage_tick += 1
-        if storage_tick % 5 == 0 and (runtime_cleanup is None or runtime_cleanup.done()):
-            from .code_runtime_client import reconcile
-            runtime_cleanup = asyncio.create_task(asyncio.to_thread(reconcile))
-        if storage_tick % 30 == 0:
-            from .storage import collect_deleted
-
-            await asyncio.to_thread(collect_deleted)
-        await asyncio.sleep(2)
-
-
-async def main():
-    migrate()
-    from .memory_retrieval import home
-    from .memory_service import resident
-
-    # Keep the shared encoder in the processing budget, outside the API cgroup.
-    with resident(home()):
-        async with queue.open_async():
-            with connection() as db:
-                exists = db.execute("SELECT to_regclass('procrastinate_jobs') AS found").fetchone()["found"]
-            if not exists:
-                await queue.schema_manager.apply_schema_async()
-            running = [
-                asyncio.create_task(dispatch()),
-                asyncio.create_task(dispatch_photos()),
-                asyncio.create_task(
-                    queue.run_worker_async(
-                        queues=["default"],
-                        concurrency=max(1, min(4, int(os.getenv("LUMEN_JOB_CONCURRENCY", "1")))),
-                    )
-                ),
-                # Bound automatic evaluation separately so it cannot occupy the chat worker.
-                asyncio.create_task(
-                    queue.run_worker_async(
-                        queues=["observations"], concurrency=1, install_signal_handlers=False
-                    )
-                ),
-                asyncio.create_task(
-                    queue.run_worker_async(
-                        queues=["watch-sources"], concurrency=2, install_signal_handlers=False, delete_jobs="always"
-                    )
-                ),
-                asyncio.create_task(
-                    queue.run_worker_async(
-                        queues=["inbox"], concurrency=1, install_signal_handlers=False, delete_jobs="always"
-                    )
-                ),
-                asyncio.create_task(
-                    queue.run_worker_async(
-                        queues=["inbox-sync"], concurrency=1, install_signal_handlers=False, delete_jobs="always"
-                    )
-                ),
-                asyncio.create_task(
-                    queue.run_worker_async(
-                        queues=["photo-previews"], concurrency=1, install_signal_handlers=False
-                    )
-                ),
-                asyncio.create_task(
-                    queue.run_worker_async(
-                        queues=["document-previews"],
-                        concurrency=1,
-                        install_signal_handlers=False,
-                        delete_jobs="always",
-                    )
-                ),
-            ]
-            try:
-                # One signal owner; cancelling the sibling worker waits for its graceful stop.
-                done, _ = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
-                for task in done:
-                    task.result()
-            finally:
-                for task in running:
-                    task.cancel()
-                await asyncio.gather(*running, return_exceptions=True)
+    # Queue concurrency is bounded natively; this only caps parallel bodies of one child.
+    with ThreadPoolExecutor(max_workers=16, thread_name_prefix="lumen-task") as pool:
+        for line in source:
+            request = json.loads(line)
+            pool.submit(run, request["id"], request["operation"])
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    logging.basicConfig(level=logging.INFO)
+    serve()

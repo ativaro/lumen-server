@@ -14,9 +14,9 @@ from uuid import uuid4
 from datetime import datetime, timezone
 import pytest
 import httpx
-from server import engine, worker
+from server import engine, task_execution
 from server.db import connection
-from server.routines import tick
+from native_worker import routine_tick as tick
 from test_auth import account
 
 pytestmark = pytest.mark.skipif(
@@ -66,7 +66,7 @@ def test_project_watch_with_real_model(live_engine):
         },
     ).json()
     task = due(routine)[0]
-    worker.execute(task["id"])
+    task_execution.execute(task["id"])
     result = owner.get("/api/tasks/" + str(task["id"])).json()
     assert result["state"] == "completed", result.get("error")
     rows = owner.get(f"/api/projects/{project_id}/suggestions").json()
@@ -172,7 +172,7 @@ def test_two_installed_native_conversation_clients_with_real_model(live_engine, 
                             (user["id"],),
                         ).fetchall()
                     for task in tasks:
-                        worker.execute(task["id"])
+                        task_execution.execute(task["id"])
                     time.sleep(0.1)
                 stdout, stderr = child.communicate(timeout=10)
                 assert child.returncode == 0, (stdout, stderr)
@@ -253,7 +253,7 @@ def test_actual_worker_result_and_semantic_routine(live_engine, monkeypatch, tmp
             idempotency_key=str(uuid4()),
         ),
     ).json()
-    worker.execute(task["id"])
+    task_execution.execute(task["id"])
     result = owner.get("/api/tasks/" + task["id"]).json()
     assert result["state"] == "completed", (result.get("error"), result.get("result"))
     assert "120" in result["result"] and "R-42" in result["result"]
@@ -288,7 +288,7 @@ def test_actual_worker_result_and_semantic_routine(live_engine, monkeypatch, tmp
             },
         )
         utterance.raise_for_status()
-        worker.execute(utterance.json()["id"])
+        task_execution.execute(utterance.json()["id"])
         reply = owner.get("/api/tasks/" + utterance.json()["id"]).json()
         assert reply["state"] == "completed" and reply["result"], reply.get("error")
         spoken = owner.post(
@@ -300,7 +300,7 @@ def test_actual_worker_result_and_semantic_routine(live_engine, monkeypatch, tmp
             },
         )
         spoken.raise_for_status()
-        worker.execute(spoken.json()["id"])
+        task_execution.execute(spoken.json()["id"])
         speech_result = owner.get("/api/tasks/" + spoken.json()["id"]).json()
         assert speech_result["state"] == "completed", speech_result.get("error")
         with wave.open(
@@ -316,7 +316,7 @@ def test_actual_worker_result_and_semantic_routine(live_engine, monkeypatch, tmp
             },
         )
         followup.raise_for_status()
-        worker.execute(followup.json()["id"])
+        task_execution.execute(followup.json()["id"])
         continued = owner.get("/api/tasks/" + followup.json()["id"]).json()
         assert continued["state"] == "completed" and continued["result"], continued.get("error")
         assert len(owner.get("/api/tasks/" + continued["id"] + "/history").json()) == 2
@@ -335,7 +335,7 @@ def test_actual_worker_result_and_semantic_routine(live_engine, monkeypatch, tmp
             },
         )
         media.raise_for_status()
-        worker.execute(media.json()["id"])
+        task_execution.execute(media.json()["id"])
         rendered = owner.get("/api/tasks/" + media.json()["id"]).json()
         assert rendered["state"] == "completed", rendered.get("error")
         assert "120" in rendered["result"] and "R-42" in rendered["result"], rendered["result"]
@@ -368,7 +368,7 @@ def test_actual_worker_result_and_semantic_routine(live_engine, monkeypatch, tmp
             run = db.execute(
                 "SELECT * FROM tasks WHERE routine_id=%s ORDER BY created DESC LIMIT 1", (routine["id"],)
             ).fetchone()
-        worker.execute(str(run["id"]))
+        task_execution.execute(str(run["id"]))
         result = owner.get("/api/tasks/" + str(run["id"])).json()
         assert result["state"] == "completed", (result.get("error"), result.get("result"))
     with connection() as db:
@@ -516,7 +516,7 @@ def native_handoff(owner, identity, result, root, cfg):
                 idempotency_key=str(uuid4()),
             ),
         ).raise_for_status()
-        worker.execute(identity, generation=3)
+        task_execution.execute(identity, generation=3)
         resumed = owner.get(path).json()
         assert resumed["state"] == "completed", resumed.get("error")
         assert "120" in resumed["result"] and "R-42" in resumed["result"]
@@ -636,7 +636,7 @@ def service_tool_loop(owner, user, root, monkeypatch):
             scoped.setenv("SSL_CERT_FILE", str(certificate))
             scoped.setenv("LUMEN_SERVICE_KEY_FILE", str(fixture / "service-key"))
             scoped.setenv("LUMEN_SERVICE_ORIGINS", origin)
-            actual_respond = worker.respond
+            actual_respond = task_execution.respond
             decisions = []
 
             def observed_respond(*args, **kwargs):
@@ -644,7 +644,7 @@ def service_tool_loop(owner, user, root, monkeypatch):
                 decisions.append(value)
                 return value
 
-            scoped.setattr(worker, "respond", observed_respond)
+            scoped.setattr(task_execution, "respond", observed_respond)
             identity = str(uuid4())
             saved = owner.post(
                 "/api/services",
@@ -675,7 +675,7 @@ def service_tool_loop(owner, user, root, monkeypatch):
                 },
             )
             read.raise_for_status()
-            worker.execute(read.json()["id"])
+            task_execution.execute(read.json()["id"])
             read_result = owner.get("/api/tasks/" + read.json()["id"]).json()
             assert (
                 read_result["state"] == "completed"
@@ -693,7 +693,7 @@ def service_tool_loop(owner, user, root, monkeypatch):
             )
             task.raise_for_status()
             task_id = task.json()["id"]
-            worker.execute(task_id)
+            task_execution.execute(task_id)
             result = owner.get("/api/tasks/" + task_id).json()
             assert result["state"] == "waiting_approval", (
                 result.get("error"),
@@ -708,7 +708,7 @@ def service_tool_loop(owner, user, root, monkeypatch):
             owner.post("/api/services/calls/" + pending["id"] + "/approve").raise_for_status()
             resumed = owner.get("/api/tasks/" + task_id).json()
             assert resumed["state"] == "queued"
-            worker.execute(task_id, generation=resumed["generation"])
+            task_execution.execute(task_id, generation=resumed["generation"])
             result = owner.get("/api/tasks/" + task_id).json()
             assert result["state"] == "completed", (result.get("error"), result.get("result"))
             assert "120" in result["result"] and "R-42" in result["result"] and secret not in result["result"]

@@ -1,0 +1,671 @@
+//! The one native clock: outbox dispatch, lease recovery, housekeeping enqueues and periodic
+//! ticks. Each step uses its own short transaction; a failing step never blocks the others.
+use super::{CLOCK_LOCK, Shared, jobs, log};
+use crate::{access::Database, api::ApiError};
+use serde_json::{Value, json};
+use sqlx::{Connection, PgConnection, Postgres, Row, Transaction, types::Json};
+use std::{path::Path, sync::Arc, time::Duration};
+use tokio::sync::watch;
+use uuid::Uuid;
+
+type Tx = Transaction<'static, Postgres>;
+
+/// Unchanged from the retired dispatcher: one queued task per actor and lane, oldest first.
+const PENDING_TASKS: &str = "SELECT o.task_id,t.generation FROM outbox o JOIN tasks t ON t.id=o.task_id
+    LEFT JOIN code_native_turns code ON code.task_id=t.id
+    WHERE NOT o.queued AND t.state='queued'
+    AND NOT EXISTS(SELECT 1 FROM tasks active JOIN outbox sent ON sent.task_id=active.id
+      LEFT JOIN code_native_turns active_code ON active_code.task_id=active.id
+      WHERE active.actor_id=t.actor_id AND active.photo_background=t.photo_background
+      AND (active.watch_snapshot IS NULL)=(t.watch_snapshot IS NULL)
+      AND sent.queued AND active.state IN ('queued','running','waiting_approval')
+      AND CASE WHEN code.entry_id IS NULL THEN active_code.entry_id IS NULL ELSE active_code.entry_id=code.entry_id END)
+    AND NOT EXISTS(SELECT 1 FROM tasks earlier JOIN outbox waiting ON waiting.task_id=earlier.id
+      LEFT JOIN code_native_turns earlier_code ON earlier_code.task_id=earlier.id
+      WHERE earlier.actor_id=t.actor_id AND earlier.photo_background=t.photo_background
+      AND (earlier.watch_snapshot IS NULL)=(t.watch_snapshot IS NULL)
+      AND NOT waiting.queued AND earlier.state='queued'
+      AND CASE WHEN code.entry_id IS NULL THEN earlier_code.entry_id IS NULL ELSE earlier_code.entry_id=code.entry_id END
+      AND (earlier.created,earlier.id)<(t.created,t.id))
+    ORDER BY t.created,t.id FOR UPDATE OF o SKIP LOCKED LIMIT 20";
+
+const SCRATCH: [&str; 7] = [
+    "photo_edit",
+    "photo_import",
+    "photo_process",
+    "photo_analyze",
+    "photo_ocr",
+    "speech",
+    "transcription",
+];
+
+fn flag(name: &str) -> bool {
+    std::env::var(name).unwrap_or_else(|_| "true".into()) == "true"
+}
+
+/// Serialized per recipient like every other event writer, so the account cursor never skips.
+pub(crate) async fn task_changed(
+    connection: &mut PgConnection,
+    owner: &str,
+    id: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(owner)
+        .execute(&mut *connection)
+        .await?;
+    sqlx::query(
+        "INSERT INTO events(data_owner,kind,payload) VALUES($1::text::lumen_data_owner,'task.changed',$2)",
+    )
+    .bind(owner)
+    .bind(Json(json!({"id": id.to_string()})))
+    .execute(&mut *connection)
+    .await?;
+    Ok(())
+}
+
+/// Procrastinate `defer`; `false` when the queueing lock already holds an unfinished job.
+pub(crate) async fn defer(
+    tx: &mut Tx,
+    queue: &str,
+    task: &str,
+    lock: Option<String>,
+    queueing_lock: &str,
+    args: Value,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query("SAVEPOINT worker_defer")
+        .execute(&mut **tx)
+        .await?;
+    let result = sqlx::query("SELECT unnest(procrastinate_defer_jobs_v1(ARRAY[ROW($1,$2,0,$3,$4,$5::jsonb,NULL)::procrastinate_job_to_defer_v1]))")
+        .bind(queue).bind(task).bind(lock).bind(queueing_lock).bind(Json(args))
+        .execute(&mut **tx).await;
+    let deferred = match result {
+        Ok(_) => true,
+        Err(sqlx::Error::Database(error))
+            if error.code().as_deref() == Some("23505")
+                && error.constraint() == Some("procrastinate_jobs_queueing_lock_idx_v1") =>
+        {
+            sqlx::query("ROLLBACK TO SAVEPOINT worker_defer")
+                .execute(&mut **tx)
+                .await?;
+            false
+        }
+        Err(error) => return Err(error),
+    };
+    sqlx::query("RELEASE SAVEPOINT worker_defer")
+        .execute(&mut **tx)
+        .await?;
+    Ok(deferred)
+}
+
+/// `Some(true)`: this generation is queued; `Some(false)`: an unknown or newer job holds the
+/// lock; `None`: nothing queued yet.
+async fn receipt(
+    tx: &mut Tx,
+    task: Uuid,
+    generation: i32,
+    queue: &str,
+    name: &str,
+) -> Result<Option<bool>, sqlx::Error> {
+    let key = format!("{task}:{generation}");
+    let rows = sqlx::query("SELECT task_name,queue_name,queueing_lock,args FROM procrastinate_jobs WHERE status='todo' AND queueing_lock IN ($1,$2) ORDER BY id FOR UPDATE")
+        .bind(&key).bind(task.to_string()).fetch_all(&mut **tx).await?;
+    let mut matched = false;
+    for job in rows {
+        let args: Json<Value> = job.try_get("args")?;
+        let lock: String = job.try_get("queueing_lock")?;
+        let Some(fields) = args.0.as_object() else {
+            return Ok(Some(false));
+        };
+        let generation_field = fields.get("generation");
+        let job_generation = match generation_field {
+            None => Some(1),
+            Some(value) if value.is_i64() || value.is_u64() => value.as_i64(),
+            Some(_) => None,
+        };
+        let known = job.try_get::<String, _>("task_name")? == name
+            && job.try_get::<String, _>("queue_name")? == queue
+            && fields.get("task_id").and_then(Value::as_str) == Some(task.to_string().as_str())
+            && fields.keys().all(|k| k == "task_id" || k == "generation")
+            && job_generation.is_some_and(|g| g > 0)
+            && (generation_field.is_some() || lock == task.to_string());
+        let job_generation = job_generation.unwrap_or(i64::MAX);
+        if known && job_generation == i64::from(generation) {
+            matched = true;
+        } else if lock == key || !known || job_generation >= i64::from(generation) {
+            return Ok(Some(false));
+        }
+    }
+    Ok(matched.then_some(true))
+}
+
+async fn enqueue(tx: &mut Tx, task: Uuid, generation: i32) -> Result<(), sqlx::Error> {
+    let Some(row) = sqlx::query("SELECT kind,actor_id,photo_background,watch_snapshot IS NOT NULL AS watch FROM tasks WHERE id=$1 AND generation=$2 AND state='queued'")
+        .bind(task).bind(generation).fetch_optional(&mut **tx).await? else {
+        return Ok(());
+    };
+    let kind: String = row.try_get("kind")?;
+    let actor: Uuid = row.try_get("actor_id")?;
+    let queue = if row.try_get::<bool, _>("photo_background")? {
+        "photo-previews"
+    } else if row.try_get::<bool, _>("watch")? {
+        "observations"
+    } else {
+        "default"
+    };
+    let (name, lock) = if kind == "memory_learning" {
+        ("lumen.memory.learn", Some(format!("memory:{actor}")))
+    } else {
+        ("lumen.execute", None)
+    };
+    let mut queued = receipt(tx, task, generation, queue, name).await?;
+    if queued.is_none() {
+        // Queue INSERT and outbox ACK commit together; a racing duplicate re-reads the receipt.
+        let args = json!({"task_id": task.to_string(), "generation": generation});
+        queued = if defer(tx, queue, name, lock, &format!("{task}:{generation}"), args).await? {
+            Some(true)
+        } else {
+            receipt(tx, task, generation, queue, name).await?
+        };
+    }
+    if queued != Some(true) {
+        log("queue.receipt_mismatch", &format!("{task}:{generation}"));
+        return Ok(());
+    }
+    sqlx::query("UPDATE outbox SET queued=true WHERE task_id=$1")
+        .bind(task)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+pub(crate) async fn dispatch_outbox(db: &Database) -> Result<usize, ApiError> {
+    let mut tx = db.worker_transaction().await?;
+    let rows: Vec<(Uuid, i32)> = sqlx::query_as(PENDING_TASKS).fetch_all(&mut *tx).await?;
+    let mut count = 0;
+    for (task, generation) in rows {
+        sqlx::query("SAVEPOINT worker_enqueue")
+            .execute(&mut *tx)
+            .await?;
+        match enqueue(&mut tx, task, generation).await {
+            Ok(()) => count += 1,
+            Err(_) => {
+                log("queue.enqueue_failed", &task.to_string());
+                sqlx::query("ROLLBACK TO SAVEPOINT worker_enqueue")
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
+        sqlx::query("RELEASE SAVEPOINT worker_enqueue")
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(count)
+}
+
+/// Expired leases become visible interruptions; the scratch of Python bodies is removed after.
+pub(crate) async fn recover(db: &Database) -> Result<Vec<(Uuid, String)>, ApiError> {
+    let mut tx = db.worker_transaction().await?;
+    sqlx::query("UPDATE tasks SET memory_learning='failed' WHERE memory_learning='running' AND state='completed' AND updated<now()-interval '5 minutes'")
+        .execute(&mut *tx).await?;
+    let rows: Vec<(Uuid, String, String)> = sqlx::query_as("UPDATE tasks SET state='interrupted',
+      error='Ausführung unterbrochen. Ergebnis prüfen und bei Bedarf neu starten.',revision=revision+1
+      WHERE state IN ('running','device_running','pause_requested') AND lease_until<now() RETURNING id,data_owner::text,kind")
+        .fetch_all(&mut *tx).await?;
+    if !rows.is_empty() {
+        let ids: Vec<Uuid> = rows.iter().map(|r| r.0).collect();
+        let stopped: Vec<(Uuid, String)> = sqlx::query_as("UPDATE tasks t SET state='interrupted',
+            error='Vorheriger Code-Beitrag unterbrochen. Prüfe den Stand vor einer ausdrücklichen Fortsetzung.',
+            revision=t.revision+1,updated=now() FROM code_native_turns pending
+            WHERE pending.task_id=t.id AND t.state='queued' AND EXISTS(
+                SELECT 1 FROM code_native_turns previous WHERE previous.task_id=ANY($1)
+                AND previous.entry_id=pending.entry_id AND previous.session_id=pending.session_id)
+            RETURNING t.id,t.data_owner::text")
+            .bind(&ids).fetch_all(&mut *tx).await?;
+        for (id, owner) in stopped {
+            task_changed(&mut tx, &owner, id).await?;
+        }
+        for (id, owner, _) in &rows {
+            task_changed(&mut tx, owner, *id).await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(rows
+        .into_iter()
+        .filter(|r| SCRATCH.contains(&r.2.as_str()))
+        .map(|r| (r.0, r.2))
+        .collect())
+}
+
+async fn heartbeat(db: &Database) -> Result<(), ApiError> {
+    let mut tx = db.worker_transaction().await?;
+    let photos = if flag("LUMEN_PHOTO_PREVIEWS") {
+        "photos-producer-enabled"
+    } else {
+        "photos-producer-paused"
+    };
+    let code = if flag("LUMEN_CODE_EVENTS") {
+        "code-events-producer-enabled"
+    } else {
+        "code-events-producer-paused"
+    };
+    sqlx::query("INSERT INTO service_health(name) VALUES ('worker'),($1),($2) ON CONFLICT(name) DO UPDATE SET seen=now()")
+        .bind(photos).bind(code).execute(&mut *tx).await?;
+    sqlx::query("UPDATE tasks SET state='interrupted',error='Die Frist für die Desktop-Übergabe ist abgelaufen.',revision=revision+1 WHERE state='waiting_device' AND expires<now()")
+        .execute(&mut *tx).await?;
+    // Remote Vault unlock relays: the native API owns the lifecycle, the clock only expires them.
+    sqlx::query("UPDATE vault_unlock_requests SET state='expired',ciphertext=NULL WHERE expires<=clock_timestamp() AND state IN ('pending','approved')")
+        .execute(&mut *tx).await?;
+    sqlx::query(
+        "DELETE FROM vault_unlock_requests WHERE expires<clock_timestamp()-interval '8 minutes'",
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn singleton(db: &Database, queue: &str, task: &str, lock: &str) -> Result<(), ApiError> {
+    let mut tx = db.worker_transaction().await?;
+    let busy = sqlx::query("SELECT 1 FROM procrastinate_jobs WHERE task_name=$1 AND status IN ('todo','doing') LIMIT 1")
+        .bind(task).fetch_optional(&mut *tx).await?.is_some();
+    if !busy {
+        defer(&mut tx, queue, task, None, lock, json!({})).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Scheduled sends, Inbox notices, mail and calendar refresh, document portions.
+async fn housekeeping(db: &Database) -> Result<(), ApiError> {
+    let mut tx = db.worker_transaction().await?;
+    let due: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM mail_drafts WHERE state IN ('scheduled','queued') AND scheduled_at<=now())
+        OR EXISTS(SELECT 1 FROM inbox_preferences WHERE (processed_at IS NULL OR processed_at<now()-interval '1 minute')
+          AND (coalesce((payload->>'notify_mail')::boolean,false) OR coalesce((payload->>'notify_calendar')::boolean,false)
+          OR coalesce((payload->>'notify_followup')::boolean,false) OR coalesce((payload->>'auto_analyze')::boolean,false)))")
+        .fetch_one(&mut *tx).await?;
+    tx.commit().await?;
+    if due {
+        singleton(db, "inbox", "lumen.inbox.process", "lumen-inbox-process").await?;
+    }
+    if db.inbox_sync_enqueue().await? {
+        singleton(db, "inbox-sync", "lumen.inbox.sync", "lumen-inbox-sync").await?;
+    }
+    if crate::calendar_sync::enqueue(db).await? {
+        singleton(
+            db,
+            "calendar-sync",
+            "lumen.calendar.sync",
+            "lumen-calendar-sync",
+        )
+        .await?;
+    }
+    if flag("LUMEN_DOCUMENT_PREPARATION") {
+        db.document_enqueue().await?;
+    }
+    Ok(())
+}
+
+/// Jobs of a pruned worker were cut off mid-body. Bodies fence on task state or are
+/// idempotent, so a bounded retry finishes them; repeated crashes end as failed.
+pub(crate) async fn stalled(db: &Database) -> Result<usize, ApiError> {
+    let mut tx = db.worker_transaction().await?;
+    sqlx::query("SELECT procrastinate_prune_stalled_workers_v1(30)")
+        .execute(&mut *tx)
+        .await?;
+    // Every queue, like Procrastinate's stalled-job query: the row returns to its own owner.
+    let rows: Vec<(i64, i32)> = sqlx::query_as("SELECT id,attempts FROM procrastinate_jobs WHERE status='doing' AND worker_id IS NULL ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 50")
+        .fetch_all(&mut *tx).await?;
+    for (id, attempts) in &rows {
+        if *attempts < jobs::ATTEMPTS {
+            sqlx::query("SELECT procrastinate_retry_job_v2($1,NULL,NULL,NULL,NULL)")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+        } else {
+            sqlx::query("SELECT procrastinate_finish_job_v1($1,'failed',false)")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(rows.len())
+}
+
+fn connector_base() -> Option<String> {
+    let base = std::env::var("LUMEN_VAULT_CONNECTOR_URL")
+        .unwrap_or_else(|_| "http://127.0.0.1:8090".into())
+        .trim_end_matches('/')
+        .to_owned();
+    let url = reqwest::Url::parse(&base).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.path() == "/"
+        && url.query().is_none()
+        && url.fragment().is_none())
+    .then_some(base)
+}
+
+fn client() -> Option<reqwest::Client> {
+    static CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
+                .build()
+                .ok()
+        })
+        .clone()
+}
+
+/// Signed internal routine operation on the API process, which owns ephemeral Vault grants.
+/// The error is the HTTP status (0 when the native API was unreachable).
+pub(crate) async fn routine_job(mut operation: Value, seconds: u64) -> Result<Value, u16> {
+    operation["purpose"] = json!("routine-job");
+    let ticket = crate::service_config::encrypt(&operation).map_err(|_| 0u16)?;
+    let base = connector_base().ok_or(0u16)?;
+    let response = client()
+        .ok_or(0u16)?
+        .post(base + "/api/internal/routine-job")
+        .bearer_auth(ticket)
+        .timeout(Duration::from_secs(seconds))
+        .send()
+        .await
+        .map_err(|_| 0u16)?;
+    let status = response.status().as_u16();
+    let body = response.bytes().await.map_err(|_| 0u16)?;
+    if body.len() > 1024 * 1024 {
+        return Err(502);
+    }
+    let value: Value = serde_json::from_slice(&body).map_err(|_| 0u16)?;
+    if status != 200 || !value.is_object() {
+        return Err(if status == 200 { 502 } else { status });
+    }
+    Ok(value)
+}
+
+/// Archived entries and inactive accounts lose their private Code runtime processes.
+pub(crate) async fn reconcile(db: &Database) -> Result<usize, ApiError> {
+    let token = crate::code_preview::runtime_token();
+    if token.len() < 32 {
+        return Ok(0);
+    }
+    let mut tx = db.worker_transaction().await?;
+    let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT p.owner_id,p.entry_id FROM code_native_projects p
+        JOIN code_library e ON e.id=p.entry_id JOIN users u ON u.id=p.owner_id
+        WHERE e.archived OR NOT u.active FOR SHARE OF e,u",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    if !rows.is_empty() {
+        let stop: Vec<[String; 2]> = rows
+            .iter()
+            .map(|(owner, entry)| [owner.to_string(), entry.to_string()])
+            .collect();
+        let sent = match client() {
+            Some(client) => client
+                .post(crate::code_preview::runtime_url("/reconcile"))
+                .bearer_auth(&token)
+                .timeout(Duration::from_secs(10))
+                .header("content-type", "application/json")
+                .body(json!({ "stop": stop }).to_string())
+                .send()
+                .await
+                .ok()
+                .filter(|r| r.status().is_success()),
+            None => None,
+        };
+        if sent.is_none() {
+            log("code.runtime.cleanup_unavailable", "");
+        }
+    }
+    tx.commit().await?;
+    Ok(rows.len())
+}
+
+fn executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.metadata()
+        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+fn env_path(name: &str, fallback: &str) -> std::path::PathBuf {
+    std::env::var_os(name)
+        .unwrap_or_else(|| fallback.into())
+        .into()
+}
+
+/// Automatic Photos work for enabled libraries, independent of open clients.
+pub(crate) async fn photo_tick(db: &Database) -> Result<bool, ApiError> {
+    if !flag("LUMEN_PHOTO_PREVIEWS")
+        || !executable(&env_path("LUMEN_PHOTO_BIN", "/usr/local/bin/lumen-media"))
+    {
+        return Ok(false);
+    }
+    let models = env_path("LUMEN_PHOTO_MODELS", "/opt/photo-models");
+    let analysis = env_path("LUMEN_PHOTO_AI_PYTHON", "/opt/photo-ai/bin/python").is_file()
+        && [
+            "shape_predictor_5_face_landmarks.dat",
+            "dlib_face_recognition_resnet_model_v1.dat",
+            "open_clip_model.safetensors",
+        ]
+        .iter()
+        .all(|name| models.join(name).is_file());
+    crate::photo_producer::produce(db, analysis).await
+}
+
+async fn cleanup(shared: &Shared, rows: Vec<(Uuid, String)>) {
+    if !rows.is_empty() {
+        let tasks: Vec<Value> = rows
+            .iter()
+            .map(|(id, kind)| json!({"id": id.to_string(), "kind": kind}))
+            .collect();
+        let _ = shared
+            .executor
+            .call(json!({"op":"cleanup","tasks":tasks}))
+            .await;
+    }
+    let _ = shared.executor.call(json!({"op":"cleanup_finished"})).await;
+}
+
+fn report<T>(step: &str, result: Result<T, ApiError>) -> Option<T> {
+    result
+        .map_err(|error| {
+            log(
+                "worker.step_failed",
+                &format!("{step}: {}", error.0.as_u16()),
+            )
+        })
+        .ok()
+}
+
+/// Everything the retired `_dispatch_pending` did, as separate steps.
+async fn pending(shared: &Shared) {
+    let db = &shared.db;
+    report("heartbeat", heartbeat(db).await);
+    report("outbox", dispatch_outbox(db).await);
+    if let Some(rows) = report("recover", recover(db).await) {
+        cleanup(shared, rows).await;
+    }
+    report("housekeeping", housekeeping(db).await);
+}
+
+async fn routines() {
+    if let Err(status) = routine_job(json!({"operation":"tick"}), 275).await {
+        log("routine_clock_unavailable", &status.to_string());
+    }
+}
+
+async fn tick(shared: &Arc<Shared>, count: u64, runtime: &mut Option<tokio::task::JoinHandle<()>>) {
+    pending(shared).await;
+    routines().await;
+    report("devices", super::devices::tick(&shared.db).await);
+    if count.is_multiple_of(5) {
+        report("stalled", stalled(&shared.db).await);
+        if runtime.as_ref().is_none_or(|t| t.is_finished()) {
+            let shared = shared.clone();
+            *runtime = Some(tokio::spawn(async move {
+                report("reconcile", reconcile(&shared.db).await);
+            }));
+        }
+    }
+    if count.is_multiple_of(30) {
+        report("storage", super::storage::collect(&shared.db).await);
+    }
+}
+
+async fn leader(url: &str) -> Option<PgConnection> {
+    let mut connection = PgConnection::connect(url).await.ok()?;
+    let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtextextended($1,0))")
+        .bind(CLOCK_LOCK)
+        .fetch_one(&mut connection)
+        .await
+        .ok()?;
+    acquired.then_some(connection)
+}
+
+/// Ticks every two seconds while this process holds the session-level clock lock.
+pub(crate) async fn run(shared: Arc<Shared>, mut stopped: watch::Receiver<bool>) {
+    let mut count = 0u64;
+    let mut runtime = None;
+    let mut lock: Option<PgConnection> = None;
+    while !*stopped.borrow() {
+        if let Some(connection) = lock.as_mut()
+            && sqlx::query("SELECT 1")
+                .execute(&mut *connection)
+                .await
+                .is_err()
+        {
+            lock = None;
+        }
+        if lock.is_none() {
+            lock = leader(&shared.url).await;
+        }
+        if lock.is_some() {
+            count += 1;
+            tick(&shared, count, &mut runtime).await;
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+            _ = stopped.wait_for(|stop| *stop) => break,
+        }
+    }
+    if let Some(runtime) = runtime {
+        let _ = runtime.await;
+    }
+    if let Some(connection) = lock {
+        let _ = connection.close().await;
+    }
+}
+
+/// Discover uploads even if nobody has opened Photos; a finished photo job wakes it early.
+pub(crate) async fn photos(shared: Arc<Shared>, mut stopped: watch::Receiver<bool>) {
+    while !*stopped.borrow() {
+        if report("photos", photo_tick(&shared.db).await) == Some(true) {
+            report("outbox", dispatch_outbox(&shared.db).await);
+        }
+        tokio::select! {
+            _ = shared.photos.notified() => {}
+            _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+            _ = stopped.wait_for(|stop| *stop) => break,
+        }
+    }
+}
+
+pub(crate) async fn healthy(db: &Database) -> bool {
+    let Ok(mut tx) = db.worker_transaction().await else {
+        return false;
+    };
+    sqlx::query_scalar::<_, bool>(
+        "SELECT seen>now()-interval '45 seconds' FROM service_health WHERE name='worker'",
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or(false)
+}
+
+/// One explicit step without the clock lock; row locks keep parallel steps exclusive.
+pub(crate) async fn once(shared: &Shared, step: &str) -> Result<Value, Box<dyn std::error::Error>> {
+    let db = &shared.db;
+    let failed = |e: ApiError| format!("{step} failed: {} {}", e.0.as_u16(), e.1);
+    Ok(match step {
+        "tick" => {
+            pending(shared).await;
+            json!({"step": step})
+        }
+        "heartbeat" => {
+            heartbeat(db).await.map_err(failed)?;
+            json!({"step": step})
+        }
+        "outbox" => json!({"dispatched": dispatch_outbox(db).await.map_err(failed)?}),
+        "recover" => {
+            let rows = recover(db).await.map_err(failed)?;
+            // Scratch of Python bodies; the running worker hands these rows to its bridge.
+            json!({"recovered": rows.iter().map(|(id, kind)| json!({"id": id.to_string(), "kind": kind})).collect::<Vec<_>>()})
+        }
+        "housekeeping" => {
+            housekeeping(db).await.map_err(failed)?;
+            json!({"step": step})
+        }
+        "devices" => json!({"scheduled": super::devices::tick(db).await.map_err(failed)?}),
+        "photos" => json!({"created": photo_tick(db).await.map_err(failed)?}),
+        "storage" => json!({"collected": super::storage::collect(db).await.map_err(failed)?}),
+        "reconcile" => json!({"stopped": reconcile(db).await.map_err(failed)?}),
+        "stalled" => json!({"recovered": stalled(db).await.map_err(failed)?}),
+        "routines" => match routine_job(json!({"operation":"tick"}), 275).await {
+            Ok(value) => value,
+            Err(status) => return Err(format!("routines failed: {status}").into()),
+        },
+        "mail-due" => {
+            json!({"result": db.inbox_sync_enqueue().await.map_err(ApiError::from).map_err(failed)?})
+        }
+        "calendar-due" => {
+            json!({"result": crate::calendar_sync::enqueue(db).await.map_err(failed)?})
+        }
+        step if step == "mail"
+            || step.starts_with("mail:")
+            || step == "calendar"
+            || step.starts_with("calendar:") =>
+        {
+            let (name, account) = step
+                .split_once(':')
+                .map_or((step, None), |(n, a)| (n, Some(a)));
+            let account = account
+                .map(Uuid::parse_str)
+                .transpose()
+                .map_err(|_| "Invalid account step")?;
+            let result = if name == "mail" {
+                crate::inbox_sync_job::process(db, account).await
+            } else {
+                crate::calendar_sync::process(db, account).await
+            };
+            json!({"result": result.map_err(failed)?})
+        }
+        "documents" => {
+            json!({"enqueued": db.document_enqueue().await.map_err(ApiError::from).map_err(failed)?})
+        }
+        step if step.starts_with("document:") => {
+            let mut parts = step["document:".len()..].splitn(2, ':');
+            let file = parts.next().and_then(|v| Uuid::parse_str(v).ok());
+            let offset = parts.next().map_or(Ok(0), str::parse::<i32>);
+            let (Some(file), Ok(offset)) = (file, offset) else {
+                return Err("Invalid document step".into());
+            };
+            crate::document_jobs::prepare(db, file, offset)
+                .await
+                .map_err(failed)?
+        }
+        step if step.starts_with("drain:") => {
+            json!({"processed": jobs::drain(shared, &step["drain:".len()..]).await?})
+        }
+        _ => return Err("Unknown worker step".into()),
+    })
+}

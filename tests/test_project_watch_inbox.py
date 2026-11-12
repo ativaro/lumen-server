@@ -2,7 +2,7 @@ from rust_tool_fixture import native_routines as native_routines
 from rust_tool_fixture import drive_tools as drive_tools
 import json
 
-from server.worker import execute
+from server.task_execution import execute
 from test_inbox import setup
 from test_projects import collection, save
 from test_project_watch import controlled_watch_model, due
@@ -96,7 +96,7 @@ def fixture(monkeypatch,tmp_path,imap_server,rust_server):
 
 def test_inbox_change_same_content_and_revocation(isolated_database,monkeypatch,tmp_path,imap_server,rust_server):
     client,user,account,project,messages,calls,routine=fixture(monkeypatch,tmp_path,imap_server,rust_server)
-    monkeypatch.setattr('server.worker.respond',controlled_watch_model(lambda *a:json.dumps(dict(summary='Kein Handlungsbedarf',findings=[])), attention='Neue Frist.'))
+    monkeypatch.setattr('server.task_execution.respond',controlled_watch_model(lambda *a:json.dumps(dict(summary='Kein Handlungsbedarf',findings=[])), attention='Neue Frist.'))
     task=due(routine)[0];execute(task['id'])
     assert client.get('/api/tasks/'+str(task['id'])).json()['state']=='completed'
     assert len(due(routine))==1
@@ -113,7 +113,7 @@ def test_inbox_change_same_content_and_revocation(isolated_database,monkeypatch,
         return json.dumps(dict(summary='Frist geändert',findings=[dict(key=source['anchor_id']+':deadline',
             title='Frist geändert',detail='Neue Nachricht zur Frist.',next_step='Frist prüfen.',
             evidence=[dict(kind='inbox',id=source['id'],revision=source['revision'],quote='30. November')])]))
-    monkeypatch.setattr('server.worker.respond',controlled_watch_model(answer, attention='Neue Frist.'))
+    monkeypatch.setattr('server.task_execution.respond',controlled_watch_model(answer, attention='Neue Frist.'))
     changed=due(routine)[0];execute(changed['id'])
     assert client.get('/api/tasks/'+str(changed['id'])).json()['state']=='completed'
     finding=client.get('/api/projects/'+project+'/suggestions').json()[0]
@@ -131,7 +131,7 @@ def test_inbox_revoked_while_model_runs_cannot_publish(isolated_database,monkeyp
         client.delete('/api/inbox/accounts/'+account['id']).raise_for_status()
         check()
         raise AssertionError('Revoked account was accepted')
-    monkeypatch.setattr('server.worker.respond',answer)
+    monkeypatch.setattr('server.task_execution.respond',answer)
     task=due(routine)[0];execute(task['id'])
     assert client.get('/api/tasks/'+str(task['id'])).json()['state']=='failed'
     assert client.get('/api/projects/'+project+'/suggestions').json()==[]
@@ -161,7 +161,7 @@ def test_mail_calendar_followups_keep_one_task_and_clear_cancelled_finding(isola
             detail='Mail und Kalender betreffen dieselbe Abstimmung.',next_step='Die Abstimmung vorbereiten.',evidence=[
                 dict(kind='inbox',id=mail['id'],revision=mail['revision'],quote='20. November'),
                 dict(kind='calendar',id=calendar_source['id'],revision=calendar_source['revision'],quote='Abstimmung bestätigt')])]))
-    monkeypatch.setattr('server.worker.respond',controlled_watch_model(answer, attention='Eine Auswahl betrifft dieselbe Abstimmung.'))
+    monkeypatch.setattr('server.task_execution.respond',controlled_watch_model(answer, attention='Eine Auswahl betrifft dieselbe Abstimmung.'))
     execute(due(routine)[0]['id'])
     finding=rust_server.get('/api/projects/'+project+'/suggestions',headers=auth(client)).json()[0]
     path='/api/projects/'+project+'/suggestions/'+str(routine['id'])+'/task'
@@ -189,7 +189,7 @@ def test_mail_calendar_followups_keep_one_task_and_clear_cancelled_finding(isola
     assert len(current) == 1 and transfer(current[0]) == dict(id=first['id'], created=False)
     client.delete(url+'/events/'+event['id']+'?revision='+str(event['revision'])).raise_for_status()
     messages.append(dict(messages[0],uid=3,message_id='<cancelled@example.test>',body='Die Abstimmung wurde abgesagt.'))
-    monkeypatch.setattr('server.worker.respond',controlled_watch_model(lambda *args:json.dumps(dict(summary='Abgesagt, keine Vorbereitung nötig.',findings=[])), attention='Eine Auswahl betrifft dieselbe Abstimmung.'))
+    monkeypatch.setattr('server.task_execution.respond',controlled_watch_model(lambda *args:json.dumps(dict(summary='Abgesagt, keine Vorbereitung nötig.',findings=[])), attention='Eine Auswahl betrifft dieselbe Abstimmung.'))
     execute(due(routine)[0]['id'])
     assert client.get('/api/projects/'+project+'/suggestions').json()==[]
 
@@ -204,7 +204,7 @@ def test_similar_mail_subjects_keep_distinct_source_bound_findings(isolated_data
         return json.dumps(dict(summary='Zwei unabhängige Fristen.', findings=[dict(
             key=s['anchor_id']+':'+s['id'], title='Frist prüfen', detail='Eigenständiger Vertrag.', next_step='Vertrag prüfen.',
             evidence=[dict(kind='inbox', id=s['id'], revision=s['revision'], quote=json.loads(s['body'])['body'])]) for s in sources]))
-    monkeypatch.setattr('server.worker.respond', controlled_watch_model(answer, attention='Zwei eigenständige Fristen.'))
+    monkeypatch.setattr('server.task_execution.respond', controlled_watch_model(answer, attention='Zwei eigenständige Fristen.'))
     execute(due(routine)[0]['id'])
     findings = client.get('/api/projects/'+project+'/suggestions').json()
     assert len(findings)==2 and len({row['key'] for row in findings})==2

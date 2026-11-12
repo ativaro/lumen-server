@@ -98,7 +98,8 @@ def test_locked_photo_header_limits_keys_and_quota(monkeypatch,tmp_path):
 
 def test_locked_publication_journal_survives_failed_write_without_touching_drive(monkeypatch,tmp_path,isolated_database):
     from server.db import connection
-    from server.storage import Objects,collect_deleted
+    from server.storage import Objects
+    from native_worker import collect_deleted
     monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
     owner,user=account();original=upload(owner,private_owner(user))
     owner.post('/api/photos/locked',json=config()).raise_for_status()
@@ -128,7 +129,7 @@ def test_locked_publication_journal_survives_failed_write_without_touching_drive
 
 def test_move_in_removes_plaintext_routes_and_move_out_checks_destination(monkeypatch, tmp_path):
     from server.db import connection
-    from server.storage import collect_deleted
+    from native_worker import collect_deleted
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     owner, user = account(); other, _ = account()
     source=upload(owner,private_owner(user))
@@ -164,7 +165,7 @@ def test_move_in_revokes_previews_and_rejects_versions_readers_and_active_jobs(m
     from test_photos import start
     from server.db import connection
     from photo_fixtures import seed_previews
-    from server.storage import collect_deleted
+    from native_worker import collect_deleted
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     # This case publishes synthetic worker output below; it invokes no image converter.
     monkeypatch.setattr('server.photos.ready',lambda:True)

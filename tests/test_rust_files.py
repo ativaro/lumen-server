@@ -372,19 +372,19 @@ def test_share_revocation_while_access_waits(rust_server):
 
 def test_speech_binary_result_is_not_subject_to_markdown_contract(audio, native_data, rust_server, monkeypatch):
     from uuid import UUID
-    from server import voice, worker
+    from server import voice, task_execution
     from test_voice import sample
 
     monkeypatch.setattr(voice, "ready", lambda: True)
     monkeypatch.setattr(voice, "resources", lambda: {"ready": True})
     monkeypatch.setattr(voice, "render", lambda *args: sample())
-    monkeypatch.setattr(worker, "respond", lambda *args: pytest.fail("No model call allowed"))
+    monkeypatch.setattr(task_execution, "respond", lambda *args: pytest.fail("No model call allowed"))
     task = audio.client.post(
         "/api/media/speak",
         json={"text": "Synthetic words", "language": "en", "idempotency_key": str(uuid4())},
     )
     task.raise_for_status()
-    worker.execute(UUID(task.json()["id"]))
+    task_execution.execute(UUID(task.json()["id"]))
     done = audio.owner.get("/api/tasks/" + task.json()["id"]).json()
     assert done["state"] == "completed", done.get("error")
     result = compare(rust_server, audio.owner, done["artifact_id"])
@@ -393,7 +393,7 @@ def test_speech_binary_result_is_not_subject_to_markdown_contract(audio, native_
 
 def test_completed_pdf_keeps_both_file_bindings(ready, rust_server, monkeypatch):
     import json
-    from server import worker
+    from server import task_execution
     from test_compose_pdf_jobs import create as create_pdf
 
     def model(item, context, check):
@@ -404,9 +404,9 @@ def test_completed_pdf_keeps_both_file_bindings(ready, rust_server, monkeypatch)
             {"segments": [{"id": r["id"], "parts": ["Hallo"] * len(r["parts"])} for r in source]}
         )
 
-    monkeypatch.setattr(worker, "respond", model)
+    monkeypatch.setattr(task_execution, "respond", model)
     task = create_pdf(ready)
-    worker.execute(task["id"])
+    task_execution.execute(task["id"])
     with connection() as db:
         proof = db.execute(
             "SELECT input_id,output_id FROM compose_pdf_jobs WHERE task_id=%s", (task["id"],)

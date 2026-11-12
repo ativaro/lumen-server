@@ -12,7 +12,7 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 from psycopg.types.json import Jsonb
 
-from server import assistant_tools as tools, jobs, native_tools, worker
+from server import assistant_tools as tools, jobs, native_tools, task_execution
 from server.db import connection
 from test_auth import account
 
@@ -127,7 +127,7 @@ def test_start_projection_keeps_original_ids_latest_corrections_and_partial_stat
     captured = []
     monkeypatch.setattr(native_tools, 'run', lambda task, context, check, progress: captured.append(context) or 'Done')
     monkeypatch.setattr('server.memory_learner.learn', lambda task: None)
-    worker.execute(pending['id'])
+    task_execution.execute(pending['id'])
     assert len(captured) == 1
     context = captured[0]
     assert 'Original objective' in context and str(original['id']) in context
@@ -197,7 +197,7 @@ def test_revoked_ancestor_cannot_return_through_later_answers_beyond_ten_turns(i
     def forbidden(*args):
         raise AssertionError('A revoked ancestor reached the model')
     monkeypatch.setattr(native_tools, 'run', forbidden)
-    worker.execute(pending['id'])
+    task_execution.execute(pending['id'])
     assert client.get('/api/tasks/'+pending['id']).json()['state'] == 'failed'
     with pytest.raises(HTTPException):
         read(parent, view='turn', id=str(parent['id']))

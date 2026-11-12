@@ -3,7 +3,7 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 from test_auth import account
 from server.app import app
-from server.worker import execute
+from server.task_execution import execute
 from server.db import connection
 from test_account_sync import share
 import pytest
@@ -134,7 +134,7 @@ def test_ai_permission_blocks_sources_and_revocation_preserves_explicit_copies(m
         == 403
     )
     calls = []
-    monkeypatch.setattr("server.worker.respond", lambda task, context, *args: calls.append(context) or '{"action":"answer","text":"Done"}')
+    monkeypatch.setattr("server.task_execution.respond", lambda task, context, *args: calls.append(context) or '{"action":"answer","text":"Done"}')
     execute(references["id"])
     execute(legacy["id"])
     assert not calls

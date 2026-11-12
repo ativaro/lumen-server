@@ -57,8 +57,7 @@ def test_conversations_pagination_context_and_continuation_races():
 
 def test_conversations_keep_identity_title_and_separate_histories(monkeypatch, tmp_path):
     import json
-    from server.worker import execute
-
+    from server.task_execution import execute
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     contexts = {}
 
@@ -66,7 +65,7 @@ def test_conversations_keep_identity_title_and_separate_histories(monkeypatch, t
         contexts[task["prompt"]] = context
         return json.dumps({"action": "answer", "text": "Answer to " + task["prompt"]})
 
-    monkeypatch.setattr("server.worker.respond", respond)
+    monkeypatch.setattr("server.task_execution.respond", respond)
     monkeypatch.setattr("server.native_tools.run", lambda *args: json.loads(respond(*args))["text"])
     client, user = account()
     outsider, _ = account()
@@ -104,7 +103,7 @@ def test_conversations_keep_identity_title_and_separate_histories(monkeypatch, t
 
 
 def test_selected_note_context_identifies_kind_revision_and_reader(monkeypatch, tmp_path):
-    from server.worker import execute
+    from server.task_execution import execute
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     contexts = []
     monkeypatch.setattr('server.native_tools.run', lambda task, context, *args: contexts.append(context) or 'Source received')

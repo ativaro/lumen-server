@@ -6,6 +6,7 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 from server.db import connection
+import native_worker
 from server.identity import digest
 from server.translate import TextRequest, transform
 from test_desktop_app_tasks import environment
@@ -164,11 +165,11 @@ def test_current_read_deadline_after_response_materialization_exposes_no_result(
 
 
 def test_real_worker_http_result_needs_no_tasks_or_drive_grant(environment, monkeypatch, tmp_path):
-    from server import worker
+    from server import task_execution as worker
     _, user, _, _, client, _ = environment
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     with connection() as db:
-        db.execute(worker.queue.schema_manager.get_schema())
+        native_worker.apply_schema(db)
         db.execute("UPDATE storage_targets SET reserve_bytes=0,reserve_percent=0 WHERE kind='local'")
     task = client.post('/api/translate', json=body()).json()
     calls = []

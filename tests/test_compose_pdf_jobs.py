@@ -14,7 +14,7 @@ from fastapi import HTTPException
 from psycopg.errors import InsufficientPrivilege
 
 from server import compose_pdf_jobs as pdf
-from server import storage, worker
+from server import storage, task_execution
 from server.db import connection
 from server.engine import cipher
 from test_compose_pdf_core import document
@@ -104,8 +104,8 @@ def test_actual_queue_worker_publishes_layout_pdf_and_keeps_original(ready, monk
         calls.append(source)
         return json.dumps(dict(segments=[dict(id=row['id'], parts=['Hallo'] * len(row['parts'])) for row in source]))
 
-    monkeypatch.setattr(worker, 'respond', model)
-    worker.execute(task['id'])
+    monkeypatch.setattr(task_execution, 'respond', model)
+    task_execution.execute(task['id'])
     response = pdf.result(task['id'], ready['actor'])
     assert response['state'] == 'completed', response['error']
     assert response['artifact_id'] is None and response['result_url'].endswith('/result')
@@ -122,7 +122,7 @@ def test_actual_queue_worker_publishes_layout_pdf_and_keeps_original(ready, monk
         output = stored.read()
     from test_rust_document_export import text
     assert text(output).count('Hallo') == 2
-    worker.execute(task['id'])
+    task_execution.execute(task['id'])
     assert len(calls) == 1
     assert ready['owner'].get('/api/files/' + str(row['id']) + '/content').content == output
     saved = ready['owner'].post('/api/files/' + str(row['id']) + '/save')
@@ -148,8 +148,8 @@ def test_worker_and_result_fail_closed_on_changed_origin_authority(ready, monkey
         else:
             db.execute('UPDATE users SET active=false WHERE id=%s', (ready['user']['id'],))
     model = []
-    monkeypatch.setattr(worker, 'respond', lambda *args: model.append(True))
-    worker.execute(task['id'])
+    monkeypatch.setattr(task_execution, 'respond', lambda *args: model.append(True))
+    task_execution.execute(task['id'])
     with connection() as db:
         assert db.execute('SELECT state FROM tasks WHERE id=%s', (task['id'],)).fetchone()['state'] == 'cancelled'
         assert db.execute('SELECT count(*) n FROM files').fetchone()['n'] == 1
@@ -166,8 +166,8 @@ def test_cancel_during_model_never_publishes_output(ready, monkeypatch):
         with connection() as db:
             db.execute("UPDATE tasks SET state='cancelled' WHERE id=%s", (task['id'],))
         return '{}'
-    monkeypatch.setattr(worker, 'respond', model)
-    worker.execute(task['id'])
+    monkeypatch.setattr(task_execution, 'respond', model)
+    task_execution.execute(task['id'])
     assert entered
     with connection() as db:
         assert db.execute('SELECT state FROM tasks WHERE id=%s',(task['id'],)).fetchone()['state']=='cancelled'
@@ -237,8 +237,8 @@ def test_browser_original_cookie_controls_pdf_task_and_completed_dismiss(ready, 
         check()
         source = json.loads(item['prompt'].split('<source_data>\n', 1)[1].split('\n</source_data>')[0])
         return json.dumps(dict(segments=source))
-    monkeypatch.setattr(worker, 'respond', model)
-    worker.execute(second['id'])
+    monkeypatch.setattr(task_execution, 'respond', model)
+    task_execution.execute(second['id'])
     completed = ready['owner'].get('/api/tasks/' + str(second['id'])).json()
     assert completed['state'] == 'completed', completed['error']
     assert completed['can_control'] is True

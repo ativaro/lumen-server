@@ -185,31 +185,23 @@ def test_vanished_uid_during_backfill_refreshes_inventory_instead_of_looping(mai
 
 
 def test_background_sync_is_enqueued_once_in_a_separate_mail_queue(mailbox):
-    import os
-    import procrastinate
-    from server.inbox_sync import enqueue
+    import native_worker
 
     owner, user, cfg, *_ = mailbox
     path = "/api/inbox/accounts/" + cfg["id"] + "/sync"
-    app = procrastinate.App(
-        connector=procrastinate.SyncPsycopgConnector(conninfo=os.environ["LUMEN_DATABASE_URL"])
-    )
-    with app.open():
-        app.schema_manager.apply_schema()
-        with connection() as db:
-            enqueue(db, app)
-        with connection() as db:
-            assert not db.execute(
-                "SELECT 1 FROM procrastinate_jobs WHERE task_name='lumen.inbox.sync'"
-            ).fetchone()
-        owner.post(path, json={})
-        with connection() as db:
-            enqueue(db, app)
-            enqueue(db, app)
-            jobs = db.execute(
-                "SELECT task_name,queue_name FROM procrastinate_jobs WHERE task_name='lumen.inbox.sync'"
-            ).fetchall()
-            assert len(jobs) == 1 and jobs[0]["queue_name"] == "inbox-sync"
+    with connection() as db:
+        native_worker.apply_schema(db)
+    native_worker.housekeeping()
+    with connection() as db:
+        assert not db.execute("SELECT 1 FROM procrastinate_jobs WHERE task_name='lumen.inbox.sync'").fetchone()
+    owner.post(path, json={})
+    native_worker.housekeeping()
+    native_worker.housekeeping()
+    with connection() as db:
+        jobs = db.execute(
+            "SELECT task_name,queue_name FROM procrastinate_jobs WHERE task_name='lumen.inbox.sync'"
+        ).fetchall()
+        assert len(jobs) == 1 and jobs[0]["queue_name"] == "inbox-sync"
 
 
 def test_foreground_move_is_not_hidden_by_an_older_folder_inventory(mailbox):

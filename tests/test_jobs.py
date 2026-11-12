@@ -33,12 +33,11 @@ def test_upload_download_scoped():
 
 
 def test_summary_completes_without_browser(monkeypatch):
-    from server.worker import execute
-
+    from server.task_execution import execute
     def respond(task, context, check, progress):
         raise AssertionError("A summary must use the local note reader, not a model.")
 
-    monkeypatch.setattr("server.worker.respond", respond)
+    monkeypatch.setattr("server.task_execution.respond", respond)
     a, u = account()
     created = a.post(
         "/api/documents",

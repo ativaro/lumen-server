@@ -15,6 +15,7 @@ from server.data_ownership import DataOwner, register_owner
 from test_auth import account
 from uuid import uuid4, uuid5, NAMESPACE_URL
 from types import SimpleNamespace
+import native_worker
 
 
 @pytest.fixture
@@ -65,7 +66,7 @@ def assert_orphan(env, encrypted):
     with connection() as db:
         assert not db.execute("SELECT 1 FROM files WHERE id=%s", (env.identity,)).fetchone()
     assert storage.capacity(env.target)["used"] > 0
-    storage.collect_deleted()
+    native_worker.collect_deleted()
     assert object_state(env) == (None, None)
     assert storage.capacity(env.target)["used"] == 0
 
@@ -168,7 +169,7 @@ def test_result_marker_locked_through_io_and_outer_commit(result_env, monkeypatc
                 (env.target["id"], str(env.identity)),
             ).fetchone()
             assert not observer.execute("SELECT 1 FROM files WHERE id=%s", (env.identity,)).fetchone()
-        storage.collect_deleted()
+        native_worker.collect_deleted()
         assert object_state(env)[0] is not None
         observed.append(True)
 
@@ -341,7 +342,7 @@ def test_result_id_collision_preserves_foreign_row_and_journal(result_env, monke
         assert object_state(env)[1] is not None
     else:
         assert object_state(env) == (None, None)
-    storage.collect_deleted()
+    native_worker.collect_deleted()
     with connection() as db:
         assert db.execute("SELECT * FROM files WHERE id=%s", (env.identity,)).fetchone() == snapshots[0]
     with storage.Objects(target).open(key) as source:
@@ -362,7 +363,7 @@ def test_result_gc_wins_before_marker_lock_without_put(result_env):
 
         def execute(self, query, *args, **kwargs):
             if isinstance(query, str) and "FROM storage_gc" in query and "FOR UPDATE" in query:
-                storage.collect_deleted()
+                native_worker.collect_deleted()
                 intercepted.append(True)
             return self.db.execute(query, *args, **kwargs)
 
@@ -444,7 +445,7 @@ def test_result_published_replay_uses_saved_target_key_and_late_gc_binding(
         with connection(env.user["id"]) as db:
             assert files.result_artifact(db, env.task, env.raw.decode()) == env.identity
     assert opened == [(env.target["id"], alias)]
-    storage.collect_deleted()
+    native_worker.collect_deleted()
     with connection() as db:
         assert not db.execute("SELECT 1 FROM storage_gc").fetchone()
         assert (
@@ -507,7 +508,7 @@ def test_failed_new_put_is_collectable_without_losing_crypto_reservation(isolate
         assert item['sha256'] == hashlib.sha256(b'synthetic failed upload').hexdigest()
         assert (item['header'] is not None) == encrypted
         assert not db.execute('SELECT 1 FROM files WHERE id::text=%s', (item['key'],)).fetchone()
-    storage.collect_deleted()
+    native_worker.collect_deleted()
     with connection() as db:
         assert not db.execute('SELECT 1 FROM storage_objects WHERE target_id=%s AND key=%s', (item['target_id'], item['key'])).fetchone()
         assert not db.execute('SELECT 1 FROM storage_gc WHERE target_id=%s AND key=%s', (item['target_id'], item['key'])).fetchone()
@@ -530,7 +531,7 @@ def test_metadata_failure_keeps_orphan_journal_until_collected(isolated_database
     store = storage.Objects(storage.target(item['target_id']))
     with store.open(item['key']) as source:
         assert source.read() == b'raw write succeeded'
-    storage.collect_deleted()
+    native_worker.collect_deleted()
     with pytest.raises(HTTPException) as raised:
         store.open(item['key'])
     assert raised.value.status_code == 404
@@ -544,7 +545,7 @@ def test_collector_skips_inflight_and_preserves_published_file(isolated_database
 
     def write(store, key, source):
         original(store, key, source)
-        storage.collect_deleted()
+        native_worker.collect_deleted()
         with connection() as db:
             assert db.execute('SELECT 1 FROM storage_gc WHERE target_id=%s AND key=%s', (store.row['id'], key)).fetchone()
         observed.append(key)
@@ -560,7 +561,7 @@ def test_collector_skips_inflight_and_preserves_published_file(isolated_database
         assert not db.execute('SELECT 1 FROM storage_gc WHERE key=%s', (key,)).fetchone()
 
         db.execute('INSERT INTO storage_gc(target_id,key) VALUES(%s,%s)', (row['storage_target'], key))
-    storage.collect_deleted()
+    native_worker.collect_deleted()
     assert owner.get('/api/files/' + key + '/content').content == b'published content'
     with connection() as db:
         assert db.execute('SELECT 1 FROM storage_objects WHERE target_id=%s AND key=%s', (row['storage_target'], key)).fetchone()

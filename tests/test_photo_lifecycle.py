@@ -6,9 +6,7 @@ from test_auth import account
 from test_photos import upload, png, start
 from test_photo_discover import result, run
 from server import photo_analysis
-from server.worker import execute
-
-
+from server.task_execution import execute
 def test_replacement_trash_restore_and_album_removal_keep_the_right_data(monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     monkeypatch.setattr(photo_analysis, "ready", lambda: True)

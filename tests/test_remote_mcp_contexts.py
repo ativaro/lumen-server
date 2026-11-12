@@ -158,7 +158,7 @@ def test_vault_context_selection_survives_renewal_and_revocation_stops(monkeypat
 def test_routine_worker_uses_native_tools_and_preserves_selected_source_and_findings(monkeypatch,tmp_path):
     import json
     from psycopg.types.json import Jsonb
-    from server import worker
+    from server import task_execution
     from server.findings import instruction
     from test_native_tools import rpc
     monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
@@ -179,8 +179,8 @@ def test_routine_worker_uses_native_tools_and_preserves_selected_source_and_find
         check();observed.append(True)
         return json.dumps(dict(summary='Synthetic routine completed',findings=[]))
     monkeypatch.setattr('server.engine.respond',answer)
-    monkeypatch.setattr(worker,'respond',lambda *args:pytest.fail('MCP routine used the old decision path'))
-    worker.execute(task['id'])
+    monkeypatch.setattr(task_execution,'respond',lambda *args:pytest.fail('MCP routine used the old decision path'))
+    task_execution.execute(task['id'])
     with connection() as db:
         result=db.execute('SELECT state,result,error FROM tasks WHERE id=%s',(task['id'],)).fetchone()
     assert observed and result['state']=='completed',result

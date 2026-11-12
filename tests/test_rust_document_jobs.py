@@ -1,5 +1,4 @@
 """Actual private native producer/worker, durable queue wire format and publication fences."""
-import json
 import sys
 from pathlib import Path
 from uuid import uuid4
@@ -8,18 +7,20 @@ import pytest
 from test_auth import account
 from server.db import connection
 from server.files import immutable_file
-from server.rust_tools import _run
 
 
-def native(kind, **arguments):
-    return _run('document_index', {'operation': {'kind': kind, **arguments}}, mode='document-index')
+def native(kind, file_id=None, offset=0):
+    import native_worker
+    if kind == 'enqueue':
+        return {'enqueued': native_worker.document_enqueue()}
+    return native_worker.document_prepare(file_id, offset)
 
 
 def queue_schema():
-    from server.worker import _dispatch_queue
+    from native_worker import apply_schema
     with connection() as db:
         if not db.execute("SELECT to_regclass('procrastinate_jobs') AS found").fetchone()['found']:
-            db.execute(_dispatch_queue.schema_manager.get_schema())
+            apply_schema(db)
 
 
 def test_native_queue_partial_index_replay_and_opt_out(isolated_database):
@@ -109,14 +110,10 @@ def test_native_index_publication_rechecks_actual_source_and_consent(isolated_da
         assert not db.execute('SELECT 1 FROM document_sections').fetchone()
 
 
-def test_native_document_cli_rejects_unsupported_input(isolated_database):
-    import os
+def test_native_document_step_rejects_unsupported_input(isolated_database):
     import subprocess
-    from fastapi import HTTPException
-    with pytest.raises(HTTPException) as rejected:
-        native('prepare', file_id=str(uuid4()), offset=-1)
-    assert rejected.value.status_code == 422
-    result = subprocess.run([os.environ['LUMEN_RUST_TOOL_BINARY'], 'document-index'],
-        input=json.dumps({'parent': os.getpid(), 'operation': {'kind': 'enqueue', 'sql': 'forbidden'}}),
-        capture_output=True, text=True, check=True)
-    assert json.loads(result.stdout)['status'] == 422
+    import native_worker
+    for step in ('document:' + str(uuid4()) + ':-1', 'document:not-a-file', 'documents:forbidden'):
+        result = subprocess.run([str(native_worker.binary()), 'worker', '--once', step],
+                                env=native_worker.environment(), capture_output=True, text=True, timeout=60)
+        assert result.returncode != 0 and result.stdout == ''

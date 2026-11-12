@@ -208,7 +208,7 @@ def update(args):
                 "api",
                 "python",
                 "-c",
-                'import server.worker; import server.engine; from server.db import connection; c=connection(); db=c.__enter__(); assert db.execute("SELECT 1 AS ok").fetchone()["ok"] == 1',
+                'import server.task_execution; import server.engine; from server.db import connection; c=connection(); db=c.__enter__(); assert db.execute("SELECT 1 AS ok").fetchone()["ok"] == 1',
             )
             dc(
                 destination,

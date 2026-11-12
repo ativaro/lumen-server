@@ -257,7 +257,7 @@ def test_worker_completion_without_project_event_changes_snapshot_and_fences_eff
     import json
     from test_projects import collection,create,save
     from server.code_block_sources import project_event
-    from server.worker import execute
+    from server.task_execution import execute
     client,user=account();project=collection(client);parent=create(client,project['id'],project['id'],'Goal');analysis=create(client,project['id'],parent['id'],'Analyze','analysis')
     response=save(client,project['id'],analysis,goal='Describe the provided project basis');assert response.status_code==200,response.text;analysis=response.json()
     response=client.post('/api/projects/'+project['id']+'/items/'+analysis['id']+'/runs',json={'revision':analysis['revision'],'request_id':str(uuid4())});assert response.status_code==200,response.text;task=response.json()
@@ -268,7 +268,7 @@ def test_worker_completion_without_project_event_changes_snapshot_and_fences_eff
     else:url,run,_=start(client,item);run=advance(client,url,run)
     with connection(user['id']) as db:before=project_event(db,project['id'])
     respond=lambda task,*args,**kwargs:json.dumps({'action':'answer','text':'Completed project result'}) if task.get('_service_schema') else 'Completed project result'
-    monkeypatch.setattr('server.worker.respond',respond)
+    monkeypatch.setattr('server.task_execution.respond',respond)
     monkeypatch.setattr('server.engine.respond',respond)
     execute(task['id']);assert client.get('/api/tasks/'+task['id']).json()['state']=='completed'
     with connection(user['id']) as db:assert project_event(db,project['id'])==before

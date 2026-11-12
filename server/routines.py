@@ -76,14 +76,6 @@ def quiet_until(r, now):
     return None
 
 
-def tick(now=None):
-    from .rust_tools import _run
-    arguments = {'operation': 'tick'}
-    if now is not None:
-        arguments['now'] = now.isoformat()
-    return _run('routines', arguments, mode='routine-jobs')['queued']
-
-
 def validate_sources(db, identities, *, destination=None):
     from .context import sources
     rows = sources(db, identities, destination=destination)

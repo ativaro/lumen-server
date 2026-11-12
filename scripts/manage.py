@@ -22,10 +22,10 @@ if local_engine.exists():
     os.environ.setdefault("LUMEN_OPENCODE_BIN", str(local_engine))
 command = sys.argv[1] if len(sys.argv) > 1 else "serve"
 if command == "worker":
-    import asyncio
-    from server.worker import main
-
-    asyncio.run(main())
+    # The native worker owns clock and queues; it starts this interpreter for model-task bodies.
+    binary = os.environ.get("LUMEN_RUST_TOOL_BINARY", str(ROOT / "rust/target/debug/lumen-backend"))
+    os.environ.setdefault("LUMEN_EXECUTOR_PYTHON", sys.executable)
+    os.execv(binary, [binary, "worker"])
 elif command == "migrate":
     from server.db import migrate
 

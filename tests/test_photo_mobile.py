@@ -5,9 +5,7 @@ import pytest
 from test_mobile_scopes import paired_mobile
 from test_photos import upload, configure, png
 from test_photo_formats import make_still
-from server.worker import execute
-
-
+from server.task_execution import execute
 def grants(owner, device, areas):
     path = f"/api/devices/{device}/data-access"
     response = owner.put(path, json={"areas": areas, "revision": owner.get(path).json()["revision"]})

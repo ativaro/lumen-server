@@ -103,7 +103,7 @@ def test_empty_project_stale_and_revoked_sources_and_original_selection(isolated
 
 
 def test_project_followup_accepts_only_live_references_and_keeps_unbound_copy(isolated_database,monkeypatch):
-    from server import worker
+    from server import task_execution
     client,user,p,note=setup();first=start(client,p).json()['task']
     with connection() as db:db.execute("UPDATE tasks SET state='completed',result='Done' WHERE id=%s",(first['id'],))
     ref=dict(id=note['id'],kind='note',revision=1,mode='copy')
@@ -116,21 +116,21 @@ def test_project_followup_accepts_only_live_references_and_keeps_unbound_copy(is
     assert reference.status_code==200,reference.text
     with connection() as db:db.execute('UPDATE documents SET ai_allowed=false WHERE id=%s',(note['id'],))
     def forbidden(*args,**kwargs):raise AssertionError('Revoked queued reference reached the model')
-    monkeypatch.setattr(worker,'respond',forbidden)
-    worker.execute(reference.json()['id'])
+    monkeypatch.setattr(task_execution,'respond',forbidden)
+    task_execution.execute(reference.json()['id'])
     saved=client.get('/api/tasks/'+reference.json()['id']).json()
     assert saved['state']=='failed'
 
 
 def test_reference_derived_answer_is_rechecked_before_followup_without_tool_receipts(isolated_database,monkeypatch):
-    from server import worker
+    from server import task_execution
     client,user,p,note=setup();first=start(client,p).json()['task'];calls=[]
     with connection() as db:db.execute("UPDATE tasks SET state='completed',result='Initial question' WHERE id=%s",(first['id'],))
     ref=dict(id=note['id'],kind='note',revision=1,mode='reference')
     child=client.post('/api/tasks',json=dict(prompt='Read the attached project source',parent_id=first['id'],attachments=[ref],idempotency_key=str(uuid4())))
     assert child.status_code==200,child.text
     monkeypatch.setattr('server.engine.respond',lambda task,context,*args:calls.append(context) or 'Measured value37 from the reference')
-    worker.execute(child.json()['id'])
+    task_execution.execute(child.json()['id'])
     assert client.get('/api/tasks/'+child.json()['id']).json()['state']=='completed'
     assert len(calls)==1 and note['id'] in calls[0] and 'Explicitly attached context' in calls[0]
     assert 'Measured value 37' not in calls[0]  # Project references are read through scoped tools, not embedded copies.
@@ -139,7 +139,7 @@ def test_reference_derived_answer_is_rechecked_before_followup_without_tool_rece
         db.execute('UPDATE documents SET ai_allowed=false WHERE id=%s',(note['id'],))
     next_turn=client.post('/api/tasks',json=dict(prompt='Use the previous answer',parent_id=child.json()['id'],idempotency_key=str(uuid4())))
     assert next_turn.status_code==200,next_turn.text
-    worker.execute(next_turn.json()['id'])
+    task_execution.execute(next_turn.json()['id'])
     assert client.get('/api/tasks/'+next_turn.json()['id']).json()['state']=='failed'
     assert len(calls)==1
     assert client.get('/api/tasks/'+child.json()['id']).json()['result']=='Measured value37 from the reference'
@@ -163,7 +163,7 @@ def test_project_changes_do_not_detach_conversations_or_expand_current_source_sn
 
 
 def test_reader_chat_does_not_gain_write_rights_and_membership_revoke_keeps_boundary(isolated_database,monkeypatch):
-    from server import worker,project_chat
+    from server import task_execution, project_chat
     owner,user,p,note=setup();reader,person=account();root='/api/project-collections/'+p['id']
     with connection() as db:db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'reader')",(p['id'],person['id']))
     response=start(reader,p);assert response.status_code==200,response.text
@@ -175,8 +175,8 @@ def test_reader_chat_does_not_gain_write_rights_and_membership_revoke_keeps_boun
     with connection() as db:db.execute('DELETE FROM project_collection_members WHERE project_id=%s AND user_id=%s',(p['id'],person['id']))
     assert project_chat.bound(task) is not None
     def forbidden(*args,**kwargs):raise AssertionError('Revoked project became a generic conversation')
-    monkeypatch.setattr(worker,'respond',forbidden)
-    worker.execute(first['id'])
+    monkeypatch.setattr(task_execution,'respond',forbidden)
+    task_execution.execute(first['id'])
     assert reader.get('/api/tasks/'+first['id']).json()['state']=='failed'
 
 
@@ -218,14 +218,14 @@ def test_read_receipts_reject_changed_or_removed_source_before_history_use(isola
 
 @pytest.mark.parametrize('question',['Welche Quellen sind verfügbar?','What is the measured value?','¿Qué información puedes usar?'])
 def test_worker_native_tools_keep_project_boundary_and_no_global_retrieval(isolated_database,monkeypatch,question):
-    from server import worker, engine
+    from server import task_execution, engine
     from test_native_tools import rpc
     client,user,p,note=setup();job=start(client,p,question).json()['task'];calls=[]
     def forbidden(*args,**kwargs):raise AssertionError('Global retrieval/native/learning escaped project scope')
     monkeypatch.setattr('server.memory_retrieval.memories',forbidden)
     monkeypatch.setattr('server.memory_retrieval.notes',forbidden)
     monkeypatch.setattr('server.memory_learner.learn',forbidden)
-    monkeypatch.setattr(worker,'respond',forbidden)
+    monkeypatch.setattr(task_execution,'respond',forbidden)
     monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS','true')
     def respond(task,context,check,progress):
         check();calls.append(context)
@@ -238,7 +238,7 @@ def test_worker_native_tools_keep_project_boundary_and_no_global_retrieval(isola
             assert not result.get('isError'),result
         return 'Project source: measured value 37'
     monkeypatch.setattr(engine,'respond',respond)
-    worker.execute(job['id'])
+    task_execution.execute(job['id'])
     saved=client.get('/api/tasks/'+job['id']).json()
     assert saved['state']=='completed',saved.get('error')
     assert len(calls)==1 and saved['result']=='Project source: measured value 37'
@@ -248,7 +248,7 @@ def test_worker_native_tools_keep_project_boundary_and_no_global_retrieval(isola
         db.execute('UPDATE documents SET ai_allowed=false WHERE id=%s',(note['id'],))
     second=client.post('/api/tasks',json=dict(prompt='Follow up',parent_id=job['id'],idempotency_key=str(uuid4())))
     assert second.status_code==200,second.text
-    worker.execute(second.json()['id'])
+    task_execution.execute(second.json()['id'])
     assert client.get('/api/tasks/'+second.json()['id']).json()['state']=='failed'
     assert len(calls)==1
 

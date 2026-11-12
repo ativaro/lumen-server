@@ -2,8 +2,8 @@
 from uuid import uuid4
 from test_auth import account
 from test_rust_api import rust_server as rust_server, auth
-from server import document_index as index
 from server.db import connection
+import native_worker
 from server.files import immutable_file
 
 
@@ -17,7 +17,7 @@ def test_native_document_search_status_folder_and_consent(rust_server):
     with connection() as db:
         db.execute('UPDATE files SET folder_id=%s WHERE id=%s', (folder['id'], second['id']))
     for row in (first, second, hidden):
-        index.prepare(row['id'])
+        native_worker.document_prepare(row['id'])
     prefix = '/api/drive/documents'
     for params in ({'query': 'ALPINE'}, {'query': 'ALPINE', 'folder': folder['id']}, {'query': 'ALPINE', 'folder': str(uuid4())}):
         response = rust_server.get(prefix+'/search', headers=auth(owner), params=params)
@@ -42,8 +42,8 @@ def test_native_document_retry_only_own_failed_and_budget_derivatives(rust_serve
     _, other = account()
     source = immutable_file(uuid4(), user['data_owner'], user, 'Retry.txt', b'Actual retry source')
     hidden = immutable_file(uuid4(), other['data_owner'], other, 'Hidden.txt', b'Another account source')
-    index.prepare(source['id'])
-    index.prepare(hidden['id'])
+    native_worker.document_prepare(source['id'])
+    native_worker.document_prepare(hidden['id'])
     with connection() as db:
         db.execute("UPDATE document_preparations SET state='budget',error_code='index_budget'")
     result = rust_server.post('/api/drive/documents/retry', headers=auth(owner))

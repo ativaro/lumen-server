@@ -4,7 +4,7 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
-from server import assistant_tools as tools, project_chat, worker
+from server import assistant_tools as tools, project_chat, task_execution
 from server.db import connection
 from test_auth import account
 from test_desktop_app_scopes import app_client
@@ -215,8 +215,8 @@ def test_selected_historical_followup_requires_current_device_drive_grant(isolat
         assert response.status_code == 200, response.text
         areas(owner, device, ['tasks', 'projects'])
         seen = []
-        monkeypatch.setattr(worker, 'respond', lambda *args: seen.append(args) or '{"action":"answer","text":"Must not run"}')
-        worker.execute(response.json()['id'])
+        monkeypatch.setattr(task_execution, 'respond', lambda *args: seen.append(args) or '{"action":"answer","text":"Must not run"}')
+        task_execution.execute(response.json()['id'])
         assert owner.get('/api/tasks/' + response.json()['id']).json()['state'] == 'failed'
         assert seen == []
     assert raw(task['id'])['result'] == citation

@@ -53,8 +53,7 @@ def test_mail_transform_is_real_job_without_tools_and_original_device_is_fenced(
 def test_analysis_uses_existing_worker_and_auto_opt_out_cancels_before_model(
     monkeypatch, tmp_path, isolated_database
 ):
-    from server.worker import execute
-
+    from server.task_execution import execute
     owner, user, cfg = setup(monkeypatch, tmp_path)
     monkeypatch.setattr(
         mail_transport,
@@ -79,7 +78,7 @@ def test_analysis_uses_existing_worker_and_auto_opt_out_cancels_before_model(
         calls.append(task["id"])
         return "A verified synthetic model result"
 
-    monkeypatch.setattr("server.worker.respond", respond)
+    monkeypatch.setattr("server.task_execution.respond", respond)
     path = "/api/inbox/messages/" + source["reference_id"] + "/analyses"
     job = owner.post(path, json={"operation_id": str(uuid4()), "purpose": "reply"}).json()
     execute(job["task_id"])

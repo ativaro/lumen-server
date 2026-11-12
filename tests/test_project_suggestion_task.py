@@ -3,12 +3,10 @@ from uuid import uuid4
 from test_auth import account
 from test_project_watch import setup_watch, due, output
 from server.db import connection
-from server.worker import execute
-
-
+from server.task_execution import execute
 def finding(monkeypatch):
     client, user, project, _, note, routine = setup_watch()
-    monkeypatch.setattr('server.worker.respond', lambda *args: output(note))
+    monkeypatch.setattr('server.task_execution.respond', lambda *args: output(note))
     task = due(routine)[0]
     execute(task['id'])
     suggestion = client.get(f'/api/projects/{project}/suggestions').json()[0]

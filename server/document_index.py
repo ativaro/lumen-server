@@ -72,18 +72,6 @@ def enabled(db, user_id):
     return row["enabled"] if row else True
 
 
-def prepare(identity, offset=0):
-    from .rust_tools import _run
-
-    return _run("document_index", dict(operation=dict(kind="prepare", file_id=str(identity), offset=offset)), mode="document-index")
-
-
-def enqueue():
-    from .rust_tools import _run
-
-    return _run("document_index", dict(operation=dict(kind="enqueue")), mode="document-index")
-
-
 router = APIRouter(prefix="/api/drive/documents")
 
 

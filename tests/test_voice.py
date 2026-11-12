@@ -5,7 +5,7 @@ import shutil
 from uuid import uuid4
 import wave
 import pytest
-from server import voice, worker
+from server import voice, task_execution
 from test_auth import account
 
 
@@ -61,8 +61,8 @@ def test_voice_task_ownership_replay_artifact_and_boundaries(monkeypatch, tmp_pa
         return sample()
 
     monkeypatch.setattr(voice, "render", render)
-    monkeypatch.setattr(worker, "respond", lambda *a: pytest.fail("TTS sent text to an LLM"))
-    worker.execute(identity)
+    monkeypatch.setattr(task_execution, "respond", lambda *a: pytest.fail("TTS sent text to an LLM"))
+    task_execution.execute(identity)
     task = a.get("/api/tasks/" + identity).json()
     assert task["state"] == "completed", task["error"]
     artifact = task["artifact_id"]
@@ -71,7 +71,7 @@ def test_voice_task_ownership_replay_artifact_and_boundaries(monkeypatch, tmp_pa
     assert a.get("/api/files").json() == []
     files = a.get("/api/media/library").json()
     assert len(files) == 1 and files[0]["mime"] == "audio/wav" and files[0]["name"].endswith(".wav")
-    worker.execute(identity)
+    task_execution.execute(identity)
     assert len(a.get("/api/media/library").json()) == 1
     assert a.get("/api/files/" + artifact).json()["purpose"] == "task_result"
     for text in ["日" * 225, "Hello " * 50, "Ein längerer Text. Noch ein Satz."]:
@@ -100,7 +100,7 @@ def test_real_offline_native_synthesis(monkeypatch, tmp_path):
         },
     )
     assert response.status_code == 200, response.text
-    worker.execute(response.json()["id"])
+    task_execution.execute(response.json()["id"])
     result = a.get("/api/tasks/" + response.json()["id"]).json()
     assert result["state"] == "completed", result["error"]
     raw = a.get("/api/files/" + result["artifact_id"] + "/content").content

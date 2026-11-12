@@ -5,6 +5,7 @@ import struct
 import zlib
 from uuid import uuid4
 import pytest
+import native_worker
 
 from test_auth import account
 
@@ -89,8 +90,7 @@ def test_photo_catalog_is_current_scoped_and_cursor_paginated(monkeypatch, tmp_p
 
 
 def test_photo_jobs_process_real_bytes_preserve_original_and_reuse_task_controls(monkeypatch, tmp_path):
-    from server.worker import execute
-
+    from server.task_execution import execute
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
     stranger, _ = account()
@@ -134,7 +134,7 @@ def test_photo_jobs_process_real_bytes_preserve_original_and_reuse_task_controls
 
 
 def test_photo_publication_is_fenced_and_rolls_back_objects(monkeypatch, tmp_path, isolated_database):
-    from server.worker import execute
+    from server.task_execution import execute
     from server.db import connection
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
@@ -178,7 +178,7 @@ def test_photo_processing_reads_encrypted_external_storage_and_fails_closed(
     monkeypatch,tmp_path,isolated_database,system_data
 ):
     import json
-    from server.worker import execute
+    from server.task_execution import execute
     from server.db import connection
 
     # NAS lives on the real secondary test volume; primary state is a tiny owned /tmp tree.
@@ -227,7 +227,7 @@ def test_photo_processing_reads_encrypted_external_storage_and_fails_closed(
 def test_running_photo_child_stops_on_cancel_and_timeout(monkeypatch, tmp_path):
     import concurrent.futures
     import time
-    from server.worker import execute
+    from server.task_execution import execute
     from server import photo_jobs
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
@@ -273,7 +273,7 @@ def test_running_photo_child_stops_on_cancel_and_timeout(monkeypatch, tmp_path):
 
 
 def test_photos_reject_readers_and_revalidate_original_before_publication(monkeypatch, tmp_path):
-    from server.worker import execute
+    from server.task_execution import execute
     from server import photo_jobs
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
@@ -302,7 +302,7 @@ def test_photos_reject_readers_and_revalidate_original_before_publication(monkey
 
 
 def test_cancelled_photo_job_cannot_publish_and_invalid_image_is_explicit(monkeypatch, tmp_path):
-    from server.worker import execute
+    from server.task_execution import execute
     from server import photo_jobs
     from server.db import connection
 
@@ -335,8 +335,6 @@ def test_cancelled_photo_job_cannot_publish_and_invalid_image_is_explicit(monkey
 def test_photo_queue_recovers_after_worker_death(monkeypatch, tmp_path, isolated_database, cancel_first):
     import os
     from pathlib import Path
-    import subprocess
-    import sys
     import time
     from server.db import connection
 
@@ -360,9 +358,7 @@ def test_photo_queue_recovers_after_worker_death(monkeypatch, tmp_path, isolated
         raise AssertionError("Worker condition timed out; see worker.log in the test directory")
 
     with (tmp_path / "worker.log").open("w") as log:
-        worker = subprocess.Popen(
-            [sys.executable, "-m", "server.worker"], env=environment, stdout=log, stderr=log
-        )
+        worker = native_worker.spawn(environment, stdout=log, stderr=log)
         try:
             task = start(owner, photo).json()
 
@@ -418,9 +414,7 @@ def test_photo_queue_recovers_after_worker_death(monkeypatch, tmp_path, isolated
                     "UPDATE tasks SET lease_until=now()-interval '1 second' WHERE id=%s", (task["id"],)
                 )
             environment["LUMEN_PHOTO_BIN"] = real_binary
-            worker = subprocess.Popen(
-                [sys.executable, "-m", "server.worker"], env=environment, stdout=log, stderr=log
-            )
+            worker = native_worker.spawn(environment, stdout=log, stderr=log)
             expected = "cancelled" if cancel_first else "interrupted"
             wait_for(lambda: owner.get("/api/tasks/" + task["id"]).json()["state"] == expected)
             wait_for(lambda: not list((tmp_path / "data/photo-jobs").glob("*")))
@@ -443,7 +437,7 @@ def test_photo_queue_recovers_after_worker_death(monkeypatch, tmp_path, isolated
 def test_changed_preview_bytes_publish_matching_hash_without_leaking_quota(monkeypatch, tmp_path):
     import hashlib
     from server import photo_jobs
-    from server.worker import execute
+    from server.task_execution import execute
     from server.db import connection
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))

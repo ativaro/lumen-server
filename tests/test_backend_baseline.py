@@ -170,10 +170,12 @@ def test_real_http_backend_baseline(phase):
             command += ["-v", str(ROOT / "server") + ":/app/server:ro"]
         if rust and phase == "reader":
             command += ["--tmpfs", "/reader-scratch:rw,size=768m,mode=1777"]
-        command += [rust_image, "api"] if rust else ["--entrypoint", "python", IMAGE] + (
-            ["-m", "uvicorn", "server.app:app", "--host", "127.0.0.1", "--port", str(port), "--no-access-log"]
+        command += [rust_image, "api"] if rust else (
+            ["--entrypoint", "python", IMAGE, "-m", "uvicorn", "server.app:app", "--host", "127.0.0.1",
+             "--port", str(port), "--no-access-log"]
             if role == "api"
-            else ["-m", "server.worker"]
+            # worker: the native worker owns the queues and starts its Python body bridge.
+            else ["--entrypoint", "/usr/local/bin/lumen-backend", IMAGE, "worker"]
         )
         containers.add(target)
         subprocess.run(command, check=True, stdout=subprocess.DEVNULL, timeout=30)

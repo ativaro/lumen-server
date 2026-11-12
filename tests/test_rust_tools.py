@@ -184,8 +184,7 @@ def test_device_revocation_and_no_fallback(native, monkeypatch):
 
 
 def test_real_worker_uses_native_search(native, monkeypatch):
-    from server import worker
-
+    from server import task_execution
     client, user = account()
     source = create(user, "Native-worker.txt")
     monkeypatch.setenv("LUMEN_RUST_TOOL_BINARY", str(native))
@@ -196,13 +195,13 @@ def test_real_worker_uses_native_search(native, monkeypatch):
             dict(action="answer", text="Synthetic search completed"),
         ]
     )
-    monkeypatch.setattr(worker, "respond", lambda *_: json.dumps(next(choices)))
+    monkeypatch.setattr(task_execution, "respond", lambda *_: json.dumps(next(choices)))
     response = client.post(
         "/api/tasks", json=dict(prompt="Find the synthetic file", idempotency_key=str(uuid4()))
     )
     response.raise_for_status()
     task = response.json()
-    worker.execute(task["id"])
+    task_execution.execute(task["id"])
     actual = client.get("/api/tasks/" + task["id"]).json()
     assert actual["state"] == "completed", actual
     with connection(user["id"]) as db:

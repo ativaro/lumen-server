@@ -114,7 +114,7 @@ def test_signed_agent_tool_route_is_exact_and_keeps_the_calling_device():
 
 
 def test_proposals_are_owned_replay_safe_and_revision_bound(monkeypatch):
-    from server.worker import execute
+    from server.task_execution import execute
     from code_proposal_oracle import prompt
     owner, user = account()
     stranger, _ = account()
@@ -124,7 +124,7 @@ def test_proposals_are_owned_replay_safe_and_revision_bound(monkeypatch):
     assert owner.post("/api/code-library/block-proposal", json=body).json()["id"] == task["id"]
     assert owner.post("/api/code-library/block-proposal", json={**body, "request": "Anders"}).status_code == 409
     assert owner.get("/api/code-library/block-proposal/" + task["id"]).status_code == 409
-    monkeypatch.setattr("server.worker.respond", lambda *args, **kwargs: json.dumps(flow()))
+    monkeypatch.setattr("server.task_execution.respond", lambda *args, **kwargs: json.dumps(flow()))
     execute(task["id"])
     draft = owner.get("/api/code-library/block-proposal/" + task["id"])
     assert draft.status_code == 200 and draft.json()["version"] == 3, draft.text

@@ -7,7 +7,7 @@ import pytest
 from test_photos import png, configure
 from test_auth import account
 from server.db import connection
-from server.worker import execute
+from server.task_execution import execute
 from server import photo_import
 
 

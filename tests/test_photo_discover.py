@@ -6,7 +6,7 @@ import pytest
 from test_auth import account
 from test_photos import upload
 from server.db import connection
-from server.worker import execute
+from server.task_execution import execute
 from server import photo_analysis
 
 

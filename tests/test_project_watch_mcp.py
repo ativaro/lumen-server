@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 from server import project_watch_mcp as watch, service_access as broker
 from server.db import connection
-from server.worker import execute
+from server.task_execution import execute
 from test_auth import account
 from test_projects import save as save_project
 from test_project_watch import controlled_watch_model, due
@@ -44,7 +44,7 @@ def test_selected_mcp_read_changes_and_revocation(monkeypatch, peer, rust_server
     response=rust_server.put('/api/projects/'+project+'/watch',headers=auth(client),json=dict(revision=0,project_revision=root['revision'],enabled=True,source_ids=[selector],quiet_start=0,quiet_end=0))
     assert response.status_code==200,response.text
     routine=response.json()
-    monkeypatch.setattr('server.worker.respond',controlled_watch_model(lambda *a:json.dumps(dict(summary='Nichts zu tun',findings=[])), attention='Der aktuelle Zustand weicht vom Sollwert ab.'))
+    monkeypatch.setattr('server.task_execution.respond',controlled_watch_model(lambda *a:json.dumps(dict(summary='Nichts zu tun',findings=[])), attention='Der aktuelle Zustand weicht vom Sollwert ab.'))
     task=due(routine)[0]
     execute(task['id'])
     assert client.get('/api/tasks/'+str(task['id'])).json()['state']=='completed'
@@ -54,7 +54,7 @@ def test_selected_mcp_read_changes_and_revocation(monkeypatch, peer, rust_server
         check()
         source=next(s for s in json.loads(context)['sources'] if s['kind']=='mcp')
         return json.dumps(dict(summary='Abweichung',findings=[dict(key=source['anchor_id']+':status',title='Abweichung',detail='Sollwert prüfen.',next_step='Quelle ansehen.',evidence=[dict(kind='mcp',id=source['id'],revision=source['revision'],quote='abweichend')])]))
-    monkeypatch.setattr('server.worker.respond',controlled_watch_model(answer, attention='Der aktuelle Zustand weicht vom Sollwert ab.'))
+    monkeypatch.setattr('server.task_execution.respond',controlled_watch_model(answer, attention='Der aktuelle Zustand weicht vom Sollwert ab.'))
     task=due(routine)[0]
     execute(task['id'])
     assert client.get('/api/tasks/'+str(task['id'])).json()['state']=='completed'
@@ -109,7 +109,7 @@ def test_revoke_while_model_runs_blocks_publication(monkeypatch, peer, rust_serv
         client.delete('/api/services/'+saved['id']).raise_for_status()
         check()
         raise AssertionError('Revoked source remained accessible')
-    monkeypatch.setattr('server.worker.respond',answer)
+    monkeypatch.setattr('server.task_execution.respond',answer)
     task=due(response.json())[0]
     execute(task['id'])
     assert client.get('/api/tasks/'+str(task['id'])).json()['state']=='failed'

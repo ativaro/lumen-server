@@ -4,7 +4,7 @@ import json
 from uuid import uuid4
 import httpx
 import pytest
-from server import assistant_tools as tools, engine, worker
+from server import assistant_tools as tools, engine, task_execution
 from server.db import connection
 from test_auth import account
 from test_project_chat import setup, start
@@ -107,7 +107,7 @@ def test_project_runner_transmits_schema_and_recovers_from_actual_validation_fai
         "AsyncClient",
         lambda **kwargs: async_client_type(transport=httpx.MockTransport(handle), **kwargs),
     )
-    worker.execute(job["id"])
+    task_execution.execute(job["id"])
     saved = client.get("/api/tasks/" + job["id"]).json()
     assert saved["state"] == "completed", saved.get("error")
     assert saved["result"] == "Project source: measured value 37" and len(requests) == 4

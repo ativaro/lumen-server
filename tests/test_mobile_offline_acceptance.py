@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from server import worker
+from server import task_execution
 from server.db import connection
 from test_auth import account
 from test_code_block_v3 import node, plan
@@ -247,8 +247,8 @@ def test_mobile_cancel_after_reopen_cannot_execute_waiting_work(mobile_case, mon
     cancelled = advance(mobile, url, saved, 'cancel')
     assert cancelled['state'] == 'cancelled'
     if task_id:
-        monkeypatch.setattr(worker, 'respond', lambda *args, **kwargs: pytest.fail('Cancelled work reached model'))
-        worker.execute(UUID(task_id))
+        monkeypatch.setattr(task_execution, 'respond', lambda *args, **kwargs: pytest.fail('Cancelled work reached model'))
+        task_execution.execute(UUID(task_id))
         with connection(user['id']) as db:
             task = db.execute('SELECT state,result FROM tasks WHERE id=%s', (task_id,)).fetchone()
             assert task['state'] == 'cancelled' and not task['result']
@@ -379,8 +379,8 @@ def test_mobile_project_origin_rechecks_grants_and_sources_before_worker(mobile_
     assert response.status_code in (403, 409), response.text
     with connection() as db:
         assert db.execute('SELECT state FROM tasks WHERE id=%s', (child,)).fetchone()['state'] == 'queued'
-    monkeypatch.setattr(worker, 'respond', lambda *args, **kwargs: pytest.fail('Revoked project action reached model'))
-    worker.execute(UUID(child))
+    monkeypatch.setattr(task_execution, 'respond', lambda *args, **kwargs: pytest.fail('Revoked project action reached model'))
+    task_execution.execute(UUID(child))
     with connection() as db:
         current = db.execute('SELECT state,result FROM tasks WHERE id=%s', (child,)).fetchone()
         assert current['state'] in ('failed', 'cancelled') and not current['result']

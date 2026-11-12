@@ -1,7 +1,5 @@
-//! Fixed private worker operation; no HTTP or model-callable scheduling endpoint.
+//! Automatic Photos scheduling for the native worker clock; no HTTP or model-callable endpoint.
 use crate::{access::Database, api::ApiError, photo_catalog::ELIGIBLE};
-use serde::Deserialize;
-use std::io::{Read, Write};
 
 pub(crate) const HISTORY: &str = "LEFT JOIN LATERAL (SELECT t.*, (SELECT count(*) FROM tasks retry WHERE retry.media_file=f.id AND retry.kind='photo_analyze' AND retry.photo_background AND retry.state IN ('failed','interrupted') AND retry.created>coalesce((SELECT max(manual.created) FROM tasks manual WHERE manual.media_file=f.id AND manual.kind='photo_analyze' AND NOT manual.photo_background),'-infinity')) AS attempts FROM tasks t WHERE t.media_file=f.id AND t.kind='photo_analyze' ORDER BY t.created DESC,t.id DESC LIMIT 1) analysis_task ON true";
 pub(crate) const ANALYSIS_STATE: &str = "CASE WHEN NOT library.auto_analysis THEN 'disabled' WHEN analysis_task.state IN ('paused','pause_requested') THEN 'paused' WHEN analysis_task.state='cancelled' THEN 'cancelled' WHEN analysis_task.state IN ('queued','running') THEN analysis_task.state WHEN analysis_task.state IN ('failed','interrupted') AND analysis_task.attempts>=3 THEN 'failed' WHEN analysis_task.state IN ('failed','interrupted') AND analysis_task.updated+interval '1 minute'*power(2,greatest(0,analysis_task.attempts-1))>now() THEN 'retry_waiting' ELSE 'pending' END";
@@ -12,14 +10,7 @@ pub(crate) fn candidates_sql() -> String {
     )
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Capabilities {
-    previews_ready: bool,
-    analysis_ready: bool,
-}
-
-async fn produce(db: &Database, analysis: bool) -> Result<bool, ApiError> {
+pub(crate) async fn produce(db: &Database, analysis: bool) -> Result<bool, ApiError> {
     let Some(permit) = db.photo_schedule(analysis).await? else {
         return Ok(false);
     };
@@ -32,35 +23,4 @@ async fn produce(db: &Database, analysis: bool) -> Result<bool, ApiError> {
         }
     }
     Ok(created)
-}
-
-pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let mut input = Vec::new();
-    std::io::stdin().take(1025).read_to_end(&mut input)?;
-    if input.len() > 1024 {
-        return Err("Invalid photo scheduler input".into());
-    }
-    let caps: Capabilities =
-        serde_json::from_slice(&input).map_err(|_| "Invalid photo scheduler input")?;
-    let enabled = std::env::var_os("LUMEN_PHOTO_PREVIEWS").is_none_or(|v| v == "true");
-    let created = if !enabled || !caps.previews_ready {
-        false
-    } else {
-        let url = std::env::var("LUMEN_DATABASE_URL")
-            .map_err(|_| "Photo scheduler database is required")?;
-        let origin =
-            std::env::var("LUMEN_ORIGIN").map_err(|_| "Photo scheduler origin is required")?;
-        let db = Database::connect(&url, &origin)
-            .await
-            .map_err(|_| "Photo scheduler database unavailable")?;
-        let result = produce(&db, caps.analysis_ready).await;
-        db.close().await;
-        result.map_err(|_| "Photo scheduler failed")?
-    };
-    writeln!(
-        std::io::stdout(),
-        "{}",
-        serde_json::json!({"created":created})
-    )?;
-    Ok(())
 }

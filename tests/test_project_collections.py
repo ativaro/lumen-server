@@ -228,7 +228,7 @@ def test_paired_mcp_uses_same_collections_and_source_grants(monkeypatch, tmp_pat
 
 def test_long_project_notes_keep_structured_tool_results(monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "true")
-    from server import worker
+    from server import task_execution
     from server.db import connection
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
@@ -243,7 +243,7 @@ def test_long_project_notes_keep_structured_tool_results(monkeypatch, tmp_path):
         assert response.status_code==200 and not response.json()['result'].get('isError'),response.text
         return 'Read'
     monkeypatch.setattr('server.engine.respond',respond)
-    worker.execute(job["id"])
+    task_execution.execute(job["id"])
     with connection(user["id"]) as db:
         result = db.execute("SELECT result FROM assistant_tool_calls WHERE task_id=%s", (job["id"],)).fetchone()
     assert result["result"]["project"]["notes"] == notes

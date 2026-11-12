@@ -5,7 +5,6 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from psycopg.types.json import Jsonb
-from procrastinate.exceptions import AlreadyEnqueued
 
 from .auth import current_user
 from .db import connection
@@ -287,31 +286,3 @@ def tick(identity, user):
                     "UPDATE inbox_sync_state SET last_error=%s,next_due=%s,revision=revision+1 WHERE account_id=%s",
                     (detail, now + timedelta(minutes=1), identity),
                 )
-
-
-def native(operation, account=None):
-    import os
-    from .rust_tools import _run
-    return _run('inbox-sync', dict(parent=os.getpid(), operation=operation, account=str(account) if account else None), mode='inbox-sync')
-
-
-def process():
-    native('process')
-
-
-def enqueue(db, app):
-    due = native('enqueue')
-    if (
-        not due
-        or db.execute(
-            "SELECT 1 FROM procrastinate_jobs WHERE task_name='lumen.inbox.sync' AND status IN ('todo','doing')"
-        ).fetchone()
-    ):
-        return
-    try:
-        with db.transaction():
-            app.configure_task(
-                "lumen.inbox.sync", connection=db, queue="inbox-sync", queueing_lock="lumen-inbox-sync"
-            ).defer()
-    except AlreadyEnqueued:
-        pass

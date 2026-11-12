@@ -5,9 +5,11 @@ import time
 import pytest
 from datetime import datetime, timedelta, timezone
 
-from server import worker
+from server import task_execution
+
+import native_worker
 from server.db import connection
-from server.routines import tick
+from native_worker import routine_tick as tick
 from test_project_watch_calendar import fixture
 
 
@@ -25,8 +27,8 @@ def test_one_hundred_unchanged_ticks_do_not_create_model_jobs(isolated_database,
     def answer(*args):
         calls.append(True)
         return result
-    monkeypatch.setattr(worker, 'respond', answer)
-    worker.execute(due(routine)[0]['id'])
+    monkeypatch.setattr(task_execution, 'respond', answer)
+    task_execution.execute(due(routine)[0]['id'])
     # Force each tick due, including external probes, instead of skipping future next_run.
     for _ in range(100):
         assert len(due(routine)) == 1
@@ -48,17 +50,17 @@ def test_unchanged_sources_recover_after_failed_or_interrupted_check(isolated_da
     if interrupted:
         with connection() as db:
             db.execute("UPDATE tasks SET state='running',lease_until=now()-interval '1 second' WHERE id=%s", (first['id'],))
-            worker.recover_expired(db)
+            native_worker.recover_expired(db)
     else:
         def fail(*args):
             raise RuntimeError('Vorübergehend nicht erreichbar.')
-        monkeypatch.setattr(worker, 'respond', fail)
-        worker.execute(first['id'])
+        monkeypatch.setattr(task_execution, 'respond', fail)
+        task_execution.execute(first['id'])
     retry = due(routine)
     assert len(retry) == 2
     assert retry[0]['id'] != first['id'] and retry[0]['state'] == 'queued'
-    monkeypatch.setattr(worker, 'respond', lambda *args: answer)
-    worker.execute(retry[0]['id'])
+    monkeypatch.setattr(task_execution, 'respond', lambda *args: answer)
+    task_execution.execute(retry[0]['id'])
     assert client.get('/api/tasks/' + str(retry[0]['id'])).json()['state'] == 'completed'
     assert len(due(routine)) == 2
 
@@ -69,11 +71,11 @@ def test_retries_stop_after_three_attempts_for_unchanged_sources(isolated_databa
     client, _, project, _, note, routine = setup_watch()
     def fail(*args):
         raise RuntimeError('Vorübergehend nicht erreichbar.')
-    monkeypatch.setattr(worker, 'respond', fail)
+    monkeypatch.setattr(task_execution, 'respond', fail)
     for attempt in range(3):
         tasks = due(routine)
         assert len(tasks) == attempt + 1
-        worker.execute(tasks[0]['id'])
+        task_execution.execute(tasks[0]['id'])
         notices = client.get('/api/notifications/feed?view=attention').json()['items']
         assert len(notices) == 1
         if attempt == 0:
@@ -86,8 +88,8 @@ def test_retries_stop_after_three_attempts_for_unchanged_sources(isolated_databa
     # A changed source starts a fresh check and clears the old problem only after success.
     from test_project_watch import output
     note = client.patch('/api/documents/' + note['id'], json={**note, 'body':'Neue bestätigte Lieferung am 23. Oktober.'}).json()
-    monkeypatch.setattr(worker, 'respond', lambda *args: output(note))
-    worker.execute(due(routine)[0]['id'])
+    monkeypatch.setattr(task_execution, 'respond', lambda *args: output(note))
+    task_execution.execute(due(routine)[0]['id'])
     assert client.get('/api/notifications/' + str(first['id'])).json()['resolved']
     assert not client.get('/api/projects/' + project + '/watch').json()['routine']['project_error']
 
@@ -97,20 +99,20 @@ def test_failed_timed_review_retries_without_losing_review_identity(isolated_dat
     from test_project_watch import setup_watch, due, output
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     client, _, _, _, note, routine = setup_watch()
-    monkeypatch.setattr(worker, 'respond', lambda *args: output(note))
-    worker.execute(due(routine)[0]['id'])
+    monkeypatch.setattr(task_execution, 'respond', lambda *args: output(note))
+    task_execution.execute(due(routine)[0]['id'])
     review = datetime.now(timezone.utc) - timedelta(seconds=1)
     with connection() as db:
         db.execute('UPDATE routines SET next_review_at=%s WHERE id=%s', (review, routine['id']))
     timed = due(routine)[0]
     def fail(*args):
         raise RuntimeError('Vorübergehend nicht erreichbar.')
-    monkeypatch.setattr(worker, 'respond', fail)
-    worker.execute(timed['id'])
+    monkeypatch.setattr(task_execution, 'respond', fail)
+    task_execution.execute(timed['id'])
     retry = due(routine)[0]
     assert retry['id'] != timed['id'] and retry['watch_review_at'] == timed['watch_review_at']
-    monkeypatch.setattr(worker, 'respond', lambda *args: json.dumps(dict(summary='Keine Handlung nötig.', findings=[])))
-    worker.execute(retry['id'])
+    monkeypatch.setattr(task_execution, 'respond', lambda *args: json.dumps(dict(summary='Keine Handlung nötig.', findings=[])))
+    task_execution.execute(retry['id'])
     assert client.get('/api/tasks/' + str(retry['id'])).json()['state'] == 'completed'
     assert len(due(routine)) == 3
 
@@ -123,8 +125,8 @@ def test_failed_check_cannot_retry_after_source_permission_is_revoked(isolated_d
     def fail(*args):
         calls.append(True)
         raise RuntimeError('Vorübergehend nicht erreichbar.')
-    monkeypatch.setattr(worker, 'respond', fail)
-    worker.execute(due(routine)[0]['id'])
+    monkeypatch.setattr(task_execution, 'respond', fail)
+    task_execution.execute(due(routine)[0]['id'])
     client.patch('/api/documents/' + note['id'], json={**note, 'ai_allowed':False}).raise_for_status()
     assert len(due(routine)) == 1 and calls == [True]
     assert not client.get('/api/projects/' + project + '/watch').json()['routine']['enabled']
@@ -169,8 +171,8 @@ def test_model_review_time_wakes_unchanged_sources_once(isolated_database, monke
     client,user,project,_,note,routine=setup_watch()
     review=datetime.now(timezone.utc)+timedelta(hours=2)
     value=json.loads(output(note));value['next_review_at']=review.isoformat()
-    monkeypatch.setattr(worker,'respond',lambda *args:json.dumps(value))
-    first=due(routine)[0];worker.execute(first['id'])
+    monkeypatch.setattr(task_execution,'respond',lambda *args:json.dumps(value))
+    first=due(routine)[0];task_execution.execute(first['id'])
     with connection() as db:
         row=db.execute('SELECT * FROM routines WHERE id=%s',(routine['id'],)).fetchone()
         assert row['next_review_at']==review
@@ -194,8 +196,8 @@ def test_review_time_obeys_quiet_hours_and_source_revocation(isolated_database, 
     from test_project_watch import setup_watch, due, output
     monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
     client,user,project,_,note,routine=setup_watch()
-    monkeypatch.setattr(worker,'respond',lambda *args:output(note))
-    first=due(routine)[0];worker.execute(first['id'])
+    monkeypatch.setattr(task_execution,'respond',lambda *args:output(note))
+    first=due(routine)[0];task_execution.execute(first['id'])
     now=datetime.now(timezone.utc).replace(hour=2)
     with connection() as db:
         db.execute("UPDATE routines SET next_review_at=%s,next_run=%s,timezone='UTC',quiet_start=22,quiet_end=7 WHERE id=%s",(now-timedelta(minutes=1),now-timedelta(minutes=1),routine['id']))

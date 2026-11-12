@@ -49,7 +49,7 @@ def test_missing_process_cannot_be_success(monkeypatch):
 
 
 def test_expired_turn_blocks_queued_followups_until_explicit_continuation(isolated_database,monkeypatch):
-    from server.worker import recover_expired
+    from native_worker import recover_expired
     from server import photo_jobs
     monkeypatch.setattr(photo_jobs,'cleanup_finished',lambda db:None)
     client,user,entry,base=prepared(monkeypatch)

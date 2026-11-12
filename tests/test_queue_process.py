@@ -1,16 +1,16 @@
-"""Real Procrastinate process: SIGKILL, restart, duplicate delivery and periodic dispatch."""
+"""Real native worker process: SIGKILL, restart, duplicate delivery and periodic dispatch."""
 
 from rust_tool_fixture import native_routines as native_routines, drive_tools as drive_tools
 from test_rust_api import rust_server as rust_server
 import os
 from pathlib import Path
 import subprocess
-import sys
 import time
 from uuid import uuid4
 from threading import Event
 from test_auth import account
 from server.db import connection
+import native_worker
 
 
 def wait_for(check, seconds=15):
@@ -32,24 +32,19 @@ def test_real_queue_crash_restart_periodic_and_duplicate(isolated_database, tmp_
     assert response.status_code == 200, response.text
     task = response.json()
     marker = tmp_path / "calls"
-    code = """import asyncio,sys,time
+    code = """import sys,time
 from pathlib import Path
-from server import worker
+from server import task_execution
 def respond(task,context,check,progress):
  with Path(sys.argv[1]).open('a') as f: f.write(task['id'].__str__()+'\\n')
  while True: time.sleep(1)
-worker.respond=respond
-asyncio.run(worker.main())
+task_execution.respond=respond
+task_execution.serve()
 """
 
     def start():
-        return subprocess.Popen(
-            [sys.executable, "-c", code, str(marker)],
-            cwd=Path(__file__).parents[1],
-            env=os.environ.copy(),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        return native_worker.spawn_bridge(tmp_path, code, marker, stdout=subprocess.DEVNULL,
+                                          stderr=subprocess.DEVNULL)
 
     request.getfixturevalue("rust_server")
     worker = start()
@@ -119,14 +114,10 @@ asyncio.run(worker.main())
             ).fetchall()
             assert len(rows) == 1 and rows[0]["artifact_id"]
             db.execute("UPDATE outbox SET queued=false WHERE task_id=%s", (rows[0]["id"],))
-        redeliver = "from server.worker import queue,execute; import sys\nwith queue.open(): execute.defer(task_id=sys.argv[1])"
+        # Duplicate delivery of finished generations is fenced by the body, not by the queue.
         for identity in (task["id"], str(rows[0]["id"])):
-            subprocess.run(
-                [sys.executable, "-c", redeliver, identity],
-                env=os.environ.copy(),
-                check=True,
-                capture_output=True,
-            )
+            with connection() as db:
+                native_worker.defer(db, "lumen.execute", {"task_id": identity})
         time.sleep(2.5)
         with connection() as db:
             assert db.execute("SELECT count(*) AS n FROM files").fetchone()["n"] == 2
@@ -141,13 +132,11 @@ def test_presence_load_keeps_interactive_queue_responsive(isolated_database, tmp
     """Real queue/process, deterministic model time; fixed source delay, no live provider."""
     import json, statistics, hashlib
     from datetime import datetime, timedelta, timezone
-    from server import worker, routines
     monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS','false')
     monkeypatch.setenv('LUMEN_DATA',str(tmp_path/'data'))
     monkeypatch.setenv('LUMEN_JOB_CONCURRENCY','1')
     with connection() as db:
-        if not db.execute("SELECT to_regclass('procrastinate_jobs') AS found").fetchone()['found']:
-            db.execute(worker.queue.schema_manager.get_schema())
+        native_worker.apply_schema(db)
     client,user=account()
     note=client.post('/api/documents',json={'title':'Controlled source','body':'Unchanged source.','ai_allowed':True}).json()
     goals=[]
@@ -159,20 +148,20 @@ def test_presence_load_keeps_interactive_queue_responsive(isolated_database, tmp
     with connection() as db:
         db.execute("UPDATE routines SET next_run=now()+interval '1 day' WHERE user_id=%s",(user['id'],))
     marker=tmp_path/'model-starts.jsonl';slow=tmp_path/'slow-source'
-    code='''import asyncio,json,sys,time
+    code='''import json,sys,time
 from pathlib import Path
-from server import worker
+from server import task_execution as worker
 marker=Path(sys.argv[1])
 def respond(task,*args):
  with marker.open('a') as f:f.write(json.dumps({'task_id':str(task['id']),'time':time.monotonic(),'background':bool(task.get('watch_snapshot'))})+'\\n')
  time.sleep(.05)
  return '{"summary":"Keine Änderung.","findings":[]}' if task.get('watch_snapshot') else (json.dumps({'action':'answer','text':'Alles bereit.'}) if task.get('_service_protocol') else 'Alles bereit.')
 worker.respond=respond
-asyncio.run(worker.main())
+worker.serve()
 '''
     request.getfixturevalue("rust_server")
     log=(tmp_path/'worker.log').open('w')
-    process=subprocess.Popen([sys.executable,'-c',code,str(marker),str(slow),goals[0]['id']],cwd=Path(__file__).parents[1],env=os.environ.copy(),stdout=log,stderr=log)
+    process=native_worker.spawn_bridge(tmp_path,code,marker,slow,goals[0]['id'],stdout=log,stderr=log)
     samples={};duplicate_ticks=0
     from concurrent.futures import ThreadPoolExecutor
     source_pool=ThreadPoolExecutor(max_workers=1)
@@ -228,11 +217,11 @@ asyncio.run(worker.main())
             deadline=time.monotonic()+20
             row=None
             while time.monotonic()<deadline:
-                worker._dispatch_pending()
+                native_worker.dispatch()
                 if loaded and duplicate_ticks<100:
                     with connection() as db:
                         db.execute('UPDATE routines SET next_run=now() WHERE id=ANY(%s::uuid[])',([g['id'] for g in goals[:5]],))
-                    routines.tick();duplicate_ticks+=1
+                    native_worker.routine_tick();duplicate_ticks+=1
                 rows=[json.loads(line) for line in marker.read_text().splitlines()] if marker.exists() else []
                 row=next((r for r in rows if r['task_id']==task['id']),None)
                 if row:break
@@ -253,7 +242,7 @@ asyncio.run(worker.main())
             db.execute('UPDATE routines SET next_run=now() WHERE id=ANY(%s::uuid[])',([g['id'] for g in goals[:5]],))
         delayed=source_pool.submit(slow_source)
         assert source_ready.wait(5)
-        routines.tick()
+        native_worker.routine_tick()
         wait_for(slow.exists,15)
         start_browser('loaded')
         samples['loaded']=measure(30,True)
@@ -262,7 +251,7 @@ asyncio.run(worker.main())
         while duplicate_ticks<100:
             with connection() as db:
                 db.execute('UPDATE routines SET next_run=now() WHERE id=ANY(%s::uuid[])',([g['id'] for g in goals[:5]],))
-            routines.tick();duplicate_ticks+=1
+            native_worker.routine_tick();duplicate_ticks+=1
         wait_for(lambda:sum(json.loads(line)['background'] for line in marker.read_text().splitlines())==5,30)
         with connection() as db:
             assert db.execute('SELECT count(*) n FROM tasks WHERE routine_id=ANY(%s::uuid[])',([g['id'] for g in goals],)).fetchone()['n']==5
@@ -303,9 +292,9 @@ def test_observation_worker_restart_after_preparation_delivers_once(isolated_dat
     marker = tmp_path / 'note-committed'
     # Crash after the note commit but before the evaluation and notification commit.
     code = """
-import asyncio, json, sys, time
+import json, sys, time
 from pathlib import Path
-from server import worker
+from server import task_execution as worker
 marker = Path(sys.argv[1])
 def respond(task, context, check, progress):
     check()
@@ -320,11 +309,11 @@ def respond(task, context, check, progress):
     return json.dumps({'action':'tool','tool':'lumen_notes_create','arguments':{
         'title':'Vorbereitung vor Neustart','body':'Liefertermin prüfen.','collection':'Vorbereitungen'}})
 worker.respond = respond
-asyncio.run(worker.main())
+worker.serve()
 """
     def start(phase):
-        return subprocess.Popen([sys.executable, '-c', code, str(marker), phase, output(note)],
-            cwd=Path(__file__).parents[1], env=os.environ.copy(), stdout=subprocess.DEVNULL, stderr=log)
+        return native_worker.spawn_bridge(tmp_path, code, marker, phase, output(note),
+                                          stdout=subprocess.DEVNULL, stderr=log)
 
     with (tmp_path/'worker.log').open('w') as log:
         process = start('prepare')

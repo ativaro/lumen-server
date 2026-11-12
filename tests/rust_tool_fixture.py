@@ -39,10 +39,9 @@ def native_routines(isolated_database, drive_tools, monkeypatch, request):
     for name in ("peer", "imap_server"):
         if name in request.fixturenames:
             request.getfixturevalue(name)
-    from server.worker import _dispatch_queue
+    from native_worker import apply_schema
     with connection() as db:
-        if not db.execute("SELECT to_regclass('procrastinate_jobs') present").fetchone()["present"]:
-            db.execute(_dispatch_queue.schema_manager.get_schema())
+        apply_schema(db)
     original = rust_tools._run
     lock = Lock()
     started = False
@@ -59,7 +58,7 @@ def native_routines(isolated_database, drive_tools, monkeypatch, request):
 
 def finish_routine_jobs(routine_id=None):
     """Run stored source jobs through their registered callback in the isolated test database."""
-    from server.worker import capture_watch
+    from native_worker import capture_watch
     with connection() as db:
         rows = db.execute("SELECT id,args FROM procrastinate_jobs WHERE task_name='lumen.watch.capture' AND status='todo' AND (%s::text IS NULL OR args->>'routine_id'=%s) ORDER BY id", (str(routine_id) if routine_id else None, str(routine_id) if routine_id else None)).fetchall()
     results = []

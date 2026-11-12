@@ -7,10 +7,8 @@ import pytest
 from test_auth import account
 from test_projects import create, save, collection
 from server.db import connection
-from server.routines import tick
-from server.worker import execute
-
-
+from native_worker import routine_tick as tick
+from server.task_execution import execute
 def setup(client, space):
     parent = create(client, space, space, "Recurring work")
     item = create(client, space, parent["id"], "Weekly review", "automation")
@@ -62,7 +60,7 @@ def test_automation_repeats_in_project_history_and_pauses_on_edits(isolated_data
         assert task["project_run"] and task["routine_id"]
         return "# Complete report\n\nUnstructured project output remains intact."
 
-    monkeypatch.setattr("server.worker.respond", respond)
+    monkeypatch.setattr("server.task_execution.respond", respond)
     for count in (1, 2):
         due(item["id"])
         tick()
@@ -164,7 +162,7 @@ def test_sources_and_worker_failure_pause_automation(isolated_database, monkeypa
     def fail(*args):
         raise RuntimeError("Synthetic execution failure")
 
-    monkeypatch.setattr("server.worker.respond", fail)
+    monkeypatch.setattr("server.task_execution.respond", fail)
     task = client.get(f"/api/projects/{space}/items/{item['id']}/runs").json()[0]
     execute(task["id"])
     state = client.get(f"/api/projects/{space}").json()["items"][-1]["automation"]

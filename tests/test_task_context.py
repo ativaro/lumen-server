@@ -4,9 +4,7 @@ from psycopg.errors import LockNotAvailable
 from test_auth import account
 from server import jobs
 from server.db import connection
-from server.worker import execute
-
-
+from server.task_execution import execute
 def test_reference_revision_and_snapshot_semantics_are_explicit(monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     a, user = account()
@@ -51,7 +49,7 @@ def test_reference_revision_and_snapshot_semantics_are_explicit(monkeypatch, tmp
         return '{"action":"answer","text":"Done"}'
 
     monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")
-    monkeypatch.setattr("server.worker.respond", respond)
+    monkeypatch.setattr("server.task_execution.respond", respond)
     execute(referenced["id"])
     assert a.get("/api/tasks/" + referenced["id"]).json()["state"] == "failed" and not calls
     a.delete("/api/documents/" + doc["id"], params={"revision": changed["revision"]})
@@ -152,7 +150,7 @@ def parent_context(monkeypatch, tmp_path):
     owner, user = account()
     monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")
     monkeypatch.setattr(
-        "server.worker.respond",
+        "server.task_execution.respond",
         lambda task, context, check, progress: '{"action":"answer","text":"Parent ready"}',
     )
     response = owner.post("/api/tasks", json=dict(prompt="Parent", idempotency_key=str(uuid4())))

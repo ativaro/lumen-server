@@ -41,6 +41,7 @@ mod transfer;
 mod upload;
 // vault: privileged Vault storage metadata
 pub(crate) mod vault;
+mod worker; // worker
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {

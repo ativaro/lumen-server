@@ -9,6 +9,7 @@ from fastapi import HTTPException
 
 from server import context, document_index as index
 from server.db import connection
+import native_worker
 from server.files import immutable_file
 from test_auth import account
 from test_rust_document_jobs import queue_schema
@@ -22,7 +23,7 @@ def test_prepared_chunks_are_reused_and_hide_after_revocation_or_source_change(
     other, stranger = account()
     file = immutable_file(uuid4(), user["data_owner"], user, "Original.txt", b"Alpha invoice CHF 123.45")
     ref = dict(kind="file", id=str(file["id"]), revision=1, mode="reference")
-    index.prepare(file["id"])
+    native_worker.document_prepare(file["id"])
     monkeypatch.setattr(context, "file_portion", lambda *a, **kw: pytest.fail("Prepared original reparsed"))
     with connection(user["id"]) as db:
         assert "123.45" in context.read(db, ref)["text"]
@@ -36,7 +37,7 @@ def test_prepared_chunks_are_reused_and_hide_after_revocation_or_source_change(
         assert index.portion(db, file, 0) is None
         assert db.execute("SELECT * FROM document_sections").fetchall() == []
     queue_schema()
-    index.enqueue()
+    native_worker.document_enqueue()
     with connection() as db:
         assert not db.execute("SELECT 1 FROM document_sections").fetchone()
         refreshed = db.execute("SELECT state,sha256 FROM document_preparations WHERE file_id=%s", (file["id"],)).fetchone()
@@ -47,11 +48,11 @@ def test_partial_index_and_opt_out_do_not_block_full_live_reading(isolated_datab
     _, user = account()
     file = immutable_file(uuid4(), user["data_owner"], user, "Long.txt", b"Word " * 15000 + b"LAST")
     ref = dict(kind="file", id=str(file["id"]), revision=1, mode="reference")
-    index.prepare(file["id"])
+    native_worker.document_prepare(file["id"])
     with connection(user["id"]) as db:
         first = context.read(db, ref)
         assert first["next_offset"] == 60000
-    index.prepare(file["id"], 60000)
+    native_worker.document_prepare(file["id"], 60000)
     with connection(user["id"]) as db:
         assert context.read(db, ref, offset=60000)["text"].endswith("LAST")
         db.execute("INSERT INTO document_preferences(user_id,enabled) VALUES(%s,false)", (user["id"],))
@@ -64,10 +65,10 @@ def test_partial_index_and_opt_out_do_not_block_full_live_reading(isolated_datab
 def test_native_budget_stops_before_publishing_excess(isolated_database, limit):
     _, user = account()
     file = immutable_file(uuid4(), user["data_owner"], user, "Budget.txt", b"Word "*15000+b"LAST")
-    index.prepare(file["id"])
+    native_worker.document_prepare(file["id"])
     with connection() as db:
         db.execute("UPDATE document_preparations SET bytes=%s WHERE file_id=%s", ((index.FILE_BUDGET if limit == "file" else index.ACCOUNT_BUDGET)-1, file["id"]))
-    index.prepare(file["id"], 60000)
+    native_worker.document_prepare(file["id"], 60000)
     with connection() as db:
         assert db.execute("SELECT state FROM document_preparations").fetchone()["state"] == "budget"
         sections = db.execute("SELECT offset_start FROM document_sections").fetchall()
@@ -75,23 +76,22 @@ def test_native_budget_stops_before_publishing_excess(isolated_database, limit):
 
 
 def test_producer_reuses_durable_queue_and_stops_after_opt_out(isolated_database):
-    from server.worker import _dispatch_queue
-    from server import worker
+    from native_worker import apply_schema
 
     _, user = account()
     file = immutable_file(uuid4(), user["data_owner"], user, "Background.txt", b"Invoice in the background")
     with connection() as db:
         if not db.execute("SELECT to_regclass('procrastinate_jobs') AS found").fetchone()["found"]:
-            db.execute(_dispatch_queue.schema_manager.get_schema())
-    index.enqueue()
-    index.enqueue()
+            apply_schema(db)
+    native_worker.document_enqueue()
+    native_worker.document_enqueue()
     with connection() as db:
         jobs = db.execute(
             "SELECT task_name,queue_name,args FROM procrastinate_jobs WHERE task_name='lumen.document.prepare'"
         ).fetchall()
         assert len(jobs) == 1 and jobs[0]["queue_name"] == "document-previews"
-    assert "lumen.document.prepare" in worker.queue.tasks
-    worker.prepare_document(**jobs[0]["args"])
+    # The native worker owns `lumen.document.prepare` and finishes the job it claimed.
+    assert native_worker.drain("document-previews") == 1
     with connection() as db:
         assert (
             db.execute("SELECT state FROM document_preparations WHERE file_id=%s", (file["id"],)).fetchone()[
@@ -100,7 +100,7 @@ def test_producer_reuses_durable_queue_and_stops_after_opt_out(isolated_database
             == "complete"
         )
         db.execute("INSERT INTO document_preferences(user_id,enabled) VALUES(%s,false)", (user["id"],))
-    index.enqueue()
+    native_worker.document_enqueue()
     with connection() as db:
         assert not db.execute(
             "SELECT 1 FROM document_preparations WHERE file_id=%s", (file["id"],)
@@ -113,7 +113,7 @@ def test_content_search_preview_settings_and_source_changes(isolated_database):
     file = immutable_file(
         uuid4(), user["data_owner"], user, "Neutral.txt", b"The contractor Alpine signed invoice 12345."
     )
-    index.prepare(file["id"])
+    native_worker.document_prepare(file["id"])
     found = client.get("/api/drive/documents/search", params={"query": "Alpine"})
     assert found.status_code == 200, found.text
     rows = found.json()
@@ -131,7 +131,7 @@ def test_content_search_preview_settings_and_source_changes(isolated_database):
     with connection() as db:
         assert not db.execute("SELECT 1 FROM document_sections").fetchone()
     client.put("/api/drive/documents/settings", json={"enabled": True})
-    index.prepare(file["id"])
+    native_worker.document_prepare(file["id"])
     with connection() as db:
         db.execute("UPDATE files SET trashed=true WHERE id=%s", (file["id"],))
     assert client.get("/api/drive/documents/search", params={"query": "Alpine"}).json() == []
@@ -185,11 +185,11 @@ def test_background_admission_pressure_retries_without_publishing_or_marking_dam
     with connection() as held:
         for key in (86249067, 86249068):
             held.execute("SELECT pg_advisory_xact_lock(%s)", (key,))
-        index.prepare(file["id"])
+        native_worker.document_prepare(file["id"])
     with connection() as db:
         row = db.execute("SELECT state,error_code FROM document_preparations").fetchone()
         assert row == dict(state="queued", error_code=None)
         assert not db.execute("SELECT 1 FROM document_sections").fetchone()
-    index.prepare(file["id"])
+    native_worker.document_prepare(file["id"])
     with connection() as db:
         assert db.execute("SELECT state FROM document_preparations").fetchone()["state"] == "complete"

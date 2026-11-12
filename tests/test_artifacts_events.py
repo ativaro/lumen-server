@@ -15,9 +15,7 @@ from server.content import event
 from server.db import connection
 from server.engine import cipher
 from server.events import stream
-from server.worker import execute
-
-
+from server.task_execution import execute
 def response_for(client, *, after=0, last_event=None, tail=False):
     async def receive():
         return {"type": "http.request", "body": b"", "more_body": False}
@@ -70,7 +68,7 @@ def test_result_is_real_scoped_artifact_and_symlink_cannot_escape(monkeypatch, t
         calls.append(task["id"])
         raise AssertionError("A summary must use the existing local note reader, not a model")
 
-    monkeypatch.setattr("server.worker.respond", model)
+    monkeypatch.setattr("server.task_execution.respond", model)
     created = a.post("/api/tasks", json={"prompt": "Report", "kind": "summary",
                                         "context_ids": [source.json()["id"]], "idempotency_key": str(uuid4())})
     assert created.status_code == 200, created.text

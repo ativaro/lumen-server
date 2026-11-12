@@ -7,13 +7,14 @@ from uuid import uuid4, uuid5, NAMESPACE_URL
 
 import pytest
 from fastapi import HTTPException
-from server import desktop_app_tasks as bound, worker
+from server import desktop_app_tasks as bound, task_execution as worker
 from server.db import connection
 from server.jobs import TaskRequest, submit
 from server.translate import TextRequest, transform
 from test_desktop_app_tasks import environment as environment, binding
 from test_desktop_app_scopes import app_client
 from test_desktop_app_session import paired
+import native_worker
 
 
 @pytest.fixture
@@ -26,7 +27,7 @@ def pipeline(environment, monkeypatch, tmp_path):
     actor = client.get('/api/me').json()['user']
     assert actor['capabilities'] == ['translate']
     with connection() as db:
-        db.execute(worker.queue.schema_manager.get_schema())
+        native_worker.apply_schema(db)
         db.execute("UPDATE storage_targets SET reserve_bytes=0,reserve_percent=0 WHERE kind='local'")
     return owner, user, device, native, client, actor
 
@@ -150,29 +151,20 @@ def test_replay_requires_original_app_session_and_preserves_one_operation(pipeli
         assert db.execute('SELECT count(*) n FROM outbox').fetchone()['n'] == 1
 
 
-def test_real_queue_receipt_and_ack_roll_back_and_retry_once(pipeline, monkeypatch):
-    from test_worker_enqueue_db import dispatch_once
+def test_real_queue_receipt_and_ack_are_written_once(pipeline):
     *_, actor = pipeline
     task = transform(request(), actor)
     row = dict(task_id=str(task['id']), generation=1)
-    with pytest.raises(RuntimeError, match='before commit'):
-        with connection() as db:
-            worker._enqueue(db, row)
-            assert db.execute('SELECT count(*) n FROM procrastinate_jobs').fetchone()['n'] == 1
-            raise RuntimeError('before commit')
+    assert native_worker.dispatch() == 1
+    native_worker.dispatch()
     with connection() as db:
-        assert not db.execute('SELECT queued FROM outbox WHERE task_id=%s', (task['id'],)).fetchone()['queued']
-        assert db.execute('SELECT count(*) n FROM procrastinate_jobs').fetchone()['n'] == 0
-    dispatch_once(monkeypatch)
-    with connection() as db:
-        worker._enqueue(db, row)
-        worker._enqueue(db, row)
         assert db.execute('SELECT queued FROM outbox WHERE task_id=%s', (task['id'],)).fetchone()['queued']
         jobs = db.execute('SELECT queueing_lock,args FROM procrastinate_jobs').fetchall()
         assert jobs == [dict(queueing_lock=str(task['id'])+':1', args=row)]
 
 
-def test_denied_enqueue_restores_actor_and_does_not_block_another_user(pipeline):
+def test_denied_task_is_cancelled_at_claim_and_does_not_block_another_user(pipeline, monkeypatch):
+    # worker: the native dispatcher only enqueues; the app guard runs when the body claims the task.
     first = seeded(pipeline)
     original = binding(first['id'])
     owner, user, device, native = paired()
@@ -181,16 +173,14 @@ def test_denied_enqueue_restores_actor_and_does_not_block_another_user(pipeline)
     actor = app_client(native, user, device, 'compose').get('/api/me').json()['user']
     second = transform(request(), actor)
     revoke(pipeline)
-    sentinel = str(uuid4())
+    native_worker.dispatch()
+    monkeypatch.setattr(worker, 'respond', lambda *args: pytest.fail('A revoked app task reached the model'))
+    worker.execute(str(first['id']))
     with connection() as db:
-        db.execute("SELECT set_config('lumen.user_id',%s,true)", (sentinel,))
-        for task in (first, second):
-            worker._enqueue(db, dict(task_id=str(task['id']), generation=1))
-            assert db.execute('SELECT lumen_uid()::text actor').fetchone()['actor'] == sentinel
-        assert db.execute('SELECT count(*) n FROM procrastinate_jobs').fetchone()['n'] == 1
-        assert db.execute('SELECT args FROM procrastinate_jobs').fetchone()['args']['task_id'] == str(second['id'])
-        assert db.execute('SELECT state FROM tasks WHERE id=%s', (first['id'],)).fetchone()['state'] == 'cancelled'
-        assert not db.execute('SELECT queued FROM outbox WHERE task_id=%s', (first['id'],)).fetchone()['queued']
+        cancelled = db.execute('SELECT state,error FROM tasks WHERE id=%s', (first['id'],)).fetchone()
+        assert cancelled == {'state': 'cancelled', 'error': 'Die App-Sitzung oder Auftragsfreigabe wurde entzogen.'}
+        assert db.execute('SELECT queued FROM outbox WHERE task_id=%s', (second['id'],)).fetchone()['queued']
+        assert db.execute("SELECT state FROM tasks WHERE id=%s", (second['id'],)).fetchone()['state'] == 'queued'
     assert binding(first['id']) == original
 
 
@@ -334,28 +324,18 @@ def test_revoke_between_check_and_writing_transaction_prevents_publication(pipel
         assert result['state'] == 'cancelled' and result['result'] == '' and result['artifact_id'] is None
 
 
-def test_expiry_while_queue_fence_waits_cancels_without_ack_or_retry(pipeline):
+def test_expired_app_session_cancels_at_claim_without_model_or_artifact(pipeline, monkeypatch):
     task = seeded(pipeline)
     with connection() as db:
-        db.execute("UPDATE sessions SET expires=clock_timestamp()+interval '1 second' WHERE csrf=%s", (pipeline[-1]['csrf'],))
-
-    def enqueue():
-        with connection() as db:
-            worker._enqueue(db, dict(task_id=str(task['id']), generation=1))
-            assert db.execute('SELECT lumen_uid() actor').fetchone()['actor'] is None
-
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        with connection() as writer:
-            writer.execute('SELECT id FROM tasks WHERE id=%s FOR UPDATE', (task['id'],))
-            attempt = pool.submit(enqueue)
-            wait_blocked(writer.info.backend_pid, attempt)
-            Event().wait(1.05)
-        attempt.result(timeout=5)
+        db.execute("UPDATE sessions SET expires=clock_timestamp()-interval '1 second' WHERE csrf=%s", (pipeline[-1]['csrf'],))
+    native_worker.dispatch()
+    monkeypatch.setattr(worker, 'respond', lambda *args: pytest.fail('An expired app session reached the model'))
+    worker.execute(str(task['id']))
     worker.execute(str(task['id']))
     with connection() as db:
-        assert db.execute('SELECT state FROM tasks WHERE id=%s', (task['id'],)).fetchone()['state'] == 'cancelled'
-        assert not db.execute('SELECT queued FROM outbox WHERE task_id=%s', (task['id'],)).fetchone()['queued']
-        assert db.execute('SELECT count(*) n FROM procrastinate_jobs').fetchone()['n'] == 0
+        row = db.execute('SELECT state,artifact_id FROM tasks WHERE id=%s', (task['id'],)).fetchone()
+        assert row == {'state': 'cancelled', 'artifact_id': None}
+        assert db.execute("SELECT count(*) n FROM events WHERE kind='task.changed'").fetchone()['n'] == 1
 
 
 def test_old_native_text_task_stays_unbound_and_runs_its_legacy_path(pipeline, monkeypatch):
@@ -465,71 +445,12 @@ def test_expiry_during_event_publication_rolls_back_content(pipeline, monkeypatc
         assert storage.capacity(destination)['used'] == observed[0][3] == budget_before + len(physical)
         with storage.Objects(destination).open(key) as source:
             assert source.read() == content
-    storage.collect_deleted()
+    native_worker.collect_deleted()
     assert publication() == (None, None)
     assert storage.capacity(destination)['used'] == budget_before
     with pytest.raises(HTTPException) as error:
         storage.RawObjects(destination).open(key)
     assert error.value.status_code == 404
-
-
-@pytest.mark.parametrize('wait_on', ['existing_receipt', 'fresh_ack'])
-def test_queue_expiry_after_initial_guard_rolls_back_receipt_and_ack(pipeline, monkeypatch, wait_on):
-    task = seeded(pipeline)
-    original = binding(task['id'])
-    row = dict(task_id=str(task['id']), generation=1)
-    with connection() as db:
-        if wait_on == 'existing_receipt':
-            worker._dispatch_queue.configure_task('lumen.execute', connection=db,
-                                                 queueing_lock=row['task_id']+':1').defer(**row)
-        historical = db.execute('SELECT id,args,queueing_lock,status FROM procrastinate_jobs').fetchall()
-        db.execute("UPDATE sessions SET expires=clock_timestamp()+interval '1 second' WHERE csrf=%s", (pipeline[-1]['csrf'],))
-    sentinel = str(uuid4())
-
-    def enqueue():
-        with connection() as db:
-            db.execute("SELECT set_config('lumen.user_id',%s,true)", (sentinel,))
-            worker._enqueue(db, row)
-            assert db.execute('SELECT lumen_uid()::text actor').fetchone()['actor'] == sentinel
-            assert db.execute('SELECT 1 healthy').fetchone()['healthy'] == 1
-
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        with connection() as writer:
-            if wait_on == 'existing_receipt':
-                writer.execute('SELECT id FROM procrastinate_jobs WHERE id=%s FOR UPDATE', (historical[0]['id'],))
-            else:
-                writer.execute('SELECT task_id FROM outbox WHERE task_id=%s FOR UPDATE', (task['id'],))
-            attempt = pool.submit(enqueue)
-            wait_blocked(writer.info.backend_pid, attempt)
-            waiting = writer.execute('SELECT query FROM pg_stat_activity WHERE %s=ANY(pg_blocking_pids(pid))',
-                                     (writer.info.backend_pid,)).fetchone()['query']
-            assert ('FROM procrastinate_jobs' if wait_on == 'existing_receipt' else 'UPDATE outbox SET queued=true') in waiting
-            Event().wait(1.05)
-            assert writer.execute('SELECT expires<clock_timestamp() expired FROM sessions WHERE csrf=%s',
-                                  (pipeline[-1]['csrf'],)).fetchone()['expired']
-        attempt.result(timeout=5)
-    with connection() as db:
-        assert not db.execute('SELECT queued FROM outbox WHERE task_id=%s', (task['id'],)).fetchone()['queued']
-        assert db.execute('SELECT state FROM tasks WHERE id=%s', (task['id'],)).fetchone()['state'] == 'cancelled'
-        assert db.execute('SELECT id,args,queueing_lock,status FROM procrastinate_jobs').fetchall() == historical
-        events = db.execute("SELECT count(*) n FROM events WHERE kind='task.changed'").fetchone()['n']
-        assert events == 1
-
-    model_calls = []
-
-    def no_model(*args):
-        model_calls.append(True)
-        raise AssertionError('A terminal rejected task must not call the model')
-
-    monkeypatch.setattr(worker, 'respond', no_model)
-    with connection() as db:
-        worker._enqueue(db, row)
-    worker.execute(str(task['id']))
-    assert not model_calls
-    with connection() as db:
-        assert db.execute("SELECT count(*) n FROM events WHERE kind='task.changed'").fetchone()['n'] == events
-        assert db.execute('SELECT id,args,queueing_lock,status FROM procrastinate_jobs').fetchall() == historical
-    assert binding(task['id']) == original
 
 
 @pytest.mark.parametrize('stage', ['claim', 'lease'])

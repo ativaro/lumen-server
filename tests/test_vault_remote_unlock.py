@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from server.app import app
 from server.db import connection
 from server.identity import digest
-from server.vault_remote_unlock import cleanup
+from native_worker import vault_cleanup as cleanup
 from test_auth import account
 
 PATH = '/api/vault/unlock-requests'

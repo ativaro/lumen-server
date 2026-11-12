@@ -158,7 +158,7 @@ def test_tool_schema_has_no_header_or_identity_override():
 def test_worker_and_mcp_share_public_reader(monkeypatch):
     monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")  # This worker fixture supplies structured decisions.
     from test_auth import account
-    from server import worker, mcp
+    from server import task_execution, mcp
 
     client, user = account()
 
@@ -191,8 +191,8 @@ def test_worker_and_mcp_share_public_reader(monkeypatch):
         assert "Unseen article fact 4781" in context
         return json.dumps({"action": "answer", "text": "Verified: 4781. https://example.test/article"})
 
-    monkeypatch.setattr(worker, "respond", respond)
-    worker.execute(task["id"])
+    monkeypatch.setattr(task_execution, "respond", respond)
+    task_execution.execute(task["id"])
     result = client.get("/api/tasks/" + task["id"]).json()
     assert result["state"] == "completed" and "4781" in result["result"]
     calls = client.get("/api/tasks/" + task["id"] + "/tools").json()

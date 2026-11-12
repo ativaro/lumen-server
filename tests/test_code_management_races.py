@@ -14,6 +14,7 @@ from test_auth import account
 from test_code_library import make
 from test_code_management import payload
 from server.db import connection
+import native_worker
 
 pytestmark=pytest.mark.usefixtures('isolated_database')
 
@@ -131,7 +132,6 @@ def test_archive_and_enable_keep_clock_paused(monkeypatch,archive_first):
 
 @pytest.mark.parametrize('rebind',[False,True])
 def test_real_scheduler_start_wins_before_archive_or_rebind(monkeypatch,rebind):
-    from server import routines
     client,user=account();clock=client.post('/api/routines',json={'name':'Clock','kind':'assistant','prompt':'Read','quiet_start':0,'quiet_end':0}).json()
     entry=make(client,'automation',definition={'routine_id':clock['id']});base='/api/code-library/'+entry['id']
     replacement=client.post('/api/routines',json={'name':'Other clock','kind':'assistant','prompt':'Read'}).json()
@@ -139,7 +139,7 @@ def test_real_scheduler_start_wins_before_archive_or_rebind(monkeypatch,rebind):
     with connection() as db:
         db.execute('UPDATE routines SET enabled=true,next_run=%s,code_plan=%s WHERE id=%s',(now-timedelta(minutes=1),Jsonb({'fixture':True}),clock['id']))
     change=payload(entry,definition={'routine_id':replacement['id']}) if rebind else payload(entry,archived=True)
-    routines.tick(now-timedelta(days=1))
+    native_worker.routine_tick(now-timedelta(days=1))
     # A real insert barrier holds the native clock after it has locked the library and routine.
     with connection() as db:
         db.execute(sql.SQL("CREATE FUNCTION test_clock_gate() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN IF NEW.routine_id={} THEN PERFORM pg_advisory_xact_lock(96249101); END IF; RETURN NEW; END $f$").format(sql.Literal(clock['id'])))
@@ -148,7 +148,7 @@ def test_real_scheduler_start_wins_before_archive_or_rebind(monkeypatch,rebind):
         with ThreadPoolExecutor(max_workers=2) as pool:
             with connection() as holder:
                 holder.execute('SELECT pg_advisory_xact_lock(96249101)')
-                started=pool.submit(routines.tick,now)
+                started=pool.submit(native_worker.routine_tick,now)
                 deadline=monotonic()+6
                 while True:
                     with connection() as probe:
@@ -180,14 +180,13 @@ def test_real_scheduler_start_wins_before_archive_or_rebind(monkeypatch,rebind):
 
 
 def test_archive_wins_before_real_scheduler_tick(monkeypatch):
-    from server import routines
     client,user=account();clock=client.post('/api/routines',json={'name':'Clock','kind':'assistant','prompt':'Read','quiet_start':0,'quiet_end':0}).json()
     entry=make(client,'automation',definition={'routine_id':clock['id']});base='/api/code-library/'+entry['id']
     now=datetime.now(timezone.utc)
     with connection() as db:db.execute('UPDATE routines SET enabled=true,next_run=%s,code_plan=%s WHERE id=%s',(now-timedelta(minutes=1),Jsonb({'fixture':True}),clock['id']))
-    archived,_=archive_then(lambda:client.put(base,json=payload(entry,archived=True)),lambda:routines.tick(now))
+    archived,_=archive_then(lambda:client.put(base,json=payload(entry,archived=True)),lambda:native_worker.routine_tick(now))
     assert archived.status_code==200,archived.text
-    routines.tick(now)
+    native_worker.routine_tick(now)
     with connection() as db:
         assert db.execute('SELECT count(*) AS n FROM tasks WHERE routine_id=%s',(clock['id'],)).fetchone()['n']==0
         assert db.execute('SELECT count(*) AS n FROM outbox').fetchone()['n']==0
@@ -242,14 +241,14 @@ def test_historical_routine_rerun_and_reverse_rebind_share_one_lock_order(monkey
 
 def test_empty_entry_lookup_is_rechecked_after_historical_routine_lock(monkeypatch):
     from contextlib import contextmanager
-    from server import routines,task_control
+    from server import task_control
     client,user=account()
     first=client.post('/api/routines',json={'name':'Standalone','kind':'summary','quiet_start':0,'quiet_end':0}).json()
     second=client.post('/api/routines',json={'name':'Current binding','kind':'summary'}).json()
     entry=make(client,'automation',definition={'routine_id':second['id']});base='/api/code-library/'+entry['id']
     now=datetime.now(timezone.utc)
     with connection() as db:db.execute('UPDATE routines SET enabled=true,next_run=%s WHERE id=%s',(now-timedelta(minutes=1),first['id']))
-    routines.tick(now)
+    native_worker.routine_tick(now)
     with connection() as db:
         task=db.execute("UPDATE tasks SET state='completed' WHERE routine_id=%s RETURNING *",(first['id'],)).fetchone()
     ready,release=Event(),Event();original=task_control.connection

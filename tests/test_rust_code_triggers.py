@@ -13,6 +13,7 @@ from test_code_block_v3 import node, plan
 from test_code_runtime_v3 import entry
 from test_code_triggers_v3 import clock_source, due, enable, test_saved
 from test_rust_mail_folders import imap_server as imap_server
+import native_worker
 
 pytestmark = pytest.mark.usefixtures('isolated_database')
 
@@ -120,7 +121,6 @@ def test_trigger_status_and_activation_are_native_contracts():
 
 
 def test_slow_mail_source_never_blocks_the_clock(imap_server, monkeypatch, tmp_path):
-    from server import routines
     from test_rust_mail_folders import mailbox as real_mailbox
     from test_rust_mail_body import mixed
     mixed(imap_server)
@@ -139,7 +139,7 @@ def test_slow_mail_source_never_blocks_the_clock(imap_server, monkeypatch, tmp_p
     imap_server['blocked'] = True
     try:
         started = monotonic()
-        routines.tick(now)
+        native_worker.routine_tick(now)
         assert monotonic() - started < 3
         assert imap_server['ready'].wait(3), 'the mail read did not start beside the clock'
         assert len(live(clock_user, clock)) == 1
