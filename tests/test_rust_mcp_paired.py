@@ -158,3 +158,28 @@ def test_native_tasks_retry_cancel_and_stay_private(rust_server):
     translated = value(call(rust_server, device, 'lumen_server_translate',
         {'text': 'Hallo', 'idempotency_key': str(uuid4()), 'language': 'English'}))
     assert translated['kind'] == 'text_transform'
+
+
+def test_native_inbox_reads_match_python_and_recheck_the_grant(request, monkeypatch, tmp_path):
+    from test_rust_inbox_messages import seed
+    owner, _, cfg, native, rows = seed(request, monkeypatch, tmp_path)
+    device = pair(owner, ['inbox'])
+    identity = str(rows[0]['reference_id'])
+    marker = mcp.caller.set(token_user(device['token']))
+    try:
+        accounts = blocks(call(native, device, 'lumen_inbox_accounts'))
+        assert accounts == json.loads(json.dumps(mcp.lumen_inbox_accounts(), default=str)) and accounts[0]['id'] == cfg['id']
+        organized = value(call(native, device, 'lumen_inbox_organize', {'message_id': identity,
+            'changes': {'revision': rows[0]['reference_revision'], 'labels': ['Native']}}))
+        assert organized['labels'] == ['Native']
+        for selected in ('', cfg['id']):
+            labels = value(call(native, device, 'lumen_inbox_labels', {'account_id': selected}))
+            assert labels == mcp.lumen_inbox_labels(selected or None) and labels['items'] == [{'name': 'Native', 'count': 1}]
+        thread = value(call(native, device, 'lumen_inbox_thread', {'message_id': identity}))
+        assert thread == json.loads(json.dumps(mcp.lumen_inbox_thread(identity), default=str))
+    finally:
+        mcp.caller.reset(marker)
+    other = pair(account()[0], ['inbox'])
+    assert call(native, other, 'lumen_inbox_thread', {'message_id': identity})['isError']
+    owner.put('/api/devices/' + device['id'] + '/permissions', json={'capabilities': ['tasks']}).raise_for_status()
+    assert call(native, device, 'lumen_inbox_labels')['isError']

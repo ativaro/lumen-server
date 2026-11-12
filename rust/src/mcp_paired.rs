@@ -710,6 +710,22 @@ async fn reader(
     .await
 }
 
+/// A user transaction for the bearer device, as the bridge routes open it.
+async fn device_tx(
+    db: &Database,
+    caller: &Caller,
+    capability: &str,
+) -> Result<crate::access::RequestTransaction, ApiError> {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::AUTHORIZATION,
+        format!("Bearer {}", caller.bearer)
+            .parse()
+            .map_err(|_| invalid())?,
+    );
+    Ok(db.begin_device(&headers, capability).await?)
+}
+
 /// Persistent task handlers authenticated with the caller's current bearer.
 async fn paired_task(
     caller: &Caller,
@@ -1190,6 +1206,30 @@ async fn dispatch(db: &Database, caller: &Caller, name: &str, a: Args) -> Result
                 .await
             })
             .await
+        }
+        "lumen_inbox_accounts" => {
+            let mut tx = device_tx(db, caller, "inbox").await?;
+            let value = crate::inbox_metadata::account_values(&mut tx).await?;
+            tx.commit().await?;
+            Ok(json!(value))
+        }
+        "lumen_inbox_labels" => {
+            let account = match a.get("account_id") {
+                Value::Null => None,
+                Value::String(s) if s.is_empty() => None,
+                value => Some(uuid(&value)?),
+            };
+            let mut tx = device_tx(db, caller, "inbox").await?;
+            let value = crate::inbox_messages::labels_in(&mut tx, account).await?;
+            tx.commit().await?;
+            Ok(value)
+        }
+        "lumen_inbox_thread" => {
+            let id = a.uuid("message_id")?;
+            let mut tx = device_tx(db, caller, "inbox").await?;
+            let value = crate::inbox_messages::thread_in(&mut tx, id).await?;
+            tx.commit().await?;
+            Ok(value)
         }
         // Not yet native: still served by the Python MCP mount until their owners are ported.
         _ => Err(ApiError(
