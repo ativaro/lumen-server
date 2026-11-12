@@ -1,8 +1,6 @@
 """Durable remote-call evidence; encrypted bounded results are never diagnostic events."""
 
 import json
-import re
-from uuid import UUID
 
 from fastapi import HTTPException
 
@@ -47,21 +45,6 @@ def public_receipt(row):
     value = row.get("result") or {}
     return {key: value[key] for key in ("status", "uncertain", "truncated", "content_bytes", "omitted")
             if key in value}
-
-
-def public(row):
-    meta = row.get("source_revisions", {}).get(KEY, {})
-    tool = meta.get("tool", "")
-    if not isinstance(tool, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", tool):
-        tool = "tool"
-    try:
-        alias = "m_" + UUID(meta["id"]).hex[:12]
-    except (ValueError, KeyError, TypeError):
-        alias = "remote_mcp"
-    return {**{key: row[key] for key in ("id", "state", "created", "finished")},
-            "name": alias + "_" + tool, "source": "receipt",
-            "uncertain": bool((row.get("result") or {}).get("uncertain")),
-            "error": "MCP-Ausführung fehlgeschlagen oder Ausgang unklar." if row.get("error") else None}
 
 
 def result(db, task, row):

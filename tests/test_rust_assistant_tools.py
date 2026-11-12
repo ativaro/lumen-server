@@ -1,0 +1,31 @@
+"""Native account catalogue keeps the names, schemas and grants of the in-task catalogue."""
+from server import assistant_tools
+from server.content import personal_owner
+from server.db import connection
+from test_auth import account
+
+
+def test_native_account_catalogue_matches_python_task_catalogue_and_memory_switch(rust_server):
+    client, user = account()
+    for enabled in (False, True):
+        with connection() as db:
+            db.execute("INSERT INTO memory_preferences(user_id,enabled) VALUES(%s,%s) ON CONFLICT(user_id) "
+                       "DO UPDATE SET enabled=excluded.enabled", (user['id'], enabled))
+        response = client.get('/api/assistant/tools')
+        assert response.status_code == 200, response.text
+        expected = assistant_tools.catalogue(dict(actor_id=user['id'], data_owner=personal_owner(user)))
+        assert sorted(response.json(), key=lambda row: row['name']) == sorted(expected, key=lambda row: row['name'])
+        assert any(row['name'].startswith('lumen_memory_') for row in response.json()) is enabled
+    assert client.head('/api/assistant/tools').status_code == 405
+    client.post('/api/auth/logout', json={})
+    assert client.get('/api/assistant/tools').status_code == 401
+
+
+def test_native_account_catalogue_stays_closed_to_device_sessions(rust_server):
+    from test_desktop_app_session import connect
+    from test_mobile_scopes import paired_mobile
+    _, _, mobile, _ = paired_mobile()
+    response = mobile.get('/api/assistant/tools')
+    assert response.status_code == 403 and 'mobile Gerät' in response.json()['detail']
+    *_, desktop, _, _ = connect()
+    assert desktop.get('/api/assistant/tools').status_code == 403

@@ -267,3 +267,8 @@ mod process_group;
 mod mobile_push;
 pub mod push_background;
 mod push_provider;
+
+// assistant-tools
+mod assistant_activity;
+mod assistant_catalogue;
+mod assistant_skills;

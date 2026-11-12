@@ -13,6 +13,7 @@ COPY server/media_models.json ./server/media_models.json
 COPY server/persona_catalog.json ./server/persona_catalog.json
 COPY server/tool_contract.json ./server/tool_contract.json
 COPY server/native_skills.json ./server/native_skills.json
+COPY server/skills ./server/skills
 COPY server/inbox_templates.json ./server/inbox_templates.json
 COPY server/code_capabilities.json ./server/code_capabilities.json
 COPY server/plugins/lumen-continuity.mjs ./server/plugins/lumen-continuity.mjs

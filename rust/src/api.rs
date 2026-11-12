@@ -1839,6 +1839,23 @@ pub fn router(database: Database) -> Router {
             "/bridge/drive/search",
             get(crate::drive::search).head(not_allowed),
         )
+        // assistant-tools
+        .route(
+            "/api/skills/index.json",
+            get(crate::assistant_skills::index).head(not_allowed),
+        )
+        .route(
+            "/api/skills/{name}/SKILL.md",
+            get(crate::assistant_skills::read).head(not_allowed),
+        )
+        .route(
+            "/api/tasks/{id}/tools",
+            get(crate::assistant_activity::tools).head(not_allowed),
+        )
+        .route(
+            "/api/assistant/tools",
+            get(crate::assistant_catalogue::catalogue).head(not_allowed),
+        )
         .layer(middleware::from_fn(boundaries))
         .with_state(database)
 }
