@@ -32,7 +32,7 @@ pub(crate) async fn browse(
     headers: HeaderMap,
     uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = inbox_drafts::begin(&db, &headers, &Method::GET, &uri).await?;
+    let mut tx = inbox_drafts::begin(&db, &headers, &Method::GET).await?;
     grant(&mut tx).await?;
     crate::drive::inventory(tx, &uri, true).await.map(Json)
 }
@@ -98,12 +98,11 @@ pub(crate) async fn link(
     Path(id): Path<Uuid>,
     Query(query): Query<Version>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
     if query.revision < 1 {
         return Err(invalid());
     }
-    let mut tx = inbox_drafts::begin(&db, &headers, &Method::GET, &uri).await?;
+    let mut tx = inbox_drafts::begin(&db, &headers, &Method::GET).await?;
     let row = source(&mut tx, id, query.revision, db.origin()).await?;
     tx.commit().await?;
     Ok(Json(
@@ -123,7 +122,6 @@ pub(crate) async fn attach(
     State(db): State<Database>,
     Path((draft, file)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
-    uri: Uri,
     Json(body): Json<Attachment>,
 ) -> Result<Json<Value>, ApiError> {
     use crate::inbox_attachment_upload::{self as uploads, Upload};
@@ -134,7 +132,7 @@ pub(crate) async fn attach(
         &draft,
         format!("{}:{file}:{}", body.operation_id, body.file_revision).as_bytes(),
     );
-    let mut tx = inbox_drafts::begin(&db, &headers, &Method::POST, &uri).await?;
+    let mut tx = inbox_drafts::begin(&db, &headers, &Method::POST).await?;
     grant(&mut tx).await?;
     let current = inbox_drafts::active(&mut tx, draft).await?;
     let old: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM inbox_draft_attachments WHERE id=$1 AND draft_id=$2 AND ready AND NOT removed)")
@@ -155,7 +153,7 @@ pub(crate) async fn attach(
     crate::telemetry::owned_request(async move {
         let _slot = slot;
         tokio::time::timeout(std::time::Duration::from_secs(240), async {
-            let mut tx = inbox_drafts::begin(&db, &headers, &Method::POST, &uri).await?;
+            let mut tx = inbox_drafts::begin(&db, &headers, &Method::POST).await?;
             sqlx::query("SET LOCAL idle_in_transaction_session_timeout='250s'")
                 .execute(tx.connection())
                 .await?;
@@ -180,7 +178,6 @@ pub(crate) async fn attach(
             let result = uploads::save(
                 &db,
                 &headers,
-                &uri,
                 Upload {
                     draft,
                     id,

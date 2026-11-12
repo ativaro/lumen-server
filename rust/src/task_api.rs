@@ -1,7 +1,7 @@
 //! Account conversation views retain the current result-reader and original source fences.
 use crate::{
     access::{Database, Device, RequestTransaction, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     task_read,
 };
 use axum::{
@@ -20,7 +20,6 @@ pub(crate) async fn begin(
     headers: &HeaderMap,
     uri: &Uri,
 ) -> Result<RequestTransaction, ApiError> {
-    reject_retired_scope(uri)?;
     let mut tx = if uri.path().starts_with("/bridge/") {
         db.begin_device(headers, "tasks").await?
     } else {

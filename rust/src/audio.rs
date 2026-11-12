@@ -1,13 +1,13 @@
 //! R21 Audio: local speech availability and Audio Studio task producers. Never runs a model here.
 use crate::{
     access::{Database, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     media_catalog,
 };
 use axum::{
     Json,
     extract::{Request, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
     response::Response,
 };
 use serde::Deserialize;
@@ -15,8 +15,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 /// Same session, Mobile `media` grant and Audio Studio app scope as the former Python reader.
-async fn authorized(db: &Database, uri: &Uri, headers: &HeaderMap) -> Result<(), ApiError> {
-    reject_retired_scope(uri)?;
+async fn authorized(db: &Database, headers: &HeaderMap) -> Result<(), ApiError> {
     db.begin(headers, &Method::GET, Scope::Area("media"))
         .await?
         .commit()
@@ -26,19 +25,17 @@ async fn authorized(db: &Database, uri: &Uri, headers: &HeaderMap) -> Result<(),
 
 pub(crate) async fn speech_status(
     State(db): State<Database>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    authorized(&db, &uri, &headers).await?;
+    authorized(&db, &headers).await?;
     Ok(Json(media_catalog::speech_status()))
 }
 
 pub(crate) async fn voice_status(
     State(db): State<Database>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    authorized(&db, &uri, &headers).await?;
+    authorized(&db, &headers).await?;
     Ok(Json(media_catalog::voice_status()))
 }
 

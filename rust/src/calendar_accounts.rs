@@ -7,7 +7,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -115,14 +115,13 @@ pub(crate) struct Create {
 pub(crate) async fn create(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
     Json(body): Json<Create>,
 ) -> Result<Json<Value>, ApiError> {
     login(&body.title, &body.username, Some(&body.password))?;
     if !body.store_credentials || body.path.chars().count() > 2000 {
         return Err(invalid());
     }
-    let mut tx = calendar_shared::begin(&db, &headers, &Method::POST, &uri).await?;
+    let mut tx = calendar_shared::begin(&db, &headers, &Method::POST).await?;
     crate::inbox_metadata::lock(&mut tx).await?;
     let destination = target(&mut tx, body.target_id).await?;
     let path = crate::calendar_dav::resource_path(&destination, &body.path)
@@ -169,9 +168,8 @@ pub(crate) async fn create(
 pub(crate) async fn list(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = calendar_shared::begin(&db, &headers, &Method::GET, &uri).await?;
+    let mut tx = calendar_shared::begin(&db, &headers, &Method::GET).await?;
     let rows = list_in(&mut tx).await?;
     tx.commit().await?;
     Ok(Json(json!(rows)))
@@ -188,9 +186,8 @@ pub(crate) async fn settings(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = calendar_shared::begin(&db, &headers, &Method::GET, &uri).await?;
+    let mut tx = calendar_shared::begin(&db, &headers, &Method::GET).await?;
     let row = owned(&mut tx, id).await?;
     let cfg = if row["provider"].as_str().is_none_or(|v| v.is_empty()) {
         Some(credentials(&row)?)
@@ -218,14 +215,13 @@ pub(crate) async fn edit(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
     Json(body): Json<Edit>,
 ) -> Result<Json<Value>, ApiError> {
     login(&body.title, &body.username, body.password.as_deref())?;
     if body.revision < 1 || body.title.trim().is_empty() || body.path.chars().count() > 2000 {
         return Err(invalid());
     }
-    let mut tx = calendar_shared::begin(&db, &headers, &Method::PATCH, &uri).await?;
+    let mut tx = calendar_shared::begin(&db, &headers, &Method::PATCH).await?;
     let destination = target(&mut tx, body.target_id).await?;
     let path =
         crate::calendar_dav::resource_path(&destination, &body.path).map_err(|_| invalid())?;
@@ -271,9 +267,8 @@ pub(crate) async fn revoke(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = calendar_shared::begin(&db, &headers, &Method::DELETE, &uri).await?;
+    let mut tx = calendar_shared::begin(&db, &headers, &Method::DELETE).await?;
     edit_lock(&mut tx, id).await?;
     sqlx::query("UPDATE calendar_accounts SET revoked=true,config_cipher='' WHERE id=$1")
         .bind(id)
@@ -314,15 +309,14 @@ pub(crate) async fn check(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    calendar_shared::begin(&db, &headers, &Method::POST, &uri)
+    calendar_shared::begin(&db, &headers, &Method::POST)
         .await?
         .commit()
         .await?;
     let (before, result) =
         discover(&db, crate::mail_folders::Principal::Inbox(&headers), id).await?;
-    let mut tx = calendar_shared::begin(&db, &headers, &Method::POST, &uri).await?;
+    let mut tx = calendar_shared::begin(&db, &headers, &Method::POST).await?;
     let row = edit_lock(&mut tx, id).await?;
     if row["revision"] != before["revision"] {
         return Err(ApiError(
@@ -342,9 +336,8 @@ pub(crate) async fn sync(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    calendar_shared::begin(&db, &headers, &Method::POST, &uri)
+    calendar_shared::begin(&db, &headers, &Method::POST)
         .await?
         .commit()
         .await?;

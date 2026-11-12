@@ -1,7 +1,7 @@
 """Empty notebook folders share the existing collection table and notes grant."""
 
 from uuid import UUID
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import Field, field_validator
 from .content import Collection, access, personal_owner
 from .db import connection
@@ -37,19 +37,15 @@ class Folders(ResourceRequest):
 
 
 @router.get("")
-def listing(request: Request, user=Depends(device_user)):
+def listing(user=Depends(device_user)):
     require(user, "notes")
-    from .sync_migration import reject_scope
-    reject_scope(request)
     with connection(user["id"]) as db:
         return {"names": names(db)}
 
 
 @router.post("")
-def reconcile(body: Folders, request: Request, user=Depends(device_user)):
+def reconcile(body: Folders, user=Depends(device_user)):
     require(user, "notes")
-    from .sync_migration import reject_scope
-    reject_scope(request)
     with connection(user["id"]) as db:
         targets = [r["data_owner"] for r in db.execute("SELECT lumen_data_destinations() AS data_owner ORDER BY data_owner").fetchall()]
         for target in targets:

@@ -1,7 +1,7 @@
 //! File families and folder trees mutate under the same owner fence as uploads and shares.
 use crate::{
     access::{Database, Device, RequestTransaction, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     drive::public_row,
     file_read,
     file_upload::{self, Owner},
@@ -200,7 +200,6 @@ pub(crate) async fn handle(
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
     let uri = request.uri().clone();
-    reject_retired_scope(&uri)?;
     let path = route.as_str();
     let folder = path.contains("folders");
     let bridge = path.starts_with("/bridge/");

@@ -68,7 +68,7 @@ pub(crate) async fn list(
     headers: HeaderMap,
     uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = crate::service_access::begin(&db, &headers, &Method::GET, &uri).await?;
+    let mut tx = crate::service_access::begin(&db, &headers, &Method::GET).await?;
     let Query(selection) = Query::<Selection>::try_from_uri(&uri).map_err(|_| invalid())?;
     let managed = managed(selection.purpose);
     let rows = values(&mut tx, selection.purpose)
@@ -83,9 +83,8 @@ async fn admin(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,
-    uri: &Uri,
 ) -> Result<RequestTransaction, ApiError> {
-    let tx = crate::service_access::begin(db, headers, method, uri).await?;
+    let tx = crate::service_access::begin(db, headers, method).await?;
     if !tx.session.admin || tx.session.device != Device::Browser {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
@@ -108,8 +107,7 @@ pub(crate) async fn change(
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
     let method = request.method().clone();
-    let uri = request.uri().clone();
-    admin(&db, request.headers(), &method, &uri)
+    admin(&db, request.headers(), &method)
         .await?
         .commit()
         .await?;
@@ -140,7 +138,7 @@ pub(crate) async fn change(
         .await?;
     }
     // Recheck the administrator after DNS, without holding account locks during resolution.
-    let mut tx = admin(&db, &headers, &method, &uri).await?;
+    let mut tx = admin(&db, &headers, &method).await?;
     let actor = tx.session.id;
     sqlx::query("RESET ROLE").execute(tx.connection()).await?;
     if method == Method::POST {

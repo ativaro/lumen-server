@@ -8,7 +8,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, Query, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -32,16 +32,14 @@ pub(crate) async fn compose(
     Path(id): Path<Uuid>,
     Query(query): Query<Compose>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
     if !matches!(query.mode.as_str(), "reply" | "reply_all" | "forward") {
         return Err(invalid());
     }
     let Json(source) =
-        crate::inbox_messages::read(State(db.clone()), Path(id), headers.clone(), uri.clone())
-            .await?;
+        crate::inbox_messages::read(State(db.clone()), Path(id), headers.clone()).await?;
     let account = crate::drive_edit::id(&source, "account_id")?.ok_or_else(invalid)?;
-    let mut tx = inbox_drafts::begin(&db, &headers, &Method::GET, &uri).await?;
+    let mut tx = inbox_drafts::begin(&db, &headers, &Method::GET).await?;
     let (account, _) = crate::mail_folders::account(&mut tx, account, false).await?;
     let own = account["address"].as_str().ok_or_else(invalid)?;
     let text = |key| source.get(key).and_then(Value::as_str).unwrap_or("");
@@ -79,7 +77,6 @@ pub(crate) async fn forward_part(
     State(db): State<Database>,
     Path((draft, part)): Path<(Uuid, usize)>,
     headers: HeaderMap,
-    uri: Uri,
     Json(body): Json<Part>,
 ) -> Result<Json<Value>, ApiError> {
     if body.revision < 1 {
@@ -92,7 +89,7 @@ pub(crate) async fn forward_part(
         &draft,
         format!("{}:{}:{part}", body.operation_id, body.source_id).as_bytes(),
     );
-    let mut tx = inbox_drafts::begin(&db, &headers, &Method::POST, &uri).await?;
+    let mut tx = inbox_drafts::begin(&db, &headers, &Method::POST).await?;
     let current = inbox_drafts::active(&mut tx, draft).await?;
     if current["details"]["source_id"] != body.source_id.to_string() {
         return Err(ApiError(
@@ -175,7 +172,6 @@ pub(crate) async fn forward_part(
         let result = uploads::save(
             &db,
             &headers,
-            &uri,
             Upload {
                 draft,
                 id,

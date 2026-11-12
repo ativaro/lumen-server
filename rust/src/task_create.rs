@@ -1,7 +1,7 @@
 //! Durable task admission. The user intent and its retry key are stored in one transaction.
 use crate::{
     access::{Database, Device, RequestTransaction, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     file_upload::{Owner, python_digest, python_json},
     task_api, task_read,
 };
@@ -799,7 +799,6 @@ pub(crate) async fn create(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Response, ApiError> {
-    reject_retired_scope(request.uri())?;
     let paired = request.uri().path().starts_with("/bridge/");
     let (headers, value, slot) = crate::notes::input(
         &db,

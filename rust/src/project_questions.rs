@@ -1,7 +1,7 @@
 //! Selecting sources exposes metadata and current consent, never their contents.
 use crate::{
     access::{Database, RequestTransaction},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     project_collections,
 };
 use axum::{
@@ -20,7 +20,6 @@ pub(crate) async fn sources(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = project_collections::begin(&db, &headers, &Method::GET, &uri).await?;
     let project = Uuid::parse_str(&project).map_err(|_| invalid())?;
     let Query(params) =

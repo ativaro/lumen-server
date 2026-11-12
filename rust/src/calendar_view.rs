@@ -7,7 +7,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode, Uri},
+    http::{HeaderMap, StatusCode},
 };
 use jiff::{
     Timestamp,
@@ -310,10 +310,8 @@ pub(crate) async fn events(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
     Query(window): Query<Window>,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     read(&db, Principal::Inbox(&headers), id, window)
         .await
         .map(Json)

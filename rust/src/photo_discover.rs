@@ -1,7 +1,7 @@
 //! Person and motif corrections serialize with analysis publication on the existing owner lock.
 use crate::{
     access::{Database, Device, Error, RequestTransaction, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     drive::public_row,
     drive_edit,
     file_upload::{self, Owner},
@@ -62,10 +62,8 @@ async fn person(tx: &mut RequestTransaction, identity: Uuid) -> Result<(Owner, i
 
 pub(crate) async fn overview(
     State(db): State<Database>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("photos"))
         .await?;
@@ -116,7 +114,6 @@ pub(crate) async fn read(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("photos"))
         .await?;
@@ -176,7 +173,6 @@ pub(crate) async fn edit(
     let uri = request.uri().clone();
     let headers = request.headers().clone();
     let method = request.method().clone();
-    reject_retired_scope(&uri)?;
     let access = db.begin(&headers, &method, Scope::Area("photos")).await?;
     if matches!(access.session.device, Device::Mobile(_)) {
         return Err(Error::Scope.into());

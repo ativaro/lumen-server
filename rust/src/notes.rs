@@ -1,7 +1,7 @@
 //! Paired Notes share the existing versioned document rows and RLS grants.
 use crate::{
     access::{Database, RequestTransaction, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     file_read,
     file_upload::Owner,
 };
@@ -36,7 +36,6 @@ pub(crate) async fn history(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("notes"))
         .await?;
@@ -94,7 +93,6 @@ pub(crate) async fn trash(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    reject_retired_scope(&uri)?;
     db.begin(&headers, &Method::GET, Scope::Area("notes"))
         .await?
         .commit()
@@ -268,7 +266,6 @@ pub(crate) async fn input(
     scope: Option<Scope<'static>>,
     capability: &str,
 ) -> Result<(HeaderMap, Value, tokio::sync::SemaphorePermit<'static>), ApiError> {
-    reject_retired_scope(request.uri())?;
     let headers = request.headers().clone();
     if let Some(scope) = scope {
         db.begin(&headers, request.method(), scope)
@@ -301,8 +298,6 @@ pub(crate) async fn body(
     let value: Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
     let object = value.as_object().ok_or_else(invalid)?;
     if [
-        "workspace",
-        "workspace_id",
         "data_owner",
         "owner_user_id",
         "owner_project_id",
@@ -549,7 +544,6 @@ pub(crate) async fn listing(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let Query(query) = Query::<Cursor>::try_from_uri(&uri).map_err(|_| invalid())?;
     let mut tx = db.begin_device(&headers, "notes").await?;
     let mut rows=sqlx::query_scalar::<_,SqlJson<Value>>("SELECT to_jsonb(p) FROM (SELECT id,title,revision,deleted,note_path,lumen_data_role(data_owner) IN ('manager','editor') AS can_write FROM documents WHERE kind='note' AND ($1::uuid IS NULL OR id>$1) ORDER BY id LIMIT 101) p")
@@ -569,10 +563,8 @@ pub(crate) async fn listing(
 pub(crate) async fn read(
     State(db): State<Database>,
     Path(identity): Path<String>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let id = Uuid::parse_str(&identity).map_err(|_| invalid())?;
     let mut tx = db.begin_device(&headers, "notes").await?;
     let row=sqlx::query_scalar::<_,SqlJson<Value>>("SELECT to_jsonb(d)||jsonb_build_object('can_write',lumen_data_role(data_owner) IN ('manager','editor')) FROM documents d WHERE id=$1 AND kind='note'")

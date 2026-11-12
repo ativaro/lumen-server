@@ -191,9 +191,8 @@ async fn begin(
     ApiError,
 > {
     let method = request.method().clone();
-    let uri = request.uri().clone();
     let headers = request.headers().clone();
-    let tx = crate::service_access::begin(db, &headers, &method, &uri).await?;
+    let tx = crate::service_access::begin(db, &headers, &method).await?;
     match tx.session.device {
         Device::Browser => {}
         Device::Mobile(_) => {
@@ -212,7 +211,7 @@ async fn begin(
     }
     tx.commit().await?;
     let (_, value, slot) = crate::notes::body(request, 65536).await?;
-    let tx = crate::service_access::begin(db, &headers, &method, &uri).await?;
+    let tx = crate::service_access::begin(db, &headers, &method).await?;
     Ok((tx, value, slot))
 }
 

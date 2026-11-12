@@ -1,14 +1,14 @@
 //! Existing file metadata contracts, including task provenance and object/device grants.
 use crate::{
     access::{Database, Device, RequestTransaction, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     drive::public_row,
     task_read,
 };
 use axum::{
     Json,
     extract::{MatchedPath, Path, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -25,10 +25,8 @@ pub(crate) async fn read(
     State(database): State<Database>,
     Path(identity): Path<String>,
     route: MatchedPath,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut request = database
         .begin(
             &headers,

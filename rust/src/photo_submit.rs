@@ -1,7 +1,7 @@
 //! Native photo producers retain the existing request hashes, outbox and worker publication.
 use crate::{
     access::{Database, Device, Error, RequestTransaction, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     drive_edit,
     file_upload::{self, Owner},
     photo_catalog::{self, ELIGIBLE, mimes},
@@ -343,7 +343,6 @@ pub(crate) async fn create(
 ) -> Result<Json<Value>, ApiError> {
     let uri = request.uri().clone();
     let headers = request.headers().clone();
-    reject_retired_scope(&uri)?;
     let access = db
         .begin(&headers, &Method::POST, Scope::Area("photos"))
         .await?;
@@ -509,7 +508,6 @@ pub(crate) async fn import_start(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(request.uri())?;
     let id = request
         .uri()
         .path()
@@ -626,7 +624,6 @@ pub(crate) async fn compare(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(request.uri())?;
     let headers = request.headers().clone();
     let initial = db
         .begin(&headers, &Method::POST, Scope::Area("photos"))

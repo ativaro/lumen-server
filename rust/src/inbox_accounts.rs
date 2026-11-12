@@ -6,7 +6,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, Request, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -36,9 +36,7 @@ async fn begin(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,
-    uri: &Uri,
 ) -> Result<RequestTransaction, ApiError> {
-    crate::api::reject_retired_scope(uri)?;
     Ok(db.begin(headers, method, Scope::Area("inbox")).await?)
 }
 
@@ -46,9 +44,8 @@ pub(crate) async fn settings(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin(&db, &headers, &Method::GET, &uri).await?;
+    let mut tx = begin(&db, &headers, &Method::GET).await?;
     let (row, cfg) = crate::mail_folders::account(&mut tx, id, false).await?;
     let mut result = public(row);
     result["username"] = cfg["username"].clone();
@@ -136,7 +133,6 @@ pub(crate) async fn edit(
     Path(id): Path<Uuid>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let uri = request.uri().clone();
     let (headers, value, slot) =
         crate::notes::input(&db, request, 100000, Some(Scope::Area("inbox")), "inbox").await?;
     let body: Edit = serde_json::from_value(value).map_err(|_| invalid())?;
@@ -160,7 +156,7 @@ pub(crate) async fn edit(
     let preferences = body.preferences.value()?;
     crate::telemetry::owned_request(async move {
         let _slot = slot;
-        let mut tx = begin(&db, &headers, &Method::PATCH, &uri).await?;
+        let mut tx = begin(&db, &headers, &Method::PATCH).await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))").bind(format!("mail-account-edit:{id}")).execute(tx.connection()).await?;
         let (row, mut cfg) = crate::mail_folders::account(&mut tx, id, true).await?;
         if row["revision"].as_i64() != Some(body.revision) { return Err(ApiError(StatusCode::CONFLICT, "Konto inzwischen geändert. Bitte neu laden.")); }
@@ -208,7 +204,6 @@ pub(crate) async fn create(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let uri = request.uri().clone();
     let (headers, value, slot) =
         crate::notes::input(&db, request, 100000, Some(Scope::Area("inbox")), "inbox").await?;
     let body: NewAccount = serde_json::from_value(value).map_err(|_| invalid())?;
@@ -224,7 +219,7 @@ pub(crate) async fn create(
     login(&body.password, 4000)?;
     let preferences = body.preferences.value()?;
     crate::telemetry::owned_request(async move {
-        let _slot=slot;let mut tx=begin(&db,&headers,&Method::POST,&uri).await?;
+        let _slot=slot;let mut tx=begin(&db,&headers,&Method::POST).await?;
         let actor=tx.session.id;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))").bind(format!("mail:{actor}")).execute(tx.connection()).await?;
         sqlx::query("SELECT lumen_lock_data_owner(ROW(lumen_uid(),NULL)::lumen_data_owner,true)").execute(tx.connection()).await?;
@@ -246,10 +241,9 @@ pub(crate) async fn revoke(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
     crate::telemetry::owned_request(async move {
-        let mut tx=begin(&db,&headers,&Method::DELETE,&uri).await?;
+        let mut tx=begin(&db,&headers,&Method::DELETE).await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))").bind(format!("mail-account-edit:{id}")).execute(tx.connection()).await?;
         let present:Option<Uuid>=sqlx::query_scalar("SELECT id FROM mail_accounts WHERE id=$1 AND user_id=lumen_uid() AND NOT revoked FOR UPDATE").bind(id).fetch_optional(tx.connection()).await?;
         if present.is_none(){return Err(ApiError(StatusCode::NOT_FOUND,"Mailkonto nicht gefunden."));}
@@ -262,9 +256,8 @@ pub(crate) async fn revoke(
 pub(crate) async fn targets(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin(&db, &headers, &Method::GET, &uri).await?;
+    let mut tx = begin(&db, &headers, &Method::GET).await?;
     sqlx::query("RESET ROLE").execute(tx.connection()).await?;
     let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(
         "SELECT to_jsonb(t) FROM mail_targets t WHERE NOT revoked ORDER BY protocol,host,port",
@@ -313,7 +306,6 @@ async fn connection_state(
 async fn probe(
     db: &Database,
     headers: &HeaderMap,
-    uri: &Uri,
     id: Uuid,
     row: &Value,
     cfg: &Value,
@@ -328,7 +320,7 @@ async fn probe(
         let password = if provider.is_empty() {
             cfg["password"].as_str().ok_or_else(invalid)?.to_owned()
         } else {
-            let mut tx = begin(db, headers, &Method::POST, uri).await?;
+            let mut tx = begin(db, headers, &Method::POST).await?;
             let (current, _, targets) = connection_state(&mut tx, id, false).await?;
             if current["config_cipher"] != row["config_cipher"] || !targets.contains(target) {
                 return Err(invalid());
@@ -357,7 +349,6 @@ pub(crate) async fn check(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
     static CHECKS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
     let slot = CHECKS.try_acquire().map_err(|_| {
@@ -366,7 +357,7 @@ pub(crate) async fn check(
             "Eine Verbindungsprüfung läuft bereits. Bitte erneut versuchen.",
         )
     })?;
-    let mut tx = begin(&db, &headers, &Method::POST, &uri).await?;
+    let mut tx = begin(&db, &headers, &Method::POST).await?;
     let (row, cfg, targets) = connection_state(&mut tx, id, false).await?;
     tx.commit().await?;
     let imap = targets
@@ -379,8 +370,8 @@ pub(crate) async fn check(
         .ok_or_else(invalid)?;
     let network = async {
         tokio::join!(
-            probe(&db, &headers, &uri, id, &row, &cfg, imap),
-            probe(&db, &headers, &uri, id, &row, &cfg, smtp)
+            probe(&db, &headers, id, &row, &cfg, imap),
+            probe(&db, &headers, id, &row, &cfg, smtp)
         )
     };
     tokio::pin!(network);
@@ -388,14 +379,14 @@ pub(crate) async fn check(
         tokio::select! {
             result=&mut network=>break result,
             _=tokio::time::sleep(std::time::Duration::from_millis(200))=>{
-                let mut tx=begin(&db,&headers,&Method::POST,&uri).await?;
+                let mut tx=begin(&db,&headers,&Method::POST).await?;
                 let (current,_,current_targets)=connection_state(&mut tx,id,false).await?;
                 if current["config_cipher"]!=row["config_cipher"] || current["revision"]!=row["revision"] || current_targets!=targets {return Err(ApiError(StatusCode::CONFLICT,"Konto inzwischen geändert. Bitte erneut prüfen."));}
                 tx.commit().await?;
             }
         }
     };
-    let mut tx = begin(&db, &headers, &Method::POST, &uri).await?;
+    let mut tx = begin(&db, &headers, &Method::POST).await?;
     let (current, _, current_targets) = connection_state(&mut tx, id, true).await?;
     if current["config_cipher"] != row["config_cipher"]
         || current["revision"] != row["revision"]

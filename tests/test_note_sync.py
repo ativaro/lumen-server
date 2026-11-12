@@ -137,7 +137,6 @@ def test_empty_collection_sync_cas_and_scope(isolated_database):
     assert not native.post(route, json=dict(before=body["after"], after=[])).json()["applied"]
     for bad in ["../escape", "attachments", "/absolute", " bad"]:
         assert native.post(route, json=dict(before=[], after=[bad])).status_code == 422
-    assert native.get(route + "?workspace=" + str(uuid4())).status_code == 410
     note = owner.post(
         "/api/documents", json=dict(title="Kept", collection="Empty")
     ).json()

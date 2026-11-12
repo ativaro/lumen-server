@@ -130,22 +130,22 @@ def test_inventory_exceeds_legacy_limit_and_catches_concurrent_insert(isolated_d
 
     owner, user = account()
     client, _ = paired(owner, ["drive"])
-    workspace = DataOwner(user['id'])
+    data_owner = DataOwner(user['id'])
     identifiers = [uuid4() for _ in range(1005)]
     with connection() as db:
         with db.cursor() as cursor:
             cursor.executemany(
                 "INSERT INTO files(id,family,data_owner,author_id,name,mime,size,sha256) VALUES(%s,%s,%s,%s,%s,'text/plain',0,%s)",
-                [(i, i, workspace, user["id"], str(i) + ".txt", "0" * 64) for i in identifiers],
+                [(i, i, data_owner, user["id"], str(i) + ".txt", "0" * 64) for i in identifiers],
             )
     first = client.get("/bridge/drive/inventory", params={"limit": 500}).json()
     inserted = uuid4()
     with connection() as db:
         db.execute(
             "INSERT INTO files(id,family,data_owner,author_id,name,mime,size,sha256) VALUES(%s,%s,%s,%s,'during-snapshot.txt','text/plain',0,%s)",
-            (inserted, inserted, workspace, user["id"], "0" * 64),
+            (inserted, inserted, data_owner, user["id"], "0" * 64),
         )
-        event(db, workspace, "file.created", {"id": str(inserted), "family": str(inserted)})
+        event(db, data_owner, "file.created", {"id": str(inserted), "family": str(inserted)})
     found = {r["family"] for r in first["items"]}
     after = first["next"]
     while after:
@@ -172,7 +172,6 @@ def test_drive_default_pairing_upgrade_and_opt_out(isolated_database):
     device = owner.post("/api/devices", json={"name": "Default desktop"}).json()
     client = TestClient(app, headers={"Authorization": "Bearer " + device["token"]})
     assert client.get("/bridge/drive/inventory").status_code == 200
-    assert client.get("/bridge/drive/inventory", params={"workspace": str(foreign['id'])}).status_code == 410
     endpoint = "/api/devices/" + device["id"] + "/permissions"
     assert owner.put(endpoint, json={"capabilities": ["desktop"]}).status_code == 200
     assert client.get("/bridge/drive/inventory").status_code == 403

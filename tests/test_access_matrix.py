@@ -40,9 +40,6 @@ def test_private_resource_matrix_including_unrelated_admin(monkeypatch, tmp_path
             response = other.get("/api/" + path, params={"q":"Private"})
             assert response.status_code == 200, (path,response.text)
             assert response.json() == ({"items":[],"next":None} if path == "conversations" else []), path
-            # Old client parameters cannot select another account's content.
-            legacy = other.get("/api/" + path, params=dict(workspace=str(uuid4()),q="Private"))
-            assert legacy.status_code == 410, path
         device = other.post("/api/devices", json={"name": "Private client"}).json()
         native = TestClient(app, headers={"Authorization": "Bearer " + device["token"]})
         assert native.get("/bridge/tasks/" + task["id"]).status_code == 404

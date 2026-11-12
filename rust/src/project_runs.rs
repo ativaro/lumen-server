@@ -162,7 +162,6 @@ pub(crate) async fn history(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let project = project.parse::<Uuid>().map_err(|_| invalid())?;
     let id = id.parse::<Uuid>().map_err(|_| invalid())?;
     let mut tx = project_collections::begin(&db, &headers, &Method::GET, &uri).await?;

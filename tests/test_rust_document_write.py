@@ -65,7 +65,7 @@ def test_native_document_write_validation_and_current_roles(rust_server):
     with connection() as db:
         db.execute('DELETE FROM project_collection_members WHERE project_id=%s AND user_id=%s',(shared.project_id,person['id']))
     assert rust_server.patch(path,headers=auth(member),json={**body,'revision':2}).status_code==404
-    for bad in ({'title':''},{'title':'x'*201},{'title':'x','extra':'bad'},{'title':'x','data_owner':None},{'title':'x','workspace_id':str(uuid4())},{'title':'x','collection':'../bad'},{'title':'x','body':'x'*200001},{'title':'x','body':'\0'},{'title':'x','ai_override':'bad'}):
+    for bad in ({'title':''},{'title':'x'*201},{'title':'x','extra':'bad'},{'title':'x','data_owner':None},{'title':'x','collection':'../bad'},{'title':'x','body':'x'*200001},{'title':'x','body':'\0'},{'title':'x','ai_override':'bad'}):
         assert rust_server.post('/api/documents',headers=auth(owner),json=bad).status_code==422,bad.keys()
     for kind in ('memory','project'):
         assert rust_server.post('/api/documents',headers=auth(desktop),json={'kind':kind,'title':'Denied'}).status_code==403

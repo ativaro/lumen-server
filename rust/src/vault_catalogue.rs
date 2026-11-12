@@ -8,7 +8,7 @@ use axum::{
     Json,
     body::Body,
     extract::{Query, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -66,10 +66,8 @@ async fn current(tx: &mut RequestTransaction, scope: &str) -> Result<Option<Uuid
 pub(crate) async fn publish(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
     body: Body,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::PUT, Scope::Area("vault_sync"))
         .await?;
@@ -123,9 +121,7 @@ pub(crate) async fn publish(
 pub(crate) async fn list(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("vault_sync"))
         .await?;
@@ -155,9 +151,7 @@ pub(crate) async fn remove(
     State(db): State<Database>,
     Query(selection): Query<Selection>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::DELETE, Scope::Area("vault_sync"))
         .await?;
@@ -178,11 +172,9 @@ pub(crate) async fn decline(
     State(db): State<Database>,
     axum::extract::Path(id): axum::extract::Path<String>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx =
-        crate::vault_sync::browser(&db, &headers, &Method::POST, &uri, crate::vault_sync::ALL)
-            .await?;
+        crate::vault_sync::browser(&db, &headers, &Method::POST, crate::vault_sync::ALL).await?;
     let id = crate::vault_sync::uuid(&id)?;
     sqlx::query("UPDATE vault_use_requests SET state='declined' WHERE id=$1 AND state='pending'")
         .bind(id)

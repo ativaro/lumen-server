@@ -6,7 +6,7 @@ use crate::{
 use axum::{
     Json,
     extract::State,
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use serde_json::{Value, json};
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
@@ -183,10 +183,8 @@ async fn count(root: &Path) -> Result<(i64, i64), ApiError> {
 }
 pub(crate) async fn status(
     State(db): State<Database>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let tx = db
         .begin(&headers, &Method::GET, Scope::Area("memory_sync"))
         .await?;
@@ -242,10 +240,8 @@ pub(crate) async fn status(
 }
 pub(crate) async fn setup(
     State(db): State<Database>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let tx = db.begin(&headers, &Method::POST, Scope::Profile).await?;
     if !tx.session.admin {
         return Err(crate::access::Error::Scope.into());

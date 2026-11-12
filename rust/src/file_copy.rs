@@ -1,7 +1,7 @@
 //! Derived files use verified bytes and the existing immutable publication contract.
 use crate::{
     access::{Database, Device, RequestTransaction, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     drive_edit::{id, row},
     file_read,
     file_storage::Object,
@@ -105,7 +105,6 @@ pub(crate) async fn restore(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let Query(params) =
         Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid())?;
     let replaces = params
@@ -216,7 +215,6 @@ pub(crate) async fn copy(
     Path(identity): Path<Uuid>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(request.uri())?;
     let headers = request.headers().clone();
     copy_actor(&database, &headers).await?.commit().await?;
     let bytes = tokio::time::timeout(

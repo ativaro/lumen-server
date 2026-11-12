@@ -154,7 +154,6 @@ def test_routine_sources_and_edit_are_bound_to_resource_not_global_selection():
     assert result.status_code==200,result.text
     routine=result.json()
     assert 'workspace_id' not in routine and routine['can_write']
-    assert client.post('/api/routines',json={**body,'workspace_id':str(storage)}).status_code==422
     with connection() as db:
         assert db.execute('SELECT data_owner FROM routines WHERE id=%s',(routine['id'],)).fetchone()['data_owner']==user['data_owner']
     changed=client.put('/api/routines/'+routine['id'],json={**body,'name':'Reviewed','revision':routine['revision']})

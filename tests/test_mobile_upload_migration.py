@@ -306,7 +306,7 @@ def test_real_schema157_scope_free_mobile_receipt_survives_cutover(legacy_databa
         import server
         origin_imports.setitem(sys.modules, 'server.files', old_files)
         origin_imports.setattr(server, 'files', old_files)
-        for name in ('code_project_exec', 'code_project_storage', 'code_project_runs', 'code_project_results'):
+        for name in ('code_project_exec', 'code_project_storage', 'code_project_runs', 'code_project_results', 'sync_migration'):
             module = types.ModuleType('server.' + name)
             module.__package__ = 'server'
             origin_imports.setitem(sys.modules, module.__name__, module)

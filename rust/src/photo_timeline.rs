@@ -1,7 +1,7 @@
 //! Capture dates and preparation counters read the visible metadata once per request.
 use crate::{
     access::{Database, Device, Error, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     photo_catalog::{CAPTURE_DAY, ELIGIBLE, mimes},
 };
 use axum::{
@@ -18,7 +18,6 @@ pub(crate) async fn timeline(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("photos"))
         .await?;
@@ -64,10 +63,8 @@ pub(crate) async fn timeline(
 
 pub(crate) async fn comparisons(
     State(db): State<Database>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("photos"))
         .await?;

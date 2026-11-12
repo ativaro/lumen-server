@@ -188,7 +188,7 @@ def test_native_binding_retries_scope_approval_and_new_read(isolated_database):
         injected = rpc(
             native,
             "tools/call",
-            dict(name="lumen_memory_list", arguments={"workspace_id": str(stranger['id'])}),
+            dict(name="lumen_memory_list", arguments={"data_owner": str(stranger['id'])}),
             20,
         ).json()["result"]
         assert injected["isError"]

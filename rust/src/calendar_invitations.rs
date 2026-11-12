@@ -9,7 +9,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use serde::Deserialize;
@@ -64,17 +64,15 @@ pub(crate) async fn draft(
     State(db): State<Database>,
     Path((calendar, event)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
-    uri: Uri,
     Json(body): Json<Invitation>,
 ) -> Result<Json<Value>, ApiError> {
-    crate::telemetry::owned_request(draft_action(db, calendar, event, headers, uri, body)).await
+    crate::telemetry::owned_request(draft_action(db, calendar, event, headers, body)).await
 }
 async fn draft_action(
     db: Database,
     calendar: Uuid,
     event: Uuid,
     headers: HeaderMap,
-    uri: Uri,
     body: Invitation,
 ) -> Result<Json<Value>, ApiError> {
     if body.revision < 1
@@ -86,7 +84,7 @@ async fn draft_action(
     let _slot = db.upload_slot()?;
     let attachment = Uuid::new_v5(&body.id, b"calendar.ics");
     let binding = json!({"calendar":calendar,"event":event,"revision":body.revision,"method":body.method,"status":body.status,"attachment":attachment});
-    let mut tx = shared::begin(&db, &headers, &Method::POST, &uri).await?;
+    let mut tx = shared::begin(&db, &headers, &Method::POST).await?;
     shared::guard(&mut tx, calendar, Access::Write, false).await?;
     let row = events::row(&mut tx, calendar, event)
         .await?
@@ -236,8 +234,8 @@ async fn draft_action(
         mime: None,
         source: None,
     };
-    let result = crate::inbox_attachment_upload::save(&db, &headers, &uri, upload, file).await?;
-    let mut tx = shared::begin(&db, &headers, &Method::POST, &uri).await?;
+    let result = crate::inbox_attachment_upload::save(&db, &headers, upload, file).await?;
+    let mut tx = shared::begin(&db, &headers, &Method::POST).await?;
     let row = crate::inbox_drafts::record(&mut tx, body.id, false).await?;
     crate::inbox_send::calendar(&mut tx, &row).await?;
     tx.commit().await?;
@@ -470,10 +468,9 @@ fn parse(raw: &str) -> Result<(Option<Event>, Value), ApiError> {
 pub(crate) async fn preview(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
     Json(body): Json<Document>,
 ) -> Result<Json<Value>, ApiError> {
-    let tx = shared::begin(&db, &headers, &Method::POST, &uri).await?;
+    let tx = shared::begin(&db, &headers, &Method::POST).await?;
     let (event, mut meta) = parse(&body.ics)?;
     meta.as_object_mut().ok_or(INVALID)?.remove("ics");
     meta["event"] = serde_json::to_value(event).map_err(|_| INVALID)?;
@@ -485,14 +482,13 @@ pub(crate) async fn import(
     State(db): State<Database>,
     Path(calendar): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
     Json(body): Json<Import>,
 ) -> Result<Json<Value>, ApiError> {
     if body.revision < 0 {
         return Err(INVALID);
     }
     let (event, meta) = parse(&body.ics)?;
-    let mut tx = shared::begin(&db, &headers, &Method::POST, &uri).await?;
+    let mut tx = shared::begin(&db, &headers, &Method::POST).await?;
     shared::guard(&mut tx, calendar, Access::Write, false).await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!(

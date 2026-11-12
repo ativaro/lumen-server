@@ -7,7 +7,7 @@ use super::{AREAS, Database, session_hash};
 use crate::api::{ApiError, invalid};
 use axum::{
     extract::{Path, Request, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
     response::Response,
 };
 use ring::rand::{SecureRandom, SystemRandom};
@@ -171,9 +171,8 @@ pub(crate) async fn password(
 pub(crate) async fn revocation(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Response, ApiError> {
-    let mut tx = user(&db, &headers, &uri, &Method::POST, Mobile::Any, false).await?;
+    let mut tx = user(&db, &headers, &Method::POST, Mobile::Any, false).await?;
     let device = mobile_device(&tx).ok_or(MOBILE_ONLY)?;
     let revoke = token(32)?;
     let (owner, csrf) = (tx.session.id, tx.session.csrf.clone());
@@ -223,9 +222,8 @@ pub(crate) async fn revoke(
 pub(crate) async fn enrol(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Response, ApiError> {
-    let mut tx = user(&db, &headers, &uri, &Method::POST, Mobile::Deny, false).await?;
+    let mut tx = user(&db, &headers, &Method::POST, Mobile::Deny, false).await?;
     let (owner, csrf) = (tx.session.id, tx.session.csrf.clone());
     let bound: Option<Option<Uuid>> = sqlx::query_scalar(
         "SELECT device_id FROM sessions WHERE csrf=$1 AND user_id=$2 FOR UPDATE",
@@ -264,15 +262,7 @@ pub(crate) async fn create(
     request: Request,
 ) -> Result<Response, ApiError> {
     let headers = request.headers().clone();
-    let mut tx = user(
-        &db,
-        &headers,
-        request.uri(),
-        &Method::POST,
-        Mobile::Deny,
-        false,
-    )
-    .await?;
+    let mut tx = user(&db, &headers, &Method::POST, Mobile::Deny, false).await?;
     let peer = anonymous(&db, &request)?;
     let parent = session_hash(request.headers())?;
     let target = uuid(&object(request, true).await?, "target_device_id")?;
@@ -400,9 +390,8 @@ pub(crate) async fn exchange(
 pub(crate) async fn sessions(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Response, ApiError> {
-    let mut tx = user(&db, &headers, &uri, &Method::GET, Mobile::Deny, false).await?;
+    let mut tx = user(&db, &headers, &Method::GET, Mobile::Deny, false).await?;
     let owner = tx.session.id;
     let rows: Value = sqlx::query_scalar("SELECT coalesce(jsonb_agg(jsonb_build_object('id',device_id,'created',created,'expires',expires) ORDER BY expires DESC),'[]') FROM sessions WHERE user_id=$1 AND mobile_id IS NOT NULL AND expires>now()")
         .bind(owner).fetch_one(tx.connection()).await?;
@@ -414,12 +403,10 @@ pub(crate) async fn end_session(
     State(db): State<Database>,
     Path(identity): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Response, ApiError> {
     let mut tx = user(
         &db,
         &headers,
-        &uri,
         &Method::DELETE,
         Mobile::Capability("device_control"),
         false,
@@ -456,9 +443,8 @@ pub(crate) async fn ticket(
     State(db): State<Database>,
     Path(identity): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Response, ApiError> {
-    let mut tx = user(&db, &headers, &uri, &Method::GET, Mobile::Deny, false).await?;
+    let mut tx = user(&db, &headers, &Method::GET, Mobile::Deny, false).await?;
     let identity = path_id(&identity)?;
     let owner = tx.session.id;
     let row = owned(tx.connection(), identity, owner, &session_hash(&headers)?).await?;
@@ -485,9 +471,8 @@ pub(crate) async fn approve(
     State(db): State<Database>,
     Path(identity): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Response, ApiError> {
-    let mut tx = user(&db, &headers, &uri, &Method::POST, Mobile::Deny, false).await?;
+    let mut tx = user(&db, &headers, &Method::POST, Mobile::Deny, false).await?;
     let identity = path_id(&identity)?;
     let owner = tx.session.id;
     let row = owned(tx.connection(), identity, owner, &session_hash(&headers)?).await?;
@@ -509,9 +494,8 @@ pub(crate) async fn cancel(
     State(db): State<Database>,
     Path(identity): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Response, ApiError> {
-    let mut tx = user(&db, &headers, &uri, &Method::DELETE, Mobile::Deny, false).await?;
+    let mut tx = user(&db, &headers, &Method::DELETE, Mobile::Deny, false).await?;
     let identity = path_id(&identity)?;
     let owner = tx.session.id;
     sqlx::query("SELECT id FROM users WHERE id=$1 FOR UPDATE")
@@ -566,15 +550,7 @@ pub(crate) async fn register_renewal(
     request: Request,
 ) -> Result<Response, ApiError> {
     let headers = request.headers().clone();
-    let mut tx = user(
-        &db,
-        &headers,
-        request.uri(),
-        &Method::PUT,
-        Mobile::Any,
-        false,
-    )
-    .await?;
+    let mut tx = user(&db, &headers, &Method::PUT, Mobile::Any, false).await?;
     let device = mobile_device(&tx).ok_or(MOBILE_ONLY)?;
     let next = text(&object(request, false).await?, "token", 0, 64, None)?;
     pattern(&next, 43, urlsafe)?;

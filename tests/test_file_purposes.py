@@ -131,13 +131,13 @@ def test_cache_measurement_does_not_follow_links(monkeypatch, tmp_path):
     from server.files import cache_usage
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
-    user, workspace = uuid4(), uuid4()
-    root = tmp_path / "engines" / str(user) / str(workspace) / "cache"
+    user, owner = uuid4(), uuid4()
+    root = tmp_path / "engines" / str(user) / str(owner) / "cache"
     root.mkdir(parents=True)
     (root / "cached").write_bytes(b"abc")
     external = tmp_path / "external"
     external.mkdir()
     (external / "secret").write_bytes(b"do not count")
     (root / "outside").symlink_to(external, target_is_directory=True)
-    assert cache_usage(user, workspace) == 3
-    assert cache_usage(uuid4(), workspace) == 0
+    assert cache_usage(user, owner) == 3
+    assert cache_usage(uuid4(), owner) == 0

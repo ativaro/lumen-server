@@ -7,7 +7,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, Request, State},
-    http::{HeaderMap, StatusCode, Uri},
+    http::{HeaderMap, StatusCode},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -64,9 +64,7 @@ pub(crate) async fn preview(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let id = id.parse::<Uuid>().map_err(|_| invalid())?;
     let mut tx = db.begin_device(&headers, "tasks").await?;
     let task = owned(&mut tx, id).await?;

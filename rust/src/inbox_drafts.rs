@@ -6,7 +6,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, Query, Request, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -86,9 +86,7 @@ pub(crate) async fn begin(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,
-    uri: &Uri,
 ) -> Result<RequestTransaction, ApiError> {
-    crate::api::reject_retired_scope(uri)?;
     let mut tx = db.begin(headers, method, Scope::Area("inbox")).await?;
     crate::inbox_metadata::lock(&mut tx).await?;
     Ok(tx)
@@ -139,10 +137,9 @@ pub(crate) struct Page {
 pub(crate) async fn list(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
     Query(page): Query<Page>,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin(&db, &headers, &Method::GET, &uri).await?;
+    let mut tx = begin(&db, &headers, &Method::GET).await?;
     sqlx::query("UPDATE mail_drafts SET state='uncertain',detail='Versand unklar. Im Postfach prüfen.' WHERE state='sending' AND started<now()-interval '2 minutes'").execute(tx.connection()).await?;
     let before = if let Some(id) = page.before {
         Some(
@@ -168,9 +165,8 @@ pub(crate) async fn read(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin(&db, &headers, &Method::GET, &uri).await?;
+    let mut tx = begin(&db, &headers, &Method::GET).await?;
     let result = public(record(&mut tx, id, false).await?, true)?;
     tx.commit().await?;
     Ok(Json(result))
@@ -196,7 +192,7 @@ pub(crate) async fn transition(
     }
     crate::telemetry::owned_request(async move {
         let _slot=slot;
-        let mut tx=begin(&db,&headers,&Method::POST,&uri).await?;
+        let mut tx=begin(&db,&headers,&Method::POST).await?;
         let restore=uri.path().ends_with("/restore");
         let cancel=uri.path().ends_with("/cancel");
         if restore {

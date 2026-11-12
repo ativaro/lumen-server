@@ -46,10 +46,6 @@ def test_mobile_is_a_retained_device_with_revocable_area_grants():
     assert mobile.get('/api/documents').status_code == 200
     for route in ['/api/devices', '/api/auth/mobile/sessions', '/api/vault/personal/versions', '/api/drive/inventory', '/api/search?q=x']:
         assert mobile.get(route).status_code == 403, route
-    retired = str(uuid4())
-    for route in ['/api/drive/inventory?workspace='+retired, '/api/search?workspace='+retired+'&q=x']:
-        response = mobile.get(route)
-        assert response.status_code == 410 and set(response.json()) == {'detail'}, response.text
     assert owner.delete('/api/auth/mobile/sessions/' + identity).status_code == 200
     assert mobile.get('/api/me').status_code == 401
     assert next(d for d in owner.get('/api/devices').json() if d['id'] == identity)['revoked']
@@ -69,7 +65,6 @@ def test_notes_only_rejects_memory_creation_and_indirect_context():
     path = '/api/devices/' + identity + '/data-access'
     owner.put(path, json={'areas':['notes','tasks'], 'revision':owner.get(path).json()['revision']})
     payload = {'title':'Private memory', 'body':'synthetic', 'kind':'memory'}
-    assert mobile.post('/api/documents', json={**payload, 'workspace_id':str(uuid4())}).status_code == 422
     assert mobile.post('/api/documents', json=payload).status_code == 403
     memory = owner.post('/api/documents', json=payload).json()
     assert mobile.get('/api/documents/'+memory['id']).status_code == 403
@@ -162,7 +157,6 @@ def test_drive_does_not_leak_photo_area_or_foreign_account(mobile_storage):
     browse = mobile.get('/api/drive/browse')
     assert browse.status_code == 200 and browse.json()['items'] == [] and browse.json()['folders'] == []
     assert mobile.get('/api/files/'+photo['id']+'/content').status_code == 403
-    assert mobile.get('/api/drive/inventory',params={'workspace':str(uuid4())}).status_code == 410
     foreign = upload(other, DataOwner(stranger['id']))
     assert mobile.get('/api/files/'+foreign['id']+'/content').status_code == 404
     assert mobile.post('/api/files',data={'folder':photo['folder_id']},files={'file':('secret.png',b'x','image/png')}).status_code == 403

@@ -7,7 +7,7 @@ use crate::{
 use axum::{
     Json,
     extract::State,
-    http::{HeaderMap, Method, Uri},
+    http::{HeaderMap, Method},
 };
 use jiff::{
     SignedDuration, Span, Timestamp,
@@ -189,10 +189,9 @@ fn attendee_text(value: &Value) -> String {
 pub(crate) async fn search(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
     Json(body): Json<Search>,
 ) -> Result<Json<Value>, ApiError> {
-    crate::calendar_shared::begin(&db, &headers, &Method::POST, &uri)
+    crate::calendar_shared::begin(&db, &headers, &Method::POST)
         .await?
         .commit()
         .await?;
@@ -331,10 +330,9 @@ fn free_windows(
 pub(crate) async fn availability(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
     Json(body): Json<Availability>,
 ) -> Result<Json<Value>, ApiError> {
-    crate::calendar_shared::begin(&db, &headers, &Method::POST, &uri)
+    crate::calendar_shared::begin(&db, &headers, &Method::POST)
         .await?
         .commit()
         .await?;

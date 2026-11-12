@@ -23,7 +23,6 @@ def test_calendar_search_requires_write_request_protection(rust_server):
         assert response.status_code == 403, response.text
         response = rust_server.post(route, headers={**auth(owner), "Origin": "https://outside.invalid"}, json=query)
         assert response.status_code == 403, response.text
-        assert rust_server.post(route + "?workspace=retired", headers=auth(owner), json=query).status_code == 410
         foreign, _ = account()
         assert rust_server.post(route, headers=auth(foreign), json=query).status_code == 404
 

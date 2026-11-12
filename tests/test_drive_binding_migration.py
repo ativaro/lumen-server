@@ -161,17 +161,9 @@ def test_pending_real_rls_late_begin_multipart_and_replay(isolated_database, mon
     result = ok(apply(client, body, view))
     item = result["uploads"][0]
     # Retired original routing never reserves a stage, even after explicit migration.
-    assert client.post("/bridge/drive/uploads/" + request, json=original).status_code == 410
+    assert client.post("/bridge/drive/uploads/" + request, json=original).status_code == 422
     with connection() as db:
         assert not db.execute("SELECT 1 FROM drive_uploads WHERE id=%s", (item["id"],)).fetchone()
-    assert (
-        client.post(
-            "/bridge/drive/upload",
-            data=dict(workspace=str(user["legacy_target"]), request_id=request, sha256=original["sha256"]),
-            files={"file": ("queued.txt", b"queued", "text/plain")},
-        ).status_code
-        == 410
-    )
     session = ok(client.post("/bridge/drive/uploads/" + request, json=item["next_body"]))
     assert session["id"] == item["id"]
     ok(client.put("/bridge/drive/uploads/" + session["id"], params={"offset": 0}, content=b"queued"))
@@ -190,7 +182,7 @@ def test_pending_upload_completion_and_lost_original_reply(isolated_database, mo
     view = preview(client, body)
     assert not view["ready"]
     assert apply(client, body, view).status_code == 409
-    assert client.post('/bridge/drive/uploads/'+request,json=original).status_code==410
+    assert client.post('/bridge/drive/uploads/'+request,json=original).status_code==422
     resume(client,body,view,session['id'])
     ok(client.put("/bridge/drive/uploads/" + session["id"], params={"offset": 0}, content=b"queued"))
     saved = ok(client.post("/bridge/drive/uploads/" + session["id"] + "/finish"))
@@ -200,7 +192,7 @@ def test_pending_upload_completion_and_lost_original_reply(isolated_database, mo
     result = ok(apply(client, body, completed))
     assert {r["id"] for r in result["files"]} == {saved["id"], file["id"]}
     # The explicit original transfer retains its receipt; the retired begin stays closed.
-    assert client.post("/bridge/drive/uploads/" + request, json=original).status_code==410
+    assert client.post("/bridge/drive/uploads/" + request, json=original).status_code==422
     assert ok(client.get('/bridge/drive/uploads/'+session['id']))['completed']
     assert ok(client.post("/bridge/drive/uploads/" + session["id"] + "/finish"))["id"] == saved["id"]
 
@@ -387,7 +379,7 @@ def test_started_other_device_upload_blocks_move_and_original_finishes(
     # A refreshes the current family version and requests fresh consent.
     body["files"] = [saved["id"]]
     ok(apply(a, body, preview(a, body)))
-    assert b.post("/bridge/drive/uploads/" + request, json=original).status_code==410
+    assert b.post("/bridge/drive/uploads/" + request, json=original).status_code==422
     assert ok(b.get('/bridge/drive/uploads/'+session['id']))['completed']
     assert ok(b.post("/bridge/drive/uploads/" + session["id"] + "/finish"))["id"] == saved["id"]
     adopted = {**body, "new_name": None, "adopt": True, "uploads": [dict(request_id=request, body=original)]}
@@ -450,7 +442,7 @@ def test_begin_waiting_on_move_lock_rejects_stale_original_without_session(
         moved = pool.submit(apply, a, body, view)
         assert locked.wait(3)
         begun = pool.submit(b.post, "/bridge/drive/uploads/" + request, json=original)
-        assert begun.result(timeout=3).status_code == 410
+        assert begun.result(timeout=3).status_code == 422
         assert not begin_waiting.is_set()
         release.set()
         assert moved.result(timeout=5).status_code == 200
@@ -472,29 +464,25 @@ def test_begin_waiting_on_move_lock_rejects_stale_original_without_session(
     assert ok(b.post("/bridge/drive/uploads/" + request, json=approved["next_body"]))["completed"]
 
 
-def test_legacy_root_guard_preserves_receipts_and_normal_account_upload(
+def test_binding_move_preserves_receipts_and_normal_account_upload(
     isolated_database, monkeypatch, tmp_path
 ):
     owner, user, a, device, file = setup(monkeypatch, tmp_path)
     request = str(uuid4())
-    legacy = dict(
-        workspace=str(user["legacy_target"]), request_id=request, sha256=hashlib.sha256(b"old").hexdigest()
-    )
+    checksum = hashlib.sha256(b"old").hexdigest()
     prior = historical_file(user,device,request,'receipt.txt',b'old')
     with connection() as db:
         original_receipt=db.execute('SELECT upload_fingerprint FROM files WHERE id=%s',(prior['id'],)).fetchone()['upload_fingerprint']
     body = plan(user, file)
     body["files"].append(prior["id"])
     ok(apply(a, body, preview(a, body)))
-    assert a.post('/bridge/drive/upload',data=legacy,files={'file':('receipt.txt',b'old','text/plain')}).status_code==410
     assert a.get('/bridge/drive/files/'+prior['id']+'/content').content==b'old'
     with connection() as db:
         assert db.execute('SELECT upload_fingerprint FROM files WHERE id=%s',(prior['id'],)).fetchone()['upload_fingerprint']==original_receipt
-    assert a.post('/bridge/drive/upload',data={**legacy,'request_id':str(uuid4())},files={'file':('new.txt',b'old','text/plain')}).status_code==410
     normal = ok(
         a.post(
             "/bridge/drive/upload",
-            data=dict(request_id=str(uuid4()), sha256=legacy["sha256"]),
+            data=dict(request_id=str(uuid4()), sha256=checksum),
             files={"file": ("normal.txt", b"old", "text/plain")},
         )
     )
@@ -505,38 +493,3 @@ def test_legacy_root_guard_preserves_receipts_and_normal_account_upload(
     ok(a.put("/bridge/drive/uploads/" + session["id"], params={"offset": 0}, content=b"queued"))
     assert ok(a.post("/bridge/drive/uploads/" + session["id"] + "/finish"))["folder_id"] is None
 
-
-def test_multipart_legacy_root_rechecks_after_object_put(isolated_database, monkeypatch, tmp_path):
-    from server import files,drive_binding_migration as migration
-    from concurrent.futures import ThreadPoolExecutor
-    from threading import Event
-
-    owner, user, a, device, file = setup(monkeypatch, tmp_path)
-    b, _ = paired(owner, ["drive"])
-    body = plan(user, file)
-    view = preview(a, body)
-    inspected,release,uploaded = Event(),Event(),Event()
-    real=migration.inspect
-    def paused_inspect(*args):
-        result=real(*args);inspected.set()
-        assert release.wait(5)
-        return result
-    def forbidden_put(*args,**kwargs):
-        uploaded.set()
-        raise AssertionError('Retired multipart routing must stop before object IO')
-    monkeypatch.setattr(migration,'inspect',paused_inspect)
-    monkeypatch.setattr(files.Objects,'put',forbidden_put)
-    with ThreadPoolExecutor() as pool:
-        moving=pool.submit(apply,a,body,view)
-        assert inspected.wait(3)
-        try:
-            pending=pool.submit(b.post,'/bridge/drive/upload',
-                data=dict(workspace=str(user['legacy_target']),request_id=str(uuid4()),sha256=hashlib.sha256(b'late').hexdigest()),
-                files={'file':('late.txt',b'late','text/plain')})
-            assert pending.result(timeout=3).status_code==410
-            assert not uploaded.is_set()
-        finally:release.set()
-        assert moving.result(timeout=5).status_code==200
-    rows=a.get('/bridge/drive/inventory').json()['items']
-    assert len(rows)==1 and rows[0]['id']==file['id'] and rows[0]['sha256']==file['sha256']
-    assert a.get('/bridge/drive/files/'+file['id']+'/content').content==b'original'

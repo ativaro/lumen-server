@@ -6,7 +6,7 @@ use super::{Database, Error, digest};
 use crate::api::ApiError;
 use axum::{
     extract::{Request, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
     response::Response,
 };
 use ring::rand::{SecureRandom, SystemRandom};
@@ -50,10 +50,9 @@ fn quote(value: &str) -> String {
 async fn browser(
     db: &Database,
     headers: &HeaderMap,
-    uri: &Uri,
     method: &Method,
 ) -> Result<(Uuid, String), ApiError> {
-    let mut tx = user(db, headers, uri, method, Mobile::Deny, false).await?;
+    let mut tx = user(db, headers, method, Mobile::Deny, false).await?;
     let found = (tx.session.id, std::mem::take(&mut tx.session.email));
     tx.commit().await?;
     Ok(found)
@@ -90,9 +89,8 @@ fn present(row: &PgRow, column: &str) -> Result<Option<String>, ApiError> {
 pub(crate) async fn state(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Response, ApiError> {
-    let mut tx = user(&db, &headers, &uri, &Method::GET, Mobile::Deny, false).await?;
+    let mut tx = user(&db, &headers, &Method::GET, Mobile::Deny, false).await?;
     let id = tx.session.id;
     let active: bool = sqlx::query_scalar("SELECT totp_cipher IS NOT NULL FROM users WHERE id=$1")
         .bind(id)
@@ -106,12 +104,8 @@ pub(crate) async fn start(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Response, ApiError> {
-    let (headers, uri, peer) = (
-        request.headers().clone(),
-        request.uri().clone(),
-        peer(&request),
-    );
-    let (id, email) = browser(&db, &headers, &uri, &Method::POST).await?;
+    let (headers, peer) = (request.headers().clone(), peer(&request));
+    let (id, email) = browser(&db, &headers, &Method::POST).await?;
     let password = Zeroizing::new(text(
         &object(request, false).await?,
         "password",
@@ -157,12 +151,8 @@ pub(crate) async fn activate(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Response, ApiError> {
-    let (headers, uri, peer) = (
-        request.headers().clone(),
-        request.uri().clone(),
-        peer(&request),
-    );
-    let (id, _) = browser(&db, &headers, &uri, &Method::POST).await?;
+    let (headers, peer) = (request.headers().clone(), peer(&request));
+    let (id, _) = browser(&db, &headers, &Method::POST).await?;
     let body = object(request, false).await?;
     let password = Zeroizing::new(text(&body, "password", 1, 512, None)?);
     let code = text(&body, "code", 6, 6, None)?;

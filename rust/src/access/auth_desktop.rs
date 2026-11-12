@@ -3,7 +3,7 @@ use super::auth_sessions::{
     anonymous, cookie, new_session, object, pattern, reply, text, token, urlsafe, uuid,
 };
 use super::{Database, Error, desktop_area, digest, single_header};
-use crate::api::{ApiError, invalid, reject_retired_scope};
+use crate::api::{ApiError, invalid};
 use axum::{
     extract::{Request, State},
     http::{HeaderMap, StatusCode},
@@ -85,7 +85,6 @@ pub(crate) async fn ticket(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Response, ApiError> {
-    reject_retired_scope(request.uri())?;
     let (user, device) = device_user(&db, request.headers()).await?;
     let body = object(request, false).await?;
     only(&body, &["challenge", "app"])?;
@@ -200,7 +199,6 @@ pub(crate) async fn renew(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Response, ApiError> {
-    reject_retired_scope(request.uri())?;
     let (user, device) = device_user(&db, request.headers()).await?;
     let body = object(request, false).await?;
     only(&body, &["app", "session_hash"])?;

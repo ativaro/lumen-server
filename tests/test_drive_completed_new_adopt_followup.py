@@ -53,7 +53,7 @@ def test_completed_new_upload_adopt_is_explicit_and_third_device_blocks_moves(
         after[saved["id"]]["folder_id"] == body["folder"] and after[saved["id"]]["family"] == saved["family"]
     )
     assert b.get("/bridge/drive/files/" + saved["id"] + "/content").content == b"queued"
-    assert b.post("/bridge/drive/uploads/" + request, json=original).status_code == 410
+    assert b.post("/bridge/drive/uploads/" + request, json=original).status_code == 422
     assert ok(b.get("/bridge/drive/uploads/" + saved["id"]))["completed"]
     assert ok(b.post("/bridge/drive/uploads/" + saved["id"] + "/finish"))["id"] == saved["id"]
 

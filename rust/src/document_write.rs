@@ -1,7 +1,7 @@
 //! Document writes retain the existing rows, CAS and durable receipt preimages.
 use crate::{
     access::{Database, Device, RequestTransaction, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     file_upload::Owner,
 };
 use axum::{
@@ -468,7 +468,6 @@ pub(crate) async fn delete(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let (id, area) = crate::documents::context(&db, &headers, &Method::DELETE, &identity).await?;
     let Query(params) = Query::<std::collections::HashMap<String, String>>::try_from_uri(&uri)
         .map_err(|_| invalid())?;

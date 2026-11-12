@@ -6,7 +6,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, Request, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use base64::Engine;
 use serde::Deserialize;
@@ -58,9 +58,7 @@ pub(crate) async fn begin(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,
-    uri: &Uri,
 ) -> Result<RequestTransaction, ApiError> {
-    crate::api::reject_retired_scope(uri)?;
     let mut tx = db.begin(headers, method, Scope::Area("inbox")).await?;
     sqlx::query("SELECT lumen_lock_inbox_task($1)")
         .bind(crate::task_read::device(&tx))
@@ -110,9 +108,8 @@ pub(crate) async fn own(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, 
 pub(crate) async fn providers(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let tx = begin(&db, &headers, &Method::GET, &uri).await?;
+    let tx = begin(&db, &headers, &Method::GET).await?;
     let items=["google","microsoft"].into_iter().map(|provider|json!({"id":provider,"configured":crate::mail_oauth::registration(provider).is_ok(),"redirect_uri":callback(&db,provider)})).collect::<Vec<_>>();
     tx.commit().await?;
     Ok(Json(json!(items)))
@@ -416,7 +413,6 @@ pub(crate) async fn start(
     Path(provider): Path<String>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let uri = request.uri().clone();
     let (headers, value, slot) =
         crate::notes::input(&db, request, 16384, Some(Scope::Area("inbox")), "inbox").await?;
     let body: Start = serde_json::from_value(value).map_err(|_| invalid())?;
@@ -434,7 +430,7 @@ pub(crate) async fn start(
     let nonce = random(32)?;
     crate::telemetry::owned_request(async move {
         let _slot=slot;
-        let mut tx=begin(&db,&headers,&Method::POST,&uri).await?;
+        let mut tx=begin(&db,&headers,&Method::POST).await?;
         let actor=tx.session.id;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))").bind(format!("mail-oauth:{actor}")).execute(tx.connection()).await?;
         sqlx::query("DELETE FROM inbox_oauth_flows WHERE expires<now()").execute(tx.connection()).await?;
@@ -459,9 +455,8 @@ pub(crate) async fn start(
 pub(crate) async fn ready(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin(&db, &headers, &Method::GET, &uri).await?;
+    let mut tx = begin(&db, &headers, &Method::GET).await?;
     let digest = hash(&tx.session.csrf);
     let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(f) FROM inbox_oauth_flows f WHERE user_id=lumen_uid() AND requester_session=$1 AND state='ready' AND expires>now() ORDER BY created DESC,id").bind(digest).fetch_all(tx.connection()).await?;
     let result = rows
@@ -475,9 +470,8 @@ pub(crate) async fn status(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin(&db, &headers, &Method::GET, &uri).await?;
+    let mut tx = begin(&db, &headers, &Method::GET).await?;
     let result = metadata(&own(&mut tx, id).await?)?;
     tx.commit().await?;
     Ok(Json(result))
@@ -486,9 +480,8 @@ pub(crate) async fn cancel(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin(&db, &headers, &Method::POST, &uri).await?;
+    let mut tx = begin(&db, &headers, &Method::POST).await?;
     let row = own(&mut tx, id).await?;
     if row["state"] != "complete" {
         sqlx::query("UPDATE inbox_oauth_flows SET state='cancelled',config_cipher='' WHERE id=$1")

@@ -6,7 +6,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, Query, Request, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -115,9 +115,7 @@ pub(crate) async fn list(
     State(db): State<Database>,
     Query(input): Query<List>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     if input.search.chars().count() > 300 {
         return Err(invalid());
     }
@@ -180,9 +178,7 @@ pub(crate) async fn read(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let mut tx = begin(&db, &headers, &Method::GET).await?;
     let value = record(row(&mut tx, id).await?.ok_or(MISSING)?)?;
     tx.commit().await?;
@@ -326,9 +322,7 @@ pub(crate) async fn remove(
     Path(id): Path<Uuid>,
     Query(input): Query<Revision>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     crate::telemetry::owned_request(archive(
         db,
         headers,

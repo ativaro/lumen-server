@@ -1,12 +1,12 @@
 //! Provider configuration uses the existing encrypted row and an explicit operator origin grant.
 use crate::{
     access::{Database, Device, RequestTransaction, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
 };
 use axum::{
     Json,
     extract::{Request, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -190,7 +190,6 @@ pub(crate) async fn input(
     db: &Database,
     request: Request,
 ) -> Result<(HeaderMap, Configuration), ApiError> {
-    reject_retired_scope(request.uri())?;
     let (headers, mut value, slot) =
         crate::notes::input(db, request, 32 * 1024, Some(Scope::Profile), "tasks").await?;
     value["clear_key"] = json!(crate::drive_edit::boolean(
@@ -205,10 +204,8 @@ pub(crate) async fn input(
 
 pub(crate) async fn get(
     State(db): State<Database>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = browser(&db, &headers, &Method::GET).await?;
     let (_, cfg) = config(&mut tx, false).await?;
     tx.commit().await?;

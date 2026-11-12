@@ -1,7 +1,7 @@
 //! Durable text-transform admission; model execution remains in the existing provider runtime.
 use crate::{
     access::{Database, Device, RequestTransaction, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     file_upload::{self, Owner},
     task_read,
 };
@@ -174,7 +174,6 @@ pub(crate) async fn create(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(request.uri())?;
     let mut tx = db
         .begin(request.headers(), &Method::POST, Scope::Area("translate"))
         .await?;

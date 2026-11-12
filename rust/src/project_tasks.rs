@@ -1,7 +1,7 @@
 //! User to-dos are project items; Code actions and reminders retain their own grants.
 use crate::{
     access::{Database, RequestTransaction, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     project_collections,
 };
 use axum::{
@@ -302,7 +302,6 @@ pub(crate) async fn list(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = project_collections::begin(&db, &headers, &Method::GET, &uri).await?;
     let id = Uuid::parse_str(&project).map_err(|_| invalid())?;
     project_collections::current(&mut tx, id).await?;
@@ -320,7 +319,6 @@ pub(crate) async fn read(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = project_collections::begin(&db, &headers, &Method::GET, &uri).await?;
     let project = Uuid::parse_str(&project).map_err(|_| invalid())?;
     let id = Uuid::parse_str(&identity).map_err(|_| invalid())?;
@@ -342,7 +340,6 @@ pub(crate) async fn actions(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let project = project.parse::<Uuid>().map_err(|_| invalid())?;
     let Query(params) =
         Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid())?;

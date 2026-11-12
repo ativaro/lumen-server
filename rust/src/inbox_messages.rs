@@ -6,7 +6,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, Query, Request, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use caseless::Caseless;
 use serde::Deserialize;
@@ -186,12 +186,7 @@ pub(crate) fn metadata(row: Value) -> Result<Value, ApiError> {
     );
     Ok(Value::Object(result))
 }
-async fn begin(
-    db: &Database,
-    headers: &HeaderMap,
-    uri: &Uri,
-) -> Result<RequestTransaction, ApiError> {
-    crate::api::reject_retired_scope(uri)?;
+async fn begin(db: &Database, headers: &HeaderMap) -> Result<RequestTransaction, ApiError> {
     Ok(db
         .begin(headers, &Method::GET, Scope::Area("inbox"))
         .await?)
@@ -200,9 +195,8 @@ pub(crate) async fn read_reference(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin(&db, &headers, &uri).await?;
+    let mut tx = begin(&db, &headers).await?;
     let result = metadata(reference(&mut tx, id, false).await?)?;
     tx.commit().await?;
     Ok(Json(result))
@@ -211,9 +205,8 @@ pub(crate) async fn read(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin(&db, &headers, &uri).await?;
+    let mut tx = begin(&db, &headers).await?;
     let selected = reference(&mut tx, id, false).await?;
     tx.commit().await?;
     let account = selected["account_id"]
@@ -251,7 +244,6 @@ pub(crate) struct Organization {
 pub(crate) async fn organized(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
     Query(query): Query<Organization>,
 ) -> Result<Json<Value>, ApiError> {
     if !matches!(
@@ -268,7 +260,7 @@ pub(crate) async fn organized(
     {
         return Err(invalid());
     }
-    let mut tx = begin(&db, &headers, &uri).await?;
+    let mut tx = begin(&db, &headers).await?;
     sqlx::query("SELECT lumen_lock_inbox_task($1)")
         .bind(crate::task_read::device(&tx))
         .execute(tx.connection())
@@ -296,10 +288,9 @@ pub(crate) struct Labels {
 pub(crate) async fn labels(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
     Query(query): Query<Labels>,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin(&db, &headers, &uri).await?;
+    let mut tx = begin(&db, &headers).await?;
     let value = labels_in(&mut tx, query.account).await?;
     tx.commit().await?;
     Ok(Json(value))
@@ -344,9 +335,8 @@ pub(crate) async fn thread(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin(&db, &headers, &uri).await?;
+    let mut tx = begin(&db, &headers).await?;
     let value = thread_in(&mut tx, id).await?;
     tx.commit().await?;
     Ok(Json(value))

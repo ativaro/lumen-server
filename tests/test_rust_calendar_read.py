@@ -121,7 +121,6 @@ def test_calendar_list_shares_archive_names_and_no_admin_bypass(rust_server):
         assert len(archived) == int(client is owner)
     same(rust_server, owner, path, {'include_archived': '1'})
     assert rust_server.get(path, params={'include_archived': 'maybe'}, headers=auth(owner)).status_code == 422
-    assert rust_server.get(path, params={'workspace': 'retired'}, headers=auth(owner)).status_code == 410
 
 
 @pytest.mark.parametrize('surface', ['mobile', 'desktop_inbox'])

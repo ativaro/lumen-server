@@ -1,7 +1,7 @@
 //! R21 Audio Studio drafts: account rows whose content is an immutable app-data JSON payload.
 use crate::{
     access::{Database, Device, RequestTransaction},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     audio_media::{authorize, begin},
     file_upload::Owner,
     task_sources::Source,
@@ -335,7 +335,6 @@ async fn input(
     request: Request,
     create: bool,
 ) -> Result<(HeaderMap, Body), ApiError> {
-    reject_retired_scope(request.uri())?;
     begin(db, request.headers(), request.method(), Some(AREAS))
         .await?
         .commit()
@@ -349,7 +348,6 @@ pub(crate) async fn listing(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = begin(&db, &headers, &Method::GET, Some(AREAS)).await?;
     let Query(params) =
         Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid())?;
@@ -378,10 +376,8 @@ pub(crate) async fn listing(
 pub(crate) async fn detail(
     State(db): State<Database>,
     Path(id): Path<String>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = begin(&db, &headers, &Method::GET, Some(AREAS)).await?;
     let id = Uuid::parse_str(&id).map_err(|_| invalid())?;
     authorize(&mut tx, db.origin()).await?;
@@ -483,7 +479,6 @@ pub(crate) async fn archive(
     Path(id): Path<String>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(request.uri())?;
     begin(&db, request.headers(), request.method(), Some(AREAS))
         .await?
         .commit()

@@ -1,14 +1,14 @@
 //! Explicit uploaded PDFs retain their original session, immutable bytes and durable proof.
 use crate::{
     access::{Database, Device, RequestTransaction, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     file_upload::{self, Owner},
     task_read,
 };
 use axum::{
     Json,
     extract::{Path, Query, Request, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -181,7 +181,6 @@ pub(crate) async fn create(
     Query(options): Query<Options>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(request.uri())?;
     options.validate()?;
     let headers = request.headers().clone();
     let key = headers
@@ -328,10 +327,8 @@ pub(crate) async fn create(
 pub(crate) async fn details(
     State(db): State<Database>,
     Path(id): Path<String>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let id = Uuid::parse_str(&id).map_err(|_| invalid())?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("translate"))
@@ -342,10 +339,8 @@ pub(crate) async fn details(
 }
 pub(crate) async fn history(
     State(db): State<Database>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("translate"))
         .await?;
@@ -377,10 +372,8 @@ pub(crate) async fn history(
 pub(crate) async fn cancel(
     State(db): State<Database>,
     Path(id): Path<String>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let id = Uuid::parse_str(&id).map_err(|_| invalid())?;
     let mut tx = db
         .begin(&headers, &Method::POST, Scope::Area("translate"))

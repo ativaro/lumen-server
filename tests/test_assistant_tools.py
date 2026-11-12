@@ -39,10 +39,6 @@ def test_notes_exclude_blocked_and_other_accounts():
     for identity in (blocked["id"], foreign["id"]):
         with pytest.raises(HTTPException):
             document_invoke(task, "lumen_notes_read", {"id": identity}, uuid4())
-    from pydantic import ValidationError
-
-    with pytest.raises(ValidationError):
-        document_invoke(task, "lumen_notes_search", {"workspace": str(uuid4())}, uuid4())
 
 
 def test_unavailable_files_are_rejected_and_tool_schemas_are_bounded():

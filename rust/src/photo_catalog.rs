@@ -45,7 +45,7 @@ pub(crate) fn mimes() -> Vec<&'static str> {
 
 use crate::{
     access::{Database, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     drive::public_row,
     drive_listing::boolean,
 };
@@ -123,10 +123,8 @@ pub(crate) fn models_ready(editing: bool) -> bool {
 
 pub(crate) async fn editing(
     State(db): State<Database>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let tx = db
         .begin(&headers, &Method::GET, Scope::Area("photos"))
         .await?;
@@ -149,7 +147,6 @@ pub(crate) async fn library(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("photos"))
         .await?;
@@ -355,7 +352,6 @@ pub(crate) async fn detail(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("photos"))
         .await?;

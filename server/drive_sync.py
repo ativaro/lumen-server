@@ -72,10 +72,8 @@ def account_stamp(db, user):
 
 
 @web_router.get("/inventory")
-def web_inventory(request: Request, after: UUID | None = None,
+def web_inventory(after: UUID | None = None,
                   limit: int = Query(200, ge=1, le=500), user=Depends(current_user)):
-    from .sync_migration import reject_scope
-    reject_scope(request)
     return inventory(user, after, limit)
 
 
@@ -128,11 +126,9 @@ def browse(scope: Literal['all', 'recent', 'favorites', 'shared', 'trash'] = 'al
 
 
 @router.get("/inventory")
-def listing(request: Request, after: UUID | None = None,
+def listing(after: UUID | None = None,
             limit: int = Query(200, ge=1, le=500), user=Depends(device_user)):
     require(user, "drive")
-    from .sync_migration import reject_scope
-    reject_scope(request)
     return inventory(user, after, limit)
 
 
@@ -144,10 +140,8 @@ def search(query: str = Query("", max_length=200), offset: int = Query(0, ge=0, 
 
 
 @router.get("/changes")
-def changes(request: Request, cursor: str = Query(max_length=150), user=Depends(device_user)):
+def changes(cursor: str = Query(max_length=150), user=Depends(device_user)):
     require(user, "drive")
-    from .sync_migration import reject_scope
-    reject_scope(request)
     try:
         version, stamp, value = cursor.split(":")
         after = int(value)
@@ -182,10 +176,8 @@ def changes(request: Request, cursor: str = Query(max_length=150), user=Depends(
 
 
 @router.post("/folders")
-def create_folder(request: Request, body: files.CreateFolder, user=Depends(device_user)):
+def create_folder(body: files.CreateFolder, user=Depends(device_user)):
     require(user, "drive")
-    from .sync_migration import reject_scope
-    reject_scope(request)
     target = files.upload_destination(user, folder=body.parent_id)
     return files.public_file(drive_folders.create(body, target, user))
 
@@ -235,7 +227,7 @@ async def upload(
     if replaces and revision is None:
         await file.close()
         raise HTTPException(422, "Ausgangsrevision fehlt.")
-    return await files.upload(request, file, replaces, user, folder, request_id, revision, sha256, False)
+    return await files.upload(file, replaces, user, folder, request_id, revision, sha256, False)
 
 
 @router.post("/documents/read")

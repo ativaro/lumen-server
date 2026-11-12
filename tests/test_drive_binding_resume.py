@@ -60,7 +60,7 @@ def test_existing_transfer_finishes_exact_id_then_moves_without_normal_legacy_tr
     view=preview(c)
     assert not view["ready"] and view["uploads"][0]["offset"]==2
     assert client.get("/bridge/drive/uploads/"+key).status_code==409
-    assert client.post("/bridge/drive/uploads/"+str(c["request"]),json=c["body"]).status_code==410
+    assert client.post("/bridge/drive/uploads/"+str(c["request"]),json=c["body"]).status_code==422
     assert resume(c,view,fingerprint="b"*64).status_code==409
     assert ok(resume(c,view))["upload"]["id"]==key
     ok(client.put("/bridge/drive/uploads/"+key,params={"offset":2},content=c["payload"][2:]))
@@ -77,7 +77,7 @@ def test_existing_transfer_finishes_exact_id_then_moves_without_normal_legacy_tr
         row=db.execute("SELECT * FROM drive_uploads WHERE id=%s",(c["key"],)).fetchone()
         assert row["completed"] and row["metadata"]["workspace"]==str(c["legacy"])
         assert row["data_owner"]==DataOwner(c["user"]["id"])
-    assert client.post("/bridge/drive/uploads/"+str(c["request"]),json=c["body"]).status_code==410
+    assert client.post("/bridge/drive/uploads/"+str(c["request"]),json=c["body"]).status_code==422
 
 
 def test_preview_and_concrete_transfer_are_device_and_body_bound(original):

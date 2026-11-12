@@ -1,7 +1,7 @@
 //! Opaque envelopes remain opaque; folder metadata is personal and revision-bound.
 use crate::{
     access::{Database, Device, Error, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     drive::public_row,
     drive_edit, drive_listing, file_read,
 };
@@ -38,7 +38,6 @@ pub(crate) async fn read(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("photos"))
         .await?;
@@ -180,7 +179,6 @@ pub(crate) async fn edit(
     let method = request.method().clone();
     let uri = request.uri().clone();
     let headers = request.headers().clone();
-    reject_retired_scope(&uri)?;
     let access = db.begin(&headers, &method, Scope::Area("photos")).await?;
     if matches!(access.session.device, Device::Mobile(_)) {
         return Err(Error::Scope.into());
@@ -270,7 +268,6 @@ pub(crate) async fn move_asset(
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
     let uri = request.uri().clone();
-    reject_retired_scope(&uri)?;
     let inward = uri.path().ends_with("/move-in");
     let id = uri
         .path()

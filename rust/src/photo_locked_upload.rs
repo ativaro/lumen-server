@@ -1,7 +1,7 @@
 //! Ciphertext-only uploads share Drive's quota, immutable object store and committed GC journal.
 use crate::{
     access::{Database, Device, Error, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     file_upload::{self, Owner},
 };
 use axum::{
@@ -34,7 +34,6 @@ pub(crate) async fn upload(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(request.uri())?;
     let headers = request.headers().clone();
     let id = request
         .uri()

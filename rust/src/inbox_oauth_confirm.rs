@@ -72,7 +72,6 @@ pub(crate) async fn confirm(
     Path(id): Path<Uuid>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let uri = request.uri().clone();
     let (headers, value, slot) =
         crate::notes::input(&db, request, 16384, Some(Scope::Area("inbox")), "inbox").await?;
     let body: Confirm = serde_json::from_value(value).map_err(|_| invalid())?;
@@ -89,7 +88,7 @@ pub(crate) async fn confirm(
     }
     crate::telemetry::owned_request(async move {
         let _slot=slot;
-        let mut tx=inbox_oauth::begin(&db,&headers,&Method::POST,&uri).await?;
+        let mut tx=inbox_oauth::begin(&db,&headers,&Method::POST).await?;
         let actor=tx.session.id;
         lock(&mut tx,format!("mail:{actor}")).await?;
         let flow=inbox_oauth::own(&mut tx,id).await?;

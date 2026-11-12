@@ -20,7 +20,6 @@ pub(crate) async fn planned(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let mut tx = project_collections::begin(&db, &headers, &Method::GET, &uri).await?;
     let id = Uuid::parse_str(&identity).map_err(|_| invalid())?;
     let row: Option<SqlJson<Value>> = sqlx::query_scalar(

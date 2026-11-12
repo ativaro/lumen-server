@@ -1,7 +1,7 @@
 //! Bounded model discovery and connection checks, without holding a database connection upstream.
 use crate::{
     access::Database,
-    api::{ApiError, reject_retired_scope},
+    api::ApiError,
     engine_process::{Engine, FAILED},
     provider,
 };
@@ -290,7 +290,6 @@ pub(crate) async fn get(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let paired = uri.path().starts_with("/bridge/");
     let probe = Probe::new(
         db,
@@ -461,7 +460,6 @@ pub(crate) async fn image(
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
     use base64::Engine as _;
-    reject_retired_scope(request.uri())?;
     let save = request.method() == Method::PUT;
     let (headers, value, slot) = crate::notes::input(
         &db,

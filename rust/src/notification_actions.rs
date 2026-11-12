@@ -208,9 +208,9 @@ pub(crate) async fn decide(
         let call_id=call["id"].as_str().and_then(|v|v.parse().ok()).ok_or_else(invalid)?;
         if call["state"]=="pending" {
             if body.choice==Choice::Approve {
-                crate::service_calls::execute(db.clone(),crate::service_calls::Caller::Http(headers.clone(),uri.clone()),call_id,false).await?;
+                crate::service_calls::execute(db.clone(),crate::service_calls::Caller::Http(headers.clone()),call_id,false).await?;
             } else {
-                crate::service_calls::decline_action(&db,&headers,&uri,call_id).await?;
+                crate::service_calls::decline_action(&db,&headers,call_id).await?;
             }
         }
         let mut tx=crate::notification_preferences::begin(&db,&headers,&method,&uri).await?;

@@ -88,7 +88,6 @@ def test_journal_cursor_actor_capability_and_retired_scope_guards(editing):
     assert rust.get(path,headers=headers,params={'cursor':'x'*151}).status_code == 422
     for invalid in ('garbage','1:'+str(uuid4())+':0',cursor.rsplit(':',1)[0]+':-1',cursor.rsplit(':',1)[0]+':9999999999999999999'):
         assert rust.get(path,headers=headers,params={'cursor':invalid}).status_code == 409
-    assert rust.get(path,headers=headers,params={'cursor':cursor,'workspace':str(uuid4())}).status_code == 410
     other, _ = paired(account()[0],['drive'])
     assert rust.get(path,headers=dict(other.headers),params={'cursor':cursor}).status_code == 409
     assert rust.get(path,headers=auth(owner),params={'cursor':cursor}).status_code == 401

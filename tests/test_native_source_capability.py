@@ -80,7 +80,7 @@ def test_copy_other_kinds_bad_versions_and_extra_fields_are_rejected(source):
     owner, _, _, native, _, ref = source
     for change in (dict(mode='copy'), dict(kind='note'), dict(kind='conversation'),
                    dict(revision=0), dict(id='../file'), dict(path='/tmp/file'),
-                   dict(workspace_id=str(uuid4())), dict(token='not accepted')):
+                   dict(token='not accepted')):
         response = native.post(PATH, json=dict(ref, **change))
         assert response.status_code == 422, response.text
     # Browser cookies are not connector credentials.

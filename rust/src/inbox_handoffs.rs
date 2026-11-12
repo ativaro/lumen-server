@@ -7,7 +7,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, Request, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -116,7 +116,6 @@ pub(crate) async fn handoff(
     Path(source): Path<Uuid>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let uri = request.uri().clone();
     let (headers, value, slot) =
         crate::notes::input(&db, request, 8192, Some(Scope::Area("inbox")), "inbox").await?;
     let body: Handoff = serde_json::from_value(value).map_err(|_| invalid())?;
@@ -132,7 +131,7 @@ pub(crate) async fn handoff(
     }
     crate::telemetry::owned_request(async move {
         let _slot = slot;
-        copy(&db, &headers, &uri, source, body).await
+        copy(&db, &headers, source, body).await
     })
     .await
     .map(Json)
@@ -140,7 +139,6 @@ pub(crate) async fn handoff(
 async fn copy(
     db: &Database,
     headers: &HeaderMap,
-    uri: &Uri,
     source: Uuid,
     body: Handoff,
 ) -> Result<Value, ApiError> {
@@ -164,13 +162,8 @@ async fn copy(
         return Ok(value);
     }
     tx.commit().await?;
-    let Json(mail) = crate::inbox_messages::read(
-        State(db.clone()),
-        Path(source),
-        headers.clone(),
-        uri.clone(),
-    )
-    .await?;
+    let Json(mail) =
+        crate::inbox_messages::read(State(db.clone()), Path(source), headers.clone()).await?;
     let mut tx = principal.begin(db).await?;
     grant(&mut tx, area).await?;
     let current = crate::inbox_messages::reference(&mut tx, source, false).await?;

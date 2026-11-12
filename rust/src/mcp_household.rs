@@ -1,13 +1,13 @@
 //! Household devices/contracts/events under their data owner; explicit revisions, no implicit actions.
 use crate::{
     access::{Database, Device, RequestTransaction, Scope, ToolCall},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     file_upload::Owner,
 };
 use axum::{
     Json,
     extract::{Path, Query, Request, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -77,8 +77,6 @@ fn date(value: &Option<String>) -> Result<Value, ApiError> {
 pub(crate) fn entry(mut value: Value) -> Result<(Entry, Value), ApiError> {
     let object = value.as_object_mut().ok_or_else(invalid)?;
     if [
-        "workspace",
-        "workspace_id",
         "data_owner",
         "owner_user_id",
         "owner_project_id",
@@ -289,9 +287,7 @@ pub(crate) async fn entries(
     State(db): State<Database>,
     Query(input): Query<List>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("household"))
         .await?;

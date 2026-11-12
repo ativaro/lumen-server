@@ -1,7 +1,7 @@
 //! Human-managed collection grants; a model or paired client cannot widen them.
 use crate::{
     access::{Database, Device, RequestTransaction, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     file_upload::Owner,
 };
 use axum::{
@@ -34,7 +34,6 @@ pub(crate) async fn listing(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("notes"))
         .await?;
@@ -72,8 +71,6 @@ pub(crate) async fn save(
         return Err(invalid());
     }
     for key in [
-        "workspace",
-        "workspace_id",
         "data_owner",
         "owner_user_id",
         "owner_project_id",

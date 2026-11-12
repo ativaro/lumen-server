@@ -14,7 +14,6 @@ def test_documents_are_private_and_revision_checked():
     assert row['title'] == 'Notiz'
     assert b.get('/api/documents/' + row['id']).status_code == 404
     assert b.get('/api/documents').json() == []
-    assert b.get('/api/documents',params={'workspace':str(uuid4())}).status_code == 410
     route = '/api/documents/' + row['id']
     assert a.patch(route,json=dict(revision=99,title='Falsch',body='')).status_code == 409
     assert a.patch(route,json=dict(revision=1,title='Neu',body='Text')).json()['revision'] == 2
@@ -32,4 +31,3 @@ def test_shared_reader_cannot_write():
     assert b.patch(route,json=dict(revision=1,title='Denied',body='')).status_code == 403
     assert a.get(route).json()['body'] == 'Keep'
     assert b.post('/api/documents',json=dict(title='Private reader note')).status_code == 200
-    assert b.post('/api/documents',json=dict(title='No old selector',workspace_id=str(shared.project_id))).status_code == 422

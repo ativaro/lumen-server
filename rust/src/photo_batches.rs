@@ -1,6 +1,6 @@
 use crate::{
     access::{Database, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     file_storage::{DAMAGED, Location, Object},
     photo_media::{self, Variant},
 };
@@ -114,7 +114,6 @@ pub(crate) async fn batch(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("photos"))
         .await?;

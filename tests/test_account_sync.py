@@ -106,24 +106,15 @@ def test_no_legacy_selector_and_immutable_upload_target(isolated_database, tmp_p
     folder = str(uuid4())
     with connection() as db:
         db.execute("INSERT INTO file_folders(id,data_owner,name) VALUES(%s,%s,'Shared')", (folder,shared))
-    legacy = str(uuid4())
-    for endpoint in ['/bridge/drive/inventory', '/api/drive/inventory', '/bridge/notes', '/bridge/note-collections']:
-        caller = second if endpoint.startswith('/api/') else b
-        assert caller.get(endpoint, params={'workspace': legacy}).status_code == 410
     assert 'workspace_id' not in b.get('/bridge/me').json()
     assert b.get('/bridge/me').json()['can_create']
     assert all('workspace_id' not in row for row in b.get('/bridge/drive/inventory').json()['folders'])
-    body = dict(workspace=legacy, name='legacy.txt', size=0, sha256=hashlib.sha256(b'').hexdigest())
+    body = dict(name='legacy.txt', size=0, sha256=hashlib.sha256(b'').hexdigest(), folder=folder)
     path = '/bridge/drive/uploads/' + str(uuid4())
-    assert b.post(path, json=body).status_code == 410
-    assert b.post(path, json={**body, 'folder':folder}).status_code == 410
-    body.pop('workspace')
-    body['folder'] = folder
     response = b.post(path, json=body)
     assert response.status_code == 200, response.text
     session = response.json()['id']
     assert b.post(path, json=body).json()['id'] == session
-    assert b.post(path, json={**body, 'workspace': str(uuid4())}).status_code == 410
     assert b.post('/bridge/drive/uploads/' + session + '/finish').status_code == 200
     with connection() as db:
         assert db.execute('SELECT data_owner FROM files WHERE id=%s', (session,)).fetchone()['data_owner'] == shared
@@ -164,9 +155,6 @@ def test_notes_pagination_and_ambiguous_collection_removal_preserves_sources(iso
     with connection() as db:
         assert db.execute("SELECT count(*) n FROM note_collections WHERE name='Duplicate'").fetchone()['n'] == 2
     note = str(uuid4())
-    body = dict(revision=0, title='Unsent old note', body='Keep locally')
-    assert client.post('/bridge/notes/' + note, params={'workspace': str(uuid4())}, json=body).status_code == 410
-    assert client.get('/bridge/notes/' + note).status_code == 404
     assert client.post('/bridge/notes/assets/' + '0'*64, params={'note': note}, content=b'').status_code == 404
 
 

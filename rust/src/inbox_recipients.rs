@@ -6,7 +6,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Query, State},
-    http::{HeaderMap, Method, Uri},
+    http::{HeaderMap, Method},
 };
 use caseless::Caseless;
 use serde::Deserialize;
@@ -80,9 +80,7 @@ pub(crate) async fn suggest(
     State(db): State<Database>,
     Query(input): Query<Search>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let mut tx = crate::inbox_preferences::begin(&db, &headers, &Method::GET).await?;
     let value = suggest_in(&mut tx, input.query).await?;
     tx.commit().await?;
@@ -193,9 +191,7 @@ pub(crate) async fn discovered(
     State(db): State<Database>,
     Query(input): Query<Search>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let (needle, pattern) = needle(input)?;
     let mut tx = crate::inbox_preferences::begin(&db, &headers, &Method::GET).await?;
     let mut own: HashSet<String> =

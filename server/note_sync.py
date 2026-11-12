@@ -51,29 +51,23 @@ class Change(ResourceRequest):
         return note_path(value)
 
 
-def authorized(user, identity=None, write=False, legacy=None):
+def authorized(user, identity=None, write=False):
     require(user, "notes")
     if identity is not None:
         with connection(user["id"]) as db:
             row = db.execute("SELECT data_owner FROM documents WHERE id=%s AND kind='note'", (identity,)).fetchone()
         if row:
             target = row["data_owner"]
-            if legacy is not None and legacy != target:
-                raise HTTPException(409, "Die Notiz hat eine andere bestehende Zielbindung.")
             access(user, target, write)
             return target
     target = personal_owner(user)
-    if legacy is not None and legacy != target:
-        raise HTTPException(409, "Alte Notizbindung benötigt ein ausdrücklich gewähltes Ressourcenziel. Lokale Fassung bleibt erhalten.")
     access(user, target, write)
     return target
 
 
 @router.get("")
-def listing(request: Request, after: UUID | None = None, user=Depends(device_user)):
+def listing(after: UUID | None = None, user=Depends(device_user)):
     require(user, "notes")
-    from .sync_migration import reject_scope
-    reject_scope(request)
     with connection(user["id"]) as db:
         rows = db.execute(
             "SELECT id,title,revision,deleted,note_path,lumen_data_role(data_owner) IN ('manager','editor') AS can_write FROM documents WHERE kind='note' AND (%s::uuid IS NULL OR id>%s) ORDER BY id LIMIT 101",
@@ -83,10 +77,8 @@ def listing(request: Request, after: UUID | None = None, user=Depends(device_use
 
 
 @router.get("/{identity}")
-def read(identity: UUID, request: Request, user=Depends(device_user)):
+def read(identity: UUID, user=Depends(device_user)):
     require(user, "notes")
-    from .sync_migration import reject_scope
-    reject_scope(request)
     with connection(user["id"]) as db:
         row = db.execute("SELECT *,lumen_data_role(data_owner) IN ('manager','editor') AS can_write FROM documents WHERE id=%s AND kind='note'", (identity,)).fetchone()
     if not row:
@@ -95,9 +87,8 @@ def read(identity: UUID, request: Request, user=Depends(device_user)):
 
 
 @router.post("/{identity}")
-def change(identity: UUID, body: Change, request: Request, user=Depends(device_user)):
-    from .sync_migration import legacy_query_scope
-    owner = authorized(user, identity, True, legacy_query_scope(request, user, True))
+def change(identity: UUID, body: Change, user=Depends(device_user)):
+    owner = authorized(user, identity, True)
     title, text = ("", "") if body.deleted else (body.title, body.body)
     with connection(user["id"]) as db:
         from .memory_lifecycle import lock
@@ -167,10 +158,9 @@ async def upload_asset(
     from .files import immutable_file, public_file
     from starlette.concurrency import run_in_threadpool
 
-    from .sync_migration import legacy_query_scope
     if note is not None:
-        read(note, request, user)
-    owner = authorized(user, note, True, legacy_query_scope(request, user, True))
+        read(note, user)
+    owner = authorized(user, note, True)
     if not re.fullmatch("[0-9a-f]{64}", checksum):
         raise HTTPException(422, "Ungültige Prüfsumme.")
     content = bytearray()
@@ -196,13 +186,11 @@ async def upload_asset(
 
 
 @router.get("/assets/{checksum}")
-def download_asset(checksum: str, request: Request, note: UUID | None = None, user=Depends(device_user)):
+def download_asset(checksum: str, note: UUID | None = None, user=Depends(device_user)):
     import re
     from .files import download
 
     require(user, "notes")
-    from .sync_migration import reject_scope
-    reject_scope(request)
     legacy = None
     if note is not None:
         with connection(user["id"]) as db:

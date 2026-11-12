@@ -1,13 +1,13 @@
 //! Collection CAS uses the same per-owner locks as the existing paired Notes writer.
 use crate::{
     access::{Database, RequestTransaction, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     file_upload::Owner,
 };
 use axum::{
     Json,
     extract::{Query, Request, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -208,10 +208,8 @@ pub(crate) async fn edit(
 
 pub(crate) async fn browser_read(
     State(db): State<Database>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("notes"))
         .await?;
@@ -253,10 +251,8 @@ async fn names(tx: &mut RequestTransaction) -> Result<Vec<String>, ApiError> {
 
 pub(crate) async fn read(
     State(db): State<Database>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = db.begin_device(&headers, "notes").await?;
     let result = names(&mut tx).await?;
     tx.commit().await?;

@@ -406,8 +406,8 @@ def test_expiry_during_event_publication_rolls_back_content(pipeline, monkeypatc
                                     (destination['id'], key)).fetchone()
         return marker, item
 
-    def event(db, workspace, kind, payload):
-        original(db, workspace, kind, payload)
+    def event(db, owner, kind, payload):
+        original(db, owner, kind, payload)
         content = db.execute('SELECT result FROM tasks WHERE id=%s', (task['id'],)).fetchone()['result']
         if content and (kind == 'task.completed' if stage == 'final' else kind == 'task.changed' and payload.get('state') == 'running'):
             assert db.execute('SELECT current_role role,lumen_uid()::text actor').fetchone() == dict(role='lumen_app', actor=str(task['actor_id']))

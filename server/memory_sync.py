@@ -134,7 +134,7 @@ def change(identity: UUID, body: Change, user=Depends(device_user)):
     checksum = hashlib.sha256((str(identity) + body.model_dump_json()).encode()).hexdigest()
     with connection(user["id"]) as db:
         # serialize <=5000 personal entries; finer locks only if measured contention warrants them.
-        # Match existing row -> event ordering, not the workspace event lock itself.
+        # Match existing row -> event ordering, not the account event lock itself.
         db.execute(
             "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
             ("memory-sync:" + str(user["data_owner"]),),

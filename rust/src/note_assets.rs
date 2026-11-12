@@ -1,7 +1,7 @@
 //! Notes attachments retain their content-derived identity and application-data storage.
 use crate::{
     access::{Database, RequestTransaction},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     file_read,
     file_storage::Object,
     file_upload::Owner,
@@ -41,7 +41,6 @@ struct Link {
     note: Option<Uuid>,
 }
 pub(crate) fn source(checksum: String, uri: &Uri) -> Result<Source, ApiError> {
-    reject_retired_scope(uri)?;
     if checksum.len() != 64
         || !checksum
             .bytes()

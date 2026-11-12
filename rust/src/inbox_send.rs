@@ -7,7 +7,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -89,7 +89,6 @@ pub(crate) async fn approve(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
     Json(body): Json<Approval>,
 ) -> Result<Json<Value>, ApiError> {
     if body.revision < 1 {
@@ -111,7 +110,7 @@ pub(crate) async fn approve(
             "Versandzeit muss in der Zukunft und innerhalb eines Jahres liegen.",
         ));
     }
-    let mut tx = inbox_drafts::begin(&db, &headers, &Method::POST, &uri).await?;
+    let mut tx = inbox_drafts::begin(&db, &headers, &Method::POST).await?;
     let row = inbox_drafts::active(&mut tx, id).await?;
     if row["revision"] != body.revision || row["state"] != "pending" {
         return Err(ApiError(

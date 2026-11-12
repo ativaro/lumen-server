@@ -354,7 +354,7 @@ def test_mixed_adopt_completed_new_file_journal_restart_and_local_edits(native, 
     unchanged = next(r for r in before.values() if r["name"] == "original.txt")
     assert after[unchanged["id"]] == unchanged
     assert after[session["id"]]["folder_id"] == target
-    assert b.post("/bridge/drive/uploads/" + request, json=original_body).status_code==410
+    assert b.post("/bridge/drive/uploads/" + request, json=original_body).status_code==422
     assert ok(b.get('/bridge/drive/uploads/'+session['id']))['completed']
     sync.synchronize(root["id"])
     current = next(r for r in b.get("/bridge/drive/inventory").json()["items"] if r["name"] == "queued.txt")

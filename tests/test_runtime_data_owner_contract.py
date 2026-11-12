@@ -41,7 +41,7 @@ class RuntimeOwnershipTests(unittest.TestCase):
         owner=DataOwner(uuid4(),uuid4())
         self.assertEqual(models['NewTask'](**fields,data_owner=owner).data_owner,owner)
         with self.assertRaises(ValidationError):models['NewTask'](**fields,data_owner=uuid4())
-        for name in ('data_owner','workspace_id','workspace'):
+        for name in ('data_owner',):
             with self.subTest(field=name),self.assertRaises(ValidationError):models['TaskRequest'](**fields,**{name:owner})
 
     def test_mobile_source_guard_receives_the_internal_owner_value_not_its_json_array(self):

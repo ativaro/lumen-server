@@ -7,7 +7,7 @@ use super::auth_sessions::{
 use crate::api::{ApiError, invalid};
 use axum::{
     extract::{Path, Request, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
     response::Response,
 };
 use serde_json::{Map, Value, json};
@@ -72,7 +72,6 @@ pub(crate) async fn start(
     let mut tx = user(
         &db,
         &headers,
-        request.uri(),
         &Method::POST,
         Mobile::Capability("device_control"),
         false,
@@ -146,12 +145,10 @@ pub(crate) async fn status(
     State(db): State<Database>,
     Path(identity): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Response, ApiError> {
     let mut tx = user(
         &db,
         &headers,
-        &uri,
         &Method::GET,
         Mobile::Capability("device_control"),
         false,
@@ -170,12 +167,10 @@ pub(crate) async fn cancel(
     State(db): State<Database>,
     Path(identity): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Response, ApiError> {
     let mut tx = user(
         &db,
         &headers,
-        &uri,
         &Method::DELETE,
         Mobile::Capability("device_control"),
         false,

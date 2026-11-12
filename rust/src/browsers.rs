@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, sync::LazyLock, time::Duration};
 use axum::{
     Json,
     extract::{Path, Request, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
     response::{IntoResponse, Response},
 };
 use serde::Deserialize;
@@ -277,7 +277,6 @@ async fn begin(
     kind: Kind,
     full: bool,
 ) -> Result<RequestTransaction, ApiError> {
-    crate::api::reject_retired_scope(&request.uri)?;
     let mut tx = db
         .begin(&request.headers, &request.method, Scope::Profile)
         .await?;
@@ -414,13 +413,11 @@ async fn authorize(
 struct Head {
     method: Method,
     headers: HeaderMap,
-    uri: Uri,
 }
 fn head(request: &Request) -> Head {
     Head {
         method: request.method().clone(),
         headers: request.headers().clone(),
-        uri: request.uri().clone(),
     }
 }
 
@@ -746,7 +743,6 @@ fn paired(tx: &RequestTransaction) -> Result<Uuid, ApiError> {
 
 pub(crate) async fn access(State(db): State<Database>, request: Request) -> Answer {
     let h = head(&request);
-    crate::api::reject_retired_scope(&h.uri)?;
     let tx = db.begin_device(&h.headers, "desktop").await?;
     let (device, actor) = (paired(&tx)?, tx.session.id);
     tx.commit().await?;
@@ -805,7 +801,6 @@ fn python_size(value: &Value) -> usize {
 
 async fn forward(db: &Database, request: Request, operation: &str) -> Answer {
     let h = head(&request);
-    crate::api::reject_retired_scope(&h.uri)?;
     let mut tx = db.begin_device(&h.headers, "desktop").await?;
     let (device, actor) = (paired(&tx)?, tx.session.id);
     if !tx.session.capabilities.iter().any(|v| v == "browser") {

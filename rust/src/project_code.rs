@@ -232,7 +232,6 @@ pub(crate) async fn preview(
     headers: HeaderMap,
     uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let mut tx = project_collections::begin(&db, &headers, &Method::GET, &uri).await?;
     let (_, todo, code, proof) = entry(&mut tx, project, id, false).await?;
     if code["definition"]["flow"]
@@ -486,7 +485,6 @@ pub(crate) async fn result(
     headers: HeaderMap,
     uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let mut tx = project_collections::begin(&db, &headers, &Method::GET, &uri).await?;
     let result = result_value(&db, &mut tx, project, id).await?;
     tx.commit().await?;

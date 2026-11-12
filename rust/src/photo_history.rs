@@ -1,7 +1,7 @@
 //! Import manifests and edit history expose bounded pages under the same source-file visibility.
 use crate::{
     access::{Database, Device, Error, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     drive::public_row,
     file_read,
     photo_catalog::{ELIGIBLE, mimes, original},
@@ -21,7 +21,6 @@ pub(crate) async fn imports(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("photos"))
         .await?;
@@ -81,7 +80,6 @@ pub(crate) async fn variants(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("photos"))
         .await?;
@@ -114,7 +112,6 @@ pub(crate) async fn latest_text(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("photos"))
         .await?;
@@ -146,10 +143,8 @@ pub(crate) async fn latest_text(
 
 pub(crate) async fn text_capabilities(
     State(db): State<Database>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let tx = db
         .begin(&headers, &Method::GET, Scope::Area("photos"))
         .await?;

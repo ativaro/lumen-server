@@ -7,7 +7,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, Query, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use jiff::{
     Timestamp,
@@ -342,10 +342,9 @@ pub(crate) async fn create(
     State(db): State<Database>,
     Path(calendar): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
     Json(body): Json<Event>,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = shared::begin(&db, &headers, &Method::POST, &uri).await?;
+    let mut tx = shared::begin(&db, &headers, &Method::POST).await?;
     let value = save(&mut tx, calendar, body, false).await?;
     tx.commit().await?;
     Ok(Json(value))
@@ -354,7 +353,6 @@ pub(crate) async fn edit(
     State(db): State<Database>,
     Path((calendar, id)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
-    uri: Uri,
     Json(body): Json<Event>,
 ) -> Result<Json<Value>, ApiError> {
     if body.id != id {
@@ -363,7 +361,7 @@ pub(crate) async fn edit(
             "Die Terminkennung stimmt nicht überein.",
         ));
     }
-    let mut tx = shared::begin(&db, &headers, &Method::PUT, &uri).await?;
+    let mut tx = shared::begin(&db, &headers, &Method::PUT).await?;
     let value = save(&mut tx, calendar, body, true).await?;
     tx.commit().await?;
     Ok(Json(value))
@@ -372,9 +370,8 @@ pub(crate) async fn detail(
     State(db): State<Database>,
     Path((calendar, id)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = shared::begin(&db, &headers, &Method::GET, &uri).await?;
+    let mut tx = shared::begin(&db, &headers, &Method::GET).await?;
     shared::guard(&mut tx, calendar, Access::Read, false).await?;
     let row: Option<SqlJson<Value>> = sqlx::query_scalar(
         "SELECT to_jsonb(e) FROM inbox_calendar_events e WHERE id=$1 AND calendar_id=$2",
@@ -401,7 +398,6 @@ async fn trash_change(
     calendar: Uuid,
     id: Uuid,
     headers: HeaderMap,
-    uri: Uri,
     revision: i32,
     restore: bool,
 ) -> Result<Json<Value>, ApiError> {
@@ -416,7 +412,6 @@ async fn trash_change(
         } else {
             &Method::DELETE
         },
-        &uri,
     )
     .await?;
     shared::guard(&mut tx, calendar, Access::Write, false).await?;
@@ -456,18 +451,16 @@ pub(crate) async fn remove(
     Path((calendar, id)): Path<(Uuid, Uuid)>,
     Query(body): Query<Revision>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    trash_change(db, calendar, id, headers, uri, body.revision, false).await
+    trash_change(db, calendar, id, headers, body.revision, false).await
 }
 pub(crate) async fn restore(
     State(db): State<Database>,
     Path((calendar, id)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
-    uri: Uri,
     Json(body): Json<Revision>,
 ) -> Result<Json<Value>, ApiError> {
-    trash_change(db, calendar, id, headers, uri, body.revision, true).await
+    trash_change(db, calendar, id, headers, body.revision, true).await
 }
 #[derive(Deserialize)]
 pub(crate) struct Page {
@@ -478,9 +471,8 @@ pub(crate) async fn trash(
     Path(calendar): Path<Uuid>,
     Query(page): Query<Page>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = shared::begin(&db, &headers, &Method::GET, &uri).await?;
+    let mut tx = shared::begin(&db, &headers, &Method::GET).await?;
     shared::guard(&mut tx, calendar, Access::Write, false).await?;
     let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(e) FROM inbox_calendar_events e WHERE calendar_id=$1 AND (payload->>'_trashed'='true' OR EXISTS(SELECT 1 FROM jsonb_each(coalesce(payload->'_exceptions','{}'::jsonb)) x WHERE x.value->>'cancelled'='true')) AND ($2::uuid IS NULL OR id>$2) ORDER BY id LIMIT 21")
         .bind(calendar).bind(page.after).fetch_all(tx.connection()).await?;

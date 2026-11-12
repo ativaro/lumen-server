@@ -35,7 +35,6 @@ pub(crate) async fn transfer(
     Path(id): Path<String>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(request.uri())?;
     let id = id.parse::<Uuid>().map_err(|_| invalid())?;
     let (headers, value, _slot) = crate::notes::input(
         &db,
@@ -210,7 +209,6 @@ pub(crate) async fn history(
     headers: HeaderMap,
     uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let id = id.parse::<Uuid>().map_err(|_| invalid())?;
     let mut tx = db.begin(&headers, &Method::GET, Scope::Profile).await?;
     crate::task_access::reader(&mut tx, db.origin(), &uri).await?;

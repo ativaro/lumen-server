@@ -1,7 +1,7 @@
 //! A revision-bound selection commits as one change, including its folder checks and events.
 use crate::{
     access::{Database, Device, Error, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     drive_edit,
     file_upload::Owner,
     photo_albums,
@@ -35,7 +35,6 @@ pub(crate) async fn organize(
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
     let headers = request.headers().clone();
-    reject_retired_scope(request.uri())?;
     let access = db
         .begin(&headers, &Method::POST, Scope::Area("photos"))
         .await?;

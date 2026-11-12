@@ -168,12 +168,6 @@ pub(crate) async fn upload(
             .map_err(|_| invalid())?
     {
         let key = field.name().unwrap_or("").to_owned();
-        if matches!(key.as_str(), "workspace" | "workspace_id") {
-            return Err(ApiError(
-                StatusCode::GONE,
-                "Die alte Zielauswahl wird nicht mehr unterstützt. Bitte Lumen aktualisieren und die Übertragung prüfen.",
-            ));
-        }
         if key == "file" {
             if file.is_some() {
                 return Err(invalid());

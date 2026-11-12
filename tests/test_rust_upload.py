@@ -80,7 +80,6 @@ def test_upload_rejects_bad_digest_retired_scope_and_over_quota(destination, req
     monkeypatch.setenv('LUMEN_USER_QUOTA_BYTES','32')
     rust = request.getfixturevalue('rust_server')
     assert send(rust, owner, fields={'sha256':'0'*64}).status_code == 409
-    assert send(rust, owner, fields={'workspace':str(uuid4())}).status_code == 410
     assert send(rust, owner, data=b'x'*33).status_code == 413
     assert send(rust, owner, name='..').status_code == 422
     with connection() as db:

@@ -1061,7 +1061,6 @@ pub(crate) async fn read_proposal(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let mut tx = project_collections::begin(&db, &headers, &Method::GET, &uri).await?;
     let row:Option<(Uuid,SqlJson<Value>)>=sqlx::query_as("SELECT task_id,result FROM assistant_tool_calls WHERE id=$1 AND actor_id=lumen_uid() AND name='lumen_project_watch_propose' AND state='completed' AND result->>'project_id'=$2").bind(id).bind(project.to_string()).fetch_optional(tx.connection()).await?;
     let (task, saved) = row.ok_or(ApiError(StatusCode::NOT_FOUND, "Vorschlag nicht gefunden."))?;
@@ -1556,7 +1555,6 @@ pub(crate) async fn configuration(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let project = project.parse::<Uuid>().map_err(|_| invalid())?;
     let mut tx = project_collections::begin(&db, &headers, &Method::GET, &uri).await?;
     project_collections::current(&mut tx, project).await?;
@@ -1672,10 +1670,8 @@ pub(crate) async fn propose_personal(
 pub(crate) async fn personal_proposal(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let mut tx = personal_session(&db, &headers, &Method::GET).await?;
     let row:Option<(Uuid,SqlJson<Value>)>=sqlx::query_as("SELECT task_id,result FROM assistant_tool_calls WHERE id=$1 AND actor_id=lumen_uid() AND name='lumen_observation_propose' AND state='completed'").bind(id).fetch_optional(tx.connection()).await?;
     let (task, saved) = row.ok_or(ApiError(StatusCode::NOT_FOUND, "Vorschlag nicht gefunden."))?;
@@ -1749,11 +1745,9 @@ pub(crate) async fn personal_session(
 
 pub(crate) async fn observations(
     State(db): State<Database>,
-    uri: Uri,
     headers: HeaderMap,
     Query(parameters): Query<std::collections::HashMap<String, String>>,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let offset = project_collections::offset(parameters.get("offset"))?;
     let mut tx = personal_session(&db, &headers, &Method::GET).await?;
     let result = observations_values(&mut tx, offset).await?;
@@ -1782,10 +1776,8 @@ pub(crate) async fn observations_values(
 pub(crate) async fn observation(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let mut tx = personal_session(&db, &headers, &Method::GET).await?;
     let result = observation_value(&mut tx, id).await?;
     tx.commit().await?;

@@ -40,7 +40,6 @@ def test_new_task_personal_idempotent_and_not_selectable():
     assert 'workspace_id' not in row and 'workspace_title' not in row
     assert submit(client, idempotency_key=key).json()['id'] == row['id']
     assert submit(client, idempotency_key=key, prompt='Changed').status_code == 409
-    assert submit(client, workspace_id=str(outsider['id'])).status_code == 422
     assert other.get('/api/tasks/' + row['id']).status_code == 404
     with connection(user['id']) as db:
         saved = db.execute('SELECT data_owner FROM tasks WHERE id=%s', (row['id'],)).fetchone()

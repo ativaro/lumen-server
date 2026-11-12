@@ -1,7 +1,7 @@
 //! Paired recall uses live source revisions and a reproducible, account-bound stamp.
 use crate::{
     access::{Database, RequestTransaction},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     memory_retrieval::{Kind, Selection, Shape},
 };
 use axum::{
@@ -51,7 +51,6 @@ pub(crate) async fn memory(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let Query(query) = Query::<QueryText>::try_from_uri(&uri).map_err(|_| invalid())?;
     if query.q.chars().count() > 200 {
         return Err(invalid());
@@ -95,7 +94,6 @@ pub(crate) async fn validate_memory(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(request.uri())?;
     let headers = request.headers().clone();
     let raw = tokio::time::timeout(
         std::time::Duration::from_secs(10),
@@ -124,7 +122,6 @@ pub(crate) async fn notes(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let Query(query) = Query::<QueryText>::try_from_uri(&uri).map_err(|_| invalid())?;
     if query.q.is_empty() || query.q.chars().count() > 200 {
         return Err(invalid());

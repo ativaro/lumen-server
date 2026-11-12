@@ -443,7 +443,6 @@ def favorite(identity: UUID, body: Favorite, user=Depends(current_user)):
 
 @router.post("/files")
 async def upload(
-    request: Request,
     file: UploadFile,
     replaces: UUID | None = Form(None),
     user=Depends(current_user),
@@ -454,8 +453,6 @@ async def upload(
     photos: bool = Form(False),
 ):
     try:
-        from .sync_migration import legacy_form_scope
-        await legacy_form_scope(request, user)
         owner = upload_destination(user, folder, replaces)
     except BaseException:
         await file.close()

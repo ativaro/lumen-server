@@ -7,7 +7,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, Request, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -17,16 +17,14 @@ use uuid::Uuid;
 
 #[derive(Clone)]
 pub(crate) enum Caller {
-    Http(HeaderMap, Uri),
+    Http(HeaderMap),
     Mcp(Uuid),
     Worker(Uuid, i32),
 }
 impl Caller {
     async fn begin(&self, db: &Database) -> Result<RequestTransaction, ApiError> {
         match self {
-            Self::Http(headers, uri) => {
-                service_access::begin(db, headers, &Method::POST, uri).await
-            }
+            Self::Http(headers) => service_access::begin(db, headers, &Method::POST).await,
             Self::Mcp(device) => Ok(db
                 .reader_tool(*device, "lumen_service_call".into(), json!({}), true)
                 .await?
@@ -286,7 +284,6 @@ pub(crate) async fn propose(
     Path(id): Path<Uuid>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let uri = request.uri().clone();
     let (headers, value, _slot) = crate::notes::input(
         &db,
         request,
@@ -297,7 +294,7 @@ pub(crate) async fn propose(
     .await?;
     let body: Call = serde_json::from_value(value).map_err(|_| invalid())?;
     Ok(Json(
-        propose_as(db, Caller::Http(headers, uri), id, body, _slot).await?,
+        propose_as(db, Caller::Http(headers), id, body, _slot).await?,
     ))
 }
 pub(crate) async fn propose_as(
@@ -419,28 +416,23 @@ pub(crate) async fn approve(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    Ok(Json(
-        execute(db, Caller::Http(headers, uri), id, false).await?,
-    ))
+    Ok(Json(execute(db, Caller::Http(headers), id, false).await?))
 }
 pub(crate) async fn decline(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    decline_action(&db, &headers, &uri, id).await?;
+    decline_action(&db, &headers, id).await?;
     Ok(Json(json!({"ok":true})))
 }
 pub(crate) async fn decline_action(
     db: &Database,
     headers: &HeaderMap,
-    uri: &Uri,
     id: Uuid,
 ) -> Result<(), ApiError> {
-    let mut tx = service_access::begin(db, headers, &Method::POST, uri).await?;
+    let mut tx = service_access::begin(db, headers, &Method::POST).await?;
     let call = owned(&mut tx, id).await?;
     if let Some(task) = call["task_id"].as_str() {
         crate::task_read::result_area(
@@ -464,9 +456,8 @@ pub(crate) async fn decline_action(
 pub(crate) async fn list(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = service_access::begin(&db, &headers, &Method::GET, &uri).await?;
+    let mut tx = service_access::begin(&db, &headers, &Method::GET).await?;
     let expired:Vec<SqlJson<Value>>=sqlx::query_scalar("WITH overdue AS (SELECT id FROM service_calls WHERE user_id=lumen_uid() AND state='executing' AND started<now()-interval '2 minutes' ORDER BY started LIMIT 100 FOR UPDATE SKIP LOCKED) UPDATE service_calls SET state='uncertain' FROM overdue WHERE service_calls.id=overdue.id RETURNING to_jsonb(service_calls)")
         .fetch_all(tx.connection()).await?;
     for call in expired {

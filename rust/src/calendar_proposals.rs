@@ -8,7 +8,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -187,10 +187,9 @@ impl External {
 pub(crate) async fn propose_external(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
     Json(body): Json<External>,
 ) -> Result<Json<Value>, ApiError> {
-    shared::begin(&db, &headers, &Method::POST, &uri)
+    shared::begin(&db, &headers, &Method::POST)
         .await?
         .commit()
         .await?;
@@ -328,10 +327,9 @@ pub(crate) async fn propose_local(
     State(db): State<Database>,
     Path(calendar): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
     Json(body): Json<Event>,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = shared::begin(&db, &headers, &Method::POST, &uri).await?;
+    let mut tx = shared::begin(&db, &headers, &Method::POST).await?;
     let result = prepare_local(&mut tx, calendar, body, None, None, false).await?;
     tx.commit().await?;
     Ok(Json(result))
@@ -341,7 +339,6 @@ pub(crate) async fn propose_collection(
     State(db): State<Database>,
     Path(calendar): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
     Json(mut input): Json<Value>,
 ) -> Result<Json<Value>, ApiError> {
     let fields = input.as_object_mut().ok_or_else(invalid)?;
@@ -360,7 +357,7 @@ pub(crate) async fn propose_collection(
             "Serien, Einladungen und Anbietererinnerungen im ursprünglichen Kalender bearbeiten.",
         ));
     }
-    let mut tx = shared::begin(&db, &headers, &Method::POST, &uri).await?;
+    let mut tx = shared::begin(&db, &headers, &Method::POST).await?;
     let selected = crate::calendar_view::collection(&mut tx, calendar)
         .await?
         .ok_or(ApiError(
@@ -390,7 +387,7 @@ pub(crate) async fn propose_collection(
     fields.insert("path".into(), path);
     fields.insert("etag".into(), etag);
     let body = serde_json::from_value(values).map_err(|_| invalid())?;
-    propose_external(State(db), headers, uri, Json(body)).await
+    propose_external(State(db), headers, Json(body)).await
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -404,7 +401,6 @@ pub(crate) async fn propose_change(
     State(db): State<Database>,
     Path((calendar, id)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
-    uri: Uri,
     Json(body): Json<Change>,
 ) -> Result<Json<Value>, ApiError> {
     if body.event.id != id {
@@ -413,7 +409,7 @@ pub(crate) async fn propose_change(
             "Die Zielkennung stimmt nicht zum Termin.",
         ));
     }
-    let mut tx = shared::begin(&db, &headers, &Method::POST, &uri).await?;
+    let mut tx = shared::begin(&db, &headers, &Method::POST).await?;
     let result = prepare_local(
         &mut tx,
         calendar,
@@ -429,9 +425,8 @@ pub(crate) async fn propose_change(
 pub(crate) async fn list(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = shared::begin(&db, &headers, &Method::GET, &uri).await?;
+    let mut tx = shared::begin(&db, &headers, &Method::GET).await?;
     crate::inbox_metadata::lock(&mut tx).await?;
     sqlx::query("UPDATE calendar_proposals SET state='uncertain' WHERE user_id=lumen_uid() AND state='sending' AND started<now()-interval '2 minutes'")
         .execute(tx.connection()).await?;
@@ -447,9 +442,8 @@ pub(crate) async fn decline(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = shared::begin(&db, &headers, &Method::POST, &uri).await?;
+    let mut tx = shared::begin(&db, &headers, &Method::POST).await?;
     crate::inbox_metadata::lock(&mut tx).await?;
     if sqlx::query("UPDATE calendar_proposals SET state='declined' WHERE id=$1 AND user_id=lumen_uid() AND state='pending'").bind(id).execute(tx.connection()).await?.rows_affected() != 1 {
         return Err(ApiError(StatusCode::CONFLICT, "Dieser Vorschlag ist nicht mehr offen."));
@@ -461,19 +455,13 @@ pub(crate) async fn approve(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    crate::telemetry::owned_request(approve_action(db, id, headers, uri))
+    crate::telemetry::owned_request(approve_action(db, id, headers))
         .await
         .map(Json)
 }
-async fn approve_action(
-    db: Database,
-    id: Uuid,
-    headers: HeaderMap,
-    uri: Uri,
-) -> Result<Value, ApiError> {
-    let mut tx = shared::begin(&db, &headers, &Method::POST, &uri).await?;
+async fn approve_action(db: Database, id: Uuid, headers: HeaderMap) -> Result<Value, ApiError> {
+    let mut tx = shared::begin(&db, &headers, &Method::POST).await?;
     crate::inbox_metadata::lock(&mut tx).await?;
     let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(p) FROM calendar_proposals p WHERE id=$1 AND user_id=lumen_uid() AND state='pending' AND expires>now() FOR UPDATE")
         .bind(id).fetch_optional(tx.connection()).await?;
@@ -518,7 +506,7 @@ async fn approve_action(
             .await?;
         tx.commit().await?;
         let effect = async {
-            let mut proof = shared::begin(&db, &headers, &Method::POST, &uri).await?;
+            let mut proof = shared::begin(&db, &headers, &Method::POST).await?;
             sqlx::query("SET LOCAL idle_in_transaction_session_timeout='45s'")
                 .execute(proof.connection())
                 .await?;

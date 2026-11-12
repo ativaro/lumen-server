@@ -30,10 +30,6 @@ def test_voice_task_ownership_replay_artifact_and_boundaries(monkeypatch, tmp_pa
     assert a.post("/api/voice/setup", json={}).status_code == 403
     monkeypatch.setattr(voice, "ready", lambda: True)
     monkeypatch.setattr(voice, "resources", lambda: True)
-    # Historical scope fields are ignored; they cannot select another account.
-    foreign = b.post("/api/media/speak", json={**body, "workspace_id": str(u['id'])})
-    assert foreign.status_code == 200
-    assert a.get("/api/tasks/" + foreign.json()["id"]).status_code == 404
     assert a.post("/api/media/speak", json={**body, "language": "auto"}).status_code == 422
     assert a.post("/api/media/speak", json={**body, "text": " "}).status_code == 400
     created = a.post("/api/media/speak", json=body)

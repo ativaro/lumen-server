@@ -1,7 +1,7 @@
 //! Existing memory consent and review rows, with atomic revision checks.
 use crate::{
     access::{Database, RequestTransaction, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     file_upload::Owner,
 };
 use axum::{
@@ -32,10 +32,8 @@ pub(crate) async fn load(tx: &mut RequestTransaction) -> Result<Value, ApiError>
 
 pub(crate) async fn read(
     State(db): State<Database>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("memory_sync"))
         .await?;
@@ -93,10 +91,8 @@ pub(crate) async fn update(
 
 pub(crate) async fn learning_status(
     State(db): State<Database>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("memory_sync"))
         .await?;
@@ -120,7 +116,6 @@ pub(crate) async fn review(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let Query(query) = Query::<Review>::try_from_uri(&uri).map_err(|_| invalid())?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("memory_sync"))

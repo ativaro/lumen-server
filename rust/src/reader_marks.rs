@@ -1,13 +1,13 @@
 //! PDF marks belong to an immutable file version and its current account/project grant.
 use crate::{
     access::{Database, RequestTransaction, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     file_read,
 };
 use axum::{
     Json,
     extract::{Path, Request, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -82,10 +82,8 @@ pub(crate) async fn rows(tx: &mut RequestTransaction, id: Uuid) -> Result<Value,
 pub(crate) async fn read(
     State(db): State<Database>,
     Path(identity): Path<String>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let id = Uuid::parse_str(&identity).map_err(|_| invalid())?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::File { inbox_copy: false })
@@ -112,7 +110,6 @@ pub(crate) async fn edit(
     Path(identity): Path<String>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(request.uri())?;
     let id = Uuid::parse_str(&identity).map_err(|_| invalid())?;
     let mut tx = db
         .begin(
@@ -182,10 +179,8 @@ pub(crate) async fn edit(
 pub(crate) async fn delete(
     State(db): State<Database>,
     Path((identity, mark)): Path<(String, String)>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let id = Uuid::parse_str(&identity).map_err(|_| invalid())?;
     let mark = Uuid::parse_str(&mark).map_err(|_| invalid())?;
     let mut tx = db

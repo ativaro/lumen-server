@@ -127,9 +127,6 @@ async def boundaries(request: Request, call_next):
     request_id = uuid4().hex
     request.state.request_id = request_id
     try:
-        if request.url.path.startswith(('/api/', '/bridge/')):
-            from .sync_migration import reject_scope
-            reject_scope(request)
         # one buffered upload across API processes; increase only with measured RAM headroom.
         media = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
         # Inbox owns its streaming reservation; middleware must not acquire the same slot twice.

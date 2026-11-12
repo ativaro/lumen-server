@@ -1,7 +1,7 @@
 //! Explicit PDF recipes share native immutable publication and the existing offline codec.
 use crate::{
     access::{Database, Device, RequestTransaction, Scope, ToolCall},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     file_read,
     file_storage::Object,
 };
@@ -372,7 +372,6 @@ pub(crate) async fn create(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(request.uri())?;
     let headers = request.headers().clone();
     db.begin(&headers, &Method::POST, Scope::Area("drive"))
         .await?

@@ -1,7 +1,7 @@
 //! A bounded, read-only descriptor walk becomes a durable import preview after reauthorization.
 use crate::{
     access::{Database, Device, Error, RequestTransaction, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     drive_edit,
     file_upload::{self, Owner},
     photo_catalog::FORMATS,
@@ -231,7 +231,6 @@ pub(crate) async fn scan(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(request.uri())?;
     let headers = request.headers().clone();
     let initial = db
         .begin(&headers, &Method::POST, Scope::Area("photos"))

@@ -24,7 +24,6 @@ pub(crate) async fn begin(
     method: &Method,
     uri: &Uri,
 ) -> Result<RequestTransaction, ApiError> {
-    crate::api::reject_retired_scope(uri)?;
     Ok(if uri.path().starts_with("/bridge/notifications") {
         db.begin_device(headers, "notifications").await?
     } else {

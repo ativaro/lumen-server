@@ -6,7 +6,7 @@ use crate::{
 use axum::{
     body::Body,
     extract::{Path, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
     response::Response,
 };
 use std::{
@@ -226,9 +226,7 @@ pub(crate) async fn image(
     State(db): State<Database>,
     Path((id, index)): Path<(Uuid, usize)>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Response, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     image_with(&db, &headers, id, index, async |address: String| {
         fetch_with(&address, async |url| {
             let peer = resolve(&url).await?;

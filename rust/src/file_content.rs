@@ -20,7 +20,7 @@ use uuid::Uuid;
 
 use crate::{
     access::{Database, PdfReadSlot, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     file_read,
     file_storage::{DAMAGED, Location, Object},
 };
@@ -420,7 +420,6 @@ pub(crate) async fn download(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    reject_retired_scope(&uri)?;
     let bridge = route.as_str().starts_with("/bridge/");
     let Query(params) =
         Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid())?;
@@ -456,10 +455,8 @@ pub(crate) async fn download(
 pub(crate) async fn recording(
     State(database): State<Database>,
     Path(identity): Path<String>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    reject_retired_scope(&uri)?;
     let reader = Reader {
         database,
         headers,
@@ -481,7 +478,6 @@ pub(crate) async fn inbox_attachment(
     headers: HeaderMap,
     uri: Uri,
 ) -> Result<Response, ApiError> {
-    reject_retired_scope(&uri)?;
     let Query(params) =
         Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid())?;
     let preview = match params.get("preview") {
@@ -511,10 +507,8 @@ pub(crate) async fn inbox_attachment(
 pub(crate) async fn photo(
     State(database): State<Database>,
     Path((identity, kind)): Path<(String, String)>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    reject_retired_scope(&uri)?;
     if !matches!(kind.as_str(), "thumbnail" | "preview" | "playback") {
         return Err(invalid());
     }
@@ -571,7 +565,6 @@ pub(crate) async fn locked_photo(
     uri: Uri,
     mut headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    reject_retired_scope(&uri)?;
     let header = uri.path().ends_with("/header");
     // The existing opaque-envelope endpoints ignore range requests.
     headers.remove("range");
@@ -772,10 +765,8 @@ async fn serve(reader: Reader, preview: bool) -> Result<Response, ApiError> {
 pub(crate) async fn compose_pdf(
     State(database): State<Database>,
     Path((identity, part)): Path<(String, String)>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    reject_retired_scope(&uri)?;
     if !matches!(part.as_str(), "original" | "result") {
         return Err(invalid());
     }

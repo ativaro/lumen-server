@@ -8,7 +8,7 @@ use axum::{
     Json,
     body::Body,
     extract::{Path, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use jiff::{Timestamp, fmt::temporal::DateTimePrinter};
 use serde::Deserialize;
@@ -69,10 +69,8 @@ pub(crate) async fn approve(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
     body: Body,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::POST, Scope::Area("vault_sync"))
         .await?;
@@ -211,9 +209,7 @@ pub(crate) async fn revoke(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::DELETE, Scope::Area("services"))
         .await?;
@@ -323,9 +319,7 @@ pub(crate) async fn renew(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::POST, Scope::Area("services"))
         .await?;
@@ -376,9 +370,7 @@ async fn public_request(tx: &mut RequestTransaction, id: Uuid) -> Result<Option<
 pub(crate) async fn requests(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("vault_sync"))
         .await?;
@@ -411,9 +403,8 @@ pub(crate) async fn status(
     state: State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let values = requests(state, headers, uri).await?.0;
+    let values = requests(state, headers).await?.0;
     values
         .as_array()
         .and_then(|values| values.iter().find(|v| v["id"] == json!(id)))

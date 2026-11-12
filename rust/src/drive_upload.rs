@@ -2,7 +2,7 @@
 use crate::file_upload::Owner;
 use crate::{
     access::{Database, Device, RequestTransaction, Scope, Session},
-    api::{ApiError, reject_retired_scope},
+    api::ApiError,
 };
 use axum::{
     Json,
@@ -79,12 +79,6 @@ fn metadata(value: Value, request: Uuid) -> Result<Value, ApiError> {
         )
     };
     let mut value = value.as_object().ok_or_else(invalid)?.clone();
-    if value.contains_key("workspace") || value.contains_key("workspace_id") {
-        return Err(ApiError(
-            StatusCode::GONE,
-            "Die alte Zielauswahl wird nicht mehr unterstützt. Bitte Lumen aktualisieren und die Übertragung prüfen.",
-        ));
-    }
     if value.keys().any(|k| {
         ![
             "name", "size", "sha256", "mime", "folder", "replaces", "revision",
@@ -463,7 +457,6 @@ pub(crate) async fn cancel(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = if uri.path().starts_with("/bridge/") {
         database.begin_device(&headers, "drive").await?
     } else {

@@ -6,7 +6,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Query, State},
-    http::{HeaderMap, Method, Uri},
+    http::{HeaderMap, Method},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -90,9 +90,7 @@ pub(crate) async fn tasks(
     State(db): State<Database>,
     Query(query): Query<TasksQuery>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("inbox"))
         .await?;
@@ -104,9 +102,7 @@ pub(crate) async fn tasks(
 pub(crate) async fn accounts(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("inbox"))
         .await?;

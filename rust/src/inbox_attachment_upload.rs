@@ -7,7 +7,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, Query, Request, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use futures_util::StreamExt;
 use serde::Deserialize;
@@ -200,10 +200,9 @@ pub(crate) async fn upload(
         ));
     }
     let filename = crate::file_upload::filename(&options.name)?;
-    let uri = request.uri().clone();
     let headers = request.headers().clone();
     let permit = db.upload_slot()?;
-    let mut tx = inbox_drafts::begin(&db, &headers, &Method::POST, &uri).await?;
+    let mut tx = inbox_drafts::begin(&db, &headers, &Method::POST).await?;
     let row = inbox_drafts::active(&mut tx, draft).await?;
     let previous:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(a) FROM inbox_draft_attachments a WHERE id=$1 AND draft_id=$2 AND ready AND NOT removed").bind(id).bind(draft).fetch_optional(tx.connection()).await?;
     let replay = previous
@@ -283,7 +282,6 @@ pub(crate) async fn upload(
         save(
             &db,
             &headers,
-            &uri,
             Upload {
                 draft,
                 id,
@@ -305,7 +303,6 @@ pub(crate) async fn upload(
 pub(crate) async fn save(
     db: &Database,
     headers: &HeaderMap,
-    uri: &Uri,
     upload: Upload,
     file: tokio::fs::File,
 ) -> Result<Json<Value>, ApiError> {
@@ -320,7 +317,7 @@ pub(crate) async fn save(
         mime,
         source,
     } = upload;
-    let mut tx = inbox_drafts::begin(db, headers, &Method::POST, uri).await?;
+    let mut tx = inbox_drafts::begin(db, headers, &Method::POST).await?;
     let row = inbox_drafts::active(&mut tx, draft).await?;
     if row["state"] != "pending" {
         return Err(CHANGED);
@@ -380,7 +377,7 @@ pub(crate) async fn save(
         .execute(tx.connection())
         .await?;
     tx.commit().await?;
-    let mut tx = inbox_drafts::begin(db, headers, &Method::POST, uri).await?;
+    let mut tx = inbox_drafts::begin(db, headers, &Method::POST).await?;
     let row = inbox_drafts::active(&mut tx, draft).await?;
     let old: SqlJson<Value> = sqlx::query_scalar(
         "SELECT to_jsonb(a) FROM inbox_draft_attachments a WHERE id=$1 AND draft_id=$2 FOR UPDATE",

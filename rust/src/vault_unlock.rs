@@ -2,7 +2,7 @@
 use axum::{
     Json,
     extract::{Path, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ring::rand::{SecureRandom, SystemRandom};
@@ -137,10 +137,9 @@ async fn begin(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,
-    uri: &Uri,
     clients: Clients,
 ) -> Result<RequestTransaction, ApiError> {
-    let mut tx = browser(db, headers, method, uri, clients).await?;
+    let mut tx = browser(db, headers, method, clients).await?;
     let user = tx.session.id;
     advisory(&mut tx, format!("vault:{user}")).await?;
     sqlx::query("UPDATE vault_unlock_requests SET state='expired',ciphertext=NULL WHERE expires<=clock_timestamp() AND state IN ('pending','approved')")
@@ -261,10 +260,9 @@ async fn load(
 pub(crate) async fn create(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
     body: axum::body::Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin(&db, &headers, &Method::POST, &uri, ALL).await?;
+    let mut tx = begin(&db, &headers, &Method::POST, ALL).await?;
     let body: UnlockRequest = serde_json::from_slice(&body).map_err(|_| invalid())?;
     if !(1..=1024).contains(&body.public_key.chars().count()) {
         return Err(invalid());
@@ -319,9 +317,8 @@ pub(crate) async fn create(
 pub(crate) async fn pending(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin(&db, &headers, &Method::GET, &uri, NO_DESKTOP).await?;
+    let mut tx = begin(&db, &headers, &Method::GET, NO_DESKTOP).await?;
     let (proof, _) = actor(&mut tx, &db, &headers, true).await?;
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!("SELECT {COLUMNS} FROM vault_unlock_requests WHERE state='pending' AND requester_session<>$1 ORDER BY created LIMIT 3 FOR UPDATE")))
         .bind(&proof)
@@ -341,9 +338,8 @@ pub(crate) async fn status(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin(&db, &headers, &Method::GET, &uri, NO_MOBILE).await?;
+    let mut tx = begin(&db, &headers, &Method::GET, NO_MOBILE).await?;
     let id = uuid(&id)?;
     let (proof, _) = actor(&mut tx, &db, &headers, false).await?;
     let found = load(&mut tx, &db, id, Some(&proof)).await?;
@@ -356,10 +352,9 @@ pub(crate) async fn approve(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
     body: axum::body::Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin(&db, &headers, &Method::POST, &uri, NO_DESKTOP).await?;
+    let mut tx = begin(&db, &headers, &Method::POST, NO_DESKTOP).await?;
     let id = uuid(&id)?;
     let body: Approval = serde_json::from_slice(&body).map_err(|_| invalid())?;
     if body.ciphertext.chars().count() != 512 {
@@ -391,9 +386,8 @@ pub(crate) async fn consume(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin(&db, &headers, &Method::POST, &uri, NO_MOBILE).await?;
+    let mut tx = begin(&db, &headers, &Method::POST, NO_MOBILE).await?;
     let id = uuid(&id)?;
     let (proof, _) = actor(&mut tx, &db, &headers, false).await?;
     let found = load(&mut tx, &db, id, Some(&proof)).await?;
@@ -422,11 +416,10 @@ async fn finish(
     db: Database,
     id: String,
     headers: HeaderMap,
-    uri: Uri,
     state: &str,
     clients: Clients,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin(&db, &headers, &Method::POST, &uri, clients).await?;
+    let mut tx = begin(&db, &headers, &Method::POST, clients).await?;
     let id = uuid(&id)?;
     let (proof, principal) = actor(&mut tx, &db, &headers, false).await?;
     let found = load(&mut tx, &db, id, None).await?;
@@ -451,16 +444,14 @@ pub(crate) async fn decline(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    finish(db, id, headers, uri, "declined", ALL).await
+    finish(db, id, headers, "declined", ALL).await
 }
 
 pub(crate) async fn cancel(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    finish(db, id, headers, uri, "cancelled", NO_MOBILE).await
+    finish(db, id, headers, "cancelled", NO_MOBILE).await
 }

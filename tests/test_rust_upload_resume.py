@@ -462,9 +462,6 @@ def test_native_begin_input_boundaries_and_replacement_revision(resume, request)
         response = rust.post(base + str(uuid4()), headers=headers, json={**body, **change})
         assert response.status_code == 422, response.text
     assert (
-        rust.post(base + str(uuid4()), headers=headers, json={**body, "workspace": None}).status_code == 410
-    )
-    assert (
         rust.post(
             base + str(uuid4()), headers={**headers, "Origin": "http://wrong.invalid"}, json=body
         ).status_code

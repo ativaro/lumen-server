@@ -116,9 +116,6 @@ def test_account_lists_preserve_rights_pagination_and_legacy_filters(
     assert {r["conversation_id"] for r in first.json()["items"] + second.json()["items"]} == set(
         conversations[own] + conversations[shared]
     )
-    assert (
-        owner.post("/api/documents", json={"workspace_id": str(shared.project_id), "title": "Old client"}).status_code == 422
-    )
     schema = owner.get("/openapi.json").json()
     for route in ("documents", "photos", "photos/albums", "note-collections"):
         assert not any(
@@ -152,7 +149,6 @@ def test_resource_destinations_and_unavailable_personal_owner_fail_closed(isolat
     target.raise_for_status()
     assert "workspace_id" not in target.json()
     assert target.json()["folder_id"] == folder_id
-    assert upload_to(owner, workspace=str(b["id"]), folder=folder_id).status_code == 410
     with connection() as db:
         grant=uuid4()
         db.execute("INSERT INTO drive_shares(id,resource_kind,resource_id,owner_id,recipient_id,role) VALUES(%s,'folder',%s,%s,%s,'reader')",(grant,folder_id,a['id'],b['id']))
@@ -257,8 +253,7 @@ def test_legacy_upload_only_replays_existing_receipts_or_checks_resource_target(
     def approve(item,view,body=None):
         return client.post(base+'/uploads/'+item['transfer_id']+'/resume',
             json=dict(plan=body or plan,fingerprint=view['fingerprint']))
-    assert client.post('/bridge/drive/uploads/'+pending['request_id'],json=pending['body']).status_code==410
-    assert client.post('/bridge/drive/upload',data={'workspace':str(legacy),'request_id':str(uuid4()),'sha256':hashlib.sha256(b'changed').hexdigest()},files={'file':('bad.txt',b'changed')}).status_code==410
+    assert client.post('/bridge/drive/uploads/'+pending['request_id'],json=pending['body']).status_code==422
     view=current()
     tampered={**plan,'uploads':[{**plan['uploads'][0],'body':{**pending['body'],'sha256':'b'*64}},plan['uploads'][1]]}
     assert approve(pending,view,tampered).status_code==409
@@ -304,13 +299,6 @@ def test_album_references_preserve_source_acl_and_hide_revoked_titles(isolated_d
     added = collector.put(route + "/items", json={"files": [photo["id"]]})
     added.raise_for_status()
     selection = {"files": [{"id": photo["id"], "revision": photo["revision"]}], "album_id": album["id"]}
-    assert (
-        collector.post(
-            "/api/photos/organize",
-            json={**selection, "action": "album-add", "workspace_id": str(source_owner.project_id)},
-        ).status_code
-        == 422
-    )
     removed = collector.post("/api/photos/organize", json={**selection, "action": "album-remove"})
     removed.raise_for_status()
     assert collector.get(route).json()["count"] == 0
@@ -361,16 +349,6 @@ def test_photo_settings_use_library_identity_and_preserve_revision(isolated_data
         "enabled": False,
         "folder_id": before["folder_id"],
     }
-    assert (
-        owner.put("/api/photos/settings", json={**body, "workspace_id": str(source_owner.project_id)}).status_code
-        == 422
-    )
-    assert (
-        owner.post(
-            "/api/photos/imports", json={"source_id": str(uuid4()), "workspace_id": str(source_owner.project_id)}
-        ).status_code
-        == 422
-    )
     assert reader.put("/api/photos/settings", json=body).status_code == 403
     updated = owner.put("/api/photos/settings", json=body)
     updated.raise_for_status()

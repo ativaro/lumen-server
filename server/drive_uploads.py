@@ -188,8 +188,8 @@ def session(key, user, *, destination_write=True, hold_mobile_authority=False):
 @router.post("/{request_id}")
 def begin(request_id: UUID, body: Upload, user=Depends(upload_user)):
     check_device(user)
-    from .sync_migration import legacy_model_scope
-    legacy_model_scope(body, user)
+    if body.model_extra:
+        raise HTTPException(422, "Unbekannte Übertragungsfelder.")
     reconcile()
     try:
         files.FolderName(name=body.name)
@@ -346,9 +346,7 @@ async def finish(key: UUID, user=Depends(upload_user)):
 
 
 @router.delete("/{key}")
-def cancel(key: UUID, request: Request, user=Depends(upload_user)):
-    from .sync_migration import legacy_query_scope
-    legacy_query_scope(request, user, True)
+def cancel(key: UUID, user=Depends(upload_user)):
     with session(key, user, destination_write=False) as (db, row):
         discard(key)
         db.execute("DELETE FROM drive_uploads WHERE id=%s", (key,))

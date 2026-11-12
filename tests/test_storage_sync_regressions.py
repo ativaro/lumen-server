@@ -87,7 +87,7 @@ class UploadBoundaries(unittest.IsolatedAsyncioTestCase):
             yield SimpleNamespace(execute=execute)
         task = asyncio.create_task(release())
         try:
-            with patch.object(files, 'immutable_file', save), patch.object(note_sync, 'authorized', return_value=owner), patch.object(note_sync, 'connection', connection), patch('server.sync_migration.legacy_query_scope', return_value=None):
+            with patch.object(files, 'immutable_file', save), patch.object(note_sync, 'authorized', return_value=owner), patch.object(note_sync, 'connection', connection):
                 result = await note_sync.upload_asset(checksum, Request(), None, {'id': owner.user_id})
             self.assertTrue(result['saved'])
         finally:

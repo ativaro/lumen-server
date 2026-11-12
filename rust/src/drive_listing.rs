@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::{
     access::{Database, Device, RequestTransaction, Scope, Session},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     drive::public_row,
 };
 
@@ -30,10 +30,8 @@ pub(crate) fn boolean(value: Option<&String>) -> Result<bool, ApiError> {
 
 pub(crate) async fn folders(
     State(database): State<Database>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut request = database
         .begin(&headers, &Method::GET, Scope::Area("drive"))
         .await?;
@@ -61,7 +59,6 @@ pub(crate) async fn files(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut request = database
         .begin(&headers, &Method::GET, Scope::Area("drive"))
         .await?;
@@ -128,7 +125,6 @@ pub(crate) async fn destinations(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut request = database
         .begin(&headers, &Method::GET, Scope::Area("drive"))
         .await?;
@@ -209,10 +205,8 @@ pub(crate) async fn destinations(
 
 pub(crate) async fn storage(
     State(database): State<Database>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut request = database
         .begin(&headers, &Method::GET, Scope::Area("drive"))
         .await?;

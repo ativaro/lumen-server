@@ -73,7 +73,7 @@ def assert_receipt_retry(c,lost_reply):
     if not c['legacy']:
         assert ok(c['client'].post(c['start'],json=c['body']))['id']==str(c['key'])
     else:
-        assert c['client'].post(c['start'],json=c['body']).status_code==410
+        assert c['client'].post(c['start'],json=c['body']).status_code==422
     assert ok(c['client'].post(c['path']+'/finish'))['id']==str(c['key'])
     assert ok(c['client'].get(c['path']))['completed']
     content=('/api/files/' if c['mobile'] else '/bridge/drive/files/')+str(c['key'])+'/content'

@@ -222,8 +222,8 @@ def send_task(body: PairedTaskRequest, user=Depends(device_user)):
     require(user, "tasks")
     if body.target != "server":
         raise HTTPException(403, "Geräte können hier nur Serveraufträge senden.")
-    from .sync_migration import legacy_task
-    body = legacy_task(body, user)
+    from .sync_migration import task_request
+    body = task_request(body)
     if any(ref.mode == "copy" for ref in body.attachments):
         raise HTTPException(403, "Kontextkopien bitte in der Web-Vorschau ausdrücklich bestätigen.")
     if any(ref.kind == "file" for ref in body.attachments):

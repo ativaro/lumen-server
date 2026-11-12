@@ -7,7 +7,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, Request, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
@@ -31,10 +31,8 @@ fn identity(value: &Value) -> Result<Uuid, ApiError> {
 pub(crate) async fn listing(
     State(db): State<Database>,
     Path(task): Path<Uuid>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("tasks"))
         .await?;
@@ -110,10 +108,8 @@ pub(crate) async fn create_in(
 pub(crate) async fn approve(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::POST, Scope::Area("tasks"))
         .await?;
@@ -134,10 +130,8 @@ pub(crate) async fn approve(
 pub(crate) async fn revoke(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::DELETE, Scope::Area("tasks"))
         .await?;
@@ -164,10 +158,8 @@ pub(crate) async fn revoke(
 pub(crate) async fn undo(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::POST, Scope::Area("tasks"))
         .await?;
