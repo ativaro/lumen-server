@@ -545,9 +545,6 @@ pub(crate) async fn import_start(
     let initial = db
         .begin(&headers, &Method::POST, Scope::Area("photos"))
         .await?;
-    if matches!(initial.session.device, Device::Mobile(_)) {
-        return Err(Error::Scope.into());
-    }
     initial.commit().await?;
     let raw = tokio::time::timeout(
         std::time::Duration::from_secs(60),
@@ -564,6 +561,14 @@ pub(crate) async fn import_start(
     let mut tx = db
         .begin(&headers, &Method::POST, Scope::Area("photos"))
         .await?;
+    if matches!(tx.session.device, Device::Mobile(_)) {
+        // Python order: the tasks reader check, then the Mobile job-kind refusal.
+        task_read::check_reader_area(&mut tx, db.origin(), "tasks").await?;
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Dieser Auftrag ist für mobile Geräte nicht freigegeben.",
+        ));
+    }
     task_read::check_reader(&mut tx, db.origin()).await?;
     let owner = import_source(&mut tx, id).await?;
     let task = submit(

@@ -269,6 +269,9 @@ def test_mobile_photo_processing_requires_selected_scope(mobile_creation, areas)
         assert mobile.get('/api/tasks/' + result.json()['id']).status_code == 200
     else:
         assert result.status_code == 403, result.text
+        if '/imports/' in path:
+            assert result.json()['detail'] == ('Dieser Auftrag ist für mobile Geräte nicht freigegeben.' if 'tasks' in areas
+                                               else 'Die App-Sitzung oder Auftragsfreigabe wurde entzogen.')
         assert snapshot() == before
 
 
