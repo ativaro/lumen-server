@@ -69,6 +69,24 @@ pub fn router(database: Database) -> Router {
             "/api/code-library",
             get(crate::code_library::list).head(not_allowed),
         )
+        // code-writes
+        .route(
+            "/api/code-library",
+            axum::routing::post(crate::code_writes::create),
+        )
+        .route(
+            "/api/code-library/import",
+            axum::routing::post(crate::code_writes::import),
+        )
+        .route(
+            "/api/code-library/from-task/{id}",
+            axum::routing::post(crate::code_writes::from_task),
+        )
+        .route(
+            "/api/code-library/{id}",
+            axum::routing::put(crate::code_writes::edit),
+        )
+        // code-writes end
         .route(
             "/api/code-library/capabilities",
             get(crate::code_library::capabilities).head(not_allowed),

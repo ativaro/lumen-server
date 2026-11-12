@@ -7,7 +7,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from .code_runtime_api import principal
 from .code_project_access import authorized
 from .code_runtime_client import request as runtime
-from .code_library import Entry, insert_entry, public, record
+from .code_library import public, record
+from .rust_tools import code_request
 
 router = APIRouter(prefix='/api/code-library')
 bridge = APIRouter(prefix='/bridge/code-library')
@@ -51,9 +52,11 @@ def publish(identity: UUID, body: Publish, user=Depends(principal)):
             return public(item)
         result = runtime(user['id'], identity, 'POST', 'publish',
                          {'app_id': str(app_id), 'path': body.path, 'sha256': body.sha256})
-        item = insert_entry(db, Entry(kind='app', title=body.title, project_id=source['project_id'],
+        # The native Code library owner saves the reviewed app under its signed derived ID.
+        item = code_request({'id': user['id']}, 'POST', '/api/code-library', dict(
+            kind='app', title=body.title, project_id=str(source['project_id']) if source['project_id'] else None,
             definition={'runtime': 'native', 'code_entry': str(identity), 'code_revision': str(source['revision']),
-                        'code_sha256': body.sha256}), user, app_id, allow_app=True)
+                        'code_sha256': body.sha256}), entry=app_id)
         db.execute('INSERT INTO code_native_projects(entry_id,owner_id,head) VALUES(%s,%s,%s)',
                    (app_id, user['id'], result['head']))
         db.execute('''INSERT INTO code_native_apps(entry_id,owner_id,source_entry_id,source_path,sha256,command,ports,connect_ports)

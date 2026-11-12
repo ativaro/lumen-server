@@ -104,10 +104,13 @@ def _photo_diagnostics(raw, task):
         return
 
 
-def code_request(user, method, path, body=None):
-    """Account-bound Code agent tools use the native Code route as their own caller."""
+def code_request(user, method, path, body=None, *, query=None, entry=None):
+    """Account-bound Code callers use the native Code route as their own caller.
+
+    `entry` signs a draft ID the caller derived itself; `query` filters a listing."""
     return _run('code', dict(actor=str(user['id']), device=str(user['device_id']) if user.get('device_id') else None,
-                             method=method, path=path, body=body), mode='code-tool')
+                             method=method, path=path, body=body, query=query,
+                             entry=str(entry) if entry else None), mode='code-tool')
 
 
 def _code_tool(invocation):
@@ -115,14 +118,15 @@ def _code_tool(invocation):
     from .service_access import service_cipher
     import httpx
     path = invocation['path']
-    if not path.startswith('/api/code-library/') or '?' in path:
+    if not (path == '/api/code-library' or path.startswith('/api/code-library/')) or '?' in path:
         raise RuntimeError('Invalid native Code route')
     ticket = service_cipher().encrypt(json.dumps(dict(purpose='code-tool', actor=invocation['actor'], device=invocation['device'],
-                                                     method=invocation['method'], path=path)).encode()).decode()
+                                                     method=invocation['method'], path=path,
+                                                     entry=invocation.get('entry'))).encode()).decode()
     try:
         with httpx.Client(timeout=60, trust_env=False, follow_redirects=False) as client:
             response = client.request(invocation['method'], base_url()+path, headers={'X-Lumen-Code-Tool': ticket},
-                                      json=invocation['body'])
+                                      json=invocation['body'], params=invocation.get('query'))
         value = response.json()
     except (httpx.HTTPError, ValueError):
         raise HTTPException(503, 'Die native Code-Verwaltung ist vorübergehend nicht erreichbar.') from None

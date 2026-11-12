@@ -192,15 +192,21 @@ pub(crate) enum Route {
     ToolTest,
     ToolUsages,
     EntryProposal,
+    // code-writes
+    Create,
+    Import,
+    FromTask,
+    Edit,
 }
 impl Route {
     fn mobile(self) -> Option<&'static [&'static str]> {
         use Route::*;
         Some(match self {
             List | Detail | Clock | Capabilities | Versions | Version | ToolUsages => &["code"],
-            Runs | ToolTest | PlanRead | PlanCreate => &["code", "tasks"],
+            Runs | ToolTest | PlanRead | PlanCreate | Create => &["code", "tasks"],
+            Edit => &["code"],
             ServiceSetup | ServiceClear => &["code", "tasks", "services"],
-            Template | EntryProposal => return None,
+            Template | EntryProposal | Import | FromTask => return None,
         })
     }
     fn desktop(self, app: &str) -> bool {
@@ -218,8 +224,11 @@ impl Route {
                     | ToolTest
                     | ToolUsages
                     | EntryProposal
+                    | Create
+                    | Import
+                    | Edit
             ),
-            "inbox" => matches!(self, List | Capabilities | Detail | Clock),
+            "inbox" => matches!(self, List | Capabilities | Detail | Clock | Edit),
             _ => false,
         }
     }
@@ -240,6 +249,10 @@ struct ToolTicket {
     device: Option<Uuid>,
     method: String,
     path: String,
+    /// code-writes: a draft ID the signed internal caller derived itself.
+    #[serde(default)]
+    #[allow(dead_code)]
+    entry: Option<Uuid>,
 }
 
 /// Account-bound Code agent tools reach exactly one signed route as their own caller.
@@ -254,7 +267,12 @@ async fn tool(
     let Some(value) = values.next() else {
         return Ok(None);
     };
-    if values.next().is_some() || !matches!(route, Route::Runs) {
+    if values.next().is_some()
+        || !matches!(
+            route,
+            Route::Runs | Route::List | Route::Detail | Route::Create | Route::Edit
+        )
+    {
         return Err(APP_DENIED);
     }
     let ticket: ToolTicket = serde_json::from_value(crate::service_config::ticket(

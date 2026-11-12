@@ -12,17 +12,6 @@ from fastapi import HTTPException
 KINDS = ('message', 'calendar', 'note', 'service')
 
 
-def guard_legacy_edit(before,after,version):
-    """Old editors may retain advanced plans, never silently reset their source."""
-    old=json.loads(before);new=json.loads(after)
-    if old.get('version')!=3:return
-    from .code_block_v3 import config
-    source=config(old['nodes'][0]);trigger=source.get('trigger',{})
-    extended=trigger.get('kind') in KINDS or bool({'event','recursive'} & trigger.keys())
-    if extended and (new.get('version')!=3 or config(new['nodes'][0])!=source) and version!=1:
-        raise HTTPException(409,'Dieser Editor unterstützt die gespeicherten Ereigniseinstellungen nicht vollständig. Die Quelle in einem aktuellen Lumen-Editor ändern; die Automation bleibt unverändert.')
-
-
 def validate(trigger, source_kind):
     kind = trigger['kind']
     allowed = {

@@ -65,15 +65,6 @@ def parse(value):
     return json.loads(json.dumps(value))
 
 
-def encode(plan):
-    return json.dumps(parse(plan),ensure_ascii=False,separators=(',',':'))
-
-
-def portable_prompt(plan):
-    # Only instructions travel. Source/output paths, grants and identity never do.
-    return '\n'.join(str(i+1)+'. '+CATALOG[n['kind']][1]+(': '+n['config'] if n['kind'] in ('ai','agent') else '') for i,n in enumerate(parse(plan)['nodes']))
-
-
 def capabilities():
     # One shared contract with the native catalogue; only the example date is current.
     from pathlib import Path

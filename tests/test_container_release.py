@@ -123,6 +123,8 @@ def test_native_routes_reach_gateway(tmp_path, group):
                 ('POST','/api/code-library/{id}/block-runs'),('POST','/api/code-library/{id}/block-runs/{run}'),
                 # R20b block triggers; their clock is the native routine timer.
                 ('GET','/api/code-library/{id}/block-trigger'),('PATCH','/api/code-library/{id}/block-trigger')]
+        # code-writes: R20a write paths.
+        routes+=[('POST','/api/code-library'),('POST','/api/code-library/import'),('POST','/api/code-library/from-task/{id}'),('PUT','/api/code-library/{id}')]
     else:
         if group=='projects':
             # Retired Python registrations no longer appear in the inventory; the gateway still owns them.
@@ -171,7 +173,7 @@ def test_native_routes_reach_gateway(tmp_path, group):
                     for method,path in [('GET','/api/code-library/event-catalog'),('GET','/api/code-library/event-sources'),
                                         ('POST','/api/code-library/{id}/runtime/turns'),('GET','/api/code-library/{id}/runtime/info'),
                                         ('POST','/api/code-library/{id}/runtime/runs'),('GET','/api/code-library/{id}/runtime/block-runs'),
-                                        ('PUT','/api/code-library/{id}'),('POST','/api/code-library/{id}/event-test')]:
+                                        ('PUT','/api/code-library/{id}/runtime/files'),('POST','/api/code-library/{id}/event-test')]:
                         path=re.sub(r'\{[^}]+\}',str(uuid4()),path)
                         assert client.request(method,path).text=='python',(method,path)
     finally:

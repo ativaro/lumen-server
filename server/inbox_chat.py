@@ -221,9 +221,9 @@ def send(body: Turn, user=Depends(current_user)):
         tool = None
         if body.tool_id:
             from .inbox_handoffs import grant
-            from .code_library import record
+            from .rust_tools import code_request
             grant(db, user, "code")
-            entry = record(db, body.tool_id)
+            entry = code_request({"id": user["id"]}, "GET", "/api/code-library/" + str(body.tool_id))
             if entry["kind"] != "tool" or entry["archived"] or entry["revision"] != body.tool_revision:
                 raise HTTPException(409, "Dieses Werkzeug wurde geändert oder ist nicht mehr verfügbar.")
             tool = dict(id=str(entry["id"]), title=entry["title"], revision=entry["revision"])

@@ -1,17 +1,8 @@
-"""Trigger reset on Python edits and the background fence of Python worker guards; the clock is native."""
+"""The background fence of Python worker guards; trigger resets and the clock are native."""
 from fastapi import HTTPException
 from .code_block_v3 import config
 from . import code_block_sources as sources
 from .code_app_access import REVISION
-
-
-def configure(db,item):
-    db.execute('''INSERT INTO code_block_triggers(entry_id,owner_id,entry_revision) VALUES(%s,%s,%s)
-      ON CONFLICT(entry_id) DO UPDATE SET entry_revision=excluded.entry_revision,
-      revision=code_block_triggers.revision+1,enabled=false,test_run_id=NULL,device_id=NULL,device_revision=NULL,desktop_bound=false,next_run=NULL,observed='{}',error='',updated=now()''',(item['id'],item['owner_id'],item['revision']))
-    db.execute("UPDATE code_block_runs SET state='paused',revision=revision+1,updated=now() WHERE entry_id=%s AND state IN ('running','waiting_approval')",(item['id'],))
-    from .code_approval_notices import close_paused
-    close_paused(db,item['id'])
 
 
 def fence(db,run):

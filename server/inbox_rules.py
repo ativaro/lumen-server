@@ -3,8 +3,8 @@ import json
 from uuid import UUID
 from fastapi import HTTPException
 from .db import connection
-from .code_library import listing, details
 from .code_blocks import parse
+from .rust_tools import code_request
 
 
 CODE_ROUTES = {
@@ -17,7 +17,6 @@ CODE_ROUTES = {
              '/api/code-library/{identity}/block-preview','/api/code-library/{identity}/block-runs',
              '/api/code-library/{identity}/block-runs/{run_id}','/api/code-library/content/preview',
              '/api/code-library/{identity}/event-test'},
-    'PUT': {'/api/code-library/{identity}'},
     'PATCH': {'/api/code-library/{identity}/block-trigger'},
 }
 
@@ -49,15 +48,16 @@ def code_task(db,identity,user):
 
 def rules(*, user, offset=0, archived=False):
     with connection(user['id']) as db:
-        principal=code_actor(db,user)
-        return listing(query='',kind='automation',project_id=None,favorite=False,archived=archived,
-                   attention=False,sort='recent',offset=offset,editor='',trigger='message,calendar',user=principal)
+        code_actor(db,user)
+    # The Code grant was rechecked above; the native owner reads as this account.
+    return code_request({'id':user['id']},'GET','/api/code-library',
+                        query=dict(kind='automation',archived=archived,offset=offset,trigger='message,calendar'))
 
 
 def rule(identity: UUID, user):
     with connection(user['id']) as db:
-        principal=code_actor(db,user)
-        item = details(identity,principal)
+        code_actor(db,user)
+    item = code_request({'id':user['id']},'GET','/api/code-library/'+str(identity))
     try:
         source = json.loads(parse(item['definition']['flow'])['nodes'][0]['config'])
         assert item['kind']=='automation' and source.get('trigger',{}).get('kind') in ('message','calendar')

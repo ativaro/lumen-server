@@ -1,7 +1,9 @@
 """Code catalogue writes reuse the paired app fence; execution stays closed."""
+from contextlib import contextmanager
 from uuid import UUID, uuid4
 
 import pytest
+from psycopg import sql
 
 from server.db import connection
 from test_auth import account
@@ -53,23 +55,33 @@ def test_code_clock_and_capability_previews_work_without_task_creation():
     assert code.get('/api/tasks').status_code == 403
 
 
-@pytest.mark.parametrize('operation', ['create', 'edit'])
-def test_code_publication_rechecks_session_after_route_authorization(monkeypatch, operation):
-    owner, user, device, native = grant_all()
-    item = owner.post('/api/code-library', json=tool()).json()
-    code = app_client(native, user, device, 'code')
-    from server import desktop_app_session
-    original = desktop_app_session.authorize
-
-    def expired(request, caller):
-        original(request, caller)
+@contextmanager
+def write_gate(statement):
+    """A real step inside the native write, after its route authorization."""
+    with connection() as db:
+        db.execute(sql.SQL("""CREATE FUNCTION test_code_write_gate() RETURNS trigger LANGUAGE plpgsql
+            SECURITY DEFINER SET search_path=public AS $f$ BEGIN IF NEW.title LIKE 'Lumen %%' THEN {} END IF;
+            RETURN NEW; END $f$""").format(statement))
+        db.execute('CREATE TRIGGER test_code_write_gate BEFORE INSERT OR UPDATE ON code_library '
+                   'FOR EACH ROW EXECUTE FUNCTION test_code_write_gate()')
+    try:
+        yield
+    finally:
         with connection() as db:
-            db.execute("UPDATE sessions SET expires=clock_timestamp()-interval '1 second' WHERE user_id=%s AND csrf=%s",
-                       (user['id'], caller['csrf']))
+            db.execute('DROP TRIGGER test_code_write_gate ON code_library')
+            db.execute('DROP FUNCTION test_code_write_gate()')
 
-    monkeypatch.setattr(desktop_app_session, 'authorize', expired)
-    response = (code.post('/api/code-library', json=tool('Lumen verweigert')) if operation == 'create'
-                else code.put('/api/code-library/' + item['id'], json={**tool('Lumen verweigert'), 'revision': item['revision']}))
+
+@pytest.mark.parametrize('operation', ['create', 'edit'])
+def test_code_publication_rechecks_session_after_route_authorization(operation):
+    owner, user, device, native = grant_all()
+    item = owner.post('/api/code-library', json=tool('Synthetic tool')).json()
+    code = app_client(native, user, device, 'code')
+    expire = sql.SQL("UPDATE sessions SET expires=clock_timestamp()-interval '1 second' WHERE csrf={};").format(
+        sql.Literal(code.headers['X-Lumen-CSRF']))
+    with write_gate(expire):
+        response = (code.post('/api/code-library', json=tool('Lumen verweigert')) if operation == 'create'
+                    else code.put('/api/code-library/' + item['id'], json={**tool('Lumen verweigert'), 'revision': item['revision']}))
     assert response.status_code == 403, response.text
     with connection(user['id']) as db:
         assert not db.execute("SELECT 1 FROM code_library WHERE title='Lumen verweigert'").fetchone()
@@ -97,24 +109,14 @@ def test_code_template_import_uses_the_same_bounded_catalogue_writer():
     assert imported.json()['definition'] == item['definition']
 
 
-def test_code_response_wait_does_not_publish_after_cookie_expiry(monkeypatch):
-    import time
-    from server import code_library
-
+def test_code_response_wait_does_not_publish_after_cookie_expiry():
     owner, user, device, native = grant_all()
     code = app_client(native, user, device, 'code')
     with connection() as db:
         db.execute("UPDATE sessions SET expires=clock_timestamp()+interval '250 milliseconds' WHERE csrf=%s AND user_id=%s",
                    (code.headers['X-Lumen-CSRF'], user['id']))
-    original = code_library.public
-
-    def slow_public(row, detail=True):
-        result = original(row, detail)
-        time.sleep(.4)
-        return result
-
-    monkeypatch.setattr(code_library, 'public', slow_public)
-    response = code.post('/api/code-library', json=tool('Lumen abgelaufene Antwort'))
+    with write_gate(sql.SQL('PERFORM pg_sleep(.4);')):
+        response = code.post('/api/code-library', json=tool('Lumen abgelaufene Antwort'))
     assert response.status_code == 403, response.text
     with connection(user['id']) as db:
         assert not db.execute("SELECT 1 FROM code_library WHERE title='Lumen abgelaufene Antwort'").fetchone()

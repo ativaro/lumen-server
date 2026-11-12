@@ -2,9 +2,9 @@
 from rust_tool_fixture import native_routines as native_routines, drive_tools as drive_tools
 from test_rust_api import rust_server as rust_server
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime,timedelta,timezone
 from threading import Event
-from threading import Barrier,get_ident
 from time import monotonic, sleep
 from psycopg import sql
 from uuid import uuid4
@@ -35,6 +35,48 @@ def interleave(monkeypatch,module,name,first,second):
         return one.result(timeout=8),two.result(timeout=8)
 
 
+@contextmanager
+def archive_gate():
+    """The native archive pauses inside its entry update, still holding its routine and entry locks."""
+    with connection() as db:
+        db.execute("""CREATE FUNCTION test_archive_gate() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN
+            IF NEW.archived AND NOT OLD.archived THEN PERFORM pg_advisory_xact_lock(96249102); END IF;
+            RETURN NEW; END $f$""")
+        db.execute('CREATE TRIGGER test_archive_gate BEFORE UPDATE ON code_library FOR EACH ROW EXECUTE FUNCTION test_archive_gate()')
+    try:
+        yield
+    finally:
+        with connection() as db:
+            db.execute('DROP TRIGGER test_archive_gate ON code_library')
+            db.execute('DROP FUNCTION test_archive_gate()')
+
+
+def until(check,message):
+    deadline=monotonic()+6
+    while not (found:=check()):
+        assert monotonic()<deadline,message
+        sleep(.02)
+    return found
+
+
+def archive_then(first,second):
+    """`first` archives and waits at the gate; `second` starts and queues behind its locks."""
+    with archive_gate(),ThreadPoolExecutor(max_workers=2) as pool:
+        with connection() as holder:
+            holder.execute('SELECT pg_advisory_xact_lock(96249102)')
+            one=pool.submit(first)
+            def gated():
+                with connection() as probe:
+                    return probe.execute("SELECT pid FROM pg_locks WHERE locktype='advisory' AND objid=96249102 AND NOT granted").fetchone()
+            pid=until(gated,'archive did not reach its gate')['pid']
+            two=pool.submit(second)
+            def queued():
+                with connection() as probe:
+                    return two.done() or probe.execute('SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE %s=ANY(pg_blocking_pids(pid))) AS yes',(pid,)).fetchone()['yes']
+            until(queued,'second operation did not wait for the archive')
+        return one.result(timeout=8),two.result(timeout=8)
+
+
 @pytest.mark.parametrize('archive_first',[True,False])
 def test_archive_and_rerun_have_one_order_and_never_cancel(monkeypatch,archive_first):
     from server import code_library
@@ -44,7 +86,7 @@ def test_archive_and_rerun_have_one_order_and_never_cancel(monkeypatch,archive_f
     archive=lambda:client.put(base,json=payload(entry,archived=True))
     rerun=lambda:client.post('/api/tasks/'+task['id']+'/rerun',json={'revision':task['revision'],'request_id':str(uuid4())})
     if archive_first:
-        one,two=interleave(monkeypatch,code_library,'check_archive',archive,rerun)
+        one,two=archive_then(archive,rerun)
     else:one,two=interleave(monkeypatch,code_library,'check_task_entry',rerun,archive)
     assert one.status_code==200,one.text
     assert two.status_code==409,two.text
@@ -66,13 +108,12 @@ def waiting(table,count):
 
 @pytest.mark.parametrize('archive_first',[True,False])
 def test_archive_and_enable_keep_clock_paused(monkeypatch,archive_first):
-    from server import code_library
     client,user=account();clock=client.post('/api/routines',json={'name':'Clock','kind':'assistant','prompt':'Read'}).json()
     entry=make(client,'automation',definition={'routine_id':clock['id']});base='/api/code-library/'+entry['id']
     archive=lambda:client.put(base,json=payload(entry,archived=True))
     enable=lambda:client.patch('/api/routines/'+clock['id'],json={'revision':clock['revision'],'enabled':True})
     if archive_first:
-        one,two=interleave(monkeypatch,code_library,'check_archive',archive,enable)
+        one,two=archive_then(archive,enable)
         assert two.status_code==409,two.text
     else:
         # The native enable owns Routine and then waits for Entry; archive queues behind its Routine.
@@ -139,12 +180,12 @@ def test_real_scheduler_start_wins_before_archive_or_rebind(monkeypatch,rebind):
 
 
 def test_archive_wins_before_real_scheduler_tick(monkeypatch):
-    from server import code_library,routines
+    from server import routines
     client,user=account();clock=client.post('/api/routines',json={'name':'Clock','kind':'assistant','prompt':'Read','quiet_start':0,'quiet_end':0}).json()
     entry=make(client,'automation',definition={'routine_id':clock['id']});base='/api/code-library/'+entry['id']
     now=datetime.now(timezone.utc)
     with connection() as db:db.execute('UPDATE routines SET enabled=true,next_run=%s,code_plan=%s WHERE id=%s',(now-timedelta(minutes=1),Jsonb({'fixture':True}),clock['id']))
-    archived,_=interleave(monkeypatch,code_library,'check_archive',lambda:client.put(base,json=payload(entry,archived=True)),lambda:routines.tick(now))
+    archived,_=archive_then(lambda:client.put(base,json=payload(entry,archived=True)),lambda:routines.tick(now))
     assert archived.status_code==200,archived.text
     routines.tick(now)
     with connection() as db:
@@ -152,40 +193,29 @@ def test_archive_wins_before_real_scheduler_tick(monkeypatch):
         assert db.execute('SELECT count(*) AS n FROM outbox').fetchone()['n']==0
 
 
-def simultaneous(monkeypatch,first,second):
-    from server import code_library
-    ready=Barrier(2);threads=set();original=code_library.lock_routines
-    def synchronized(*args,**kwargs):
-        thread=get_ident()
-        if thread not in threads:threads.add(thread);ready.wait(timeout=5)
-        return original(*args,**kwargs)
-    monkeypatch.setattr(code_library,'lock_routines',synchronized)
+def simultaneous(first,second):
+    # both start together without a lock-acquisition barrier; the native writer has no Python hook.
     with ThreadPoolExecutor(max_workers=2) as pool:
         one=pool.submit(first);two=pool.submit(second)
         return one.result(timeout=8),two.result(timeout=8)
 
 
-def test_adopt_and_rebind_lock_complete_oppositely_ordered_sets(monkeypatch):
+def test_adopt_and_rebind_lock_complete_oppositely_ordered_sets():
     import json
-    from uuid import UUID
     from test_code_creation import plan
     client,user=account();tool=make(client)
     flow=plan();flow['steps'][0].update(tool_id=tool['id'],tool_revision=1)
-    # Fix identities at actual API insertion, before immutable version FKs exist.
-    # Entry order A1<A2 deliberately opposes routine order R1>R2.
-    from server import code_library,code_flow_execution
-    entry_ids=iter([UUID(int=1),UUID(int=2)])
-    routine_ids=iter([UUID(int=1002),UUID(int=1001)])
-    with monkeypatch.context() as fixed:
-        fixed.setattr(code_library,'uuid4',lambda:next(entry_ids))
-        fixed.setattr(code_flow_execution,'uuid4',lambda:next(routine_ids))
-        targets=[make(client,'automation',definition={'flow':json.dumps(flow)}) for _ in range(2)]
-    assert targets[0]['id']<targets[1]['id']
-    assert targets[0]['definition']['routine_id']>targets[1]['definition']['routine_id']
+    # Entry order A1<A2 deliberately opposes routine order R1>R2; native IDs are random, so pick such a pair.
+    created=[]
+    while True:
+        created.append(make(client,'automation',definition={'flow':json.dumps(flow)}))
+        pairs=[(a,b) for a in created for b in created if a['id']<b['id'] and a['definition']['routine_id']>b['definition']['routine_id']]
+        if pairs:targets=list(pairs[0]);break
+        assert len(created)<12
     first,second=targets;r1=first['definition']['routine_id'];r2=second['definition']['routine_id']
     linked=make(client,'automation',definition={'routine_id':r2})
     adopt=payload(tool,definition={'prompt':'New reviewed instruction'},adopt=[{'id':e['id'],'revision':e['revision']} for e in targets])
-    a,b=simultaneous(monkeypatch,lambda:client.put('/api/code-library/'+tool['id'],json=adopt),lambda:client.put('/api/code-library/'+linked['id'],json=payload(linked,definition={'routine_id':r1})))
+    a,b=simultaneous(lambda:client.put('/api/code-library/'+tool['id'],json=adopt),lambda:client.put('/api/code-library/'+linked['id'],json=payload(linked,definition={'routine_id':r1})))
     assert a.status_code==200,a.text
     assert b.status_code==200,b.text
     for target in targets:
@@ -203,7 +233,7 @@ def test_historical_routine_rerun_and_reverse_rebind_share_one_lock_order(monkey
     with connection() as db:db.execute("UPDATE tasks SET state='completed' WHERE id=%s",(task['id'],))
     rebound=client.put(base,json=payload(entry,definition={'routine_id':r2['id']}));assert rebound.status_code==200,rebound.text
     entry=rebound.json()
-    a,b=simultaneous(monkeypatch,lambda:client.post('/api/tasks/'+task['id']+'/rerun',json={'revision':task['revision'],'request_id':str(uuid4())}),lambda:client.put(base,json=payload(entry,definition={'routine_id':r1['id']})))
+    a,b=simultaneous(lambda:client.post('/api/tasks/'+task['id']+'/rerun',json={'revision':task['revision'],'request_id':str(uuid4())}),lambda:client.put(base,json=payload(entry,definition={'routine_id':r1['id']})))
     assert a.status_code==200,a.text
     assert b.status_code in (200,409),b.text
     assert client.get('/api/tasks/'+task['id']).json()['state']=='completed'

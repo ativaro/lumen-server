@@ -11,11 +11,18 @@ from test_desktop_code_delegation import environment
 SPEC='{"input":"Text","output":"Liste offener Fragen","rules":["Nenne offene Punkte."]}'
 
 
+def instructions(value):
+    """Test oracle of the saved tool prompt; the native library owner renders it from tool_spec."""
+    return (('Eingabe: '+value['input']+'\n\n') if value['input'].strip() else '')+'\n'.join(
+        f'{i+1}. {rule}' for i,rule in enumerate(value['rules']))+(('\n\nErgebnis: '+value['output']) if value['output'].strip() else '')
+
+
 def tool(code):
-    from server.code_tool import instructions,spec
+    import json
     response=code.post('/api/code-library',json={'kind':'tool','title':'Lumen Prüfwerkzeug',
-                       'definition':{'prompt':instructions(spec(SPEC)),'tool_spec':SPEC}})
+                       'definition':{'prompt':'','tool_spec':SPEC}})
     assert response.status_code==200,response.text
+    assert response.json()['definition']['prompt']==instructions(json.loads(SPEC))
     return response.json()
 
 
@@ -102,7 +109,6 @@ def test_code_readback_never_adopts_a_pdf_task_even_with_a_matching_catalogue_ke
 
 def test_general_tool_descriptions_and_twelve_rules_roundtrip_without_rewriting_spec():
     import json
-    from server.code_tool import instructions
     owner,user,device,native,code,actor=environment()
     value=dict(input='Notizen, Termine und Projektdaten',output='Ein Wochenplan und Aufgabenvorschläge',rules=[f'Prüfe Punkt {i}.' for i in range(12)])
     raw=json.dumps(value,ensure_ascii=False,indent=2)
