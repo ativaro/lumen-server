@@ -242,6 +242,13 @@
  handle @native_inbox_delete {
   reverse_proxy lumen-proxy-api:8090
  }
+ # inbox-calendar: admin mail target writes and explicit mail analyses (all methods).
+ @native_inbox_calendar {
+  path_regexp native_inbox_calendar ^(/api/inbox/targets(/[^/]+)?|/api/inbox/messages/[^/]+/analyses)$
+ }
+ handle @native_inbox_calendar {
+  reverse_proxy lumen-proxy-api:8090
+ }
  @native_memory_get {
   method GET HEAD
   path_regexp native_memory_get ^(/api/memory/(preferences|review|learning-status|search|search-status)|/api/knowledge-permissions|/api/persona|/api/search|/api/tasks/[^/]+/(sources|proposals)|/bridge/memories(/[^/]+)?|/bridge/knowledge-context|/bridge/persona|/bridge/memory-learning/[^/]+)$
