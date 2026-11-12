@@ -18,7 +18,6 @@ from .storage import router as storage_router, prepare_clients as prepare_storag
 from .storage_assistant import router as storage_assistant_router
 from .vault_storage import router as vault_storage_router
 from .code_targets_api import router as code_targets_router
-from .browsers import router as browsers_router
 from .auth import router as auth_router
 from .mobile_login import router as mobile_login_router
 from .mobile_renewal import router as mobile_renewal_router
@@ -46,7 +45,6 @@ from .task_control import router as task_control_router
 from .engine import router as engine_router
 from .vision import router as vision_router
 from .devices import router as devices_router, bridge
-from .desktop_browser import router as desktop_browser_router
 from .note_sync import router as note_sync_router
 from .native_conversations import router as native_conversations_router
 from .vault_shared import router as vault_shared_router
@@ -333,8 +331,6 @@ app.include_router(media_router)
 app.include_router(audio_records_router)
 app.include_router(household_router)
 app.include_router(assistant_tools_router)
-app.include_router(browsers_router)
-app.include_router(desktop_browser_router)
 
 app.include_router(voice_router)
 app.include_router(storage_router)

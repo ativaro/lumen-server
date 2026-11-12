@@ -321,7 +321,7 @@ def test_followup_rechecks_tool_sources_before_model(monkeypatch, tmp_path):
 
 def test_empty_server_read_catalogue_uses_real_adapters(monkeypatch):
     # Browser runtime is external; keep its current task/scope checks and stub only that transport.
-    monkeypatch.setattr('server.browsers.runtime', lambda *args: dict(items=[], providers=[]))
+    monkeypatch.setattr('server.rust_tools.browser_request', lambda *args: dict(items=[], providers=[]))
     client, user = account()
     preferences=client.get("/api/memory/preferences").json()
     client.put("/api/memory/preferences",json=dict(preferences,enabled=True)).raise_for_status()

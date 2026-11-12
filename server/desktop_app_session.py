@@ -160,10 +160,6 @@ def authorize(request, user):
         return
     if (request.method, path) == ("GET", "/api/me"):
         return
-    if app=='code' and path.startswith('/api/browsers/') and request.path_params.get('kind')=='code':
-        from .devices import require
-        require(user,'services')
-        return
     if app == "inbox":
         from .inbox_rules import CODE_ROUTES,code_actor
         if path in CODE_ROUTES.get(request.method,set()):

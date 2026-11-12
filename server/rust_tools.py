@@ -133,9 +133,37 @@ def _code_tool(invocation):
     return value
 
 
+def browser_request(actor, kind, identity, method, suffix='', body=None):
+    """Model browser tools reach the native browser owner with their task-checked context."""
+    return _run('browser', dict(actor=str(actor), kind=kind, identity=str(identity), method=method,
+                                suffix=suffix, body=body), mode='browser-tool')
+
+
+def _browser_tool(invocation):
+    from .mcp_gateway import base_url
+    from .service_access import service_cipher
+    import httpx
+    body = invocation.pop('body')
+    ticket = service_cipher().encrypt(json.dumps(dict(purpose='browser-tool', **invocation)).encode()).decode()
+    try:
+        with httpx.Client(timeout=190, trust_env=False, follow_redirects=False) as client:
+            response = client.post(base_url()+'/api/internal/browser-tool', headers={'Authorization': 'Bearer '+ticket},
+                                   content=json.dumps(body).encode() if body is not None else b'')
+        value = response.json()
+    except (httpx.HTTPError, ValueError):
+        raise HTTPException(503, 'Der Browserdienst ist nicht erreichbar. Laufende Aktionen nicht ungeprüft wiederholen.') from None
+    if response.status_code != 200:
+        detail = value.get('detail') if isinstance(value, dict) else None
+        raise HTTPException(response.status_code if 400 <= response.status_code <= 599 else 503,
+                            detail if isinstance(detail, str) and len(detail) <= 2000 else 'Browseraktion nicht abgeschlossen.')
+    return value
+
+
 def _run(name, invocation, *, mode="tool"):
     if mode == 'code-tool':
         return _code_tool(invocation)
+    if mode == 'browser-tool':
+        return _browser_tool(invocation)
     if mode in ('routine-jobs', 'service-jobs') or mode == 'tool' and name in ('lumen_project_watch_propose','lumen_observation_propose'):
         from .mcp_gateway import base_url
         from .service_access import service_cipher
