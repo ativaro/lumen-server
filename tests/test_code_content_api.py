@@ -68,9 +68,9 @@ def test_foreign_projects_and_selected_tasks_never_expand_scope():
     assert other.post('/api/code-library/content/preview',json=dict(blocks=blocks)).status_code==404
     other_pid,other_tasks=project_tasks(other)
     blocks[0]['ids']=[other_tasks[0]['id']]
-    # The native resolver reports a vanished selection as changed content.
     response=client.post('/api/code-library/content/preview',json=dict(blocks=blocks))
-    assert response.status_code==409 and other_tasks[0]['title'] not in response.text,response.text
+    assert response.status_code==403 and response.json()['detail']=='Eine ausgewählte Aufgabe ist nicht mehr freigegeben oder gehört nicht zum Projekt.',response.text
+    assert other_tasks[0]['title'] not in response.text
 
 
 def test_catalog_keeps_task_texts_source_eligibility_and_paging():

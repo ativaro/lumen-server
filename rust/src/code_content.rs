@@ -41,6 +41,61 @@ fn too_many() -> ApiError {
     )
 }
 
+// Python's picker errors; `resolve` maps them to the native snapshot errors.
+const ARCHIVED: &str = "Das Quellprojekt ist archiviert.";
+const INBOX_GONE: &str = "Eine ausgewählte Inbox-Aufgabe ist nicht mehr verfügbar.";
+const TASK_GONE: &str =
+    "Eine ausgewählte Aufgabe ist nicht mehr freigegeben oder gehört nicht zum Projekt.";
+const CONVERSATION_UNLINKED: &str = "Dieses Gespräch gehört nicht mehr zum gewählten Projekt.";
+const CONVERSATION_GONE: &str = "Das ausgewählte Gespräch ist nicht mehr freigegeben.";
+const SOURCE_UNLINKED: &str = "Diese Quelle gehört nicht mehr zum gewählten Projekt.";
+const URL_GONE: &str = "Die Webadresse ist nicht mehr freigegeben.";
+const SOURCE_GONE: &str = "Die ausgewählte Quelle ist nicht mehr freigegeben.";
+const SELECTION: [&str; 8] = [
+    ARCHIVED,
+    INBOX_GONE,
+    TASK_GONE,
+    CONVERSATION_UNLINKED,
+    CONVERSATION_GONE,
+    SOURCE_UNLINKED,
+    URL_GONE,
+    SOURCE_GONE,
+];
+const INBOX_LARGE: &str = "Höchstens 500 persönliche Aufgaben auswählen.";
+const TASKS_LARGE: &str = "Zu viele Aufgaben. Bitte ein Projekt oder einzelne Aufgaben auswählen.";
+const CONVERSATIONS_LARGE: &str = "Bitte die Gesprächsauswahl weiter eingrenzen.";
+const MESSAGES_LARGE: &str =
+    "Mehr als fünfzig Gesprächsbeiträge. Bitte neue Beiträge statt des ganzen Verlaufs wählen.";
+const SOURCES_LARGE: &str = "Bitte die Quellenauswahl weiter eingrenzen.";
+const BLOCK_LARGE: &str =
+    "Mehr als fünfzig Inhalte in einem Baustein. Bitte die Auswahl eingrenzen.";
+const LARGE: [&str; 6] = [
+    INBOX_LARGE,
+    TASKS_LARGE,
+    CONVERSATIONS_LARGE,
+    MESSAGES_LARGE,
+    SOURCES_LARGE,
+    BLOCK_LARGE,
+];
+fn gone(text: &'static str) -> ApiError {
+    ApiError(StatusCode::FORBIDDEN, text)
+}
+fn conflict(text: &'static str) -> ApiError {
+    ApiError(StatusCode::CONFLICT, text)
+}
+fn large(text: &'static str) -> ApiError {
+    ApiError(StatusCode::PAYLOAD_TOO_LARGE, text)
+}
+fn stored(error: ApiError) -> ApiError {
+    if SELECTION.contains(&error.1) {
+        changed()
+    } else if LARGE.contains(&error.1) {
+        too_many()
+    } else {
+        error
+    }
+}
+
 pub(crate) async fn device(
     tx: &mut RequestTransaction,
     device: Uuid,
@@ -78,6 +133,26 @@ impl Principal {
                 .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
         } else {
             self::device(tx, device, &[area]).await?;
+        }
+        Ok(())
+    }
+    /// The picker also holds the plain device capability of a bound note, as Python's grant did.
+    pub(crate) async fn pick(
+        &self,
+        tx: &mut RequestTransaction,
+        kind: &str,
+    ) -> Result<(), ApiError> {
+        if self.bound && kind == "note" {
+            self.area(tx, "notes").await.map_err(|e| {
+                if e.0 == StatusCode::FORBIDDEN {
+                    ApiError(
+                        StatusCode::FORBIDDEN,
+                        "Diese Gerätefähigkeit ist nicht freigegeben.",
+                    )
+                } else {
+                    e
+                }
+            })?;
         }
         Ok(())
     }
@@ -193,7 +268,7 @@ async fn project(
     principal.area(tx, "projects").await?;
     let row = project_collections::current(tx, identity).await?;
     if row["archived"] == true {
-        return Err(changed());
+        return Err(conflict(ARCHIVED));
     }
     Ok(json!({"title":row["title"],"revision":row["revision"]}))
 }
@@ -222,19 +297,24 @@ pub(crate) async fn reference(
     principal: Principal,
     value: &Value,
     project: Option<Uuid>,
+    picker: bool,
 ) -> Result<Value, ApiError> {
     let identity = id(&value["id"])?;
     let kind = value["kind"].as_str().ok_or_else(invalid)?;
+    if picker {
+        principal.pick(tx, kind).await?;
+    }
     principal.source(tx, kind, identity).await?;
     if kind == "url" {
         let row:Option<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'kind','url','title',title,'revision',revision,'url',url,'updated',updated) FROM project_web_links WHERE id=$1").bind(identity).fetch_optional(tx.connection()).await?;
-        let mut row = crate::drive::public_row(row.ok_or_else(changed)?);
         if let Some(project) = project {
             let linked:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project_collection_links WHERE project_id=$1 AND kind='url' AND resource_id=$2)").bind(project).bind(identity).fetch_one(tx.connection()).await?;
             if !linked {
-                return Err(changed());
+                return Err(gone(SOURCE_UNLINKED));
             }
         }
+        let mut row =
+            crate::drive::public_row(row.ok_or(ApiError(StatusCode::NOT_FOUND, URL_GONE))?);
         if let Some(s) = row["updated"].as_str() {
             row["updated"] = json!(s.replacen('T', " ", 1));
         }
@@ -253,7 +333,8 @@ pub(crate) async fn reference(
         .bind(identity)
         .fetch_optional(tx.connection())
         .await?;
-    let mut row = crate::drive::public_row(row.ok_or_else(changed)?);
+    let mut row =
+        crate::drive::public_row(row.ok_or(ApiError(StatusCode::NOT_FOUND, SOURCE_GONE))?);
     let resolved = id(&row["id"])?;
     principal.source(tx, kind, resolved).await?;
     let source = project_source::Source {
@@ -286,10 +367,11 @@ async fn sources(
     tx: &mut RequestTransaction,
     principal: Principal,
     project: Option<Uuid>,
+    picker: bool,
 ) -> Result<Vec<Value>, ApiError> {
     let values=rows(tx,"SELECT to_jsonb(s) FROM (SELECT d.id,'note' AS kind,d.title,d.revision,d.updated FROM documents d WHERE d.kind='note' AND NOT d.deleted AND (($1::uuid IS NULL AND d.author_id=lumen_uid()) OR EXISTS(SELECT 1 FROM project_collection_links l WHERE l.project_id=$1 AND l.kind='note' AND l.resource_id=d.id)) UNION ALL SELECT f.id,'file',f.name,f.version,f.updated FROM files f WHERE f.purpose='user' AND f.current AND NOT f.trashed AND (($1::uuid IS NULL AND f.author_id=lumen_uid()) OR EXISTS(SELECT 1 FROM project_collection_links l JOIN files a ON a.id=l.resource_id WHERE l.project_id=$1 AND l.kind='file' AND a.family=f.family AND a.data_owner=f.data_owner AND NOT a.trashed)) UNION ALL SELECT w.id,'url',w.title,w.revision,w.updated FROM project_web_links w WHERE (($1::uuid IS NULL AND w.owner_id=lumen_uid()) OR EXISTS(SELECT 1 FROM project_collection_links l WHERE l.project_id=$1 AND l.kind='url' AND l.resource_id=w.id))) s ORDER BY updated DESC,kind,id LIMIT 51",project).await?;
     if values.len() > 50 {
-        return Err(too_many());
+        return Err(large(SOURCES_LARGE));
     }
     let mut result = Vec::new();
     for row in values {
@@ -297,7 +379,7 @@ async fn sources(
         sqlx::query("SAVEPOINT code_source_candidate")
             .execute(tx.connection())
             .await?;
-        let checked = reference(tx, principal, &row, project).await;
+        let checked = reference(tx, principal, &row, project, picker).await;
         if checked.is_err() {
             sqlx::query("ROLLBACK TO SAVEPOINT code_source_candidate")
                 .execute(tx.connection())
@@ -332,6 +414,7 @@ async fn sources(
     Ok(result)
 }
 
+/// Resolves a stored snapshot; every vanished selection reports changed content.
 pub(crate) async fn resolve(
     tx: &mut RequestTransaction,
     principal: Principal,
@@ -339,6 +422,21 @@ pub(crate) async fn resolve(
     since: &Value,
     until: &Value,
     zone: &str,
+) -> Result<Value, ApiError> {
+    select(tx, principal, blocks, since, until, zone, false)
+        .await
+        .map_err(stored)
+}
+
+/// Resolves a selection; the picker keeps Python's selection errors and source grants.
+pub(crate) async fn select(
+    tx: &mut RequestTransaction,
+    principal: Principal,
+    blocks: &Value,
+    since: &Value,
+    until: &Value,
+    zone: &str,
+    picker: bool,
 ) -> Result<Value, ApiError> {
     let blocks = validate(blocks)?;
     let until = stamp(until)?;
@@ -390,14 +488,14 @@ pub(crate) async fn resolve(
                 .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
             let rows:Vec<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('kind','inbox_task','id',id,'title',title,'due',due,'revision',revision,'updated',updated,'state',CASE WHEN done THEN 'completed' ELSE 'open' END) FROM inbox_tasks WHERE state='ready' AND NOT trashed ORDER BY due NULLS LAST,created,id LIMIT 501").fetch_all(tx.connection()).await?;
             if rows.len() > 500 {
-                return Err(too_many());
+                return Err(large(INBOX_LARGE));
             }
             if scope == "selected"
                 && selected
                     .iter()
                     .any(|i| !rows.iter().any(|r| r.0["id"] == *i))
             {
-                return Err(changed());
+                return Err(gone(INBOX_GONE));
             }
             for row in rows {
                 let row = crate::drive::public_row(row);
@@ -418,7 +516,7 @@ pub(crate) async fn resolve(
         if matches!(kind, "tasks" | "changes") {
             let rows = tasks(tx, principal, project_id).await?;
             if rows.len() > 1000 {
-                return Err(too_many());
+                return Err(large(TASKS_LARGE));
             }
             for row in rows {
                 let due = row["due"]
@@ -452,7 +550,7 @@ pub(crate) async fn resolve(
                     .iter()
                     .any(|i| !items.iter().any(|r| r["id"] == *i))
             {
-                return Err(changed());
+                return Err(gone(TASK_GONE));
             }
         }
         if matches!(kind, "conversations" | "changes") {
@@ -460,7 +558,7 @@ pub(crate) async fn resolve(
             let identities = if kind == "changes" {
                 let rows = conversations(tx, principal, project_id).await?;
                 if rows.len() > 50 {
-                    return Err(too_many());
+                    return Err(large(CONVERSATIONS_LARGE));
                 }
                 rows.into_iter().map(|v| v["id"].clone()).collect()
             } else {
@@ -471,7 +569,7 @@ pub(crate) async fn resolve(
                 if let Some(project) = project_id {
                     let linked:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project_collection_links WHERE project_id=$1 AND kind='conversation' AND resource_id=$2)").bind(project).bind(conversation).fetch_one(tx.connection()).await?;
                     if !linked {
-                        return Err(changed());
+                        return Err(gone(CONVERSATION_UNLINKED));
                     }
                 }
                 let from = if kind == "changes" || scope == "new" {
@@ -481,12 +579,12 @@ pub(crate) async fn resolve(
                 };
                 let rows:Vec<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'kind','conversation','revision',context_revision,'mode','reference','title',title,'conversation_id',$1::uuid) FROM tasks WHERE conversation_id=$1 AND kind='assistant' AND state='completed' AND NOT dismissed AND updated<=$2::text::timestamptz AND ($3::text IS NULL OR updated>$3::text::timestamptz) ORDER BY created,id LIMIT 51").bind(conversation).bind(until.to_string()).bind(from.map(|v|v.to_string())).fetch_all(tx.connection()).await?;
                 if rows.len() > 50 {
-                    return Err(too_many());
+                    return Err(large(MESSAGES_LARGE));
                 }
                 if rows.is_empty() {
                     let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks WHERE conversation_id=$1 AND kind='assistant' AND state='completed' AND NOT dismissed)").bind(conversation).fetch_one(tx.connection()).await?;
                     if !exists {
-                        return Err(changed());
+                        return Err(gone(CONVERSATION_GONE));
                     }
                 }
                 for Json(row) in rows {
@@ -510,12 +608,12 @@ pub(crate) async fn resolve(
         }
         if matches!(kind, "sources" | "changes") {
             let values = if kind == "changes" {
-                sources(tx, principal, project_id).await?
+                sources(tx, principal, project_id, picker).await?
             } else {
                 block["refs"].as_array().unwrap_or(&empty).clone()
             };
             for value in values {
-                let row = reference(tx, principal, &value, project_id).await?;
+                let row = reference(tx, principal, &value, project_id, picker).await?;
                 let modified = stamp(&row["updated"])?;
                 if kind == "changes" && (modified > until || since.is_some_and(|s| modified <= s)) {
                     continue;
@@ -525,7 +623,7 @@ pub(crate) async fn resolve(
             }
         }
         if items.len() > if kind == "inbox_tasks" { 500 } else { 50 } {
-            return Err(too_many());
+            return Err(large(BLOCK_LARGE));
         }
         let missing = items
             .iter()
@@ -550,6 +648,17 @@ pub(crate) async fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stored_snapshots_keep_the_native_errors() {
+        for text in SELECTION {
+            let error = stored(gone(text));
+            assert_eq!((error.0, error.1), (changed().0, changed().1));
+        }
+        for text in LARGE {
+            assert_eq!(stored(large(text)).1, too_many().1);
+        }
+        assert_eq!(stored(gone("andere")).1, "andere");
+    }
     #[test]
     fn blocks_reject_ambiguous_sources_and_keep_the_existing_signature() {
         let good = json!([{"kind":"text","text":"Grüße 🦀"},{"kind":"tasks","scope":"due"}]);

@@ -52,7 +52,10 @@ async fn visible(
     sqlx::query("SAVEPOINT code_content_candidate")
         .execute(tx.connection())
         .await?;
-    let checked = principal.source(tx, kind, identity).await;
+    let checked = match principal.pick(tx, kind).await {
+        Ok(()) => principal.source(tx, kind, identity).await,
+        Err(e) => Err(e),
+    };
     if checked.is_err() {
         sqlx::query("ROLLBACK TO SAVEPOINT code_content_candidate")
             .execute(tx.connection())
@@ -255,13 +258,14 @@ pub(crate) async fn preview(
         since = last.as_deref().map(python_time).transpose()?;
     }
     let until = crate::project_watch::timestamp(jiff::Timestamp::now(), jiff::tz::TimeZone::UTC);
-    let value = crate::code_content::resolve(
+    let value = crate::code_content::select(
         &mut tx,
         principal,
         &body.blocks,
         &json!(since),
         &json!(until),
         &body.timezone,
+        true,
     )
     .await?;
     tx.commit().await?;
