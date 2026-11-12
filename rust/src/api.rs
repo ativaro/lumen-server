@@ -66,6 +66,46 @@ pub fn router(database: Database) -> Router {
                 .head(not_allowed),
         )
         .route(
+            "/api/code-library",
+            get(crate::code_library::list).head(not_allowed),
+        )
+        .route(
+            "/api/code-library/capabilities",
+            get(crate::code_library::capabilities).head(not_allowed),
+        )
+        .route(
+            "/api/code-library/clock-preview",
+            axum::routing::post(crate::code_library::clock_preview),
+        )
+        .route(
+            "/api/code-library/service-inputs/{id}",
+            axum::routing::post(crate::code_service_events::setup),
+        )
+        .route(
+            "/api/code-library/service-inputs/{id}/events",
+            axum::routing::delete(crate::code_service_events::clear),
+        )
+        .route(
+            "/api/code-library/service-events/{id}",
+            axum::routing::post(crate::code_service_events::receive),
+        )
+        .route(
+            "/api/code-library/{id}",
+            get(crate::code_library::detail).head(not_allowed),
+        )
+        .route(
+            "/api/code-library/{id}/template",
+            get(crate::code_library::template).head(not_allowed),
+        )
+        .route(
+            "/api/code-library/{id}/versions",
+            get(crate::code_library::versions).head(not_allowed),
+        )
+        .route(
+            "/api/code-library/{id}/versions/{version}",
+            get(crate::code_library::version).head(not_allowed),
+        )
+        .route(
             "/api/routines",
             get(crate::routines::list)
                 .post(crate::routines::create)

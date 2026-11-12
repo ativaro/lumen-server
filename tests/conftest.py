@@ -16,6 +16,14 @@ os.environ["LUMEN_COOKIE_SECURE"] = "false"
 from test_rust_api import rust_server as rust_server  # noqa: E402
 
 
+# The same method/path set the release gateway sends to the native Code library owner.
+NATIVE_CODE_LIBRARY = {
+    "GET": r"/api/code-library(/capabilities|/(?!event-catalog$|event-sources$)[^/]+(/template|/versions(/[^/]+)?)?)?",
+    "POST": r"/api/code-library/(clock-preview|service-inputs/[^/]+|service-events/[^/]+)",
+    "DELETE": r"/api/code-library/service-inputs/[^/]+/events",
+}
+
+
 @pytest.fixture(autouse=True)
 def native_presence_routes(monkeypatch, request):
     """Existing consumer scenarios use the same native owner as the release proxy."""
@@ -29,6 +37,7 @@ def native_presence_routes(monkeypatch, request):
     original = TestClient.request
     native = None
     lock = Lock()
+    code = {method: re.compile(pattern) for method, pattern in NATIVE_CODE_LIBRARY.items()}
     services = re.compile(r"^/api/services(/origins|/calls(/[a-fA-F0-9-]+/(approve|decline))?|/[a-fA-F0-9-]+(/unlock|/calls)?)?$")
 
     def route(client, method, url, **kwargs):
@@ -40,6 +49,7 @@ def native_presence_routes(monkeypatch, request):
             or path.startswith("/api/projects/") and any(part in path for part in ("/watch", "/suggestions"))
             or services.fullmatch(path)
             or path.startswith("/bridge/tasks/") and "/approvals" in path
+            or method.upper() in code and code[method.upper()].fullmatch(path)
         )
         if not native_path:
             return original(client, method, url, **kwargs)

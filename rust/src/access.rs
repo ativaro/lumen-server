@@ -632,6 +632,24 @@ impl Database {
         Ok(tx)
     }
 
+    /// A configured service may only deliver to its own current input; it never gains a session.
+    pub(crate) async fn service_event(
+        &self,
+        service: Uuid,
+        token: &str,
+    ) -> Result<(RequestTransaction, String), Error> {
+        let mut tx = self.transaction().await?;
+        let row = sqlx::query("SELECT i.owner_id,i.token_hash FROM code_service_inputs i JOIN service_access s ON s.id=i.service_id JOIN users u ON u.id=i.owner_id WHERE i.service_id=$1 AND NOT s.revoked AND u.active AND i.service_revision=s.revision")
+            .bind(service).fetch_optional(&mut *tx).await?.ok_or(Error::InvalidDeviceToken)?;
+        let hash: String = row.try_get("token_hash")?;
+        if !bool::from(hash.as_bytes().ct_eq(digest(token).as_bytes())) {
+            return Err(Error::InvalidDeviceToken);
+        }
+        tx.commit().await?;
+        let owner: Uuid = row.try_get("owner_id")?;
+        Ok((self.mcp_actor(owner).await?, hash))
+    }
+
     /// Only the native MCP gate calls this after validating its short-lived signed observation ticket.
     pub(crate) async fn mcp_actor(&self, actor: Uuid) -> Result<RequestTransaction, Error> {
         let mut tx = self.transaction().await?;

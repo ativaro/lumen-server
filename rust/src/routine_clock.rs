@@ -55,19 +55,25 @@ fn wall(zone: &TimeZone, day: Date, time: Time) -> Result<Option<Timestamp>, Api
     Ok(Some(at.earlier().map_err(|_| invalid())?))
 }
 
-fn code_start(
+/// Python-compatible calendar starts for one validated Code clock.
+pub(crate) fn code_starts(
     clock: &Value,
     now: Timestamp,
     zone: &TimeZone,
-) -> Result<Option<Timestamp>, ApiError> {
+    count: usize,
+) -> Result<Vec<Timestamp>, ApiError> {
     if clock["kind"] == "manual" {
-        return Ok(None);
+        return Ok(vec![]);
     }
     if clock["kind"] == "interval" {
-        return Ok(Some(
-            now.checked_add(SignedDuration::from_secs(number(clock, "minutes")? * 60))
-                .map_err(|_| invalid())?,
-        ));
+        return (1..=count as i64)
+            .map(|i| {
+                now.checked_add(SignedDuration::from_secs(
+                    number(clock, "minutes")? * 60 * i,
+                ))
+                .map_err(|_| invalid())
+            })
+            .collect();
     }
     let time = clock["time"]
         .as_str()
@@ -80,12 +86,16 @@ fn code_start(
             .ok_or_else(invalid)?
             .parse::<Date>()
             .map_err(|_| invalid())?;
-        return Ok(wall(zone, day, time)?.filter(|v| *v > now));
+        return Ok(wall(zone, day, time)?
+            .filter(|v| *v > now)
+            .into_iter()
+            .collect());
     }
     if !matches!(clock["kind"].as_str(), Some("daily" | "weekly" | "monthly")) {
         return Err(invalid());
     }
     let today = now.to_zoned(zone.clone()).date();
+    let mut result = Vec::new();
     for offset in 0..370 {
         let day = today
             .checked_add(Span::new().days(offset))
@@ -103,16 +113,53 @@ fn code_start(
             continue;
         }
         if let Some(value) = wall(zone, day, time)?.filter(|v| *v > now) {
-            return Ok(Some(value));
+            result.push(value);
+            if result.len() == count {
+                break;
+            }
         }
     }
-    Ok(None)
+    Ok(result)
+}
+
+/// The saved clock shape accepted by Code plans and their scheduler.
+pub(crate) fn valid_clock(clock: &Value) -> bool {
+    let Some(fields) = clock.as_object() else {
+        return false;
+    };
+    let mut keys = fields.keys().map(String::as_str).collect::<Vec<_>>();
+    keys.sort_unstable();
+    let int = |key: &str, range: std::ops::RangeInclusive<i64>| {
+        clock[key].is_i64() && clock[key].as_i64().is_some_and(|v| range.contains(&v))
+    };
+    let time = clock["time"].as_str().is_some_and(|v| {
+        v.chars().count() == 5 && v.parse::<Time>().is_ok_and(|t| t.second() == 0)
+    });
+    let date = clock["date"]
+        .as_str()
+        .is_some_and(|v| v.parse::<Date>().is_ok_and(|d| d.to_string() == v));
+    keys == ["date", "days", "kind", "minutes", "month_day", "time"]
+        && matches!(
+            clock["kind"].as_str(),
+            Some("manual" | "once" | "daily" | "weekly" | "monthly" | "interval")
+        )
+        && time
+        && date
+        && clock["days"].as_array().is_some_and(|days| {
+            days.len() <= 7
+                && days
+                    .iter()
+                    .all(|d| d.is_i64() && d.as_i64().is_some_and(|v| (0..=6).contains(&v)))
+                && !(clock["kind"] == "weekly" && days.is_empty())
+        })
+        && int("month_day", 1..=31)
+        && int("minutes", 15..=525600)
 }
 
 pub(crate) fn next(row: &Value, now: Timestamp) -> Result<Option<Timestamp>, ApiError> {
     let timezone = zone(row)?;
     if let Some(clock) = row.get("code_plan").and_then(|v| v.get("clock")) {
-        return code_start(clock, now, &timezone);
+        return Ok(code_starts(clock, now, &timezone, 1)?.into_iter().next());
     }
     if row["watch_project"] == true {
         let periodic = now

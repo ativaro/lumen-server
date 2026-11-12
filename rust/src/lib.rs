@@ -28,6 +28,7 @@ mod code_library;
 mod code_mail;
 mod code_plan;
 mod code_result;
+mod code_service_events;
 mod code_source;
 mod code_tree;
 mod code_v3;

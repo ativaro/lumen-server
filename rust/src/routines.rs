@@ -96,6 +96,11 @@ impl Routine {
     }
 }
 
+/// A validated routine schedule, without any stored routine or source access.
+pub(crate) fn schedule(value: Value, now: Timestamp) -> Result<Value, ApiError> {
+    Routine::parse(value, now)?.value()
+}
+
 fn missing() -> ApiError {
     ApiError(StatusCode::NOT_FOUND, "Routine nicht gefunden.")
 }
