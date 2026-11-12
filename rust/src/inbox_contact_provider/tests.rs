@@ -10,7 +10,7 @@ async fn contact_provider_contract() {
     .unwrap();
     let url = reqwest::Url::parse(fixture["url"].as_str().unwrap()).unwrap();
     assert_eq!(url.host_str(), Some("127.0.0.1"));
-    assert_eq!(url.port(), Some(18672));
+    assert!(crate::access::isolated_test_port(url.port()));
     let suffix = url
         .path()
         .strip_prefix("/lumen_acceptance_test_")

@@ -393,6 +393,13 @@ async fn reset(connection: &mut PgConnection) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
+/// Cargo contracts accept only the isolated test databases that `tests/test_rust_access.py` allows:
+/// the shared runner port 18672 or one of the parallel stream ports 18701-18714.
+#[cfg(test)]
+pub(crate) fn isolated_test_port(port: Option<u16>) -> bool {
+    matches!(port, Some(18672 | 18701..=18714))
+}
+
 impl Database {
     /// Settle only the old learner's bookkeeping, even after its user/device was revoked.
     pub(crate) async fn settle_learning(
