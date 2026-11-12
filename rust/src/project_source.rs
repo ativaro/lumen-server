@@ -142,7 +142,21 @@ pub(crate) async fn preview(
     }
     drop(slot);
     let project = Uuid::parse_str(&project).map_err(|_| invalid())?;
-    let tx = project_collections::begin(&db, &headers, &method, &uri).await?;
+    let mut tx = project_collections::begin(&db, &headers, &method, &uri).await?;
+    if source.kind == "file" {
+        // An exactly linked file that is no longer the current version is unavailable, as in Python.
+        let gone: bool = sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM files WHERE id=$2 AND purpose='user' AND current AND NOT trashed) AND EXISTS(SELECT 1 FROM project_collection_links WHERE project_id=$1 AND kind='file' AND resource_id=$2)")
+            .bind(project)
+            .bind(source.id)
+            .fetch_one(tx.connection())
+            .await?;
+        if gone {
+            return Err(ApiError(
+                StatusCode::NOT_FOUND,
+                "Die Projektdatei ist nicht mehr verfügbar.",
+            ));
+        }
+    }
     let (tx, mut result) = match content(
         &db,
         tx,
