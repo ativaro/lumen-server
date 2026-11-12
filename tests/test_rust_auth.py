@@ -6,7 +6,8 @@ import httpx
 from argon2 import PasswordHasher
 
 from server.db import connection, migrate
-from server.identity import create_user, digest, new_session
+from accounts import create_user, new_session
+from server.identity import digest
 from test_rust_api import rust_server as rust_server
 
 ORIGIN = {"Origin": "http://testserver"}
@@ -102,3 +103,68 @@ def test_paired_sessions_keep_their_route_grants(rust_server):
     assert mobile.get("/api/me").status_code == 401
     with connection() as db:
         assert db.execute("SELECT revoked FROM devices WHERE id=%s", (device,)).fetchone()["revoked"]
+
+
+def test_second_factor_formats_stay_compatible_with_python_values(rust_server):
+    import time
+    import pyotp
+    from server.engine import cipher
+
+    migrate()
+    user = create_user(uuid.uuid4().hex + "+x@test.invalid", "Second", PHRASE)
+    address = "127.33.0.%d" % (uuid.uuid4().int % 200 + 2)
+    with connection() as db:
+        token, csrf = new_session(db, user["id"])
+    with peer(rust_server, address) as client:
+        headers = browser(rust_server, token, csrf)
+        assert client.get("/api/security", headers=headers).json() == {"two_factor": False}
+        assert client.post("/api/security/totp/start", json={"password": "wrong"}, headers=headers).json() == {"detail": "Passwort stimmt nicht."}
+        start = client.post("/api/security/totp/start", json={"password": PHRASE}, headers=headers).json()
+        secret = start["secret"]
+        assert re.fullmatch(r"[A-Z2-7]{32}", secret)
+        assert start["uri"] == pyotp.TOTP(secret).provisioning_uri(name=user["email"], issuer_name="Lumen Server")
+        with connection() as db:
+            stored = db.execute("SELECT totp_pending FROM users WHERE id=%s", (user["id"],)).fetchone()["totp_pending"]
+            key = digest("account:" + address + ":security:" + str(user["id"]))
+            assert db.execute("SELECT attempts FROM login_limits WHERE key=%s", (key,)).fetchone()["attempts"] == 2
+        # The native writer uses the Python Fernet key derivation; Python reads the pending secret back.
+        assert cipher().decrypt(stored.encode()).decode() == secret
+        assert client.post("/api/security/totp/activate", json={"password": PHRASE, "code": "000000" if pyotp.TOTP(secret).now() != "000000" else "111111"}, headers=headers).status_code == 400
+        codes = client.post("/api/security/totp/activate", json={"password": PHRASE, "code": pyotp.TOTP(secret).now()}, headers=headers).json()["recovery_codes"]
+        assert len(codes) == 8 and all(re.fullmatch(r"[0-9A-F]{24}", code) for code in codes)
+        assert client.post("/api/security/totp/start", json={"password": PHRASE}, headers=headers).status_code == 409
+        assert client.get("/api/security", headers=headers).json() == {"two_factor": True}
+    with connection() as db:
+        row = db.execute("SELECT totp_cipher,totp_counter FROM users WHERE id=%s", (user["id"],)).fetchone()
+        hashes = {r["code_hash"] for r in db.execute("SELECT code_hash FROM recovery_codes WHERE user_id=%s", (user["id"],)).fetchall()}
+    assert cipher().decrypt(row["totp_cipher"].encode()).decode() == secret
+    assert abs(row["totp_counter"] - int(time.time()) // 30) <= 1 and hashes == {digest(code) for code in codes}
+    # A Python-written secret and recovery hash are accepted natively; the replay counter holds.
+    python_secret = pyotp.random_base32()
+    with connection() as db:
+        db.execute("UPDATE users SET totp_cipher=%s,totp_counter=-1 WHERE id=%s", (cipher().encrypt(python_secret.encode()).decode(), user["id"]))
+    with peer(rust_server, "127.34.0.%d" % (uuid.uuid4().int % 200 + 2)) as client:
+        login = {"email": user["email"], "password": PHRASE, "code": pyotp.TOTP(python_secret).now()}
+        assert client.post("/api/auth/login", json=login, headers=ORIGIN).status_code == 200
+        assert client.post("/api/auth/login", json=login, headers=ORIGIN).status_code == 401
+        assert client.post("/api/auth/login", json={**login, "code": codes[0].lower()}, headers=ORIGIN).status_code == 200
+        recover = {"email": user["email"].upper(), "code": " " + codes[1].lower(), "password": "a recovered long phrase"}
+        assert client.post("/api/auth/recover", json={**recover, "code": "0" * 24}, headers=ORIGIN).json() == {"detail": "Wiederherstellung nicht möglich. Eingaben prüfen."}
+        assert client.post("/api/auth/recover", json=recover).status_code == 403
+        assert client.post("/api/auth/recover", json=recover, headers=ORIGIN).json() == {"ok": True}
+        assert client.get("/api/me", headers=browser(rust_server, token, csrf)).status_code == 401
+    with connection() as db:
+        row = db.execute("SELECT password_hash,totp_cipher,totp_pending,totp_counter FROM users WHERE id=%s", (user["id"],)).fetchone()
+        assert db.execute("SELECT count(*) AS n FROM recovery_codes WHERE user_id=%s", (user["id"],)).fetchone()["n"] == 0
+    assert (row["totp_cipher"], row["totp_pending"], row["totp_counter"]) == (None, None, -1)
+    assert PasswordHasher().verify(row["password_hash"], "a recovered long phrase")
+
+
+def test_second_factor_routes_refuse_paired_sessions(rust_server):
+    from test_desktop_app_session import connect
+    from test_mobile_scopes import paired_mobile
+
+    _, _, mobile, _ = paired_mobile()
+    assert mobile.get("/api/security").json() == {"detail": "Dieser Bereich ist für dieses mobile Gerät nicht freigegeben."}
+    desktop = connect()[4]
+    assert desktop.post("/api/security/totp/start", json={"password": PHRASE}).json() == {"detail": "Dieser Zugriff ist für die Lumen-App-Sitzung nicht freigegeben."}

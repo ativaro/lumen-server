@@ -57,7 +57,7 @@ def main():
     fixture = json.loads(
         container("""import json,secrets,uuid
 from server.db import connection
-from server.identity import create_user
+""" + (Path(__file__).resolve().parents[1] / "tests/accounts.py").read_text() + """
 from server.devices import issue_device
 with connection() as db:
  u=create_user('vault-sync-'+uuid.uuid4().hex+'@test.invalid','Vault sync test',secrets.token_urlsafe(32),db=db)

@@ -19,7 +19,6 @@ from .storage_assistant import router as storage_assistant_router
 from .vault_storage import router as vault_storage_router
 from .code_targets_api import router as code_targets_router
 from .browsers import router as browsers_router
-from .desktop_app_session import router as desktop_app_session_router, bridge as desktop_app_session_bridge
 from .content import router as content_router
 from .photo_library import router as photo_library_router
 from .photos import router as photos_router
@@ -60,7 +59,6 @@ from .code_block_triggers import router as code_block_triggers_router
 from .code_event_api import router as code_event_router
 from .backups import router as backup_router, LOCK_UPLOAD
 from .mcp import transport, PairedMCP
-from .security import router as security_router
 from .system import router as system_router
 from .backup_recovery import router as recovery_router
 from .backup_status import router as backup_status_router
@@ -232,8 +230,6 @@ app.include_router(vision_router)
 app.include_router(devices_router)
 app.include_router(bridge)
 app.include_router(note_sync_router)
-app.include_router(desktop_app_session_router)
-app.include_router(desktop_app_session_bridge)
 app.include_router(memory_sync_router)
 app.include_router(memory_events_router)
 app.include_router(memory_preferences_router)
@@ -258,7 +254,6 @@ app.include_router(code_block_triggers_router)
 app.include_router(backup_router)
 app.mount("/mcp", PairedMCP())
 
-app.include_router(security_router)
 
 
 app.include_router(system_router)

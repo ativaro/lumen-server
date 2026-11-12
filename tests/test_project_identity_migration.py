@@ -10,7 +10,7 @@ from psycopg.types.json import Jsonb
 
 def test_existing_roots_runs_routines_and_acl_survive_identity_migration(monkeypatch):
     from server.db import connection
-    from server.identity import create_user
+    from accounts import create_user
 
     original = os.environ["LUMEN_DATABASE_URL"]
     name = "lumen_project_migration_" + uuid4().hex

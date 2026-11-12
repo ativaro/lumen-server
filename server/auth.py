@@ -38,21 +38,3 @@ def admin_user(user=Depends(current_user)):
     if not user["admin"]:
         raise HTTPException(403, "Nur für die Serververwaltung.")
     return user
-
-
-def limit(request, email):
-    # Same login_limits keys and budgets as the native lifecycle routes.
-    ip = request.client.host if request.client else "unknown"
-    attempts = []
-    with connection() as db:
-        db.execute("DELETE FROM login_limits WHERE until<now()-interval '1 day'")
-        for value, budget in (("ip:" + ip, 100), ("account:" + ip + ":" + email.lower(), 10)):
-            row = db.execute(
-                """INSERT INTO login_limits VALUES (%s,1,now()+interval '10 minutes')
-                ON CONFLICT(key) DO UPDATE SET attempts=CASE WHEN login_limits.until<now() THEN 1 ELSE login_limits.attempts+1 END,
-                until=CASE WHEN login_limits.until<now() THEN now()+interval '10 minutes' ELSE login_limits.until END RETURNING attempts""",
-                (digest(value),),
-            ).fetchone()
-            attempts.append(row["attempts"] > budget)
-    if any(attempts):
-        raise HTTPException(429, "Zu viele Versuche. Bitte in zehn Minuten erneut versuchen.")

@@ -192,7 +192,7 @@ def test_mobile_current_tasks_channel_keeps_metadata_list_shape(environment, res
 
 
 def test_mobile_exact_session_must_survive_even_if_another_session_is_live(environment, result):
-    from server.identity import new_session
+    from accounts import new_session
 
     _, actor = mobile_reader(environment)
     with connection() as db:

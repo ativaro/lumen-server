@@ -37,7 +37,7 @@ def run():
         container("""
 import json,secrets
 from uuid import uuid4
-from server.identity import create_user,new_session
+""" + (Path(__file__).resolve().parents[1] / "tests/accounts.py").read_text() + """
 from server.db import connection
 u=create_user('workflow-'+uuid4().hex+'@test.invalid','Workflow check',secrets.token_urlsafe(32))
 with connection() as db: token,csrf=new_session(db,u['id'])

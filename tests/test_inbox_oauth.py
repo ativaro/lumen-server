@@ -226,7 +226,7 @@ def test_flow_expiry_cancel_session_and_client_binding(provider, monkeypatch):
     flow, browser, params = begin(client, provider)
     url = "/api/inbox/oauth/flows/" + flow["id"]
     with connection() as db:
-        from server.identity import new_session
+        from accounts import new_session
 
         token, _ = new_session(db, client.get("/api/me").json()["user"]["id"])
     another = TestClient(app)
@@ -331,7 +331,7 @@ def test_ready_return_is_private_to_starting_session_until_confirmation(provider
     assert [(r['id'],r['address'],r['purpose']) for r in ready.json()]==[(flow['id'],'alex@example.test','mail')]
     assert 'synthetic-' not in ready.text
     assert other.get('/api/inbox/oauth/ready').json()==[]
-    from server.identity import new_session
+    from accounts import new_session
     with connection() as db:token,_=new_session(db,user['id'])
     another=TestClient(app);another.cookies.set('lumen_session',token)
     assert another.get('/api/inbox/oauth/ready').json()==[]

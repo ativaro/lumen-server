@@ -384,7 +384,7 @@ def test_ocr_copy_uses_personal_target_and_replays_legacy_receipt(legacy_databas
     from uuid import uuid5
     from fastapi.testclient import TestClient
     from server.app import app
-    from server.identity import passwords
+    from argon2 import PasswordHasher
     from test_ownership_migrations import seed_legacy
 
     db=legacy_database
@@ -392,7 +392,7 @@ def test_ocr_copy_uses_personal_target_and_replays_legacy_receipt(legacy_databas
     source_owner=DataOwner(c.owner,c.projects[0])
     personal=uuid4()
     phrase='a sufficiently long test phrase'
-    db.execute('UPDATE users SET password_hash=%s WHERE id=%s',(passwords.hash(phrase),c.reader))
+    db.execute('UPDATE users SET password_hash=%s WHERE id=%s',(PasswordHasher().hash(phrase),c.reader))
     db.execute("INSERT INTO workspaces VALUES(%s,'Old personal notes',true,%s,now())",(personal,c.reader))
     db.execute("INSERT INTO memberships VALUES(%s,%s,'manager')",(personal,c.reader))
     photo=c.files[1]

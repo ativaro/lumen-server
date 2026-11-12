@@ -2,7 +2,7 @@ import uuid
 from fastapi.testclient import TestClient
 from server.app import app
 from server.db import connection, migrate
-from server.identity import create_user, new_session
+from accounts import create_user, new_session
 
 
 def account():
