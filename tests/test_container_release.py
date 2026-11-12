@@ -106,6 +106,7 @@ def test_native_routes_reach_gateway(tmp_path, group):
                    '/api/inbox/messages/{identity}/reference','/api/inbox/messages/{identity}/thread','/api/inbox/messages/{identity}/images/{index}']]
         assert len(routes)==29
     elif group=='contacts-tasks':
+        routes += [('POST','/api/inbox/tasks/{identity}/automation')]  # Python handler retired in R20.
         assert len(routes)==18
     elif group=='code-library':
         # R20a native owner; later Code stages and the runtime stream stay on Python.
@@ -116,7 +117,15 @@ def test_native_routes_reach_gateway(tmp_path, group):
                 ('POST','/api/code-library/creation-plan'),('GET','/api/code-library/creation-plan/{id}'),('POST','/api/code-library/{id}/tool-test'),
                 ('GET','/api/code-library/{id}/tool-usages'),('POST','/api/code-library/{id}/runs')]
     else:
-        assert len(routes)>=(70 if group=='projects' else 35)
+        if group=='projects':
+            # Retired Python registrations no longer appear in the inventory; the gateway still owns them.
+            routes += [(m,'/api/project-collections/{project_id}/tasks'+p) for m,p in [('GET',''),('POST',''),('GET','/actions'),
+                       ('GET','/{identity}'),('PUT','/{identity}'),('PATCH','/{identity}/archive'),('PUT','/{identity}/reminder'),
+                       ('POST','/{identity}/action'),('GET','/{identity}/action'),('GET','/{identity}/action/preview'),('POST','/{identity}/action/advance')]]
+        assert len(routes)>=(64 if group=='projects' else 35)
+    if group=='inbox-read':
+        routes += [('GET','/api/inbox/rules'),('GET','/api/inbox/rules/{id}'),('POST','/api/inbox/rules'),('GET','/api/inbox/rule-templates'),
+                   ('GET','/api/inbox/task-templates'),('POST','/api/inbox/task-automations')]  # Python handlers retired in R20.
     if group=='conversations':
         routes += [('POST','/api/devices/{id}/open-artifact'),('POST','/bridge/tasks'),('GET','/bridge/task-receipts/{id}'),('PUT','/api/provider/vision'),('POST','/api/provider/vision/models')]
     servers=[]

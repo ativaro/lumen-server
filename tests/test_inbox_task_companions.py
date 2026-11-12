@@ -92,8 +92,7 @@ def test_full_task_list_stays_bounded_and_does_not_read_bodies(inbox_target,monk
         assert response.status_code==200,response.text
         assert len(response.json()['items'])==100 and response.json()['next']==100
     from server.code_block_sources import input_value
-    from server.inbox_automation_templates import template
-    node=template('task_day')['plan']['nodes'][0]
+    node=client.get('/api/inbox/task-templates',params={'identity':'task_day'}).json()['plan']['nodes'][0]
     with connection(user['id']) as db:
         context=input_value(db,node,user)
     assert len(json.dumps(context))<10000

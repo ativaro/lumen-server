@@ -78,7 +78,6 @@ from .device_schedules import router as device_schedules_router
 from .sources import router as sources_router
 from .context import router as context_router
 from .handoffs import router as handoffs_router
-from .project_tasks import router as project_tasks_router
 from .projects import router as projects_router
 from .project_collections import router as project_collections_router, bridge as project_collections_bridge
 from .project_material import router as project_material_router
@@ -112,7 +111,6 @@ from .calendar_external import router as calendar_external_router
 from .inbox_organization import router as inbox_organization_router
 from .inbox_messages import router as inbox_messages_router
 from .inbox_actions import router as inbox_actions_router
-from .inbox_rules import router as inbox_rules_router
 from .inbox_accounts import router as inbox_accounts_router
 from .inbox_oauth import router as inbox_oauth_router
 from .inbox_drafts import router as inbox_drafts_router
@@ -298,7 +296,6 @@ app.include_router(project_collections_router)
 app.include_router(project_collections_bridge)
 app.include_router(project_material_router)
 app.include_router(projects_router)
-app.include_router(project_tasks_router)
 app.include_router(translate_router)
 app.include_router(compose_pdf_router)
 
@@ -320,7 +317,6 @@ app.include_router(calendar_external_router)
 app.include_router(inbox_organization_router)
 app.include_router(inbox_messages_router)
 app.include_router(inbox_actions_router)
-app.include_router(inbox_rules_router)
 app.include_router(inbox_accounts_router)
 app.include_router(inbox_oauth_router)
 app.include_router(inbox_drafts_router)

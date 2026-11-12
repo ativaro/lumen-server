@@ -38,6 +38,8 @@ def native_presence_routes(monkeypatch, request):
     native = None
     lock = Lock()
     code = {method: re.compile(pattern) for method, pattern in NATIVE_CODE_LIBRARY.items()}
+    inbox_rules = re.compile(r"/api/inbox/(rules(/[^/]+)?|rule-templates|task-templates|task-automations|tasks/[^/]+/automation)")
+    projects = re.compile(r"/api/project-collections/[^/]+/tasks(/.*)?")
     services = re.compile(r"^/api/services(/origins|/calls(/[a-fA-F0-9-]+/(approve|decline))?|/[a-fA-F0-9-]+(/unlock|/calls)?)?$")
 
     def route(client, method, url, **kwargs):
@@ -49,6 +51,8 @@ def native_presence_routes(monkeypatch, request):
             or path.startswith("/api/projects/") and any(part in path for part in ("/watch", "/suggestions"))
             or services.fullmatch(path)
             or path.startswith("/bridge/tasks/") and "/approvals" in path
+            or inbox_rules.fullmatch(path)
+            or projects.fullmatch(path) and method.upper() != "OPTIONS"
             or method.upper() in code and code[method.upper()].fullmatch(path)
         )
         if not native_path:

@@ -1,15 +1,10 @@
-"""Inbox is a view of the same mail-triggered Code automations."""
+"""Inbox Code grants and rule reads for the Python Inbox chat; the native owner serves the HTTP API."""
 import json
 from uuid import UUID
-from typing import Literal
-from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from fastapi import HTTPException
 from .db import connection
-from .auth import current_user
-from .code_library import Entry, create as create_entry, listing, details
+from .code_library import listing, details
 from .code_blocks import parse
-
-router = APIRouter(prefix='/api/inbox')
 
 
 CODE_ROUTES = {
@@ -52,34 +47,14 @@ def code_task(db,identity,user):
         raise
 
 
-class Rule(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-    id: UUID
-    name: str = Field(min_length=1,max_length=160)
-    plan: dict
-    policy: Literal['','read','inbox_tasks']=''
-
-    @model_validator(mode='after')
-    def checked(self):
-        self.plan = parse(self.plan)
-        source = json.loads(self.plan['nodes'][0]['config'])
-        if self.plan['version'] != 3 or source.get('kind') not in ('message','calendar') or source.get('trigger',{}).get('kind') != source.get('kind'):
-            raise ValueError('Eine Inbox-Regel beginnt mit einer Mail oder einem Termin.')
-        return self
-
-
-@router.get('/rules')
-def rules(offset: int = Query(0,ge=0), archived: bool = False, user=Depends(current_user)):
-    from .db import connection
+def rules(*, user, offset=0, archived=False):
     with connection(user['id']) as db:
         principal=code_actor(db,user)
         return listing(query='',kind='automation',project_id=None,favorite=False,archived=archived,
                    attention=False,sort='recent',offset=offset,editor='',trigger='message,calendar',user=principal)
 
 
-@router.get('/rules/{identity}')
-def rule(identity: UUID, user=Depends(current_user)):
-    from .db import connection
+def rule(identity: UUID, user):
     with connection(user['id']) as db:
         principal=code_actor(db,user)
         item = details(identity,principal)
@@ -89,68 +64,3 @@ def rule(identity: UUID, user=Depends(current_user)):
     except (KeyError,ValueError,AssertionError):
         raise HTTPException(404,'Diese Automation ist keine Inbox-Regel.') from None
     return item
-
-
-@router.post('/rules')
-def create(body: Rule, user=Depends(current_user)):
-    from .db import connection
-    with connection(user['id']) as db:
-        principal=code_actor(db,user)
-        return create_entry(Entry(kind='automation',title=body.name,definition={'flow':json.dumps(body.plan),**({'assistant_policy':body.policy} if body.policy else {})}),principal,body.id)
-
-
-class TaskAutomation(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-    id: UUID
-    revision: int = Field(ge=1)
-    name: str = Field(min_length=1, max_length=160)
-    plan: dict
-    policy: Literal['','read','inbox_tasks'] = ''
-
-    @model_validator(mode='after')
-    def checked(self):
-        self.name = self.name.strip()
-        if not self.name:
-            raise ValueError('Bitte einen Namen für die Automation eingeben.')
-        self.plan = parse(self.plan)
-        if self.plan['version'] != 3:
-            raise ValueError('Bitte die aktuellen Automationsbausteine verwenden.')
-        if not json.loads(self.plan['nodes'][0]['config']).get('trigger'):
-            raise ValueError('Wähle einen automatischen Auslöser, damit Lumen selbstständig tätig werden kann.')
-        return self
-
-
-@router.post('/tasks/{identity}/automation')
-def task_automation(identity: UUID, body: TaskAutomation, user=Depends(current_user)):
-    from .inbox import task_lock, task_record
-    with connection(user['id']) as db:
-        task_lock(db, user)
-        task = task_record(db, identity)
-        if task['revision'] != body.revision or task['trashed'] or task['state'] != 'ready':
-            raise HTTPException(409, 'Aufgabe inzwischen geändert oder nicht mehr verfügbar. Bitte neu laden.')
-        principal = code_actor(db, user)
-        return create_entry(Entry(kind='automation', title=body.name,
-            description=f"Erstellt aus Inbox-Aufgabe „{task['title']}“ (Fassung {task['revision']}).",
-            definition={'flow': json.dumps(body.plan),**({'assistant_policy':body.policy} if body.policy else {})}), principal, body.id)
-
-
-@router.get('/rule-templates')
-def templates(identity:str='',mode:Literal['suggest','tasks']='suggest',user=Depends(current_user)):
-    from .inbox_automation_templates import CATALOG,template
-    with connection(user['id']) as db:code_actor(db,user)
-    return template(identity,mode) if identity else CATALOG
-
-
-@router.get('/task-templates')
-def task_templates(identity:str='',user=Depends(current_user)):
-    from .inbox_automation_templates import TASK_CATALOG,template
-    with connection(user['id']) as db:code_actor(db,user)
-    if identity and identity not in {v['id'] for v in TASK_CATALOG}:raise HTTPException(422,'Aufgabenvorlage auswählen.')
-    return template(identity) if identity else TASK_CATALOG
-
-
-@router.post('/task-automations')
-def task_plan(body:TaskAutomation,user=Depends(current_user)):
-    with connection(user['id']) as db:
-        principal=code_actor(db,user)
-        return create_entry(Entry(kind='automation',title=body.name,definition={'flow':json.dumps(body.plan),**({'assistant_policy':body.policy} if body.policy else {})}),principal,body.id)
