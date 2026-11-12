@@ -853,6 +853,7 @@ mod tests {
                 request: None,
                 revision: None,
                 photos: false,
+                recording: false,
             };
             assert_eq!(
                 fingerprint(&Owner(Uuid::from_u128(1), None), &body),
