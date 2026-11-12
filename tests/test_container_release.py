@@ -121,14 +121,18 @@ def test_native_routes_reach_gateway(tmp_path, group):
                 ('POST','/api/code-library/{id}/block-proposal'),('GET','/api/code-library/{id}/block-proposal/{task}'),
                 ('POST','/api/code-library/{id}/block-preview'),('GET','/api/code-library/{id}/block-runs'),
                 ('POST','/api/code-library/{id}/block-runs'),('POST','/api/code-library/{id}/block-runs/{run}'),
-                # code-content: content catalogue and metadata preview.
-                ('GET','/api/code-library/content/catalog'),('POST','/api/code-library/content/preview')]
+                # code-content: content catalogue and metadata preview, retired note/reader residuals.
+                ('GET','/api/code-library/content/catalog'),('POST','/api/code-library/content/preview'),
+                ('GET','/api/files/{id}/marks'),('POST','/api/files/{id}/marks'),('DELETE','/api/files/{id}/marks/{m}'),
+                ('GET','/api/notes/trash'),('GET','/api/notes/{id}/versions'),('GET','/api/notes/{id}/versions/{r}'),
+                ('POST','/api/notes/{id}/restore'),('POST','/bridge/memory-learning'),('GET','/bridge/memory-learning/{id}')]
     else:
         if group=='projects':
             # Retired Python registrations no longer appear in the inventory; the gateway still owns them.
             routes += [(m,'/api/project-collections/{project_id}/tasks'+p) for m,p in [('GET',''),('POST',''),('GET','/actions'),
                        ('GET','/{identity}'),('PUT','/{identity}'),('PATCH','/{identity}/archive'),('PUT','/{identity}/reminder'),
                        ('POST','/{identity}/action'),('GET','/{identity}/action'),('GET','/{identity}/action/preview'),('POST','/{identity}/action/advance')]]
+            routes += [('POST','/api/project-collections/{project_id}/source-preview')]  # code-content: Python handler retired.
         assert len(routes)>=(64 if group=='projects' else 35)
     if group=='inbox-read':
         routes += [('GET','/api/inbox/rules'),('GET','/api/inbox/rules/{id}'),('POST','/api/inbox/rules'),('GET','/api/inbox/rule-templates'),

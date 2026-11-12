@@ -51,6 +51,28 @@
  handle @native_code_content {
   reverse_proxy lumen-proxy-api:8090
  }
+ # code-content: retired Python note, reader and memory residuals.
+ @native_code_content_get {
+  method GET HEAD
+  path_regexp native_code_content_get ^(/api/files/[^/]+/marks|/api/notes/trash|/api/notes/[^/]+/versions|/api/notes/[^/]+/versions/[^/]+)$
+ }
+ handle @native_code_content_get {
+  reverse_proxy lumen-proxy-api:8090
+ }
+ @native_code_content_post {
+  method POST
+  path_regexp native_code_content_post ^(/api/files/[^/]+/marks|/api/notes/[^/]+/restore)$
+ }
+ handle @native_code_content_post {
+  reverse_proxy lumen-proxy-api:8090
+ }
+ @native_code_content_delete {
+  method DELETE
+  path_regexp native_code_content_delete ^(/api/files/[^/]+/marks/[^/]+)$
+ }
+ handle @native_code_content_delete {
+  reverse_proxy lumen-proxy-api:8090
+ }
  @native_notifications path /api/notifications /api/notifications/* /bridge/notifications /bridge/notifications/*
  handle @native_notifications {
   reverse_proxy lumen-proxy-api:8090

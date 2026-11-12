@@ -1,5 +1,6 @@
 import pytest
 import os
+import re  # code-content
 from pathlib import Path
 from dotenv import dotenv_values
 
@@ -22,8 +23,12 @@ NATIVE_CODE_LIBRARY = {
     "POST": r"/api/code-library/(clock-preview|creation-plan|block-proposal|service-inputs/[^/]+|service-events/[^/]+|[^/]+/(runs|tool-test|block-proposal|block-preview|block-runs(/[^/]+)?))",
     "DELETE": r"/api/code-library/service-inputs/[^/]+/events",
 }
-# code-content: the gateway's @native_code_content paths.
+# code-content: the gateway's @native_code_content paths and the retired residuals the gateway already routes.
 NATIVE_CODE_CONTENT = ("/api/code-library/content/catalog", "/api/code-library/content/preview")
+NATIVE_CODE_CONTENT_PATHS = re.compile(
+    r"/api/files/[^/]+/marks(/[^/]+)?|/api/notes/(trash|[^/]+/versions(/[^/]+)?|[^/]+/restore)"
+    r"|/bridge/memory-learning(/[^/]+)?|/api/project-collections/[^/]+/source-preview"
+)
 
 
 @pytest.fixture(autouse=True)
@@ -57,6 +62,7 @@ def native_presence_routes(monkeypatch, request):
             or projects.fullmatch(path) and method.upper() != "OPTIONS"
             or method.upper() in code and code[method.upper()].fullmatch(path)
             or path in NATIVE_CODE_CONTENT  # code-content
+            or NATIVE_CODE_CONTENT_PATHS.fullmatch(path)  # code-content
         )
         if not native_path:
             return original(client, method, url, **kwargs)

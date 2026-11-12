@@ -79,11 +79,9 @@ from .context import router as context_router
 from .handoffs import router as handoffs_router
 from .projects import router as projects_router
 from .project_collections import router as project_collections_router, bridge as project_collections_bridge
-from .project_material import router as project_material_router
 from .project_sync import router as project_sync_router
 from .translate import router as translate_router
 from .compose_pdf_jobs import router as compose_pdf_router
-from .reader import router as reader_router
 from .remote_mcp import router as remote_mcp_router
 from .inbox import router as inbox_router
 from .calendar import router as calendar_router
@@ -97,7 +95,6 @@ from .sync_preferences import router as sync_preferences_router
 from .assistant_tools import router as assistant_tools_router
 from .memory_retrieval import router as memory_search_router
 from .memory_sync import router as memory_sync_router
-from .memory_events import router as memory_events_router
 from .memory_preferences import router as memory_preferences_router
 from .memory_sources import router as memory_sources_router
 from .installation import router as installation_router
@@ -121,7 +118,6 @@ from .inbox_sync import router as inbox_sync_router
 from .inbox_provider_contacts import router as inbox_provider_contacts_router
 from .inbox_attachments import router as inbox_attachments_router
 from .mobile_catalog import router as mobile_catalog_router
-from .note_versions import router as note_versions_router
 
 
 @asynccontextmanager
@@ -243,7 +239,6 @@ app.include_router(note_sync_router)
 app.include_router(desktop_app_session_router)
 app.include_router(desktop_app_session_bridge)
 app.include_router(memory_sync_router)
-app.include_router(memory_events_router)
 app.include_router(memory_preferences_router)
 app.include_router(native_conversations_router)
 app.include_router(vault_sync_router)
@@ -292,13 +287,11 @@ app.include_router(context_router)
 app.include_router(handoffs_router)
 app.include_router(project_collections_router)
 app.include_router(project_collections_bridge)
-app.include_router(project_material_router)
 app.include_router(projects_router)
 app.include_router(translate_router)
 app.include_router(compose_pdf_router)
 
 
-app.include_router(reader_router)
 
 app.include_router(remote_mcp_router)
 
@@ -371,5 +364,3 @@ app.include_router(knowledge_context_router)
 
 
 app.include_router(mobile_catalog_router)
-
-app.include_router(note_versions_router)
