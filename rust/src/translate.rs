@@ -187,6 +187,24 @@ pub(crate) async fn create(
     Ok(Json(value))
 }
 
+/// Paired devices submit through their saved tool grant, as the MCP endpoint does.
+pub(crate) async fn paired(db: &Database, device: Uuid, body: Value) -> Result<Value, ApiError> {
+    let parsed: Body = serde_json::from_value(body.clone()).map_err(|_| invalid())?;
+    let mut call = db
+        .reader_tool(device, "lumen_server_translate".into(), body, false)
+        .await?;
+    match submit(&mut call.request, parsed, db.origin()).await {
+        Ok(value) => {
+            call.finish().await?;
+            Ok(value)
+        }
+        Err(error) => {
+            drop(call);
+            Err(error)
+        }
+    }
+}
+
 pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     use std::io::{Read, Write};
     #[derive(Deserialize)]
@@ -210,30 +228,13 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         if rustix::process::getppid().map(|p| p.as_raw_nonzero().get()) != Some(input.parent) {
             return Err(invalid());
         }
-        let body = serde_json::from_value(input.body.clone()).map_err(|_| invalid())?;
+        serde_json::from_value::<Body>(input.body.clone()).map_err(|_| invalid())?;
         let db = Database::connect(
             &std::env::var("LUMEN_DATABASE_URL").map_err(|_| invalid())?,
             &std::env::var("LUMEN_ORIGIN").map_err(|_| invalid())?,
         )
         .await?;
-        let mut call = db
-            .reader_tool(
-                input.device,
-                "lumen_server_translate".into(),
-                input.body,
-                false,
-            )
-            .await?;
-        let result = match submit(&mut call.request, body, db.origin()).await {
-            Ok(value) => {
-                call.finish().await?;
-                Ok(value)
-            }
-            Err(error) => {
-                drop(call);
-                Err(error)
-            }
-        };
+        let result = paired(&db, input.device, input.body).await;
         db.close().await;
         result
     }

@@ -172,7 +172,7 @@ async fn execute(input: &[u8]) -> Result<(Value, usize), ApiError> {
     result
 }
 
-async fn execute_with(
+pub(crate) async fn execute_with(
     database: &Database,
     input: &[u8],
     proposals_only: bool,
