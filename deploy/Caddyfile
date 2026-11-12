@@ -239,6 +239,13 @@
  handle @native_audio_post {
   reverse_proxy lumen-proxy-api:8090
  }
+ @native_audio_read {
+  method GET
+  path_regexp native_audio_read ^/api/media/(processing|library|tasks|sources/[^/]+)$
+ }
+ handle @native_audio_read {
+  reverse_proxy lumen-proxy-api:8090
+ }
  # audio: end.
  @backend path /api/* /bridge/* /mcp* /backup/*
  handle @backend {

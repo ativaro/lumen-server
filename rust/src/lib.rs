@@ -1,6 +1,7 @@
 pub mod access;
 pub mod api;
 mod audio; // audio
+mod audio_media; // audio
 mod automation_policy;
 mod calendar_accounts;
 mod calendar_dav;

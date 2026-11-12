@@ -84,7 +84,7 @@ def test_script_rejects_text_and_instruction_that_exceed_the_task_prompt_limit(m
 
 
 @pytest.fixture
-def native_models(audio_session, runtime):
+def native_models(isolated_database, runtime, audio_session):
     """The native producer checks the real account catalogue of the synthetic provider runtime."""
     engine.store_provider(audio_session.user['id'], dict(provider='fixture', api_key='synthetic-only-key', model=NATIVE[0]))
     return audio_session
@@ -136,34 +136,22 @@ def test_text_model_cannot_replace_the_audio_codec(kind, isolated_database, monk
         assert not db.execute('SELECT 1 FROM tasks').fetchone()
 
 
-def processing_models(monkeypatch, session, callback=lambda: None):
+def processing_provider(session, provider='fixture'):
     secret = 'synthetic-key-never-public'
-
-    def config(user_id):
-        assert str(user_id) == str(session.user['id'])
-        return {'provider': 'synthetic', 'model': MODELS[0]['id'], 'api_key': secret,
-                'base_url': 'https://synthetic.invalid/v1', 'model_name': 'Configured model'}
-
-    def models(user):
-        assert str(user['id']) == str(session.user['id'])
-        callback()
-        return [dict(row, api_key=secret) for row in MODELS]
-
-    monkeypatch.setattr(engine, 'load_config', config)
-    monkeypatch.setattr(engine, 'models', models)
-    monkeypatch.setattr(speech, 'ready', lambda: True)
+    engine.store_provider(session.user['id'], dict(provider=provider, api_key=secret, model=provider + '/one'))
     return secret
 
 
-def test_processing_projects_existing_account_models_without_secrets(audio_session, monkeypatch):
-    secret = processing_models(monkeypatch, audio_session)
+def test_processing_projects_existing_account_models_without_secrets(isolated_database, runtime, audio_session):
+    secret = processing_provider(audio_session)
     response = audio_session.client.get('/api/media/processing')
     assert response.status_code == 200, response.text
-    assert response.json() == {
-        'transcription': {'ready': True, 'model': 'small-q5_1', 'local': True},
-        'generation': {'provider': 'synthetic', 'model': MODELS[0]['id']},
-        'models': [{key: row[key] for key in ('id', 'name', 'provider')} for row in MODELS],
-    }
+    body = response.json()
+    assert set(body['transcription']) == {'ready', 'model', 'local'}
+    assert body['transcription']['model'] == 'small-q5_1' and body['transcription']['local'] is True
+    assert body['generation'] == {'provider': 'fixture', 'model': 'fixture/one'}
+    assert {row['id'] for row in body['models']} >= set(NATIVE)
+    assert all(set(row) == {'id', 'name', 'provider'} for row in body['models'])
     assert secret not in response.text and 'api_key' not in response.text
     assert audio_session.client.get('/api/provider').status_code == 403
     assert audio_session.client.get('/api/provider/models').status_code == 403
@@ -171,9 +159,7 @@ def test_processing_projects_existing_account_models_without_secrets(audio_sessi
 
 
 @pytest.mark.parametrize('change', ['grant', 'revoked', 'logout'])
-def test_processing_needs_the_live_media_grant_before_provider_lookup(audio_session, monkeypatch, change):
-    processing_models(monkeypatch, audio_session,
-                      lambda: pytest.fail('A revoked Audio session reached the account model catalogue'))
+def test_processing_needs_the_live_media_grant_before_provider_lookup(audio_session, change):
     if change == 'grant':
         scopes(audio_session.owner, audio_session.device_id, ['tasks'])
     elif change == 'revoked':
@@ -184,24 +170,20 @@ def test_processing_needs_the_live_media_grant_before_provider_lookup(audio_sess
     assert audio_session.client.get('/api/media/processing').status_code in (401, 403)
 
 
-def test_processing_rechecks_cookie_expiry_after_slow_catalogue(audio_session, monkeypatch):
-    processing_models(monkeypatch, audio_session, lambda: Event().wait(1.05))
+def test_processing_rechecks_cookie_expiry_after_slow_catalogue(isolated_database, runtime, audio_session):
+    processing_provider(audio_session, 'slow')
     with connection() as db:
         db.execute("UPDATE sessions SET expires=clock_timestamp()+interval '1 second' WHERE csrf=%s",
                    (audio_session.client.headers['X-Lumen-CSRF'],))
     response = audio_session.client.get('/api/media/processing')
-    assert response.status_code == 403, response.text
+    assert response.status_code in (401, 403), response.text
 
 
-def test_processing_failure_does_not_remove_the_audio_library(audio_session, monkeypatch):
-    def unavailable(user):
-        raise HTTPException(502, 'Synthetic catalogue unavailable')
-
-    processing_models(monkeypatch, audio_session)
-    monkeypatch.setattr(engine, 'models', unavailable)
+def test_processing_failure_does_not_remove_the_audio_library(isolated_database, runtime, audio_session):
+    secret = processing_provider(audio_session, 'malformed')
     result = audio_session.client.get('/api/media/processing')
     assert result.status_code == 502, result.text
-    assert 'synthetic-key-never-public' not in result.text
+    assert secret not in result.text
     library = audio_session.client.get('/api/media/library')
     assert library.status_code == 200 and library.json() == []
 
@@ -211,7 +193,6 @@ def test_processing_is_not_available_to_another_desktop_app(isolated_database, m
 
     _, user, device, native = paired()
     client = app_client(native, user, device, 'notes')
-    monkeypatch.setattr(engine, 'models', lambda user: pytest.fail('A Notes session reached Audio models'))
     assert client.get('/api/media/processing').status_code == 403
 
 

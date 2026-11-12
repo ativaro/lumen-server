@@ -779,11 +779,11 @@ def lumen_calendar_propose(
 def lumen_media_library() -> list:
     """List explicitly uploaded recordings in your account. Requires artifact access; does not activate a microphone."""
     from .devices import require
-    from .media import library
+    from .media import list_library
 
     user = caller.get()
     require(user, "artifacts")
-    return jsonable_encoder(library(user=user))
+    return jsonable_encoder(list_library(user))
 
 
 @server.tool()

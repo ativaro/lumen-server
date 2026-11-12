@@ -124,7 +124,9 @@ def test_native_routes_reach_gateway(tmp_path, group):
     # audio: R21 native Audio owner; the remaining Audio routes stay on Python.
     elif group=='audio':
         routes=[('GET','/api/speech/status'),('GET','/api/voice/status'),
-                ('POST','/api/media/transcribe'),('POST','/api/media/script'),('POST','/api/media/speak')]
+                ('POST','/api/media/transcribe'),('POST','/api/media/script'),('POST','/api/media/speak'),
+                ('GET','/api/media/processing'),('GET','/api/media/library'),('GET','/api/media/tasks'),
+                ('GET','/api/media/sources/{id}')]
     # audio: end.
     else:
         if group=='projects':
@@ -174,8 +176,8 @@ def test_native_routes_reach_gateway(tmp_path, group):
                 # audio: Python-owned Audio routes must not reach the native owner yet.
                 if group=='audio':
                     for method,path in [('POST','/api/speech/setup'),('POST','/api/voice/setup'),('POST','/api/speech/dictate'),
-                                        ('GET','/api/media/processing'),('GET','/api/media/records'),('GET','/api/media/tasks'),
-                                        ('POST','/api/media/records'),('POST','/api/media/recordings')]:
+                                        ('GET','/api/media/records'),('POST','/api/media/records'),('POST','/api/media/recordings'),
+                                        ('POST','/api/media/processing'),('GET','/api/media/sources/a/b')]:
                         assert client.request(method,path).text=='python',(method,path)
                 # audio: end.
                 if group=='code-library':

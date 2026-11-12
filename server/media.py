@@ -16,51 +16,6 @@ AUDIO_MIMES = {'audio/wav', 'audio/x-wav', 'audio/wave', 'audio/mpeg', 'audio/og
 MAX_RECORDING = 64 * 1024**2
 
 
-@router.get('/processing')
-def processing(user=Depends(current_user)):
-    from . import engine, speech
-    from .audio_records import authorize
-
-    with connection(user['id']) as db:
-        authorize(db, user)
-        config = engine.load_config(user['id'])
-        transcription = speech.status()
-        models = engine.models(user=user)
-        result = {
-            'transcription': {key: transcription[key] for key in ('ready', 'model', 'local')},
-            'generation': {'provider': config.get('provider', ''),
-                           'model': '' if engine.anonymous_opencode(config) else config.get('model', '')},
-            'models': [{key: model[key] for key in ('id', 'name', 'provider')} for model in models],
-        }
-        authorize(db, user)
-        return result
-
-
-@router.get('/sources/{identity}')
-def selected_source(identity: UUID, kind: Literal['note', 'file', 'conversation'], user=Depends(current_user)):
-    """Resolve only an explicitly selected identity to its current granted ContextRef."""
-    from .context import source_metadata
-    from .audio_records import authorize
-    queries = {
-        'note': "SELECT revision FROM documents WHERE id=%s AND kind='note' AND NOT deleted",
-        'file': "SELECT version AS revision FROM files WHERE id=%s AND purpose='user' AND current AND NOT trashed",
-        'conversation': "SELECT context_revision AS revision FROM tasks WHERE id=%s AND kind='assistant' AND state='completed' AND NOT dismissed",
-    }
-    with connection(user['id']) as db:
-        authorize(db, user)
-        value = db.execute(queries[kind], (identity,)).fetchone()
-        if not value:
-            raise HTTPException(404, 'Die ausgewählte Quelle ist nicht verfügbar.')
-        ref = dict(id=str(identity), kind=kind, revision=value['revision'], mode='reference')
-        if user.get('device_kind') == 'desktop':
-            audio_app_access.source_access(db, user, [], [ref])
-        result = source_metadata(db, ref, current_user_file=True)
-        if kind != 'file':
-            result['readable'] = True  # Metadata checks already validated the bounded text row.
-        authorize(db, user)
-        return result
-
-
 @router.post('/recordings')
 async def upload_recording(request: Request, name: str = Query(min_length=1, max_length=200),
                            request_id: UUID = Query(), user=Depends(current_user)):
@@ -152,11 +107,8 @@ def recording_content(identity: UUID, request: Request, user=Depends(current_use
     return files._download(identity, True, user, request, authorize=lambda db: recording_record(db, identity, user))
 
 
-@router.get("/library")
-def library(name: str | None = Query(None, max_length=200), user=Depends(current_user)):
-    return list_library(user, name=name)
-
-
+# Native `GET /api/media/library` (rust/src/audio_media.rs) serves HTTP; this in-process
+# reader remains only for the Python MCP/assistant tools.
 def list_library(user, *, destination=None, name=None):
     from .context import audience_storages
 
@@ -179,40 +131,6 @@ def list_library(user, *, destination=None, name=None):
         rows = [dict(row, area=file_area(row)) for row in rows if file_area(row) in user['capabilities']]
     return [{k: v for k, v in row.items() if k not in ('purpose', 'photo')} for row in rows]
 
-
-@router.get("/tasks")
-def tasks(user=Depends(current_user)):
-    from .desktop_app_tasks import check_reader, read_result
-    from .mobile_devices import lock
-
-    mobile = user.get('device_kind') == 'mobile'
-    with connection(user["id"]) as db:
-        check_reader(db, user)
-        if mobile:
-            lock(db, user, 'media')
-        condition = "kind IN ('transcription','speech','radio_script','meeting_summary') AND NOT dismissed"
-        order = " ORDER BY created DESC LIMIT 100"
-        if user.get('desktop_app') == 'audio':
-            condition += " AND actor_id=lumen_uid()"
-        candidates = db.execute("SELECT id FROM tasks WHERE " + condition + order).fetchall()
-        identities = []
-        for candidate in candidates:
-            try:
-                with db.transaction():
-                    read_result(db, candidate['id'], user)
-            except HTTPException as error:
-                if user.get('desktop_app') == 'audio' and error.status_code in (403, 404, 409):
-                    continue
-                raise
-            identities.append(candidate['id'])
-        selection = "id,title,state,kind,revision,conversation_id" if mobile else "*"
-        rows = db.execute(
-            "SELECT " + selection + ",lumen_data_role(data_owner) IN ('manager','editor') AS can_write FROM tasks WHERE id=ANY(%s::uuid[]) AND " + condition + order,
-            (identities,),
-        ).fetchall()
-        result = [public_task(row) for row in rows]
-        check_reader(db, user)
-        return result
 
 def result(identity, user, *, destination=None, offset=0):
     from .context import ensure_audience, sources, validate

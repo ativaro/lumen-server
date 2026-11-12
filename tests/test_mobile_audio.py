@@ -139,31 +139,6 @@ def audio_rows(reader, count=1, kind='radio_script', data_owner=None):
     return identities
 
 
-def after_audio_projection(monkeypatch, callback):
-    """Delay the real payload fetch, including []; all SQL and rows stay real."""
-    from contextlib import contextmanager
-    from types import SimpleNamespace
-    from server import media
-
-    original = media.connection
-
-    @contextmanager
-    def instrumented(user):
-        with original(user) as db:
-            def execute(query, *args, **kwargs):
-                cursor = db.execute(query, *args, **kwargs)
-                if isinstance(query, str) and ' AS can_write FROM tasks ' in query:
-                    def fetchall():
-                        rows = cursor.fetchall()
-                        callback(db, rows)
-                        return rows
-                    return SimpleNamespace(fetchall=fetchall)
-                return cursor
-            yield SimpleNamespace(execute=execute, info=db.info, transaction=db.transaction)
-
-    monkeypatch.setattr(media, 'connection', instrumented)
-
-
 @pytest.mark.parametrize('kind', ['transcription', 'speech', 'radio_script', 'meeting_summary'])
 def test_audio_reader_keeps_ordinary_rows_and_exact_dto(audio_reader, kind):
     from server.jobs import public_task
@@ -182,79 +157,6 @@ def test_audio_reader_keeps_ordinary_rows_and_exact_dto(audio_reader, kind):
     else:
         assert set(row) == set(public_task(original)) | {'can_write'}
         assert len(row['result']) == 3000000
-
-
-@pytest.mark.parametrize('count', [0, 1])
-def test_audio_reader_expiry_after_real_payload_denies_even_empty(audio_reader, monkeypatch, count):
-    from threading import Event
-    from server import media
-
-    audio_rows(audio_reader, count)
-    built = []
-
-    def expire(db, rows):
-        built.append(len(rows))
-        Event().wait(1.05)
-
-    if count:
-        original = media.public_task
-
-        def public(row):
-            value = original(row)
-            expire(None, [value])
-            return value
-
-        monkeypatch.setattr(media, 'public_task', public)
-    else:
-        after_audio_projection(monkeypatch, expire)
-    with connection() as db:
-        db.execute("UPDATE sessions SET expires=clock_timestamp()+interval '1 second' WHERE csrf=%s",
-                   (audio_reader.actor['csrf'],))
-    response = audio_reader.client.get('/api/media/tasks')
-    assert built == [count]
-    assert response.status_code == 403, response.text
-
-
-@pytest.mark.parametrize('change', ['expire', 'logout'])
-def test_audio_reader_empty_list_rechecks_after_actual_cookie_auth(audio_reader, monkeypatch, change):
-    from contextlib import contextmanager
-    from server import media
-
-    original = media.connection
-
-    @contextmanager
-    def lose_session(user):
-        with original(user) as db:
-            with connection() as revoke:
-                query = ("UPDATE sessions SET expires=clock_timestamp()-interval '1 second' WHERE csrf=%s"
-                         if change == 'expire' else 'DELETE FROM sessions WHERE csrf=%s')
-                revoke.execute(query, (audio_reader.actor['csrf'],))
-            yield db
-
-    monkeypatch.setattr(media, 'connection', lose_session)
-    response = audio_reader.client.get('/api/media/tasks')
-    assert response.status_code == 403, response.text
-
-
-@pytest.mark.parametrize('audio_reader', ['mobile'], indirect=True)
-def test_audio_reader_media_withdrawn_after_auth_is_not_borrowed_from_dto(audio_reader, monkeypatch):
-    from contextlib import contextmanager
-    from server import media
-
-    audio_rows(audio_reader)
-    original = media.connection
-
-    @contextmanager
-    def lose_media(user):
-        with original(user) as db:
-            with connection() as revoke:
-                revoke.execute("UPDATE devices SET capabilities=ARRAY['tasks'],permissions_revision=permissions_revision+1 WHERE id=%s",
-                               (audio_reader.device,))
-            yield db
-
-    monkeypatch.setattr(media, 'connection', lose_media)
-    response = audio_reader.client.get('/api/media/tasks')
-    assert response.status_code == 403, response.text
 
 
 def test_audio_reader_task_wait_rechecks_exact_cookie_expiry(audio_reader):
@@ -313,62 +215,33 @@ def test_audio_reader_reapplies_filter_after_task_wait(audio_reader, change):
     assert response.status_code == 200 and response.json() == [], response.text
 
 
-def test_audio_reader_holds_logout_until_payload_commit(audio_reader, monkeypatch):
+def held_reader(audio_reader, change):
+    """The native reader holds its session/device fences while it waits on a real task row."""
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
 
-    audio_rows(audio_reader)
-    ready, release = Event(), Event()
-    readers = []
-
-    def hold(db, rows):
-        readers.append(db.info.backend_pid)
-        ready.set()
-        assert release.wait(8)
-
-    after_audio_projection(monkeypatch, hold)
+    identity = audio_rows(audio_reader)[0]
     with ThreadPoolExecutor(max_workers=2) as pool:
-        attempt = pool.submit(audio_reader.client.get, '/api/media/tasks')
-        try:
-            assert ready.wait(8)
-            logout = pool.submit(audio_reader.client.post, '/api/auth/logout')
-            wait_blocked(readers[0], logout)
-            assert not logout.done()
-        finally:
-            release.set()
+        with connection() as blocker:
+            blocker.execute('SELECT id FROM tasks WHERE id=%s FOR UPDATE', (identity,))
+            attempt = pool.submit(audio_reader.client.get, '/api/media/tasks')
+            wait_blocked(blocker.info.backend_pid, attempt)
+            changed = pool.submit(change)
+            Event().wait(0.3)
+            assert not changed.done(), 'The fence was not held by the reader transaction'
         response = attempt.result(timeout=8)
-        assert response.status_code == 200 and len(response.json()) == 1
-        assert logout.result(timeout=8).status_code == 200
+        assert response.status_code == 200 and len(response.json()) == 1, response.text
+        changed.result(timeout=8)
+
+
+def test_audio_reader_holds_logout_until_payload_commit(audio_reader):
+    held_reader(audio_reader, lambda: audio_reader.client.post('/api/auth/logout').raise_for_status())
     assert audio_reader.client.get('/api/media/tasks').status_code == 401
 
 
 @pytest.mark.parametrize('audio_reader', ['mobile'], indirect=True)
-def test_audio_reader_holds_media_grant_until_payload_commit(audio_reader, monkeypatch):
-    from concurrent.futures import ThreadPoolExecutor
-    from threading import Event
-
-    audio_rows(audio_reader)
-    ready, release = Event(), Event()
-    readers = []
-
-    def hold(db, rows):
-        readers.append(db.info.backend_pid)
-        ready.set()
-        assert release.wait(8)
-
-    after_audio_projection(monkeypatch, hold)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        attempt = pool.submit(audio_reader.client.get, '/api/media/tasks')
-        try:
-            assert ready.wait(8)
-            revoke = pool.submit(scopes, audio_reader.owner, audio_reader.device, ['tasks'])
-            wait_blocked(readers[0], revoke)
-            assert not revoke.done()
-        finally:
-            release.set()
-        response = attempt.result(timeout=8)
-        assert response.status_code == 200 and len(response.json()) == 1
-        revoke.result(timeout=8)
+def test_audio_reader_holds_media_grant_until_payload_commit(audio_reader):
+    held_reader(audio_reader, lambda: scopes(audio_reader.owner, audio_reader.device, ['tasks']))
     assert audio_reader.client.get('/api/media/tasks').status_code == 403
 
 

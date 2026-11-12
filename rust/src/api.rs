@@ -1851,6 +1851,22 @@ pub fn router(database: Database) -> Router {
         .route("/api/media/transcribe", axum::routing::post(crate::audio::transcribe))
         .route("/api/media/script", axum::routing::post(crate::audio::script))
         .route("/api/media/speak", axum::routing::post(crate::audio::speak))
+        .route(
+            "/api/media/processing",
+            get(crate::audio_media::processing).head(not_allowed),
+        )
+        .route(
+            "/api/media/sources/{identity}",
+            get(crate::audio_media::source).head(not_allowed),
+        )
+        .route(
+            "/api/media/library",
+            get(crate::audio_media::library).head(not_allowed),
+        )
+        .route(
+            "/api/media/tasks",
+            get(crate::audio_media::tasks).head(not_allowed),
+        )
         // audio: end.
         .layer(middleware::from_fn(boundaries))
         .with_state(database)

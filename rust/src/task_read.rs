@@ -222,6 +222,15 @@ pub(crate) async fn result_area(
     origin: &str,
     area: &str,
 ) -> Result<bool, ApiError> {
+    // audio: Audio Studio reads its own result files under the extra `artifacts` device grant.
+    if area == "artifacts"
+        && let Device::Desktop { id: device, app } = &request.session.device
+        && app == "audio"
+    {
+        let device = *device;
+        crate::audio_media::grant(request, device, "artifacts").await?;
+        return crate::task_access::bound(request, id, origin).await;
+    }
     if area == "tasks"
         && matches!(&request.session.device, Device::Desktop { app, .. } if app != "compose")
     {
