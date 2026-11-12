@@ -267,3 +267,9 @@ mod process_group;
 mod mobile_push;
 pub mod push_background;
 mod push_provider;
+
+// devices
+mod devices_app_session;
+mod devices_bridge;
+mod devices_lifecycle;
+mod devices_registry;

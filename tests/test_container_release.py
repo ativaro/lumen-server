@@ -82,7 +82,7 @@ def test_native_backend_package_resolves_with_private_shared_scratch(tmp_path,mo
 
 
 @pytest.mark.skipif(not __import__('os').getenv('LUMEN_CADDY_TEST_IMAGE'),reason='Explicit pinned gateway image required')
-@pytest.mark.parametrize("group", ["projects", "conversations", "inbox-read", "contacts-tasks", "code-library"])
+@pytest.mark.parametrize("group", ["projects", "conversations", "inbox-read", "contacts-tasks", "code-library", "devices"])
 def test_native_routes_reach_gateway(tmp_path, group):
     import asyncio
     import os
@@ -108,6 +108,16 @@ def test_native_routes_reach_gateway(tmp_path, group):
     elif group=='contacts-tasks':
         routes += [('POST','/api/inbox/tasks/{identity}/automation')]  # Python handler retired in R20.
         assert len(routes)==18
+    elif group=='devices':
+        # devices: native registry, lifecycle, paired self-service and desktop app sessions; pairing stays on Python.
+        routes=[('GET','/api/devices'),('PUT','/api/devices/{id}/permissions'),('GET','/api/devices/{id}/data-access'),
+                ('PUT','/api/devices/{id}/data-access'),('GET','/api/device-groups'),('PUT','/api/device-groups/{id}'),
+                ('DELETE','/api/device-groups/{id}'),('DELETE','/api/devices/{id}'),('GET','/api/devices/{id}/disconnection'),
+                ('POST','/api/devices/{id}/backup-disposition'),('POST','/api/auth/desktop/exchange'),
+                ('GET','/bridge/me'),('GET','/bridge/sync'),('POST','/bridge/sync-complete'),('POST','/bridge/ack'),
+                ('POST','/bridge/backup-complete'),('GET','/bridge/connection'),('POST','/bridge/inventory'),
+                ('POST','/bridge/system-access'),('GET','/bridge/disconnect'),('POST','/bridge/disconnect'),
+                ('POST','/bridge/apps/session-ticket'),('POST','/bridge/apps/session-renew')]
     elif group=='code-library':
         # R20a native owner; later Code stages and the runtime stream stay on Python.
         routes=[('GET','/api/code-library'),('GET','/api/code-library/capabilities'),('GET','/api/code-library/{id}'),
@@ -165,6 +175,11 @@ def test_native_routes_reach_gateway(tmp_path, group):
                     assert client.request(method,path).text=='native',(method,path)
                 for method,path,expected in [('GET','/api/services/mcp','native'),('POST','/api/services/mcp','python'),('POST','/api/internal/source-proposal','native'),('POST','/api/services/mcp/'+str(uuid4())+'/oauth','native'),('GET','/api/status','python'),('GET','/api/tasks/'+str(uuid4())+'/proposals','native'),('GET','/api/tasks/'+str(uuid4())+'/tools','python'),('POST','/api/inbox/targets','python'),('GET','/api/inbox/accounts/'+str(uuid4())+'/contacts','native'),('POST','/api/inbox/drafts','native')]:
                     assert client.request(method,path).text==expected,(method,path)
+                if group=='devices':  # devices: pairing and device operations stay on Python.
+                    for method,path in [('POST','/api/devices'),('DELETE','/api/devices/{id}/wake'),('GET','/api/devices/{id}/managers'),
+                                        ('GET','/bridge/artifacts/{id}'),('POST','/api/devices/{id}/launch')]:
+                        path=re.sub(r'\{[^}]+\}',str(uuid4()),path)
+                        assert client.request(method,path).text=='python',(method,path)
                 if group=='code-library':
                     for method,path in [('GET','/api/code-library/event-catalog'),('GET','/api/code-library/event-sources'),
                                         ('POST','/api/code-library/{id}/runtime/turns'),('GET','/api/code-library/{id}/runtime/info'),

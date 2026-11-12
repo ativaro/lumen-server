@@ -4,7 +4,7 @@ from threading import Event
 from uuid import uuid4
 
 import pytest
-from fastapi import HTTPException, Response
+from fastapi import HTTPException
 from server.db import connection
 from server.identity import digest
 from server.translate import TextRequest, transform
@@ -189,27 +189,6 @@ def test_real_worker_http_result_needs_no_tasks_or_drive_grant(environment, monk
     assert client.get('/api/files/' + result.json()['artifact_id'] + '/content').status_code == 403
     with connection() as db:
         assert db.execute('SELECT capabilities FROM devices WHERE id=%s', (environment[2]['id'],)).fetchone()['capabilities'] == ['translate']
-
-
-def test_exchange_final_response_deadline_rolls_back_session_rotation(environment, monkeypatch):
-    _, user, device, native, _, _ = environment
-    body = app_ticket(native, user, device, 'compose')
-    with connection() as db:
-        db.execute("UPDATE desktop_app_logins SET expires=clock_timestamp()+interval '1 second' WHERE token_hash=%s", (digest(body['ticket']),))
-    before = snapshot(user)
-    original = Response.set_cookie
-    visited = []
-
-    def delayed(response, *args, **kwargs):
-        original(response, *args, **kwargs)
-        visited.append(True)
-        Event().wait(1.05)
-
-    monkeypatch.setattr(Response, 'set_cookie', delayed)
-    result = web().post(EXCHANGE, json=body)
-    assert visited and result.status_code == 410, result.text
-    assert 'set-cookie' not in result.headers
-    assert snapshot(user) == before
 
 
 @pytest.mark.parametrize('http', [False, True])

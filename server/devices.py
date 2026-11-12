@@ -5,16 +5,12 @@ from uuid import UUID, uuid4
 from typing import Literal, get_args
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, ConfigDict
-from psycopg.types.json import Jsonb
 from .auth import current_user
 from .db import connection
 from .identity import digest
 from .jobs import TaskRequest, public_task, submit, get_task, cancel_task, conversations, task_history
-from .device_lifecycle import BackupDisposition
-from .device_data import router as data_router
 
 router = APIRouter(prefix="/api")
-router.include_router(data_router)
 bridge = APIRouter(prefix="/bridge")
 
 
@@ -58,8 +54,7 @@ class Device(Permissions):
     name: str = Field(min_length=1, max_length=90)
 
 
-@router.get("/devices")
-def devices(user=Depends(current_user), include_removed: bool = False):
+def devices(user, include_removed: bool = False):
     with connection() as db:
         db.execute("UPDATE devices d SET revoked=true,permissions_revision=permissions_revision+1,disconnected_at=coalesce(disconnected_at,now()) WHERE d.user_id=%s AND d.kind='mobile' AND NOT d.revoked AND NOT EXISTS(SELECT 1 FROM sessions s WHERE s.device_id=d.id AND s.expires>now())", (user['id'],))
         return db.execute(
@@ -115,46 +110,6 @@ def issue_device(db, user_id, name, capabilities=None, target_device_id=None, ta
     return {"id": identity, "token": token, "backup_token": backup_token}
 
 
-@router.delete("/devices/{identity}")
-def revoke(identity: UUID, user=Depends(current_user), remove: bool = False):
-    from .device_lifecycle import disconnect
-
-    return disconnect(identity, user["id"], remove=remove)
-
-
-@router.get("/devices/{identity}/disconnection")
-def disconnection(identity: UUID, user=Depends(current_user)):
-    from .device_lifecycle import overview
-
-    return overview(identity, user["id"])
-
-
-@router.post("/devices/{identity}/backup-disposition")
-def backup_disposition(identity: UUID, body: BackupDisposition, user=Depends(current_user)):
-    from .device_lifecycle import decide
-
-    return decide(identity, user["id"], body)
-
-
-@router.put("/devices/{identity}/permissions")
-def permissions(identity: UUID, body: Permissions, user=Depends(current_user)):
-    with connection() as db:
-        kind = db.execute('SELECT kind,capabilities FROM devices WHERE id=%s AND user_id=%s FOR UPDATE', (identity, user['id'])).fetchone()
-        if kind and user.get('device_kind') == 'mobile' and not set(body.capabilities) <= set(kind['capabilities']):
-            raise HTTPException(403, 'Zusätzliche Gerätefreigaben bitte mit deinem persönlichen Browserkonto bestätigen.')
-        if kind and kind['kind'] == 'mobile':
-            from .mobile_devices import AREAS
-            if not set(body.capabilities) <= set(AREAS):
-                raise HTTPException(422, 'Mobile Geräte erhalten nur mobile Datenbereiche.')
-        row = db.execute(
-            "UPDATE devices SET capabilities=%s,permissions_revision=permissions_revision+1 WHERE id=%s AND user_id=%s AND NOT revoked RETURNING id,capabilities,protocol",
-            (body.capabilities, identity, user["id"]),
-        ).fetchone()
-    if not row:
-        raise HTTPException(404, "Gerät nicht gefunden.")
-    return row
-
-
 def require(user, capability):
     # Recheck at every tool call; a long-lived transport does not retain revoked rights.
     with connection() as db:
@@ -201,37 +156,6 @@ def device_user(request: Request):
     return token_user(token)
 
 
-@bridge.get("/disconnect")
-def disconnect_preview(user=Depends(device_user)):
-    from .device_lifecycle import overview
-
-    return overview(user["device_id"], user["id"])
-
-
-@bridge.post("/disconnect")
-def disconnect_self(request: Request):
-    from .device_lifecycle import disconnect
-
-    scheme, _, token = request.headers.get("Authorization", "").partition(" ")
-    if scheme.lower() != "bearer" or not token or len(token) > 200:
-        raise HTTPException(401, "Geräteschlüssel fehlt.")
-    # A revoked token may only repeat this idempotent disconnect, never read data or change retention.
-    with connection() as db:
-        row = db.execute(
-            "SELECT d.id,d.user_id FROM devices d JOIN users u ON u.id=d.user_id WHERE d.token_hash=%s AND u.active",
-            (digest(token),),
-        ).fetchone()
-    if not row:
-        raise HTTPException(401, "Gerät nicht verbunden.")
-    return disconnect(row["id"], row["user_id"])
-
-
-@bridge.get("/me")
-def identity(user=Depends(device_user)):
-    from .auth import me
-    return {**{k:v for k,v in user.items() if k not in ("data_owner", "owner_user_id", "owner_project_id")}, "can_create": me(user)["can_create"], "sync_features": ["note_collections_v1", "notifications_v1", "memory_sync_v1", "memory_context_v1", "memory_learning_v1", "memory_categories_v1", "knowledge_context_v1", "preferences_sync_v1"]}
-
-
 @bridge.get('/persona')
 def persona(user=Depends(device_user)):
     from .persona import read
@@ -241,8 +165,7 @@ def persona(user=Depends(device_user)):
     return {key:result[key] for key in ('profile','revision')}
 
 
-@bridge.get("/sync")
-def sync(user=Depends(device_user), after: UUID | None = None, memory_version: str | None = None):
+def sync(user, after: UUID | None = None, memory_version: str | None = None):
     # A shared event lock gives each page a committed snapshot. The cursor version
     # rejects a changed snapshot before the desktop replaces its local mirror.
     with connection(user["id"]) as db:
@@ -401,35 +324,6 @@ def complete(identity: UUID, body: Result, user=Depends(device_user)):
     return {"ok": True}
 
 
-@bridge.post("/backup-complete")
-def backup_complete(user=Depends(device_user)):
-    require(user, "backup")
-    with connection() as db:
-        db.execute("UPDATE devices SET last_backup=now() WHERE id=%s", (user["device_id"],))
-    return {"ok": True, "source": "device-reported"}
-
-
-class Ack(BaseModel):
-    notification_id: int = Field(ge=1)
-
-
-@bridge.post("/ack")
-def acknowledge(body: Ack, user=Depends(device_user)):
-    require(user, "notifications")
-    with connection() as db:
-        valid = db.execute(
-            "SELECT 1 FROM notifications WHERE id=%s AND user_id=%s AND data_owner=%s",
-            (body.notification_id, user["id"], user["data_owner"]),
-        ).fetchone()
-        if not valid:
-            raise HTTPException(404, "Benachrichtigung nicht gefunden.")
-        db.execute(
-            "UPDATE devices SET notification_cursor=GREATEST(notification_cursor,%s) WHERE id=%s",
-            (body.notification_id, user["device_id"]),
-        )
-    return {"ok": True}
-
-
 @bridge.post("/tasks/{identity}/cancel")
 def cancel(identity: UUID, user=Depends(device_user)):
     task(identity, user)
@@ -455,173 +349,3 @@ def artifact(identity: UUID, user=Depends(device_user), request: Request = None)
     if row["purpose"] != "task_result":
         raise HTTPException(404, "Datei nicht gefunden.")
     return download(identity, False, user, request)
-
-
-class SyncReceipt(BaseModel):
-    version: str = Field(pattern=r"^[0-9]+:[0-9]+$", max_length=90)
-
-
-@bridge.post("/sync-complete")
-def sync_complete(body: SyncReceipt, user=Depends(device_user)):
-    require(user, "memory")
-    with connection() as db:
-        db.execute(
-            "SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))", (str(user["data_owner"]),)
-        )
-        device = db.execute(
-            "SELECT permissions_revision,capabilities FROM devices WHERE id=%s AND NOT revoked FOR UPDATE",
-            (user["device_id"],),
-        ).fetchone()
-        if not device or "memory" not in device["capabilities"]:
-            raise HTTPException(403, "Gedächtniszugriff beendet.")
-        latest = db.execute(
-            "SELECT COALESCE(max(id),0) AS n FROM events WHERE data_owner=%s AND payload->>'kind'='memory'",
-            (user["data_owner"],),
-        ).fetchone()["n"]
-        if body.version != f"{latest}:{device['permissions_revision']}":
-            raise HTTPException(409, "Der Abgleich ist nicht mehr aktuell.")
-        count = db.execute(
-            "SELECT count(*) AS n FROM documents WHERE data_owner=%s AND kind='memory' AND confirmed AND NOT deleted",
-            (user["data_owner"],),
-        ).fetchone()["n"]
-        db.execute(
-            "UPDATE devices SET memory_synced_at=now(),memory_synced_version=%s,memory_synced_count=%s WHERE id=%s",
-            (body.version, count, user["device_id"]),
-        )
-    return {"ok": True}
-
-
-@bridge.get("/connection")
-def connection_status(user=Depends(device_user)):
-    with connection() as db:
-        device = db.execute(
-            "SELECT name,capabilities,last_seen,last_backup,last_check,last_restore,backup_state,backup_error,memory_synced_at,memory_synced_count FROM devices WHERE id=%s AND user_id=%s AND NOT revoked",
-            (user["device_id"], user["id"]),
-        ).fetchone()
-        if not device:
-            raise HTTPException(403, "Verbindung beendet.")
-        rights = device["capabilities"]
-        tasks = (
-            db.execute(
-                "SELECT id,title,state,target,generation FROM tasks WHERE data_owner=%s AND actor_id=%s ORDER BY created DESC LIMIT 20",
-                (user["data_owner"], user["id"]),
-            ).fetchall()
-            if "tasks" in rights
-            else []
-        )
-        return {
-            "name": device["name"],
-            "capabilities": rights,
-            "tasks": tasks,
-            "backup": {
-                key: device[key]
-                for key in ("last_backup", "last_check", "last_restore", "backup_state", "backup_error")
-            }
-            if "backup" in rights
-            else None,
-            "memory": {key: device[key] for key in ("memory_synced_at", "memory_synced_count")}
-            if "memory" in rights
-            else None,
-        }
-
-
-class Inventory(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    connector: str = Field(max_length=40)
-    os: str = Field(max_length=170)
-    architecture: str = Field(max_length=40)
-    lumen: str = Field(max_length=80)
-    status_access: bool | None = None
-    supported: list[Literal["system_snapshot", "wake", "services", "update"]] = Field(max_length=4)
-
-
-@bridge.post("/inventory")
-def inventory(body: Inventory, user=Depends(device_user)):
-    with connection() as db:
-        db.execute(
-            "UPDATE devices SET inventory=%s,inventory_seen=now() WHERE id=%s AND NOT revoked",
-            (Jsonb(body.model_dump(exclude_none=True)), user["device_id"]),
-        )
-    return {"ok": True}
-
-
-class SystemAccess(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    enabled: bool
-
-
-@bridge.post("/system-access")
-def system_access(body: SystemAccess, user=Depends(device_user)):
-    with connection() as db:
-        row = db.execute(
-            "SELECT capabilities FROM devices WHERE id=%s AND user_id=%s AND NOT revoked FOR UPDATE",
-            (user["device_id"], user["id"]),
-        ).fetchone()
-        if not row:
-            raise HTTPException(403, "Gerätezugriff beendet.")
-        rights = [value for value in row["capabilities"] if value != "system_read"]
-        if body.enabled:
-            if "desktop" not in rights:
-                raise HTTPException(403, "Desktop-Zugriff zuerst im Server freigeben.")
-            rights.append("system_read")
-        db.execute(
-            "UPDATE devices SET capabilities=%s, permissions_revision=permissions_revision+1 WHERE id=%s",
-            (rights, user["device_id"]),
-        )
-    return {"ok": True}
-
-
-class Group(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    name: str = Field(min_length=1, max_length=90, pattern=r"\S")
-    devices: list[UUID] = Field(min_length=1, max_length=20)
-
-
-@router.get("/device-groups")
-def groups(user=Depends(current_user)):
-    with connection() as db:
-        return db.execute(
-            "SELECT id,name,devices,updated FROM device_groups WHERE user_id=%s ORDER BY name", (user["id"],)
-        ).fetchall()
-
-
-@router.put("/device-groups/{identity}")
-def save_group(identity: UUID, body: Group, user=Depends(current_user)):
-    targets = sorted(set(body.devices))
-    if len(targets) != len(body.devices):
-        raise HTTPException(422, "Jeden Desktop nur einmal auswählen.")
-    with connection() as db:
-        db.execute("SELECT id FROM users WHERE id=%s FOR UPDATE", (user["id"],))
-        previous = db.execute("SELECT user_id FROM device_groups WHERE id=%s", (identity,)).fetchone()
-        if previous and previous["user_id"] != user["id"]:
-            raise HTTPException(404, "Gruppe nicht gefunden.")
-        if (
-            not previous
-            and db.execute(
-                "SELECT count(*) AS n FROM device_groups WHERE user_id=%s", (user["id"],)
-            ).fetchone()["n"]
-            >= 50
-        ):
-            raise HTTPException(409, "Maximal 50 Gerätegruppen pro Konto.")
-        rows = db.execute(
-            "SELECT id FROM devices WHERE id=ANY(%s) AND user_id=%s AND NOT revoked ORDER BY id FOR UPDATE",
-            (targets, user["id"]),
-        ).fetchall()
-        if [r["id"] for r in rows] != targets:
-            raise HTTPException(403, "Diese Geräteauswahl ist nicht freigegeben.")
-        if db.execute(
-            "SELECT 1 FROM device_groups WHERE user_id=%s AND name=%s AND id<>%s",
-            (user["id"], body.name.strip(), identity),
-        ).fetchone():
-            raise HTTPException(409, "Dieser Gruppenname ist bereits vergeben.")
-        return db.execute(
-            "INSERT INTO device_groups(id,user_id,name,devices) VALUES(%s,%s,%s,%s) ON CONFLICT(id) DO UPDATE SET name=EXCLUDED.name,devices=EXCLUDED.devices,updated=now() RETURNING id,name,devices,updated",
-            (identity, user["id"], body.name.strip(), targets),
-        ).fetchone()
-
-
-@router.delete("/device-groups/{identity}")
-def delete_group(identity: UUID, user=Depends(current_user)):
-    with connection() as db:
-        db.execute("DELETE FROM device_groups WHERE id=%s AND user_id=%s", (identity, user["id"]))
-    return {"ok": True}

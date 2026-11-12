@@ -23,6 +23,15 @@ NATIVE_CODE_LIBRARY = {
     "DELETE": r"/api/code-library/service-inputs/[^/]+/events",
 }
 
+# devices: the release gateway's native device registry and paired-device routes.
+NATIVE_DEVICES = {
+    "GET": r"/api/devices|/api/devices/[^/]+/(data-access|disconnection)|/api/device-groups|/bridge/(me|sync|connection|disconnect)",
+    "PUT": r"/api/devices/[^/]+/(permissions|data-access)|/api/device-groups/[^/]+",
+    "DELETE": r"/api/devices/[^/]+|/api/device-groups/[^/]+",
+    "POST": r"/api/devices/[^/]+/backup-disposition|/api/auth/desktop/exchange"
+            r"|/bridge/(sync-complete|ack|backup-complete|inventory|system-access|disconnect|apps/session-(ticket|renew))",
+}
+
 
 @pytest.fixture(autouse=True)
 def native_presence_routes(monkeypatch, request):
@@ -38,6 +47,7 @@ def native_presence_routes(monkeypatch, request):
     native = None
     lock = Lock()
     code = {method: re.compile(pattern) for method, pattern in NATIVE_CODE_LIBRARY.items()}
+    devices = {method: re.compile(pattern) for method, pattern in NATIVE_DEVICES.items()}  # devices
     inbox_rules = re.compile(r"/api/inbox/(rules(/[^/]+)?|rule-templates|task-templates|task-automations|tasks/[^/]+/automation)")
     projects = re.compile(r"/api/project-collections/[^/]+/tasks(/.*)?")
     services = re.compile(r"^/api/services(/origins|/calls(/[a-fA-F0-9-]+/(approve|decline))?|/[a-fA-F0-9-]+(/unlock|/calls)?)?$")
@@ -54,6 +64,7 @@ def native_presence_routes(monkeypatch, request):
             or inbox_rules.fullmatch(path)
             or projects.fullmatch(path) and method.upper() != "OPTIONS"
             or method.upper() in code and code[method.upper()].fullmatch(path)
+            or method.upper() in devices and devices[method.upper()].fullmatch(path)  # devices
         )
         if not native_path:
             return original(client, method, url, **kwargs)
@@ -68,10 +79,15 @@ def native_presence_routes(monkeypatch, request):
         if cookie := client.cookies.get("lumen_session"):
             headers["Cookie"] = "lumen_session=" + cookie
         headers.update(kwargs.get("headers") or {})
-        return native.request(method, str(url), headers=headers, **{
-            key: kwargs[key] for key in ("params", "content", "data", "files", "json")
-            if kwargs.get(key) is not None
-        })
+        arguments = {key: kwargs[key] for key in ("params", "content", "data", "files", "json") if kwargs.get(key) is not None}
+        if path != "/api/auth/desktop/exchange":
+            return native.request(method, str(url), headers=headers, **arguments)
+        # devices: the app exchange sets the caller's own cookie, never the shared native client's jar.
+        with httpx.Client(base_url=native.base_url, timeout=native.timeout) as exchange:
+            response = exchange.request(method, str(url), headers=headers, **arguments)
+            if cookie := exchange.cookies.get("lumen_session"):
+                client.cookies.set("lumen_session", cookie, domain="testserver.local")
+        return response
 
     def run(name, invocation, *, mode="tool"):
         nonlocal native

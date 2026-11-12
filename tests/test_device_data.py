@@ -1,11 +1,13 @@
 from uuid import uuid4
 import pytest
 from server.db import connection
-from server.device_data import AREAS
 from server.devices import CAPABILITIES
 from test_auth import account
 from test_backup_recovery import paired
 
+# Owner-granted data areas; the native registry keeps all other capabilities.
+AREAS = ("projects", "notes", "drive", "drive_sharing", "vault_sync", "memory", "memory_sync", "backup", "device_control",
+         "tasks", "artifacts", "preferences_sync", "inbox", "household", "services", "photos", "code", "notifications", "translate", "media")
 pytestmark = pytest.mark.usefixtures("isolated_database")
 
 

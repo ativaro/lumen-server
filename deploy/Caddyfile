@@ -224,6 +224,35 @@
  handle @native_mcp {
   reverse_proxy lumen-proxy-api:8090
  }
+ # devices: native device registry and paired-device self-service.
+ @native_devices_get {
+  method GET
+  path_regexp native_devices_get ^(/api/devices|/api/devices/[^/]+/(data-access|disconnection)|/api/device-groups|/bridge/(me|sync|connection|disconnect))$
+ }
+ handle @native_devices_get {
+  reverse_proxy lumen-proxy-api:8090
+ }
+ @native_devices_post {
+  method POST
+  path_regexp native_devices_post ^(/api/devices/[^/]+/backup-disposition|/api/auth/desktop/exchange|/bridge/(sync-complete|ack|backup-complete|inventory|system-access|disconnect|apps/session-(ticket|renew)))$
+ }
+ handle @native_devices_post {
+  reverse_proxy lumen-proxy-api:8090
+ }
+ @native_devices_put {
+  method PUT
+  path_regexp native_devices_put ^(/api/devices/[^/]+/(permissions|data-access)|/api/device-groups/[^/]+)$
+ }
+ handle @native_devices_put {
+  reverse_proxy lumen-proxy-api:8090
+ }
+ @native_devices_delete {
+  method DELETE
+  path_regexp native_devices_delete ^(/api/devices/[^/]+|/api/device-groups/[^/]+)$
+ }
+ handle @native_devices_delete {
+  reverse_proxy lumen-proxy-api:8090
+ }
  @backend path /api/* /bridge/* /mcp* /backup/*
  handle @backend {
   request_body {

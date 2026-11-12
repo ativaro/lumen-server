@@ -76,7 +76,9 @@ def test_renewal_cannot_restore_withdrawn_or_foreign_access(change, monkeypatch)
     elif change == 'wrong_device':
         _, _, _, native = paired()
     elif change == 'origin':
-        monkeypatch.setenv('LUMEN_ORIGIN', 'https://other.invalid')
+        # The native owner reads its origin at start; a login bound to another origin must not renew.
+        with connection() as db:
+            db.execute("UPDATE desktop_app_logins SET origin='https://other.invalid' WHERE device_id=%s", (device['id'],))
     else:
         with connection() as db:
             if change == 'revoked': db.execute('UPDATE devices SET revoked=true WHERE id=%s', (device['id'],))
@@ -268,7 +270,7 @@ def test_parallel_ticket_requests_leave_one_pending_proof():
     assert sorted(web().post(EXCHANGE, json=body).status_code for body in bodies) == [200, 410]
 
 
-def test_secure_cookie_default_and_private_proof_storage(monkeypatch):
+def test_secure_cookie_default_and_private_proof_storage(rust_server):
     from psycopg.errors import InsufficientPrivilege
     owner, user, device, native = paired()
     body = ticket(native, user, device)
@@ -278,7 +280,9 @@ def test_secure_cookie_default_and_private_proof_storage(monkeypatch):
     with pytest.raises(InsufficientPrivilege):
         with connection(user['id']) as db:
             db.execute('SELECT * FROM desktop_app_logins')
-    monkeypatch.delenv('LUMEN_COOKIE_SECURE', raising=False)
+    # The native owner reads the cookie policy at start.
+    rust_server.rust_env.pop('LUMEN_COOKIE_SECURE', None)
+    rust_server.rust_restart()
     response = web().post(EXCHANGE, json=body)
     assert response.status_code == 200
     assert 'secure' in response.headers['set-cookie'].lower()

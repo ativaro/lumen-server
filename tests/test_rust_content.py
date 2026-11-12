@@ -169,7 +169,8 @@ def test_content_shares_native_grants_and_generic_app_limits(destination, reques
 def test_bound_compose_content_and_storage_hash(published, request):
     env, task, identity, _ = published
     owner = env[0]
-    rust = request.getfixturevalue('rust_server')
+    from test_result_artifact_saves import native_environment
+    rust = native_environment(request.getfixturevalue('rust_server'))
     compare(rust, owner, {'id': identity})
     with connection() as db:
         row = db.execute('SELECT * FROM files WHERE id=%s', (identity,)).fetchone()
