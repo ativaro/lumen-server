@@ -5,7 +5,7 @@ from typing import Literal
 from uuid import UUID, uuid5
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from psycopg.types.json import Jsonb
 
@@ -16,7 +16,6 @@ from .desktop_app_session import origin
 from .inbox import task_lock
 from .inbox_messages import reference, message
 
-router = APIRouter(prefix="/api/inbox")
 
 
 def grant(db, user, area):
@@ -50,34 +49,10 @@ class Handoff(BaseModel):
         return self
 
 
-@router.get("/destinations")
-def destinations(user=Depends(current_user)):
-    result = {}
-    with connection(user["id"]) as db:
-        task_lock(db, user)
-        for area in ("notes", "projects", "tasks"):
-            try:
-                with db.transaction():
-                    grant(db, user, area)
-                result[area] = True
-            except HTTPException as error:
-                if error.status_code != 403:
-                    raise
-                result[area] = False
-    return result
 
 
-@router.get("/projects")
-def projects(user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        grant(db, user, "projects")
-        rows = db.execute("""SELECT id,title,revision,lumen_collection_role(id) AS role
-              FROM project_collections WHERE NOT archived AND lumen_collection_role(id) IN ('manager','editor')
-              ORDER BY lower(title),id""").fetchall()
-        return rows
 
 
-@router.post("/messages/{identity}/handoff")
 def handoff(identity: UUID, body: Handoff, user=Depends(current_user)):
     from . import content, project_collections, projects as project_items
 

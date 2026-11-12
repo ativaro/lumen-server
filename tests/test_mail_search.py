@@ -66,36 +66,3 @@ def test_all_folder_search_uses_one_session_per_bounded_page_and_carries_uid_epo
     with pytest.raises(HTTPException) as error:
         search({}, cfg, MailSearch(cursor="invalid"))
     assert error.value.status_code == 422
-
-
-def test_private_search_route_registers_sources_rechecks_grants_and_rejects_invalid_filters(
-    monkeypatch, tmp_path, isolated_database
-):
-    from test_inbox import setup
-    from test_auth import account
-    from test_desktop_inbox import connect
-
-    owner, user, cfg = setup(monkeypatch, tmp_path)
-    calls = []
-
-    def run(target, config, options):
-        calls.append(options)
-        return dict(
-            messages=[dict(uid=2, validity="1", folder="U2VudA", subject="Offer", sender="lea@example.test")],
-            next=None,
-            folders=[],
-        )
-
-    monkeypatch.setattr("server.mail_search.search", run)
-    path = "/api/inbox/accounts/" + cfg["id"] + "/search"
-    result = owner.get(path + "?sender=lea&status=unread").json()
-    assert result["messages"][0]["reference_id"] and calls[0].status == "unread"
-    stranger, _ = account()
-    assert stranger.get(path).status_code == 404
-    device, native = connect(owner, user, ["inbox"])
-    assert native.get(path).status_code == 200
-    owner.put("/api/devices/" + device["id"] + "/permissions", json={"capabilities": []})
-    assert native.get(path).status_code == 403 and len(calls) == 2
-    assert owner.get(path + "?query=a%0D%0AUID").status_code == 422
-    assert owner.get(path + "?after_date=2026-11-01&before_date=2026-10-01").status_code == 422
-    assert owner.get(path + "?status=execute").status_code == 422

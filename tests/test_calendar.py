@@ -1,90 +1,8 @@
-from uuid import uuid4
 from datetime import date, datetime, timezone
 import pytest
 from icalendar import Calendar
-from server import calendar, calendar_dav as dav, inbox
-from server.db import connection
-from test_auth import account
+from server import calendar_dav as dav
 from rust_tool_fixture import drive_tools as drive_tools
-
-
-def test_calendar_private_conditional_approval(monkeypatch, tmp_path):
-    monkeypatch.setenv("LUMEN_SERVICE_KEY_FILE", str(tmp_path / "key"))
-    owner, user = account()
-    other, _ = account()
-    with connection() as db:
-        db.execute("UPDATE users SET admin=true WHERE id=%s", (user["id"],))
-    monkeypatch.setattr(inbox, "resolve", lambda _: "192.0.2.1")
-    t = owner.post(
-        "/api/inbox/targets", json=dict(host=uuid4().hex + ".test", port=443, protocol="caldav")
-    ).json()
-    cfg = dict(
-        id=str(uuid4()),
-        title="Calendar",
-        target_id=t["id"],
-        path="/dav",
-        username="fixture",
-        password="synthetic-calendar-secret",
-        store_credentials=True,
-    )
-    result = owner.post("/api/calendar/accounts", json=cfg)
-    assert result.status_code == 200, result.text
-    assert cfg["password"] not in result.text
-    assert owner.post("/api/calendar/accounts", json=cfg).status_code == 200
-    assert owner.post("/api/calendar/accounts", json={**cfg, "password": "changed"}).status_code == 409
-    assert other.get("/api/calendar/accounts").json() == []
-    monkeypatch.setattr(
-        dav, "collections", lambda *args: [{"path": "/cal/", "name": "Personal", "writable": None}]
-    )
-    assert other.get("/api/calendar/accounts/" + cfg["id"] + "/calendars").status_code == 404
-    p = dict(
-        id=str(uuid4()),
-        account_id=cfg["id"],
-        calendar="/cal/",
-        title="Synthetic appointment",
-        start="2026-10-06T10:00:00+02:00",
-        end="2026-10-06T11:00:00+02:00",
-    )
-    response = owner.post("/api/calendar/proposals", json=p)
-    assert response.status_code == 200, response.text
-    assert response.json()["state"] == "pending" and "ics" not in response.text
-    assert owner.post("/api/calendar/proposals", json=p).status_code == 200
-    assert owner.post("/api/calendar/proposals", json={**p, "title": "changed"}).status_code == 409
-    assert (
-        owner.post(
-            "/api/calendar/proposals", json={**p, "id": str(uuid4()), "end": "2026-10-06T11:00:00"}
-        ).status_code
-        == 422
-    )
-    writes = []
-
-    def send(*args):
-        writes.append(args)
-        return 201, {}, b""
-
-    monkeypatch.setattr(dav, "request", send)
-    url = "/api/calendar/proposals/" + p["id"] + "/approve"
-    assert other.post(url).status_code == 409
-    assert owner.post(url).json()["state"] == "accepted"
-    assert writes[0][2] == "PUT" and writes[0][-1]["If-None-Match"] == "*"
-    event = Calendar.from_ical(writes[0][-2]).walk("VEVENT")[0]
-    assert str(event["summary"]) == p["title"]
-    assert owner.post(url).status_code == 409 and len(writes) == 1
-    p["id"] = str(uuid4())
-    assert owner.post("/api/calendar/proposals", json=p).status_code == 200
-    monkeypatch.setattr(dav, "request", lambda *args: (412, {}, b""))
-    assert owner.post("/api/calendar/proposals/" + p["id"] + "/approve").json()["state"] == "conflict"
-    owner.delete("/api/inbox/targets/" + t["id"])
-    assert owner.get("/api/calendar/accounts/" + cfg["id"] + "/calendars").status_code == 403
-    owner.delete("/api/calendar/accounts/" + cfg["id"])
-    assert owner.get("/api/calendar/accounts/" + cfg["id"] + "/calendars").status_code == 404
-    with connection() as db:
-        assert (
-            db.execute("SELECT config_cipher FROM calendar_accounts WHERE id=%s", (cfg["id"],)).fetchone()[
-                "config_cipher"
-            ]
-            == ""
-        )
 
 
 def test_calendar_path_xml_and_original_preservation(monkeypatch):
@@ -127,15 +45,6 @@ def test_calendar_path_xml_and_original_preservation(monkeypatch):
     with pytest.raises(Exception) as failure:
         dav.prepare(target, {}, values)
     assert failure.value.status_code == 409
-    all_day = calendar.Proposal(
-        id=uuid4(),
-        account_id=uuid4(),
-        calendar="/cal/",
-        title="All day",
-        start="2026-10-06",
-        end="2026-10-07",
-    )
-    assert type(all_day.start) is date
 
 
 @pytest.fixture
@@ -331,56 +240,6 @@ def test_real_tls_discovery_expansion_and_etag(dav_server):
     with pytest.raises(Exception):
         dav.request({**target, "host": "wrong.test"}, cfg, "PROPFIND", "/dav", b"")
     assert len(writes) == 2
-
-
-def test_device_permission_and_uncertain_not_replayed(monkeypatch, tmp_path, dav_server, drive_tools):
-    from server.devices import token_user
-    from server.mcp import caller, lumen_calendar_accounts, lumen_calendars, lumen_calendar_propose
-
-    monkeypatch.setenv("LUMEN_SERVICE_KEY_FILE", str(tmp_path / "key"))
-    owner, user = account()
-    with connection() as db:
-        db.execute("UPDATE users SET admin=true WHERE id=%s", (user["id"],))
-    monkeypatch.setattr(inbox, "resolve", lambda _: dav_server["target"]["host"])
-    target = owner.post(
-        "/api/inbox/targets", json=dict(**dav_server["target"], protocol="caldav")
-    ).json()
-    identity = str(uuid4())
-    cfg = dict(
-        id=identity,
-        title="Private",
-        target_id=target["id"],
-        path="/dav",
-        username=dav_server["cfg"]["username"],
-        password=dav_server["cfg"]["password"],
-        store_credentials=True,
-    )
-    assert owner.post("/api/calendar/accounts", json=cfg).status_code == 200
-    monkeypatch.setattr(dav, "collections", lambda *args: [{"path": "/cal/", "name": "Personal"}])
-    device = owner.post("/api/devices", json={"name": "Calendar", "capabilities": ["inbox"]}).json()
-    marker = caller.set(token_user(device["token"]))
-    try:
-        assert lumen_calendar_accounts()[0]["id"] == identity
-        assert lumen_calendars(identity)[0]["path"] == "/cal/"
-        p = lumen_calendar_propose(str(uuid4()), identity, "/cal/", "Test", "2026-10-06", "2026-10-07")
-        assert p["state"] == "pending"
-        owner.put("/api/devices/" + device["id"] + "/permissions", json={"capabilities": []})
-        with pytest.raises(Exception) as denied:
-            lumen_calendars(identity)
-        assert denied.value.status_code == 403
-    finally:
-        caller.reset(marker)
-    writes = []
-
-    def timeout(*args):
-        writes.append(args)
-        raise TimeoutError("synthetic secret must not leak")
-
-    monkeypatch.setattr(dav, "request", timeout)
-    url = "/api/calendar/proposals/" + p["id"] + "/approve"
-    response = owner.post(url)
-    assert response.json()["state"] == "uncertain" and "secret" not in response.text
-    assert owner.post(url).status_code == 409 and len(writes) == 1
 
 
 pytestmark = pytest.mark.usefixtures("isolated_database")

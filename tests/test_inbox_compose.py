@@ -129,22 +129,6 @@ def test_autosave_lost_response_retry_and_sender_change_are_revision_bound(monke
     assert foreign.get(path).status_code==404
 
 
-def test_saved_reply_survives_removed_original_reference(monkeypatch,tmp_path):
-    from test_inbox_chat import mail
-    from server.db import connection
-    owner,user,cfg=setup(monkeypatch,tmp_path)
-    original=mail(owner,cfg,monkeypatch)
-    compose=owner.get('/api/inbox/messages/'+original['reference_id']+'/compose?mode=reply').json()
-    compose.pop('source_attachments', None)
-    body={**compose,'id':str(uuid4()),'body':'Keep this reply'}
-    assert owner.post('/api/inbox/drafts',json=body).status_code==200
-    with connection(user['id']) as db:
-        db.execute('DELETE FROM inbox_message_states WHERE id=%s',(original['reference_id'],))
-    response=owner.put('/api/inbox/drafts/'+body['id'],json={**body,'revision':1,'body':'Continue without original'})
-    assert response.status_code==200,response.text
-    assert response.json()['source_id']==original['reference_id']
-
-
 def test_extended_editor_keeps_lists_links_quotes_in_html_and_plain_alternative():
     from server.mail_document import document
     html='<p><u>Einleitung</u></p><ul><li><p>Punkt A</p></li><li><p>Punkt B</p></li></ul><ol><li><p>Erster</p></li></ol><blockquote><p>Ein Zitat</p></blockquote><p><a href="https://example.test/?a=1&amp;b=2">Quelle</a></p>'

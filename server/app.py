@@ -85,8 +85,6 @@ from .translate import router as translate_router
 from .compose_pdf_jobs import router as compose_pdf_router
 from .reader import router as reader_router
 from .remote_mcp import router as remote_mcp_router
-from .inbox import router as inbox_router
-from .calendar import router as calendar_router
 from .speech import router as speech_router
 from .media import router as media_router
 from .audio_records import router as audio_records_router
@@ -101,25 +99,8 @@ from .memory_events import router as memory_events_router
 from .memory_preferences import router as memory_preferences_router
 from .memory_sources import router as memory_sources_router
 from .installation import router as installation_router
-from .calendar_accounts import router as calendar_accounts_router
-from .calendar_shared import router as shared_calendar_router
-from .calendar_series import router as calendar_series_router
-from .calendar_invitations import router as calendar_invitations_router
-from .calendar_search import router as calendar_search_router
-from .calendar_external import router as calendar_external_router
-from .inbox_organization import router as inbox_organization_router
-from .inbox_messages import router as inbox_messages_router
-from .inbox_actions import router as inbox_actions_router
-from .inbox_accounts import router as inbox_accounts_router
-from .inbox_oauth import router as inbox_oauth_router
-from .inbox_drafts import router as inbox_drafts_router
-from .inbox_analysis import router as inbox_analysis_router
 from .inbox_chat import router as inbox_chat_router
-from .inbox_handoffs import router as inbox_handoffs_router
-from .inbox_incoming import router as inbox_incoming_router
-from .inbox_sync import router as inbox_sync_router
-from .inbox_provider_contacts import router as inbox_provider_contacts_router
-from .inbox_attachments import router as inbox_attachments_router
+from .inbox_oauth import router as inbox_oauth_router  # inbox-calendar: fake-provider test seam, see tasks/parallel
 from .mobile_catalog import router as mobile_catalog_router
 from .note_versions import router as note_versions_router
 
@@ -175,9 +156,7 @@ async def boundaries(request: Request, call_next):
         # one buffered upload across API processes; increase only with measured RAM headroom.
         media = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
         code_stream = bool(re.fullmatch(r'/(?:api|bridge)/code-library/[0-9a-fA-F-]{36}/runtime/(?:file|import)', request.url.path))
-        # Inbox owns its streaming reservation; middleware must not acquire the same slot twice.
-        inbox_stream = bool(re.fullmatch(r'/api/inbox/drafts/[0-9a-fA-F-]{36}/attachments/[0-9a-fA-F-]{36}', request.url.path))
-        buffered = not (code_stream or inbox_stream) and request.method in ("POST", "PUT") and (
+        buffered = not code_stream and request.method in ("POST", "PUT") and (
             media in ("multipart/form-data", "application/octet-stream")
             or request.url.path.startswith("/backup/")
             or RAW_UPLOAD.fullmatch(request.url.path)
@@ -189,7 +168,7 @@ async def boundaries(request: Request, call_next):
             if buffered
             else nullcontext()
         ):
-            async with asyncio.timeout(180 if buffered or inbox_stream else None):
+            async with asyncio.timeout(180 if buffered else None):
                 response = await call_next(request)
     except TimeoutError:
         response = JSONResponse(
@@ -302,32 +281,13 @@ app.include_router(reader_router)
 
 app.include_router(remote_mcp_router)
 
-app.include_router(inbox_router)
-app.include_router(calendar_router)
 
-app.include_router(calendar_accounts_router)
 
-app.include_router(shared_calendar_router)
-app.include_router(calendar_series_router)
-app.include_router(calendar_invitations_router)
-app.include_router(calendar_search_router)
-app.include_router(calendar_external_router)
-app.include_router(inbox_organization_router)
-app.include_router(inbox_messages_router)
-app.include_router(inbox_actions_router)
-app.include_router(inbox_accounts_router)
+
 app.include_router(inbox_oauth_router)
-app.include_router(inbox_drafts_router)
-
-app.include_router(inbox_analysis_router)
 app.include_router(inbox_chat_router)
 
-app.include_router(inbox_handoffs_router)
 
-app.include_router(inbox_attachments_router)
-app.include_router(inbox_incoming_router)
-app.include_router(inbox_sync_router)
-app.include_router(inbox_provider_contacts_router)
 app.include_router(speech_router)
 app.include_router(media_router)
 app.include_router(audio_records_router)

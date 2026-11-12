@@ -154,12 +154,11 @@ def test_native_control_keeps_inbox_analysis_contract(rust_server, monkeypatch, 
         ),
     )
     source = owner.get("/api/inbox/accounts/" + cfg["id"] + "/messages/3?validity=1").json()
-    created = owner.post(
-        "/api/inbox/messages/" + source["reference_id"] + "/analyses",
-        json=dict(operation_id=str(uuid4()), purpose="steps"),
-    )
-    assert created.status_code == 200, created.text
-    task = created.json()["task_id"]
+    # The provider is faked at the Python transport; the native route reads real IMAP (test_rust_inbox_calendar).
+    from uuid import UUID
+    from server import inbox_analysis
+    created = inbox_analysis.create(UUID(source["reference_id"]), inbox_analysis.Analysis(operation_id=uuid4(), purpose="steps"), user)
+    task = str(created["task_id"])
     if changed:
         with connection() as db:
             db.execute("UPDATE tasks SET kind='assistant' WHERE id=%s", (task,))

@@ -9,7 +9,7 @@ from typing import Literal
 from urllib.parse import urlencode
 from uuid import UUID, uuid5
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from psycopg.types.json import Jsonb
 
@@ -22,7 +22,6 @@ from .inbox_messages import reference
 from .inbox_handoffs import grant
 from . import storage, mail_transport
 
-router = APIRouter(prefix="/api/inbox")
 
 
 class Copy(BaseModel):
@@ -41,11 +40,6 @@ class Copy(BaseModel):
         return self
 
 
-class ForwardPart(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    operation_id: UUID
-    source_id: UUID
-    revision: int = Field(ge=1)
 
 
 @contextmanager
@@ -113,7 +107,6 @@ def incoming(identity, part, user, category):
         yield output, spec, check
 
 
-@router.post("/messages/{identity}/attachments/{part}/copy")
 def copy(identity: UUID, part: int, body: Copy, user=Depends(current_user)):
     from .files import immutable_file, _consumer_file, upload_name
     from . import project_collections
@@ -184,30 +177,6 @@ def copy(identity: UUID, part: int, body: Copy, user=Depends(current_user)):
             return result
 
 
-@router.post("/drafts/{identity}/source-attachments/{part}")
-def forward_part(identity: UUID, part: int, body: ForwardPart, user=Depends(current_user)):
-    from .inbox_attachments import save_upload
-    from .inbox_drafts import record, public
-
-    attachment_id = uuid5(identity, str(body.operation_id) + ":" + str(body.source_id) + ":" + str(part))
-    with connection(user["id"]) as db:
-        grant(db, user, "inbox")
-        draft = record(db, identity)
-        if draft["details"].get("source_id") != str(body.source_id):
-            raise HTTPException(409, "Der Anhang gehört nicht zur Originalmail dieses Entwurfs.")
-        reference(db, body.source_id, user)
-        old = db.execute(
-            "SELECT * FROM inbox_draft_attachments WHERE id=%s AND ready AND NOT removed", (attachment_id,)
-        ).fetchone()
-        if draft["state"] != "pending":
-            raise HTTPException(409, "Der Entwurf ist nicht mehr offen.")
-        if old:
-            return public(draft)
-        if draft["revision"] != body.revision:
-            raise HTTPException(409, "Entwurf inzwischen geändert. Bitte neu laden.")
-    with incoming(body.source_id, part, user, "app_data") as (stream, spec, check):
-        check()
-        return save_upload(identity, attachment_id, spec["name"] or "attachment", stream, body.revision, user)
 
 
 def reader_access(request, user, path):

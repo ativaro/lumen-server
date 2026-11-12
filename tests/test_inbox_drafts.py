@@ -1,7 +1,6 @@
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
-from server import mail_transport
 from test_auth import account
 from test_inbox import setup
 
@@ -51,34 +50,6 @@ def test_schedule_cancel_invalidates_approval_and_empty_draft_cannot_send(monkey
     assert cancelled.status_code == 200 and cancelled.json()["state"] == "pending"
     assert cancelled.json()["revision"] == 4
     assert owner.post(path + "/approve", json={"revision": 2}).status_code == 409
-
-
-def test_reply_all_excludes_self_and_forward_has_no_recipient(monkeypatch, tmp_path):
-    owner, user, cfg = setup(monkeypatch, tmp_path)
-
-    def mailbox(*args):
-        return {
-            "uid": 3,
-            "validity": "7",
-            "folder": "INBOX",
-            "subject": "Source",
-            "sender": "Sender <sender@example.test>",
-            "reply_to": "reply@example.test",
-            "to": cfg["address"] + ", team@example.test",
-            "cc": "copy@example.test",
-            "message_id": "<source@example.test>",
-            "body": "Original",
-        }
-
-    monkeypatch.setattr(mail_transport, "inbox", mailbox)
-    message = owner.get("/api/inbox/accounts/" + cfg["id"] + "/messages/3?validity=7").json()
-    path = "/api/inbox/messages/" + message["reference_id"] + "/compose?mode="
-    reply = owner.get(path + "reply_all")
-    assert reply.status_code == 200, reply.text
-    assert reply.json()["recipients"] == ["reply@example.test"]
-    assert set(reply.json()["cc"]) == {"team@example.test", "copy@example.test"}
-    assert cfg["address"] not in str(reply.json()["recipients"] + reply.json()["cc"])
-    assert owner.get(path + "forward").json()["recipients"] == []
 
 
 def test_draft_list_is_metadata_only_and_details_remain_private(monkeypatch, tmp_path):

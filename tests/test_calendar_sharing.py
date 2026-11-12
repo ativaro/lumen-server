@@ -1,4 +1,4 @@
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 from server.db import connection
 from test_auth import account
@@ -139,15 +139,10 @@ def test_recurring_calendar_wall_time_multi_day_and_restore():
 
 
 def test_native_calendar_proposal_requires_exact_personal_confirmation_and_current_role(isolated_database):
-    from server.calendar_shared import propose_event, EventBody
-
     owner, user = account()
     calendar = owner.post("/api/calendar/local", json=dict(id=str(uuid4()), title="Proposal calendar")).json()
-    proposal = propose_event(
-        UUID(calendar["id"]),
-        EventBody(id=uuid4(), title="Reviewed", start="2026-10-28", end="2026-10-29"),
-        user,
-    )
+    proposal = owner.post("/api/calendar/local/" + calendar["id"] + "/proposals",
+                          json=dict(id=str(uuid4()), title="Reviewed", start="2026-10-28", end="2026-10-29")).json()
     assert proposal["state"] == "pending" and proposal["account_id"] is None
     path = "/api/calendar/local/" + calendar["id"] + "/events?start=2026-10-01&end=2026-11-01"
     assert owner.get(path).json()["items"] == []
@@ -160,8 +155,6 @@ def test_native_calendar_proposal_requires_exact_personal_confirmation_and_curre
 
 
 def test_native_proposal_cannot_publish_after_share_revocation(isolated_database):
-    from server.calendar_shared import propose_event, EventBody
-
     owner, _ = account()
     editor, user = account()
     calendar = owner.post("/api/calendar/local", json=dict(id=str(uuid4()), title="Shared proposal")).json()
@@ -170,11 +163,8 @@ def test_native_proposal_cannot_publish_after_share_revocation(isolated_database
     assert (
         editor.post(path + "/membership", json=dict(grant_id=share["id"], action="accept")).status_code == 200
     )
-    proposal = propose_event(
-        UUID(calendar["id"]),
-        EventBody(id=uuid4(), title="Not published", start="2026-10-29", end="2026-10-30"),
-        user,
-    )
+    proposal = editor.post(path + "/proposals",
+                           json=dict(id=str(uuid4()), title="Not published", start="2026-10-29", end="2026-10-30")).json()
     current=owner.get(path+"/shares").json()[0]
     assert owner.delete(path + "/shares/" + share["id"] + "?revision="+str(current["revision"])).status_code == 200
     assert editor.post(

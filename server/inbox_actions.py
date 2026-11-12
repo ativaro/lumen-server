@@ -6,7 +6,7 @@ from collections import defaultdict
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from psycopg.types.json import Jsonb
 
@@ -16,7 +16,6 @@ from .inbox import credentials, owned, target, task_lock
 from .inbox_messages import reference, metadata
 from . import mail_transport
 
-router = APIRouter(prefix="/api/inbox")
 
 
 class Selection(BaseModel):
@@ -47,27 +46,8 @@ def receipt(row):
     return {k: row[k] for k in ("id", "state", "results", "detail")}
 
 
-@router.get("/message-actions/{identity}")
-def operation(identity: UUID, user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        task_lock(db, user)
-        row = db.execute("SELECT * FROM inbox_mail_operations WHERE id=%s", (identity,)).fetchone()
-        if not row:
-            raise HTTPException(404, "Nachrichtenaktion nicht gefunden.")
-        if row["state"] == "sending":
-            row = (
-                db.execute(
-                    """UPDATE inbox_mail_operations SET state='uncertain',
-                   detail='Ausführung unklar. Bitte das Postfach neu laden.',updated=now()
-                   WHERE id=%s AND updated<now()-interval '2 minutes' RETURNING *""",
-                    (identity,),
-                ).fetchone()
-                or row
-            )
-        return receipt(row)
 
 
-@router.post("/messages/actions")
 def perform(body: MailAction, user=Depends(current_user)):
     request = body.model_dump(mode="json", exclude={"operation_id"})
     request["messages"].sort(key=lambda item: item["id"])

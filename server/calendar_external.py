@@ -5,15 +5,13 @@ from typing import Annotated
 from uuid import UUID, uuid5
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import Field
+from fastapi import Depends, HTTPException, Query
 
 from .auth import current_user
 from .db import connection
-from .calendar_shared import calendars as local_calendars, read_events, EventBody
+from .calendar_shared import calendars as local_calendars, read_events
 from . import calendar as remote
 
-router = APIRouter(prefix="/api/calendar")
 
 
 def collection(db, identity, user):
@@ -30,7 +28,6 @@ def collection(db, identity, user):
     return row
 
 
-@router.get("/overview")
 def overview(include_archived: bool = False, user=Depends(current_user)):
     own = [dict(row, source="native") for row in local_calendars(include_archived, user)]
     with connection(user["id"]) as db:
@@ -71,42 +68,6 @@ def overview(include_archived: bool = False, user=Depends(current_user)):
     ]
 
 
-@router.post("/accounts/{identity}/sync")
-def sync(identity: UUID, user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        account = remote.owned(db, identity, user)
-    entries = remote.calendars(identity, user)
-    with connection(user["id"]) as db:
-        db.execute(
-            "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
-            ("calendar-account-edit:" + str(identity),),
-        )
-        current = remote.owned(db, identity, user)
-        if current["revision"] != account["revision"]:
-            raise HTTPException(409, "Kalenderkonto geändert. Abgleich erneut starten.")
-        db.execute("UPDATE calendar_external_collections SET active=false WHERE account_id=%s", (identity,))
-        for entry in entries:
-            path = entry["path"]
-            if not isinstance(path, str) or not 0 < len(path) <= 2000:
-                raise HTTPException(502, "Ungültige Kalenderkennung beim Anbieter.")
-            db.execute(
-                """INSERT INTO calendar_external_collections(id,account_id,user_id,path,title,writable,account_revision,rights_known)
-                VALUES(%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(account_id,path) DO UPDATE SET title=excluded.title,writable=excluded.writable,rights_known=excluded.rights_known,active=true,account_revision=excluded.account_revision,updated=now()""",
-                (
-                    uuid5(identity, path),
-                    identity,
-                    user["id"],
-                    path,
-                    str(entry.get("name", "Kalender"))[:200],
-                    entry.get("writable") is not False,
-                    current["revision"],
-                    isinstance(entry.get("writable"), bool),
-                ),
-            )
-        db.execute(
-            "UPDATE calendar_accounts SET checked_at=now(),connection_error='' WHERE id=%s", (identity,)
-        )
-    return dict(calendars=len(entries), complete=True)
 
 
 def read_view(db, identity, start, end, after, user, window_timezone="UTC", *, fresh=False):
@@ -168,21 +129,8 @@ def read_view(db, identity, start, end, after, user, window_timezone="UTC", *, f
     return dict(items=items, next=None, as_of=as_of, cached=cached)
 
 
-@router.get("/view/{identity}/events")
-def events(
-    identity: UUID,
-    start: date,
-    end: date,
-    after: UUID | None = None,
-    timezone: str = "UTC",
-    user=Depends(current_user),
-    fresh: bool = False,
-):
-    with connection(user["id"]) as db:
-        return read_view(db, identity, start, end, after, user, timezone, fresh=fresh)
 
 
-@router.get("/view/{identity}/events/{event_id}")
 def detail(
     identity: UUID,
     event_id: UUID,
@@ -254,37 +202,3 @@ def detail(
         if occurrence is not None and occurrence != row.get("occurrence_key", row["start"]):
             raise HTTPException(404, "Dieses Vorkommen ist nicht mehr verfügbar.")
         return row
-
-
-class Change(EventBody):
-    title: str = Field(min_length=1, max_length=500)
-    path: str = Field(default="", max_length=2000)
-    etag: str = Field(default="", max_length=500)
-
-
-@router.post("/view/{identity}/proposals")
-def propose(identity: UUID, body: Change, user=Depends(current_user)):
-    if body.repeat != "none" or body.attendees or body.reminder_minutes:
-        raise HTTPException(
-            422, "Serien, Einladungen und Anbietererinnerungen im ursprünglichen Kalender bearbeiten."
-        )
-    with connection(user["id"]) as db:
-        selected = collection(db, identity, user)
-        if not selected["writable"]:
-            raise HTTPException(403, "Dieser Kalender ist nur zum Ansehen freigegeben.")
-    return remote.propose(
-        remote.Proposal(
-            id=body.id,
-            account_id=selected["account_id"],
-            calendar=selected["path"],
-            path=body.path,
-            etag=body.etag,
-            title=body.title,
-            start=body.start,
-            end=body.end,
-            description=body.description,
-            location=body.location,
-            source_id=body.source_id,
-        ),
-        user,
-    )

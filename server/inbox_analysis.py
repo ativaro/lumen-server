@@ -4,17 +4,15 @@ import json
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from psycopg.errors import InsufficientPrivilege
 
-from .auth import current_user
 from .content import personal_owner
 from .db import connection
 from .inbox import owned, task_lock
 from .inbox_messages import reference, message
 
-router = APIRouter(prefix="/api/inbox")
 PURPOSES = {
     "summary": "Fasse die Mail knapp zusammen. Nenne wichtige Fakten, offene Fragen und Fristen.",
     "reply": "Entwirf eine höfliche Antwort auf diese Mail. Liefere nur den Antworttext, ohne Versand und ohne erfundene Zusagen.",
@@ -205,36 +203,3 @@ def create(identity, body, user, *, automatic=False):
         if not row:
             raise HTTPException(409, "Diese Analysekennung wurde bereits verwendet.")
         return public(db, row, user)
-
-
-@router.post("/messages/{identity}/analyses")
-def analyze(identity: UUID, body: Analysis, user=Depends(current_user)):
-    return create(identity, body, user)
-
-
-@router.get("/messages/{identity}/analyses")
-def analyses(identity: UUID, user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        reader(db, user)
-        reference(db, identity, user)
-        rows = db.execute(
-            "SELECT * FROM inbox_mail_analyses WHERE message_id=%s AND NOT(automatic AND purpose='summary') ORDER BY created DESC LIMIT 5", (identity,)
-        ).fetchall()
-        result = []
-        for row in rows:
-            try:
-                with db.transaction():
-                    result.append(public(db, row, user))
-            except HTTPException as error:
-                if error.status_code != 403:
-                    raise
-                result.append(
-                    dict(
-                        id=row["id"],
-                        purpose=row["purpose"],
-                        state="unavailable",
-                        result=None,
-                        error=error.detail,
-                    )
-                )
-        return result
