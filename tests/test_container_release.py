@@ -192,8 +192,9 @@ def test_native_routes_reach_gateway(tmp_path, group):
     for label in ('native','python'):
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
-                self.send_response(200);self.end_headers();self.wfile.write(self.server.marker)
-            do_POST=do_PUT=do_PATCH=do_DELETE=do_GET
+                self.send_response(200);self.send_header('X-Upstream',self.server.marker.decode());self.end_headers()
+                if self.command!='HEAD':self.wfile.write(self.server.marker)
+            do_POST=do_PUT=do_PATCH=do_DELETE=do_HEAD=do_GET
             def log_message(self,*args):pass
         server=ThreadingHTTPServer(('127.0.0.1',0),Handler);server.marker=label.encode();servers.append(server)
         threading.Thread(target=server.serve_forever,daemon=True).start()
@@ -226,6 +227,10 @@ def test_native_routes_reach_gateway(tmp_path, group):
                                     ('PUT','/api/services/mcp/{id}/projects'),('PUT','/api/services/mcp/{id}/code'),('PUT','/api/services/mcp/{id}/routines')]:
                     path=re.sub(r'\{[^}]+\}',str(uuid4()),path)
                     assert client.request(method,path).text=='native',(method,path)
+                if group=='assistant-tools':
+                    # HEAD on the skill and tool catalogues gets the native 405, as it did from Python.
+                    for path in ['/api/skills/index.json','/api/skills/x/SKILL.md','/api/tasks/'+str(uuid4())+'/tools','/api/assistant/tools']:
+                        assert client.head(path).headers['x-upstream']=='native',path
                 if group=='vault':
                     assert client.post('/api/vault/assistant/requests/'+str(uuid4())+'/approve').text=='python'
                 if group=='code-library':

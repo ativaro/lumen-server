@@ -309,7 +309,7 @@
  # end backups-admin
  # assistant-tools
  @native_assistant_tools_get {
-  method GET
+  method GET HEAD
   path_regexp native_assistant_tools_get ^(/api/skills/index\.json|/api/skills/[^/]+/SKILL\.md|/api/tasks/[^/]+/tools|/api/assistant/tools)$
  }
  handle @native_assistant_tools_get {

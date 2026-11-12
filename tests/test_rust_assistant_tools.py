@@ -17,6 +17,8 @@ def test_native_account_catalogue_matches_python_task_catalogue_and_memory_switc
         assert sorted(response.json(), key=lambda row: row['name']) == sorted(expected, key=lambda row: row['name'])
         assert any(row['name'].startswith('lumen_memory_') for row in response.json()) is enabled
     assert client.head('/api/assistant/tools').status_code == 405
+    for path in ('/api/skills/index.json', '/api/skills/lumen-audio/SKILL.md', '/api/tasks/00000000-0000-4000-8000-000000000000/tools'):
+        assert client.head(path).status_code == 405, path
     client.post('/api/auth/logout', json={})
     assert client.get('/api/assistant/tools').status_code == 401
 
