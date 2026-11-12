@@ -653,12 +653,12 @@ impl Launch {
 pub(crate) async fn repeat(
     db: &Database,
     headers: &HeaderMap,
+    uri: &Uri,
     task: Uuid,
     revision: i64,
     request_id: Uuid,
 ) -> Result<Response, ApiError> {
-    let uri = Uri::from_static("/api/projects");
-    let mut tx = project_collections::begin(db, headers, &Method::POST, &uri).await?;
+    let mut tx = project_collections::begin(db, headers, &Method::POST, uri).await?;
     let row:Option<(Uuid,Uuid,i32)>=sqlx::query_as("SELECT r.project_id,r.item_id,p.revision FROM project_runs r JOIN project_items p ON p.id=r.item_id WHERE r.task_id=$1")
         .bind(task).fetch_optional(tx.connection()).await?;
     let (project, id, mut item_revision) = row.ok_or(CONFLICT)?;
@@ -684,7 +684,7 @@ pub(crate) async fn repeat(
         },
         retry: Some(Retry { task, revision }),
     }
-    .run(db, headers, &Method::POST, &uri)
+    .run(db, headers, &Method::POST, uri)
     .await
 }
 

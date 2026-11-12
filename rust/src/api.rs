@@ -148,6 +148,31 @@ pub fn router(database: Database) -> Router {
             "/api/code-library/content/preview",
             axum::routing::post(crate::code_content_api::preview),
         )
+        // code-content: account UI preferences, extension inventory, paired project task controls.
+        .route(
+            "/api/sync-preferences",
+            get(crate::code_content_preferences::read)
+                .put(crate::code_content_preferences::write)
+                .head(not_allowed),
+        )
+        .route(
+            "/bridge/sync-preferences",
+            get(crate::code_content_preferences::read)
+                .post(crate::code_content_preferences::write)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/engine/extensions",
+            get(crate::code_content_extensions::inventory).head(not_allowed),
+        )
+        .route(
+            "/bridge/projects/{project}/tasks/{id}/cancel",
+            axum::routing::post(crate::code_content_tasks::cancel),
+        )
+        .route(
+            "/bridge/projects/{project}/tasks/{id}/rerun",
+            axum::routing::post(crate::code_content_tasks::rerun),
+        )
         .route(
             "/api/code-library/{id}",
             get(crate::code_library::detail).head(not_allowed),

@@ -35,7 +35,7 @@ NATIVE_CODE_CONTENT_PATHS = re.compile(
     r"|/api/tasks/[^/]+/(sources|proposals)|/api/search|/api/events(/stream)?|/api/mobile/events/stream"
     r"|/api/knowledge-permissions|/bridge/knowledge-context(/validate)?|/api/proposals/[^/]+(/approve|/undo)?|/api/persona"
     r"|/api/context/(sources|folders/[^/]+/sources|capability|preview)|/bridge/models|/bridge/context-files/[^/]+"
-    r"|/bridge/context/capability|/api/provider(/models|/setup)?"
+    r"|/bridge/context/capability|/api/provider(/models|/setup)?|/(api|bridge)/sync-preferences|/api/engine/extensions"
 )
 
 

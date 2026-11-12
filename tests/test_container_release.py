@@ -147,7 +147,10 @@ def test_native_routes_reach_gateway(tmp_path, group):
                 ('GET','/api/knowledge-permissions'),('PUT','/api/knowledge-permissions'),('GET','/bridge/knowledge-context'),
                 ('POST','/bridge/knowledge-context/validate'),('GET','/api/tasks/{id}/proposals'),('POST','/api/tasks/{id}/proposals'),
                 ('POST','/api/proposals/{id}/approve'),('POST','/api/proposals/{id}/undo'),('DELETE','/api/proposals/{id}'),
-                ('GET','/api/persona'),('PUT','/api/persona')]
+                ('GET','/api/persona'),('PUT','/api/persona'),
+                # code-content: native account UI preferences and extension inventory.
+                ('GET','/api/sync-preferences'),('PUT','/api/sync-preferences'),('GET','/bridge/sync-preferences'),
+                ('POST','/bridge/sync-preferences'),('GET','/api/engine/extensions')]
     else:
         if group=='projects':
             # Retired Python registrations no longer appear in the inventory; the gateway still owns them.

@@ -80,6 +80,11 @@
  handle @native_code_content_put {
   reverse_proxy lumen-proxy-api:8090
  }
+ # code-content: account UI preferences and the extension inventory (new native owner, not yet in the release gateway).
+ @native_code_content_account path /api/sync-preferences /bridge/sync-preferences /api/engine/extensions
+ handle @native_code_content_account {
+  reverse_proxy lumen-proxy-api:8090
+ }
  @native_code_content_patch {
   method PATCH
   path_regexp native_code_content_patch ^(/api/documents/[^/]+|/api/note-collections)$

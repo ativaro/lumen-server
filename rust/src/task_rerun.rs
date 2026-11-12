@@ -8,7 +8,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, Request, State},
-    http::StatusCode,
+    http::{StatusCode, Uri},
     response::{IntoResponse, Response},
 };
 use serde::Deserialize;
@@ -110,6 +110,17 @@ pub(crate) async fn disable(
     tx.commit().await?;
     Ok(Json(result))
 }
+async fn begin(
+    db: &Database,
+    headers: &axum::http::HeaderMap,
+    bridge: bool,
+) -> Result<RequestTransaction, ApiError> {
+    if bridge {
+        Ok(db.begin_device(headers, "tasks").await?)
+    } else {
+        crate::task_create::begin(db, headers).await
+    }
+}
 fn conflict() -> ApiError {
     ApiError(
         StatusCode::CONFLICT,
@@ -136,12 +147,14 @@ pub(crate) async fn rerun(
     request: Request,
 ) -> Result<Response, ApiError> {
     crate::api::reject_retired_scope(request.uri())?;
+    // Paired project clients reach this through their project task route.
+    let bridge = request.uri().path().starts_with("/bridge/");
     let id = id.parse::<Uuid>().map_err(|_| invalid())?;
     let (headers, value, _slot) = crate::notes::input(
         &db,
         request,
         16 * 1024,
-        Some(crate::access::Scope::Area("tasks")),
+        (!bridge).then_some(crate::access::Scope::Area("tasks")),
         "tasks",
     )
     .await?;
@@ -149,7 +162,7 @@ pub(crate) async fn rerun(
     if input.revision < 1 {
         return Err(invalid());
     }
-    let mut tx = crate::task_create::begin(&db, &headers).await?;
+    let mut tx = begin(&db, &headers, bridge).await?;
     let mut before = current(&mut tx, id, false).await?;
     crate::task_library::check(&mut tx, id).await?;
     if sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM project_runs WHERE task_id=$1)")
@@ -158,8 +171,20 @@ pub(crate) async fn rerun(
         .await?
     {
         tx.commit().await?;
-        return crate::project_runs::repeat(&db, &headers, id, input.revision, input.request_id)
-            .await;
+        let uri = Uri::from_static(if bridge {
+            "/bridge/projects"
+        } else {
+            "/api/projects"
+        });
+        return crate::project_runs::repeat(
+            &db,
+            &headers,
+            &uri,
+            id,
+            input.revision,
+            input.request_id,
+        )
+        .await;
     }
     if let Some(model) = before["model"].as_str().map(str::to_owned) {
         tx.commit().await?;
@@ -169,7 +194,7 @@ pub(crate) async fn rerun(
                 "Dieses Servermodell ist nicht verfügbar.",
             ));
         }
-        tx = crate::task_create::begin(&db, &headers).await?;
+        tx = begin(&db, &headers, bridge).await?;
         crate::task_library::check(&mut tx, id).await?;
         let checked = current(&mut tx, id, false).await?;
         if before["model"] != checked["model"] {
