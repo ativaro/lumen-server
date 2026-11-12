@@ -1,9 +1,9 @@
-.device-workspace {
+.device-page {
   min-width: 0;
   --dw-panel: var(--surface);
   --dw-raised: var(--soft);
 }
-.device-workspace .page-title {
+.device-page .page-title {
   margin-bottom: 8px;
 }
 .dw-subtitle {
@@ -622,12 +622,12 @@
   }
 }
 @media (max-width: 760px) {
-  .device-workspace .page-title {
+  .device-page .page-title {
     align-items: flex-start;
     flex-direction: column;
     gap: 16px;
   }
-  .device-workspace .page-title h1 {
+  .device-page .page-title h1 {
     font-size: 28px;
   }
   .dw-subtitle {

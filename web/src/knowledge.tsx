@@ -219,7 +219,7 @@ export function Documents({
           {kind === "note" && collection && canEditCollection && <KnowledgePermissions key={(collectionDoc?.id ?? "personal") + collection}
             documentId={collectionDoc?.id} collection={collection} disabled={busy || dirty}
             changed={() => { setDoc(null); load(); }} />}
-      <Columns className="knowledge-workspace" data-lumen-notes-busy={kind === "note" && busy}>
+      <Columns className="knowledge-layout" data-lumen-notes-busy={kind === "note" && busy}>
         <nav
           id={kind === "note" ? "notes-navigation-pane" : undefined}
           className={"knowledge-navigation" + (collectionsOpen ? " is-open" : "")}

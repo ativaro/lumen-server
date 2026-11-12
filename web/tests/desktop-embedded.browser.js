@@ -86,12 +86,12 @@ async page => {
  for(const invalid of [undefined,'code']){
   scope=invalid;await page.goto(origin+'/?app=note&presentation=desktop');
   await page.getByRole('alert').filter({hasText:'Anmeldung erforderlich.'}).waitFor();
-  assert(await page.locator('.knowledge-workspace').count()===0,'Unscoped/wrong-app session opened Notes');
+  assert(await page.locator('.knowledge-layout').count()===0,'Unscoped/wrong-app session opened Notes');
  }
  scope='notes';await page.goto(origin+'/?app=note&presentation=desktop');
  await page.getByRole('heading',{name:'Lumen Notes',exact:true}).waitFor();
  scope='projects';await page.getByRole('alert').filter({hasText:'Anmeldung erforderlich.'}).waitFor();
- assert(await page.locator('.knowledge-workspace').count()===0,'Changed app binding retained Notes');
+ assert(await page.locator('.knowledge-layout').count()===0,'Changed app binding retained Notes');
  scope='compose';
  await page.goto(origin+'/?app=translate&presentation=desktop&task='+id+'&document='+id);
  await page.getByRole('heading',{name:'Lumen Compose',exact:true}).waitFor();

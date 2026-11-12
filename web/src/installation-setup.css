@@ -17,7 +17,7 @@
 .installation-setup button { min-height: 44px; }
 .installation-setup .text-button, .installation-auth .text-button { color: var(--accent); }
 .installation-setup [role=alert] { color: var(--danger); background: var(--surface); border-color: var(--danger); }
-.installation-setup .device-workspace > .page-title > div:first-child, .installation-setup .dw-subtitle { display: none; }
+.installation-setup .device-page > .page-title > div:first-child, .installation-setup .dw-subtitle { display: none; }
 .installation-error { border: 1px solid var(--line); padding: 16px; border-radius: var(--radius); margin-bottom: 16px; }
 .auth.installation-auth { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); }
 .installation-auth .auth-story { background: var(--surface); color: var(--text); padding: 64px; }

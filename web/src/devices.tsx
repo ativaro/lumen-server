@@ -391,7 +391,7 @@ export function Devices({
     </div>
   );
   return (
-    <div className="device-workspace">
+    <div className="device-page">
       <PageTitle eyebrow={tr("DEINE VERBINDUNGEN")} title={tr("Deine Geräte.")}>
         <div className="inline-actions">
           <button className="secondary" onClick={() => setModal("fleet")}>
