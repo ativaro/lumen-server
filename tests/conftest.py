@@ -72,6 +72,12 @@ def _python_mail_reader():
 
 
 PYTHON_MAIL = _python_mail_reader()
+# The native owner admits these reader paths for the Inbox app; the test-only Python reader mirrors that.
+PYTHON_MAIL_APP_ROUTES = {
+    "GET": {"/api/inbox/accounts/{identity}/" + path for path in (
+        "messages", "search", "folders", "messages/{uid}", "messages/{uid}/attachments/{part}")},
+    "POST": {"/api/inbox/messages/{identity}/attachments/{part}/copy"},
+}
 NATIVE_SCENARIO_ENV = ("LUMEN_SERVICE_KEY_FILE", "LUMEN_TEST_OAUTH_PROVIDER", "LUMEN_INBOX_MICROSOFT_TENANT", *(
     "LUMEN_INBOX_%s_CLIENT_%s" % (name, part) for name in ("GOOGLE", "MICROSOFT") for part in ("ID", "SECRET")))
 
@@ -117,6 +123,9 @@ def native_presence_routes(monkeypatch, request):
             and method.upper() != "OPTIONS"
         )
         if native_path and python_mail.fullmatch(path) and transport() != faked:
+            from server import inbox_routes
+            monkeypatch.setattr(inbox_routes, "ROUTES", {method: inbox_routes.ROUTES.get(method, set()) | paths
+                                                         for method, paths in PYTHON_MAIL_APP_ROUTES.items()})
             reader = TestClient(PYTHON_MAIL, base_url=str(client.base_url))
             reader.cookies = client.cookies
             reader.headers.update(client.headers)

@@ -1,7 +1,5 @@
 """Reviewed native-app routes; new server endpoints are never granted implicitly."""
 
-from .inbox_routes import ROUTES as inbox_routes
-
 ROUTES: dict[tuple[str, str], tuple[str, ...]] = {}
 
 
@@ -106,9 +104,6 @@ permit('photos', 'PUT', '/api/photos/albums/{identity}/items', '/api/photos/lock
        '/api/photos/{identity}/labels')
 permit('photos', 'DELETE', '/api/photos/albums/{identity}')
 
-for inbox_method, inbox_paths in inbox_routes.items():
-    # Shared task URLs check the task's actual source in read_result/guard.
-    permit("inbox", inbox_method, *sorted(path for path in inbox_paths if not path.startswith('/api/tasks/')))
 permit('household', 'GET', '/api/household')
 permit('household', 'PUT', '/api/household/{identity}')
 permit('backup', 'GET', '/api/backups/catalogue', '/api/backups/overview', '/api/backups/devices', '/api/backups/{device}/usage',
