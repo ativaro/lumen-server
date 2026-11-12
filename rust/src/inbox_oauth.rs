@@ -228,15 +228,7 @@ pub(crate) async fn launch(
         .into_response())
 }
 
-async fn finish<F>(
-    db: &Database,
-    row: &Value,
-    query: &[(String, String)],
-    fetch: F,
-) -> Result<Value, ApiError>
-where
-    F: std::ops::AsyncFn(&str, Option<&Value>, &str) -> Result<Value, ApiError>,
-{
+async fn finish(db: &Database, row: &Value, query: &[(String, String)]) -> Result<Value, ApiError> {
     let get = |name: &str| {
         query
             .iter()
@@ -260,8 +252,8 @@ where
     }
     let purpose = cfg["purpose"].as_str().unwrap_or("mail");
     let body = json!({"grant_type":"authorization_code","code":code,"redirect_uri":callback(db,provider),"code_verifier":cfg["verifier"],"client_id":client,"client_secret":secret});
-    let value = fetch(provider, Some(&body), &tenant).await?;
-    let keys = fetch(provider, None, &tenant).await?;
+    let value = crate::mail_oauth::provider_json(provider, Some(&body), &tenant).await?;
+    let keys = crate::mail_oauth::provider_json(provider, None, &tenant).await?;
     let now = jiff::Timestamp::now().as_second();
     let (address, subject) = crate::inbox_identity::verify(
         provider,
@@ -299,24 +291,20 @@ pub(crate) async fn callback_return(
     let query = form_urlencoded::parse(query.as_bytes())
         .map(|(k, v)| (k.into_owned(), v.into_owned()))
         .collect::<Vec<_>>();
-    crate::telemetry::owned_request(async move {
-        Ok(callback_with(&db, &provider, &query, crate::mail_oauth::provider_json).await)
-    })
-    .await
-    .unwrap_or_else(|_| {
-        page("Anmeldung nicht abgeschlossen. Kehre zu Lumen Inbox zurück und starte sie erneut.")
-    })
+    crate::telemetry::owned_request(async move { Ok(callback_with(&db, &provider, &query).await) })
+        .await
+        .unwrap_or_else(|_| {
+            page(
+                "Anmeldung nicht abgeschlossen. Kehre zu Lumen Inbox zurück und starte sie erneut.",
+            )
+        })
 }
 
-async fn callback_with<F>(
+async fn callback_with(
     db: &Database,
     provider: &str,
     query: &[(String, String)],
-    fetch: F,
-) -> axum::response::Response
-where
-    F: std::ops::AsyncFn(&str, Option<&Value>, &str) -> Result<Value, ApiError>,
-{
+) -> axum::response::Response {
     use axum::response::IntoResponse;
     static RETURNS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
     let Ok(_slot) = RETURNS.try_acquire() else {
@@ -344,7 +332,7 @@ where
     let Some(id) = id else {
         return page(failure);
     };
-    match finish(db, &row, query, fetch).await {
+    match finish(db, &row, query).await {
         Ok(result) => {
             let Ok(cipher) = crate::service_config::encrypt(&result["credentials"]) else {
                 return page(failure);
@@ -498,88 +486,4 @@ pub(crate) async fn cancel(
     }
     tx.commit().await?;
     Ok(Json(json!({"ok":true})))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[tokio::test]
-    #[ignore = "The isolated signed-provider fixture supplies a temporary PostgreSQL database"]
-    async fn native_callback_contract() {
-        let path = std::env::var("LUMEN_RUST_TEST_FIXTURE").expect("isolated fixture required");
-        let fixture: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        let url = fixture["url"].as_str().unwrap();
-        let parsed = reqwest::Url::parse(url).unwrap();
-        assert_eq!(parsed.host_str(), Some("127.0.0.1"));
-        assert_eq!(parsed.port(), Some(18672));
-        let suffix = parsed
-            .path()
-            .strip_prefix("/lumen_acceptance_test_")
-            .filter(|v| v.len() == 12)
-            .or_else(|| {
-                parsed
-                    .path()
-                    .strip_prefix("/lumen_case_")
-                    .filter(|v| v.len() == 32)
-            })
-            .unwrap();
-        assert!(suffix.bytes().all(|b| b.is_ascii_hexdigit()));
-        let db = Database::connect(url, "http://testserver").await.unwrap();
-        let query = vec![
-            (
-                "state".to_owned(),
-                fixture["state"].as_str().unwrap().to_owned(),
-            ),
-            ("code".to_owned(), "synthetic-single-use-code".to_owned()),
-        ];
-        let calls = std::sync::atomic::AtomicUsize::new(0);
-        let result = callback_with(
-            &db,
-            fixture["provider"].as_str().unwrap(),
-            &query,
-            async |_, body, _| {
-                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                if let Some(body) = body {
-                    assert!(
-                        body["code"] == "synthetic-single-use-code"
-                            && body["client_secret"] == "synthetic-client-secret"
-                    );
-                    Ok(fixture["tokens"].clone())
-                } else {
-                    Ok(fixture["keys"].clone())
-                }
-            },
-        )
-        .await;
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
-        assert_eq!(
-            result.status(),
-            if fixture["valid"] == true {
-                StatusCode::SEE_OTHER
-            } else {
-                StatusCode::OK
-            }
-        );
-        if fixture["valid"] == true {
-            assert_eq!(
-                result.headers()["location"],
-                if fixture["app_return"] == true {
-                    "/api/inbox/oauth/returned"
-                } else {
-                    "/?app=inbox&area=accounts&oauth=review"
-                }
-            );
-        }
-        assert_eq!(result.headers()["cache-control"], "no-store");
-        let replay = callback_with(
-            &db,
-            fixture["provider"].as_str().unwrap(),
-            &query,
-            async |_, _, _| {
-                panic!("callback must not exchange twice");
-            },
-        )
-        .await;
-        assert_eq!(replay.status(), StatusCode::OK);
-    }
 }

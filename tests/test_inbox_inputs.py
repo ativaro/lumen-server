@@ -1,7 +1,4 @@
-from contextlib import contextmanager
-from io import BytesIO
 import pytest
-import os
 import tempfile
 from uuid import uuid4
 
@@ -9,7 +6,7 @@ from test_inbox_tasks import inbox_target as inbox_target
 from test_inbox import setup
 from test_auth import account
 from test_desktop_inbox import connect
-from server import files, inbox_messages
+from server import inbox_messages
 from server.db import connection
 
 
@@ -83,38 +80,6 @@ def test_drive_browse_and_private_attachment_preserve_bytes_origin_and_original(
     alien=foreign.post('/api/inbox/drafts',json={'id':str(uuid4()),'account_id':foreign_cfg['id']}).json()
     assert foreign.post('/api/inbox/drafts/'+alien['id']+'/drive-attachments/'+source['id'],json=body).status_code==404
     assert foreign.get('/api/inbox/drive').json()['items']==[]
-
-
-def test_drive_copy_rechecks_integrity_and_device_grants(inbox_target,monkeypatch,tmp_path):
-    owner,user,cfg=setup(monkeypatch,tmp_path)
-    source=drive_file(owner,user,inbox_target[0],name='proof.txt',data=b'exact')
-    draft=owner.post('/api/inbox/drafts',json={'id':str(uuid4()),'account_id':cfg['id']}).json()
-    _,denied=connect(owner,user,['inbox'])
-    assert denied.get('/api/inbox/drive').status_code==403
-    path='/api/inbox/drafts/'+draft['id']+'/drive-attachments/'+source['id']
-    payload=dict(operation_id=str(uuid4()),revision=1,file_revision=source['revision'])
-    assert denied.post(path,json=payload).status_code==403
-    device,client=connect(owner,user,['inbox','drive'])
-    assert client.get('/api/inbox/drive').status_code==200
-    @contextmanager
-    def altered(_):yield BytesIO(b'wrong')
-    with monkeypatch.context() as changed:
-        changed.setattr(files,'open_content',altered)
-        assert client.post(path,json=payload).status_code==409
-        assert owner.get('/api/inbox/drafts/'+draft['id']).json()['attachments']==[]
-    real_statvfs=os.statvfs
-    def small_system_temp(path):
-        current=real_statvfs(path)
-        if str(path)==tempfile.gettempdir():
-            values=list(current)
-            values[2]=256*1024**2//current.f_frsize
-            values[3]=values[4]=255*1024**2//current.f_frsize
-            return os.statvfs_result(values)
-        return current
-    monkeypatch.setattr(os,'statvfs',small_system_temp)
-    assert client.post(path,json=payload).status_code==200
-    owner.put('/api/devices/'+device['id']+'/permissions',json={'capabilities':['inbox']})
-    assert client.get('/api/inbox/drive').status_code==403
 
 
 def test_inbox_app_can_restore_and_suggest_without_drive(inbox_target,monkeypatch,tmp_path):

@@ -13,6 +13,11 @@ from test_rust_api import auth, rust_server as rust_server
 
 
 def prepared(request, monkeypatch, tmp_path, data=b"private attachment", name="Überblick.txt", inline=False):
+    import os
+    from pathlib import Path
+    if inline and not Path(os.environ.get("LUMEN_PHOTO_BIN", "/usr/local/bin/lumen-media")).is_file():
+        # inbox-calendar: the native upload validates inline images with the media helper.
+        pytest.skip("Inline image upload needs the lumen-media helper (LUMEN_PHOTO_BIN).")
     owner, user, cfg = setup(monkeypatch, tmp_path)
     draft = dict(
         id=str(uuid4()),

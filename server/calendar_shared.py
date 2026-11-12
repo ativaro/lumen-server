@@ -2,11 +2,10 @@
 
 from datetime import date, datetime, time, timezone, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-from typing import Annotated, Literal
+from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.encoders import jsonable_encoder
+from fastapi import Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from psycopg.types.json import Jsonb
 
@@ -15,32 +14,10 @@ from .calendar_recurrence import Recurrence, expanded, remap_exceptions
 from .db import connection
 from .inbox import task_lock, email_address
 
-router = APIRouter(prefix="/api/calendar/local")
 
 
-class CalendarBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    id: UUID
-    title: str = Field(min_length=1, max_length=100)
-
-    @field_validator("title")
-    @classmethod
-    def title_text(cls, text):
-        if not text.strip() or "\0" in text:
-            raise ValueError("Kalendername erforderlich.")
-        return text.strip()
 
 
-class CalendarEdit(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    revision: int = Field(ge=1)
-    title: str = Field(min_length=1, max_length=100)
-    archived: bool = False
-
-    @field_validator("title")
-    @classmethod
-    def title_text(cls, text):
-        return CalendarBody.title_text(text)
 
 
 class EventBody(BaseModel):
@@ -122,17 +99,8 @@ class EventBody(BaseModel):
         return self
 
 
-class ShareBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    email: str = Field(min_length=3, max_length=254)
-    role: Literal["reader", "editor"] = "reader"
-    revision: int = Field(ge=1)
 
 
-class ShareEdit(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    role: Literal["reader", "editor"]
-    revision: int = Field(ge=1)
 
 
 class Membership(BaseModel):
@@ -194,7 +162,6 @@ def timestamp(value):
     return value if isinstance(value, datetime) else datetime.combine(value, time(), timezone.utc)
 
 
-@router.get("")
 def calendars(include_archived: bool = False, user=Depends(current_user)):
     with connection(user["id"]) as db:
         task_lock(db, user)
@@ -227,35 +194,8 @@ def calendars(include_archived: bool = False, user=Depends(current_user)):
     ]
 
 
-@router.post("")
-def create(body: CalendarBody, user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        task_lock(db, user)
-        old = db.execute("SELECT * FROM inbox_calendars WHERE id=%s", (body.id,)).fetchone()
-        if old:
-            if old["owner_id"] != user["id"] or old["title"] != body.title or old["archived"]:
-                raise HTTPException(409, "Diese Kalenderkennung wird bereits verwendet.")
-            return dict(calendar_record(old), role="owner")
-        row = db.execute(
-            "INSERT INTO inbox_calendars(id,owner_id,title) VALUES(%s,%s,%s) ON CONFLICT DO NOTHING RETURNING *",
-            (body.id, user["id"], body.title),
-        ).fetchone()
-        if not row:
-            raise HTTPException(409, "Diese Kalenderkennung wird bereits verwendet.")
-        return dict(calendar_record(row), role="owner")
 
 
-@router.put("/{identity}")
-def edit(identity: UUID, body: CalendarEdit, user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        row = guard(db, identity, user, owner=True, allow_archived=True)
-        if row["revision"] != body.revision:
-            raise HTTPException(409, "Kalender inzwischen geändert. Bitte neu laden.")
-        result = db.execute(
-            "UPDATE inbox_calendars SET title=%s,archived=%s,revision=revision+1,updated=now() WHERE id=%s RETURNING *",
-            (body.title, body.archived, identity),
-        ).fetchone()
-        return calendar_record(result)
 
 
 def occurrences(row, user, start, end, window_timezone="UTC"):
@@ -289,9 +229,6 @@ def occurrences(row, user, start, end, window_timezone="UTC"):
     return sorted(result,key=lambda event:event['start'])
 
 
-@router.post("/{identity}/proposals")
-def propose_event(identity: UUID, body: EventBody, user=Depends(current_user)):
-    return prepare_event(identity,body,user)
 
 
 class EventChange(BaseModel):
@@ -301,70 +238,10 @@ class EventChange(BaseModel):
     whole_series: bool = False
 
 
-@router.post('/{identity}/events/{event_id}/proposals')
-def propose_change(identity: UUID,event_id: UUID,body: EventChange,user=Depends(current_user)):
-    if body.event.id!=event_id:
-        raise HTTPException(422,'Die Zielkennung stimmt nicht zum Termin.')
-    return prepare_event(identity,body.event,user,target=event_id,operation=body.request_id,whole_series=body.whole_series)
 
 
-def prepare_event(identity,body,user,*,target=None,operation=None,whole_series=False):
-    import hashlib
-    from .calendar import public_proposal
-    from .content import personal_owner
-
-    digest = hashlib.sha256((str(identity) + (str(target)+str(whole_series) if target else "") + body.model_dump_json()).encode()).hexdigest()
-    operation=operation or body.id
-    with connection(user["id"]) as db:
-        guard(db, identity, user, write=True)
-        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("calendar:" + str(user["id"]),))
-        old = db.execute("SELECT * FROM calendar_proposals WHERE id=%s", (operation,)).fetchone()
-        if old:
-            if old["request_hash"] != digest:
-                raise HTTPException(409, "Diese Vorschlagskennung wurde bereits anders verwendet.")
-            return public_proposal(old)
-        if (
-            db.execute(
-                "SELECT count(*) n FROM calendar_proposals WHERE created>now()-interval '1 day'"
-            ).fetchone()["n"]
-            >= 100
-        ):
-            raise HTTPException(429, "Maximal 100 Terminvorschläge pro Tag.")
-        before=None
-        if target:
-            current=db.execute("SELECT * FROM inbox_calendar_events WHERE id=%s AND calendar_id=%s FOR UPDATE",(target,identity)).fetchone()
-            if not current or current['payload'].get('_trashed'):
-                raise HTTPException(404,'Termin nicht gefunden.')
-            if current['revision']!=body.revision:
-                raise HTTPException(409,'Termin inzwischen geändert. Beide Fassungen bleiben erhalten.')
-            if current['payload'].get('_closed') or current['payload'].get('repeat','none')!='none' and not whole_series:
-                raise HTTPException(422,'Änderungen einer ganzen Serie ausdrücklich auswählen; einzelne Vorkommen in Inbox bearbeiten.')
-            before=jsonable_encoder(event_record(current,user))
-        if body.source_id:
-            from .inbox_messages import reference
-            reference(db, body.source_id, user)
-        payload=dict(before=before,after=body.model_dump(mode='json',exclude={'id','revision'}))
-        if target:
-            payload.update(target_id=str(target),expected_revision=body.revision)
-        row = db.execute(
-            """INSERT INTO calendar_proposals(id,user_id,data_owner,native_calendar_id,request_hash,payload)
-                          VALUES(%s,%s,%s,%s,%s,%s) RETURNING *""",
-            (
-                operation,
-                user["id"],
-                personal_owner(user),
-                identity,
-                digest,
-                Jsonb(payload),
-            ),
-        ).fetchone()
-        return public_proposal(row)
 
 
-@router.get("/{identity}/events")
-def events(identity: UUID, start: date, end: date, after: UUID | None = None, user=Depends(current_user), window_timezone: Annotated[str,Query(alias="timezone",max_length=100)]="UTC"):
-    with connection(user["id"]) as db:
-        return read_events(db, identity, start, end, after, user, window_timezone)
 
 
 def read_events(db, identity, start, end, after, user, window_timezone="UTC"):
@@ -444,7 +321,6 @@ def save_event(db, identity, body, user, update):
     return event_record(row, user)
 
 
-@router.get("/{identity}/events/{event_id}")
 def event_detail(identity: UUID, event_id: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
         guard(db, identity, user)
@@ -456,151 +332,28 @@ def event_detail(identity: UUID, event_id: UUID, user=Depends(current_user)):
         return event_record(row, user)
 
 
-@router.post("/{identity}/events")
-def create_event(identity: UUID, body: EventBody, user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        return save_event(db, identity, body, user, False)
 
 
-@router.put("/{identity}/events/{event_id}")
-def edit_event(identity: UUID, event_id: UUID, body: EventBody, user=Depends(current_user)):
-    if event_id != body.id:
-        raise HTTPException(400, "Die Terminkennung stimmt nicht überein.")
-    with connection(user["id"]) as db:
-        return save_event(db, identity, body, user, True)
 
 
-@router.delete("/{identity}/events/{event_id}")
-def remove_event(identity: UUID, event_id: UUID, revision: int = Query(ge=1), user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        guard(db, identity, user, write=True)
-        row=db.execute('SELECT * FROM inbox_calendar_events WHERE id=%s AND calendar_id=%s FOR UPDATE',(event_id,identity)).fetchone()
-        if row and row['payload'].get('_trashed') and row['payload'].get('_trashed_from')==revision and row['revision']==revision+1:
-            return event_record(row,user)
-        if not row or row['revision']!=revision or row['payload'].get('_trashed'):
-            raise HTTPException(409, "Termin inzwischen geändert. Bitte neu laden.")
-        row=db.execute('UPDATE inbox_calendar_events SET payload=payload||%s,revision=revision+1,updated=now() WHERE id=%s RETURNING *',(Jsonb({'_trashed':True,'_trashed_from':revision}),event_id)).fetchone()
-        return event_record(row,user)
 
 
-class EventRevision(BaseModel):
-    model_config=ConfigDict(extra='forbid')
-    revision:int=Field(ge=1)
 
 
-@router.get('/{identity}/trash')
-def trash(identity:UUID,after:UUID|None=None,user=Depends(current_user)):
-    with connection(user['id']) as db:
-        guard(db,identity,user,write=True)
-        rows=db.execute("""SELECT * FROM inbox_calendar_events WHERE calendar_id=%s AND
-            (payload->>'_trashed'='true' OR EXISTS(SELECT 1 FROM jsonb_each(coalesce(payload->'_exceptions','{}'::jsonb)) e WHERE e.value->>'cancelled'='true'))
-            AND (%s::uuid IS NULL OR id>%s) ORDER BY id LIMIT 21""",(identity,after,after)).fetchall()
-        items=[]
-        for row in rows[:20]:
-            if row['payload'].get('_trashed'):
-                items.append(event_record(row,user))
-            else:
-                for key,value in row['payload'].get('_exceptions',{}).items():
-                    if value.get('cancelled'):
-                        event=value.get('event',{})
-                        items.append(dict(id=row['id'],calendar_id=identity,revision=row['revision'],occurrence_key=key,title=event.get('title',row['payload']['title']),start=event.get('start',key),end=event.get('end'),repeat='none'))
-        return dict(items=items,next=rows[19]['id'] if len(rows)>20 else None)
 
 
-@router.post('/{identity}/events/{event_id}/restore')
-def restore_event(identity:UUID,event_id:UUID,body:EventRevision,user=Depends(current_user)):
-    with connection(user['id']) as db:
-        guard(db,identity,user,write=True)
-        row=db.execute('SELECT * FROM inbox_calendar_events WHERE id=%s AND calendar_id=%s FOR UPDATE',(event_id,identity)).fetchone()
-        if row and not row['payload'].get('_trashed') and row['payload'].get('_restored_from')==body.revision and row['revision']==body.revision+1:
-            return event_record(row,user)
-        if not row or row['revision']!=body.revision or not row['payload'].get('_trashed'):
-            raise HTTPException(409,'Papierkorb inzwischen geändert. Bitte neu laden.')
-        row=db.execute("UPDATE inbox_calendar_events SET payload=(payload-'_trashed'-'_trashed_from')||%s,revision=revision+1,updated=now() WHERE id=%s RETURNING *",(Jsonb({'_restored_from':body.revision}),event_id)).fetchone()
-        return event_record(row,user)
 
 
-def share_record(row):
-    return {k: row[k] for k in ("id", "recipient_id", "role", "state", "revision")}
 
 
-@router.get("/{identity}/shares")
-def shares(identity: UUID, user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        guard(db, identity, user, owner=True)
-        rows = db.execute(
-            "SELECT * FROM inbox_calendar_members WHERE calendar_id=%s ORDER BY created,id", (identity,)
-        ).fetchall()
-    with connection() as lookup:
-        people = {
-            r["id"]: dict(r)
-            for r in lookup.execute(
-                "SELECT id,name,email FROM users WHERE id=ANY(%s::uuid[])",
-                ([r["recipient_id"] for r in rows],),
-            ).fetchall()
-        }
-    return [dict(share_record(r), person=people.get(r["recipient_id"])) for r in rows]
 
 
-@router.post("/{identity}/shares")
-def invite(identity: UUID, body: ShareBody, user=Depends(current_user)):
-    from uuid import uuid4
-
-    email_address(body.email)
-    with connection(user["id"]) as db:
-        row = guard(db, identity, user, owner=True)
-        if row["revision"] != body.revision:
-            raise HTTPException(409, "Kalender inzwischen geändert. Bitte neu laden.")
-        with connection() as lookup:
-            person = lookup.execute(
-                "SELECT id FROM users WHERE lower(email)=%s AND active", (body.email.strip().lower(),)
-            ).fetchone()
-        if not person or person["id"] == user["id"]:
-            raise HTTPException(400, "Aktives anderes Lumen-Konto auf diesem Server erforderlich.")
-        old = db.execute(
-            "SELECT * FROM inbox_calendar_members WHERE calendar_id=%s AND recipient_id=%s",
-            (identity, person["id"]),
-        ).fetchone()
-        if old:
-            if old["role"] != body.role:
-                raise HTTPException(
-                    409, "Diese Person wurde bereits eingeladen. Bearbeite die bestehende Freigabe."
-                )
-            return share_record(old)
-        result = db.execute(
-            "INSERT INTO inbox_calendar_members(id,calendar_id,recipient_id,role) VALUES(%s,%s,%s,%s) RETURNING *",
-            (uuid4(), identity, person["id"], body.role),
-        ).fetchone()
-        return share_record(result)
 
 
-@router.put("/{identity}/shares/{grant_id}")
-def edit_share(identity: UUID, grant_id: UUID, body: ShareEdit, user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        guard(db, identity, user, owner=True)
-        row = db.execute(
-            """UPDATE inbox_calendar_members SET role=%s,revision=revision+1,updated=now()
-               WHERE id=%s AND calendar_id=%s AND revision=%s RETURNING *""",
-            (body.role, grant_id, identity, body.revision),
-        ).fetchone()
-        if not row:
-            raise HTTPException(409, "Freigabe inzwischen geändert. Bitte neu laden.")
-        return share_record(row)
 
 
-@router.delete("/{identity}/shares/{grant_id}")
-def remove_share(identity: UUID, grant_id: UUID, revision: int = Query(ge=1), user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        guard(db, identity, user, owner=True)
-        if not db.execute(
-            "DELETE FROM inbox_calendar_members WHERE calendar_id=%s AND id=%s AND revision=%s RETURNING id",
-            (identity, grant_id, revision),
-        ).fetchone():
-            raise HTTPException(409, "Freigabe inzwischen geändert. Bitte neu laden.")
-    return {"ok": True}
 
 
-@router.post("/{identity}/membership")
 def membership(identity: UUID, body: Membership, user=Depends(current_user)):
     with connection(user["id"]) as db:
         guard(db, identity, user, membership=True)

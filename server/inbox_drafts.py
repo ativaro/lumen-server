@@ -1,14 +1,13 @@
 """Editable private drafts; explicit approval always binds the displayed revision."""
 
-from datetime import datetime, timedelta, timezone
 from contextlib import nullcontext
 from email.utils import getaddresses
 from typing import Literal
 from uuid import UUID, uuid4
 import re
 
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
+from fastapi import Depends, HTTPException
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 from psycopg.types.json import Jsonb
 
 from .auth import current_user
@@ -16,8 +15,6 @@ from .db import connection
 from .inbox import email_address, owned, task_lock
 from .inbox_messages import reference
 
-router = APIRouter(prefix="/api/inbox")
-DETAIL_FIELDS = ("cc", "bcc", "source_id", "in_reply_to", "references", "sender_name")
 MESSAGE_ID = re.compile(r"<[^\s<>\x00-\x1f]{1,900}>")
 
 
@@ -74,22 +71,8 @@ class Draft(BaseModel):
         return self
 
 
-class Approval(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    revision: int = Field(ge=1)
-    send_at: datetime | None = None
-
-    @field_validator("send_at")
-    @classmethod
-    def aware(cls, value):
-        if value is not None and value.tzinfo is None:
-            raise ValueError("Zeitzone erforderlich.")
-        return value
 
 
-class Revision(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    revision: int = Field(ge=1)
 
 
 def public(row, include_body=True):
@@ -242,89 +225,20 @@ def save(body, user, update=False, *, calendar=None, transaction=None):
         return public(row)
 
 
-@router.post("/drafts")
 def draft(body: Draft, user=Depends(current_user)):
     return save(body, user)
 
 
-@router.put("/drafts/{identity}")
-def edit(identity: UUID, body: Draft, user=Depends(current_user)):
-    if identity != body.id:
-        raise HTTPException(400, "Entwurfskennung stimmt nicht überein.")
-    return save(body, user, True)
 
 
-@router.get("/drafts")
-def drafts(before: UUID | None = None, user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        task_lock(db, user)
-        db.execute("""UPDATE mail_drafts SET state='uncertain',detail='Versand unklar. Im Postfach prüfen.'
-                      WHERE state='sending' AND started<now()-interval '2 minutes'""")
-        cursor = None
-        if before:
-            cursor = db.execute("SELECT created,id FROM mail_drafts WHERE id=%s", (before,)).fetchone()
-            if not cursor:
-                raise HTTPException(404, "Entwurfsseite nicht gefunden.")
-        rows = db.execute(
-            """SELECT * FROM mail_drafts WHERE (%s::uuid IS NULL OR (created,id)<(%s,%s))
-                         ORDER BY created DESC,id DESC LIMIT 100""",
-            (before, cursor["created"] if cursor else None, before),
-        ).fetchall()
-        return [public(r, include_body=False) for r in rows]
 
 
-@router.get("/drafts/{identity}")
-def draft_details(identity: UUID, user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        task_lock(db, user)
-        row = db.execute("SELECT * FROM mail_drafts WHERE id=%s", (identity,)).fetchone()
-        if not row:
-            raise HTTPException(404, "Entwurf nicht gefunden.")
-        return public(row)
 
 
-@router.post("/drafts/{identity}/decline")
-def decline(identity: UUID, body: Revision, user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        task_lock(db, user)
-        row = record(db, identity)
-        if row["revision"] != body.revision or row["state"] != "pending":
-            raise HTTPException(409, "Dieser Entwurf ist nicht mehr offen. Bitte neu laden.")
-        row = db.execute(
-            """UPDATE mail_drafts SET state='declined',revision=revision+1,
-                          approved_revision=NULL WHERE id=%s RETURNING *""",
-            (identity,),
-        ).fetchone()
-        return public(row)
 
 
-@router.post("/drafts/{identity}/restore")
-def restore(identity: UUID, body: Revision, user=Depends(current_user)):
-    with connection(user['id']) as db:
-        task_lock(db, user)
-        row = record(db, identity)
-        owned(db, row['account_id'], user)
-        if row['revision'] != body.revision or row['state'] != 'declined':
-            raise HTTPException(409, 'Dieser Entwurf ist nicht im Papierkorb oder wurde geändert.')
-        row = db.execute("""UPDATE mail_drafts SET state='pending',revision=revision+1,
-                            approved_revision=NULL,expires=now()+interval '24 hours'
-                            WHERE id=%s RETURNING *""", (identity,)).fetchone()
-        return public(row)
 
 
-@router.post("/drafts/{identity}/cancel")
-def cancel(identity: UUID, body: Revision, user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        task_lock(db, user)
-        row = record(db, identity)
-        if row["revision"] != body.revision or row["state"] not in ("scheduled", "queued"):
-            raise HTTPException(409, "Dieser Versand wurde inzwischen geändert oder bereits begonnen.")
-        row = db.execute(
-            """UPDATE mail_drafts SET state='pending',scheduled_at=NULL,
-                          approved_revision=NULL,revision=revision+1 WHERE id=%s RETURNING *""",
-            (identity,),
-        ).fetchone()
-        return public(row)
 
 
 def dispatch(identity, user, expected):
@@ -335,51 +249,8 @@ def dispatch(identity, user, expected):
                                   id=str(identity), revision=expected), mode="inbox-send")
 
 
-@router.post("/drafts/{identity}/approve")
-def approve(identity: UUID, body: Approval, user=Depends(current_user)):
-    if user.get("task_id"):
-        raise HTTPException(403, "Den Versand selbst in Inbox bestätigen.")
-    now = datetime.now(timezone.utc)
-    when = body.send_at or now + timedelta(seconds=8)
-    if body.send_at and not 5 <= (when - now).total_seconds() <= 366 * 86400:
-        raise HTTPException(422, "Versandzeit muss in der Zukunft und innerhalb eines Jahres liegen.")
-    with connection(user["id"]) as db:
-        task_lock(db, user)
-        row = record(db, identity)
-        account = owned(db, row["account_id"], user)
-        if row["revision"] != body.revision or row["state"] != "pending":
-            raise HTTPException(409, "Entwurf inzwischen geändert oder bereits freigegeben.")
-        if row["expires"] <= now:
-            raise HTTPException(409, "Entwurf abgelaufen. Zum erneuten Prüfen bearbeiten und speichern.")
-        if not row['details'].get('recipients_valid', True) or not row["recipients"] or not row["subject"].strip() or not (row["body"].strip() or row["details"].get("forwarded")):
-            raise HTTPException(422, "Empfänger, Betreff und Nachricht vor dem Senden ergänzen.")
-        from .inbox_attachments import selected
-
-        selected(db, row)
-        from .calendar_invitations import check_draft
-        check_draft(db,row,user)
-        device_revision = None
-        if user.get("device_id"):
-            device_revision = db.execute(
-                "SELECT lumen_inbox_analysis_device(%s,NULL) AS revision", (user["device_id"],)
-            ).fetchone()["revision"]
-        row = db.execute(
-            """UPDATE mail_drafts SET state=%s,scheduled_at=%s,revision=revision+1,
-             approved_revision=revision+1,account_revision=%s,approved_device=%s,approved_device_revision=%s
-             WHERE id=%s RETURNING *""",
-            (
-                "scheduled" if body.send_at else "queued",
-                when,
-                account["revision"],
-                user.get("device_id"),
-                device_revision,
-                identity,
-            ),
-        ).fetchone()
-        return public(row)
 
 
-@router.get("/messages/{identity}/compose")
 def compose(identity: UUID, mode: Literal["reply", "reply_all", "forward"], user=Depends(current_user)):
     from .inbox_messages import message
 

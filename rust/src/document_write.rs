@@ -479,18 +479,28 @@ pub(crate) async fn delete(
     let mut tx = db
         .begin(&headers, &Method::DELETE, Scope::Area(area))
         .await?;
-    let (owner, _) = row(&mut tx, id, true).await?;
-    lock(&mut tx, &owner).await?;
-    let (current_owner, old) = row(&mut tx, id, true).await?;
+    delete_in(&mut tx, id, revision).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"ok":true})))
+}
+
+/// Soft-deletes one document at its expected revision inside the caller's transaction.
+pub(crate) async fn delete_in(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    revision: i64,
+) -> Result<(), ApiError> {
+    let (owner, _) = row(tx, id, true).await?;
+    lock(tx, &owner).await?;
+    let (current_owner, old) = row(tx, id, true).await?;
     if current_owner != owner {
         return Err(ApiError(StatusCode::CONFLICT, "Inzwischen geändert."));
     }
     let row:SqlJson<Value>=sqlx::query_scalar("UPDATE documents SET deleted=true,body=CASE WHEN kind='note' THEN body ELSE '' END,title=CASE WHEN kind='note' THEN title ELSE '' END,memory_meta=CASE WHEN kind='memory' THEN '{}'::jsonb ELSE memory_meta END,revision=revision+1,updated=now() WHERE id=$1 AND revision=$2 AND NOT deleted AND data_owner=$3::text::lumen_data_owner RETURNING to_jsonb(documents)")
         .bind(id).bind(revision).bind(owner.sql()).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::CONFLICT,"Inzwischen geändert."))?;
     if old["kind"] == "memory" {
-        crate::memory_lifecycle::forget(&mut tx, &owner, &old).await?;
+        crate::memory_lifecycle::forget(tx, &owner, &old).await?;
     }
-    crate::notes::document_event(&mut tx, &owner, "document.deleted", &row.0).await?;
-    tx.commit().await?;
-    Ok(Json(json!({"ok":true})))
+    crate::notes::document_event(tx, &owner, "document.deleted", &row.0).await?;
+    Ok(())
 }

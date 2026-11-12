@@ -1,11 +1,11 @@
 """Native external calendar reads against the existing real TLS DAV peer."""
 from uuid import uuid4
 import pytest
-from server import inbox
 from server.db import connection
 from test_auth import account as new_account
 from test_calendar import dav_server as dav_server
 from test_rust_api import rust_server as rust_server,auth
+from test_inbox import allowed_target
 
 
 @pytest.fixture(autouse=True)
@@ -19,8 +19,7 @@ def calendar_account(dav_server,monkeypatch,tmp_path):
     owner,user=new_account()
     with connection() as db:
         db.execute('UPDATE users SET admin=true WHERE id=%s',(user['id'],))
-    monkeypatch.setattr(inbox,'resolve',lambda _:dav_server['target']['host'])
-    target=owner.post('/api/inbox/targets',json={**dav_server['target'],'protocol':'caldav'})
+    target=allowed_target({**dav_server['target'],'protocol':'caldav'})
     target.raise_for_status()
     body={'id':str(uuid4()),'title':'DAV sample','target_id':target.json()['id'],**dav_server['cfg'],'store_credentials':True}
     response=owner.post('/api/calendar/accounts',json=body);response.raise_for_status()

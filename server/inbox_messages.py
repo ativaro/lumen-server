@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID, uuid5
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from psycopg.types.json import Jsonb
 
@@ -12,7 +12,6 @@ from .auth import current_user
 from .db import connection
 from .inbox import owned, read_mail, task_lock
 
-router = APIRouter(prefix="/api/inbox")
 
 
 def metadata(row):
@@ -136,20 +135,14 @@ class OrganizationEdit(BaseModel):
         return value
 
 
-@router.get("/messages/{identity}/reference")
-def message_reference(identity: UUID, user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        return metadata(reference(db, identity, user))
 
 
-@router.get("/messages/{identity}")
 def message(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
         row = reference(db, identity, user)
     return read_mail(row["account_id"], user, uid=row["uid"], validity=row["validity"], folder=row["folder"])
 
 
-@router.patch("/messages/{identity}")
 def organize(identity: UUID, body: OrganizationEdit, user=Depends(current_user)):
     fields = body.model_fields_set - {"revision"}
     if not fields or any(getattr(body, key) is None for key in fields & {"favorite", "wait_for_reply","labels"}):
@@ -170,7 +163,6 @@ def organize(identity: UUID, body: OrganizationEdit, user=Depends(current_user))
         return metadata(changed)
 
 
-@router.get("/organized")
 def organized(
     view: Literal["favorites", "later", "waiting","label"], after: UUID | None = None,label: str | None = Query(default=None,max_length=100), user=Depends(current_user)
 ):
@@ -197,56 +189,8 @@ def organized(
         )
 
 
-@router.get("/messages/{identity}/images/{index}")
-def external_image(identity: UUID, index: int, user=Depends(current_user)):
-    from urllib.parse import urljoin, urlsplit
-    from fastapi.responses import Response
-    from .web_reader import normalize, public_address
-    from .service_access import https_request
-
-    with connection(user["id"]) as db:
-        row = reference(db, identity, user)
-        images = row["metadata"].get("external_images", [])
-        if not 0 <= index < len(images):
-            raise HTTPException(404, "Externes Bild nicht gefunden.")
-        address = normalize(images[index]["src"])
-    try:
-        for hop in range(4):
-            parsed = urlsplit(address)
-            status, headers, payload = https_request(
-                parsed,
-                "GET",
-                parsed.path + ("?" + parsed.query if parsed.query else ""),
-                "",
-                {"Accept": "image/avif,image/webp,image/png,image/jpeg,image/gif", "Accept-Encoding": "identity"},
-                limit=8 * 1024**2,
-                resolve_address=public_address,
-                allow_redirects=True,
-            )
-            if status not in (301, 302, 303, 307, 308):
-                break
-            if hop == 3 or not headers.get("location"):
-                raise ValueError("Invalid image redirect")
-            address = normalize(urljoin(address, headers["location"]))
-        kind = headers.get("content-type", "").split(";")[0].lower()
-        if status != 200 or kind not in ("image/png", "image/jpeg", "image/webp", "image/gif", "image/avif"):
-            raise ValueError("No supported image")
-    except Exception:
-        raise HTTPException(502, "Dieses externe Bild konnte nicht sicher geladen werden.") from None
-    with connection(user["id"]) as db:
-        reference(db, identity, user)
-    return Response(
-        payload,
-        media_type=kind,
-        headers={
-            "Cache-Control": "no-store",
-            "X-Content-Type-Options": "nosniff",
-            "Content-Security-Policy": "default-src 'none'; sandbox",
-        },
-    )
 
 
-@router.get("/messages/{identity}/thread")
 def thread(identity: UUID, user=Depends(current_user)):
     """RFC 5322 links within one permitted account; never merge by subject."""
     with connection(user["id"]) as db:
@@ -308,7 +252,6 @@ def thread(identity: UUID, user=Depends(current_user)):
         return dict(items=items, truncated=len(rows) > 100, coverage="complete" if sync_public(state,db)["complete"] else "known_headers")
 
 
-@router.get('/labels')
 def labels(account:UUID|None=None,user=Depends(current_user)):
     with connection(user['id']) as db:
         task_lock(db,user)

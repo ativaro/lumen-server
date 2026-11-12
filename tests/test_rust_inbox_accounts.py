@@ -70,32 +70,6 @@ def test_sync_status_and_request_match_existing_contract_without_provider_access
     assert native.post(path, headers={**auth(owner), 'X-Lumen-CSRF': 'wrong'}).status_code == 403
 
 
-def test_sync_uid_reset_and_deleted_messages_match_exact_status(request, mailbox):
-    from server.inbox_sync import tick
-    owner, user, config, messages, versions, _ = mailbox
-    native = request.getfixturevalue('rust_server')
-    path = '/api/inbox/accounts/' + config['id'] + '/sync'
-    native.post(path, headers=auth(owner)).raise_for_status()
-    for _ in range(4):
-        tick(config['id'], user)
-    expected = owner.get(path).json()
-    assert expected['complete'] and len(expected['messages']) == 30
-    assert native.get(path, headers=auth(owner)).json() == expected
-    selected = expected['messages'][0]['reference_id']
-    messages['INBOX'].remove(35)
-    native.post(path, headers=auth(owner)).raise_for_status()
-    tick(config['id'], user)
-    tick(config['id'], user)
-    query = {'visible': selected}
-    assert selected in owner.get(path, params=query).json()['gone']
-    assert native.get(path, params=query, headers=auth(owner)).json() == owner.get(path, params=query).json()
-    versions['INBOX'] = '2'
-    native.post(path, headers=auth(owner)).raise_for_status()
-    tick(config['id'], user)
-    tick(config['id'], user)
-    assert native.get(path, params=query, headers=auth(owner)).json() == owner.get(path, params=query).json()
-
-
 def test_account_settings_require_current_desktop_grant(request, monkeypatch, tmp_path):
     from test_desktop_inbox import connect
     owner, user, config, native = prepared(request, monkeypatch, tmp_path)

@@ -14,6 +14,7 @@ from test_auth import account
 from test_code_block_v3 import node,plan
 from test_code_runtime_v3 import entry,start,advance
 from code_fixtures import credential
+from test_inbox import allowed_target
 
 pytestmark=pytest.mark.usefixtures('isolated_database')
 
@@ -22,8 +23,7 @@ def calendar_case(monkeypatch,tmp_path):
     monkeypatch.setenv('LUMEN_SERVICE_KEY_FILE',str(tmp_path/'calendar-key'))
     client,user=account()
     with connection() as db:db.execute('UPDATE users SET admin=true WHERE id=%s',(user['id'],))
-    monkeypatch.setattr(inbox,'resolve',lambda _: '192.0.2.1')
-    target=client.post('/api/inbox/targets',json=dict(host=uuid4().hex+'.test',port=443,protocol='caldav')).json()
+    target=allowed_target(dict(host=uuid4().hex+'.test',port=443,protocol='caldav')).json()
     identity=str(uuid4())
     created=client.post('/api/calendar/accounts',json=dict(id=identity,title='Selected calendar',target_id=target['id'],path='/dav',username='fixture',password='synthetic-calendar-only',store_credentials=True))
     assert created.status_code==200,created.text

@@ -1,6 +1,7 @@
 from uuid import uuid4
 from server.db import connection
 from test_auth import account
+from test_inbox import allowed_target
 
 
 def test_contacts_are_private_versioned_and_searchable():
@@ -51,19 +52,16 @@ def test_preferences_do_not_enable_background_actions_implicitly():
 
 
 def test_mail_reference_survives_refresh_and_remains_private(monkeypatch, tmp_path):
-    from server import inbox, mail_transport
+    from server import mail_transport
 
     monkeypatch.setenv("LUMEN_SERVICE_KEY_FILE", str(tmp_path / "service-key"))
     owner, user = account()
     other, _ = account()
     with connection() as db:
         db.execute("UPDATE users SET admin=true WHERE id=%s", (user["id"],))
-    monkeypatch.setattr(inbox, "resolve", lambda _: "192.0.2.1")
     targets = []
     for protocol, port in (("imap", 993), ("smtp", 465)):
-        target = owner.post(
-            "/api/inbox/targets",
-            json=dict(host=uuid4().hex + ".invalid", port=port, protocol=protocol, tls="ssl"),
+        target = allowed_target(dict(host=uuid4().hex + ".invalid", port=port, protocol=protocol, tls="ssl"),
         )
         assert target.status_code == 200, target.text
         targets.append(target.json()["id"])
@@ -108,61 +106,6 @@ def test_mail_reference_survives_refresh_and_remains_private(monkeypatch, tmp_pa
     assert other.patch("/api/inbox/messages/" + ref, json=dict(revision=1, favorite=False)).status_code == 404
     assert other.get("/api/inbox/messages/" + ref).status_code == 404
     assert owner.patch("/api/inbox/messages/" + ref, json=dict(revision=1, favorite=False)).status_code == 409
-
-
-def test_external_images_use_the_existing_public_dns_transport_and_current_account(monkeypatch, tmp_path):
-    from server import mail_transport, service_access, web_reader
-    from test_inbox import setup
-
-    owner, user, cfg = setup(monkeypatch, tmp_path)
-    monkeypatch.setattr(
-        mail_transport,
-        "inbox",
-        lambda *a: dict(
-            uid=88,
-            validity="1",
-            folder="INBOX",
-            subject="Images",
-            sender="Sender",
-            to="Owner",
-            sent="",
-            body="Text",
-            external_images=[{"src": "https://images.example.test/a.png", "alt": "Picture"}],
-        ),
-    )
-    source = owner.get("/api/inbox/accounts/" + cfg["id"] + "/messages/88?validity=1").json()
-    calls = []
-
-    def request(parsed, method, path, body, headers, **kw):
-        assert kw["resolve_address"] is web_reader.public_address
-        assert "Authorization" not in headers and "Cookie" not in headers and method == "GET"
-        calls.append(path)
-        return 200, {"content-type": "image/png"}, b"synthetic image"
-
-    monkeypatch.setattr(service_access, "https_request", request)
-    path = "/api/inbox/messages/" + source["reference_id"] + "/images/0"
-    response = owner.get(path)
-    assert response.status_code == 200 and response.content == b"synthetic image" and calls == ["/a.png"]
-    redirects = []
-    def redirected(parsed, method, path, body, headers, **kw):
-        assert kw["allow_redirects"] and kw["resolve_address"] is web_reader.public_address
-        assert "Authorization" not in headers and "Cookie" not in headers
-        redirects.append(parsed.hostname)
-        return (302, {"location": "https://cdn.example.test/picture.avif"}, b"") if len(redirects) == 1 else (200, {"content-type": "image/avif"}, b"bounded raster")
-    monkeypatch.setattr(service_access, "https_request", redirected)
-    response = owner.get(path)
-    assert response.status_code == 200 and redirects == ["images.example.test", "cdn.example.test"]
-    assert response.headers["content-type"] == "image/avif"
-    unsafe_calls = []
-    def unsafe_redirect(*args, **kw):
-        unsafe_calls.append(1)
-        return 302, {"location": "http://127.0.0.1/private"}, b""
-    monkeypatch.setattr(service_access, "https_request", unsafe_redirect)
-    assert owner.get(path).status_code == 502 and len(unsafe_calls) == 1
-    foreign, _ = account()
-    assert foreign.get(path).status_code == 404
-    owner.delete("/api/inbox/accounts/" + cfg["id"])
-    assert owner.get(path).status_code == 404 and len(calls) == 1
 
 
 def test_templates_are_private_revisioned_bounded_and_do_not_enable_ai():

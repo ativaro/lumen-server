@@ -515,7 +515,7 @@ def test_stored_task_proxy_reuses_native_transport_and_oauth(peer, rust_server):
 
 
 @pytest.mark.parametrize('selection', ['text', 'note', 'note_event', 'tasks', 'changes', 'file', 'folder', 'inbox_tasks', 'conversation', 'project', 'service_event'])
-def test_native_code_child_keeps_saved_source_and_cursor(peer, rust_server, selection, inbox_target):
+def test_native_code_child_keeps_saved_source_and_cursor(inbox_target, peer, rust_server, selection):  # inbox-calendar: storage roots before the native owner starts
     from test_code_block_v3 import node, plan
     from test_code_runtime_v3 import entry, start, advance
     from test_code_content_api import project_tasks

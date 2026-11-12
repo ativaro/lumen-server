@@ -4,16 +4,14 @@ from typing import Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-from psycopg.types.json import Jsonb
 
 from .auth import current_user
 from .db import connection
 from .mail_search import MailSearch
-from .inbox import task_lock, email_address, owned
+from .inbox import task_lock, email_address
 
-router = APIRouter(prefix="/api/inbox")
 
 
 class Contact(BaseModel):
@@ -150,16 +148,12 @@ class Preferences(BaseModel):
         return value
 
 
-def private_lock(db, user):
-    task_lock(db, user)
-    db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("inbox-organize:" + str(user["id"]),))
 
 
 def contact_record(row):
     return {**{"trashed":False}, **row["payload"], "id":row["id"], "revision":row["revision"]}
 
 
-@router.get("/contacts")
 def contacts(search: str = Query(default="", max_length=300), after: UUID | None = None,
              user=Depends(current_user), favorite: bool = False, trash: bool = False):
     with connection(user["id"]) as db:
@@ -177,193 +171,24 @@ def contacts(search: str = Query(default="", max_length=300), after: UUID | None
         return dict(items=[contact_record(r) for r in rows[:200]],next=rows[199]['id'] if len(rows)>200 else None)
 
 
-@router.get("/contacts/{identity:uuid}")
-def contact(identity: UUID,user=Depends(current_user)):
-    with connection(user['id']) as db:
-        task_lock(db,user)
-        row=db.execute('SELECT * FROM inbox_contacts WHERE id=%s',(identity,)).fetchone()
-        if not row:raise HTTPException(404,'Kontakt nicht gefunden.')
-        return contact_record(row)
 
 
-@router.get("/recipients")
-def recipients(query: str = Query(default="", max_length=200), user=Depends(current_user)):
-    from email.utils import getaddresses
-    needle = query.strip().casefold()
-    pattern = "%" + needle.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-    from collections import Counter
-    with connection(user['id']) as db:
-        task_lock(db, user)
-        contacts=db.execute("SELECT payload FROM inbox_contacts WHERE NOT coalesce((payload->>'trashed')::boolean,false) AND concat_ws(' ',payload->>'name',payload->>'email') ILIKE %s ORDER BY (payload->>'favorite')::boolean DESC,updated DESC,id LIMIT 30",(pattern,)).fetchall()
-        contacts+=db.execute("""SELECT c.payload FROM inbox_provider_contacts c JOIN inbox_contact_sources s
-           ON s.account_id=c.account_id AND s.complete_id=c.scan_id JOIN mail_accounts a ON a.id=c.account_id AND NOT a.revoked
-           WHERE concat_ws(' ',c.payload->>'name',c.payload->>'email') ILIKE %s ORDER BY c.payload->>'name',c.id LIMIT 30""",(pattern,)).fetchall()
-        own={r['address'].casefold() for r in db.execute('SELECT address FROM mail_accounts WHERE NOT revoked').fetchall()}
-        recent=db.execute("""SELECT concat_ws(', ',m.metadata->>'sender',m.metadata->>'to',m.metadata->>'cc') addresses
-           FROM inbox_message_states m JOIN mail_accounts a ON a.id=m.account_id AND NOT a.revoked
-           WHERE concat_ws(' ',m.metadata->>'sender',m.metadata->>'to',m.metadata->>'cc') ILIKE %s
-           ORDER BY m.updated DESC,m.id LIMIT 200""",(pattern,)).fetchall()
-        sent=db.execute("""SELECT d.recipients,d.details->'cc' cc,d.details->'bcc' bcc FROM mail_drafts d JOIN mail_accounts a ON a.id=d.account_id AND NOT a.revoked
-           WHERE d.state='accepted' ORDER BY d.created DESC,d.id LIMIT 100""").fetchall()
-        prefs=db.execute('SELECT payload FROM inbox_preferences').fetchone()
-    usage=Counter()
-    recent_rank={}
-    known=[]
-    for index,row in enumerate(sent):
-        for name,email in getaddresses(row['recipients']+(row['cc'] or [])+(row['bcc'] or [])):
-            usage[email.casefold()]+=1
-            recent_rank.setdefault(email.casefold(),index)
-            known.append((name,email,'mail',False))
-    for index,row in enumerate(recent):
-        for name,email in getaddresses([row['addresses']]):
-            usage[email.casefold()]+=1
-            recent_rank.setdefault(email.casefold(),100+index)
-            known.append((name,email,'mail',False))
-    found={}
-    favorite=set()
-    for name,email,source,fav in [(r['payload']['name'],r['payload']['email'],'contact',r['payload'].get('favorite',False)) for r in contacts]+known:
-        try:
-            email_address(email)
-        except ValueError:
-            continue
-        key=email.casefold()
-        if key in found or key in own:
-            continue
-        name=' '.join(name.split())[:200]
-        if needle not in (name+' '+email).casefold():
-            continue
-        found[key]=dict(name=name,email=email,source=source)
-        if fav:
-            favorite.add(key)
-    rows=sorted(found.values(),key=lambda row:(row['email'].casefold() not in favorite,
-        not row['email'].casefold().startswith(needle),not row['name'].casefold().startswith(needle),
-        -usage[row['email'].casefold()],recent_rank.get(row['email'].casefold(),-1),row['name'].casefold()))
-    groups=[dict(name=group['name'],email='',emails=group['emails'],source='group') for group in (prefs['payload'].get('recipient_groups',[]) if prefs else []) if needle in group['name'].casefold()]
-    return (sorted(groups,key=lambda group:(not group['name'].casefold().startswith(needle),group['name'].casefold()))+rows)[:10]
 
 
-@router.post("/contacts")
-def create_contact(body: Contact, user=Depends(current_user)):
-    payload = body.model_dump(mode="json", exclude={"id", "revision"})
-    if not body.name or body.trashed:
-        raise HTTPException(422, "Kontaktname erforderlich; neue Kontakte gehören ins Adressbuch.")
-    with connection(user["id"]) as db:
-        private_lock(db, user)
-        old = db.execute("SELECT * FROM inbox_contacts WHERE id=%s", (body.id,)).fetchone()
-        if old:
-            if {"trashed":False,**old["payload"]} != payload:
-                raise HTTPException(409, "Diese Kontaktkennung wurde bereits verwendet.")
-            return contact_record(old)
-        row = db.execute(
-            "INSERT INTO inbox_contacts(id,owner_id,payload) VALUES(%s,%s,%s) ON CONFLICT DO NOTHING RETURNING *",
-            (body.id, user["id"], Jsonb(payload)),
-        ).fetchone()
-        if not row:
-            raise HTTPException(409, "Diese Kontaktkennung wurde bereits verwendet.")
-        return contact_record(row)
 
 
-@router.put("/contacts/{identity}")
-def edit_contact(identity: UUID, body: Contact, user=Depends(current_user)):
-    if identity != body.id or not body.name or body.revision < 1:
-        raise HTTPException(422, "Kontakt und Revision prüfen.")
-    with connection(user["id"]) as db:
-        private_lock(db, user)
-        old = db.execute("SELECT * FROM inbox_contacts WHERE id=%s", (identity,)).fetchone()
-        if not old:
-            raise HTTPException(404, "Kontakt nicht gefunden.")
-        if old["payload"].get("trashed") or body.trashed:
-            raise HTTPException(409,"Diesen Kontakt zuerst wiederherstellen.")
-        row = db.execute(
-            "UPDATE inbox_contacts SET payload=%s,revision=revision+1,updated=now() WHERE id=%s AND revision=%s RETURNING *",
-            (Jsonb(body.model_dump(mode="json", exclude={"id", "revision"})), identity, body.revision),
-        ).fetchone()
-        if not row:
-            raise HTTPException(409, "Kontakt inzwischen geändert. Bitte neu laden.")
-        return contact_record(row)
 
 
-class ContactRevision(BaseModel):
-    model_config=ConfigDict(extra='forbid')
-    revision:int=Field(ge=1)
 
 
-def archive_contact(identity,revision,user,trashed):
-    with connection(user['id']) as db:
-        private_lock(db,user)
-        old=db.execute('SELECT * FROM inbox_contacts WHERE id=%s FOR UPDATE',(identity,)).fetchone()
-        if not old:raise HTTPException(404,'Kontakt nicht gefunden.')
-        if old['revision']!=revision:raise HTTPException(409,'Kontakt inzwischen geändert. Bitte neu laden.')
-        if bool(old['payload'].get('trashed'))==trashed:return contact_record(old)
-        row=db.execute("UPDATE inbox_contacts SET payload=jsonb_set(payload,'{trashed}',%s),revision=revision+1,updated=now() WHERE id=%s RETURNING *",(Jsonb(trashed),identity)).fetchone()
-        return contact_record(row)
 
 
-@router.delete("/contacts/{identity}")
-def delete_contact(identity:UUID,revision:int=Query(ge=1),user=Depends(current_user)):
-    return archive_contact(identity,revision,user,True)
 
 
-@router.post("/contacts/{identity}/restore")
-def restore_contact(identity:UUID,body:ContactRevision,user=Depends(current_user)):
-    return archive_contact(identity,body.revision,user,False)
 
 
-@router.get("/preferences")
 def preferences(user=Depends(current_user)):
     with connection(user["id"]) as db:
         task_lock(db, user)
         row = db.execute("SELECT * FROM inbox_preferences WHERE owner_id=%s", (user["id"],)).fetchone()
         return Preferences(**(row["payload"] if row else {}), revision=row["revision"] if row else 0)
-
-
-@router.put("/preferences")
-def save_preferences(body: Preferences, user=Depends(current_user)):
-    payload = body.model_dump(mode="json", exclude={"revision"})
-    with connection(user["id"]) as db:
-        private_lock(db, user)
-        if body.default_account:
-            owned(db, body.default_account, user)
-        for saved in body.saved_searches:
-            owned(db,saved.account_id,user)
-        old = db.execute("SELECT * FROM inbox_preferences WHERE owner_id=%s", (user["id"],)).fetchone()
-        if (old["revision"] if old else 0) != body.revision:
-            raise HTTPException(409, "Einstellungen inzwischen geändert. Bitte neu laden.")
-        row = db.execute(
-            """INSERT INTO inbox_preferences(owner_id,payload) VALUES(%s,%s) ON CONFLICT(owner_id)
-               DO UPDATE SET payload=excluded.payload,revision=inbox_preferences.revision+1,updated=now() RETURNING *""",
-            (user["id"], Jsonb(payload)),
-        ).fetchone()
-        return Preferences(**row["payload"], revision=row["revision"])
-
-
-@router.get('/preferences/calendar')
-def calendar_preferences(user=Depends(current_user)):
-    value=preferences(user)
-    return {**value.calendar.model_dump(mode='json'),'week_start':value.week_start,'notify_calendar':value.notify_calendar}
-
-
-@router.patch('/preferences/calendar')
-def patch_calendar_preferences(body:CalendarPreferences,user=Depends(current_user)):
-    """Presentation only: exact fields merge without dropping other Inbox settings or granting access."""
-    with connection(user['id']) as db:
-        private_lock(db,user)
-        old=db.execute('SELECT payload FROM inbox_preferences WHERE owner_id=%s',(user['id'],)).fetchone()
-        payload=dict(old['payload']) if old else {}
-        current=CalendarPreferences.model_validate(payload.get('calendar',{})).model_dump(mode='json')
-        changes=body.model_dump(mode='json',exclude_unset=True)
-        for key,value in changes.items():
-            if key in ('colors','event_styles'):
-                current[key].update(value)
-                current[key]={identity:item for identity,item in current[key].items() if item is not None}
-            else:
-                current[key]=value
-        if len(current['event_styles'])>2000:
-            raise HTTPException(422,'Höchstens 2000 persönliche Termindarstellungen speichern.')
-        if len(current['colors'])>200:
-            raise HTTPException(422,'Höchstens 200 Kalenderfarben speichern.')
-        payload['calendar']=current
-        db.execute('''INSERT INTO inbox_preferences(owner_id,payload) VALUES(%s,%s)
-          ON CONFLICT(owner_id) DO UPDATE SET payload=excluded.payload,revision=inbox_preferences.revision+1,updated=now()''',
-          (user['id'],Jsonb(payload)))
-        return CalendarPreferences.model_validate(current)

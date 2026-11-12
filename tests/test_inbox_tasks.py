@@ -10,7 +10,6 @@ from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
-from server import storage
 from server.db import connection
 from server.engine import cipher
 from test_auth import account
@@ -123,23 +122,6 @@ def test_tasks_storage_outage_preserves_metadata_restore_and_no_fallback(inbox_t
     assert client.get(url+'/content').json()['body']==body['body']
 
 
-def test_tasks_ack_loss_retry_pins_original_target(inbox_target,monkeypatch):
-    target,_=inbox_target;client,user=account();body=draft();put=storage.Objects.put;once=[]
-    def lost(self,*args,**kwargs):
-        put(self,*args,**kwargs)
-        if not once:once.append(True);raise HTTPException(503,'Synthetic lost object acknowledgement')
-    monkeypatch.setattr(storage.Objects,'put',lost)
-    assert client.post('/api/inbox/tasks',json=body).status_code==503
-    with connection() as db:
-        row=db.execute('SELECT * FROM inbox_tasks').fetchone();assert row['state']=='pending'
-        db.execute("UPDATE storage_classes SET target_id='local-data' WHERE name='app_data'")
-    task=create(client,body);assert task['id']==str(row['id'])
-    assert client.get('/api/inbox/tasks/'+task['id']+'/content').json()['body']==body['body']
-    with connection() as db:
-        assert db.execute('SELECT count(*) n FROM inbox_tasks').fetchone()['n']==1
-        assert db.execute('SELECT target_id FROM storage_objects').fetchone()['target_id']==target
-
-
 def test_tasks_unconfigured_and_full_are_bounded(inbox_target):
     target,_=inbox_target;client,user=account()
     with connection() as db:db.execute("DELETE FROM storage_classes WHERE name='app_data'")
@@ -171,33 +153,6 @@ def test_tasks_row_quota_counts_trash_pending_and_receipts_atomically(inbox_targ
     changed=client.patch('/api/inbox/tasks/'+first['id'],json={'revision':1,'done':True,'trashed':True}).json()
     assert changed['trashed'] and create(client,body)['trashed']
     assert client.patch('/api/inbox/tasks/'+first['id'],json={'revision':2,'done':True,'trashed':False}).status_code==200
-
-
-def test_tasks_revoke_after_object_put_prevents_publication(inbox_target,monkeypatch):
-    client,user=account();body=draft();put=storage.Objects.put
-    def revoke(self,*args,**kwargs):
-        put(self,*args,**kwargs)
-        with connection() as db:db.execute('UPDATE users SET active=false WHERE id=%s',(user['id'],))
-    monkeypatch.setattr(storage.Objects,'put',revoke)
-    assert client.post('/api/inbox/tasks',json=body).status_code==403
-    with connection() as db:
-        assert db.execute('SELECT state FROM inbox_tasks').fetchone()['state']=='pending'
-        assert db.execute('SELECT count(*) n FROM storage_objects').fetchone()['n']==1
-    assert client.get('/api/inbox/tasks').status_code==401
-
-
-def test_tasks_device_scope_rechecked_on_old_principal(inbox_target):
-    from server.devices import token_user
-    from server.identity import digest
-    from server.inbox import InboxTaskCreate,create_inbox_task,inbox_tasks
-    client,user=account();identity=uuid4();token='owned-inbox-token-'+uuid4().hex
-    with connection() as db:
-        db.execute("INSERT INTO devices(id,user_id,name,token_hash,capabilities) VALUES(%s,%s,'Inbox fixture',%s,ARRAY['inbox'])",(identity,user['id'],digest(token)))
-    principal=token_user(token);task=create_inbox_task(InboxTaskCreate(**draft()),principal)
-    assert task['state']=='ready'
-    with connection() as db:db.execute("UPDATE devices SET capabilities=ARRAY['tasks','projects'] WHERE id=%s",(identity,))
-    with pytest.raises(HTTPException) as error:inbox_tasks(user=principal)
-    assert error.value.status_code==403
 
 
 def test_tasks_invalid_object_and_storage_policy_do_not_copy_body(inbox_target):

@@ -12,19 +12,31 @@ from test_auth import account
 SECRET = "synthetic-mail-secret-719"
 
 
+def allowed_target(body):
+    """Synthetic hosts do not resolve; the native admin allow-list route has its own DNS contract."""
+    import httpx
+    from fastapi.encoders import jsonable_encoder
+
+    with connection() as db:
+        row = db.execute(
+            "INSERT INTO mail_targets(id,host,port,protocol,tls) VALUES(%s,%s,%s,%s,%s) "
+            "ON CONFLICT(host,port,protocol,tls) DO UPDATE SET revoked=false RETURNING *",
+            (uuid4(), body["host"].lower().rstrip("."), body["port"], body["protocol"], body.get("tls", "ssl")),
+        ).fetchone()
+    return httpx.Response(200, json=jsonable_encoder(row), request=httpx.Request("POST", "http://testserver/api/inbox/targets"))
+
+
 def setup(monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_SERVICE_KEY_FILE", str(tmp_path / "key"))
+    from server.service_access import service_cipher
+
+    service_cipher()  # The native owner only reads an existing service key.
     owner, user = account()
     with connection() as db:
         db.execute("UPDATE users SET admin=true WHERE id=%s", (user["id"],))
-    monkeypatch.setattr(inbox, "resolve", lambda _: "192.0.2.1")
     target_ids = {}
     for protocol, port in [("imap", 993), ("smtp", 465)]:
-        response = owner.post(
-            "/api/inbox/targets", json=dict(host=uuid4().hex + ".mail.test", port=port, protocol=protocol)
-        )
-        assert response.status_code == 200, response.text
-        target_ids[protocol] = response.json()["id"]
+        target_ids[protocol] = allowed_target(dict(host=uuid4().hex + ".mail.test", port=port, protocol=protocol)).json()["id"]
     cfg = dict(
         id=str(uuid4()),
         title="Synthetic inbox",

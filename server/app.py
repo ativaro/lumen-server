@@ -39,29 +39,8 @@ from .device_management import router as management_router, bridge as management
 from .device_schedules import router as device_schedules_router
 from .handoffs import router as handoffs_router
 from .translate import router as translate_router
-from .inbox import router as inbox_router
-from .calendar import router as calendar_router
 from .speech import router as speech_router
 from .voice import router as voice_router
-from .calendar_accounts import router as calendar_accounts_router
-from .calendar_shared import router as shared_calendar_router
-from .calendar_series import router as calendar_series_router
-from .calendar_invitations import router as calendar_invitations_router
-from .calendar_search import router as calendar_search_router
-from .calendar_external import router as calendar_external_router
-from .inbox_organization import router as inbox_organization_router
-from .inbox_messages import router as inbox_messages_router
-from .inbox_actions import router as inbox_actions_router
-from .inbox_accounts import router as inbox_accounts_router
-from .inbox_oauth import router as inbox_oauth_router
-from .inbox_drafts import router as inbox_drafts_router
-from .inbox_analysis import router as inbox_analysis_router
-from .inbox_chat import router as inbox_chat_router
-from .inbox_handoffs import router as inbox_handoffs_router
-from .inbox_incoming import router as inbox_incoming_router
-from .inbox_sync import router as inbox_sync_router
-from .inbox_provider_contacts import router as inbox_provider_contacts_router
-from .inbox_attachments import router as inbox_attachments_router
 
 
 @asynccontextmanager
@@ -103,16 +82,14 @@ async def boundaries(request: Request, call_next):
             reject_scope(request)
         # one buffered upload across API processes; increase only with measured RAM headroom.
         media = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
-        # Inbox owns its streaming reservation; middleware must not acquire the same slot twice.
-        inbox_stream = bool(re.fullmatch(r'/api/inbox/drafts/[0-9a-fA-F-]{36}/attachments/[0-9a-fA-F-]{36}', request.url.path))
-        buffered = not inbox_stream and request.method in ("POST", "PUT") and (
+        buffered = request.method in ("POST", "PUT") and (
             media in ("multipart/form-data", "application/octet-stream")
             or RAW_UPLOAD.fullmatch(request.url.path)
         )
         from .storage import upload_slot
 
         with upload_slot() if buffered else nullcontext():
-            async with asyncio.timeout(180 if buffered or inbox_stream else None):
+            async with asyncio.timeout(180 if buffered else None):
                 response = await call_next(request)
     except TimeoutError:
         response = JSONResponse(
@@ -172,32 +149,11 @@ app.include_router(translate_router)
 
 
 
-app.include_router(inbox_router)
-app.include_router(calendar_router)
 
-app.include_router(calendar_accounts_router)
 
-app.include_router(shared_calendar_router)
-app.include_router(calendar_series_router)
-app.include_router(calendar_invitations_router)
-app.include_router(calendar_search_router)
-app.include_router(calendar_external_router)
-app.include_router(inbox_organization_router)
-app.include_router(inbox_messages_router)
-app.include_router(inbox_actions_router)
-app.include_router(inbox_accounts_router)
-app.include_router(inbox_oauth_router)
-app.include_router(inbox_drafts_router)
 
-app.include_router(inbox_analysis_router)
-app.include_router(inbox_chat_router)
 
-app.include_router(inbox_handoffs_router)
 
-app.include_router(inbox_attachments_router)
-app.include_router(inbox_incoming_router)
-app.include_router(inbox_sync_router)
-app.include_router(inbox_provider_contacts_router)
 app.include_router(speech_router)
 
 app.include_router(voice_router)

@@ -1253,10 +1253,42 @@ pub fn router(database: Database) -> Router {
             "/api/inbox/accounts/{identity}",
             axum::routing::delete(crate::inbox_accounts::revoke),
         )
+        // inbox-calendar: allow-list writes and explicit mail analyses.
         .route(
             "/api/inbox/targets",
-            get(crate::inbox_accounts::targets).head(not_allowed),
+            get(crate::inbox_accounts::targets)
+                .post(crate::inbox_calendar::allow_target)
+                .head(not_allowed),
         )
+        .route(
+            "/api/inbox/targets/{identity}",
+            axum::routing::delete(crate::inbox_calendar::revoke_target),
+        )
+        .route(
+            "/api/inbox/messages/{identity}/analyses",
+            get(crate::inbox_calendar::analyses)
+                .post(crate::inbox_calendar::analyze)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/inbox/chat",
+            get(crate::inbox_chat::latest)
+                .post(crate::inbox_chat::send)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/inbox/chat/tools",
+            get(crate::inbox_chat::tools).head(not_allowed),
+        )
+        .route(
+            "/api/inbox/chat/{identity}/save",
+            axum::routing::post(crate::inbox_chat::save),
+        )
+        .route(
+            "/api/inbox/chat/{identity}/undo",
+            axum::routing::post(crate::inbox_chat::undo),
+        )
+        // inbox-calendar end
         .route(
             "/api/inbox/accounts",
             get(crate::inbox_metadata::accounts)

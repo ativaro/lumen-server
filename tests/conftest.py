@@ -119,6 +119,64 @@ NATIVE_CODE_CONTENT_PATHS = re.compile(
 )
 
 
+# inbox-calendar: the Python mail reader stays live for MCP, agent tools and the Inbox chat. Scenarios that
+# fake the provider at that Python transport read (and copy attachments, as Code mail does) through it with
+# its own session checks; all other Inbox calls use the native owner like the release gateway.
+def _python_mail_reader():
+    from typing import Annotated
+    from uuid import UUID
+    from fastapi import APIRouter, Depends, FastAPI, Query
+    from server import inbox, inbox_incoming
+    from server.auth import current_user
+    from server.mail_search import MailSearch
+
+    reader = APIRouter(prefix="/api/inbox/accounts/{identity}")
+
+    @reader.get("/messages")
+    def messages(identity: UUID, before: int | None = Query(None, ge=2, le=4294967295), user=Depends(current_user),
+                 folder: str = Query("INBOX", max_length=1400), search: str = Query("", max_length=300),
+                 include_folders: bool = False):
+        return inbox.read_mail(identity, user, before=before, folder=folder, search=search, include_folders=include_folders)
+
+    @reader.get("/search")
+    def search(identity: UUID, options: Annotated[MailSearch, Query()], user=Depends(current_user)):
+        return inbox.read_mail(identity, user, scan=options)
+
+    @reader.get("/folders")
+    def folders(identity: UUID, user=Depends(current_user)):
+        return inbox.folders(identity, user)
+
+    @reader.get("/messages/{uid}")
+    def message(identity: UUID, uid: int, validity: int = Query(ge=1, le=4294967295), user=Depends(current_user),
+                folder: str = Query("INBOX", max_length=1400)):
+        return inbox.message(identity, uid, validity, user, folder)
+
+    @reader.get("/messages/{uid}/attachments/{part}")
+    def attachment(identity: UUID, uid: int, part: int, validity: int = Query(ge=1, le=4294967295),
+                   user=Depends(current_user), folder: str = Query("INBOX", max_length=1400)):
+        return inbox.attachment(identity, uid, part, validity, user, folder)
+
+    standalone = FastAPI()  # Not the production app: the backend inventory stays unchanged.
+
+    @standalone.post("/api/inbox/messages/{identity}/attachments/{part}/copy")
+    def copy(identity: UUID, part: int, body: inbox_incoming.Copy, user=Depends(current_user)):
+        return inbox_incoming.copy(identity, part, body, user)
+
+    standalone.include_router(reader)
+    return standalone
+
+
+PYTHON_MAIL = _python_mail_reader()
+# The native owner admits these reader paths for the Inbox app; the test-only Python reader mirrors that.
+PYTHON_MAIL_APP_ROUTES = {
+    "GET": {"/api/inbox/accounts/{identity}/" + path for path in (
+        "messages", "search", "folders", "messages/{uid}", "messages/{uid}/attachments/{part}")},
+    "POST": {"/api/inbox/messages/{identity}/attachments/{part}/copy"},
+}
+NATIVE_SCENARIO_ENV = ("LUMEN_SERVICE_KEY_FILE", "LUMEN_TEST_OAUTH_PROVIDER", "LUMEN_INBOX_MICROSOFT_TENANT", *(
+    "LUMEN_INBOX_%s_CLIENT_%s" % (name, part) for name in ("GOOGLE", "MICROSOFT") for part in ("ID", "SECRET")))
+
+
 @pytest.fixture(autouse=True)
 def native_presence_routes(monkeypatch, request):
     """Existing consumer scenarios use the same native owner as the release proxy."""
@@ -138,6 +196,12 @@ def native_presence_routes(monkeypatch, request):
     devices = {method: re.compile(pattern) for method, pattern in NATIVE_DEVICES.items()}  # devices
     inbox_rules = re.compile(r"/api/inbox/(rules(/[^/]+)?|rule-templates|task-templates|task-automations|tasks/[^/]+/automation)")
     projects = re.compile(r"/api/project-collections/[^/]+/tasks(/.*)?")
+    from server import mail_transport
+    def transport():
+        return mail_transport.inbox, mail_transport.mail_client, mail_transport.stream_attachment
+
+    faked = transport()
+    python_mail = re.compile(r"/api/inbox/(accounts/[^/]+/(messages(/[^/]+(/attachments/[^/]+)?)?|search|folders)|messages/[^/]+/attachments/[^/]+/copy)")
     services = re.compile(r"^/api/services(/origins|/calls(/[a-fA-F0-9-]+/(approve|decline))?|/[a-fA-F0-9-]+(/unlock|/calls)?)?$")
     # vault: every Vault route except consent execution (POST .../approve) has the native owner.
     vault = re.compile(r"/(bridge/vault(/.*)?|api/vault/(personal/versions|shared|unlock-requests|storage)(/.*)?|api/vault/assistant/(catalogue|requests(/[^/]+(/decline)?)?))")
@@ -168,7 +232,7 @@ def native_presence_routes(monkeypatch, request):
 
     def route(client, method, url, **kwargs):
         nonlocal native
-        path = str(url).partition("?")[0]
+        path = httpx.URL(str(url)).path  # inbox-calendar: absolute launch URLs too
         native_path = (
             path in ("/api/routines", "/api/automation-budget", "/api/notifications", "/bridge/notifications", "/api/observations")
             or path.startswith(("/api/routines/", "/api/notifications/", "/bridge/notifications/", "/api/observations/"))
@@ -215,22 +279,52 @@ def native_presence_routes(monkeypatch, request):
             or method.upper() in devices and devices[method.upper()].fullmatch(path)  # devices
             or path in NATIVE_CODE_CONTENT  # code-content
             or NATIVE_CODE_CONTENT_PATHS.fullmatch(path)  # code-content
+            # inbox-calendar: retired Python Inbox/Calendar handlers.
+            or path.startswith(("/api/inbox/", "/api/calendar/"))
+            and method.upper() != "OPTIONS"
         )
+        if native_path and python_mail.fullmatch(path) and transport() != faked:
+            from server import inbox_routes
+            monkeypatch.setattr(inbox_routes, "ROUTES", {method: inbox_routes.ROUTES.get(method, set()) | paths
+                                                         for method, paths in PYTHON_MAIL_APP_ROUTES.items()})
+            reader = TestClient(PYTHON_MAIL, base_url=str(client.base_url))
+            reader.cookies = client.cookies
+            reader.headers.update(client.headers)
+            return original(reader, method, url, **kwargs)
         if not native_path:
             return original(client, method, url, **kwargs)
+        key = os.getenv("LUMEN_SERVICE_KEY_FILE")
+        if key:
+            # inbox-calendar: Python created the service key on first use; the native owner only reads it.
+            from server.service_access import service_cipher
+            service_cipher()
         with lock:
             if native is None:
                 # Native Code runs read sources through the same isolated reader as production.
                 import sys
                 monkeypatch.setenv("LUMEN_READER_PYTHON", os.getenv("LUMEN_READER_PYTHON", str(Path(sys.prefix) / "bin/python")))
                 monkeypatch.setenv("LUMEN_READER_WORKER", os.getenv("LUMEN_READER_WORKER", str(Path(__file__).resolve().parents[1] / "server/resource_portion_worker.py")))
+                if not key:
+                    # inbox-calendar: keep the key Python already used in this scenario (its default path).
+                    key = str(Path(".runtime/service-keys/key").resolve())
+                    monkeypatch.setenv("LUMEN_SERVICE_KEY_FILE", key)
                 native = request.getfixturevalue("rust_server")
+            # inbox-calendar: a scenario changed the service key, provider registration or fake provider after
+            # the native owner started.
+            changed = {name for name in NATIVE_SCENARIO_ENV if native.rust_env.get(name) != os.environ.get(name)}
+            for name in changed:
+                if name in os.environ:
+                    native.rust_env[name] = os.environ[name]
+                else:
+                    native.rust_env.pop(name, None)
+            if changed:
+                native.rust_restart()
         headers = httpx.Headers(client.headers)
         if cookie := client.cookies.get("lumen_session"):
             headers["Cookie"] = "lumen_session=" + cookie
         headers.update(kwargs.get("headers") or {})
         target = peer(client) if auth.fullmatch(path) else native
-        response = target.request(method, str(url), headers=headers, **{
+        response = target.request(method, httpx.URL(str(url)).raw_path.decode(), headers=headers, **{
             key: kwargs[key] for key in ("params", "content", "data", "files", "json")
             if kwargs.get(key) is not None
         })

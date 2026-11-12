@@ -354,6 +354,8 @@ async fn submit(
 enum Admission {
     Conversation,
     Inbox(Uuid),
+    // inbox-calendar: the Inbox chat proved its own reader and source before admission.
+    InboxChat,
     Routine,
     /// The Code owner already admitted this device for its route; Code never continues a conversation.
     Code,
@@ -374,7 +376,7 @@ async fn submit_to(
             crate::inbox_messages::reference(tx, source, false).await?;
             None
         }
-        Admission::Routine | Admission::Code => None,
+        Admission::Routine | Admission::Code | Admission::InboxChat => None,
         Admission::Conversation => project_inputs(tx, intent, origin).await?,
     };
     if intent.target != "server" {
@@ -650,6 +652,32 @@ pub(crate) async fn inbox_discussion(
         .execute(tx.connection())
         .await?;
     Ok(id)
+}
+
+/// inbox-calendar: an ordinary tool-enabled personal conversation turn with one Inbox snapshot.
+pub(crate) async fn inbox_chat(
+    tx: &mut RequestTransaction,
+    prompt: String,
+    parent: Option<Uuid>,
+    key: String,
+    snapshot: &Value,
+    origin: &str,
+) -> Result<Uuid, ApiError> {
+    let mut intent: Intent =
+        serde_json::from_value(json!({"prompt":prompt,"parent_id":parent,"idempotency_key":key}))
+            .map_err(|_| invalid())?;
+    intent.validate()?;
+    let owner = Owner(tx.session.id, None);
+    submit_to(
+        tx,
+        &intent,
+        origin,
+        &json!([snapshot]),
+        owner,
+        false,
+        Admission::InboxChat,
+    )
+    .await
 }
 
 pub(crate) async fn routine(

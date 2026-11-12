@@ -1,5 +1,5 @@
 """Native contact consent, private snapshots and bounded provider transport."""
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 
 from server.db import connection
 from test_auth import account
@@ -38,7 +38,6 @@ def test_native_contact_provider_tls_contract(provider, dav_server, monkeypatch,
     from pathlib import Path
     from urllib.parse import parse_qs, urlsplit
 
-    from server import inbox_provider_contacts as original
     from test_rust_access import rust_test_database_url
 
     owner, user, mail, original_mail = connected(provider)
@@ -92,13 +91,17 @@ def test_native_contact_provider_tls_contract(provider, dav_server, monkeypatch,
         return 200, {}, b'{"connections":[]}'
 
     dav_server["data"]["get_handler"] = handle
+    # The established normalization: valid people/* resources, bounded fields, last duplicate wins.
+    blank = dict(organization="", phone="", note="", favorite=False)
+    expected = {str(uuid5(UUID(mail["id"]), "people/a:alice@example.test")): dict(name="Alice", email="alice@example.test", **blank),
+                str(uuid5(UUID(mail["id"]), "people/b:bob@example.test")): dict(name="BOB@example.test", email="BOB@example.test", **blank)}
     fixture = tmp_path / "native-contacts.json"
     fixture.touch(mode=0o600)
     url = rust_test_database_url()
     fixture.write_text(json.dumps({
         "url": url, "headers": dict(auth(owner)), "other_headers": dict(auth(other)), "account": mail["id"],
         "base": "https://{host}:{port}/v1/people/me/connections".format(**dav_server["target"]),
-        "fields": [{"input": normal, "expected": {str(k): v for k, v in original.people(UUID(mail["id"]), normal).items()}}],
+        "fields": [{"input": normal, "expected": expected}],
     }))
     try:
         result = subprocess.run(
@@ -118,10 +121,12 @@ def test_native_contact_provider_tls_contract(provider, dav_server, monkeypatch,
         fixture.unlink()
 
 
-def test_native_contact_binding_and_paired_revocation(provider, request):
+def test_native_contact_binding_and_paired_revocation(provider, request, monkeypatch, tmp_path):
     from server import inbox_oauth
     from test_desktop_inbox import connect
 
+    # One service key for the Python OAuth seam and the native owner.
+    monkeypatch.setenv("LUMEN_SERVICE_KEY_FILE", str(tmp_path / "key"))
     owner, user, mail, original = connected(provider)
     device, desktop = connect(owner, user)
     native = request.getfixturevalue("rust_server")
