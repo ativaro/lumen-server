@@ -8,12 +8,14 @@ from server import assistant_tools
 from server.db import connection
 from test_auth import account
 from test_speech import wav
+from test_rust_audio import native_ready
 
 
 @pytest.fixture
 def result_case(isolated_database, monkeypatch, tmp_path):
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     monkeypatch.setattr('server.speech.ready', lambda: True)
+    native_ready(monkeypatch)
     owner, user = account()
     upload = owner.post('/api/files', files={'file': ('recording.wav', wav(), 'audio/wav')})
     upload.raise_for_status()
@@ -108,6 +110,7 @@ def test_mobile_needs_media_and_recording_grants(isolated_database, monkeypatch,
 
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     monkeypatch.setattr('server.speech.ready', lambda: True)
+    native_ready(monkeypatch)
     owner, user, _, phone = paired_mobile()
     source = owner.post('/api/files', files={'file': ('recording.wav', wav(), 'audio/wav')}).json()
     result = owner.post('/api/media/transcribe', json=dict(file_id=source['id'], language='en', idempotency_key=str(uuid4()))).json()

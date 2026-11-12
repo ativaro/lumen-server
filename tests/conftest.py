@@ -56,6 +56,7 @@ def native_presence_routes(monkeypatch, request):
             or method.upper() in code and code[method.upper()].fullmatch(path)
             # audio: R21 native Audio routes.
             or method.upper() == "GET" and path in ("/api/speech/status", "/api/voice/status")
+            or method.upper() == "POST" and path in ("/api/media/transcribe", "/api/media/script", "/api/media/speak")
             # audio: end.
         )
         if not native_path:

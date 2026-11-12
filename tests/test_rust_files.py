@@ -13,6 +13,7 @@ from test_rust_api import rust_server as rust_server, auth
 from test_desktop_app_tasks import environment as environment
 from test_desktop_compose_artifact_reads import published as published
 from test_desktop_audio import audio as audio, script
+from test_rust_audio import native_data as native_data  # noqa: F401
 from test_compose_pdf_jobs import ready as ready
 from test_inbox_tasks import inbox_target as inbox_target
 
@@ -369,7 +370,7 @@ def test_share_revocation_while_access_waits(rust_server):
     compare(rust_server, reader, file["id"], 404)
 
 
-def test_speech_binary_result_is_not_subject_to_markdown_contract(audio, rust_server, monkeypatch):
+def test_speech_binary_result_is_not_subject_to_markdown_contract(audio, native_data, rust_server, monkeypatch):
     from uuid import UUID
     from server import voice, worker
     from test_voice import sample

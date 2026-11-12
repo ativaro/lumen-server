@@ -243,6 +243,8 @@ def result(identity, user, *, destination=None, offset=0):
                     error=row['error'], open_url='/?app=media')
 
 
+# Native `/api/media/{transcribe,script,speak}` (rust/src/audio.rs) serve HTTP callers. These
+# in-process producers remain only for the Python MCP/assistant tools (bearer device principals).
 def submit_media(body, user):
     if user.get('device_kind') == 'desktop' and not user.get('csrf'):
         return audio_app_access.submit(body, user)
@@ -255,7 +257,6 @@ class Transcription(BaseModel):
     idempotency_key: str = Field(min_length=1, max_length=128)
 
 
-@router.post("/transcribe")
 def transcribe(body: Transcription, user=Depends(current_user)):
     return public_task(submit_media(
         TaskRequest(
@@ -287,7 +288,6 @@ class Script(BaseModel):
         return self
 
 
-@router.post("/script")
 def script(body: Script, user=Depends(current_user)):
     instruction = (
         "Fasse das ausgewählte Gespräch zusammen: Themen, ausdrücklich getroffene Entscheidungen und nächste Schritte. Erfinde keine Personen, Zuständigkeiten oder Fristen."
@@ -324,7 +324,6 @@ class Voice(BaseModel):
     idempotency_key: str = Field(min_length=1, max_length=128)
 
 
-@router.post("/speak")
 def speak(body: Voice, user=Depends(current_user)):
     return public_task(submit_media(
         TaskRequest(

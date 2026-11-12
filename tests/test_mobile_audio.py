@@ -7,6 +7,7 @@ from test_desktop_app_tasks import environment as environment, queued
 from test_desktop_compose_pause import wait_blocked
 from test_account_sync import share
 from test_speech import wav
+from test_rust_audio import native_ready
 from server import speech, voice, worker
 from server.db import connection
 from server.data_ownership import DataOwner
@@ -36,6 +37,7 @@ def test_mobile_audio_sources_jobs_idempotency_and_revocation(monkeypatch, tmp_p
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     monkeypatch.setattr(speech, 'ready', lambda: True)
     monkeypatch.setattr(voice, 'ready', lambda: True)
+    native_ready(monkeypatch)
     owner, user, mobile, identity = paired_mobile()
     other, _ = account()
     file = owner.post('/api/files', files={'file':('Meeting.wav',wav(),'audio/wav')}).json()

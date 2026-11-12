@@ -16,6 +16,7 @@ from test_auth import account
 from test_desktop_app_scopes import app_ticket
 from test_desktop_app_session import paired, web, EXCHANGE
 from test_speech import wav
+from test_rust_audio import native_data as native_data  # noqa: F401
 
 
 def scopes(owner, device, areas):
@@ -149,7 +150,7 @@ def test_media_task_immutable_replay_worker_and_cancel(audio, monkeypatch):
         assert get_task(UUID(task['id']), actor, transaction=db)['state'] == 'cancelled'
 
 
-def test_transcription_and_speech_real_worker_results_survive_window_logout(audio, monkeypatch):
+def test_transcription_and_speech_real_worker_results_survive_window_logout(audio, monkeypatch, native_data):
     from test_voice import sample
     monkeypatch.setattr(speech, 'ready', lambda: True)
     monkeypatch.setattr(speech, 'transcribe', lambda task, check, progress: (check(), 'Synthetic transcript')[1])
@@ -210,7 +211,7 @@ def test_context_picker_and_reference_revision_remain_real_granted_sources(audio
     assert audio.client.post('/api/context/preview', json=ref).status_code == 403
 
 
-def test_audio_native_result_rechecks_recording_grants(audio, monkeypatch):
+def test_audio_native_result_rechecks_recording_grants(audio, monkeypatch, native_data):
     from server import assistant_tools
     from test_native_tools import running
 
@@ -233,7 +234,7 @@ def test_audio_native_result_rechecks_recording_grants(audio, monkeypatch):
         assistant_tools.invoke(parent, 'lumen_media_result', {'id': task['id']}, uuid4())
 
 
-def test_audio_native_mcp_producers_use_the_same_jobs_and_grants(audio, monkeypatch):
+def test_audio_native_mcp_producers_use_the_same_jobs_and_grants(audio, monkeypatch, native_data):
     from server import assistant_tools, native_tools
     from test_native_tools import running, rpc
     monkeypatch.setattr(speech, 'ready', lambda: True)

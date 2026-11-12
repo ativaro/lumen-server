@@ -57,6 +57,8 @@ enum Access {
     Settings,
     Paired,
     Task,
+    // audio: the Audio Studio app session may check only its own media task model.
+    Audio,
 }
 async fn access(
     db: &Database,
@@ -68,6 +70,7 @@ async fn access(
         Access::Settings => provider::browser(db, headers, method).await,
         Access::Paired => Ok(db.begin_device(headers, "tasks").await?),
         Access::Task => crate::task_create::admission(db, headers).await,
+        Access::Audio => crate::task_create::audio_admission(db, headers).await,
     }
 }
 struct Models {
@@ -403,9 +406,12 @@ pub(crate) async fn available(
     db: &Database,
     headers: &HeaderMap,
     model: &str,
+    media: bool,
 ) -> Result<bool, ApiError> {
     let access = if headers.contains_key(axum::http::header::AUTHORIZATION) {
         Access::Paired
+    } else if media {
+        Access::Audio
     } else {
         Access::Task
     };

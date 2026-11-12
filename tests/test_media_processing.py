@@ -13,12 +13,14 @@ from server.data_ownership import DataOwner
 from test_desktop_app_session import paired
 from test_desktop_audio import connect
 from test_mobile_scopes import paired_mobile
+from test_rust_provider_models import runtime as runtime  # noqa: F401
 
 
 MODELS = [
     {'id': 'synthetic/first', 'name': 'First synthetic model', 'provider': 'synthetic', 'free': False},
     {'id': 'synthetic/second', 'name': 'Second synthetic model', 'provider': 'synthetic', 'free': True},
 ]
+NATIVE = ('fixture/one', 'other/two')  # Catalogue of the synthetic native provider runtime.
 
 
 def scopes(owner, identity, areas):
@@ -81,21 +83,29 @@ def test_script_rejects_text_and_instruction_that_exceed_the_task_prompt_limit(m
     assert denied.value.status_code == 422
 
 
+@pytest.fixture
+def native_models(audio_session, runtime):
+    """The native producer checks the real account catalogue of the synthetic provider runtime."""
+    engine.store_provider(audio_session.user['id'], dict(provider='fixture', api_key='synthetic-only-key', model=NATIVE[0]))
+    return audio_session
+
+
 @pytest.mark.parametrize('mode,kind', [('meeting', 'meeting_summary'), ('radio', 'radio_script')])
-def test_selected_model_is_persisted_replayed_and_bound_to_the_original_device(audio_session, mode, kind):
-    body = dict(mode=mode, text='Synthetic input', model=MODELS[0]['id'], idempotency_key=str(uuid4()))
+def test_selected_model_is_persisted_replayed_and_bound_to_the_original_device(native_models, mode, kind):
+    audio_session = native_models
+    body = dict(mode=mode, text='Synthetic input', model=NATIVE[0], idempotency_key=str(uuid4()))
     created = audio_session.client.post('/api/media/script', json=body)
     assert created.status_code == 200, created.text
     task = created.json()
-    assert task['model'] == MODELS[0]['id'] and task['kind'] == kind
+    assert task['model'] == NATIVE[0] and task['kind'] == kind
     assert audio_session.client.post('/api/media/script', json=body).json()['id'] == task['id']
-    changed = audio_session.client.post('/api/media/script', json={**body, 'model': MODELS[1]['id']})
+    changed = audio_session.client.post('/api/media/script', json={**body, 'model': NATIVE[1]})
     assert changed.status_code == 409, changed.text
     with connection() as db:
         row = db.execute('SELECT * FROM tasks WHERE id=%s', (task['id'],)).fetchone()
         assert row['actor_id'] == UUID(str(audio_session.user['id']))
         assert row['tool_device_id'] == UUID(audio_session.device_id)
-        assert row['model'] == MODELS[0]['id'] and row['tools_enabled'] is False
+        assert row['model'] == NATIVE[0] and row['tools_enabled'] is False
 
 
 @pytest.mark.parametrize('mode', ['meeting', 'radio'])
@@ -206,8 +216,9 @@ def test_processing_is_not_available_to_another_desktop_app(isolated_database, m
 
 
 @pytest.mark.parametrize('audio_session', ['desktop'], indirect=True)
-@pytest.mark.parametrize('original_model', [None, MODELS[0]['id']])
-def test_audio_task_model_mutation_invalidates_the_original_contract(audio_session, original_model):
+@pytest.mark.parametrize('original_model', [None, 'fixture/one'])
+def test_audio_task_model_mutation_invalidates_the_original_contract(native_models, original_model):
+    audio_session = native_models
     body = dict(mode='meeting', text='Synthetic input', model=original_model, idempotency_key=str(uuid4()))
     response = audio_session.client.post('/api/media/script', json=body)
     assert response.status_code == 200, response.text
