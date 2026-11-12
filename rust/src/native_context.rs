@@ -73,7 +73,8 @@ pub(crate) async fn capability(
                 "Die Kontextdatei ist nicht mehr freigegeben.",
             )
         })?;
-    let row:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(f) FROM files f WHERE id=$1 AND NOT trashed AND current AND purpose='user' FOR SHARE").bind(body.id).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Die Kontextdatei ist nicht mehr freigegeben."))?;
+    // The row is already share-locked above; FOR SHARE under lumen_app would apply the write policy and hide it from readers.
+    let row:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(f) FROM files f WHERE id=$1 AND NOT trashed AND current AND purpose='user'").bind(body.id).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Die Kontextdatei ist nicht mehr freigegeben."))?;
     if row.0["version"].as_i64() != Some(revision) {
         return Err(ApiError(
             StatusCode::CONFLICT,
