@@ -234,6 +234,8 @@ mod vault_catalogue;
 mod vault_shared;
 mod vault_sync;
 mod vault_unlock;
+// vault2: one-use Vault consent execution and Vault agent tools
+mod vault_use;
 
 mod project_item_edit;
 

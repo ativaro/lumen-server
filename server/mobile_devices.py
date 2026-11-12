@@ -208,8 +208,6 @@ def authorize(request, user):
         required = file_area(row)
     elif path in ('/api/photos','/api/photos/settings','/api/photos/albums','/api/photos/thumbnails','/api/photos/{identity}/{kind}') and method == 'GET':
         required = 'photos'
-    elif path == '/api/vault/assistant/requests/{identity}/approve':
-        required = 'vault_sync'
     elif (method, path) in {('GET','/api/conversations'),('GET','/api/conversations/{identity}'),('GET','/api/tasks/{identity}/history'),('POST','/api/tasks')}:
         required = 'tasks'
     if path in ('/api/tasks/{identity}', '/api/tasks/{identity}/history', '/api/tasks/{identity}/tools', '/api/tasks/{identity}/proposals'):

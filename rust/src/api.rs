@@ -926,6 +926,12 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::vault_catalogue::decline),
         )
         // vault end
+        // vault2: one-use Vault consent execution
+        .route(
+            "/api/vault/assistant/requests/{id}/approve",
+            axum::routing::post(crate::vault_use::approve),
+        )
+        // vault2 end
         .route(
             "/api/vault/assistant/catalogue",
             get(crate::vault_catalogue::list)

@@ -39,7 +39,6 @@ from .engine import router as engine_router
 from .devices import router as devices_router, bridge
 from .note_sync import router as note_sync_router
 from .native_conversations import router as native_conversations_router
-from .vault_catalogue import router as vault_catalogue_router
 from .code_library import router as code_library_router
 from .code_runtime_api import router as code_runtime_router, bridge as code_runtime_bridge
 from .code_native_apps import router as code_native_apps_router, bridge as code_native_apps_bridge
@@ -190,7 +189,6 @@ app.include_router(memory_sync_router)
 app.include_router(memory_events_router)
 app.include_router(memory_preferences_router)
 app.include_router(native_conversations_router)
-app.include_router(vault_catalogue_router)
 app.include_router(code_library_router)
 app.include_router(code_native_apps_router)
 app.include_router(code_native_apps_bridge)

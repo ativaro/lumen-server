@@ -162,6 +162,7 @@ def native_presence_routes(monkeypatch, request):
             or path.startswith("/bridge/tasks/") and "/approvals" in path
             or inbox_rules.fullmatch(path)
             or vault.fullmatch(path)
+            or method.upper() == "POST" and re.fullmatch(r"/api/vault/assistant/requests/[^/]+/approve", path)  # vault2
             or projects.fullmatch(path) and method.upper() != "OPTIONS"
             or method.upper() in code and code[method.upper()].fullmatch(path)
             # browsers: R20e native browser sessions and paired-desktop browser hosts.

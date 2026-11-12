@@ -111,7 +111,7 @@ def test_native_routes_reach_gateway(tmp_path, group):
         routes += [('POST','/api/inbox/tasks/{identity}/automation')]  # Python handler retired in R20.
         assert len(routes)==18
     elif group=='vault':
-        # vault: R22 native owner; only one-use consent execution stays on Python.
+        # vault: R22 native owner (one-use consent execution: vault2).
         routes=[('GET','/bridge/vault'),('POST','/bridge/vault/{id}'),('DELETE','/bridge/vault/{id}'),('GET','/bridge/vault/{id}/content'),
                 ('GET','/api/vault/personal/versions'),('POST','/api/vault/personal/versions/{id}'),('DELETE','/api/vault/personal/versions/{id}'),
                 ('GET','/api/vault/personal/versions/{id}/content'),('GET','/api/vault/shared'),('POST','/api/vault/shared'),
@@ -271,8 +271,8 @@ def test_native_routes_reach_gateway(tmp_path, group):
                     # HEAD on the skill and tool catalogues gets the native 405, as it did from Python.
                     for path in ['/api/skills/index.json','/api/skills/x/SKILL.md','/api/tasks/'+str(uuid4())+'/tools','/api/assistant/tools']:
                         assert client.head(path).headers['x-upstream']=='native',path
-                if group=='vault':
-                    assert client.post('/api/vault/assistant/requests/'+str(uuid4())+'/approve').text=='python'
+                if group=='vault':  # vault2: one-use consent execution is native as well.
+                    assert client.post('/api/vault/assistant/requests/'+str(uuid4())+'/approve').text=='native'
                 # mcp: household records
                 for method,path in [('GET','/api/household'),('PUT','/api/household/'+str(uuid4()))]:
                     assert client.request(method,path).text=='native',(method,path)

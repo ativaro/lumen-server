@@ -1,6 +1,5 @@
 """Shared encrypted configuration and bounded HTTPS for remaining SDK callers."""
 
-import base64
 import fcntl
 from pathlib import Path
 from cryptography.fernet import Fernet, InvalidToken
@@ -8,36 +7,12 @@ import http.client
 import ipaddress
 import json
 import os
-import re
 import socket
 import ssl
 import threading
-from typing import Literal
-from urllib.parse import quote, urlsplit, unquote
+from urllib.parse import urlsplit
 from fastapi import HTTPException
-from pydantic import BaseModel, Field, model_validator
 from .db import connection
-
-
-class Operation(BaseModel):
-    id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,60}$")
-    title: str = Field(min_length=1, max_length=100)
-    method: Literal["GET", "POST", "PUT", "PATCH", "DELETE"] = "GET"
-    path: str = Field(min_length=1, max_length=500)
-
-    @model_validator(mode="after")
-    def fixed_path(self):
-        value = unquote(self.path)
-        if (
-            not self.path.startswith("/")
-            or self.path.startswith("//")
-            or any(c.isspace() or ord(c) < 32 for c in value)
-            or "\\" in value
-            or "#" in value
-            or any(part in (".", "..") for part in value.split("/"))
-        ):
-            raise ValueError("Use a fixed absolute API path without traversal or fragments")
-        return self
 
 
 def origin(value, check=True, *, allow_http=False):
@@ -156,60 +131,22 @@ def owned(db, identity, user):
     return row
 
 
-def redact(value, cfg):
-    forms = []
-    combined = cfg["token_id"] + ":" + cfg["token_secret"]
-    for secret in (
-        cfg["token_secret"],
-        cfg["token_id"],
-        combined,
-        "Bearer " + cfg["token_secret"],
-        cfg.get("prefix", "Token") + " " + combined,
-    ):
-        if secret:
-            forms.extend((secret, base64.b64encode(secret.encode()).decode(), quote(secret, safe="")))
-
-    pattern = (
-        re.compile("|".join(re.escape(s) for s in sorted(set(forms), key=len, reverse=True)))
-        if forms
-        else None
-    )
-
-    def clean(item):
-        if isinstance(item, str):
-            return pattern.sub("[redacted]", item) if pattern else item
-        if isinstance(item, list):
-            return [clean(x) for x in item]
-        if isinstance(item, dict):
-            return {clean(k): clean(v) for k, v in item.items()}
-        return item
-
-    return clean(value)
-
-
 def https_request(
-    parsed, method, path, body, headers, limit=1024 * 1024, *, resolve_address=None, allow_redirects=False,
-    allow_http=False, cookie_jar=None
+    parsed, method, path, body, headers, limit=1024 * 1024, *, resolve_address=None, allow_redirects=False
 ):
     """Bounded verified transport; caller must authorize the origin before calling."""
-    if parsed.scheme != "https" and not (allow_http and parsed.scheme == "http"):
+    if parsed.scheme != "https":
         raise ValueError("HTTPS required")
     address = (resolve_address or resolve)(parsed)
-    port = parsed.port or (80 if parsed.scheme == "http" else 443)
-    channel = (http.client.HTTPConnection if parsed.scheme == "http" else http.client.HTTPSConnection)(parsed.hostname, port, timeout=10)
-    cookie_request = None
-    if cookie_jar is not None:
-        from urllib.request import Request
-        cookie_request = Request(parsed.geturl() + path, headers=headers, method=method)
-        cookie_jar.add_cookie_header(cookie_request)
-        headers = dict(cookie_request.header_items())
+    port = parsed.port or 443
+    channel = http.client.HTTPSConnection(parsed.hostname, port, timeout=10)
     deadline = None
     expired = threading.Event()
     try:
         # DNS is resolved once. TLS still verifies the approved hostname (no proxy/redirect path).
         raw = socket.create_connection((address, port), timeout=10)
         try:
-            channel.sock = ssl.create_default_context().wrap_socket(raw, server_hostname=parsed.hostname) if parsed.scheme == "https" else raw
+            channel.sock = ssl.create_default_context().wrap_socket(raw, server_hostname=parsed.hostname)
         except BaseException:
             raw.close()
             raise
@@ -228,8 +165,6 @@ def https_request(
         deadline.start()
         channel.request(method, path, body=body, headers=headers)
         response = channel.getresponse()
-        if cookie_jar is not None:
-            cookie_jar.extract_cookies(response, cookie_request)
         if 300 <= response.status < 400:
             if allow_redirects:
                 return response.status, {key.lower(): value for key, value in response.getheaders()}, b""

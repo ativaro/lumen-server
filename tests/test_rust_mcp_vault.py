@@ -1,17 +1,17 @@
 """Real native consent, existing encrypted service format, and live login/catalogue revocation."""
 import json
 import socket
-from uuid import uuid4
 
 import pytest
 
-from server import service_access, vault_mcp
+from server import service_access
 from server.db import connection
 from test_auth import account
 from test_rust_api import rust_server as rust_server, auth
-from test_vault_catalogue import setup, SECRET
+from rust_tool_fixture import drive_tools as drive_tools
+from test_rust_vault_use import setup, tool, SECRET
 
-pytestmark = pytest.mark.usefixtures('vault_storage')
+pytestmark = pytest.mark.usefixtures('vault_storage', 'drive_tools')
 
 
 @pytest.fixture
@@ -27,7 +27,8 @@ def vault(monkeypatch, tmp_path):
 
 def proposal(vault):
     client, user, _, entry = vault
-    return vault_mcp.propose(user, uuid4(), entry['id'], 'Native consent', '/mcp', 'Synthetic native consent')
+    return tool(client, user, 'lumen_vault_mcp_propose', dict(entry_id=entry['id'], title='Native consent', path='/mcp',
+                                                              reason='Synthetic native consent'))
 
 
 def approve(rust, vault, proposed, changes=None, headers=None):

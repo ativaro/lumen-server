@@ -7,6 +7,7 @@ import subprocess
 from uuid import uuid4
 
 import pytest
+from rust_tool_fixture import drive_tools as drive_tools
 from fastapi.testclient import TestClient
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -446,14 +447,14 @@ def test_native_pending_cursor_reaches_later_notifications_without_success(push_
     + [("use", case) for case in ("hidden", "origin", "kind")],
 )
 def test_native_vault_hints_are_bounded_and_recheck_authority(
-    isolated_database, vault_storage, push_api, private_key, monkeypatch, kind, case
+    isolated_database, vault_storage, drive_tools, push_api, private_key, monkeypatch, kind, case
 ):
-    from test_vault_catalogue import setup, request
+    from test_rust_vault_use import setup, token_request
 
     api, _ = push_api
     owner, user, version, entry = setup(monkeypatch)
     if kind in ("use", "both"):
-        identity = request(user, entry)["id"]
+        identity = token_request(owner, user, entry)["id"]
     else:
         identity = uuid4()
     if kind in ("unlock", "both"):
@@ -529,9 +530,8 @@ def test_native_sender_leader_and_shutdown_use_existing_lock(isolated_database, 
 
 
 @pytest.mark.parametrize("revoked", [False, True])
-def test_native_shared_vault_hint_remains_with_request_owner(isolated_database, vault_storage, push_api, monkeypatch, revoked):
-    from test_vault_catalogue import setup
-    from server import vault_catalogue
+def test_native_shared_vault_hint_remains_with_request_owner(isolated_database, vault_storage, drive_tools, push_api, monkeypatch, revoked):
+    from test_rust_vault_use import setup, tool
 
     api, _ = push_api
     owner, owner_user, _, entry = setup(monkeypatch)
@@ -554,9 +554,8 @@ def test_native_shared_vault_hint_remains_with_request_owner(isolated_database, 
     reader.put(
         "/api/vault/assistant/catalogue", json={"scope": scope, "version_id": version, "entries": [entry]}
     ).raise_for_status()
-    row = vault_catalogue.propose(
-        user, uuid4(), scope, entry["id"], vault_catalogue.Action(path="/status"), "Read status"
-    )
+    row = tool(reader, user, "lumen_vault_request",
+               dict(scope=scope, entry_id=entry["id"], method="GET", path="/status", reason="Read status"))
     if revoked:
         owner.post(
             route

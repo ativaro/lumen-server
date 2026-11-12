@@ -50,8 +50,8 @@ def authorize(request, user):
         from .inbox_routes import ROUTES as inbox_routes
 
         routes = {
-            # The native API owns all other Vault routes; only consent execution remains here.
-            "vault": {"POST": {"/api/vault/assistant/requests/{identity}/approve"}},
+            # The native API owns every Vault route; a Vault app session reaches no Python route.
+            "vault": {},
             "inbox": inbox_routes,
         }
         if path in routes[app].get(request.method, set()):
