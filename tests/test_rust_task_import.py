@@ -1,7 +1,7 @@
 """Generic import admission retains the native manifest and unchanged source files."""
 from server import jobs
 from server.data_ownership import DataOwner
-from server.task_execution import execute
+from native_worker import execute
 from test_auth import account
 import test_photo_import
 from test_photo_import import scan

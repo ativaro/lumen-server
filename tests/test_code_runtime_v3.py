@@ -70,14 +70,14 @@ def test_v3_unbound_source_fails_before_run_or_task_insert():
 
 def test_nested_paths_loops_effect_identity_history_and_archive_fence(monkeypatch):
     from server.code_block_v3 import flatten
-    from server.task_execution import execute
+    from native_worker import execute
     from test_code_management import payload
     client,user=account();repeat=node('for_each');ai=node('ai','Return the current line')
     repeat.update(steps=[ai,node('save_note','Per line')],end=node('end_each',repeat['id']))
     choice=node('choose');choice.update(cases=[dict(when={'all':[{'field':'sender','op':'contains','value':'example'},{'not':{'field':'has_attachment','op':'equals','value':True}}]},steps=[repeat])],otherwise=[node('save_note','Wrong path')])
     value=flatten([node('manual',{'kind':'message','sender':'sender@example.invalid','has_attachment':False,'text':'Line A\nLine B'}),choice,node('notify')])
     item=entry(client,value);url,run,_=start(client,item)
-    monkeypatch.setattr('server.task_execution.respond',lambda task,*args,**kwargs:json.dumps({'text':json.loads(task['prompt'].split('\n',1)[1])['input']['text']}))
+    monkeypatch.setattr('native_worker.respond',lambda task,*args,**kwargs:json.dumps({'text':json.loads(task['prompt'].split('\n',1)[1])['input']['text']}))
     tasks=[]
     for _ in range(30):
         run=advance(client,url,run)
@@ -103,18 +103,18 @@ def test_nested_paths_loops_effect_identity_history_and_archive_fence(monkeypatc
 
 
 def test_ai_check_typed_result_and_invalid_retry_preserves_execution_budget(monkeypatch):
-    from server.task_execution import execute
+    from native_worker import execute
     client,user=account();item=entry(client,plan({'kind':'text','text':'Text'},node('ai_check','Is it suitable?'),node('condition',{'field':'matched','op':'equals','value':True}),node('save_note','Matched')))
     url,run,_=start(client,item);run=advance(client,url,run);run=advance(client,url,run)
     task=run['value']['steps'][1]['task_id'];count=run['value']['executions']
     assert advance(client,url,run)['value']['executions']==count
-    monkeypatch.setattr('server.task_execution.respond',lambda *args,**kwargs:'{"text":"No","matched":"false"}')
+    monkeypatch.setattr('native_worker.respond',lambda *args,**kwargs:'{"text":"No","matched":"false"}')
     execute(task);run=advance(client,url,client.get(url).json()[0]);assert run['state']=='failed'
     assert 'Ergebnisformat' in run['value']['steps'][1]['error']
     run=advance(client,url,run,'resume');run=advance(client,url,run)
     assert run['value']['executions']==count+1
     second=run['value']['steps'][1]['task_id'];assert task!=second
-    monkeypatch.setattr('server.task_execution.respond',lambda *args,**kwargs:'{"text":"Suitable","matched":true}')
+    monkeypatch.setattr('native_worker.respond',lambda *args,**kwargs:'{"text":"Suitable","matched":true}')
     execute(second);run=advance(client,url,run);run=advance(client,url,run);run=advance(client,url,run)
     assert run['state']=='completed'
     with connection(user['id']) as db:assert db.execute("SELECT body FROM documents WHERE title='Matched'").fetchone()['body']=='Suitable'
@@ -140,13 +140,13 @@ def test_delay_checkpoints_pause_resume_and_budget_survive_reopen():
 
 
 def test_source_revocation_blocks_ai_before_model_and_late_result(monkeypatch):
-    from server.task_execution import execute
+    from native_worker import execute
     client,user=account();document=client.post('/api/documents',json={'operation_id':str(uuid4()),'title':'Explicit','body':'Secret','ai_allowed':True}).json()
     ref={'kind':'note','id':document['id'],'revision':document['revision'],'mode':'reference'}
     item=entry(client,plan({'kind':'file','ref':ref},node('ai','Summarize'),node('save_note','Must not appear')))
     url,run,_=start(client,item);run=advance(client,url,run);run=advance(client,url,run);task=run['value']['steps'][1]['task_id']
     with connection(user['id']) as db:db.execute('UPDATE documents SET ai_allowed=false,revision=revision+1 WHERE id=%s',(document['id'],))
-    monkeypatch.setattr('server.task_execution.respond',lambda *args,**kwargs:(_ for _ in ()).throw(AssertionError('Revoked source reached model')))
+    monkeypatch.setattr('native_worker.respond',lambda *args,**kwargs:(_ for _ in ()).throw(AssertionError('Revoked source reached model')))
     execute(task);assert client.get('/api/tasks/'+task).json()['state']=='failed'
     run=advance(client,url,run);assert run['state']=='failed'
     with connection(user['id']) as db:assert not db.execute("SELECT 1 FROM documents WHERE title='Must not appear'").fetchone()
@@ -211,11 +211,11 @@ def test_confirmation_is_explicit_and_wrong_control_never_changes_the_run():
 
 def test_actual_execution_budget_allows_more_than_twenty_ai_steps(monkeypatch):
     from server.code_block_v3 import flatten
-    from server.task_execution import execute
+    from native_worker import execute
     client,user=account();repeat=node('for_each');repeat.update(steps=[node('ai','Echo')],end=node('end_each',repeat['id']))
     value=flatten([node('manual',{'kind':'text','text':'\n'.join(str(i) for i in range(20))}),repeat,*[node('ai','Echo') for _ in range(4)]])
     item=entry(client,value);url,run,_=start(client,item)
-    monkeypatch.setattr('server.task_execution.respond',lambda task,*args,**kwargs:json.dumps({'text':json.loads(task['prompt'].split('\n',1)[1])['input']['text']}))
+    monkeypatch.setattr('native_worker.respond',lambda task,*args,**kwargs:json.dumps({'text':json.loads(task['prompt'].split('\n',1)[1])['input']['text']}))
     children=set()
     for _ in range(150):
         run=advance(client,url,run)
@@ -229,7 +229,7 @@ def test_actual_execution_budget_allows_more_than_twenty_ai_steps(monkeypatch):
 
 @pytest.mark.parametrize('revoked',[True,False])
 def test_rerun_child_lineage_rechecks_source_and_cancel_fence_before_model(monkeypatch,revoked):
-    from server.task_execution import execute
+    from native_worker import execute
     client,user=account();document=client.post('/api/documents',json={'title':'Explicit original','body':'Private original input','ai_allowed':True}).json()
     ref=dict(kind='note',id=document['id'],revision=document['revision'],mode='reference')
     item=entry(client,plan({'kind':'file','ref':ref},node('ai','Summarize'),node('notify')))
@@ -241,6 +241,6 @@ def test_rerun_child_lineage_rechecks_source_and_cancel_fence_before_model(monke
     old=client.get('/api/tasks/'+child).json();response=client.post('/api/tasks/'+child+'/rerun',json={'revision':old['revision'],'request_id':str(uuid4())});assert response.status_code==200,response.text
     rerun=response.json();calls=[]
     def respond(task,*args,**kwargs):calls.append(task['prompt']);return '{"text":"Should never run"}'
-    monkeypatch.setattr('server.task_execution.respond',respond);execute(rerun['id'])
+    monkeypatch.setattr('native_worker.respond',respond);execute(rerun['id'])
     assert not calls,'A generic rerun sent old block input to the model'
     assert client.get('/api/tasks/'+rerun['id']).json()['state']=='failed'

@@ -235,4 +235,9 @@ impl RequestTransaction {
         self.automation_origin = origin;
         Ok(())
     }
+
+    /// taskexec: what follows in this transaction is no longer caused by an automation.
+    pub(crate) fn unoriginated(&mut self) {
+        self.automation_origin.clear();
+    }
 }

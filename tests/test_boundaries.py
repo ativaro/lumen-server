@@ -20,7 +20,7 @@ def test_search_and_device_target_cannot_cross_user():
 
 
 def test_role_revocation_stops_queued_work():
-    from server.task_execution import execute
+    from native_worker import execute
     a, u = account()
     b, v = account()
     shared = share(u,v,'editor')
@@ -35,7 +35,7 @@ def test_role_revocation_stops_queued_work():
 
 
 def test_private_backup_reports_cannot_be_published_into_shared_projects():
-    from server.task_execution import execute
+    from native_worker import execute
     a, u = account()
     _, guest = account()
     shared = share(u,guest)

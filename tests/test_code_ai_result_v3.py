@@ -9,11 +9,11 @@ pytestmark=pytest.mark.usefixtures('isolated_database')
 
 @pytest.mark.parametrize('raw',['```json```','```{"text":"ok"}```','['*1100+'0'+']'*1100])
 def test_malformed_child_answer_checkpoints_failure_and_dispatcher_continues(monkeypatch,raw):
-    from server.task_execution import execute
+    from native_worker import execute
     from code_clock import tick
     client,user=account();item=entry(client,plan({'kind':'text','text':'Explicit input'},node('ai','Summarize'),node('save_note','Must not be written')))
     url,run,_=start(client,item);run=advance(client,url,advance(client,url,run));child=run['value']['steps'][1]['task_id']
-    monkeypatch.setattr('server.task_execution.respond',lambda *args,**kwargs:raw);execute(child)
+    monkeypatch.setattr('native_worker.respond',lambda *args,**kwargs:raw);execute(child)
     assert client.get('/api/tasks/'+child).json()['state']=='completed'
     tick();failed=client.get(url).json()[0]
     assert failed['state']=='failed' and 'Ergebnisformat' in failed['value']['steps'][1]['error']

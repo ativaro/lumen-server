@@ -3,7 +3,8 @@ import json
 from uuid import uuid4
 import httpx
 import pytest
-from server import engine,task_execution
+from server import engine
+import native_worker as task_execution
 from test_project_chat import setup,start
 
 

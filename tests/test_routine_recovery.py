@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from test_auth import account
 from server.db import connection
 from native_worker import routine_tick as tick
-from server.task_execution import execute
+from native_worker import execute
 def routine():
     client, user = account()
     body = dict(

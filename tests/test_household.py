@@ -89,7 +89,7 @@ def test_household_reader_and_stable_deadline_notifications(tmp_path, monkeypatc
     ).json()
     assert not routine["enabled"]
     owner.patch("/api/routines/" + routine["id"], json={"revision": routine["revision"], "enabled": True})
-    from server.task_execution import execute
+    from native_worker import execute
     from native_worker import routine_tick as tick
 
     identities = set()

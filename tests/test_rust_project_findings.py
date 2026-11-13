@@ -4,7 +4,7 @@ from uuid import UUID, uuid5
 import pytest
 
 from server.db import connection
-from server.task_execution import execute
+from native_worker import execute
 from test_auth import account
 from test_project_watch import setup_watch, due, output, controlled_watch_model
 from test_rust_api import rust_server as rust_server, auth
@@ -15,7 +15,7 @@ pytestmark = pytest.mark.usefixtures("drive_tools")
 
 def evaluated(monkeypatch):
     owner,user,project,root,note,routine=setup_watch()
-    monkeypatch.setattr('server.task_execution.respond',controlled_watch_model(lambda *args:output(note),attention='A selected source changed.'))
+    monkeypatch.setattr('native_worker.respond',controlled_watch_model(lambda *args:output(note),attention='A selected source changed.'))
     execute(due(routine)[0]['id'])
     path='/api/projects/'+project+'/suggestions'
     finding=owner.get(path).json()[0]

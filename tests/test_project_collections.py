@@ -216,7 +216,7 @@ def test_paired_mcp_uses_same_collections_and_source_grants(monkeypatch, tmp_pat
 
 def test_long_project_notes_keep_structured_tool_results(monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "true")
-    from server import task_execution
+    import native_worker as task_execution
     from server.db import connection
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()

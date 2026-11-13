@@ -9,7 +9,8 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi import HTTPException
-from server import audio_app_access, speech, voice, task_execution
+from server import audio_app_access, speech, voice
+import native_worker as task_execution
 from server.db import connection
 from server.engine import cipher
 from test_auth import account

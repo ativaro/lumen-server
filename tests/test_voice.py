@@ -5,7 +5,8 @@ import shutil
 from uuid import uuid4
 import wave
 import pytest
-from server import voice, task_execution
+from server import voice
+import native_worker as task_execution
 from test_auth import account
 
 

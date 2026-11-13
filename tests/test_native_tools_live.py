@@ -10,7 +10,8 @@ from urllib.parse import urlsplit
 import pytest
 from test_engine_live import live_engine  # noqa: F401
 from test_native_tools import memory
-from server import engine, task_execution
+from server import engine
+import native_worker as task_execution
 from server.db import connection
 
 pytestmark = pytest.mark.skipif(

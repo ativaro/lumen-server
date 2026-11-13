@@ -127,7 +127,8 @@ def test_conversation_feedback_reuses_current_finding_state_and_rejects_stale_cl
     from datetime import datetime, timedelta, timezone
     import pytest
     from fastapi import HTTPException
-    from server import assistant_tools, task_execution
+    from server import assistant_tools
+    import native_worker as task_execution
     from test_native_tools import running
     from test_observation_preparation import prepared_watch
     from test_project_watch import due, output

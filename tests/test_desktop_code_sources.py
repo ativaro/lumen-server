@@ -27,12 +27,12 @@ def read_with_worker(monkeypatch, name, identity):
     def respond(task, context, *args):
         contexts.append(context)
         return json.dumps(next(decisions))
-    monkeypatch.setattr('server.task_execution.respond', respond)
+    monkeypatch.setattr('native_worker.respond', respond)
     return contexts
 
 
 def test_note_picker_capability_preview_and_real_tool_execution_share_one_reference(monkeypatch):
-    from server.task_execution import execute
+    from native_worker import execute
     owner,user,device,native,code,actor=environment(('code','tasks','memory','notes'))
     source=note(owner);entry=tool(code);chosen=ref(source)
     listed=items(code);assert any(row['id']==source['id'] and row['title']==source['title'] for row in listed)
@@ -70,7 +70,7 @@ def test_foreign_account_sources_never_expose_property_metadata():
 
 
 def test_note_consent_and_revision_remain_live_after_selection(monkeypatch):
-    from server.task_execution import execute
+    from native_worker import execute
     owner,user,device,native,code,actor=environment(('code','tasks','memory','notes'))
     source=note(owner);chosen=ref(source);assert code.post('/api/context/preview',json=chosen).status_code==200
     response=run(code,tool(code),attachments=[chosen]);assert response.status_code==200,response.text
@@ -85,7 +85,7 @@ def test_note_consent_and_revision_remain_live_after_selection(monkeypatch):
 
 
 def test_revoked_and_regranted_picker_device_does_not_revive_selected_tool(monkeypatch):
-    from server.task_execution import execute
+    from native_worker import execute
     from test_desktop_app_scopes import app_client
     owner,user,device,native,code,actor=environment(('code','tasks','memory','notes'))
     source=note(owner);chosen=ref(source);assert code.post('/api/context/preview',json=chosen).status_code==200
@@ -147,7 +147,7 @@ def test_drive_and_photos_names_need_their_own_grants_in_addition_to_artifacts(m
 
 @pytest.mark.usefixtures('isolated_database')
 def test_selected_file_is_read_by_tool_and_automation_and_revocation_blocks_the_worker(monkeypatch,tmp_path):
-    from server.task_execution import execute
+    from native_worker import execute
     from test_desktop_code_http import create,run_to_completion
     from test_code_block_v3 import node,plan
     owner,user,device,native,code,actor=environment(('code','tasks','artifacts','drive','notes'))
@@ -168,7 +168,7 @@ def test_selected_file_is_read_by_tool_and_automation_and_revocation_blocks_the_
     blocked=run(code,tool(code),attachments=[chosen]);assert blocked.status_code==200,blocked.text
     path='/api/devices/'+device['id']+'/data-access';before=owner.get(path).json()
     owner.put(path,json={'areas':['code','tasks','artifacts','notes'],'revision':before['revision']}).raise_for_status()
-    monkeypatch.setattr('server.task_execution.respond',lambda *args:pytest.fail('No model after Drive grant was removed'))
+    monkeypatch.setattr('native_worker.respond',lambda *args:pytest.fail('No model after Drive grant was removed'))
     execute(UUID(blocked.json()['id']))
     with connection(user['id']) as db:
         assert db.execute('SELECT state FROM tasks WHERE id=%s',(blocked.json()['id'],)).fetchone()['state']=='cancelled'

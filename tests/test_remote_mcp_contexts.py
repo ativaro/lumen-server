@@ -158,7 +158,7 @@ def test_vault_context_selection_survives_renewal_and_revocation_stops(monkeypat
 def test_routine_worker_uses_native_tools_and_preserves_selected_source_and_findings(monkeypatch,tmp_path):
     import json
     from psycopg.types.json import Jsonb
-    from server import task_execution
+    import native_worker as task_execution
     from server.findings import instruction
     from test_native_tools import rpc
     monkeypatch.setenv('LUMEN_DATA',str(tmp_path))

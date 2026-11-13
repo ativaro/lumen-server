@@ -4,10 +4,10 @@ from datetime import datetime, timezone
 from test_auth import account
 from server.db import connection
 from native_worker import routine_tick as tick
-from server.task_execution import execute
+from native_worker import execute
 def test_event_burst_coalesces_and_own_results_do_not_loop(isolated_database, monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
-    monkeypatch.setattr("server.task_execution.respond", lambda *args: '{"summary":"Keine Änderung","findings":[]}')
+    monkeypatch.setattr("native_worker.respond", lambda *args: '{"summary":"Keine Änderung","findings":[]}')
     a, user = account()
     b, other = account()
     routine = a.post(

@@ -19,7 +19,7 @@ def candidate():
 
 
 def test_first_draft_uses_shared_service_without_dummy_entry_and_saves_only_after_review(monkeypatch):
-    from server.task_execution import execute
+    from native_worker import execute
     client,user=account();body={'request':'請檢查新檔案並保存筆記','idempotency_key':uuid4().hex}
     response=client.post(BASE,json=body);assert response.status_code==200,response.text;task=response.json()
     assert task['prompt']==prompt(body['request']) and task['title']==body['request']
@@ -28,7 +28,7 @@ def test_first_draft_uses_shared_service_without_dummy_entry_and_saves_only_afte
     assert client.post(BASE,json={**body,'request':'A different goal'}).status_code==409
     assert client.get(BASE+'/'+task['id']).status_code==409
     assert client.get('/api/code-library').json()['items']==[]
-    monkeypatch.setattr('server.task_execution.respond',lambda *args,**kwargs:json.dumps(candidate()))
+    monkeypatch.setattr('native_worker.respond',lambda *args,**kwargs:json.dumps(candidate()))
     execute(task['id'])
     response=client.get(BASE+'/'+task['id']);assert response.status_code==200,response.text;flow=response.json()
     assert json.loads(flow['nodes'][0]['config'])=={'kind':'file','ref':None,'trigger':{'kind':'folder','folder_id':'','revision':0}}

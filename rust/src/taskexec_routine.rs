@@ -122,6 +122,77 @@ pub(crate) async fn locked(
     Ok(row.map(|row| row.0))
 }
 
+/// The outputs of an approved flow plan, once per task; `true` when it asks for a notice.
+async fn planned(
+    tx: &mut RequestTransaction,
+    task: &Value,
+    plan: &Value,
+    result: &str,
+    changed: bool,
+    owner: &Owner,
+) -> Result<bool, ApiError> {
+    let invalid = crate::api::invalid;
+    let task_id: Uuid = task["id"]
+        .as_str()
+        .and_then(|id| id.parse().ok())
+        .ok_or_else(invalid)?;
+    let outputs: Vec<&str> = plan["outputs"]
+        .as_array()
+        .filter(|outputs| (1..=3).contains(&outputs.len()))
+        .and_then(|outputs| outputs.iter().map(Value::as_str).collect())
+        .ok_or_else(invalid)?;
+    let known = outputs
+        .iter()
+        .all(|output| matches!(*output, "notify" | "note" | "task_draft"));
+    if !known || !matches!(plan["condition"].as_str(), Some("always" | "changed")) {
+        return Err(invalid());
+    }
+    // The receipt shares this transaction: a repeated completion changes nothing.
+    let first =
+        sqlx::query("INSERT INTO code_flow_receipts(task_id) VALUES($1) ON CONFLICT DO NOTHING")
+            .bind(task_id)
+            .execute(tx.connection())
+            .await?
+            .rows_affected()
+            == 1;
+    if !first || plan["condition"] == "changed" && !changed {
+        return Ok(false);
+    }
+    for (index, action) in outputs.iter().enumerate() {
+        if *action == "notify" {
+            // The caller publishes the one routine notice, respecting quiet hours.
+            continue;
+        }
+        let identity = Uuid::new_v5(
+            &Uuid::NAMESPACE_URL,
+            format!("lumen-code-flow:{task_id}:{index}").as_bytes(),
+        );
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(format!("memory-sync:{}", owner.key()))
+            .execute(tx.connection())
+            .await?;
+        let body = if *action == "task_draft" {
+            format!("# Aufgabenentwurf\n\n{result}")
+        } else {
+            result.to_owned()
+        };
+        let title: String = task["title"]
+            .as_str()
+            .unwrap_or("")
+            .chars()
+            .take(200)
+            .collect();
+        let row: Option<SqlJson<Value>> = sqlx::query_scalar("INSERT INTO documents(id,data_owner,author_id,kind,title,body,note_path,source_task) VALUES($1,$2::text::lumen_data_owner,lumen_uid(),'note',$3,$4,$5,$6) ON CONFLICT(id) DO NOTHING RETURNING jsonb_build_object('id',id,'kind',kind,'revision',revision)")
+            .bind(identity).bind(owner.sql()).bind(title).bind(body)
+            .bind(format!("Automationen/{identity}.md")).bind(task_id)
+            .fetch_optional(tx.connection()).await?;
+        if let Some(SqlJson(row)) = row {
+            crate::notes::document_event(tx, owner, "document.changed", &row).await?;
+        }
+    }
+    Ok(outputs.contains(&"notify"))
+}
+
 /// Store the findings; the titles of those the user has not been told about yet.
 async fn record(
     tx: &mut RequestTransaction,
@@ -186,10 +257,28 @@ pub(crate) async fn finish(
         .map(|byte| format!("{byte:02x}"))
         .collect();
     let now = Timestamp::now();
-    let notify = match evaluation {
+    let changed = routine["last_fingerprint"] != fingerprint.as_str();
+    let mut notify = match evaluation {
         Some(evaluation) => !record(tx, id, owner, evaluation, now).await?.is_empty(),
-        None => routine["last_fingerprint"] != fingerprint.as_str(),
+        None => changed,
     };
+    // An approved flow plan decides itself what its result becomes.
+    let plan = Some(&routine["code_plan"])
+        .filter(|plan| plan.as_object().is_some_and(|plan| !plan.is_empty()));
+    if let Some(plan) = plan {
+        tx.originate(&task["engine_trace"]["automation_origin"])?;
+        let outcome = planned(tx, task, plan, result, changed, owner).await;
+        tx.unoriginated();
+        notify = outcome?;
+        if !notify {
+            sqlx::query("UPDATE routines SET last_fingerprint=$1 WHERE id=$2")
+                .bind(&fingerprint)
+                .bind(id)
+                .execute(tx.connection())
+                .await?;
+            return Ok(());
+        }
+    }
     if !notify {
         // The same report as last time needs no second card.
         sqlx::query("UPDATE tasks SET dismissed=true WHERE id=$1")

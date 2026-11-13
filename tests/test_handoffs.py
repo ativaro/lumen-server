@@ -4,7 +4,7 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 from server.app import app
 from server.db import connection
-from server.task_execution import execute
+from native_worker import execute
 from native_worker import recover_expired
 from test_auth import account
 
@@ -20,7 +20,7 @@ def test_checkpoint_generation_fences_replay_pause_and_expiry(monkeypatch, tmp_p
     stranger, _ = account()
     device = owner.post("/api/devices", json={"name": "Desktop"}).json()
     native = TestClient(app, headers={"Authorization": "Bearer " + device["token"]})
-    monkeypatch.setattr("server.task_execution.respond", lambda *args: '{"action":"answer","text":"First result"}')
+    monkeypatch.setattr("native_worker.respond", lambda *args: '{"action":"answer","text":"First result"}')
     task = owner.post(
         "/api/tasks",
         json=dict(

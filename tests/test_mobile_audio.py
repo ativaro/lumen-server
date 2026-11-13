@@ -8,7 +8,8 @@ from test_desktop_compose_pause import wait_blocked
 from test_account_sync import share
 from test_speech import wav
 from test_rust_audio import native_ready
-from server import speech, voice, task_execution
+from server import speech, voice
+import native_worker as task_execution
 from server.db import connection
 from server.data_ownership import DataOwner
 

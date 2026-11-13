@@ -4,7 +4,8 @@ from uuid import UUID, uuid4
 import pytest
 from rust_tool_fixture import drive_tools as drive_tools
 from fastapi import HTTPException
-from server import task_execution, code_app_access
+from server import code_app_access
+import native_worker as task_execution
 from server.db import connection
 from code_fixtures import case, grant_native
 from code_fixtures import credential

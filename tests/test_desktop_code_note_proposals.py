@@ -16,7 +16,7 @@ AREAS = ('code', 'tasks', 'memory', 'notes')
 def proposed(monkeypatch, *, areas=AREAS, memory=False, attached=False):
     # This fixture scripts worker.respond, so run the matching worker loop.
     monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')
-    from server.task_execution import execute
+    from native_worker import execute
     owner, user, device, native, code, actor = environment(areas)
     source = note(owner)
     if memory:
@@ -32,7 +32,7 @@ def proposed(monkeypatch, *, areas=AREAS, memory=False, attached=False):
     if not memory:
         decision['arguments'].update(id=source['id'], revision=source['revision'], manual_review=True)
     decisions = iter([decision, dict(action='answer', text='Die Vorschau wartet auf deine Freigabe.')])
-    monkeypatch.setattr('server.task_execution.respond', lambda *args: json.dumps(next(decisions)))
+    monkeypatch.setattr('native_worker.respond', lambda *args: json.dumps(next(decisions)))
     execute(UUID(task['id']))
     with connection(user['id']) as db:
         calls = db.execute('SELECT state,error FROM assistant_tool_calls WHERE task_id=%s', (task['id'],)).fetchall()
@@ -216,7 +216,7 @@ def test_receipts_follow_only_same_task_exact_approved_revision_chain(monkeypatc
 
 def test_existing_explicit_collection_rule_can_apply_after_successful_code_tool(monkeypatch):
     monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')
-    from server.task_execution import execute
+    from native_worker import execute
     owner, user, device, native, code, actor = environment(AREAS)
     owner.put('/api/knowledge-permissions', json={
         'collection': 'Lumen frei', 'allowed': True, 'edit_notes': True, 'revision': 0,
@@ -235,7 +235,7 @@ def test_existing_explicit_collection_rule_can_apply_after_successful_code_tool(
     def respond(*args):
         assert owner.get('/api/documents/' + source['id']).json()['body'] == 'Vorher'
         return json.dumps(next(decisions))
-    monkeypatch.setattr('server.task_execution.respond', respond)
+    monkeypatch.setattr('native_worker.respond', respond)
     execute(UUID(task['id']))
     result = code.get('/api/tasks/' + task['id'])
     assert result.status_code == 200 and result.json()['state'] == 'completed', result.text

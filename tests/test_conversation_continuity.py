@@ -12,7 +12,9 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 from psycopg.types.json import Jsonb
 
-from server import assistant_tools as tools, jobs, native_tools, task_execution
+from server import assistant_tools as tools, jobs, native_tools
+
+import native_worker as task_execution
 from server.db import connection
 from test_auth import account
 

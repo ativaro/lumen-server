@@ -189,7 +189,7 @@ def test_automatic_edits_only_after_success_and_with_current_generation():
 
 def test_worker_keeps_read_sources_valid_until_answer_then_applies(monkeypatch, tmp_path):
     import json
-    from server import task_execution
+    import native_worker as task_execution
     monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()

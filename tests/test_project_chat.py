@@ -103,7 +103,7 @@ def test_empty_project_stale_and_revoked_sources_and_original_selection(isolated
 
 
 def test_project_followup_accepts_only_live_references_and_keeps_unbound_copy(isolated_database,monkeypatch):
-    from server import task_execution
+    import native_worker as task_execution
     client,user,p,note=setup();first=start(client,p).json()['task']
     with connection() as db:db.execute("UPDATE tasks SET state='completed',result='Done' WHERE id=%s",(first['id'],))
     ref=dict(id=note['id'],kind='note',revision=1,mode='copy')
@@ -123,7 +123,7 @@ def test_project_followup_accepts_only_live_references_and_keeps_unbound_copy(is
 
 
 def test_reference_derived_answer_is_rechecked_before_followup_without_tool_receipts(isolated_database,monkeypatch):
-    from server import task_execution
+    import native_worker as task_execution
     client,user,p,note=setup();first=start(client,p).json()['task'];calls=[]
     with connection() as db:db.execute("UPDATE tasks SET state='completed',result='Initial question' WHERE id=%s",(first['id'],))
     ref=dict(id=note['id'],kind='note',revision=1,mode='reference')
@@ -163,7 +163,8 @@ def test_project_changes_do_not_detach_conversations_or_expand_current_source_sn
 
 
 def test_reader_chat_does_not_gain_write_rights_and_membership_revoke_keeps_boundary(isolated_database,monkeypatch):
-    from server import task_execution, project_chat
+    from server import project_chat
+    import native_worker as task_execution
     owner,user,p,note=setup();reader,person=account();root='/api/project-collections/'+p['id']
     with connection() as db:db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'reader')",(p['id'],person['id']))
     response=start(reader,p);assert response.status_code==200,response.text
@@ -218,7 +219,8 @@ def test_read_receipts_reject_changed_or_removed_source_before_history_use(isola
 
 @pytest.mark.parametrize('question',['Welche Quellen sind verfügbar?','What is the measured value?','¿Qué información puedes usar?'])
 def test_worker_native_tools_keep_project_boundary_and_no_global_retrieval(isolated_database,monkeypatch,question):
-    from server import task_execution, engine
+    from server import engine
+    import native_worker as task_execution
     from test_native_tools import rpc
     client,user,p,note=setup();job=start(client,p,question).json()['task'];calls=[]
     def forbidden(*args,**kwargs):raise AssertionError('Global retrieval/native/learning escaped project scope')

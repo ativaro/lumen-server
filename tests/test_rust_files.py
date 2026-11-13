@@ -372,7 +372,8 @@ def test_share_revocation_while_access_waits(rust_server):
 
 def test_speech_binary_result_is_not_subject_to_markdown_contract(audio, native_data, rust_server, monkeypatch):
     from uuid import UUID
-    from server import voice, task_execution
+    from server import voice
+    import native_worker as task_execution
     from test_voice import sample
 
     monkeypatch.setattr(voice, "ready", lambda: True)
@@ -393,7 +394,7 @@ def test_speech_binary_result_is_not_subject_to_markdown_contract(audio, native_
 
 def test_completed_pdf_keeps_both_file_bindings(ready, rust_server, monkeypatch):
     import json
-    from server import task_execution
+    import native_worker as task_execution
     from test_compose_pdf_jobs import create as create_pdf
 
     def model(item, context, check):

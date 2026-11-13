@@ -7,7 +7,7 @@ from test_auth import account
 from test_rust_api import auth
 from test_rust_mcp_watch import peer as peer
 from test_rust_service_calls import service
-from server import task_execution
+import native_worker as task_execution
 from server.db import connection
 
 

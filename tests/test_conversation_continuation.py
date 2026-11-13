@@ -3,7 +3,8 @@ from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
 import pytest
-from server import assistant_tools, native_tools, task_execution
+from server import assistant_tools, native_tools
+import native_worker as task_execution
 from server.db import connection
 from test_auth import account
 

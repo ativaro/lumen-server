@@ -4,7 +4,8 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
-from server import assistant_tools as tools, project_chat, task_execution
+from server import assistant_tools as tools, project_chat
+import native_worker as task_execution
 from server.db import connection
 from test_auth import account
 from test_desktop_app_scopes import app_client

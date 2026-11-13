@@ -68,6 +68,8 @@ struct Body {
     observed: Mutex<Option<String>>,
     /// The audio of a rendering; it becomes the task's result file.
     audio: Mutex<Option<Vec<u8>>>,
+    /// A scheduled or manual run of a project task: a plain answer, no findings report.
+    project_run: bool,
 }
 
 async fn guard(
@@ -485,7 +487,7 @@ impl Body {
                 };
                 let routine = !task["routine_id"].is_null();
                 let mut run = run;
-                run.routine = routine && kind == "assistant";
+                run.routine = routine && kind == "assistant" && !self.project_run;
                 // An observation evaluates the view its owner captured, nothing else.
                 let watch = self.watch();
                 run.watch = watch.is_some();
@@ -562,7 +564,7 @@ impl Body {
                 } else {
                     engine::respond(&self.db, &run, &text, &**self).await?
                 };
-                if !(routine && kind == "assistant") {
+                if !(routine && kind == "assistant") || self.project_run {
                     return Ok(answer);
                 }
                 if watch.is_some() {
@@ -1080,16 +1082,8 @@ fn native(task: &Value) -> bool {
                 | "photo_import"
         )
     ) && task["target"] == "server"
-        // Project runs and saved flow plans of a routine keep the bridged body.
-        && (task["routine_id"].is_null()
-            || task["project_run"] == false && task["routine_plan"] == false)
         // Only a recording to transcribe and photo work name a media file.
         && (task["media_file"].is_null() || task["kind"] == "transcription" || photo(task))
-        // A stored routine run keeps the bridged body; reruns and automation steps are fenced
-        // by the task guard (`task_control::bound`).
-        && !task["idempotency_key"]
-            .as_str()
-            .is_some_and(|key| key.starts_with("cr:"))
         && task["attachments"].as_array().is_some_and(|refs| {
             refs.iter().all(|reference| {
                 matches!(
@@ -1152,6 +1146,15 @@ async fn failed(body: &Body, message: &str) -> Result<(), ApiError> {
             &body.owner,
         )
         .await?;
+    }
+    if failed.is_some() && body.project_run && task["manual_run"] != true {
+        // A scheduled project run that fails stops its schedule and says why.
+        sqlx::query("UPDATE routines SET enabled=false,revision=revision+1,project_error=$1 WHERE id=$2::uuid AND revision=$3")
+            .bind(message)
+            .bind(task["routine_id"].as_str())
+            .bind(task["routine_revision"].as_i64().map(|revision| revision as i32))
+            .execute(tx.connection())
+            .await?;
     }
     crate::drive_edit::event(&mut tx, &body.owner, "task.changed", json!({"id":body.id})).await?;
     tx.commit().await?;
@@ -1221,6 +1224,7 @@ pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<
         waiting: AtomicBool::new(false),
         observed: Mutex::default(),
         audio: Mutex::default(),
+        project_run: row["project_run"] == true,
     });
     let ran = async {
         body.check().await?;

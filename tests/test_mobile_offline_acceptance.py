@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from server import task_execution
+import native_worker as task_execution
 from server.db import connection
 from test_auth import account
 from test_code_block_v3 import node, plan

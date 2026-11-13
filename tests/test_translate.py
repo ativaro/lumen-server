@@ -1,7 +1,7 @@
 import pytest
 from uuid import uuid4
 from test_auth import account
-from server.task_execution import execute
+from native_worker import execute
 def test_translation_modes_use_only_requested_text_and_persist_results(monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
@@ -22,7 +22,7 @@ def test_translation_modes_use_only_requested_text_and_persist_results(monkeypat
         calls.append((task, context))
         return "Translated 日本語"
 
-    monkeypatch.setattr("server.task_execution.respond", respond)
+    monkeypatch.setattr("native_worker.respond", respond)
     for mode in ("translate", "rewrite", "correct"):
         body = dict(
             text="Original 日本語 العربية",

@@ -56,7 +56,7 @@ def test_intake_consent_idempotency_bounds_and_account_isolation(paired):
 
 
 def test_durable_queue_calls_only_private_learner_then_shared_recall(paired,monkeypatch):
-    from server import task_execution as worker
+    import native_worker as worker
     owner,user,device,client=paired
     settings=enable(owner,automatic=True)
     body=event(settings,previous_answer=dict(id='synthetic-answer',answer='An earlier authorized answer.'))
@@ -92,7 +92,7 @@ def test_durable_queue_calls_only_private_learner_then_shared_recall(paired,monk
 
 @pytest.mark.parametrize('change',['consent','capabilities','revoked'])
 def test_waiting_or_running_event_cannot_outlive_authority(paired,monkeypatch,change):
-    from server import task_execution as worker
+    import native_worker as worker
     owner,user,device,client=paired
     settings=enable(owner,automatic=True)
     receipts=[client.post('/bridge/memory-learning',json=event(settings)).json() for _ in range(2)]

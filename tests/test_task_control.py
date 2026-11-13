@@ -3,7 +3,7 @@ from uuid import uuid4
 from test_auth import account
 from server.db import connection
 from psycopg.types.json import Jsonb
-from server.task_execution import execute
+from native_worker import execute
 import pytest
 
 pytestmark=pytest.mark.usefixtures('isolated_database')
@@ -102,7 +102,7 @@ def test_rerun_retains_conversation_and_copy_but_checks_references(monkeypatch):
     assert [t["id"] for t in history] == [first["id"], fresh["id"]]
     seen = []
     monkeypatch.setattr(
-        "server.task_execution.respond",
+        "native_worker.respond",
         lambda task, context, *args: seen.append(context) or '{"action":"answer","text":"Neu"}',
     )
     execute(fresh["id"])
@@ -144,7 +144,7 @@ def test_stopping_running_worker_cannot_commit_late_result(monkeypatch):
         owner.post("/api/tasks/" + str(task["id"]) + "/cancel").raise_for_status()
         return "Darf nicht übernommen werden"
 
-    monkeypatch.setattr("server.task_execution.respond", engine)
+    monkeypatch.setattr("native_worker.respond", engine)
     execute(task["id"])
     finished = owner.get("/api/tasks/" + task["id"]).json()
     assert finished["state"] == "cancelled" and finished["result"] == "" and finished["artifact_id"] is None
@@ -225,7 +225,7 @@ def test_project_rerun_checks_current_dependencies_and_retains_project_history(m
     assert fresh["manual_run"] and fresh["routine_id"] and not fresh["routine_enabled"]
     seen = []
     monkeypatch.setattr(
-        "server.task_execution.respond", lambda task, *args: seen.append(task) or "Vollständiger Bericht"
+        "native_worker.respond", lambda task, *args: seen.append(task) or "Vollständiger Bericht"
     )
     execute(fresh["id"])
     finished=owner.get("/api/tasks/"+fresh["id"]).json()

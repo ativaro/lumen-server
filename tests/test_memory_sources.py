@@ -7,7 +7,8 @@ from server.db import connection
 
 @pytest.mark.parametrize('mutation', ['edit', 'revoke', 'forget'])
 def test_worker_context_receipts_recheck_sources_and_followups(isolated_database, monkeypatch, tmp_path, mutation):
-    from server import task_execution, native_tools
+    from server import native_tools
+    import native_worker as task_execution
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     monkeypatch.setattr(native_tools, 'enabled', lambda task: False)
     client, user = account()

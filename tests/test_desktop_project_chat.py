@@ -30,7 +30,7 @@ def environment(areas=('projects','tasks','notes')):
 
 
 def test_desktop_project_question_tools_answer_and_followup(monkeypatch):
-    from server.task_execution import execute
+    from native_worker import execute
     owner,user,device,native,app,project,note=environment()
     response=start(app,project,question='Welche Antwort steht in der Projektquelle?')
     assert response.status_code==200,response.text
@@ -42,7 +42,7 @@ def test_desktop_project_question_tools_answer_and_followup(monkeypatch):
     def respond(task,context,*args):
         seen.append(context)
         return json.dumps(next(steps))
-    monkeypatch.setattr('server.task_execution.respond',respond)
+    monkeypatch.setattr('native_worker.respond',respond)
     execute(UUID(first['id']))
     completed=app.get('/api/tasks/'+first['id']);assert completed.status_code==200,completed.text
     assert completed.json()['state']=='completed',completed.text
@@ -51,7 +51,7 @@ def test_desktop_project_question_tools_answer_and_followup(monkeypatch):
     child=app.post('/api/tasks',json={'parent_id':first['id'],'prompt':'Fasse die bisherige Antwort zusammen.','idempotency_key':str(uuid4())})
     assert child.status_code==200,child.text
     assert child.json()['project_context']['id']==project['id']
-    monkeypatch.setattr('server.task_execution.respond',lambda task,context,*args:json.dumps({'action':'answer','text':'Im Projekt steht 37.'}))
+    monkeypatch.setattr('native_worker.respond',lambda task,context,*args:json.dumps({'action':'answer','text':'Im Projekt steht 37.'}))
     execute(UUID(child.json()['id']))
     saved=app.get('/api/tasks/'+child.json()['id']).json()
     assert saved['state']=='completed' and saved['result']=='Im Projekt steht 37.',saved
@@ -85,8 +85,8 @@ def test_desktop_project_current_cookie_and_original_revision_are_both_required(
     fresh=app_client(native,user,device,'projects')
     assert fresh.get('/api/tasks/'+first['id']).status_code==403
     calls=[]
-    monkeypatch.setattr('server.task_execution.respond',lambda *args:calls.append(args) or '{"action":"answer","text":"Forbidden"}')
-    from server.task_execution import execute
+    monkeypatch.setattr('native_worker.respond',lambda *args:calls.append(args) or '{"action":"answer","text":"Forbidden"}')
+    from native_worker import execute
     execute(UUID(first['id']))
     assert not calls
     assert owner.get('/api/tasks/'+first['id']).json()['state']=='cancelled'
@@ -108,8 +108,8 @@ def test_desktop_project_queued_source_and_contract_withdrawal_stops_model(monke
         with pytest.raises(HTTPException):tools.invoke(task,'lumen_project_source_read',{'id':note['id'],'kind':'note','revision':note['revision']},uuid4())
         return
     calls=[]
-    monkeypatch.setattr('server.task_execution.respond',lambda *args:calls.append(args) or '{"action":"answer","text":"Forbidden"}')
-    from server.task_execution import execute
+    monkeypatch.setattr('native_worker.respond',lambda *args:calls.append(args) or '{"action":"answer","text":"Forbidden"}')
+    from native_worker import execute
     execute(UUID(first['id']))
     assert not calls
 
@@ -136,8 +136,8 @@ def test_desktop_project_worker_outlives_ui_cookie_without_borrowing_a_new_grant
     owner,user,device,native,app,project,note=environment()
     first=start(app,project).json()['task']
     with connection() as db:db.execute("UPDATE sessions SET expires=clock_timestamp()-interval '1 second' WHERE csrf=%s",(app.headers['X-Lumen-CSRF'],))
-    monkeypatch.setattr('server.task_execution.respond',lambda *args:'{"action":"answer","text":"Projektauftrag abgeschlossen."}')
-    from server.task_execution import execute
+    monkeypatch.setattr('native_worker.respond',lambda *args:'{"action":"answer","text":"Projektauftrag abgeschlossen."}')
+    from native_worker import execute
     execute(UUID(first['id']))
     fresh=app_client(native,user,device,'projects')
     result=fresh.get('/api/tasks/'+first['id'])

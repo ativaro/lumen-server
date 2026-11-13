@@ -184,7 +184,7 @@ def test_device_revocation_and_no_fallback(native, monkeypatch):
 
 
 def test_real_worker_uses_native_search(native, monkeypatch):
-    from server import task_execution
+    import native_worker as task_execution
     client, user = account()
     source = create(user, "Native-worker.txt")
     monkeypatch.setenv("LUMEN_RUST_TOOL_BINARY", str(native))

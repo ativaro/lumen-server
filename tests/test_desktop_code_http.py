@@ -104,7 +104,7 @@ def test_clock_does_not_revive_when_original_grant_is_removed_and_regranted():
 
 
 def test_code_task_readback_is_limited_to_the_code_collection(monkeypatch):
-    from server.task_execution import execute
+    from native_worker import execute
     owner,user,device,native,code,actor=environment()
     item=create(code,plan({'kind':'text','text':'Lumen Daten'},node('ai','Fasse zusammen.')))
     base='/api/code-library/'+item['id']+'/block-runs'
@@ -114,7 +114,7 @@ def test_code_task_readback_is_limited_to_the_code_collection(monkeypatch):
         assert response.status_code==200,response.text
         run=response.json()
     identity=run['value']['steps'][run['cursor']]['task_id']
-    monkeypatch.setattr('server.task_execution.respond',lambda *args:'{"text":"Lumen Ergebnis"}')
+    monkeypatch.setattr('native_worker.respond',lambda *args:'{"text":"Lumen Ergebnis"}')
     execute(UUID(identity))
     response=code.get('/api/tasks/'+identity)
     assert response.status_code==200,response.text

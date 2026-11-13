@@ -20,7 +20,7 @@ def prepared(user,actor):
 
 
 def test_prepared_plan_is_pure_private_and_runs_after_ui_cookie_expiry(monkeypatch):
-    from server.task_execution import execute
+    from native_worker import execute
     owner,user,device,native,code,actor=environment()
     task=prepared(user,actor)
     with connection(user['id']) as db:
@@ -29,7 +29,7 @@ def test_prepared_plan_is_pure_private_and_runs_after_ui_cookie_expiry(monkeypat
         assert lock(db,task['id']) is True
     with connection() as db:
         db.execute("UPDATE sessions SET expires=clock_timestamp()-interval '1 second' WHERE csrf=%s",(actor['csrf'],))
-    monkeypatch.setattr('server.task_execution.respond',lambda *args:'Lumen Vorschlag geprüft')
+    monkeypatch.setattr('native_worker.respond',lambda *args:'Lumen Vorschlag geprüft')
     execute(task['id'])
     with connection(user['id']) as db:
         row=db.execute('SELECT * FROM tasks WHERE id=%s',(task['id'],)).fetchone()
@@ -62,13 +62,13 @@ def test_plan_contract_cannot_gain_tools_or_change_its_input(field,value):
 
 
 def test_plan_worker_does_not_publish_after_original_device_grant_changes(monkeypatch):
-    from server.task_execution import execute
+    from native_worker import execute
     owner,user,device,native,code,actor=environment()
     task=prepared(user,actor)
     path='/api/devices/'+device['id']+'/data-access'
     before=owner.get(path).json()
     assert owner.put(path,json={'areas':['code','notes'],'revision':before['revision']}).status_code==200
-    monkeypatch.setattr('server.task_execution.respond',lambda *args:pytest.fail('No model call after revocation'))
+    monkeypatch.setattr('native_worker.respond',lambda *args:pytest.fail('No model call after revocation'))
     execute(task['id'])
     with connection(user['id']) as db:
         row=db.execute('SELECT state,result FROM tasks WHERE id=%s',(task['id'],)).fetchone()

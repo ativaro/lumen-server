@@ -7,7 +7,8 @@ from uuid import uuid4, uuid5, NAMESPACE_URL
 
 import pytest
 from fastapi import HTTPException
-from server import desktop_app_tasks as bound, task_execution as worker
+from server import desktop_app_tasks as bound
+import native_worker as worker
 from server.db import connection
 from server.jobs import TaskRequest, submit
 from server.translate import TextRequest, transform

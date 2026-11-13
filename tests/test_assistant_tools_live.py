@@ -4,7 +4,7 @@ import os
 from uuid import uuid4
 import pytest
 from test_engine_live import live_engine  # noqa: F401
-from server import task_execution
+import native_worker as task_execution
 pytestmark = pytest.mark.skipif(
     not os.getenv("LUMEN_LIVE_MODEL_ORIGIN"), reason="Explicit isolated model fixture required"
 )

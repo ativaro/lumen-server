@@ -68,7 +68,8 @@ def _answer(stream, script, failures):
         run = json.loads(stream.readline())
         with connection() as db:
             task = db.execute("SELECT * FROM tasks WHERE id=%s", (run["task"],)).fetchone() or {}
-        task = dict(task, prompt=run["prompt"], title=run["title"])
+            project_run = bool(db.execute("SELECT 1 FROM project_runs WHERE task_id=%s", (run["task"],)).fetchone())
+        task = dict(task, prompt=run["prompt"], title=run["title"], project_run=project_run)
         check = lambda: ask({"op": "check"})  # noqa: E731
         if run["native"]:
             task["_native"] = dict(run["native"], check=check)
@@ -180,6 +181,11 @@ def tool(task, name, arguments):
     if isinstance(result, dict) and isinstance(result.get("error"), str) and set(result) <= {"error", "uncertain", "inputSchema", "error_code"}:
         raise HTTPException(409, result["error"])
     return result
+
+
+def memory_learn(task_id, generation=1):
+    """The queue body `lumen.memory.learn` for one task."""
+    return step("learn:" + str(task_id))
 
 
 def learn(task):

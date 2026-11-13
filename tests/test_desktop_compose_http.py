@@ -165,7 +165,7 @@ def test_current_read_deadline_after_response_materialization_exposes_no_result(
 
 
 def test_real_worker_http_result_needs_no_tasks_or_drive_grant(environment, monkeypatch, tmp_path):
-    from server import task_execution as worker
+    import native_worker as worker
     _, user, _, _, client, _ = environment
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     with connection() as db:

@@ -14,7 +14,7 @@ from psycopg.errors import LockNotAvailable
 from server import project_automation, projects, task_control
 from server.db import connection
 from native_worker import routine_tick as tick
-from server.task_execution import execute
+from native_worker import execute
 from test_auth import account
 from test_project_automation import schedule
 from test_project_watch import setup_watch, output as watch_output
@@ -26,7 +26,7 @@ from test_task_context import task_publication_snapshot
 def isolated(isolated_database, monkeypatch, tmp_path, record_property):
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')
-    monkeypatch.setattr('server.task_execution.respond', lambda *args: '{"action":"answer","text":"Completed"}')
+    monkeypatch.setattr('native_worker.respond', lambda *args: '{"action":"answer","text":"Completed"}')
     with connection() as db:
         assert db.execute("SELECT 1 FROM schema_migrations WHERE version='128_task_result_reader_nowait.sql'").fetchone()
         definition = db.execute("SELECT pg_get_functiondef('lumen_lock_task_result_reader(text,text,uuid,text,text)'::regprocedure) AS body").fetchone()['body']
@@ -122,7 +122,7 @@ def test_project_waits_for_item_routine_before_actor_quota(monkeypatch, record_p
 
 def watch_task(monkeypatch):
     owner, user, project, root, note, routine = setup_watch()
-    monkeypatch.setattr('server.task_execution.respond', lambda *args: watch_output(note))
+    monkeypatch.setattr('native_worker.respond', lambda *args: watch_output(note))
     tick(datetime.now(timezone.utc)+timedelta(seconds=1))
     finish_routine_jobs(routine['id'])
     with connection() as db:

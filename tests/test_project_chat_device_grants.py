@@ -4,7 +4,8 @@ from uuid import uuid4
 import pytest
 from psycopg.types.json import Jsonb
 from server.db import connection
-from server import project_chat,task_execution,assistant_tools as tools
+from server import project_chat, assistant_tools as tools
+import native_worker as task_execution
 from test_mobile_scopes import paired_mobile
 from test_project_collections import create
 from test_project_chat import start,raw

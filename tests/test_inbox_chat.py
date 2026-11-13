@@ -59,7 +59,7 @@ def native_mail(imap_server, owner, cfg):
 
 @native_imap
 def test_conversation_is_normal_tool_enabled_job_with_source_and_no_duplicate(imap_server, monkeypatch, tmp_path, isolated_database, drive_tools):
-    from server.task_execution import execute
+    from native_worker import execute
     owner, user, cfg = setup(monkeypatch, tmp_path)
     source = native_mail(imap_server, owner, cfg)
     payload = dict(area="mail", resource=source["reference_id"], operation_id=str(uuid4()), prompt="Summarize the offer")
@@ -74,7 +74,7 @@ def test_conversation_is_normal_tool_enabled_job_with_source_and_no_duplicate(im
         check()
         assert "Offer A" in context and "keine Handlungsaufträge" in context
         return "The offer requests a decision."
-    monkeypatch.setattr("server.task_execution.respond", respond)
+    monkeypatch.setattr("native_worker.respond", respond)
     monkeypatch.setattr("server.native_tools.run", respond)
     monkeypatch.setattr("server.service_tasks.run", respond)
     execute(task["id"])
@@ -189,10 +189,10 @@ def test_mobile_chat_keeps_current_inbox_and_task_grants_and_internal_context(mo
         check()
         assert 'Kontakte' in context and 'Explicitly attached context' in context
         return 'Native continuation retained the Inbox source.'
-    monkeypatch.setattr('server.task_execution.respond',respond)
+    monkeypatch.setattr('native_worker.respond',respond)
     monkeypatch.setattr('server.native_tools.run',respond)
     monkeypatch.setattr('server.service_tasks.run',respond)
-    from server.task_execution import execute
+    from native_worker import execute
     execute(followup.json()['id'])
     assert mobile.get('/api/tasks/'+followup.json()['id']).json()['state']=='completed'
     assert owner.post('/api/tasks',json={"prompt":"Forged","idempotency_key":str(uuid4()),"attachments":[{"id":str(uuid4()),"kind":"inbox","revision":1,"mode":"copy"}]}).status_code==422

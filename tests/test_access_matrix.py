@@ -48,7 +48,7 @@ def test_private_resource_matrix_including_unrelated_admin(monkeypatch, tmp_path
 
 
 def test_disabled_account_stops_running_steps_and_offline_device(monkeypatch, tmp_path):
-    from server.task_execution import execute
+    from native_worker import execute
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
     device = owner.post("/api/devices", json={"name": "Offline desktop"}).json()
@@ -65,7 +65,7 @@ def test_disabled_account_stops_running_steps_and_offline_device(monkeypatch, tm
         raise AssertionError("Execution continued after revocation")
 
     monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")
-    monkeypatch.setattr("server.task_execution.respond", respond)
+    monkeypatch.setattr("native_worker.respond", respond)
     execute(task["id"])
     with connection() as db:
         row = db.execute("SELECT state,result,artifact_id FROM tasks WHERE id=%s", (task["id"],)).fetchone()

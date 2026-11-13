@@ -4,7 +4,7 @@ import json
 import pytest
 import native_worker
 from server.db import connection
-from server.task_execution import execute
+from native_worker import execute
 from test_rust_mail_body import leaf
 from test_rust_mail_folders import mailbox, imap_server as imap_server
 
@@ -72,7 +72,7 @@ def test_relevant_mail_becomes_one_model_selected_notice(imap_server, monkeypatc
         check()
         return json.dumps(dict(notify=relevant, title="Anna fragt wegen Freitag" if relevant else "",
                                summary="Anna möchte wissen, ob Freitag um 14 Uhr passt." if relevant else ""))
-    monkeypatch.setattr("server.task_execution.respond", respond)
+    monkeypatch.setattr("native_worker.respond", respond)
     monkeypatch.setattr("server.files.result_artifact", lambda *a, **k: pytest.fail("Triage must not export"))
     execute(analysis["task_id"])
     with connection(user["id"]) as db:
@@ -96,7 +96,7 @@ def test_disabled_preference_revokes_queued_analysis_before_model(imap_server, m
     assert analysis["purpose"] == purpose
     off = {"mail_notice_mode": "all"} if purpose == "summary" else {"auto_analyze": False}
     assert owner.put("/api/inbox/preferences", json={**pref, **off}).status_code == 200
-    monkeypatch.setattr("server.task_execution.respond", lambda *a, **k: pytest.fail("Consent was revoked"))
+    monkeypatch.setattr("native_worker.respond", lambda *a, **k: pytest.fail("Consent was revoked"))
     execute(analysis["task_id"])
     with connection(user["id"]) as db:
         assert db.execute("SELECT state FROM tasks WHERE id=%s", (analysis["task_id"],)).fetchone()["state"] == "cancelled"
@@ -107,7 +107,7 @@ def test_invalid_model_results_create_one_account_problem_not_one_alert_per_mail
     owner, user, pref = prepared(imap_server, monkeypatch, tmp_path)
     analyses = arrive(imap_server, user, 2, 3)
     assert len(analyses) == 2 and cursor(user) == 3
-    monkeypatch.setattr("server.task_execution.respond", lambda *a, **k: "not valid JSON")
+    monkeypatch.setattr("native_worker.respond", lambda *a, **k: "not valid JSON")
     for analysis in analyses:
         execute(analysis["task_id"])
     run(user)

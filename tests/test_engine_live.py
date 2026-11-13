@@ -14,7 +14,8 @@ from uuid import uuid4
 from datetime import datetime, timezone
 import pytest
 import httpx
-from server import engine, task_execution
+from server import engine
+import native_worker as task_execution
 from server.db import connection
 from native_worker import routine_tick as tick
 from test_auth import account

@@ -10,7 +10,7 @@ import pytest
 
 
 def test_goal_recommendation_has_real_worker_result_and_explicit_review(monkeypatch):
-    from server.task_execution import execute
+    from native_worker import execute
     owner,user,device,native,code,actor=environment()
     body={'goal':'Prüfe den ausgewählten Text.','idempotency_key':str(uuid4())}
     response=code.post('/api/code-library/creation-plan',json=body)
@@ -18,7 +18,7 @@ def test_goal_recommendation_has_real_worker_result_and_explicit_review(monkeypa
     task=response.json()
     assert code.post('/api/code-library/creation-plan',json=body).json()['id']==task['id']
     expected={'kind':'tool','title':'Lumen prüfen','prompt':'Prüfe den Text.','reason':'Wiederverwendbar','checks':['Offene Punkte nennen']}
-    monkeypatch.setattr('server.task_execution.respond',lambda *args:json.dumps(expected))
+    monkeypatch.setattr('native_worker.respond',lambda *args:json.dumps(expected))
     execute(UUID(task['id']))
     result=code.get('/api/code-library/creation-plan/'+task['id'])
     assert result.status_code==200,result.text
@@ -28,7 +28,7 @@ def test_goal_recommendation_has_real_worker_result_and_explicit_review(monkeypa
 
 
 def test_automation_first_proposal_and_stop_use_same_pure_task_contract(monkeypatch):
-    from server.task_execution import execute
+    from native_worker import execute
     owner,user,device,native,code,actor=environment()
     body={'request':'Speichere den Text als Notiz.','idempotency_key':str(uuid4())}
     response=code.post('/api/code-library/block-proposal',json=body)
@@ -36,7 +36,7 @@ def test_automation_first_proposal_and_stop_use_same_pure_task_contract(monkeypa
     task=response.json()
     assert code.post('/api/code-library/block-proposal',json=body).json()['id']==task['id']
     expected=plan({'kind':'text','text':''},node('save_note','Lumen Ergebnis'))
-    monkeypatch.setattr('server.task_execution.respond',lambda *args:json.dumps(expected))
+    monkeypatch.setattr('native_worker.respond',lambda *args:json.dumps(expected))
     execute(UUID(task['id']))
     parsed=code.get('/api/code-library/block-proposal/'+task['id'])
     assert parsed.status_code==200,parsed.text
@@ -50,7 +50,7 @@ def test_automation_first_proposal_and_stop_use_same_pure_task_contract(monkeypa
 
 
 def test_existing_entry_proposal_remains_a_draft_until_user_saves(monkeypatch):
-    from server.task_execution import execute
+    from native_worker import execute
     owner,user,device,native,code,actor=environment()
     item=create(code,plan({'kind':'text','text':'Lumen Daten'},node('save_note','Lumen alt')))
     base='/api/code-library/'+item['id']
@@ -58,7 +58,7 @@ def test_existing_entry_proposal_remains_a_draft_until_user_saves(monkeypatch):
     assert response.status_code==200,response.text
     task=response.json()
     expected=plan({'kind':'text','text':''},node('notify',title='Lumen Nachricht'))
-    monkeypatch.setattr('server.task_execution.respond',lambda *args:json.dumps(expected))
+    monkeypatch.setattr('native_worker.respond',lambda *args:json.dumps(expected))
     execute(UUID(task['id']))
     result=code.get(base+'/block-proposal/'+task['id'],params={'revision':item['revision']})
     assert result.status_code==200,result.text

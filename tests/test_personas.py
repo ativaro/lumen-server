@@ -118,7 +118,8 @@ def test_kate_profile_keeps_identity_overrides_and_style_boundaries():
 
 
 def test_worker_uses_own_profile_and_selected_preset_without_new_permissions(monkeypatch, tmp_path):
-    from server import engine, task_execution
+    from server import engine
+    import native_worker as task_execution
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()

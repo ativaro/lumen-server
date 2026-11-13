@@ -6,7 +6,9 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 
-from server import assistant_tools, mcp, rust_tools, task_execution
+from server import assistant_tools, mcp, rust_tools
+
+import native_worker as task_execution
 from server.db import connection
 from server.devices import token_user
 from test_auth import account

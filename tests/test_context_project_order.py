@@ -9,7 +9,7 @@ import pytest
 from psycopg.errors import LockNotAvailable
 from server import jobs, task_control
 from server.db import connection
-from server.task_execution import execute
+from native_worker import execute
 from test_auth import account
 from test_projects import collection, create, save
 from test_task_context import task_publication_snapshot
@@ -31,7 +31,7 @@ def note(owner, text='Original copy'):
 @pytest.fixture
 def project_case(monkeypatch, tmp_path):
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
-    monkeypatch.setattr('server.task_execution.respond', lambda *args: '{"action":"answer","text":"Completed"}')
+    monkeypatch.setattr('native_worker.respond', lambda *args: '{"action":"answer","text":"Completed"}')
     owner, user = account()
     project = collection(owner)['id']
     initiative = create(owner, project, project, 'Initiative')
@@ -192,7 +192,7 @@ def test_rare_replay_branches_keep_s1_and_missing_conflict(monkeypatch, position
     owner, user = account()
     payload = dict(prompt='Rare replay', idempotency_key=str(uuid4()))
     if position == 'parent':
-        monkeypatch.setattr('server.task_execution.respond', lambda *args: '{"action":"answer","text":"Parent"}')
+        monkeypatch.setattr('native_worker.respond', lambda *args: '{"action":"answer","text":"Parent"}')
         parent = owner.post('/api/tasks', json=dict(prompt='Parent', idempotency_key=str(uuid4())))
         parent.raise_for_status()
         payload['parent_id'] = finished(owner, parent.json())['id']

@@ -8,7 +8,7 @@ import time
 from uuid import uuid4
 from test_auth import account
 from server.db import connection
-from server.task_execution import execute
+from native_worker import execute
 from native_worker import recover_expired
 from rust_tool_fixture import native_routines as native_routines, drive_tools as drive_tools
 from test_rust_api import rust_server as rust_server
@@ -26,7 +26,7 @@ def test_hard_worker_exit_stops_at_durable_task_boundary(isolated_database, tmp_
     marker = tmp_path / "entered"
     code = """import sys,time
 from pathlib import Path
-from server import task_execution
+import native_worker as task_execution
 def pause(task,context,check,progress):
  Path(sys.argv[2]).write_text('entered')
  while True: time.sleep(1)
