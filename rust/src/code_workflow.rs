@@ -484,6 +484,32 @@ async fn sources(
         .as_array()
         .filter(|v| !v.is_empty() && v.len() <= 200)
         .ok_or_else(invalid)?;
+    if plan["version"] != 3 {
+        // An earlier plan format: only its read and task steps name anything to recheck.
+        if item["archived"] == true || item["revision"] != run["entry_revision"] {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Gespeicherter Ablauf geändert. Diesen Durchlauf abbrechen und neu starten.",
+            ));
+        }
+        for node in nodes {
+            match node["kind"].as_str() {
+                Some("read_file") => source(tx, principal, &config(node)?).await?,
+                Some("create_task") => {
+                    principal.area(tx, "projects").await?;
+                    let project = identity(&config(node)?["project_id"])?;
+                    let current = crate::project_collections::current(tx, project).await?;
+                    if current["archived"] == true
+                        || !matches!(current["role"].as_str(), Some("manager" | "editor"))
+                    {
+                        return Err(changed());
+                    }
+                }
+                _ => {}
+            }
+        }
+        return Ok(());
+    }
     let start = config(&nodes[0])?;
     let mut projects = BTreeMap::<Uuid, bool>::new();
     let mut refs = Vec::new();

@@ -15,6 +15,9 @@ struct Read {
     id: Uuid,
 }
 
+const TARGET_DENIED: &str =
+    "Das Ziel des Vorschlags ist für das ursprüngliche Code-Gerät nicht freigegeben.";
+
 pub(crate) async fn read(call: &mut ToolCall) -> Result<Value, ApiError> {
     let args: Read = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
     read_note(call, args.id).await
@@ -132,6 +135,28 @@ pub(crate) async fn propose(call: &mut ToolCall) -> Result<Value, ApiError> {
         return Err(invalid());
     }
     let task = call.task_id().ok_or_else(invalid)?;
+    // A saved Code tool proposes a note change only while its original device still holds
+    // both the memory and the notes area.
+    let tool: bool = sqlx::query_scalar("SELECT lumen_lock_code_tool_task($1)")
+        .bind(task)
+        .fetch_one(call.request.connection())
+        .await
+        .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
+    if tool {
+        let device: Option<Uuid> =
+            sqlx::query_scalar("SELECT tool_device_id FROM tasks WHERE id=$1")
+                .bind(task)
+                .fetch_one(call.request.connection())
+                .await?;
+        for area in ["memory", "notes"] {
+            sqlx::query("SELECT lumen_lock_desktop_device($1,$2)")
+                .bind(device.ok_or_else(invalid)?)
+                .bind(area)
+                .execute(call.request.connection())
+                .await
+                .map_err(|e| crate::task_read::policy(e, TARGET_DENIED))?;
+        }
+    }
     crate::memory_proposals::create(
         &mut call.request,
         task,

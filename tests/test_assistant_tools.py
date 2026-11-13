@@ -147,17 +147,17 @@ def test_revoked_device_right_and_note_consent_stop_tools(monkeypatch, tmp_path)
             return json.dumps(dict(action="tool", tool="lumen_notes_read", arguments={"id": note["id"]}))
         raise AssertionError("Revoked content reached model")
 
-    original = tools.execute
-
-    def revoke_after(*args):
-        result = original(*args)
-        with connection() as db:
-            db.execute("UPDATE documents SET ai_allowed=false WHERE id=%s", (note["id"],))
-        return result
-
-    monkeypatch.setattr(tools, "execute", revoke_after)
     monkeypatch.setattr(task_execution, "respond", respond)
-    task_execution.execute(job["id"])
+    # The consent ends in the very transaction that records the finished read.
+    with connection() as db:
+        db.execute("CREATE FUNCTION test_revoke_after() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.state='completed' THEN UPDATE documents SET ai_allowed=false WHERE id='" + note["id"] + "'; END IF; RETURN NEW; END $$")
+        db.execute("CREATE TRIGGER test_revoke_after AFTER INSERT OR UPDATE ON assistant_tool_calls FOR EACH ROW EXECUTE FUNCTION test_revoke_after()")
+    try:
+        task_execution.execute(job["id"])
+    finally:
+        with connection() as db:
+            db.execute("DROP TRIGGER test_revoke_after ON assistant_tool_calls")
+            db.execute("DROP FUNCTION test_revoke_after()")
     assert client.get("/api/tasks/" + job["id"]).json()["state"] == "failed"
     assert count == 1
 
