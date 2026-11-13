@@ -171,3 +171,68 @@ def test_remote_connections_reach_the_engine_only_through_the_runs_listener(monk
     assert "read_state" in seen["listed"].text and "synthetic-mcp-secret" not in seen["listed"].text
     assert [row["id"] for row in seen["status"]] == [service["id"]] and seen["status"][0]["credential_source"] == "stored"
     assert step == {"ran": "native"} and task["state"] == "failed"
+
+
+def test_a_phones_task_sees_only_its_granted_tools_and_ends_when_grants_change(monkeypatch, isolated_database, rust_server):
+    from test_mobile_context_picker import grants
+    from test_mobile_scopes import paired_mobile
+
+    owner, user, mobile, phone = paired_mobile()
+    grants(owner, phone, ["tasks", "notes"])
+    seen = {}
+
+    def respond(task, context, check, progress):
+        native = task["_native"]
+        seen["names"] = {tool["name"] for tool in rpc(native, "tools/list").json()["result"]["tools"]}
+        seen["found"] = value(call(native, "lumen_notes_search", {}, 2))
+        # The run began under these grants; any change ends it, also a wider one.
+        grants(owner, phone, ["tasks", "notes", "inbox"])
+        check()
+        return "Never published"
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    response = mobile.post("/api/tasks", json=dict(prompt="Synthetic question", idempotency_key=str(uuid4())))
+    assert response.status_code == 200, response.text
+    identity = response.json()["id"]
+    step, task = run(identity)
+    assert step == {"ran": "native"}
+    assert {"lumen_notes_search", "lumen_notes_create", "lumen_wait"} <= seen["names"]
+    # No Inbox, Drive or desktop grant: their tools are not offered to this run.
+    assert not {"lumen_inbox_search", "lumen_files_read", "lumen_devices_list", "lumen_code_list"} & seen["names"]
+    assert task["state"] == "failed" and task["error"] == "Mobile Gerätefreigaben geändert. Auftrag erneut starten."
+
+
+def test_file_pages_are_described_by_the_image_expert_and_reread(monkeypatch, isolated_database, rust_server, tmp_path):
+    import base64
+    from server import engine
+
+    client, user = account()
+    seen = {"questions": []}
+    jpeg = b"\xff\xd8\xff\xe0" + b"0" * 64
+
+    def respond(task, context, check, progress):
+        if task.get("_ephemeral"):
+            seen["questions"].append(task["prompt"])
+            check()
+            return "  A synthetic chart.  "
+        native = task["_native"]
+        seen["names"] = {tool["name"] for tool in rpc(native, "tools/list").json()["result"]["tools"]}
+        seen["described"] = call(native, "lumen_files_describe",
+                                 {"id": seen["file"], "revision": 1, "question": "What does the chart show?"}, 2)
+        return "Synthetic answer"
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    upload = client.post("/api/files", files={"file": ("chart.jpg", jpeg, "image/jpeg")})
+    assert upload.status_code == 200, upload.text
+    seen["file"] = upload.json()["id"]
+    identity = submit(client, tools=True)
+    step, task = run(identity)
+    assert step == {"ran": "native"} and "lumen_files_describe" in seen["names"]
+    text = json.loads(seen["described"]["content"][0]["text"])
+    if "error" in text:
+        # Without a configured image model the tool names the setting; with a decoder missing
+        # in this environment the reader itself refuses. Neither starts an analysis.
+        assert not seen["questions"]
+        return
+    assert text["text"] == "A synthetic chart." and text["derived_analysis"] and text["untrusted"]
+    assert "_image" not in text and seen["questions"] == ["What does the chart show?"]

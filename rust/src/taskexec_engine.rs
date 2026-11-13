@@ -1022,6 +1022,19 @@ pub(crate) async fn describe(
         ephemeral: true,
         ..Default::default()
     };
+    #[cfg(debug_assertions)]
+    if let Some(socket) = std::env::var_os("LUMEN_TEST_ENGINE") {
+        // Test seam of debug builds: the test answers as the image expert would.
+        let asked = Run {
+            title: "Lumen image analysis",
+            prompt: question,
+            ..run
+        };
+        let text = scripted(&socket, db, &asked, "", guard)
+            .await
+            .map_err(|_| INCOMPLETE)?;
+        return Ok((text, model.to_owned()));
+    }
     let slot = engine(db, &run, &cfg, guard, true)
         .await
         .map_err(|_| INCOMPLETE)?;
