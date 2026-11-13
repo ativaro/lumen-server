@@ -385,11 +385,17 @@ pub(crate) struct Listener {
 }
 impl Listener {
     /// `token` authorizes the engine of exactly one bound task run.
-    pub(crate) async fn start(token: String, dispatch: Local) -> Result<Self, ApiError> {
+    /// `remotes` are this run's relays by connection id.
+    pub(crate) async fn start(
+        token: String,
+        remotes: BTreeMap<String, Relay>,
+        dispatch: Local,
+    ) -> Result<Self, ApiError> {
+        crate::tool_proxy::validate(&remotes, None).map_err(|_| ENDED)?;
         let input = Input {
             parent: 0,
             token,
-            remotes: BTreeMap::new(),
+            remotes,
             stdio: vec![],
             provider: None,
         };

@@ -25,10 +25,8 @@ pub(crate) async fn list(
     Ok(Json(json!(result)))
 }
 
-pub(crate) async fn values(
-    db: &Database,
-    tx: &mut RequestTransaction,
-) -> Result<Vec<Value>, ApiError> {
+/// Public metadata of the caller's remote MCP connections, without any live grant.
+pub(crate) async fn metadata(tx: &mut RequestTransaction) -> Result<Vec<Value>, ApiError> {
     let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'user_id',user_id,'data_owner',lumen_data_key(data_owner),'title',title,'origin',origin,'revision',revision,'config_cipher',config_cipher) FROM service_access WHERE user_id=lumen_uid() AND NOT revoked ORDER BY created LIMIT 51").fetch_all(tx.connection()).await?;
     if rows.len() > 50 {
         return Err(ApiError(
@@ -56,6 +54,14 @@ pub(crate) async fn values(
         }
         values.push(value);
     }
+    Ok(values)
+}
+
+pub(crate) async fn values(
+    db: &Database,
+    tx: &mut RequestTransaction,
+) -> Result<Vec<Value>, ApiError> {
+    let mut values = metadata(tx).await?;
     for value in &mut values {
         if value["credential_source"] != "vault" {
             continue;

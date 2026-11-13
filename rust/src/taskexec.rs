@@ -398,6 +398,16 @@ impl Body {
     /// lives exactly as long as the run. A stopped tool connection fails the run.
     async fn tooled(self: &Arc<Self>, mut run: Run<'_>, text: &str) -> Result<String, Failure> {
         let token = crate::access::secret(32).map_err(engine::shown)?;
+        let mut remote = crate::tool_remote::configuration(
+            &self.db,
+            crate::tool_remote::Run {
+                task: self.id,
+                actor: self.actor,
+                generation: self.generation,
+            },
+        )
+        .await
+        .map_err(hidden)?;
         let body = self.clone();
         let tools = Arc::new(Tools {
             db: self.db.clone(),
@@ -411,10 +421,12 @@ impl Body {
                 Box::pin(async move { Body::check(&body).await })
             }),
             failed: AtomicBool::new(false),
+            remote: std::mem::take(&mut remote.refs),
         });
         let hook = tools.clone();
         let listener = Listener::start(
             token.clone(),
+            std::mem::take(&mut remote.relays),
             Arc::new(move |operation, data| {
                 let tools = hook.clone();
                 Box::pin(async move { tools.dispatch(&operation, data).await })
@@ -422,11 +434,22 @@ impl Body {
         )
         .await
         .map_err(engine::shown)?;
+        // The engine reaches every connection through this run's listener, never directly.
+        for entry in remote.entries.values_mut() {
+            let id = entry["url"].as_str().and_then(|url| url.split_once(':'));
+            let id = id.map(|(_, id)| id.to_owned()).ok_or(Failure::Other)?;
+            entry["url"] = json!(format!(
+                "http://127.0.0.1:{}/remote/{id}",
+                listener.host.port
+            ));
+            entry["headers"] = json!({"Authorization": format!("Bearer {token}")});
+        }
         let binding = Binding {
             id: tools.identity,
             url: format!("http://127.0.0.1:{}/mcp", listener.host.port),
             token,
             port: listener.host.port,
+            remote_mcp: remote.entries,
             ..Default::default()
         };
         run.native = Some(&binding);
@@ -550,10 +573,9 @@ struct Tooled<'a> {
 }
 impl Guard for Tooled<'_> {
     async fn check(&self) -> Result<(), Failure> {
-        if self.tools.failed.load(Ordering::Acquire) {
-            return Err(Failure::Other);
-        }
-        Body::check(self.body).await
+        // The body's consent first, then the offered remote connections.
+        Body::check(self.body).await?;
+        self.tools.connections().await.map_err(|_| Failure::Other)
     }
     async fn progress(&self, text: &str) -> Result<(), Failure> {
         Body::progress(self.body, text).await
@@ -648,22 +670,10 @@ fn native(task: &Value) -> bool {
         })
 }
 
-/// Whether this body owns the task's tool run. Until remote MCP relays and the image expert
-/// are native, an account that uses either keeps the bridged body.
-async fn tools(db: &Database, task: &Value) -> Result<bool, ApiError> {
-    if std::env::var("LUMEN_NATIVE_MEMORY_TOOLS").is_ok_and(|value| value != "true") {
-        return Ok(false);
-    }
-    let (actor, id) = (uuid(&task["actor_id"])?, uuid(&task["id"])?);
-    let mut tx = db.worker_transaction().await?;
-    let plain: bool = sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM service_access WHERE user_id=$1 AND NOT revoked) AND NOT EXISTS(SELECT 1 FROM assistant_tool_calls WHERE task_id=$2 AND source_revisions ? '_remote_mcp')")
-        .bind(actor).bind(id).fetch_one(&mut *tx).await?;
-    drop(tx);
-    let Ok(cfg) = engine::config(db, actor).await else {
-        return Ok(false);
-    };
-    let image = crate::provider::image_config(&cfg);
-    Ok(plain && image.as_object().is_none_or(|fields| fields.is_empty()))
+/// Whether this body owns the task's tool run: the explicit opt-out keeps the older
+/// service protocol of the bridged body.
+fn opted_out() -> bool {
+    std::env::var("LUMEN_NATIVE_MEMORY_TOOLS").is_ok_and(|value| value != "true")
 }
 
 async fn denied(db: &Database, actor: Uuid, id: Uuid, generation: i32) -> Result<(), ApiError> {
@@ -733,7 +743,7 @@ pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<
     let Some(row) = stored(db, id).await? else {
         return Ok(Ran::Done);
     };
-    if !native(&row) || row["tools_enabled"] == true && !tools(db, &row).await? {
+    if !native(&row) || row["tools_enabled"] == true && opted_out() {
         return Ok(Ran::Bridge);
     }
     let actor = uuid(&row["actor_id"])?;

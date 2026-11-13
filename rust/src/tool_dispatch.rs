@@ -63,6 +63,16 @@ pub(crate) struct Tools {
     pub identity: Uuid,
     pub check: Check,
     pub failed: AtomicBool,
+    /// Remote connections offered to this run; rechecked with every validation.
+    pub remote: Vec<Value>,
+}
+
+/// The body's guard as the engine layer expects it.
+struct Live<'a>(&'a Check);
+impl crate::taskexec_engine::Guard for Live<'_> {
+    async fn check(&self) -> Result<(), Failure> {
+        (self.0)().await
+    }
 }
 
 /// What a tool run can end with besides its result.
@@ -208,7 +218,22 @@ impl Tools {
         if !self.open() {
             return Err(ENDED);
         }
-        (self.check)().await.map_err(|_| ENDED)
+        (self.check)().await.map_err(|_| ENDED)?;
+        self.connections().await
+    }
+    /// The tool connection is intact and every offered remote connection still stands.
+    pub(crate) async fn connections(&self) -> Result<(), ApiError> {
+        if !self.open() {
+            return Err(ENDED);
+        }
+        crate::tool_remote::check(&self.db, self.remote(), &self.remote).await
+    }
+    fn remote(&self) -> crate::tool_remote::Run {
+        crate::tool_remote::Run {
+            task: self.task,
+            actor: self.actor,
+            generation: self.generation,
+        }
     }
     async fn actor(&self) -> Result<RequestTransaction, ApiError> {
         Ok(self.db.mcp_actor(self.actor).await?)
@@ -288,6 +313,12 @@ impl Tools {
         tx.commit().await?;
         let mut calls = Vec::with_capacity(rows.len());
         for SqlJson(mut row) in rows {
+            if row["source_revisions"].get("_remote_mcp").is_some() {
+                // A remote call's evidence stays readable only under its current grant.
+                row["result"] = crate::tool_remote::receipt(&self.db, self.remote(), &row).await?;
+                calls.push(row);
+                continue;
+            }
             if row["name"] == "lumen_conversation_read"
                 && let Some(cipher) = row["result"]["_conversation_cipher"].as_str()
             {
@@ -317,6 +348,9 @@ impl Tools {
                 ),
                 Some("schema".into()),
             ));
+        }
+        if name == "lumen_vault_mcp_status" {
+            return Ok(crate::tool_remote::status(&self.db, self.remote()).await?);
         }
         let (mode, seconds) = mode(name);
         let mut proof = json!({"task":self.task,"call":call,"generation":self.generation});
@@ -361,20 +395,42 @@ impl Tools {
                 isolated(mode, &proof, seconds).await?
             }
         };
-        if name == "lumen_files_describe" {
-            // No image model is configured for accounts this body owns (`taskexec::native`).
-            return Err(Fault::Told(
-                ApiError(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    if result.get("_image").is_some() {
-                        "Bitte unter Einstellungen → KI-Anbindung ein Bildmodell einrichten. Das Gesprächsmodell bleibt unverändert."
-                    } else {
-                        "Diese Quelle liefert keine Bildansicht."
-                    },
-                ),
-                None,
-            ));
-        }
+        let result = if name == "lumen_files_describe" {
+            // The image expert sees one checked page view; the source is read again afterwards
+            // and must be unchanged.
+            let image = result.get("_image").cloned().ok_or(ApiError(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Diese Quelle liefert keine Bildansicht.",
+            ))?;
+            let question = arguments["question"].as_str().unwrap_or("");
+            let (text, model) = crate::taskexec_engine::describe(
+                &self.db,
+                self.actor,
+                &image,
+                question,
+                &Live(&self.check),
+            )
+            .await?;
+            let current = isolated(mode, &proof, seconds).await?;
+            if current.get("evidence") != result.get("evidence") {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "Quelle während der Bildanalyse geändert. Bitte neu prüfen.",
+                )
+                .into());
+            }
+            let mut described = result;
+            if let Some(fields) = described.as_object_mut() {
+                fields.remove("_image");
+                fields.insert("text".into(), json!(text));
+                fields.insert("analysis_model".into(), json!(model));
+                fields.insert("derived_analysis".into(), json!(true));
+                fields.insert("untrusted".into(), json!(true));
+            }
+            described
+        } else {
+            result
+        };
         let mut tx = self.actor().await?;
         self.permitted(&mut tx, name).await?;
         tx.commit().await?;

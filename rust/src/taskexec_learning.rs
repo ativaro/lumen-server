@@ -150,6 +150,7 @@ async fn pass(db: &Database, task: &Value, pass: Arc<Pass>) -> Result<(), Failur
     let hook = pass.clone();
     let listener = Listener::start(
         token.clone(),
+        Default::default(),
         Arc::new(move |operation, data| {
             let pass = hook.clone();
             Box::pin(async move { pass.dispatch(&operation, data).await })

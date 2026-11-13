@@ -283,6 +283,7 @@ async fn engine(
     run: &Run<'_>,
     cfg: &Value,
     guard: &impl Guard,
+    vision: bool,
 ) -> Result<Arc<Slot>, Failure> {
     if run.native.is_some() {
         guard.check().await?;
@@ -292,13 +293,25 @@ async fn engine(
     let hash: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
     let key: Key = (
         run.actor,
-        run.native.map_or(hash.clone(), |native| {
-            format!("native:{}:{hash}", native.id)
-        }),
+        match run.native {
+            Some(native) => format!("native:{}:{hash}", native.id),
+            None if vision => format!("vision:{hash}"),
+            None => hash.clone(),
+        },
     );
+    // The image expert's engine and the conversation engine replace only their own kind.
+    let class = |key: &str| {
+        key.split_once(':')
+            .map_or("", |(class, _)| class)
+            .to_owned()
+    };
     retire(|old, entry| {
         // A changed connection replaces the account engine; idle engines free their slot.
-        (old.0 == key.0 && run.native.is_none() && !old.1.starts_with("native:") && *old != key)
+        (old.0 == key.0
+            && run.native.is_none()
+            && !old.1.starts_with("native:")
+            && class(&old.1) == class(&key.1)
+            && *old != key)
             || entry.0.try_lock().is_ok_and(|slot| {
                 slot.as_ref().is_some_and(|slot| {
                     slot.used
@@ -346,7 +359,7 @@ async fn engine(
                 remote_ports: native.remote_ports.clone(),
                 learning: native.learning,
             }),
-            vision: false,
+            vision,
         };
         let mut engine = Engine::spawn_runtime(run.actor, cfg, &runtime).map_err(shown)?;
         let ready = async {
@@ -354,7 +367,10 @@ async fn engine(
             engine.ready().await.map_err(shown)?;
             // Startup takes time; the connection and the task's consent may have changed.
             guard.check().await?;
-            if config(db, run.actor).await? != *cfg {
+            let saved = config(db, run.actor).await?;
+            if (vision && crate::provider::image_config(&saved) != *cfg)
+                || (!vision && saved != *cfg)
+            {
                 return Err(Failure::Shown(
                     "Die Modellanbindung wurde geändert. Bitte erneut versuchen.".into(),
                 ));
@@ -874,7 +890,7 @@ async fn exchange<G: Guard>(session: &Session<'_, G>) -> Result<String, Failure>
     if anonymous(cfg, model) {
         return Err(Failure::Shown("Der anonyme OpenCode-Zugang ist derzeit deaktiviert. Bitte eine eigene KI-Anbindung mit Schlüssel oder freigegebener Anbieteradresse einrichten.".into()));
     }
-    let slot = engine(db, run, cfg, session.guard).await?;
+    let slot = engine(db, run, cfg, session.guard, false).await?;
     session.mark("engine_ready");
     let persona = {
         let mut tx = db.mcp_actor(run.actor).await?;
@@ -934,6 +950,124 @@ async fn exchange<G: Guard>(session: &Session<'_, G>) -> Result<String, Failure>
     }
     session.mark("response_complete");
     Ok(text)
+}
+
+/// The observer of one image analysis: only the caller's live guard matters.
+struct Vision<'a, G: Guard>(&'a G);
+impl<G: Guard> Observer for Vision<'_, G> {
+    async fn check(&self) -> Result<(), ApiError> {
+        self.0.check().await.map_err(|_| IMAGE_CHANGED)
+    }
+    async fn text(&self, _text: &str) -> Result<(), ApiError> {
+        Ok(())
+    }
+}
+const IMAGE_CHANGED: ApiError = ApiError(
+    StatusCode::CONFLICT,
+    "Die Bildmodellfreigabe wurde geändert. Bitte neu prüfen.",
+);
+
+/// The configured image expert's answer about one checked page view (a bounded JPEG). The
+/// conversation model stays unchanged; the answer is derived analysis, never a source.
+/// Returns the text and the model that produced it.
+pub(crate) async fn describe(
+    db: &Database,
+    actor: Uuid,
+    image: &Value,
+    question: &str,
+    guard: &impl Guard,
+) -> Result<(String, String), ApiError> {
+    use base64::Engine as _;
+    const INCOMPLETE: ApiError = ApiError(
+        StatusCode::BAD_GATEWAY,
+        "Das Bildmodell konnte die Ansicht nicht vollständig auswerten. Modellzugriff und Kontingent in Einstellungen → KI-Anbindung prüfen.",
+    );
+    let saved = config(db, actor).await.map_err(|_| INCOMPLETE)?;
+    let cfg = crate::provider::image_config(&saved);
+    let (provider, model) = (
+        crate::provider::text(&cfg, "provider"),
+        crate::provider::text(&cfg, "model"),
+    );
+    let name = model
+        .strip_prefix(provider)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .filter(|name| !provider.is_empty() && !name.is_empty())
+        .ok_or(ApiError(StatusCode::UNPROCESSABLE_ENTITY, "Bitte unter Einstellungen → KI-Anbindung ein Bildmodell einrichten. Das Gesprächsmodell bleibt unverändert."))?;
+    if anonymous(&cfg, model) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Der anonyme OpenCode-Zugang ist derzeit deaktiviert. Bitte eine eigene KI-Anbindung mit Schlüssel oder freigegebener Anbieteradresse einrichten.",
+        ));
+    }
+    let revoked = ApiError(
+        StatusCode::FORBIDDEN,
+        "Die Adresse des Bildmodells ist nicht mehr freigegeben. Einstellungen → KI-Anbindung prüfen.",
+    );
+    origin(db, actor, &cfg).await.map_err(|_| revoked)?;
+    let data = image["data"].as_str().unwrap_or("");
+    let pixels = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .unwrap_or_default();
+    if image["mime_type"] != "image/jpeg"
+        || pixels.len() > 90000
+        || !pixels.starts_with(&[0xff, 0xd8])
+    {
+        return Err(ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Die geprüfte Bildansicht fehlt oder ist zu groß.",
+        ));
+    }
+    let run = Run {
+        actor,
+        ephemeral: true,
+        ..Default::default()
+    };
+    let slot = engine(db, &run, &cfg, guard, true)
+        .await
+        .map_err(|_| INCOMPLETE)?;
+    let setup = Setup {
+        title: "Lumen image analysis".into(),
+        native: false,
+        learning: false,
+        ephemeral: true,
+        remote: vec![],
+        usage: false,
+    };
+    let body = json!({"agent":"lumen-image","model":{"providerID":provider,"modelID":name},
+        "parts":[{"type":"text","text":question},
+            {"type":"file","mime":"image/jpeg","url":format!("data:image/jpeg;base64,{data}")}]});
+    let message = crate::engine_response::exchange(
+        &slot.engine,
+        &setup,
+        body,
+        Instant::now() + Duration::from_secs(90),
+        &Vision(guard),
+        std::future::pending(),
+    )
+    .await
+    .map_err(|error| {
+        if error.0 == StatusCode::CONFLICT {
+            error
+        } else {
+            INCOMPLETE
+        }
+    })?;
+    let info = &message["info"];
+    let text = answer(&message, false).map_err(|_| INCOMPLETE)?;
+    let text = text.trim_matches(crate::note_unicode::whitespace);
+    if info["time"]["completed"].is_null()
+        || info["finish"] != "stop"
+        || text.chars().count() > 12000
+    {
+        return Err(INCOMPLETE);
+    }
+    // The image model or its address may have changed while it answered.
+    guard.check().await.map_err(|_| IMAGE_CHANGED)?;
+    let current = config(db, actor).await.map_err(|_| INCOMPLETE)?;
+    if crate::provider::image_config(&current) != cfg {
+        return Err(IMAGE_CHANGED);
+    }
+    Ok((text.to_owned(), model.to_owned()))
 }
 
 #[cfg(test)]

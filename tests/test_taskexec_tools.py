@@ -11,6 +11,7 @@ import native_worker
 from server.db import connection
 from test_auth import account
 from test_native_tools import rpc
+from test_rust_mcp_watch import peer as peer  # noqa: F401  (fixture: a synthetic TLS MCP peer)
 from test_taskexec import note, submit
 
 
@@ -132,3 +133,41 @@ def test_task_context_tools_resources_and_interrupted_receipts(monkeypatch, isol
     assert rows["lumen_tasks_list"]["source_revisions"]["task:" + identity] is True
     assert set(rows["lumen_conversation_read"]["result"]) == {"_conversation_cipher"}
     assert "_conversation" in rows["lumen_conversation_read"]["source_revisions"]
+
+
+def test_remote_connections_reach_the_engine_only_through_the_runs_listener(monkeypatch, peer, isolated_database, rust_server):
+    import httpx
+
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    client, user = account()
+    saved = client.post("/api/services/mcp", json=dict(
+        id=str(uuid4()), revision=0, title="Synthetic MCP", url=peer["origin"] + "/mcp",
+        headers={"Authorization": "Bearer synthetic-mcp-secret"}, allow_tools=True))
+    assert saved.status_code == 200, saved.text
+    service = saved.json()
+    seen = {}
+
+    def respond(task, context, check, progress):
+        native = task["_native"]
+        (alias, entry), = native["remote_mcp"].items()
+        seen["entry"] = (alias, entry)
+        message = dict(jsonrpc="2.0", id=1, method="tools/list")
+        headers = {**entry["headers"], "Accept": "application/json, text/event-stream"}
+        seen["listed"] = httpx.post(entry["url"], json=message, headers=headers, timeout=10)
+        seen["status"] = value(call(native, "lumen_vault_mcp_status", {}, 2))
+        # A revoked connection ends the run at its next check.
+        client.delete("/api/services/" + service["id"]).raise_for_status()
+        check()
+        return "Never published"
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    identity = submit(client, tools=True)
+    step, task = run(identity)
+    alias, entry = seen["entry"]
+    assert alias == "m_" + service["id"].replace("-", "")[:12]
+    assert entry["url"].startswith("http://127.0.0.1:") and entry["url"].endswith("/remote/" + service["id"])
+    assert "synthetic-mcp-secret" not in json.dumps(entry)
+    assert seen["listed"].status_code == 200, seen["listed"].text
+    assert "read_state" in seen["listed"].text and "synthetic-mcp-secret" not in seen["listed"].text
+    assert [row["id"] for row in seen["status"]] == [service["id"]] and seen["status"][0]["credential_source"] == "stored"
+    assert step == {"ran": "native"} and task["state"] == "failed"
