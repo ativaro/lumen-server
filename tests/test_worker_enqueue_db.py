@@ -61,24 +61,23 @@ def test_dispatch_adopts_legacy_todo_without_replay(queued_task):
         (queued_task["task_id"], {"task_id": queued_task["task_id"]})]
 
 
-def test_old_generation_does_not_block_or_execute_new_generation(queued_task, monkeypatch):
-    from server import files, memory_learner, proposals
-
+def test_old_generation_does_not_block_or_execute_new_generation(queued_task):
     with connection() as db:
         native_worker.defer(db, "lumen.execute", queued_task, queueing_lock=queued_task["task_id"])
         db.execute("UPDATE tasks SET generation=2 WHERE id=%s", (queued_task["task_id"],))
     native_worker.dispatch()
     queued, jobs = snapshot(queued_task)
     assert queued and [j["queueing_lock"] for j in jobs] == [queued_task["task_id"], queued_task["task_id"] + ":2"]
-    published = []
-    monkeypatch.setattr(files, "result_artifact", lambda db, task, result, **kwargs: published.append(task["generation"]))
-    monkeypatch.setattr(memory_learner, "learn", lambda task: None)
-    monkeypatch.setattr(proposals, "finish", lambda task: None)
+    states = []
     for args in (jobs[0]["args"], jobs[1]["args"], jobs[1]["args"]):
         task_execution.execute(**args)
+        with connection() as db:
+            states.append(db.execute("SELECT state FROM tasks WHERE id=%s", (queued_task["task_id"],)).fetchone()["state"])
+    # The superseded generation leaves the task alone; the current one publishes exactly once.
+    assert states == ["queued", "completed", "completed"]
     with connection() as db:
-        assert db.execute("SELECT state FROM tasks WHERE id=%s", (queued_task["task_id"],)).fetchone()["state"] == "completed"
-    assert published == [2]
+        assert db.execute("SELECT count(*) n FROM events WHERE kind='task.completed' AND payload->>'id'=%s",
+                          (queued_task["task_id"],)).fetchone()["n"] == 1
 
 
 @pytest.mark.parametrize("args", [{"unknown": "keep untouched"}, {"generation": True}, {"generation": 1.0}])

@@ -1,3 +1,6 @@
+import native_worker
+import pytest
+from threading import Event
 """An actual killed process leaves a durable interrupted task, never a blind replay."""
 
 import os
@@ -23,30 +26,27 @@ def test_hard_worker_exit_stops_at_durable_task_boundary(isolated_database, tmp_
     )
     assert response.status_code == 200, response.text
     task = response.json()
-    marker = tmp_path / "entered"
-    code = """import sys,time
-from pathlib import Path
-import native_worker as task_execution
-def pause(task,context,check,progress):
- Path(sys.argv[2]).write_text('entered')
- while True: time.sleep(1)
-task_execution.respond=pause
-task_execution.execute(sys.argv[1])
-"""
+    entered = Event()
+
+    def pause(task, context, check, progress):
+        entered.set()
+        Event().wait()  # This model never answers; the worker is killed during the run.
+
+    monkeypatch.setattr(native_worker, "respond", pause)
+    scripted = native_worker.scripted()
+    engine = scripted.__enter__()
     proc = subprocess.Popen(
-        [sys.executable, "-c", code, task["id"], str(marker)],
-        env=os.environ.copy(),
+        [str(native_worker.binary()), "worker", "--once", f"execute:{task['id']}:1"],
+        env=native_worker.environment(engine),
         cwd=Path(__file__).parents[1],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
     try:
-        deadline = time.monotonic() + 10
-        while not marker.exists() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        assert marker.exists()
+        assert entered.wait(20)
         proc.kill()
         proc.wait(timeout=5)
+        monkeypatch.setattr(native_worker, "respond", lambda *args: pytest.fail("An interrupted task ran again"))
         with connection() as db:
             row = db.execute("SELECT state,lease_until FROM tasks WHERE id=%s", (task["id"],)).fetchone()
             assert row["state"] == "running" and row["lease_until"]

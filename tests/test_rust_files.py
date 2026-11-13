@@ -374,17 +374,16 @@ def test_speech_binary_result_is_not_subject_to_markdown_contract(audio, native_
     from uuid import UUID
     from server import voice
     import native_worker as task_execution
-    from test_voice import sample
 
     monkeypatch.setattr(voice, "ready", lambda: True)
     monkeypatch.setattr(voice, "resources", lambda: {"ready": True})
-    monkeypatch.setattr(voice, "render", lambda *args: sample())
     monkeypatch.setattr(task_execution, "respond", lambda *args: pytest.fail("No model call allowed"))
     task = audio.client.post(
         "/api/media/speak",
         json={"text": "Synthetic words", "language": "en", "idempotency_key": str(uuid4())},
     )
     task.raise_for_status()
+    task_execution.speech_engines(monkeypatch)  # The worker renders with a stand-in voice engine.
     task_execution.execute(UUID(task.json()["id"]))
     done = audio.owner.get("/api/tasks/" + task.json()["id"]).json()
     assert done["state"] == "completed", done.get("error")

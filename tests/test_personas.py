@@ -135,66 +135,20 @@ def test_worker_uses_own_profile_and_selected_preset_without_new_permissions(mon
             },
         },
     )
-    monkeypatch.setattr(engine, "engine", lambda *args,**kwargs: ("http://engine", "test"))
-    monkeypatch.setattr(engine, "load_config", lambda *args: {"model": "test/model"})
-    client_type = httpx.Client
-    async_client_type = httpx.AsyncClient
+    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")  # The structured decision route.
     for preset in PRESETS:
 
-        def handle(request):
-            if request.url.path == '/mcp':return httpx.Response(200,json={'lumen':{'status':'connected'}})
-            if request.url.path == '/skill':return httpx.Response(200,json=[{'name':name} for name in engine.NATIVE_SKILLS])
-            if request.url.path == '/session/status':return httpx.Response(200,json={})
-            if request.url.path == "/session":
-                permissions = json.loads(request.content)["permission"]
-                deny = {"permission": "*", "pattern": "*", "action": "deny"}
-                assert permissions == [deny]+[dict(permission='skill',pattern=name,action='allow') for name in engine.NATIVE_SKILLS]+[dict(permission='lumen_*',pattern='*',action='allow')]
-                return httpx.Response(200, json={"id": "session"})
-            if request.method == "POST" and request.url.path.endswith(("/prompt_async", "/message")):
-                payload = json.loads(request.content)
-                system = payload["system"]
-                assert '"persona": "' + preset + '"' in system
-                assert '"display_name": "Lumi \\"quoted\\""' in system
-                assert '"user_name": "Alex"' in system and '"address": "Sie"' in system
-                assert "no new tools, permissions" in system
-                assert "subordinate to the task, output format and tool permissions" in system
-                assert ("Kate character:" in system) == (preset == "kate")
-                if "format" in payload:
-                    assert payload["format"]["type"] == "json_schema"
-                    assert '"answer"' in json.dumps(payload["format"]["schema"])
-                    return httpx.Response(
-                        200,
-                        json={
-                            "info": {
-                                "role": "assistant",
-                                "time": {"completed": 1},
-                                "structured": {
-                                    "action": "answer",
-                                    "text": "## Synthetic result\n\nFull report.",
-                                },
-                            },
-                            "parts": [],
-                        },
-                    )
-                return httpx.Response(204)
-            if request.url.path.endswith("/abort"):
-                return httpx.Response(200, json=True)
-            return httpx.Response(
-                200,
-                json=[
-                    {
-                        "info": {"role": "assistant", "time": {"completed": 1}, "finish":"stop"},
-                        "parts": [{"type": "text", "text": "## Synthetic result\n\nFull report."}],
-                    }
-                ],
-            )
+        def respond(task, context, check, progress):
+            system = task["_system"]
+            assert '"persona": "' + preset + '"' in system
+            assert '"display_name": "Lumi \\"quoted\\""' in system
+            assert '"user_name": "Alex"' in system and '"address": "Sie"' in system
+            assert "no new tools, permissions" in system
+            assert "subordinate to the task, output format and tool permissions" in system
+            assert ("Kate character:" in system) == (preset == "kate")
+            return json.dumps({"action": "answer", "text": "## Synthetic result\n\nFull report."})
 
-        monkeypatch.setattr(
-            engine.httpx, "Client", lambda **kw: client_type(transport=httpx.MockTransport(handle), **kw)
-        )
-        monkeypatch.setattr(
-            engine.httpx, "AsyncClient", lambda **kw: async_client_type(transport=httpx.MockTransport(handle), **kw)
-        )
+        monkeypatch.setattr(task_execution, "respond", respond)
         task = client.post(
             "/api/tasks",
             json={

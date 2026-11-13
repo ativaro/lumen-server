@@ -196,7 +196,9 @@ async fn file_row(
         let device = *id;
         let file = json!({"kind":"file","id":source.id.to_string()});
         crate::code_authoring::source_access(tx, device, &[], &[file]).await?;
-    } else {
+    } else if !matches!(tx.session.device, Device::Worker) {
+        // The worker rechecks a stored selection as its actor; the running task's device and
+        // app grants are its body's own checks.
         crate::file_read::authorize(tx, source.id, false).await?;
     }
     source_file(tx, source, destination, origin).await

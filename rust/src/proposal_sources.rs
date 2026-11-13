@@ -51,6 +51,28 @@ async fn area(
     name: &str,
 ) -> Result<(), ApiError> {
     let Some(device) = device else { return Ok(()) };
+    if matches!(tx.session.device, Device::Paired(_)) {
+        // A paired desktop holds device capabilities, not app data areas: notes and memories
+        // need `memory`, every file `artifacts`.
+        let capability = match name {
+            "memory" | "memory_sync" | "notes" => "memory",
+            "artifacts" | "drive" | "photos" => "artifacts",
+            other => other,
+        };
+        return if tx
+            .session
+            .capabilities
+            .iter()
+            .any(|held| held == capability)
+        {
+            Ok(())
+        } else {
+            Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Eine verwendete Quelle ist für das ursprüngliche Code-Gerät nicht mehr freigegeben.",
+            ))
+        };
+    }
     sqlx::query("SELECT lumen_lock_code_area($1,$2)").bind(device).bind(name).execute(tx.connection()).await.map_err(|e|crate::task_read::policy(e,"Eine verwendete Quelle ist für das ursprüngliche Code-Gerät nicht mehr freigegeben."))?;
     Ok(())
 }

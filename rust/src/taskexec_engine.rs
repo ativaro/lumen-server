@@ -833,7 +833,18 @@ async fn scripted(
         json!({"id": native.id, "url": native.url, "token": native.token, "port": native.port,
             "learning": native.learning, "remote_mcp": native.remote_mcp, "remote_ports": native.remote_ports})
     });
+    // The system instruction an engine would receive, persona included.
+    let system = {
+        let mut tx = db.mcp_actor(run.actor).await?;
+        let persona = crate::persona::load(&mut tx, run.actor, run.persona_choice)
+            .await
+            .map_err(|_| Failure::Other)?;
+        payload(run, context, "test/model", &persona, Timestamp::now())
+            .ok()
+            .map(|body| body["system"].clone())
+    };
     let mut message = json!({"task": run.task, "actor": run.actor, "generation": run.generation,
+        "system": system,
         "title": run.title, "prompt": run.prompt, "model": run.model, "context": context,
         "persona_choice": run.persona_choice, "ephemeral": run.ephemeral, "native": native,
         "service_protocol": run.service_protocol, "service_schema": run.service_schema,

@@ -178,7 +178,7 @@ def test_routine_worker_uses_native_tools_and_preserves_selected_source_and_find
         assert names=={'lumen_wait'}
         check();observed.append(True)
         return json.dumps(dict(summary='Synthetic routine completed',findings=[]))
-    monkeypatch.setattr('server.engine.respond',answer)
+    monkeypatch.setattr(task_execution,'run',answer)
     monkeypatch.setattr(task_execution,'respond',lambda *args:pytest.fail('MCP routine used the old decision path'))
     task_execution.execute(task['id'])
     with connection() as db:

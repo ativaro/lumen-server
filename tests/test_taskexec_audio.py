@@ -17,12 +17,6 @@ import native_worker
 from server.db import connection
 from test_auth import account
 
-ROOT = Path(__file__).resolve().parents[1]
-# Four mono 16-bit frames at 24 kHz, as the voice engine writes them.
-VOICE_WAV = (r"RIFF\054\000\000\000WAVEfmt \020\000\000\000\001\000\001\000\300\135\000\000\200\273\000\000"
-             r"\002\000\020\000data\010\000\000\000\001\000\002\000\003\000\004\000")
-
-
 def wav(sample=b"\1\0"):
     data = io.BytesIO()
     with wave.open(data, "wb") as stream:
@@ -33,33 +27,16 @@ def wav(sample=b"\1\0"):
     return data.getvalue()
 
 
-def script(path, body):
-    path.write_text("#!/bin/sh\n" + body + "\n")
-    path.chmod(0o700)
-    return str(path)
+script = native_worker.script
+VOICE_WAV = native_worker.VOICE_WAV
+ROOT = native_worker.ROOT
 
 
 @pytest.fixture
 def media(monkeypatch, tmp_path):
     """Pinned synthetic models in a private data directory; the worker reads this catalogue."""
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
-    catalogue = json.loads((ROOT / "server/media_models.json").read_text())
-    catalogue["speech"].update(model_size=5, model_hash=hashlib.sha256(b"model").hexdigest())
-    (tmp_path / "speech-models").mkdir()
-    (tmp_path / "speech-models" / catalogue["speech"]["filename"]).write_bytes(b"model")
-    (tmp_path / "voice-models").mkdir()
-    for index, entry in enumerate(catalogue["voice"]["models"]):
-        content = b"voice%d" % index
-        (tmp_path / "voice-models" / entry[0]).write_bytes(content)
-        entry[1:] = [len(content), hashlib.sha256(content).hexdigest()]
-    (tmp_path / "models.json").write_text(json.dumps(catalogue))
-    monkeypatch.setenv("LUMEN_TEST_MEDIA_MODELS", str(tmp_path / "models.json"))
-    monkeypatch.setenv("LUMEN_WHISPER_BIN", script(
-        tmp_path / "recognizer",
-        """printf '%s' '{"transcription":[{"offsets":{"from":0,"to":900},"text":" Hallo Welt "},"""
-        """{"offsets":{"from":61000,"to":62000},"text":"Zweiter Satz"}]}' > transcript.json"""))
-    monkeypatch.setenv("LUMEN_TTS_BIN", script(
-        tmp_path / "voice", "echo 'generated 12 frames' >&2\nprintf '" + VOICE_WAV + "' > audio.wav"))
+    native_worker.speech_engines(monkeypatch)
     return tmp_path
 
 

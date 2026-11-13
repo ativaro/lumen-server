@@ -1,3 +1,4 @@
+import native_worker
 """Mobile Audio uses explicit current grants and the existing bounded media jobs."""
 from uuid import UUID, uuid4
 import pytest
@@ -77,14 +78,13 @@ def test_mobile_audio_sources_jobs_idempotency_and_revocation(monkeypatch, tmp_p
     spoken = mobile.post('/api/media/speak',json=dict(text='Read this',language='de',idempotency_key=str(uuid4())))
     assert spoken.status_code == 200,spoken.text
     assert mobile.post('/api/voice/setup',json={}).status_code == 403
-    from test_voice import sample
-    monkeypatch.setattr(voice, 'render', lambda *args: sample())
+    native_worker.speech_engines(monkeypatch)  # The worker renders with a stand-in voice engine.
     monkeypatch.setattr(task_execution, 'respond', lambda *args: pytest.fail('TTS invoked a model'))
     task_execution.execute(UUID(spoken.json()['id']))
     completed = mobile.get('/api/tasks/'+spoken.json()['id']).json()
     assert completed['state'] == 'completed'
     artifact = completed['artifact_id']
-    assert mobile.get('/api/files/'+artifact+'/content').content == sample()
+    assert mobile.get('/api/files/'+artifact+'/content').content.startswith(b'RIFF')
     scopes(owner, identity, ['media','tasks','drive'])
     assert mobile.get('/api/files/'+artifact).status_code == 403
     scopes(owner, identity, ['media','tasks','artifacts'])

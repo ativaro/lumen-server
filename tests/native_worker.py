@@ -88,6 +88,7 @@ def _answer(stream, failures):
                 task["_" + key] = asked[key]
         if asked["ephemeral"]:
             task["_ephemeral"] = True
+        task["_system"] = asked.get("system")
         task["_trace"] = lambda messages, model: ask({"op": "messages", "messages": messages, "model": model})
         arguments = [task, asked["context"], check, lambda text: ask({"op": "progress", "text": text})]
         script = run if asked["native"] and not asked["native"]["learning"] and run is not None else respond
@@ -329,3 +330,38 @@ def calendar_due():
 
 def calendar_sync(account=None):
     return step("calendar" + (":" + str(account) if account else ""))["result"]
+
+
+# Four mono 16-bit frames at 24 kHz, as the voice engine writes them.
+VOICE_WAV = (r"RIFF\054\000\000\000WAVEfmt \020\000\000\000\001\000\001\000\300\135\000\000\200\273\000\000"
+             r"\002\000\020\000data\010\000\000\000\001\000\002\000\003\000\004\000")
+
+
+def script(path, body):
+    path.write_text("#!/bin/sh\n" + body + "\n")
+    path.chmod(0o700)
+    return str(path)
+
+
+def speech_engines(monkeypatch):
+    """Pinned synthetic speech and voice models with stand-in engines in the current LUMEN_DATA. The
+    worker reads this catalogue; no model runs."""
+    import hashlib
+    root = Path(os.environ["LUMEN_DATA"])
+    catalogue = json.loads((ROOT / "server/media_models.json").read_text())
+    catalogue["speech"].update(model_size=5, model_hash=hashlib.sha256(b"model").hexdigest())
+    (root / "speech-models").mkdir(parents=True, exist_ok=True)
+    (root / "speech-models" / catalogue["speech"]["filename"]).write_bytes(b"model")
+    (root / "voice-models").mkdir(parents=True, exist_ok=True)
+    for index, entry in enumerate(catalogue["voice"]["models"]):
+        content = b"voice%d" % index
+        (root / "voice-models" / entry[0]).write_bytes(content)
+        entry[1:] = [len(content), hashlib.sha256(content).hexdigest()]
+    (root / "models.json").write_text(json.dumps(catalogue))
+    monkeypatch.setenv("LUMEN_TEST_MEDIA_MODELS", str(root / "models.json"))
+    monkeypatch.setenv("LUMEN_WHISPER_BIN", script(
+        root / "recognizer",
+        """printf '%s' '{"transcription":[{"offsets":{"from":0,"to":900},"text":" Hallo Welt "},"""
+        """{"offsets":{"from":61000,"to":62000},"text":"Zweiter Satz"}]}' > transcript.json"""))
+    monkeypatch.setenv("LUMEN_TTS_BIN", script(
+        root / "voice", "echo 'generated 12 frames' >&2\nprintf '" + VOICE_WAV + "' > audio.wav"))
