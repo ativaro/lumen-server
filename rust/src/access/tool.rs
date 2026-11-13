@@ -72,6 +72,11 @@ impl Database {
             matches!(
                 name.as_str(),
                 "lumen_service_catalogue"
+                    // r24: paired media producers name their own retry key (request_id)
+                    | "lumen_media_library"
+                    | "lumen_paired_media_transcribe"
+                    | "lumen_paired_media_script"
+                    | "lumen_speak"
                     | "lumen_web_search"
                     | "lumen_web_read"
                     | "lumen_weather_places"
@@ -164,6 +169,7 @@ impl Database {
             !matches!(
                 name.as_str(),
                 "lumen_service_catalogue"
+                    | "lumen_media_library"
                     | "lumen_notification_send"
                     | "lumen_service_call"
                     | "lumen_notifications_list"
@@ -478,6 +484,13 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         | "lumen_inbox_search"
         | "lumen_inbox_thread"
         | "lumen_inbox_attachment_read" => ("inbox", true, &["inbox"]),
+        "lumen_media_list" | "lumen_media_script" | "lumen_media_result" | "lumen_media_speak" => {
+            ("media", true, &["media"])
+        }
+        "lumen_media_transcribe" => ("media", true, &["media", "drive"]),
+        // r24: the paired MCP names keep their former device capabilities
+        "lumen_media_library" | "lumen_paired_media_transcribe" => ("artifacts", true, &[]),
+        "lumen_paired_media_script" | "lumen_speak" => ("tasks", true, &[]),
         "lumen_app_diagnose" => ("tasks", true, &["tasks"]),
         "lumen_system_status" => ("tasks", false, &[]),
         "lumen_backups_status" => ("backup", true, &[]),

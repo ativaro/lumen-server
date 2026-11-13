@@ -280,6 +280,8 @@ def _run(name, invocation, *, mode="tool"):
             "LUMEN_SERVICE_ORIGINS",
             "LUMEN_AUTOMATIC_MODEL_MAX",
             "LUMEN_AUTOMATIC_MODEL_BUDGET",
+            "LUMEN_WHISPER_BIN",
+            "LUMEN_TTS_BIN",
             "TMPDIR",
         )
         if key in os.environ
@@ -307,7 +309,7 @@ def _run(name, invocation, *, mode="tool"):
     calendar_call = name in {'lumen_inbox_calendar_search', 'lumen_inbox_calendars', 'lumen_calendar_events', 'lumen_calendars_list', 'lumen_inbox_calendar_events', 'lumen_calendar_accounts', 'lumen_calendar_propose', 'lumen_inbox_calendar_edit', 'lumen_inbox_calendar_availability', 'lumen_inbox_calendar_propose'}
     household_call = name in {'lumen_household_list', 'lumen_household_entries', 'lumen_household_save'}
     vault_call = name in {'lumen_vault_entries', 'lumen_vault_request', 'lumen_vault_http_request', 'lumen_vault_request_status', 'lumen_vault_mcp_propose', 'lumen_vault_status'}  # vault2
-    if len(encoded) > (128 * 1024 if household_call or vault_call else 256 * 1024 if contact_call else 65536 if calendar_call else 4 * 1024 * 1024 if mode == 'learning-session' else 8 * 1024 * 1024 if mode == "compose-pdf" else 256 * 1024 if mode == "paired-tasks" else 1024 * 1024 if mode in ("memory-learning", "photo-publish", "document-read", "observation-result") or mode == "tool" and name == "lumen_inbox_draft" else 32 * 1024 if mode == "tool" and name == "lumen_inbox_organize" else 256 * 1024 if mode == "text-transform" else 256 * 1024 if mode == "tool" and name in ("lumen_project_create", "lumen_project_update", "lumen_project_task_update", "lumen_project_watch_propose", "lumen_inbox_rule_prepare") else 8192):
+    if len(encoded) > (128 * 1024 if household_call or vault_call else 256 * 1024 if contact_call else 65536 if calendar_call else 4 * 1024 * 1024 if mode == 'learning-session' else 8 * 1024 * 1024 if mode == "compose-pdf" else 256 * 1024 if mode == "paired-tasks" else 1024 * 1024 if mode in ("memory-learning", "photo-publish", "document-read", "observation-result") or mode == "tool" and name == "lumen_inbox_draft" else 32 * 1024 if mode == "tool" and name == "lumen_inbox_organize" else 256 * 1024 if mode == "text-transform" else 256 * 1024 if mode == "tool" and name in ("lumen_project_create", "lumen_project_update", "lumen_project_task_update", "lumen_project_watch_propose", "lumen_inbox_rule_prepare", "lumen_media_script", "lumen_media_speak") else 8192):
         raise HTTPException(422, "Ungültige Werkzeugparameter.")
     with tempfile.TemporaryFile() as output, (tempfile.TemporaryFile() if mode == "photo-publish" else nullcontext()) as diagnostics:
         subprocess.run(
@@ -317,7 +319,7 @@ def _run(name, invocation, *, mode="tool"):
             stderr=diagnostics if diagnostics is not None else subprocess.DEVNULL,
             env=env,
             check=True,
-            timeout=100 if name == "lumen_inbox_task_create" else 45 if calendar_call else 40 if mode in ("task-context", "paired-tasks") else None if mode == "photo-import" else 420 if mode in ("pdf-export", "compose-pdf") else 275 if mode == "document-read" else 260 if name == "lumen_drive_copy" or mode == "photo-publish" else 20,
+            timeout=100 if name == "lumen_inbox_task_create" else 45 if calendar_call or name == "lumen_media_script" else 40 if mode in ("task-context", "paired-tasks") else None if mode == "photo-import" else 420 if mode in ("pdf-export", "compose-pdf") else 275 if mode == "document-read" else 260 if name == "lumen_drive_copy" or mode == "photo-publish" else 20,
         )
         if diagnostics is not None:
             diagnostics.seek(0)

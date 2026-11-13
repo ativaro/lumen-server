@@ -233,6 +233,22 @@ pub(crate) async fn execute_with(
             .await
             .map(|value| (value, limit));
     }
+    if matches!(
+        call.name.as_str(),
+        "lumen_media_list"
+            | "lumen_media_library"
+            | "lumen_media_result"
+            | "lumen_media_transcribe"
+            | "lumen_media_script"
+            | "lumen_media_speak"
+            | "lumen_paired_media_transcribe"
+            | "lumen_paired_media_script"
+            | "lumen_speak"
+    ) {
+        return crate::media_tools::execute(database, call, operation, input)
+            .await
+            .map(|value| (value, limit));
+    }
     if call.name == "lumen_inbox_read" {
         return crate::inbox_task_tool::source(database, call, input)
             .await

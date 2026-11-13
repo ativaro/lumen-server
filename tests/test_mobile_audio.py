@@ -53,7 +53,8 @@ def test_mobile_audio_sources_jobs_idempotency_and_revocation(monkeypatch, tmp_p
         assert 'lumen_media_list' in {x['name'] for x in rpc(native, 'tools/list').json()['result']['tools']}
         response = rpc(native, 'tools/call', dict(name='lumen_media_list', arguments={}), 2).json()['result']
         assert not response.get('isError')
-    result = assistant_tools.invoke(probe, 'lumen_media_list', {}, uuid4())
+    from native_worker import running_task, tool
+    result = tool(running_task(user, identity), 'lumen_media_list', {})
     assert [r['id'] for r in result] == [file['id']]
     assert mobile.get('/api/files/'+file['id']).status_code == 200
     assert mobile.get('/api/files/'+foreign['id']).status_code == 404

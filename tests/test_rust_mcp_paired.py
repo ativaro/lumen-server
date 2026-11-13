@@ -266,3 +266,27 @@ def test_native_desktop_requests_and_sync_match_python(rust_server):
     assert call(rust_server, other, 'lumen_desktop_system_status')['isError']
     owner.put('/api/devices/' + device['id'] + '/permissions', json={'capabilities': ['tasks']}).raise_for_status()
     assert call(rust_server, device, 'lumen_desktop_open_app', {'app': 'system'})['isError']
+
+
+def test_native_media_tools_keep_request_ids_and_grants(rust_server):
+    from test_speech import wav
+
+    owner, _ = account()
+    device = pair(owner, ['tasks'])
+    args = {'request_id': 'radio-1', 'mode': 'radio', 'text': 'Synthetic selected text'}
+    task = value(call(rust_server, device, 'lumen_media_script', args))
+    assert task['kind'] == 'radio_script' and 'data_owner' not in task
+    assert value(call(rust_server, device, 'lumen_media_script', args))['id'] == task['id']
+    assert call(rust_server, device, 'lumen_media_script', {**args, 'minutes': 21})['isError']
+    # The library and file sources need the artifacts grant, as before.
+    file = owner.post('/api/files', files={'file': ('recording.wav', wav(), 'audio/wav')}).json()
+    ref = {'id': file['id'], 'kind': 'file', 'revision': file['version'], 'mode': 'reference'}
+    chosen = {'request_id': 'radio-2', 'mode': 'radio', 'attachments': [ref]}
+    assert call(rust_server, device, 'lumen_media_library')['isError']
+    assert call(rust_server, device, 'lumen_media_script', chosen)['isError']
+    owner.put('/api/devices/' + device['id'] + '/permissions', json={'capabilities': ['tasks', 'artifacts']}).raise_for_status()
+    [listed] = blocks(call(rust_server, device, 'lumen_media_library'))
+    assert listed['id'] == file['id'] and 'area' not in listed
+    other = pair(account()[0], ['tasks', 'artifacts'])
+    assert blocks(call(rust_server, other, 'lumen_media_library')) == []
+    assert call(rust_server, other, 'lumen_media_script', chosen)['isError']

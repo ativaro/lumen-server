@@ -214,13 +214,13 @@ def test_audio_native_result_rechecks_recording_grants(audio, monkeypatch, nativ
     task = response.json()
     with connection() as db:
         db.execute("UPDATE tasks SET state='completed',result='Verified transcript' WHERE id=%s", (task['id'],))
-    parent = running(audio.owner, audio.user)
-    parent['tool_device_id'] = UUID(audio.device['id'])
-    value = assistant_tools.invoke(parent, 'lumen_media_result', {'id': task['id']}, uuid4())
+    from native_worker import running_task, tool
+    parent = running_task(audio.user, UUID(audio.device['id']))
+    value = tool(parent, 'lumen_media_result', {'id': task['id']})
     assert value['text'] == 'Verified transcript'
     scopes(audio.owner, audio.device, ['media', 'tasks'])
     with pytest.raises(HTTPException):
-        assistant_tools.invoke(parent, 'lumen_media_result', {'id': task['id']}, uuid4())
+        tool(parent, 'lumen_media_result', {'id': task['id']})
 
 
 def test_audio_native_mcp_producers_use_the_same_jobs_and_grants(audio, monkeypatch, native_data):

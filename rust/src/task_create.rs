@@ -262,6 +262,22 @@ impl Intent {
     }
 }
 
+/// The account or project of a recording its caller already holds.
+async fn recording_owner(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    origin: &str,
+) -> Result<Owner, ApiError> {
+    let binding = crate::file_read::binding(tx, id).await?;
+    let (row, _) = crate::file_read::file(tx, id, binding, origin).await?;
+    if row["trashed"] == true {
+        return Err(ApiError(StatusCode::NOT_FOUND, "Datei nicht gefunden."));
+    }
+    let owner = sqlx::query("SELECT (data_owner).user_id AS owner,(data_owner).project_id AS project FROM files WHERE id=$1")
+        .bind(id).fetch_one(tx.connection()).await?;
+    Owner::row(&owner)
+}
+
 async fn owner(
     tx: &mut RequestTransaction,
     intent: &Intent,
@@ -287,14 +303,7 @@ async fn owner(
         if audio_app(tx).is_none() {
             crate::file_read::authorize(tx, id, false).await?;
         }
-        let binding = crate::file_read::binding(tx, id).await?;
-        let (row, _) = crate::file_read::file(tx, id, binding, origin).await?;
-        if row["trashed"] == true {
-            return Err(ApiError(StatusCode::NOT_FOUND, "Datei nicht gefunden."));
-        }
-        let owner = sqlx::query("SELECT (data_owner).user_id AS owner,(data_owner).project_id AS project FROM files WHERE id=$1")
-            .bind(id).fetch_one(tx.connection()).await?;
-        return Owner::row(&owner);
+        return recording_owner(tx, id, origin).await;
     }
     let Some(id) = intent.parent_id else {
         return Ok(Owner(tx.session.id, None));
@@ -761,7 +770,13 @@ pub(crate) async fn code_attachments(
     crate::translate::limits(&mut tx, &destination).await?;
     match tokio::time::timeout(
         std::time::Duration::from_secs(14),
-        crate::task_sources::prepare(db, tx, headers, &intent.attachments, &destination),
+        crate::task_sources::prepare(
+            db,
+            tx,
+            crate::task_sources::Reopen::Session(headers),
+            &intent.attachments,
+            &destination,
+        ),
     )
     .await
     {
@@ -1124,6 +1139,118 @@ async fn audio_bind(
     audio_sources(tx, device, intent).await?;
     task_read::audio_sources(tx, id).await
 }
+
+/// r24: media producers of the assistant's tools. The tool call already proved its task or
+/// paired device; `device` is a task's desktop tool device, the new task's original Audio
+/// device. A bearer caller submits under its device capabilities alone, as before.
+pub(crate) async fn media_tool(
+    db: &Database,
+    mut tx: RequestTransaction,
+    proof: &[u8],
+    value: Value,
+    device: Option<Uuid>,
+) -> Result<Value, ApiError> {
+    let mut intent: Intent = serde_json::from_value(value).map_err(|_| invalid())?;
+    intent.validate()?;
+    if !intent.audio() {
+        return Err(invalid());
+    }
+    let origin = db.origin();
+    let revision = async |tx: &mut RequestTransaction, device: Uuid, held: Option<i32>| {
+        sqlx::query_scalar::<_, i32>("SELECT lumen_audio_device($1,$2)")
+            .bind(device)
+            .bind(held)
+            .fetch_one(tx.connection())
+            .await
+            .map_err(|e| {
+                task_read::policy(
+                    e,
+                    "Die ursprüngliche Audio-Gerätefreigabe wurde geändert oder entzogen.",
+                )
+            })
+    };
+    let mut audio = None;
+    if let Some(device) = device {
+        audio = Some((device, revision(&mut tx, device, None).await?));
+        audio_sources(&mut tx, device, &intent).await?;
+    }
+    let attachments = if intent.attachments.is_empty() {
+        json!([])
+    } else {
+        let destination = owner(&mut tx, &intent, origin).await?;
+        sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner,true)")
+            .bind(destination.sql())
+            .execute(tx.connection())
+            .await
+            .map_err(|e| {
+                task_read::policy(e, "Dieser Inhalt ist nicht zum Bearbeiten freigegeben.")
+            })?;
+        crate::translate::limits(&mut tx, &destination).await?;
+        let prepared = tokio::time::timeout(
+            std::time::Duration::from_secs(14),
+            crate::task_sources::prepare(
+                db,
+                tx,
+                crate::task_sources::Reopen::Tool(proof),
+                &intent.attachments,
+                &destination,
+            ),
+        )
+        .await
+        .map_err(|_| {
+            ApiError(
+                StatusCode::GATEWAY_TIMEOUT,
+                "Das Lesen dieser Auswahl dauert zu lange. Bitte weniger Quellen auswählen.",
+            )
+        })?;
+        let (prepared, attachments) = match prepared {
+            Ok(value) => value,
+            Err(crate::document_source::Error::Access(error)) => return Err(error),
+            Err(crate::document_source::Error::Decoder(code)) => {
+                return Err(ApiError(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    crate::document_read::detail(code),
+                ));
+            }
+        };
+        // Snapshotting is read-only; release its locks before entering the common writer order.
+        prepared.commit().await?;
+        tx = crate::mail_folders::Principal::Tool(proof)
+            .begin(db)
+            .await?;
+        if let Some((device, _)) = audio {
+            audio_sources(&mut tx, device, &intent).await?;
+        }
+        attachments
+    };
+    let owner = match (&tx.session.device, intent.media_file) {
+        // A task's Audio device holds its recording's area (`audio_sources`); a bearer caller
+        // proved its artifacts grant before the call.
+        (Device::Paired(_), Some(recording)) => recording_owner(&mut tx, recording, origin).await?,
+        _ => owner(&mut tx, &intent, origin).await?,
+    };
+    let id = submit_to(
+        &mut tx,
+        &intent,
+        origin,
+        &attachments,
+        owner,
+        false,
+        Admission::Admitted,
+    )
+    .await?;
+    audio_bind(&mut tx, id, audio, &intent).await?;
+    if let Some((device, held)) = audio {
+        revision(&mut tx, device, Some(held)).await?;
+    }
+    let row: sqlx::types::Json<Value> =
+        sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t WHERE id=$1")
+            .bind(id)
+            .fetch_one(tx.connection())
+            .await?;
+    tx.commit().await?;
+    Ok(row.0)
+}
 // audio: end.
 
 async fn admit(
@@ -1186,7 +1313,13 @@ async fn admit(
         crate::translate::limits(&mut tx, &destination).await?;
         let (prepared_tx, attachments) = match tokio::time::timeout(
             std::time::Duration::from_secs(14),
-            crate::task_sources::prepare(db, tx, headers, &intent.attachments, &destination),
+            crate::task_sources::prepare(
+                db,
+                tx,
+                crate::task_sources::Reopen::Session(headers),
+                &intent.attachments,
+                &destination,
+            ),
         )
         .await
         {

@@ -323,5 +323,6 @@ mod devices_registry;
 mod device_actions;
 mod device_management;
 mod inbox_tools;
+mod media_tools; // r24: Audio Studio tools of the assistant
 mod ops_tools;
 mod web_tools; // r24: public web reader, search and weather tools // r24: host, app, device and backup tools of the assistant // r24: Inbox read tools of the assistant

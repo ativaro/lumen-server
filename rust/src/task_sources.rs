@@ -348,10 +348,26 @@ pub(crate) async fn validate(
     Ok(())
 }
 
+/// Who reopens the source transaction after a document was read without one.
+#[derive(Clone, Copy)]
+pub(crate) enum Reopen<'a> {
+    Session(&'a HeaderMap),
+    /// A tool call proves its receipt and device grant again.
+    Tool(&'a [u8]),
+}
+impl Reopen<'_> {
+    async fn begin(&self, db: &Database) -> Result<RequestTransaction, ApiError> {
+        match self {
+            Self::Session(headers) => crate::task_create::source_admission(db, headers).await,
+            Self::Tool(proof) => crate::mail_folders::Principal::Tool(proof).begin(db).await,
+        }
+    }
+}
+
 pub(crate) async fn prepare(
     db: &Database,
     mut tx: RequestTransaction,
-    headers: &HeaderMap,
+    reopen: Reopen<'_>,
     refs: &[Source],
     destination: &Owner,
 ) -> Result<(RequestTransaction, Value), crate::document_source::Error> {
@@ -389,7 +405,7 @@ pub(crate) async fn prepare(
                     let result =
                         document_source::extract(db, location, &row, &reading, 0, None, resume)
                             .await;
-                    tx = crate::task_create::source_admission(db, headers).await?;
+                    tx = reopen.begin(db).await?;
                     result
                 } else {
                     Ok(

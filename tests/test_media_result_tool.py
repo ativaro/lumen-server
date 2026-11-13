@@ -9,6 +9,7 @@ from server.db import connection
 from test_auth import account
 from test_speech import wav
 from test_rust_audio import native_ready
+from native_worker import running_task, tool
 
 
 @pytest.fixture
@@ -25,12 +26,12 @@ def result_case(isolated_database, monkeypatch, tmp_path):
     result = response.json()
     with connection() as db:
         db.execute("UPDATE tasks SET state='completed',result='A completed transcript' WHERE id=%s", (result['id'],))
-    caller = dict(id=uuid4(), actor_id=user['id'], data_owner=user['data_owner'], attachments=[], context_ids=[], generation=1)
+    caller = running_task(user)
     return owner, user, source, result, caller
 
 
 def read(caller, identity, offset=0):
-    return assistant_tools.invoke(caller, 'lumen_media_result', dict(id=identity, offset=offset), uuid4())
+    return tool(caller, 'lumen_media_result', dict(id=identity, offset=offset))
 
 
 def test_completed_transcript_has_bounded_result_and_source_receipt(result_case):
@@ -70,7 +71,7 @@ def test_foreign_or_nonmedia_task_is_not_a_media_result(result_case):
     _, _, _, result, caller = result_case
     _, foreign = account()
     with pytest.raises(HTTPException):
-        read({**caller, 'id': uuid4(), 'actor_id': foreign['id'], 'data_owner': foreign['data_owner']}, result['id'])
+        read(running_task(foreign), result['id'])
     with connection() as db:
         db.execute("UPDATE tasks SET kind='assistant' WHERE id=%s", (result['id'],))
     with pytest.raises(HTTPException):
@@ -101,7 +102,7 @@ def test_private_audio_does_not_enter_a_shared_answer(result_case):
         db.execute("INSERT INTO project_collections(id,title,owner_id) VALUES(%s,'Shared output',%s)", (project, user['id']))
         db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'reader')", (project, reader['id']))
     with pytest.raises(HTTPException):
-        read({**caller, 'data_owner': DataOwner(user['id'], project)}, result['id'])
+        read(running_task(user, data_owner=DataOwner(user['id'], project)), result['id'])
 
 
 def test_mobile_needs_media_and_recording_grants(isolated_database, monkeypatch, tmp_path):
@@ -116,8 +117,7 @@ def test_mobile_needs_media_and_recording_grants(isolated_database, monkeypatch,
     result = owner.post('/api/media/transcribe', json=dict(file_id=source['id'], language='en', idempotency_key=str(uuid4()))).json()
     with connection() as db:
         db.execute("UPDATE tasks SET state='completed',result='Transcript' WHERE id=%s", (result['id'],))
-    caller = dict(id=uuid4(), actor_id=user['id'], data_owner=user['data_owner'], tool_device_id=phone,
-                  attachments=[], context_ids=[], generation=1)
+    caller = running_task(user, phone)
     grants(owner, phone, ['tasks', 'media', 'drive'])
     assert read(caller, result['id'])['text'] == 'Transcript'
     grants(owner, phone, ['tasks', 'media'])

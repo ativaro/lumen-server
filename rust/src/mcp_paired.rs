@@ -1313,6 +1313,34 @@ async fn dispatch(db: &Database, caller: &Caller, name: &str, a: Args) -> Result
             let args = json!({ "entry": a.get("entry") });
             reader(db, caller, "household", name, args, new()).await
         }
+        // r24: Audio Studio producers; the device's Audio grant binds the job as before.
+        "lumen_media_library" => reader(db, caller, "artifacts", name, json!({}), None).await,
+        "lumen_media_transcribe" => {
+            db.paired_mcp_require(caller.user, caller.device, "tasks")
+                .await?;
+            reader(
+                db,
+                caller,
+                "artifacts",
+                "lumen_paired_media_transcribe",
+                Value::Object(a.0),
+                None,
+            )
+            .await
+        }
+        "lumen_media_script" => {
+            if a.get("attachments")
+                .as_array()
+                .is_some_and(|refs| refs.iter().any(|reference| reference["kind"] == "file"))
+            {
+                db.paired_mcp_require(caller.user, caller.device, "artifacts")
+                    .await?;
+            }
+            // Unset optional fields arrive as null; the producer knows only present ones.
+            let args = Value::Object(a.0.into_iter().filter(|(_, v)| !v.is_null()).collect());
+            reader(db, caller, "tasks", "lumen_paired_media_script", args, None).await
+        }
+        "lumen_speak" => reader(db, caller, "tasks", name, Value::Object(a.0), None).await,
         // Not yet native: still served by the Python MCP mount until their owners are ported.
         _ => Err(ApiError(
             StatusCode::NOT_IMPLEMENTED,

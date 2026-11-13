@@ -305,7 +305,7 @@ pub(crate) async fn source(
 }
 
 /// The Audio device areas usable as library candidates (`audio_app_access.source_areas`).
-async fn source_areas(
+pub(crate) async fn source_areas(
     tx: &mut RequestTransaction,
     device: Uuid,
 ) -> Result<Vec<&'static str>, ApiError> {
