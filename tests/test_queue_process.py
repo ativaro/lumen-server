@@ -8,6 +8,7 @@ import subprocess
 import time
 from uuid import uuid4
 from threading import Event
+import pytest
 from test_auth import account
 from server.db import connection
 import native_worker
@@ -22,8 +23,14 @@ def wait_for(check, seconds=15):
     raise AssertionError("Worker did not reach its durable checkpoint")
 
 
+@pytest.fixture
+def scripted_engine():
+    """The model seam for whole worker processes; request it after setting `native_worker.respond`."""
+    with native_worker.scripted() as engine:
+        yield engine
+
+
 def test_real_queue_crash_restart_periodic_and_duplicate(isolated_database, tmp_path, monkeypatch, request):
-    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")  # The child deliberately mocks worker.respond.
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
     monkeypatch.setenv("LUMEN_JOB_CONCURRENCY", "2")  # This contract exercises concurrent users.
     a, _ = account()
@@ -31,25 +38,22 @@ def test_real_queue_crash_restart_periodic_and_duplicate(isolated_database, tmp_
     response = a.post("/api/tasks", json=body)
     assert response.status_code == 200, response.text
     task = response.json()
-    marker = tmp_path / "calls"
-    code = """import sys,time
-from pathlib import Path
-from server import task_execution
-def respond(task,context,check,progress):
- with Path(sys.argv[1]).open('a') as f: f.write(task['id'].__str__()+'\\n')
- while True: time.sleep(1)
-task_execution.respond=respond
-task_execution.serve()
-"""
+    calls = []
+
+    def respond(task, context, check, progress):
+        calls.append(str(task["id"]))
+        Event().wait()  # This model never answers; the worker is killed during the run.
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    request.getfixturevalue("rust_server")
+    engine = request.getfixturevalue("scripted_engine")
 
     def start():
-        return native_worker.spawn_bridge(tmp_path, code, marker, stdout=subprocess.DEVNULL,
-                                          stderr=subprocess.DEVNULL)
+        return native_worker.spawn(engine, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-    request.getfixturevalue("rust_server")
     worker = start()
     try:
-        wait_for(marker.exists)
+        wait_for(lambda: calls)
         response = a.post("/api/tasks", json={**body, "idempotency_key": str(uuid4())})
         assert response.status_code == 200, response.text
         queued = response.json()
@@ -121,7 +125,7 @@ task_execution.serve()
         time.sleep(2.5)
         with connection() as db:
             assert db.execute("SELECT count(*) AS n FROM files").fetchone()["n"] == 2
-        assert marker.read_text().splitlines() == [task["id"]]
+        assert calls == [task["id"]]
     finally:
         if worker.poll() is None:
             worker.kill()
@@ -132,7 +136,6 @@ def test_presence_load_keeps_interactive_queue_responsive(isolated_database, tmp
     """Real queue/process, deterministic model time; fixed source delay, no live provider."""
     import json, statistics, hashlib
     from datetime import datetime, timedelta, timezone
-    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS','false')
     monkeypatch.setenv('LUMEN_DATA',str(tmp_path/'data'))
     monkeypatch.setenv('LUMEN_JOB_CONCURRENCY','1')
     with connection() as db:
@@ -148,20 +151,14 @@ def test_presence_load_keeps_interactive_queue_responsive(isolated_database, tmp
     with connection() as db:
         db.execute("UPDATE routines SET next_run=now()+interval '1 day' WHERE user_id=%s",(user['id'],))
     marker=tmp_path/'model-starts.jsonl';slow=tmp_path/'slow-source'
-    code='''import json,sys,time
-from pathlib import Path
-from server import task_execution as worker
-marker=Path(sys.argv[1])
-def respond(task,*args):
- with marker.open('a') as f:f.write(json.dumps({'task_id':str(task['id']),'time':time.monotonic(),'background':bool(task.get('watch_snapshot'))})+'\\n')
- time.sleep(.05)
- return '{"summary":"Keine Änderung.","findings":[]}' if task.get('watch_snapshot') else (json.dumps({'action':'answer','text':'Alles bereit.'}) if task.get('_service_protocol') else 'Alles bereit.')
-worker.respond=respond
-worker.serve()
-'''
+    def respond(task,*args):
+        with marker.open('a') as f:f.write(json.dumps({'task_id':str(task['id']),'time':time.monotonic(),'background':bool(task.get('watch_snapshot'))})+'\n')
+        time.sleep(.05)
+        return '{"summary":"Keine Änderung.","findings":[]}' if task.get('watch_snapshot') else (json.dumps({'action':'answer','text':'Alles bereit.'}) if task.get('_service_protocol') else 'Alles bereit.')
+    monkeypatch.setattr(native_worker,'respond',respond)
     request.getfixturevalue("rust_server")
     log=(tmp_path/'worker.log').open('w')
-    process=native_worker.spawn_bridge(tmp_path,code,marker,slow,goals[0]['id'],stdout=log,stderr=log)
+    process=native_worker.spawn(request.getfixturevalue('scripted_engine'),stdout=log,stderr=log)
     samples={};duplicate_ticks=0
     from concurrent.futures import ThreadPoolExecutor
     source_pool=ThreadPoolExecutor(max_workers=1)
@@ -283,42 +280,39 @@ worker.serve()
         source_pool.shutdown(wait=True)
 
 
-def test_observation_worker_restart_after_preparation_delivers_once(isolated_database, tmp_path, monkeypatch):
+def test_observation_worker_restart_after_preparation_delivers_once(isolated_database, tmp_path, monkeypatch, request):
     from test_project_watch import due, output
     from test_observation_preparation import prepared_watch
 
     client, _, _, _, note, routine = prepared_watch(monkeypatch, tmp_path)
     first = due(routine)[0]
-    marker = tmp_path / 'note-committed'
+    committed, phase = Event(), ['prepare']
+
     # Crash after the note commit but before the evaluation and notification commit.
-    code = """
-import json, sys, time
-from pathlib import Path
-from server import task_execution as worker
-marker = Path(sys.argv[1])
-def respond(task, context, check, progress):
-    check()
-    if sys.argv[2] == 'recover':
-        observed = json.loads(context.split('\\nService call history (data):', 1)[0])
-        assert observed['existing_preparations_current'] and len(observed['existing_preparations']) == 1
-        return json.dumps({'action':'answer','evaluation':json.loads(sys.argv[3])})
-    if 'Vorbereitung vor Neustart' in context:
-        marker.touch()
-        while True:
-            time.sleep(1)
-    return json.dumps({'action':'tool','tool':'lumen_notes_create','arguments':{
-        'title':'Vorbereitung vor Neustart','body':'Liefertermin prüfen.','collection':'Vorbereitungen'}})
-worker.respond = respond
-worker.serve()
-"""
-    def start(phase):
-        return native_worker.spawn_bridge(tmp_path, code, marker, phase, output(note),
-                                          stdout=subprocess.DEVNULL, stderr=log)
+    def respond(task, context, check, progress):
+        import json
+        check()
+        if phase[0] == 'recover':
+            observed = json.loads(context.split('\nService call history (data):', 1)[0])
+            assert observed['existing_preparations_current'] and len(observed['existing_preparations']) == 1
+            return json.dumps({'action':'answer','evaluation':json.loads(output(note))})
+        if 'Vorbereitung vor Neustart' in context:
+            committed.set()
+            Event().wait()
+        return json.dumps({'action':'tool','tool':'lumen_notes_create','arguments':{
+            'title':'Vorbereitung vor Neustart','body':'Liefertermin prüfen.','collection':'Vorbereitungen'}})
+
+    monkeypatch.setattr(native_worker, 'respond', respond)
+    engine = request.getfixturevalue('scripted_engine')
+
+    def start(name):
+        phase[0] = name
+        return native_worker.spawn(engine, stdout=subprocess.DEVNULL, stderr=log)
 
     with (tmp_path/'worker.log').open('w') as log:
         process = start('prepare')
         try:
-            wait_for(marker.exists)
+            wait_for(committed.is_set)
             original = client.get('/api/documents?collection=Vorbereitungen').json()
             assert len(original) == 1
             assert not client.get('/api/notifications/feed?view=proactive').json()['items']
