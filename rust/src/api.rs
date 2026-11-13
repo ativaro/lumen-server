@@ -63,9 +63,6 @@ impl IntoResponse for ApiError {
     }
 }
 pub(crate) fn invalid() -> ApiError {
-    if std::env::var_os("LUMEN_TEST_TRACE").is_some() {
-        eprintln!("INVALIDTRACE\n{}", std::backtrace::Backtrace::force_capture());
-    }
     ApiError(
         StatusCode::UNPROCESSABLE_ENTITY,
         "Bitte prüfe deine Eingaben.",
