@@ -199,7 +199,7 @@ pub(crate) fn payload(
     Ok(payload)
 }
 
-async fn config(db: &Database, user: Uuid) -> Result<Value, Failure> {
+pub(crate) async fn config(db: &Database, user: Uuid) -> Result<Value, Failure> {
     let mut tx = db.worker_transaction().await?;
     let raw: Option<String> =
         sqlx::query_scalar("SELECT config_cipher FROM providers WHERE user_id=$1")

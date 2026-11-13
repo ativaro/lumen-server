@@ -26,7 +26,16 @@ pub(crate) fn validate(schema: &Value, arguments: &Value) -> Result<(), ApiError
     {
         return Err(invalid());
     }
-    let validator = jsonschema::options()
+    if valid(schema, arguments) {
+        Ok(())
+    } else {
+        Err(invalid())
+    }
+}
+
+/// Whether the arguments satisfy the declared schema; no size bound of its own.
+pub(crate) fn valid(schema: &Value, arguments: &Value) -> bool {
+    jsonschema::options()
         .with_draft(jsonschema::Draft::Draft202012)
         .should_validate_formats(false)
         .with_retriever(LocalOnly)
@@ -37,11 +46,7 @@ pub(crate) fn validate(schema: &Value, arguments: &Value) -> Result<(), ApiError
                 .dfa_size_limit(1024 * 1024),
         )
         .build(schema)
-        .map_err(|_| invalid())?;
-    if !validator.is_valid(arguments) {
-        return Err(invalid());
-    }
-    Ok(())
+        .is_ok_and(|validator| validator.is_valid(arguments))
 }
 
 #[cfg(test)]

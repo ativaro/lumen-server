@@ -1,3 +1,5 @@
+// r24: the task body, its tool listener and the tools share one deeply nested future type.
+#![recursion_limit = "256"]
 pub mod access;
 pub mod api;
 mod audio; // audio
@@ -324,6 +326,7 @@ mod code_tools; // r24: Code automation tools of the assistant and paired MCP
 mod device_actions;
 mod device_management;
 mod inbox_tools;
+mod tool_dispatch; // r24: task-bound tool dispatcher of the native worker
 mod media_tools; // r24: Audio Studio tools of the assistant
 mod ops_tools;
 mod web_tools; // r24: public web reader, search and weather tools // r24: host, app, device and backup tools of the assistant // r24: Inbox read tools of the assistant

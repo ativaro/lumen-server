@@ -32,7 +32,7 @@ fn id(value: &Value) -> Result<Uuid, ApiError> {
         .and_then(|v| v.parse().ok())
         .ok_or_else(invalid)
 }
-async fn memory_enabled(tx: &mut RequestTransaction) -> Result<(), ApiError> {
+pub(crate) async fn memory_enabled(tx: &mut RequestTransaction) -> Result<(), ApiError> {
     let enabled: Option<bool> = sqlx::query_scalar(
         "SELECT enabled FROM memory_preferences WHERE user_id=lumen_uid() FOR SHARE",
     )
@@ -191,7 +191,7 @@ async fn direct(
     Ok(())
 }
 
-async fn resources(
+pub(crate) async fn resources(
     db: &Database,
     tx: &mut RequestTransaction,
     kind: &str,

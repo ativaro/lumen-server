@@ -9,13 +9,15 @@ use crate::{
     notification_delivery::{self, Notice},
     task_read::DENIED,
     taskexec_context::{self as context, head, uuid},
-    taskexec_engine::{self as engine, Failure, Guard, Run},
+    taskexec_engine::{self as engine, Binding, Failure, Guard, Run},
+    tool_dispatch::Tools,
+    tool_host::Listener,
 };
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
 use std::sync::{
-    Mutex,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 use uuid::Uuid;
@@ -42,8 +44,8 @@ fn shown(text: &str) -> Failure {
     Failure::Shown(text.to_owned())
 }
 
-struct Body<'a> {
-    db: &'a Database,
+struct Body {
+    db: Database,
     id: Uuid,
     actor: Uuid,
     generation: i32,
@@ -69,7 +71,7 @@ async fn guard(
     crate::task_control::bound(db, tx, id, task, db.origin(), true).await
 }
 
-impl Body<'_> {
+impl Body {
     fn row(&self) -> Value {
         self.task
             .lock()
@@ -85,7 +87,7 @@ impl Body<'_> {
     async fn check(&self) -> Result<(), Failure> {
         let task = self.row();
         let mut tx = self.actor().await?;
-        guard(self.db, &mut tx, self.id, &task)
+        guard(&self.db, &mut tx, self.id, &task)
             .await
             .map_err(hidden)?;
         sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner,true)")
@@ -95,13 +97,13 @@ impl Body<'_> {
             .map_err(|_| Failure::Other)?;
         let valid: Option<String> = sqlx::query_scalar("UPDATE tasks t SET lease_until=now()+interval '60 seconds' WHERE t.actor_id=lumen_uid() AND t.id=$1 AND t.generation=$2 AND t.state='running' AND t.lease_until>now() AND lumen_data_role(t.data_owner) IN ('manager','editor') AND (t.routine_id IS NULL OR EXISTS(SELECT 1 FROM routines r WHERE r.id=t.routine_id AND (r.enabled OR t.manual_run) AND r.revision=t.routine_revision)) RETURNING t.state")
             .bind(self.id).bind(self.generation).fetch_optional(tx.connection()).await?;
-        guard(self.db, &mut tx, self.id, &task)
+        guard(&self.db, &mut tx, self.id, &task)
             .await
             .map_err(hidden)?;
         tx.commit().await?;
 
         let mut tx = self.actor().await?;
-        let bound = guard(self.db, &mut tx, self.id, &task)
+        let bound = guard(&self.db, &mut tx, self.id, &task)
             .await
             .map_err(hidden)?;
         self.bound.store(bound, Ordering::Relaxed);
@@ -128,7 +130,7 @@ impl Body<'_> {
                 .map(|turns| turns.clone())
                 .unwrap_or_default();
             let receipts = AtomicBool::new(false);
-            crate::proposal_sources::staged(self.db, &mut tx, &task, &turns, &receipts)
+            crate::proposal_sources::staged(&self.db, &mut tx, &task, &turns, &receipts)
                 .await
                 .map_err(|error| match hidden(error) {
                     Failure::Other if !receipts.load(Ordering::Relaxed) => shown(CONTEXT_GONE),
@@ -156,7 +158,7 @@ impl Body<'_> {
         self.check().await?;
         let task = self.row();
         let mut tx = self.actor().await?;
-        guard(self.db, &mut tx, self.id, &task)
+        guard(&self.db, &mut tx, self.id, &task)
             .await
             .map_err(hidden)?;
         sqlx::query("UPDATE tasks SET result=$1,updated=now() WHERE id=$2 AND state='running' AND generation=$3")
@@ -169,7 +171,7 @@ impl Body<'_> {
         )
         .await
         .map_err(hidden)?;
-        guard(self.db, &mut tx, self.id, &task)
+        guard(&self.db, &mut tx, self.id, &task)
             .await
             .map_err(hidden)?;
         tx.commit().await?;
@@ -236,7 +238,7 @@ impl Body<'_> {
             stored["attachments"] = task["attachments"].clone();
             stored["context_ids"] = task["context_ids"].clone();
         }
-        let attachments = context::attachments(self.db, self.actor, &refs, &self.owner, false)
+        let attachments = context::attachments(&self.db, self.actor, &refs, &self.owner, false)
             .await
             .map_err(hidden)?;
         let mut text = String::new();
@@ -301,10 +303,10 @@ impl Body<'_> {
         let Some(SqlJson(turn)) = row else {
             return Err(Failure::Other);
         };
-        crate::task_control::original(self.db, &mut tx, id, &turn, self.db.origin(), false)
+        crate::task_control::original(&self.db, &mut tx, id, &turn, self.db.origin(), false)
             .await
             .map_err(hidden)?;
-        crate::proposal_sources::conversation(self.db, &mut tx, task, std::slice::from_ref(&turn))
+        crate::proposal_sources::conversation(&self.db, &mut tx, task, std::slice::from_ref(&turn))
             .await
             .map_err(|_| shown(CONTEXT_GONE))?;
         tx.commit().await?;
@@ -316,7 +318,7 @@ impl Body<'_> {
         Ok(turn)
     }
 
-    async fn result(&self) -> Result<String, Failure> {
+    async fn result(self: &Arc<Self>) -> Result<String, Failure> {
         let task = self.row();
         let kind = task["kind"].as_str().unwrap_or("");
         if kind == "backup_check" {
@@ -384,9 +386,58 @@ impl Body<'_> {
                     persona_choice: task["persona_choice"].as_str().unwrap_or(""),
                     ..Default::default()
                 };
-                engine::respond(self.db, &run, &text, self).await
+                if task["tools_enabled"] == true {
+                    return self.tooled(run, &text).await;
+                }
+                engine::respond(&self.db, &run, &text, &**self).await
             }
         }
+    }
+
+    /// A model run with this task's tools: the engine reaches them through a listener that
+    /// lives exactly as long as the run. A stopped tool connection fails the run.
+    async fn tooled(self: &Arc<Self>, mut run: Run<'_>, text: &str) -> Result<String, Failure> {
+        let token = crate::access::secret(32).map_err(engine::shown)?;
+        let body = self.clone();
+        let tools = Arc::new(Tools {
+            db: self.db.clone(),
+            task: self.id,
+            actor: self.actor,
+            generation: self.generation,
+            owner: self.owner.clone(),
+            identity: Uuid::new_v4(),
+            check: Arc::new(move || {
+                let body = body.clone();
+                Box::pin(async move { Body::check(&body).await })
+            }),
+            failed: AtomicBool::new(false),
+        });
+        let hook = tools.clone();
+        let listener = Listener::start(
+            token.clone(),
+            Arc::new(move |operation, data| {
+                let tools = hook.clone();
+                Box::pin(async move { tools.dispatch(&operation, data).await })
+            }),
+        )
+        .await
+        .map_err(engine::shown)?;
+        let binding = Binding {
+            id: tools.identity,
+            url: format!("http://127.0.0.1:{}/mcp", listener.host.port),
+            token,
+            port: listener.host.port,
+            ..Default::default()
+        };
+        run.native = Some(&binding);
+        let guard = Tooled {
+            body: self,
+            tools: &tools,
+        };
+        let answered = engine::respond(&self.db, &run, text, &guard).await;
+        engine::finish_native(&self.db, &run, &binding).await;
+        drop(listener);
+        answered
     }
 
     /// Publish the result with its optional result file; `false` when the task was no longer
@@ -399,7 +450,7 @@ impl Body<'_> {
         let task = self.row();
         let quiet = task["photo_background"] == true || task["inbox_notice"] == true;
         let mut tx = self.actor().await?;
-        guard(self.db, &mut tx, self.id, &task)
+        guard(&self.db, &mut tx, self.id, &task)
             .await
             .map_err(hidden)?;
         let changed: Option<Uuid> = sqlx::query_scalar("UPDATE tasks SET state='completed',result=$1,updated=now(),revision=revision+1 WHERE id=$2 AND state='running' AND lease_until>now() AND generation=$3 RETURNING id")
@@ -412,7 +463,7 @@ impl Body<'_> {
             sqlx::query("SAVEPOINT task_artifact")
                 .execute(tx.connection())
                 .await?;
-            match artifact(self.db, &mut tx, &task, result).await {
+            match artifact(&self.db, &mut tx, &task, result).await {
                 Ok(id) => {
                     sqlx::query("UPDATE tasks SET artifact_id=$1 WHERE id=$2")
                         .bind(id)
@@ -458,7 +509,7 @@ impl Body<'_> {
         )
         .await
         .map_err(hidden)?;
-        guard(self.db, &mut tx, self.id, &task)
+        guard(&self.db, &mut tx, self.id, &task)
             .await
             .map_err(hidden)?;
         tx.commit().await?;
@@ -478,10 +529,10 @@ impl Body<'_> {
             let Some(SqlJson(row)) = row else {
                 return Ok(());
             };
-            crate::task_control::original(self.db, &mut tx, self.id, &row, self.db.origin(), false).await?;
-            crate::proposal_decision::finish(self.db, &mut tx, &row).await?;
+            crate::task_control::original(&self.db, &mut tx, self.id, &row, self.db.origin(), false).await?;
+            crate::proposal_decision::finish(&self.db, &mut tx, &row).await?;
             tx.commit().await?;
-            if let Err(error) = crate::taskexec_learning::learn(self.db, &row).await {
+            if let Err(error) = crate::taskexec_learning::learn(&self.db, &row).await {
                 crate::worker::log("memory.learning.failed", &error.0.as_u16().to_string());
             }
             Ok::<_, ApiError>(())
@@ -492,7 +543,23 @@ impl Body<'_> {
         }
     }
 }
-impl Guard for Body<'_> {
+/// The guard of a run with tools: the body's live consent and an intact tool connection.
+struct Tooled<'a> {
+    body: &'a Body,
+    tools: &'a Tools,
+}
+impl Guard for Tooled<'_> {
+    async fn check(&self) -> Result<(), Failure> {
+        if self.tools.failed.load(Ordering::Acquire) {
+            return Err(Failure::Other);
+        }
+        Body::check(self.body).await
+    }
+    async fn progress(&self, text: &str) -> Result<(), Failure> {
+        Body::progress(self.body, text).await
+    }
+}
+impl Guard for Body {
     async fn check(&self) -> Result<(), Failure> {
         Body::check(self).await
     }
@@ -561,7 +628,7 @@ fn native(task: &Value) -> bool {
     ) && task["target"] == "server"
         && task["routine_id"].is_null()
         && matches!(&task["watch_snapshot"], Value::Null) | (task["watch_snapshot"] == json!({}))
-        && task["tools_enabled"] == false
+        && (task["tools_enabled"] == false || task["kind"] == "assistant")
         && empty(&task["service_refs"])
         && task["tool_device_id"].is_null()
         && task["media_file"].is_null()
@@ -581,6 +648,24 @@ fn native(task: &Value) -> bool {
         })
 }
 
+/// Whether this body owns the task's tool run. Until remote MCP relays and the image expert
+/// are native, an account that uses either keeps the bridged body.
+async fn tools(db: &Database, task: &Value) -> Result<bool, ApiError> {
+    if std::env::var("LUMEN_NATIVE_MEMORY_TOOLS").is_ok_and(|value| value != "true") {
+        return Ok(false);
+    }
+    let (actor, id) = (uuid(&task["actor_id"])?, uuid(&task["id"])?);
+    let mut tx = db.worker_transaction().await?;
+    let plain: bool = sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM service_access WHERE user_id=$1 AND NOT revoked) AND NOT EXISTS(SELECT 1 FROM assistant_tool_calls WHERE task_id=$2 AND source_revisions ? '_remote_mcp')")
+        .bind(actor).bind(id).fetch_one(&mut *tx).await?;
+    drop(tx);
+    let Ok(cfg) = engine::config(db, actor).await else {
+        return Ok(false);
+    };
+    let image = crate::provider::image_config(&cfg);
+    Ok(plain && image.as_object().is_none_or(|fields| fields.is_empty()))
+}
+
 async fn denied(db: &Database, actor: Uuid, id: Uuid, generation: i32) -> Result<(), ApiError> {
     let mut tx = db.worker_actor(actor).await?;
     let owner: Option<String> = sqlx::query_scalar("UPDATE tasks SET state='cancelled',error=$3,lease_until=NULL,updated=now(),revision=revision+1 WHERE id=$1 AND generation=$2 AND state IN ('queued','running') RETURNING data_owner::text")
@@ -593,7 +678,7 @@ async fn denied(db: &Database, actor: Uuid, id: Uuid, generation: i32) -> Result
     Ok(())
 }
 
-async fn failed(body: &Body<'_>, message: &str) -> Result<(), ApiError> {
+async fn failed(body: &Body, message: &str) -> Result<(), ApiError> {
     let task = body.row();
     let message = head(message, 300);
     let mut tx = body.db.worker_actor(body.actor).await?;
@@ -648,7 +733,7 @@ pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<
     let Some(row) = stored(db, id).await? else {
         return Ok(Ran::Done);
     };
-    if !native(&row) {
+    if !native(&row) || row["tools_enabled"] == true && !tools(db, &row).await? {
         return Ok(Ran::Bridge);
     }
     let actor = uuid(&row["actor_id"])?;
@@ -676,8 +761,8 @@ pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<
         }
         Err(error) => return Err(error),
     };
-    let body = Body {
-        db,
+    let body = Arc::new(Body {
+        db: db.clone(),
         id,
         actor,
         generation,
@@ -685,7 +770,7 @@ pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<
         task: Mutex::new(task),
         turns: Mutex::default(),
         bound: AtomicBool::new(false),
-    };
+    });
     let ran = async {
         body.check().await?;
         let mut tx = body.actor().await?;
