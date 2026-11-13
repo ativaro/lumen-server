@@ -5,7 +5,7 @@
 //! recheck current consent. The tools themselves stay in their owners (`tool.rs` and the
 //! isolated modes); this module holds no domain data.
 use crate::{
-    access::{Database, RequestTransaction, ToolCall},
+    access::{Database, RequestTransaction},
     api::{ApiError, invalid},
     file_upload::{Owner, python_json},
     taskexec_engine::Failure,
@@ -98,7 +98,10 @@ fn schema(value: &Value) -> Value {
                 .filter(|(key, item)| !(key.as_str() == "title" && item.is_string()))
                 .map(|(key, item)| {
                     let literal = matches!(key.as_str(), "default" | "const" | "enum" | "examples");
-                    (key.clone(), if literal { item.clone() } else { schema(item) })
+                    (
+                        key.clone(),
+                        if literal { item.clone() } else { schema(item) },
+                    )
                 })
                 .collect(),
         ),
@@ -108,9 +111,10 @@ fn schema(value: &Value) -> Value {
 
 fn resource(name: &str) -> Option<&'static str> {
     Some(match name {
-        "lumen_files_search" | "lumen_drive_search" | "lumen_files_versions" | "lumen_media_list" => {
-            "file"
-        }
+        "lumen_files_search"
+        | "lumen_drive_search"
+        | "lumen_files_versions"
+        | "lumen_media_list" => "file",
         "lumen_files_read" | "lumen_files_describe" => "drive_file",
         "lumen_tasks_list" => "task",
         "lumen_routines_list" | "lumen_routine_history" => "routine",
@@ -213,7 +217,7 @@ impl Tools {
     /// Whether this run may see and call the tool right now. The tool's own receipt-bound
     /// authorisation repeats the device and audience checks when it runs.
     async fn permitted(&self, tx: &mut RequestTransaction, name: &str) -> Result<(), ApiError> {
-        tool_contract::get(name)?;
+        let spec = tool_contract::get(name)?;
         if CONTEXT_TOOLS.contains(&name) {
             return Err(crate::access::Error::Scope.into());
         }
@@ -234,7 +238,7 @@ impl Tools {
         if name.starts_with("lumen_memory_") {
             crate::proposal_sources::memory_enabled(tx).await?;
         }
-        if ToolCall::specification(name)?.1 {
+        if spec["private"] == true {
             let private: bool = sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM lumen_data_members($1::text::lumen_data_owner) WHERE user_id<>lumen_uid())")
                 .bind(self.owner.sql()).fetch_one(tx.connection()).await?;
             if !private {
@@ -250,11 +254,17 @@ impl Tools {
         let mut tools = Vec::new();
         for (name, spec) in tool_contract::all() {
             // Each probe is its own savepoint: a refused tool must not end the listing.
-            sqlx::query("SAVEPOINT tool").execute(tx.connection()).await?;
-            let allowed = self.permitted(&mut tx, name).await.is_ok();
-            sqlx::query(if allowed { "RELEASE SAVEPOINT tool" } else { "ROLLBACK TO SAVEPOINT tool" })
+            sqlx::query("SAVEPOINT tool")
                 .execute(tx.connection())
                 .await?;
+            let allowed = self.permitted(&mut tx, name).await.is_ok();
+            sqlx::query(if allowed {
+                "RELEASE SAVEPOINT tool"
+            } else {
+                "ROLLBACK TO SAVEPOINT tool"
+            })
+            .execute(tx.connection())
+            .await?;
             if allowed {
                 tools.push(json!({"name":name,"description":spec["description"],
                     "inputSchema":schema(&spec["inputSchema"])}));
@@ -269,8 +279,12 @@ impl Tools {
     /// call ends the connection: its outcome has to be checked, not repeated.
     async fn history(&self) -> Result<Vec<Value>, ApiError> {
         let mut tx = self.actor().await?;
-        let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(c) FROM assistant_tool_calls c WHERE task_id=$1 ORDER BY created,id")
-            .bind(self.task).fetch_all(tx.connection()).await?;
+        let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(
+            "SELECT to_jsonb(c) FROM assistant_tool_calls c WHERE task_id=$1 ORDER BY created,id",
+        )
+        .bind(self.task)
+        .fetch_all(tx.connection())
+        .await?;
         tx.commit().await?;
         let mut calls = Vec::with_capacity(rows.len());
         for SqlJson(mut row) in rows {
@@ -297,7 +311,10 @@ impl Tools {
         tx.commit().await?;
         if !crate::mcp_schema::valid(&spec["inputSchema"], arguments) {
             return Err(Fault::Told(
-                ApiError(StatusCode::UNPROCESSABLE_ENTITY, "Ungültige Werkzeugparameter."),
+                ApiError(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "Ungültige Werkzeugparameter.",
+                ),
                 Some("schema".into()),
             ));
         }
@@ -318,7 +335,11 @@ impl Tools {
                     .await
                     .map_err(|_| Fault::Unknown)?
                     .map_err(|_| Fault::Unknown)??;
-                if serde_json::to_vec(&value).map_err(|_| Fault::Unknown)?.len() > limit {
+                if serde_json::to_vec(&value)
+                    .map_err(|_| Fault::Unknown)?
+                    .len()
+                    > limit
+                {
                     return Err(Fault::Unknown);
                 }
                 value
@@ -449,10 +470,19 @@ impl Tools {
                 let ids: Vec<Uuid> = if single {
                     vec![uuid(&arguments["id"])?]
                 } else {
-                    rows().map(|row| uuid(&row["id"])).collect::<Result<_, _>>()?
+                    rows()
+                        .map(|row| uuid(&row["id"]))
+                        .collect::<Result<_, _>>()?
                 };
-                crate::proposal_sources::resources(&self.db, &mut tx, kind, &ids, None, &self.owner)
-                    .await?;
+                crate::proposal_sources::resources(
+                    &self.db,
+                    &mut tx,
+                    kind,
+                    &ids,
+                    None,
+                    &self.owner,
+                )
+                .await?;
                 revisions.extend(ids.iter().map(|id| (format!("{kind}:{id}"), json!(true))));
                 if name == "lumen_household_list" {
                     let files: Vec<Uuid> = rows()
@@ -460,7 +490,12 @@ impl Tools {
                         .map(|file| uuid(&file["id"]))
                         .collect::<Result<_, _>>()?;
                     crate::proposal_sources::resources(
-                        &self.db, &mut tx, "file", &files, None, &self.owner,
+                        &self.db,
+                        &mut tx,
+                        "file",
+                        &files,
+                        None,
+                        &self.owner,
                     )
                     .await?;
                     revisions.extend(files.iter().map(|id| (format!("file:{id}"), json!(true))));
@@ -529,7 +564,9 @@ impl Tools {
             Err(Fault::Told(error, code)) => {
                 let mut result = json!({ "error": error.1 });
                 match code.as_deref() {
-                    Some("schema") => result["inputSchema"] = tool_contract::get(name)?["inputSchema"].clone(),
+                    Some("schema") => {
+                        result["inputSchema"] = tool_contract::get(name)?["inputSchema"].clone()
+                    }
                     Some(code) => result["error_code"] = json!(code),
                     None => {}
                 }
@@ -537,8 +574,7 @@ impl Tools {
             }
             Err(Fault::Unknown) => {
                 // Never forward response bodies, credentials or internals to the model or logs.
-                let text =
-                    "Werkzeug fehlgeschlagen. Ein möglicherweise begonnenes Ergebnis zuerst prüfen.";
+                let text = "Werkzeug fehlgeschlagen. Ein möglicherweise begonnenes Ergebnis zuerst prüfen.";
                 (json!({"error":text,"uncertain":writes}), Some(text))
             }
         };
@@ -587,7 +623,9 @@ impl Tools {
             if internal && row["name"] == name && &row["arguments"] == arguments {
                 return Err(ENDED);
             }
-            let earlier = row["name"].as_str().and_then(|name| tool_contract::get(name).ok());
+            let earlier = row["name"]
+                .as_str()
+                .and_then(|name| tool_contract::get(name).ok());
             if earlier.is_some_and(|spec| spec["writes"] == true && spec["external"] != true) {
                 writes += 1;
             }
@@ -655,7 +693,9 @@ fn content(name: &str, result: &Value) -> Value {
         for item in result["content"].as_array().into_iter().flatten() {
             match item["type"].as_str() {
                 Some("image") => parts.push(item.clone()),
-                Some("text") => parts.push(json!({"type":"text","text":item["text"].as_str().unwrap_or("")})),
+                Some("text") => {
+                    parts.push(json!({"type":"text","text":item["text"].as_str().unwrap_or("")}))
+                }
                 _ => {}
             }
         }
@@ -691,12 +731,23 @@ mod tests {
         let page = json!({"title":"Scan","_image":{"mime_type":"image/jpeg","data":"YWJj"}});
         let parts = content("lumen_files_read", &page);
         assert_eq!(parts[0]["text"], "{\"title\": \"Scan\"}");
-        assert_eq!(parts[1], json!({"type":"image","mimeType":"image/jpeg","data":"YWJj"}));
+        assert_eq!(
+            parts[1],
+            json!({"type":"image","mimeType":"image/jpeg","data":"YWJj"})
+        );
         // Only the page readers carry an image; any other tool's field stays plain data.
-        assert_eq!(content("lumen_notes_read", &page).as_array().unwrap().len(), 1);
+        assert_eq!(
+            content("lumen_notes_read", &page).as_array().unwrap().len(),
+            1
+        );
         let browser = json!({"panel_url":"/b","content":[{"type":"image","mimeType":"image/png","data":"YWJj"},{"type":"text","text":"Viewed"}]});
         let parts = content("lumen_browser_call", &browser);
-        let kinds: Vec<&str> = parts.as_array().unwrap().iter().map(|p| p["type"].as_str().unwrap()).collect();
+        let kinds: Vec<&str> = parts
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["type"].as_str().unwrap())
+            .collect();
         assert_eq!(kinds, ["text", "image", "text"]);
     }
 
