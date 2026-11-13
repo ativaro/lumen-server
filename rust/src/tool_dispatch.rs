@@ -72,6 +72,8 @@ pub(crate) struct Tools {
     pub project: Option<(Uuid, bool)>,
     /// The tool policy of the automation step this task belongs to; empty for any other task.
     pub policy: String,
+    /// A routine without its own tools gets only the delegated services and the bounded wait.
+    pub delegated_only: bool,
 }
 
 /// The body's guard as the engine layer expects it.
@@ -250,6 +252,12 @@ impl Tools {
     /// authorisation repeats the device and audience checks when it runs.
     async fn permitted(&self, tx: &mut RequestTransaction, name: &str) -> Result<(), ApiError> {
         let spec = tool_contract::get(name)?;
+        if self.delegated_only && name != "lumen_wait" {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Diese Routine erhält nur ausdrücklich delegierte Dienstwerkzeuge.",
+            ));
+        }
         if !tool_contract::permits_policy(&self.policy, name)? {
             return Err(ApiError(
                 StatusCode::FORBIDDEN,

@@ -57,6 +57,8 @@ struct Body {
     bound: AtomicBool,
     /// The phone grant revision this run began with.
     phone: Mutex<Option<i32>>,
+    /// The structured report of a routine check, kept for its completion.
+    evaluation: Mutex<Option<crate::taskexec_routine::Evaluation>>,
 }
 
 async fn guard(
@@ -126,9 +128,13 @@ impl Body {
             .map_err(hidden)?;
         let ids: Vec<Uuid> =
             serde_json::from_value(task["context_ids"].clone()).map_err(|_| Failure::Other)?;
-        context::sources(&mut tx, &ids, &self.owner)
+        let sources = context::sources(&mut tx, &ids, &self.owner)
             .await
             .map_err(hidden)?;
+        if !task["routine_id"].is_null() && sources.iter().any(|row| row["kind"] != "note") {
+            // A routine reads only notes released for Lumen.
+            return Err(Failure::Other);
+        }
         if !bound {
             let turns = self
                 .turns
@@ -404,10 +410,40 @@ impl Body {
                     persona_choice: task["persona_choice"].as_str().unwrap_or(""),
                     ..Default::default()
                 };
-                if task["tools_enabled"] == true {
-                    return self.tooled(run, &text).await;
+                let routine = !task["routine_id"].is_null();
+                let mut run = run;
+                run.routine = routine && kind == "assistant";
+                let remote = crate::tool_remote::Run {
+                    task: self.id,
+                    actor: self.actor,
+                    generation: self.generation,
+                };
+                // A routine gets a tool connection only for services delegated to it.
+                let tools = kind == "assistant"
+                    && if routine {
+                        crate::tool_remote::delegated(&self.db, remote)
+                            .await
+                            .map_err(hidden)?
+                    } else {
+                        task["tools_enabled"] == true
+                    };
+                let answer = if tools {
+                    self.tooled(run, &text).await?
+                } else if routine {
+                    // A background check shows no partial text.
+                    engine::respond(&self.db, &run, &text, &Silent(self)).await?
+                } else {
+                    engine::respond(&self.db, &run, &text, &**self).await?
+                };
+                if !(routine && kind == "assistant") {
+                    return Ok(answer);
                 }
-                engine::respond(&self.db, &run, &text, &**self).await
+                let evaluation = crate::taskexec_routine::parse(&answer)?;
+                let summary = evaluation.summary.clone();
+                if let Ok(mut kept) = self.evaluation.lock() {
+                    *kept = Some(evaluation);
+                }
+                Ok(summary)
             }
         }
     }
@@ -449,6 +485,7 @@ impl Body {
             remote: std::mem::take(&mut remote.refs),
             device,
             mobile,
+            delegated_only: !task["routine_id"].is_null() && task["tools_enabled"] != true,
             policy: {
                 // The saved policy of the automation step this task belongs to, if any.
                 let run = task["idempotency_key"]
@@ -533,6 +570,18 @@ impl Body {
         guard(&self.db, &mut tx, self.id, &task)
             .await
             .map_err(hidden)?;
+        let routine = if task["routine_id"].is_null() {
+            None
+        } else {
+            Some(
+                crate::taskexec_routine::locked(&mut tx, &task)
+                    .await
+                    .map_err(hidden)?
+                    .ok_or_else(|| {
+                        shown("Die Routine wurde während der Prüfung geändert oder pausiert.")
+                    })?,
+            )
+        };
         let changed: Option<Uuid> = sqlx::query_scalar("UPDATE tasks SET state='completed',result=$1,updated=now(),revision=revision+1 WHERE id=$2 AND state='running' AND lease_until>now() AND generation=$3 RETURNING id")
             .bind(result).bind(self.id).bind(self.generation).fetch_optional(tx.connection()).await?;
         if changed.is_none() {
@@ -554,6 +603,7 @@ impl Body {
                 // A chat answer is already stored; its extra file is optional.
                 Err(error)
                     if task["kind"] == "assistant"
+                        && routine.is_none()
                         && matches!(
                             error.0,
                             StatusCode::SERVICE_UNAVAILABLE | StatusCode::INSUFFICIENT_STORAGE
@@ -574,6 +624,19 @@ impl Body {
                 }
                 Err(error) => return Err(hidden(error)),
             }
+        }
+        if let Some(routine) = &routine {
+            let evaluation = self.evaluation.lock().ok().and_then(|mut kept| kept.take());
+            crate::taskexec_routine::finish(
+                &mut tx,
+                &task,
+                routine,
+                evaluation.as_ref(),
+                result,
+                &self.owner,
+            )
+            .await
+            .map_err(hidden)?;
         }
         if task["inbox_notice"] == true {
             sqlx::query("UPDATE tasks SET dismissed=true,lease_until=NULL WHERE id=$1")
@@ -612,6 +675,9 @@ impl Body {
             crate::task_control::original(&self.db, &mut tx, self.id, &row, self.db.origin(), false).await?;
             crate::proposal_decision::finish(&self.db, &mut tx, &row).await?;
             tx.commit().await?;
+            if !row["routine_id"].is_null() {
+                return Ok(());
+            }
             // A project conversation teaches the personal memory nothing.
             let mut scope = self.db.task_context(self.id).await?;
             let project = crate::project_chat::lookup(&mut scope, self.id).await?.is_some();
@@ -677,7 +743,18 @@ impl Guard for Tooled<'_> {
         self.tools.connections().await.map_err(|_| Failure::Other)
     }
     async fn progress(&self, text: &str) -> Result<(), Failure> {
-        Body::progress(self.body, text).await
+        if self.body.row()["routine_id"].is_null() {
+            Body::progress(self.body, text).await
+        } else {
+            Ok(())
+        }
+    }
+}
+/// The guard of a background check: live consent, no partial text.
+struct Silent<'a>(&'a Body);
+impl Guard for Silent<'_> {
+    async fn check(&self) -> Result<(), Failure> {
+        Body::check(self.0).await
     }
 }
 impl Guard for Body {
@@ -735,7 +812,7 @@ async fn artifact(
 
 async fn stored(db: &Database, id: Uuid) -> Result<Option<Value>, ApiError> {
     let mut tx = db.worker_transaction().await?;
-    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(t)||jsonb_build_object('coding',EXISTS(SELECT 1 FROM code_native_turns WHERE task_id=t.id),'project_chat',EXISTS(SELECT 1 FROM project_chat_contexts WHERE task_id=t.id)) FROM tasks t WHERE id=$1")
+    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(t)||jsonb_build_object('coding',EXISTS(SELECT 1 FROM code_native_turns WHERE task_id=t.id),'project_chat',EXISTS(SELECT 1 FROM project_chat_contexts WHERE task_id=t.id),'project_run',EXISTS(SELECT 1 FROM project_runs WHERE task_id=t.id),'routine_plan',EXISTS(SELECT 1 FROM routines r WHERE r.id=t.routine_id AND r.code_plan IS NOT NULL)) FROM tasks t WHERE id=$1")
         .bind(id).fetch_optional(&mut *tx).await?;
     Ok(row.map(|row| row.0))
 }
@@ -747,7 +824,9 @@ fn native(task: &Value) -> bool {
         task["kind"].as_str(),
         Some("assistant" | "text_transform" | "summary" | "backup_check")
     ) && task["target"] == "server"
-        && task["routine_id"].is_null()
+        // Project runs and saved flow plans of a routine keep the bridged body.
+        && (task["routine_id"].is_null()
+            || task["project_run"] == false && task["routine_plan"] == false)
         && matches!(&task["watch_snapshot"], Value::Null) | (task["watch_snapshot"] == json!({}))
         && (task["tools_enabled"] == false || task["kind"] == "assistant")
         && empty(&task["service_refs"])
@@ -879,6 +958,7 @@ pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<
         turns: Mutex::default(),
         bound: AtomicBool::new(false),
         phone: Mutex::default(),
+        evaluation: Mutex::default(),
     });
     let ran = async {
         body.check().await?;

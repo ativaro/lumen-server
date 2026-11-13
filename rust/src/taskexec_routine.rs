@@ -1,0 +1,232 @@
+//! taskexec: what a finished routine run leaves behind. The model only reports; which
+//! findings are new, whether the user is told and when (quiet hours) is decided here, in the
+//! same transaction that completes the task.
+use crate::{
+    access::RequestTransaction,
+    api::ApiError,
+    file_upload::Owner,
+    notification_delivery::{self, Mode, Notice},
+    taskexec_engine::Failure,
+};
+use jiff::Timestamp;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use sqlx::types::Json as SqlJson;
+use std::collections::{BTreeSet, HashMap};
+use uuid::Uuid;
+
+const INVALID: &str = "Die proaktive Prüfung hat kein gültiges Ergebnis geliefert. Es wurde keine Meldung verschickt.";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Finding {
+    key: String,
+    title: String,
+    detail: String,
+    #[serde(default)]
+    due: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Evaluation {
+    pub summary: String,
+    findings: Vec<Finding>,
+}
+
+/// The structured answer of a proactive check: a summary and at most ten findings with
+/// stable, distinct keys. A due date carries its timezone.
+pub(crate) fn parse(text: &str) -> Result<Evaluation, Failure> {
+    let invalid = || Failure::Shown(INVALID.into());
+    let mut value: Evaluation = serde_json::from_str(text).map_err(|_| invalid())?;
+    let length = |text: &str| text.chars().count();
+    let keys: BTreeSet<&str> = value.findings.iter().map(|f| f.key.as_str()).collect();
+    if length(&value.summary) > 16000
+        || value.findings.len() > 10
+        || keys.len() != value.findings.len()
+        || value.findings.iter().any(|f| {
+            !(1..=160).contains(&length(&f.key))
+                || !(1..=160).contains(&length(&f.title))
+                || length(&f.detail) > 2000
+        })
+    {
+        return Err(invalid());
+    }
+    for finding in &mut value.findings {
+        if let Some(due) = &finding.due {
+            // An aware timestamp only; a date or a local time names no moment.
+            let moment: Timestamp = due.parse().map_err(|_| invalid())?;
+            finding.due = Some(moment.to_string());
+        }
+    }
+    Ok(value)
+}
+
+/// The routine this run was started for, locked while its outcome is published; `None` when
+/// it was changed or paused meanwhile.
+pub(crate) async fn locked(
+    tx: &mut RequestTransaction,
+    task: &Value,
+) -> Result<Option<Value>, ApiError> {
+    let id: Option<Uuid> = task["routine_id"].as_str().and_then(|id| id.parse().ok());
+    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(r) FROM routines r WHERE id=$1 AND (enabled OR $2) AND revision=$3 FOR UPDATE")
+        .bind(id).bind(task["manual_run"] == true).bind(task["routine_revision"].as_i64().map(|v| v as i32))
+        .fetch_optional(tx.connection()).await?;
+    Ok(row.map(|row| row.0))
+}
+
+/// Store the findings; the titles of those the user has not been told about yet.
+async fn record(
+    tx: &mut RequestTransaction,
+    routine: Uuid,
+    owner: &Owner,
+    evaluation: &Evaluation,
+    now: Timestamp,
+) -> Result<Vec<String>, ApiError> {
+    let old: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('key',key,'active',active,'due',due,'due_notified',due_notified) FROM routine_findings WHERE routine_id=$1 FOR UPDATE")
+        .bind(routine).fetch_all(tx.connection()).await?;
+    let old: HashMap<String, Value> = old
+        .into_iter()
+        .map(|row| (row.0["key"].as_str().unwrap_or("").to_owned(), row.0))
+        .collect();
+    let moment = |value: &Value| value.as_str().and_then(|due| due.parse::<Timestamp>().ok());
+    let mut changed = Vec::new();
+    for item in &evaluation.findings {
+        let due = item
+            .due
+            .as_deref()
+            .and_then(|due| due.parse::<Timestamp>().ok());
+        let due_now = due.is_some_and(|due| due <= now);
+        let new = old.get(&item.key).is_none_or(|previous| {
+            previous["active"] != true
+                || moment(&previous["due"]) != due
+                || due_now && previous["due_notified"] != true
+        });
+        sqlx::query("INSERT INTO routine_findings(routine_id,data_owner,key,title,detail,due,due_notified) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,$6::text::timestamptz,$7) ON CONFLICT(routine_id,key) DO UPDATE SET title=excluded.title,detail=excluded.detail,due=excluded.due,due_notified=excluded.due_notified,active=true,updated=now()")
+            .bind(routine).bind(owner.sql()).bind(&item.key).bind(&item.title).bind(&item.detail)
+            .bind(item.due.as_deref()).bind(due_now).execute(tx.connection()).await?;
+        if new {
+            changed.push(item.title.clone());
+        }
+    }
+    let keys: Vec<&str> = evaluation.findings.iter().map(|f| f.key.as_str()).collect();
+    sqlx::query("UPDATE routine_findings SET active=false,updated=now() WHERE routine_id=$1 AND NOT(key=ANY($2))")
+        .bind(routine).bind(&keys).execute(tx.connection()).await?;
+    Ok(changed)
+}
+
+/// After the task is completed: remember what was found, tell the user about new findings or
+/// a changed report outside quiet hours, and put an unchanged repeat out of sight.
+pub(crate) async fn finish(
+    tx: &mut RequestTransaction,
+    task: &Value,
+    routine: &Value,
+    evaluation: Option<&Evaluation>,
+    result: &str,
+    owner: &Owner,
+) -> Result<(), ApiError> {
+    let invalid = crate::api::invalid;
+    let id: Uuid = routine["id"]
+        .as_str()
+        .and_then(|id| id.parse().ok())
+        .ok_or_else(invalid)?;
+    let task_id: Uuid = task["id"]
+        .as_str()
+        .and_then(|id| id.parse().ok())
+        .ok_or_else(invalid)?;
+    let fingerprint: String = Sha256::digest(result.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let now = Timestamp::now();
+    let notify = match evaluation {
+        Some(evaluation) => !record(tx, id, owner, evaluation, now).await?.is_empty(),
+        None => routine["last_fingerprint"] != fingerprint.as_str(),
+    };
+    if !notify {
+        // The same report as last time needs no second card.
+        sqlx::query("UPDATE tasks SET dismissed=true WHERE id=$1")
+            .bind(task_id)
+            .execute(tx.connection())
+            .await?;
+        return Ok(());
+    }
+    sqlx::query("UPDATE routines SET last_fingerprint=$1 WHERE id=$2")
+        .bind(&fingerprint)
+        .bind(id)
+        .execute(tx.connection())
+        .await?;
+    let findings = evaluation.map_or(&[][..], |evaluation| &evaluation.findings);
+    let title = match findings {
+        [only] => only.title.as_str(),
+        _ => task["title"].as_str().unwrap_or(""),
+    };
+    let title: String = title.chars().take(300).collect();
+    let body = findings
+        .iter()
+        .map(|item| format!("{}\n{}", item.title, item.detail))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let body: String = if body.is_empty() { result } else { &body }
+        .chars()
+        .take(2000)
+        .collect();
+    let visible = crate::routine_clock::quiet(routine, now)?.unwrap_or(now);
+    let mut prefs = notification_delivery::settings(tx).await?;
+    let notice = notification_delivery::publish_in(
+        tx,
+        Notice {
+            task_id: Some(task_id),
+            title: &title,
+            body: &body,
+            kind: "suggestion",
+            key: &format!("routine:{id}"),
+            origin: json!({}),
+            attention: true,
+            proactive: true,
+            visible,
+        },
+        &prefs,
+        owner,
+    )
+    .await?;
+    if !prefs.modes.contains_key("suggestion") {
+        let selected: Option<(bool, bool)> = sqlx::query_as("SELECT proactive_push,delivery!='{}'::jsonb FROM notification_preferences WHERE user_id=lumen_uid()")
+            .fetch_optional(tx.connection()).await?;
+        let (push, configured) = selected.unwrap_or((false, false));
+        sqlx::query("UPDATE notifications SET push_pending=$2,push_after=visible_after,push_mode='immediate' WHERE id=$1 AND NOT read AND NOT resolved AND NOT archived")
+            .bind(notice).bind(push).execute(tx.connection()).await?;
+        if push && configured {
+            prefs.modes.insert("suggestion".into(), Mode::Immediate);
+            notification_delivery::schedule(tx, notice, "suggestion", visible, &prefs).await?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn evaluations_need_distinct_keys_bounds_and_aware_due_dates() {
+        let good = r#"{"summary":"Report","findings":[{"key":"a","title":"A","detail":"d","due":"2026-12-01T08:00:00+01:00"},{"key":"b","title":"B","detail":""}]}"#;
+        let value = parse(good).ok().unwrap();
+        assert_eq!(value.summary, "Report");
+        assert_eq!(
+            value.findings[0].due.as_deref(),
+            Some("2026-12-01T07:00:00Z")
+        );
+        for bad in [
+            r#"{"summary":"x","findings":[{"key":"a","title":"A","detail":""},{"key":"a","title":"B","detail":""}]}"#,
+            r#"{"summary":"x","findings":[{"key":"","title":"A","detail":""}]}"#,
+            r#"{"summary":"x","findings":[{"key":"a","title":"A","detail":"","due":"2026-12-01"}]}"#,
+            r#"{"summary":"x","findings":[],"extra":1}"#,
+            r#"{"summary":"x"}"#,
+            "not json",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+    }
+}

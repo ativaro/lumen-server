@@ -248,6 +248,25 @@ pub(crate) async fn configuration(db: &Database, run: Run) -> Result<Remote, Api
     Ok(remote)
 }
 
+/// Whether a routine run has any enabled connection delegated to it; only then does it get a
+/// tool connection at all.
+pub(crate) async fn delegated(db: &Database, run: Run) -> Result<bool, ApiError> {
+    let mut tx = db.mcp_actor(run.actor).await?;
+    let Ok(scope) = crate::mcp_tasks::authority(db, &mut tx, run.task, run.generation, false).await
+    else {
+        return Ok(false);
+    };
+    let rows = rows(&mut tx, None).await?;
+    tx.commit().await?;
+    for row in rows {
+        let cfg = service_config::config(&row)?;
+        if cfg["kind"] == "remote_mcp" && cfg["enabled"] == true && context_allowed(&cfg, &scope) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Every offered connection is unchanged, still allowed for this context and, for Vault
 /// references, still granted.
 pub(crate) async fn check(db: &Database, run: Run, refs: &[Value]) -> Result<(), ApiError> {
