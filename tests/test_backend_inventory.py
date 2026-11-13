@@ -68,7 +68,7 @@ def test_registered_inventory_is_offline_and_includes_hidden_routes_and_tools(mo
                for row in entries if "source_sha256" in row)
     policy = json.loads((ROOT / "tasks/backend-ownership.json").read_text())
     owned = {row["id"]: row for row in assign_ownership(entries, policy)}
-    assert owned["POST:/bridge/drive/migrations/{identity}"]["stage"] == "R08"
+    assert "POST:/bridge/drive/migrations/{identity}" not in owned  # no-workspaces: the Drive migration is removed
     assert "GET:/api/inbox/chat" not in owned  # inbox-calendar: the Inbox chat and task routes are native-only
     assert all(row["contract_tests"] for row in owned.values())
     with pytest.raises(KeyError):

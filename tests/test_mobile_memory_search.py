@@ -18,14 +18,14 @@ def grants(owner, identity, areas):
     assert owner.put(path, json=dict(areas=areas, revision=current['revision'])).status_code == 200
 
 
-def test_topics_use_existing_categories_and_text_search():
+def test_topics_use_existing_categories_and_search_reports_unavailable_model():
     owner, _, mobile, device = paired_mobile()
     fact = remember(owner)
     solution = remember(owner, kind='solution', title='Nordstation Lösung', body='Nordstation Reparatur')
     grants(owner, device, ['memory_sync'])
     response = mobile.get('/api/memory/search', params=dict(q='Nordstation', category='solution'))
     assert response.status_code == 200, response.text
-    assert response.json()['mode'] == 'text'
+    assert response.json()['mode'] == 'not_installed'  # no model bundle on the test server
     assert [row['id'] for row in response.json()['items']] == [solution['id']]
     assert [row['id'] for row in mobile.get('/api/memory/search', params=dict(category='profile')).json()['items']] == [fact['id']]
     assert mobile.get('/api/memory/search', params=dict(category='invented')).status_code == 422
