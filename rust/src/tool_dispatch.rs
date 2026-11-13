@@ -70,6 +70,8 @@ pub(crate) struct Tools {
     pub mobile: bool,
     /// The project of a project conversation and whether it is a research task.
     pub project: Option<(Uuid, bool)>,
+    /// The tool policy of the automation step this task belongs to; empty for any other task.
+    pub policy: String,
 }
 
 /// The body's guard as the engine layer expects it.
@@ -248,6 +250,12 @@ impl Tools {
     /// authorisation repeats the device and audience checks when it runs.
     async fn permitted(&self, tx: &mut RequestTransaction, name: &str) -> Result<(), ApiError> {
         let spec = tool_contract::get(name)?;
+        if !tool_contract::permits_policy(&self.policy, name)? {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Dieser Ablauf darf nur freigegebene Lumen-Inhalte lesen.",
+            ));
+        }
         match self.project {
             Some((project, research)) => {
                 if !tool_contract::project(name, research) {

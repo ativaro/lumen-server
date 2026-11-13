@@ -449,6 +449,23 @@ impl Body {
             remote: std::mem::take(&mut remote.refs),
             device,
             mobile,
+            policy: {
+                // The saved policy of the automation step this task belongs to, if any.
+                let run = task["idempotency_key"]
+                    .as_str()
+                    .filter(|key| key.starts_with("block:"))
+                    .and_then(|key| key.split(':').nth(1)?.parse::<Uuid>().ok());
+                match run {
+                    Some(run) => {
+                        let mut tx = self.actor().await?;
+                        let policy: Option<Option<String>> = sqlx::query_scalar("SELECT e.definition->>'assistant_policy' FROM code_block_runs r JOIN code_library e ON e.id=r.entry_id WHERE r.id=$1 AND r.owner_id=lumen_uid()")
+                            .bind(run).fetch_optional(tx.connection()).await?;
+                        tx.commit().await?;
+                        policy.flatten().unwrap_or_default()
+                    }
+                    None => String::new(),
+                }
+            },
             project: {
                 let mut tx = self.actor().await?;
                 let scope = crate::project_chat::lookup(&mut tx, self.id)
@@ -735,11 +752,12 @@ fn native(task: &Value) -> bool {
         && (task["tools_enabled"] == false || task["kind"] == "assistant")
         && empty(&task["service_refs"])
         && task["media_file"].is_null()
-        && task["rerun_of"].is_null()
         && task["coding"] == false
-        && !task["idempotency_key"].as_str().is_some_and(|key| {
-            key.starts_with("block:") || key.starts_with("cr:") || key.starts_with("rerun:")
-        })
+        // A stored routine run keeps the bridged body; reruns and automation steps are fenced
+        // by the task guard (`task_control::bound`).
+        && !task["idempotency_key"]
+            .as_str()
+            .is_some_and(|key| key.starts_with("cr:"))
         && task["attachments"].as_array().is_some_and(|refs| {
             refs.iter().all(|reference| {
                 matches!(
