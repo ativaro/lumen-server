@@ -213,3 +213,28 @@ def test_native_parallel_cancel_has_one_transition(rust_server):
     assert all(r.json()["state"] == "cancelled" for r in responses)
     events = owner.get("/api/tasks/" + job["id"] + "/events").json()
     assert sum(r["kind"] == "task.changed" and r["payload"].get("state") == "cancelled" for r in events) == 1
+
+
+def test_native_project_reader_reads_shared_tasks_and_gets_403_on_changes(rust_server):
+    # A reader sees the shared project's tasks and conversations; every change answers 403, not 404.
+    from test_account_tasks import project_conversation
+
+    _, owner = account()
+    reader, person = account()
+    outsider, _ = account()
+    task = project_conversation(owner, person)
+    path = "/api/tasks/" + str(task["id"])
+    seen = rust_server.get(path, headers=auth(reader))
+    assert seen.status_code == 200, seen.text
+    assert seen.json()["can_write"] is False
+    assert str(task["id"]) in {row["id"] for row in rust_server.get("/api/tasks", headers=auth(reader)).json()}
+    listed = rust_server.get("/api/conversations", headers=auth(reader)).json()["items"]
+    assert str(task["id"]) in {row["id"] for row in listed}
+    assert rust_server.get(path, headers=auth(outsider)).status_code == 404
+    for action, body in (("cancel", None), ("rerun", {"revision": seen.json()["revision"], "request_id": str(uuid4())}),
+                         ("disable-automation", {"revision": 1})):
+        denied = rust_server.post(path + "/" + action, headers=auth(reader), json=body)
+        assert denied.status_code == 403, (action, denied.text)
+        assert rust_server.post(path + "/" + action, headers=auth(outsider), json=body).status_code == 404
+    with connection() as db:
+        assert db.execute("SELECT state FROM tasks WHERE id=%s", (task["id"],)).fetchone()["state"] == "completed"
