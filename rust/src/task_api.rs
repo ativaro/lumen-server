@@ -35,8 +35,21 @@ pub(crate) async fn result(
     origin: &str,
     columns: task_read::Columns,
 ) -> Result<Value, ApiError> {
-    let source:SqlJson<Value>=sqlx::query_scalar("SELECT jsonb_build_object('kind',kind,'context_ids',context_ids,'attachments',attachments,'media_file',media_file) FROM tasks WHERE id=$1 FOR SHARE")
-        .bind(id).fetch_optional(tx.connection()).await?.ok_or(MISSING)?;
+    // A row lock needs write access; a project reader reads the same row without it, as the former owner did.
+    const SOURCE: &str = "SELECT jsonb_build_object('kind',kind,'context_ids',context_ids,'attachments',attachments,'media_file',media_file) FROM tasks WHERE id=$1";
+    let locked: Option<SqlJson<Value>> =
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!("{SOURCE} FOR SHARE")))
+            .bind(id)
+            .fetch_optional(tx.connection())
+            .await?;
+    let source = match locked {
+        Some(source) => source,
+        None => sqlx::query_scalar::<_, SqlJson<Value>>(SOURCE)
+            .bind(id)
+            .fetch_optional(tx.connection())
+            .await?
+            .ok_or(MISSING)?,
+    };
     if matches!(tx.session.device, Device::Mobile(_))
         && matches!(
             source.0["kind"].as_str(),

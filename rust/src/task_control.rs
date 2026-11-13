@@ -360,6 +360,25 @@ pub(crate) async fn code_run(
     crate::code_workflow::control_task(db, tx, task).await
 }
 
+/// A task the caller may read but not change answers 403, as the former owner did; an invisible one 404.
+pub(crate) async fn unwritable(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+) -> Result<ApiError, ApiError> {
+    let visible: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks WHERE id=$1)")
+        .bind(id)
+        .fetch_one(tx.connection())
+        .await?;
+    Ok(if visible {
+        ApiError(
+            StatusCode::FORBIDDEN,
+            "Dieser Bereich ist nicht freigegeben.",
+        )
+    } else {
+        ApiError(StatusCode::NOT_FOUND, "Auftrag nicht gefunden.")
+    })
+}
+
 pub(crate) async fn change(
     State(db): State<Database>,
     Path(id): Path<String>,
@@ -381,13 +400,14 @@ pub(crate) async fn change(
         .bind(format!("desktop-task:{id}"))
         .execute(tx.connection())
         .await?;
-    let value: SqlJson<Value> =
+    let value: Option<SqlJson<Value>> =
         sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t WHERE id=$1 FOR UPDATE")
             .bind(id)
             .fetch_optional(tx.connection())
-            .await?
-            .ok_or(ApiError(StatusCode::NOT_FOUND, "Auftrag nicht gefunden."))?;
-    let task = value.0;
+            .await?;
+    let Some(SqlJson(task)) = value else {
+        return Err(unwritable(&mut tx, id).await?);
+    };
     crate::task_api::result(&mut tx, id, db.origin(), task_read::Columns::Full).await?;
     let owner = Owner(
         uuid(&task["data_owner"]["user_id"])?,

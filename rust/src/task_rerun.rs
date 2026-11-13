@@ -48,6 +48,17 @@ pub(crate) async fn disable(
     }
     let mut tx = crate::task_create::begin(&db, &headers).await?;
     let task = current(&mut tx, id, false).await?;
+    // The former owner refused a reader before it looked for the automation.
+    let writable: bool = sqlx::query_scalar("SELECT coalesce(lumen_data_role((SELECT data_owner FROM tasks WHERE id=$1)) IN ('manager','editor'),false)")
+        .bind(id)
+        .fetch_one(tx.connection())
+        .await?;
+    if !writable {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Dieser Bereich ist nicht freigegeben.",
+        ));
+    }
     let routine = task["routine_id"]
         .as_str()
         .and_then(|v| v.parse::<Uuid>().ok())
@@ -132,12 +143,16 @@ async fn current(tx: &mut RequestTransaction, id: Uuid, locked: bool) -> Result<
     } else {
         "SELECT to_jsonb(t) FROM tasks t WHERE id=$1"
     };
-    Ok(sqlx::query_scalar::<_, SqlJson<Value>>(query)
+    let row = sqlx::query_scalar::<_, SqlJson<Value>>(query)
         .bind(id)
         .fetch_optional(tx.connection())
-        .await?
-        .ok_or(ApiError(StatusCode::NOT_FOUND, "Auftrag nicht gefunden."))?
-        .0)
+        .await?;
+    match row {
+        Some(row) => Ok(row.0),
+        // Readable but not writable: 403 like the former owner, not a hidden task.
+        None if locked => Err(crate::task_control::unwritable(tx, id).await?),
+        None => Err(ApiError(StatusCode::NOT_FOUND, "Auftrag nicht gefunden.")),
+    }
 }
 
 pub(crate) async fn rerun(

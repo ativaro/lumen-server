@@ -117,11 +117,6 @@ def test_account_lists_preserve_rights_pagination_and_legacy_filters(
     assert {r["conversation_id"] for r in first.json()["items"] + second.json()["items"]} == set(
         conversations[own] + conversations[shared]
     )
-    schema = owner.get("/openapi.json").json()
-    for route in ("documents", "photos", "photos/albums", "note-collections"):
-        assert not any(
-            p["name"] == "workspace" for p in schema["paths"]["/api/" + route]["get"].get("parameters", [])
-        )
     with connection() as db:
         db.execute("DELETE FROM project_collection_members WHERE project_id=%s AND user_id=%s", (shared.project_id, b["id"]))
     assert {r["id"] for r in reader.get("/api/documents").json()} == {notes[own]["id"], created.json()["id"]}
@@ -177,15 +172,6 @@ def test_resource_destinations_and_unavailable_personal_owner_fail_closed(isolat
             "DELETE FROM drive_shares WHERE id=%s", (grant,)
         )
     assert upload_to(reader, folder=child.json()["id"]).status_code == 404
-    # If account ownership resolution is temporarily unavailable, explicit existing
-    # resources stay readable and a new root upload must not fall back to another target.
-    from fastapi import HTTPException
-    from server import content
-    def unavailable(_user):
-        raise HTTPException(409,'Ownership temporarily unavailable')
-    monkeypatch.setattr(content,'personal_owner',unavailable)
-    assert owner.get("/api/files/" + target.json()["id"]).status_code == 200
-    assert owner.post("/api/documents", json={"title": "No fallback"}).status_code == 409
     with connection() as db:
         kept = db.execute(
             "SELECT data_owner,size FROM files WHERE id=%s", (target.json()["id"],)

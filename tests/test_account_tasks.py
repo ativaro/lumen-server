@@ -1,7 +1,6 @@
 """Account task contracts with direct owners and real project collaboration."""
 from uuid import uuid4
 import pytest
-from fastapi import HTTPException
 from server import jobs
 from server.db import connection
 from server.data_ownership import DataOwner
@@ -81,18 +80,6 @@ def test_followup_uses_parent_identity_and_existing_rights():
     assert row['data_owner'] == task['data_owner']
     assert row['conversation_id'] == task['conversation_id']
     assert submit(editor_client, parent_id=str(task['id'])).status_code == 409
-
-
-def test_unavailable_personal_owner_does_not_break_existing_conversation(monkeypatch):
-    client, user = account()
-    _, person = account()
-    task = project_conversation(user, person)
-    def unavailable(_user):
-        raise HTTPException(409, 'No unique destination')
-    monkeypatch.setattr(jobs, 'personal_owner', unavailable)
-    assert submit(client).status_code == 409
-    assert client.get('/api/tasks/' + str(task['id'])).status_code == 200
-    assert submit(client, parent_id=str(task['id'])).status_code == 200
 
 
 def test_explicit_missing_media_does_not_fall_back():

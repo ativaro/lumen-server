@@ -133,8 +133,11 @@ NATIVE_DEVICES2 = {
 # devices2: paired task, conversation, persona and handoff routes; the gateway already sends them to Rust.
 NATIVE_TASKS = {
     "GET": r"/bridge/conversations|/bridge/tasks/[^/]+(/(history|handoff))?|/bridge/task-receipts/[^/]+|/bridge/persona"
-           r"|/api/tasks/[^/]+/handoffs",
-    "POST": r"/bridge/tasks(/[^/]+/(complete|cancel|claim|lease|paused))?|/api/tasks/[^/]+/(pause|handoff)",
+           r"|/api/tasks/[^/]+/handoffs"
+           # The account task and conversation routes: the gateway already sends them to the native owner.
+           r"|/api/tasks|/api/tasks/[^/]+(/(history|events))?|/api/conversations(/[^/]+)?",
+    "POST": r"/bridge/tasks(/[^/]+/(complete|cancel|claim|lease|paused))?|/api/tasks/[^/]+/(pause|handoff)"
+            r"|/api/tasks|/api/tasks/[^/]+/(cancel|dismiss|rerun|disable-automation)",
 }
 
 
