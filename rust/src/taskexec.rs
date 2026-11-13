@@ -55,6 +55,8 @@ struct Body {
     /// Turns whose sources this execution relies on, beyond the task's own selection.
     turns: Mutex<Vec<Value>>,
     bound: AtomicBool,
+    /// The phone grant revision this run began with.
+    phone: Mutex<Option<i32>>,
 }
 
 async fn guard(
@@ -102,11 +104,15 @@ impl Body {
             .map_err(hidden)?;
         tx.commit().await?;
 
+        let phone = crate::taskexec_device::phone(&self.db, &task, &self.phone).await?;
         let mut tx = self.actor().await?;
         let bound = guard(&self.db, &mut tx, self.id, &task)
             .await
             .map_err(hidden)?;
         self.bound.store(bound, Ordering::Relaxed);
+        if let Some((_, granted)) = &phone {
+            crate::taskexec_device::sources(&mut tx, &task, granted).await?;
+        }
         let refs: Vec<crate::task_sources::Source> = task["attachments"]
             .as_array()
             .into_iter()
@@ -408,6 +414,13 @@ impl Body {
         )
         .await
         .map_err(hidden)?;
+        let task = self.row();
+        let device = task["tool_device_id"]
+            .as_str()
+            .and_then(|id| id.parse().ok());
+        let mobile = crate::taskexec_device::phone(&self.db, &task, &self.phone)
+            .await?
+            .is_some();
         let body = self.clone();
         let tools = Arc::new(Tools {
             db: self.db.clone(),
@@ -422,6 +435,8 @@ impl Body {
             }),
             failed: AtomicBool::new(false),
             remote: std::mem::take(&mut remote.refs),
+            device,
+            mobile,
         });
         let hook = tools.clone();
         let listener = Listener::start(
@@ -555,6 +570,14 @@ impl Body {
             crate::task_control::original(&self.db, &mut tx, self.id, &row, self.db.origin(), false).await?;
             crate::proposal_decision::finish(&self.db, &mut tx, &row).await?;
             tx.commit().await?;
+            let learns = match crate::taskexec_device::phone(&self.db, &row, &Mutex::default()).await {
+                Ok(Some((_, granted))) => granted.contains("memory"),
+                Ok(None) => true,
+                Err(_) => false,
+            };
+            if !learns {
+                return Ok(());
+            }
             if let Err(error) = crate::taskexec_learning::learn(&self.db, &row).await {
                 crate::worker::log("memory.learning.failed", &error.0.as_u16().to_string());
             }
@@ -652,7 +675,6 @@ fn native(task: &Value) -> bool {
         && matches!(&task["watch_snapshot"], Value::Null) | (task["watch_snapshot"] == json!({}))
         && (task["tools_enabled"] == false || task["kind"] == "assistant")
         && empty(&task["service_refs"])
-        && task["tool_device_id"].is_null()
         && task["media_file"].is_null()
         && task["rerun_of"].is_null()
         && task["coding"] == false
@@ -780,6 +802,7 @@ pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<
         task: Mutex::new(task),
         turns: Mutex::default(),
         bound: AtomicBool::new(false),
+        phone: Mutex::default(),
     });
     let ran = async {
         body.check().await?;

@@ -65,6 +65,9 @@ pub(crate) struct Tools {
     pub failed: AtomicBool,
     /// Remote connections offered to this run; rechecked with every validation.
     pub remote: Vec<Value>,
+    /// The device the task was started on; a phone needs each tool's own areas.
+    pub device: Option<Uuid>,
+    pub mobile: bool,
 }
 
 /// The body's guard as the engine layer expects it.
@@ -257,6 +260,43 @@ impl Tools {
                 "Dieser Bereich ist nicht freigegeben.",
             ));
         }
+        if let Some(device) = self.device {
+            let (capability, areas): (&str, &[&str]) = match name {
+                "lumen_wait" | "lumen_tasks_list" | "lumen_conversation_read" => {
+                    ("tasks", &["tasks"])
+                }
+                "lumen_vault_mcp_status" => ("services", &["services", "vault_sync"]),
+                _ => {
+                    let (capability, _, areas) = crate::access::ToolCall::specification(name)?;
+                    (capability, areas)
+                }
+            };
+            if !self.mobile {
+                crate::code_content::device(tx, device, &["tasks", capability]).await?;
+            } else if areas.is_empty() {
+                return Err(ApiError(
+                    StatusCode::FORBIDDEN,
+                    "Dieses Werkzeug ist für mobile Geräte nicht freigegeben.",
+                ));
+            } else {
+                crate::code_content::device(tx, device, &[&["tasks"], areas].concat()).await?;
+                if matches!(name, "lumen_files_read" | "lumen_files_describe") {
+                    // A phone reads files through at least one of its own file areas.
+                    let mut any = false;
+                    for area in ["drive", "photos", "artifacts"] {
+                        any |= crate::code_content::device(tx, device, &[area])
+                            .await
+                            .is_ok();
+                    }
+                    if !any {
+                        return Err(ApiError(
+                            StatusCode::FORBIDDEN,
+                            "Für dieses Gerät ist kein Dateibereich freigegeben.",
+                        ));
+                    }
+                }
+            }
+        }
         if matches!(name, "lumen_vault_mcp_propose" | "lumen_vault_mcp_status") {
             crate::mcp_tasks::authority(&self.db, tx, self.task, self.generation, false).await?;
         }
@@ -380,7 +420,7 @@ impl Tools {
             }
             "task-context" => {
                 let invocation = json!({"parent":std::process::id(),"name":name,"task":self.task,
-                    "generation":self.generation,"device":null,"arguments":arguments});
+                    "generation":self.generation,"device":self.device,"arguments":arguments});
                 isolated(mode, &invocation, seconds).await?
             }
             _ => {

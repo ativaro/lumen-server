@@ -383,6 +383,12 @@ impl Database {
 }
 
 impl ToolCall {
+    /// A tool's device capability, whether it only serves personal tasks, and its mobile areas.
+    pub(crate) fn specification(
+        tool: &str,
+    ) -> Result<(&'static str, bool, &'static [&'static str]), ApiError> {
+        specification(tool)
+    }
     pub(crate) async fn workflow(&mut self, db: &Database) -> Result<(), ApiError> {
         if let Some(id) = self.task {
             let task: Json<Value> =
