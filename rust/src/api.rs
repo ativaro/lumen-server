@@ -965,6 +965,10 @@ pub fn router(database: Database) -> Router {
             "/api/storage/encrypt/{id}",
             axum::routing::post(crate::storage_admin::encrypt_existing),
         )
+        .route(
+            "/api/storage/assistant/turn",
+            axum::routing::post(crate::storage_assistant::turn),
+        )
         // vault2 end
         .route(
             "/api/vault/assistant/catalogue",

@@ -96,7 +96,7 @@ fn length(value: &str, min: usize, max: usize) -> Result<(), ApiError> {
 }
 
 /// `LUMEN_STORAGE_ROOTS` in its configured order (Python keeps dict order).
-fn roots() -> Result<Vec<(String, Value)>, ApiError> {
+pub(crate) fn roots() -> Result<Vec<(String, Value)>, ApiError> {
     struct Ordered(Vec<(String, Value)>);
     impl<'de> Deserialize<'de> for Ordered {
         fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -130,7 +130,7 @@ fn roots() -> Result<Vec<(String, Value)>, ApiError> {
         .0)
 }
 
-fn origins() -> Vec<String> {
+pub(crate) fn origins() -> Vec<String> {
     env::var("LUMEN_STORAGE_S3_ORIGINS")
         .unwrap_or_default()
         .split(',')
@@ -140,7 +140,7 @@ fn origins() -> Vec<String> {
         .collect()
 }
 
-fn external_only() -> bool {
+pub(crate) fn external_only() -> bool {
     env::var("LUMEN_EXTERNAL_CONTENT_ONLY").as_deref() == Ok("true")
 }
 

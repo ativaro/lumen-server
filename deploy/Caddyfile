@@ -368,10 +368,9 @@
  handle @native_vault2_approve {
   reverse_proxy lumen-proxy-api:8090
  }
- # vault2: storage administration (the setup assistant stays on Python)
+ # vault2: storage administration and setup assistant
  @native_vault2_storage {
   path /api/storage /api/storage/*
-  not path /api/storage/assistant/*
  }
  handle @native_vault2_storage {
   reverse_proxy lumen-proxy-api:8090

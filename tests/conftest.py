@@ -94,7 +94,7 @@ def code_runtime(monkeypatch):
         server.server_close()
 # code-runtime end
 
-# vault2: environment the native storage administration reads.
+# vault2: environment the native storage administration and setup assistant read.
 STORAGE_ENV = ("LUMEN_STORAGE_ROOTS", "LUMEN_STORAGE_S3_ORIGINS", "LUMEN_EXTERNAL_CONTENT_ONLY", "LUMEN_REST_URL")
 
 # devices: the release gateway's native device registry and paired-device routes.
@@ -135,7 +135,7 @@ def native_presence_routes(monkeypatch, request):
     peers, transports = weakref.WeakKeyDictionary(), {}
 
     def storage_admin(path):  # vault2: native storage administration
-        if not (path == "/api/storage" or path.startswith("/api/storage/")) or path.startswith("/api/storage/assistant/"):
+        if not (path == "/api/storage" or path.startswith("/api/storage/")):
             return False
         # The native owner reads its storage policy at start: follow the scenario's current values.
         # LUMEN_DATA stays as the server started, so a scenario sets it only after the server runs.

@@ -83,12 +83,13 @@ def test_native_backend_package_resolves_with_private_shared_scratch(tmp_path,mo
     assert native['environment']['FORWARDED_ALLOW_IPS']==services['api']['environment']['FORWARDED_ALLOW_IPS']==services['web']['networks']['proxy']['ipv4_address']
 
 
-# vault2: native storage administration (method, path) for the release operator.
+# vault2: native storage administration and setup assistant (method, path) for the release operator.
 STORAGE_ADMIN = [('GET','/api/storage'),('POST','/api/storage/targets'),('GET','/api/storage/targets/{id}'),
                  ('PUT','/api/storage/targets/{id}'),('POST','/api/storage/targets/{id}/check'),
                  ('PUT','/api/storage/targets/{id}/credentials'),('PUT','/api/storage/targets/{id}/limits'),
                  ('PUT','/api/storage/targets/{id}/encryption'),('PUT','/api/storage/classes/data'),
-                 ('GET','/api/storage/encryption-pending'),('POST','/api/storage/encrypt/{id}')]
+                 ('GET','/api/storage/encryption-pending'),('POST','/api/storage/encrypt/{id}'),
+                 ('POST','/api/storage/assistant/turn')]
 
 
 @pytest.mark.skipif(not __import__('os').getenv('LUMEN_CADDY_TEST_IMAGE'),reason='Explicit pinned gateway image required')
@@ -283,7 +284,6 @@ def test_native_routes_reach_gateway(tmp_path, group):
                     assert client.post('/api/vault/assistant/requests/'+str(uuid4())+'/approve').text=='native'
                     for method,path in STORAGE_ADMIN:
                         assert client.request(method,path.replace('{id}',str(uuid4()))).text=='native',(method,path)
-                    assert client.post('/api/storage/assistant/turn').text=='python'
                 # mcp: household records
                 for method,path in [('GET','/api/household'),('PUT','/api/household/'+str(uuid4()))]:
                     assert client.request(method,path).text=='native',(method,path)
