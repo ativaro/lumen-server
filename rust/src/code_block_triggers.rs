@@ -1394,6 +1394,14 @@ async fn advance(db: &Database, seed: &Value) -> Result<(), ApiError> {
 }
 
 /// The trigger half of the one native clock: due triggers first, then running typed runs.
+/// A failed entry stays due and is reported; the tick goes on with the next one.
+fn failed(seed: &Value) {
+    eprintln!(
+        "{}",
+        json!({"event":"code.trigger.tick_failed","entry":seed["id"]})
+    );
+}
+
 pub(crate) async fn tick(db: &Database, now: Timestamp) -> Result<(), ApiError> {
     if maintained().is_err() {
         return Ok(());
@@ -1407,37 +1415,46 @@ pub(crate) async fn tick(db: &Database, now: Timestamp) -> Result<(), ApiError> 
         if std::time::Instant::now() > deadline {
             break;
         }
-        let owner = uuid(&seed["owner_id"])?;
-        let Some(mut tx) = actor(db, owner).await? else {
-            continue;
-        };
-        let current = match due(&mut tx, seed, now).await {
-            Ok(Some(current)) => current,
-            Ok(None) => {
-                // Release the skipped entry lock now, not when the pool reuses this connection.
-                tx.commit().await?;
-                continue;
-            }
-            Err(error) if busy(&error) => continue,
-            Err(error) => {
-                if error.0.is_client_error()
-                    && let Some(mut tx) = actor(db, owner).await?
-                {
-                    stop(&mut tx, seed, &error).await?;
+        // One trigger's failure must not stop the clock for every other account.
+        let outcome: Result<bool, ApiError> = async {
+            let owner = uuid(&seed["owner_id"])?;
+            let Some(mut tx) = actor(db, owner).await? else {
+                return Ok(false);
+            };
+            let current = match due(&mut tx, seed, now).await {
+                Ok(Some(current)) => current,
+                Ok(None) => {
+                    // Release the skipped entry lock now, not when the pool reuses this connection.
                     tx.commit().await?;
+                    return Ok(false);
                 }
-                continue;
+                Err(error) if busy(&error) => return Ok(false),
+                Err(error) => {
+                    if error.0.is_client_error()
+                        && let Some(mut tx) = actor(db, owner).await?
+                    {
+                        stop(&mut tx, seed, &error).await?;
+                        tx.commit().await?;
+                    }
+                    return Ok(false);
+                }
+            };
+            let (item, row) = current;
+            if matches!(kind(&source(&plan(&item)?)?), "message" | "calendar") {
+                tx.commit().await?;
+                return Ok(true);
             }
-        };
-        let (item, row) = current;
-        if matches!(kind(&source(&plan(&item)?)?), "message" | "calendar") {
-            tx.commit().await?;
-            remote.push(seed.clone());
-            continue;
+            match settle(db, tx, &item, &row, now, None).await {
+                Err(error) if !busy(&error) => return Err(error),
+                _ => {}
+            }
+            Ok(false)
         }
-        match settle(db, tx, &item, &row, now, None).await {
-            Err(error) if !busy(&error) => return Err(error),
-            _ => {}
+        .await;
+        match outcome {
+            Ok(true) => remote.push(seed.clone()),
+            Ok(false) => {}
+            Err(_) => failed(seed),
         }
     }
     // Runs started above take their first step in this same tick.
@@ -1446,14 +1463,16 @@ pub(crate) async fn tick(db: &Database, now: Timestamp) -> Result<(), ApiError> 
             break;
         }
         if matches!(seed["remote"].as_str(), Some("message" | "calendar")) {
+            let Ok(owner) = uuid(&seed["owner_id"]) else {
+                failed(&seed);
+                continue;
+            };
             let db = db.clone();
-            spawn(uuid(&seed["owner_id"])?, async move {
-                advance(&db, &seed).await
-            });
+            spawn(owner, async move { advance(&db, &seed).await });
         } else if let Err(error) = advance(db, &seed).await
             && !busy(&error)
         {
-            return Err(error);
+            failed(&seed);
         }
     }
     // A running remote step of an account goes before polling that account again.
