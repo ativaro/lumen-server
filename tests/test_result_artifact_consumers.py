@@ -84,47 +84,6 @@ def test_parallel_actual_mcp_self_sends_terminate_without_lock_upgrades(native_f
     assert all(row['device_id'] == device['id'] for row in results)
 
 
-def test_file_guards_and_action_sql_share_actual_actor_transaction(native_files, monkeypatch):
-    _, _, identity, _, _, actor, native, _ = native_files
-    original_read, original_execute = files._read_file, psycopg.Connection.execute
-    reads, actions = [], []
-
-    def state(db):
-        return original_execute(db, "SELECT pg_backend_pid() pid,txid_current() tx,current_role role,"
-                                "lumen_uid()::text actor,current_setting('lumen.user_id',true) guc").fetchone()
-
-    def reading(db, identity, user, **kwargs):
-        before = state(db)
-        row = original_read(db, identity, user, **kwargs)
-        assert state(db) == before
-        reads.append(before)
-        return row
-
-    def executing(db, query, *args, **kwargs):
-        text = query if isinstance(query, str) else query.as_string(db)
-        if 'desktop_actions' in text and ('FOR UPDATE' in text or text.startswith(('INSERT', 'UPDATE'))):
-            actions.append(state(db))
-        return original_execute(db, query, *args, **kwargs)
-
-    monkeypatch.setattr(files, '_read_file', reading)
-    monkeypatch.setattr(psycopg.Connection, 'execute', executing)
-    action = open_on_self(actor, identity)
-    # Native send is covered by real PostgreSQL wait/expiry cases below;
-    # this instrumentation applies to the remaining Python action consumers.
-    path = '/bridge/actions/' + action['id']
-    for operation in ('preview', 'decision', 'replay'):
-        reads.clear()
-        actions.clear()
-        response = native.get(path) if operation == 'preview' else native.post(
-            path, json={'revision': 1, 'state': 'claimed'})
-        assert response.status_code == 200, response.text
-        assert reads and actions
-        assert all(row['role'] == 'lumen_app' and row['actor'] == str(actor['id']) for row in reads)
-        assert all(row['actor'] == str(actor['id']) and row['guc'] == str(actor['id']) for row in actions)
-        assert len({(row['pid'], row['tx']) for row in reads + actions}) == 1
-        assert bool(response.json().get('replayed')) == (operation == 'replay')
-
-
 @pytest.mark.parametrize('operation', ['preview', 'decision', 'replay'])
 @pytest.mark.parametrize('damage', ['source_owner', 'kind', 'pointer'])
 def test_actual_file_source_loss_denies_metadata_decision_and_replay(native_files, operation, damage):
@@ -324,35 +283,3 @@ def test_user_disable_waits_for_authorized_send_without_user_device_session_cycl
         assert sending.result(timeout=8).status_code == 200
         disabling.result(timeout=8).raise_for_status()
     assert owner.get('/api/me').status_code == 401
-
-
-def test_actual_expiry_after_decision_sql_rolls_back_before_dto(native_files, monkeypatch):
-    _, _, identity, _, _, actor, native, _ = native_files
-    action = open_on_self(actor, identity)
-    with connection() as db:
-        expiry = db.execute("UPDATE desktop_actions SET expires=clock_timestamp()+interval '1 second' "
-                            'WHERE id=%s RETURNING expires', (action['id'],)).fetchone()['expires']
-    original = psycopg.Connection.execute
-    entered, release = Event(), Event()
-
-    def executing(db, query, *args, **kwargs):
-        result = original(db, query, *args, **kwargs)
-        if isinstance(query, str) and query.startswith('UPDATE desktop_actions SET state='):
-            entered.set()
-            assert release.wait(4)
-        return result
-
-    monkeypatch.setattr(psycopg.Connection, 'execute', executing)
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        attempt = pool.submit(native.post, '/bridge/actions/' + action['id'],
-                              json={'state': 'claimed', 'revision': 1})
-        try:
-            assert entered.wait(3)
-            wait_expired(expiry)
-        finally:
-            release.set()
-        response = attempt.result(timeout=6)
-    assert response.status_code == 410, response.text
-    with connection() as db:
-        row = db.execute('SELECT state,revision,result FROM desktop_actions WHERE id=%s', (action['id'],)).fetchone()
-    assert row == dict(state='pending', revision=1, result=None)

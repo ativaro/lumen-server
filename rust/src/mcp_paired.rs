@@ -1247,6 +1247,63 @@ async fn dispatch(db: &Database, caller: &Caller, name: &str, a: Args) -> Result
             tx.commit().await?;
             Ok(value)
         }
+        // devices2: desktop requests and the sync snapshot of this paired desktop.
+        "lumen_server_sync" => {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                header::AUTHORIZATION,
+                format!("Bearer {}", caller.bearer)
+                    .parse()
+                    .map_err(|_| invalid())?,
+            );
+            let query = match a.get("after") {
+                Value::Null => String::new(),
+                value => format!("?after={}", uuid(&value)?),
+            };
+            let uri = format!("/bridge/sync{query}")
+                .parse()
+                .map_err(|_| invalid())?;
+            let axum::Json(value) =
+                crate::devices_bridge::sync(State(db.clone()), headers, uri).await?;
+            Ok(value)
+        }
+        "lumen_desktop_open_app" | "lumen_desktop_system_status" => {
+            let body = json!({"app":a.get("app")});
+            let app = if name == "lumen_desktop_open_app" {
+                crate::device_actions::launch_app(&body)?
+            } else {
+                "system_snapshot"
+            };
+            db.paired_mcp_require(caller.user, caller.device, "desktop")
+                .await?;
+            let mut tx = db.mcp_actor(caller.user).await?;
+            let row = crate::device_actions::enqueue(
+                tx.registry().await?,
+                caller.device,
+                app,
+                caller.user,
+                None,
+            )
+            .await?;
+            tx.commit().await?;
+            Ok(row)
+        }
+        "lumen_desktop_request_status" => {
+            let id = a.uuid("request_id")?;
+            db.paired_mcp_require(caller.user, caller.device, "desktop")
+                .await?;
+            let mut tx = db.mcp_actor(caller.user).await?;
+            let row = crate::device_actions::status_of(&mut tx, id).await?;
+            tx.commit().await?;
+            if row["device_id"] != caller.device.to_string() {
+                return Err(ApiError(
+                    StatusCode::NOT_FOUND,
+                    "Desktop-Anfrage nicht gefunden.",
+                ));
+            }
+            Ok(row)
+        }
+        // devices2: end
         "lumen_household_entries" => {
             offset(&a, 1_000_000)?;
             let args = json!({"archived":a.get("archived"),"offset":a.get("offset")});

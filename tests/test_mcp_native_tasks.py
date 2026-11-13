@@ -47,10 +47,6 @@ def test_paired_mcp_native_submit_read_list_retry_cancel_and_revoke(isolated_dat
     device = pair(owner)
     other, _ = account()
     outsider = pair(other)
-    from server import mcp
-    def legacy(*args, **kwargs):
-        raise AssertionError('Legacy task implementation was called')
-    monkeypatch.setattr(mcp, 'task', legacy)
     request = {'prompt': 'MCP native task', 'idempotency_key': str(uuid4())}
     with client(device) as native:
         task = rpc(native, 'lumen_server_submit', request)

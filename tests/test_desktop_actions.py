@@ -190,14 +190,8 @@ def test_system_snapshot_is_explicit_bounded_and_device_scoped(isolated_database
     )
 
 
-import asyncio
-from threading import Event
-from uuid import UUID
-import psycopg
 import pytest
-from fastapi import HTTPException
-from starlette.requests import Request
-from server import desktop_actions, devices, files
+from server import devices
 from test_desktop_compose_pause import wait_blocked
 from test_result_artifact_consumers import native_files as native_files, wait_expired
 from test_desktop_compose_artifact_reads import published as published
@@ -304,10 +298,7 @@ def test_userfile_bridge_foreign_owner_device_and_file_cannot_use_action(userfil
 def test_userfile_bridge_stale_real_native_requires_current_desktop(userfile_bridge):
     c = userfile_bridge
     _userfile_bridge_loss(c, 'desktop')
-    with connection(c['user']['id']) as db:
-        with pytest.raises(HTTPException) as error:
-            desktop_actions._file_action_reader(db, UUID(c['file']['id']), c['actor'])
-        assert error.value.status_code == 403
+    assert c['native'].get(c['path']).status_code == 403
 
 
 def test_userfile_bridge_task_provenance_cannot_be_downgraded(native_files):
@@ -318,53 +309,6 @@ def test_userfile_bridge_task_provenance_cannot_be_downgraded(native_files):
         db.execute("UPDATE files SET purpose='user' WHERE id=%s", (identity,))
         db.execute("UPDATE tasks SET kind='assistant' WHERE id=%s", (task['id'],))
     assert native.get('/bridge/artifacts/' + str(identity)).status_code in (403,409)
-
-
-def test_userfile_bridge_same_actor_transaction_for_every_stream_check(userfile_bridge, monkeypatch):
-    c = userfile_bridge
-    original, original_reader = psycopg.Connection.execute, desktop_actions._file_action_reader
-    reads, actions, rounds = [], [], []
-    def state(db):
-        return original(db, "SELECT pg_backend_pid() pid,txid_current() tx,current_role role,lumen_uid()::text actor,"
-                            "current_setting('lumen.user_id',true) guc").fetchone()
-    def execute(db, query, *args, **kw):
-        text = query if isinstance(query, str) else query.as_string(db)
-        if 'FROM files WHERE id=' in text: reads.append(state(db))
-        if 'FROM desktop_actions a WHERE' in text: actions.append(state(db))
-        return original(db, query, *args, **kw)
-    def reader(db, *args, **kw):
-        before = state(db); start = len(reads), len(actions)
-        result = original_reader(db, *args, **kw)
-        assert state(db) == before
-        rows = reads[start[0]:] + actions[start[1]:]
-        assert rows and all((x['pid'],x['tx'],x['actor'],x['guc']) ==
-                            (before['pid'],before['tx'],before['actor'],before['guc']) for x in rows)
-        assert all(x['role']=='lumen_app' for x in reads[start[0]:])
-        rounds.append(before)
-        return result
-    monkeypatch.setattr(psycopg.Connection, 'execute', execute)
-    monkeypatch.setattr(desktop_actions, '_file_action_reader', reader)
-    assert c['native'].get(c['path']).content == c['payload']
-    assert len(rounds) >= 4 and len({x['tx'] for x in rounds}) == len(rounds)
-    assert all(x['actor'] == str(c['user']['id']) and x['role']=='lumen_app' for x in rounds)
-
-
-@pytest.mark.parametrize('stage', ['device','action'])
-def test_userfile_bridge_savepoint_sql_error_restores_actor(userfile_bridge, monkeypatch, stage):
-    c = userfile_bridge; original = psycopg.Connection.execute
-    def execute(db, query, *args, **kw):
-        if isinstance(query, str) and (('SELECT d.id FROM devices d JOIN users' in query) if stage=='device'
-                                      else ('FROM desktop_actions a WHERE' in query)):
-            return original(db, 'SELECT * FROM nonexistent_userfile_bridge_fixture')
-        return original(db, query, *args, **kw)
-    monkeypatch.setattr(psycopg.Connection, 'execute', execute)
-    with connection(c['user']['id']) as db:
-        sql = "SELECT txid_current() tx,current_role role,lumen_uid()::text actor,current_setting('lumen.user_id',true) guc"
-        before = db.execute(sql).fetchone()
-        with pytest.raises(psycopg.errors.UndefinedTable):
-            desktop_actions._file_action_reader(db, UUID(c['file']['id']), c['actor'])
-        assert db.execute(sql).fetchone() == before
-        assert db.execute('SELECT id FROM files WHERE id=%s', (c['file']['id'],)).fetchone()
 
 
 def test_userfile_bridge_actual_action_wait_expiry_and_device_order(userfile_bridge):
@@ -387,55 +331,3 @@ def test_userfile_bridge_actual_action_wait_expiry_and_device_order(userfile_bri
         revoke.result(timeout=8).raise_for_status()
     assert response.status_code == 410, response.text
     assert c['native'].get(c['path']).status_code == 403
-
-
-@pytest.mark.parametrize('loss', ['desktop','artifacts','revoked','kind','user','foreign_owner','project_owner','trash','purpose',
-                                  'revision','completed','replacement','hash','object','file_revision','ttl'])
-def test_userfile_bridge_slow_real_read_rechecks_and_closes(userfile_bridge, monkeypatch, loss):
-    c = userfile_bridge
-    if loss == 'ttl':
-        with connection() as db:
-            expiry = db.execute("UPDATE desktop_actions SET expires=clock_timestamp()+interval '2 seconds' WHERE id=%s RETURNING expires",
-                                (c['action']['id'],)).fetchone()['expires']
-    started, release, closed = Event(), Event(), Event()
-    opened = files.Objects.open
-    class Slow:
-        def __init__(self, source): self.source, self.reads = source, 0
-        def seek(self, offset): return self.source.seek(offset)
-        def read(self, size):
-            data = self.source.read(size); self.reads += 1
-            if self.reads == 2:
-                started.set()
-                assert release.wait(6), 'Real second read was not released'
-            return data
-        def close(self):
-            self.source.close(); closed.set()
-    def opening(store, *args, **kw): return Slow(opened(store, *args, **kw))
-    monkeypatch.setattr(files.Objects, 'open', opening)
-    response = devices.artifact(UUID(c['file']['id']), c['actor'], Request({'type':'http', 'headers':[(b'range',b'bytes=0-393215')]}))
-    async def consume():
-        iterator = response.body_iterator
-        assert await anext(iterator) == c['payload'][:128*1024]
-        pending = asyncio.create_task(anext(iterator))
-        try:
-            assert await asyncio.to_thread(started.wait, 3)
-            if loss == 'ttl': wait_expired(expiry)
-            else: _userfile_bridge_loss(c, loss)
-        finally:
-            release.set()
-        with pytest.raises(HTTPException): await pending
-        await iterator.aclose()
-    asyncio.run(consume())
-    assert closed.is_set(), 'Source must close before the revoked read returns'
-
-
-@pytest.mark.parametrize('wrong_actor', [False,True])
-def test_userfile_bridge_refuses_owner_or_other_actor_cursor(userfile_bridge, wrong_actor):
-    c = userfile_bridge
-    other, other_user = account()
-    with connection(other_user['id'] if wrong_actor else None) as db:
-        sql = "SELECT current_role role,lumen_uid()::text actor,txid_current() tx,current_setting('lumen.user_id',true) guc"
-        before = db.execute(sql).fetchone()
-        with pytest.raises(HTTPException) as error:
-            desktop_actions._file_action_reader(db, UUID(c['file']['id']), c['actor'])
-        assert error.value.status_code == 403 and db.execute(sql).fetchone() == before

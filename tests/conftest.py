@@ -120,6 +120,22 @@ NATIVE_CODE_CONTENT_PATHS = re.compile(
     r"|/api/context/(sources|folders/[^/]+/sources|capability|preview)|/bridge/models|/bridge/context-files/[^/]+"
     r"|/bridge/context/capability|/api/provider(/models|/setup)?|/(api|bridge)/sync-preferences|/api/engine/extensions"
 )
+# devices2: desktop requests, Wake-on-LAN, delegated management, schedules and /bridge/artifacts.
+NATIVE_DEVICES2 = {
+    "GET": r"/api/desktop-actions(/[^/]+)?|/bridge/actions(/[^/]+)?|/api/device-diagnostics/[^/]+|/api/devices/[^/]+/managers"
+           r"|/api/managed-devices|/api/device-management/[^/]+|/bridge/management(/[^/]+(/wake)?)?|/api/device-schedules"
+           r"|/bridge/artifacts/[^/]+",
+    "POST": r"/api/desktop-actions/[^/]+/dismiss|/bridge/actions/[^/]+(/progress)?|/api/devices/[^/]+/(launch|wake)"
+            r"|/api/device-diagnostics|/api/device-management|/bridge/management(/[^/]+/wake)?",
+    "PUT": r"/api/devices/[^/]+/(wake|managers)|/api/device-schedules/[^/]+",
+    "DELETE": r"/api/devices/[^/]+/(wake|managers/[^/]+)|/api/device-schedules/[^/]+",
+}
+# devices2: paired task, conversation, persona and handoff routes; the gateway already sends them to Rust.
+NATIVE_TASKS = {
+    "GET": r"/bridge/conversations|/bridge/tasks/[^/]+(/(history|handoff))?|/bridge/task-receipts/[^/]+|/bridge/persona"
+           r"|/api/tasks/[^/]+/handoffs",
+    "POST": r"/bridge/tasks(/[^/]+/(complete|cancel|claim|lease|paused))?|/api/tasks/[^/]+/(pause|handoff)",
+}
 
 
 # inbox-calendar: the Python mail reader stays live for MCP, agent tools and the Inbox chat. Scenarios that
@@ -194,6 +210,8 @@ def native_presence_routes(monkeypatch, request):
     runtime = {method: re.compile(pattern) for method, pattern in NATIVE_CODE_RUNTIME.items()}  # code-runtime
     writes = {method: re.compile(pattern) for method, pattern in NATIVE_CODE_WRITES.items()}  # code-writes
     devices = {method: re.compile(pattern) for method, pattern in NATIVE_DEVICES.items()}  # devices
+    devices2 = {method: re.compile(pattern) for method, pattern in NATIVE_DEVICES2.items()}  # devices2
+    tasks = {method: re.compile(pattern) for method, pattern in NATIVE_TASKS.items()}  # devices2
     inbox_rules = re.compile(r"/api/inbox/(rules(/[^/]+)?|rule-templates|task-templates|task-automations|tasks/[^/]+/automation)")
     projects = re.compile(r"/api/project-collections/[^/]+/tasks(/.*)?")
     from server import mail_transport
@@ -304,6 +322,8 @@ def native_presence_routes(monkeypatch, request):
             and method.upper() != "OPTIONS"
             or method.upper() in drive_photos and drive_photos[method.upper()].fullmatch(path)
             or method.upper() == "GET" and path == "/api/inbox/drive"  # drive-photos: native Inbox Drive browser
+            or method.upper() in devices2 and devices2[method.upper()].fullmatch(path)  # devices2
+            or method.upper() in tasks and tasks[method.upper()].fullmatch(path)  # devices2
         )
         if native_path and python_mail.fullmatch(path) and transport() != faked:
             from server import inbox_routes
@@ -359,7 +379,8 @@ def native_presence_routes(monkeypatch, request):
 
     def run(name, invocation, *, mode="tool"):
         nonlocal native
-        if mode in ("service-jobs", "code-tool", "routine-jobs", "code-events", "browser-tool"):  # browsers: model browser tools
+        if mode in ("service-jobs", "code-tool", "routine-jobs", "code-events", "browser-tool",  # browsers: model browser tools
+                    "device-tool"):  # devices2: agent/MCP/schedule device callers
             with lock:
                 if native is None:
                     native = request.getfixturevalue("rust_server")

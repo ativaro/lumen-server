@@ -14,7 +14,8 @@ def test_persona_account_default_is_current_private_and_independent_of_memory(is
     assert other.get('/api/persona').json()['profile']['name']=='Lumen'
     second=owner.put('/api/persona',json=dict(revision=first['revision'],profile=dict(first['profile'],name='Changed guide'))).json()
     assert paired.get('/bridge/persona').json()==second
-    assert paired.put('/bridge/persona',json=second).status_code==405
+    # The gateway sends only GET to the native owner; no writer exists for paired devices.
+    assert paired.put('/bridge/persona',json=second).status_code==404
     owner.put('/api/devices/'+device['id']+'/permissions',json=dict(capabilities=[],protocol=1)).raise_for_status()
     assert paired.get('/bridge/persona').status_code==403
 

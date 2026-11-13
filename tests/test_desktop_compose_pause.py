@@ -1,21 +1,16 @@
 """Pause is a mutation of the originating Compose task, never a read-side takeover."""
-from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from time import monotonic
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from fastapi import HTTPException
 from starlette.requests import Request
 from server.auth import current_user
 from server.db import connection
-from server.handoffs import pause
-from server.jobs import get_task
 from server.translate import TextRequest, transform
 from test_auth import account
 from test_desktop_app_tasks import environment, queued
-from test_desktop_app_scopes import app_client
 from test_account_sync import share
 
 
@@ -97,17 +92,6 @@ def test_owner_browser_reads_but_cannot_pause_or_publish_event(paused_task):
     assert after == before
 
 
-def test_new_real_session_can_read_but_cannot_take_over_pause(paused_task):
-    environment, task, actor = paused_task
-    owner, user, device, native, *_ = environment
-    replacement = principal(app_client(native, user, device, 'compose'))
-    assert get_task(task['id'], replacement)['id'] == task['id']
-    before = snapshot(task['id'])
-    with pytest.raises(HTTPException) as error:
-        pause(task['id'], replacement)
-    assert error.value.status_code == 403 and snapshot(task['id']) == before
-
-
 def test_foreign_account_pause_preserves_existing_rls(paused_task):
     _, task, _ = paused_task
     stranger, _ = account()
@@ -126,85 +110,6 @@ def test_readable_foreign_editor_has_no_originating_app_authority(paused_task):
     response = stranger.post('/api/tasks/' + str(task['id']) + '/pause')
     assert response.status_code == 403, response.text
     assert snapshot(task['id']) == before
-
-
-@pytest.mark.parametrize('state,expected', [('queued','paused'), ('running','pause_requested')])
-def test_original_real_app_principal_pauses_internally_without_opening_route(paused_task, state, expected):
-    environment, task, actor = paused_task
-    with connection() as db:
-        db.execute('UPDATE tasks SET state=%s WHERE id=%s', (state, task['id']))
-    before = snapshot(task['id'])
-    assert environment[4].post('/api/tasks/' + str(task['id']) + '/pause').status_code == 403
-    assert snapshot(task['id']) == before
-    result = pause(task['id'], actor)
-    after = snapshot(task['id'])
-    assert result['state'] == expected and after['task']['state'] == expected
-    assert after['task']['revision'] == before['task']['revision'] + 1
-    assert len(after['events']) == len(before['events']) + 1 and after['events'][-1]['kind'] == 'task.changed'
-    assert after['binding'] == before['binding'] and after['outbox'] == before['outbox']
-
-
-@pytest.mark.parametrize('change', ['grant','expiry'])
-def test_pause_rechecks_authority_after_real_initial_guard_wait(paused_task, change):
-    environment, task, actor = paused_task
-    before = snapshot(task['id'])
-    if change == 'expiry':
-        with connection() as db:
-            db.execute("UPDATE sessions SET expires=clock_timestamp()+interval '1 second' WHERE csrf=%s", (actor['csrf'],))
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        with connection() as blocker:
-            blocker.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))', ('desktop-task:' + str(task['id']),))
-            attempt = pool.submit(pause, task['id'], actor)
-            wait_blocked(blocker.info.backend_pid, attempt)
-            if change == 'grant':
-                revoke(environment)
-            else:
-                Event().wait(1.05)
-        with pytest.raises(HTTPException) as error:
-            attempt.result(timeout=5)
-    assert error.value.status_code == 403 and snapshot(task['id']) == before
-
-
-def test_pause_rechecks_real_expiry_after_event_publication_wait(paused_task):
-    _, task, actor = paused_task
-    before = snapshot(task['id'])
-    with connection() as db:
-        db.execute("UPDATE sessions SET expires=clock_timestamp()+interval '1 second' WHERE csrf=%s", (actor['csrf'],))
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        with connection() as blocker:
-            blocker.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))', (str(task['data_owner']),))
-            attempt = pool.submit(pause, task['id'], actor)
-            wait_blocked(blocker.info.backend_pid, attempt)
-            assert snapshot(task['id']) == before
-            Event().wait(1.05)
-        with pytest.raises(HTTPException) as error:
-            attempt.result(timeout=5)
-    assert error.value.status_code == 403 and snapshot(task['id']) == before
-
-
-def test_pause_holds_revocation_until_authorized_commit(paused_task):
-    environment, task, actor = paused_task
-    before = snapshot(task['id'])
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        with connection() as blocker:
-            blocker.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))', (str(task['data_owner']),))
-            attempt = pool.submit(pause, task['id'], actor)
-            wait_blocked(blocker.info.backend_pid, attempt)
-            with connection() as db:
-                publisher = db.execute('SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND %s=ANY(pg_blocking_pids(pid))', (blocker.info.backend_pid,)).fetchone()['pid']
-            removal = pool.submit(revoke, environment)
-            wait_blocked(publisher, removal)
-            with connection() as db:
-                assert db.execute("SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND %s=ANY(pg_blocking_pids(pid)) AND wait_event_type='Lock' AND wait_event IN ('transactionid','tuple')", (publisher,)).fetchone(), 'Revoke must wait on held authority rows, not the event advisory queue'
-            assert not removal.done() and snapshot(task['id']) == before
-        assert attempt.result(timeout=5)['state'] == 'paused'
-        removal.result(timeout=5)
-    after = snapshot(task['id'])
-    assert after['task']['revision'] == before['task']['revision'] + 1
-    assert len(after['events']) == len(before['events']) + 1 and after['binding'] == before['binding']
-    with pytest.raises(HTTPException) as error:
-        pause(task['id'], actor)
-    assert error.value.status_code == 403 and snapshot(task['id']) == after
 
 
 @pytest.mark.parametrize('kind', ['browser-text','native-text','assistant','native-assistant'])

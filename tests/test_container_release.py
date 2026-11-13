@@ -96,7 +96,7 @@ STORAGE_ADMIN = [('GET','/api/storage'),('POST','/api/storage/targets'),('GET','
 
 
 @pytest.mark.skipif(not __import__('os').getenv('LUMEN_CADDY_TEST_IMAGE'),reason='Explicit pinned gateway image required')
-@pytest.mark.parametrize("group", ["projects", "conversations", "inbox-read", "contacts-tasks", "code-library", "browsers", "backups-admin", "assistant-tools", "vault", "identity", "audio", "devices", "drive-photos"])
+@pytest.mark.parametrize("group", ["projects", "conversations", "inbox-read", "contacts-tasks", "code-library", "browsers", "backups-admin", "assistant-tools", "vault", "identity", "audio", "devices", "drive-photos", "devices2"])
 def test_native_routes_reach_gateway(tmp_path, group):
     import asyncio
     import os
@@ -150,6 +150,18 @@ def test_native_routes_reach_gateway(tmp_path, group):
                 ('GET','/bridge/me'),('GET','/bridge/sync'),('POST','/bridge/sync-complete'),('POST','/bridge/ack'),
                 ('POST','/bridge/backup-complete'),('GET','/bridge/connection'),('POST','/bridge/inventory'),
                 ('POST','/bridge/system-access'),('GET','/bridge/disconnect'),('POST','/bridge/disconnect')]
+    elif group=='devices2':
+        # devices2: desktop requests, Wake-on-LAN, delegated management, schedules and task/file artifacts.
+        routes=[('GET','/api/desktop-actions'),('GET','/api/desktop-actions/{id}'),('POST','/api/desktop-actions/{id}/dismiss'),
+                ('GET','/bridge/actions'),('GET','/bridge/actions/{id}'),('POST','/bridge/actions/{id}'),
+                ('POST','/bridge/actions/{id}/progress'),('POST','/api/devices/{id}/launch'),('POST','/api/device-diagnostics'),
+                ('GET','/api/device-diagnostics/{id}'),('PUT','/api/devices/{id}/wake'),('DELETE','/api/devices/{id}/wake'),
+                ('POST','/api/devices/{id}/wake'),('GET','/api/devices/{id}/managers'),('PUT','/api/devices/{id}/managers'),
+                ('DELETE','/api/devices/{id}/managers/{g}'),('GET','/api/managed-devices'),('POST','/api/device-management'),
+                ('GET','/api/device-management/{id}'),('GET','/bridge/management'),('POST','/bridge/management'),
+                ('GET','/bridge/management/{id}'),('GET','/bridge/management/{id}/wake'),('POST','/bridge/management/{id}/wake'),
+                ('GET','/api/device-schedules'),('PUT','/api/device-schedules/{id}'),('DELETE','/api/device-schedules/{id}'),
+                ('GET','/bridge/artifacts/{id}')]
     elif group=='code-library':
         # R20a native owner; later Code stages and the runtime stream stay on Python.
         routes=[('GET','/api/code-library'),('GET','/api/code-library/capabilities'),('GET','/api/code-library/{id}'),
@@ -327,6 +339,12 @@ def test_native_routes_reach_gateway(tmp_path, group):
                        ('GET','/bridge/models'),('POST','/bridge/context-files/{id}'),('POST','/bridge/context/capability'),
                        ('GET','/api/context/sources'),('GET','/api/context/folders/{id}/sources'),('POST','/api/context/capability'),
                        ('POST','/api/context/preview')]
+        if group=='conversations':
+            # devices2: retired Python registrations of paired tasks and handoffs stay native at the gateway.
+            routes += [('GET','/bridge/conversations'),('GET','/bridge/tasks/{id}'),('GET','/bridge/tasks/{id}/history'),
+                       ('POST','/bridge/tasks/{id}/complete'),('POST','/bridge/tasks/{id}/cancel'),('GET','/bridge/tasks/{id}/handoff'),
+                       ('POST','/bridge/tasks/{id}/claim'),('POST','/bridge/tasks/{id}/lease'),('POST','/bridge/tasks/{id}/paused'),
+                       ('POST','/api/tasks/{id}/handoff'),('GET','/api/tasks/{id}/handoffs'),('POST','/api/tasks/{id}/pause')]
         # audio: the two retired Python image setup handlers are appended below.
         assert len(routes)>=(64 if group=='projects' else 33 if group=='conversations' else 35)
     if group=='inbox-read':
@@ -392,9 +410,13 @@ def test_native_routes_reach_gateway(tmp_path, group):
                                         ('POST','/api/media/processing'),('GET','/api/media/sources/a/b')]:
                         assert client.request(method,path).text=='python',(method,path)
                 # audio: end.
-                if group=='devices':  # devices: pairing and device operations stay on Python.
-                    for method,path in [('POST','/api/devices'),('DELETE','/api/devices/{id}/wake'),('GET','/api/devices/{id}/managers'),
-                                        ('GET','/bridge/artifacts/{id}'),('POST','/api/devices/{id}/launch')]:
+                if group=='devices':  # devices: pairing stays on Python; device operations are devices2.
+                    for method,path in [('POST','/api/devices')]:
+                        path=re.sub(r'\{[^}]+\}',str(uuid4()),path)
+                        assert client.request(method,path).text=='python',(method,path)
+                if group=='devices2':  # devices2: neighbouring paths and methods stay outside the native blocks.
+                    for method,path in [('GET','/api/devices/{id}/launch'),('POST','/api/devices/{id}/managers'),
+                                        ('GET','/bridge/artifacts/{id}/x'),('PATCH','/api/device-schedules/{id}')]:
                         path=re.sub(r'\{[^}]+\}',str(uuid4()),path)
                         assert client.request(method,path).text=='python',(method,path)
                 if group=='drive-photos':

@@ -9,7 +9,7 @@ from fastapi.encoders import jsonable_encoder
 from starlette.responses import JSONResponse
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
-from .devices import token_user, sync, task
+from .devices import token_user
 from .jobs import TaskRequest
 
 caller = ContextVar("paired_device")
@@ -85,7 +85,12 @@ def _notification_call(name, arguments, operation=None):
 @server.tool()
 def lumen_server_sync(after: str | None = None) -> dict:
     """Read approved memories, pending desktop handoffs and notifications. Never execute a handoff blindly."""
-    return jsonable_encoder(sync(caller.get(), UUID(after) if after else None))
+    from .rust_tools import bridge_sync
+
+    bearer = _bearer.get(None)
+    if bearer is None:
+        raise HTTPException(401, "Aktuelle MCP-Anmeldung fehlt.")
+    return bridge_sync(bearer, str(UUID(after)) if after else None)
 
 
 @server.tool()
@@ -149,7 +154,8 @@ def lumen_server_propose_change(
     from .proposals import Proposal, propose
 
     user = caller.get()
-    task(UUID(task_id), user)
+    # Same bridge task check as before: the task must be visible to this device.
+    _native_task("task", dict(task_id=str(UUID(task_id))))
     return jsonable_encoder(
         propose(
             UUID(task_id),
@@ -455,12 +461,16 @@ def lumen_server_translate(
 @server.tool()
 def lumen_desktop_open_app(app: str) -> dict:
     """Request Lumen System on this paired desktop (app="system"). Requires native confirmation; never captures a window or grants screen access."""
+    return _launch(app)
+
+
+def _launch(app):
     from .devices import require
-    from .desktop_actions import launch, Launch
+    from .rust_tools import device_request
 
     user = caller.get()
     require(user, "desktop")
-    return jsonable_encoder(launch(user["device_id"], Launch(app=app), user))
+    return device_request(user, "POST", f"/api/devices/{user['device_id']}/launch", dict(app=app))
 
 
 @server.tool()
@@ -890,27 +900,21 @@ def lumen_speak(request_id: str, text: str, language: str) -> dict:
 @server.tool()
 def lumen_desktop_system_status() -> dict:
     """Request a single CPU/RAM/disk/network snapshot from this paired desktop. Uses the default-enabled system_read permission, which can be turned off per connection; no dialog, process names or continuous telemetry."""
-    from .devices import require
-    from .desktop_actions import launch, Launch
-
-    user = caller.get()
-    require(user, "desktop")
-    return jsonable_encoder(launch(user["device_id"], Launch(app="system_snapshot"), user))
+    return _launch("system_snapshot")
 
 
 @server.tool()
 def lumen_desktop_request_status(request_id: str) -> dict:
     """Read the result of a native request on this paired desktop only."""
     from .devices import require
-    from .desktop_actions import action_status
-    from fastapi import HTTPException
+    from .rust_tools import device_request
 
     user = caller.get()
     require(user, "desktop")
-    value = action_status(UUID(request_id), user)
-    if value["device_id"] != user["device_id"]:
+    value = device_request(user, "GET", f"/api/desktop-actions/{UUID(request_id)}")
+    if value["device_id"] != str(user["device_id"]):
         raise HTTPException(404, "Desktop-Anfrage nicht gefunden.")
-    return jsonable_encoder(value)
+    return value
 
 
 @server.tool()

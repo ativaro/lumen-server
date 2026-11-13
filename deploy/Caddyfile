@@ -583,6 +583,36 @@
   }
   reverse_proxy lumen-proxy-api:8090
  }
+ # devices2: desktop requests, Wake-on-LAN, delegated management, schedules and /bridge/artifacts.
+ @native_devices2_get {
+  method GET
+  path_regexp native_devices2_get ^(/api/desktop-actions(/[^/]+)?|/bridge/actions(/[^/]+)?|/api/device-diagnostics/[^/]+|/api/devices/[^/]+/managers|/api/managed-devices|/api/device-management/[^/]+|/bridge/management(/[^/]+(/wake)?)?|/api/device-schedules|/bridge/artifacts/[^/]+)$
+ }
+ handle @native_devices2_get {
+  reverse_proxy lumen-proxy-api:8090
+ }
+ @native_devices2_post {
+  method POST
+  path_regexp native_devices2_post ^(/api/desktop-actions/[^/]+/dismiss|/bridge/actions/[^/]+(/progress)?|/api/devices/[^/]+/(launch|wake)|/api/device-diagnostics|/api/device-management|/bridge/management(/[^/]+/wake)?)$
+ }
+ handle @native_devices2_post {
+  reverse_proxy lumen-proxy-api:8090
+ }
+ @native_devices2_put {
+  method PUT
+  path_regexp native_devices2_put ^(/api/devices/[^/]+/(wake|managers)|/api/device-schedules/[^/]+)$
+ }
+ handle @native_devices2_put {
+  reverse_proxy lumen-proxy-api:8090
+ }
+ @native_devices2_delete {
+  method DELETE
+  path_regexp native_devices2_delete ^(/api/devices/[^/]+/(wake|managers/[^/]+)|/api/device-schedules/[^/]+)$
+ }
+ handle @native_devices2_delete {
+  reverse_proxy lumen-proxy-api:8090
+ }
+ # devices2: end
  @backend path /api/* /bridge/* /mcp* /backup/*
  handle @backend {
   request_body {

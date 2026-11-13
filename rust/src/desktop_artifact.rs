@@ -30,7 +30,7 @@ fn authority(error: crate::access::Error) -> ApiError {
         other => other.into(),
     }
 }
-fn preview(file: &Value) -> Result<(), ApiError> {
+pub(crate) fn preview(file: &Value) -> Result<(), ApiError> {
     if !matches!(
         file["mime"].as_str(),
         Some(

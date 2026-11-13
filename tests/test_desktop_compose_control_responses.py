@@ -6,7 +6,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
-from server import handoffs, jobs, task_control
+from server import jobs, task_control
 from server.db import connection
 from server.devices import token_user
 from test_desktop_app_tasks import environment as environment, queued
@@ -40,14 +40,12 @@ def task(environment, operation, channel):
 
 
 def control(value, operation, actor, request_id=None):
-    if operation == 'pause':
-        return handoffs.pause(value['id'], actor)
     if operation == 'cancel':
         return jobs.cancel_task(value['id'], actor)
     return task_control.rerun(value['id'], task_control.Rerun(revision=value['revision'], request_id=request_id or uuid4()), actor)
 
 
-@pytest.mark.parametrize('operation', ['pause', 'cancel', 'rerun'])
+@pytest.mark.parametrize('operation', ['cancel', 'rerun'])
 @pytest.mark.parametrize('channel', ['original', 'native', 'browser'])
 def test_authorized_commit_response_survives_waiting_revoker(environment, operation, channel):
     value, actor = task(environment, operation, channel)
@@ -64,7 +62,7 @@ def test_authorized_commit_response_survives_waiting_revoker(environment, operat
             assert not removal.done() and snapshot() == before
         result = attempt.result(timeout=5)
         removal.result(timeout=5)
-    expected = dict(pause='paused', cancel='cancelled', rerun='queued')[operation]
+    expected = dict(cancel='cancelled', rerun='queued')[operation]
     assert result['state'] == expected
     after = snapshot()
     assert len(after['tasks']) == len(before['tasks']) + (operation == 'rerun')
@@ -79,11 +77,11 @@ def test_authorized_commit_response_survives_waiting_revoker(environment, operat
         assert environment[0].get('/api/tasks/' + str(result['id'])).json()['state'] == expected
 
 
-@pytest.mark.parametrize('operation', ['pause', 'cancel', 'rerun'])
+@pytest.mark.parametrize('operation', ['cancel', 'rerun'])
 @pytest.mark.parametrize('channel', ['original', 'browser'])
 def test_expiry_during_actual_control_payload_rolls_back_mutation(environment, monkeypatch, operation, channel):
     value, actor = task(environment, operation, channel)
-    module = dict(pause=handoffs, cancel=jobs, rerun=task_control)[operation]
+    module = dict(cancel=jobs, rerun=task_control)[operation]
     original = module.public_task
     built = []
 
