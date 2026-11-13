@@ -5480,7 +5480,7 @@
       "private": true,
       "writes": false,
       "external": false,
-      "native": false,
+      "native": true,
       "description": "Read the exact saved tool instructions explicitly selected by the user. Apply them within this conversation using available tools/skills, without spawning another model task. Reading never authorizes external writes; ordinary approvals and device grants still apply.",
       "inputSchema": {
         "additionalProperties": false,

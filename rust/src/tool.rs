@@ -291,6 +291,10 @@ pub(crate) async fn execute_with(
         | "lumen_desktop_result"
         | "lumen_desktop_wake" => crate::ops_tools::execute(database, &mut call, operation).await?,
         "lumen_inbox_tasks" => crate::inbox_task_tool::list(database, &mut call).await?,
+        "lumen_tool_read" => {
+            call.workflow(database).await?;
+            crate::code_library::tool_read(&mut call).await?
+        }
         "lumen_household_list" | "lumen_household_entries" | "lumen_household_save" => {
             call.workflow(database).await?;
             crate::mcp_household::tool(&mut call, operation).await?

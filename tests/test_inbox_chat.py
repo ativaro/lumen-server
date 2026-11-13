@@ -150,7 +150,7 @@ def test_all_areas_resolve_real_sources_and_result_handoffs_preserve_original(im
 
 @native_imap
 def test_saved_tool_is_revision_bound_and_uses_same_conversation(imap_server,monkeypatch,tmp_path,isolated_database):
-    from server.assistant_tools import lumen_tool_read
+    from native_worker import tool
     owner,user,cfg=setup(monkeypatch,tmp_path)
     source=native_mail(imap_server,owner,cfg)
     entry=owner.post('/api/code-library',json={"kind":"tool","title":"Extract deadlines","definition":{"prompt":"Extract explicit deadlines and cite the source."}})
@@ -162,7 +162,10 @@ def test_saved_tool_is_revision_bound_and_uses_same_conversation(imap_server,mon
     with connection(user['id']) as db:
         saved=db.execute('SELECT attachments FROM tasks WHERE id=%s',(response.json()['id'],)).fetchone()
         assert saved["attachments"][0]["tool"]["id"]==entry["id"]
-    assert lumen_tool_read(response.json(),user,uuid4(),UUID(entry["id"]),entry["revision"])["definition"]["prompt"].startswith("Extract")
+    with connection() as db:
+        chat=db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '10 minutes' WHERE id=%s RETURNING *",(response.json()['id'],)).fetchone()
+    assert tool(chat,'lumen_tool_read',dict(entry_id=entry["id"],revision=entry["revision"]))["definition"]["prompt"].startswith("Extract")
+    with pytest.raises(Exception):tool(chat,'lumen_tool_read',dict(entry_id=entry["id"],revision=entry["revision"]+1))
     assert owner.post('/api/inbox/chat',json={**request,"tool_revision":entry["revision"]+1}).status_code==409
     assert owner.post('/api/inbox/chat',json={**request,"tool_id":None,"tool_revision":None}).status_code==409
 

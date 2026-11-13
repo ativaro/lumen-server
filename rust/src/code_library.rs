@@ -910,3 +910,33 @@ pub(crate) async fn clock_preview(
         .collect::<Vec<_>>();
     Ok(AxumJson(json!({"next_runs":dates,"writes":false})))
 }
+
+/// `lumen_tool_read`: the exact saved tool instructions the user selected, at that revision.
+pub(crate) async fn tool_read(call: &mut crate::access::ToolCall) -> Result<Value, ApiError> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Args {
+        entry_id: Uuid,
+        revision: i32,
+    }
+    let args: Args = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+    let row: Option<sqlx::types::Json<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',title,'description',description,'revision',revision,'definition',definition,'kind',kind,'archived',archived) FROM code_library WHERE id=$1")
+        .bind(args.entry_id).fetch_optional(call.request.connection()).await?;
+    let mut row = row
+        .ok_or(ApiError(
+            StatusCode::NOT_FOUND,
+            "Sammlungseintrag nicht gefunden.",
+        ))?
+        .0;
+    if row["kind"] != "tool" || row["archived"] == true || row["revision"] != args.revision {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Dieses Werkzeug wurde geändert oder ist nicht mehr verfügbar.",
+        ));
+    }
+    if let Some(fields) = row.as_object_mut() {
+        fields.remove("kind");
+        fields.remove("archived");
+    }
+    Ok(row)
+}

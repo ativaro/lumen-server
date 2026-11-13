@@ -805,12 +805,7 @@ def lumen_inbox_attachment_read(task, user, call_id, message_id: UUID,
 @tool()
 def lumen_tool_read(task, user, call_id, entry_id: UUID, revision: Annotated[int, Field(ge=1)]):
     """Read the exact saved tool instructions explicitly selected by the user. Apply them within this conversation using available tools/skills, without spawning another model task. Reading never authorizes external writes; ordinary approvals and device grants still apply."""
-    from .code_library import record
-    with connection(user["id"]) as db:
-        entry = record(db, entry_id)
-        if entry["kind"] != "tool" or entry["archived"] or entry["revision"] != revision:
-            raise HTTPException(409, "Dieses Werkzeug wurde geändert oder ist nicht mehr verfügbar.")
-        return {key: entry[key] for key in ("id", "title", "description", "revision", "definition")}
+
 
 
 @tool()
