@@ -3,7 +3,6 @@ import json
 from uuid import uuid4
 
 import pytest
-from fastapi import HTTPException
 from server import storage
 from server.db import connection
 from server.engine import cipher
@@ -36,31 +35,47 @@ def test_edit_preserves_data_assignment_and_encryption(monkeypatch, tmp_path, is
 
 
 def test_s3_edit_is_atomic_and_never_returns_secrets(monkeypatch, isolated_database):
+    import os
+    from contextlib import closing
+
+    endpoint = os.getenv('LUMEN_TEST_S3_URL', 'https://fixture.invalid')
+    monkeypatch.setenv('LUMEN_STORAGE_S3_ORIGINS', endpoint)
     client, user = account()
     identity = str(uuid4())
-    config = dict(endpoint='https://fixture.invalid',bucket='fixture',prefix='data',region='test',access_key='OLD_KEY_FIXTURE',secret_key='OLD_SECRET_FIXTURE')
+    bucket = 'lumen-test-' + uuid4().hex
+    config = dict(endpoint=endpoint,bucket=bucket,prefix='data',region='us-east-1',access_key='OLD_KEY_FIXTURE',secret_key='OLD_SECRET_FIXTURE')
     with connection() as db:
         db.execute('UPDATE users SET admin=true WHERE id=%s',(user['id'],))
         db.execute("INSERT INTO storage_targets(id,name,kind,config_cipher) VALUES(%s,'Original','s3',%s)",(identity,cipher().encrypt(json.dumps(config).encode()).decode()))
     path='/api/storage/targets/'+identity
     response=client.get(path)
     assert response.status_code==200
-    assert set(response.json()) == {'endpoint','bucket','prefix','region','root'}
+    assert response.json() == {k: config[k] for k in ('endpoint','bucket','prefix','region')} | {'root': ''}
     assert 'FIXTURE' not in response.text
     before=storage.target(identity)
     payload=dict(name='New name',budget_bytes=2*1024**3,reserve_bytes=0,reserve_percent=0,encryption_enabled=True,credentials={'access_key':'NEW_KEY_FIXTURE','secret_key':'NEW_SECRET_FIXTURE'})
-    def reject(row):
-        assert row['config']['secret_key']=='NEW_SECRET_FIXTURE'
-        raise HTTPException(503,'Synthetic unavailable')
-    monkeypatch.setattr(storage,'probe',reject)
-    assert client.put(path,json=payload).status_code==503
+    # The native probe rejects the new keys (or the unreachable fixture endpoint): nothing changes.
+    rejected = client.put(path,json=payload)
+    assert rejected.status_code==503 and 'FIXTURE' not in rejected.text
     assert storage.target(identity)==before
-    monkeypatch.setattr(storage,'probe',lambda row: None)
-    assert client.put(path,json=payload).status_code==200
+    assert client.put(path,json={**payload,'credentials':{'access_key':'k'}}).status_code==422
+    if not os.getenv('LUMEN_TEST_S3_URL'):
+        pytest.skip('Disposable S3 endpoint required for a successful key rotation')
+    import boto3
+    key, secret = os.environ.get('LUMEN_TEST_S3_KEY', 'test-only'), os.environ.get('LUMEN_TEST_S3_SECRET', 'test-only')
+    with closing(boto3.client('s3', endpoint_url=endpoint, region_name='us-east-1',
+                              aws_access_key_id=key, aws_secret_access_key=secret)) as s3:
+        s3.create_bucket(Bucket=bucket)
+    payload['credentials'] = {'access_key': key, 'secret_key': secret}
+    response = client.put(path,json=payload)
+    assert response.status_code==200, response.text
     after=storage.target(identity)
-    assert after['name']=='New name' and after['config']['secret_key']=='NEW_SECRET_FIXTURE'
-    assert after['config']['bucket']==config['bucket']
+    assert after['name']=='New name' and after['config']['secret_key']==secret and after['checked_at']
+    assert after['config']['bucket']==config['bucket'] and after['config']['prefix']=='data'
     payload.pop('credentials')
     assert client.put(path,json=payload).status_code==200
     assert storage.target(identity)['config_cipher']==after['config_cipher']
-    assert 'FIXTURE' not in client.get(path).text
+    assert secret not in client.get(path).text and secret not in client.get('/api/storage').text
+    rotated = client.put(path+'/credentials', json={'access_key': key, 'secret_key': secret})
+    assert rotated.status_code == 200, rotated.text
+    assert storage.target(identity)['config']['access_key'] == key

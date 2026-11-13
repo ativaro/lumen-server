@@ -7,14 +7,14 @@ import pytest
 from server.db import connection
 from server.worker import execute
 from test_auth import account
-from test_storage import configure
+from test_storage import configure, native_data
 
 
 def test_offline_storage_keeps_chat_and_settings_available(
     monkeypatch, tmp_path, isolated_database
 ):
-    monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "local"))
     client, user = account()
+    native_data(client, monkeypatch, tmp_path / "local")
     identity = configure(client, user, monkeypatch, tmp_path, "filesystem")
     for category in ("data", "app_data", "vault", "backup"):
         client.put("/api/storage/classes/" + category, json={"target_id": identity}).raise_for_status()

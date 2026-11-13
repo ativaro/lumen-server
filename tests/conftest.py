@@ -94,6 +94,9 @@ def code_runtime(monkeypatch):
         server.server_close()
 # code-runtime end
 
+# vault2: environment the native storage administration reads.
+STORAGE_ENV = ("LUMEN_STORAGE_ROOTS", "LUMEN_STORAGE_S3_ORIGINS", "LUMEN_EXTERNAL_CONTENT_ONLY", "LUMEN_REST_URL")
+
 # devices: the release gateway's native device registry and paired-device routes.
 NATIVE_DEVICES = {
     "GET": r"/api/devices|/api/devices/[^/]+/(data-access|disconnection)|/api/device-groups|/bridge/(me|sync|connection|disconnect)",
@@ -131,6 +134,20 @@ def native_presence_routes(monkeypatch, request):
     import weakref
     peers, transports = weakref.WeakKeyDictionary(), {}
 
+    def storage_admin(path):  # vault2: native storage administration
+        if not (path == "/api/storage" or path.startswith("/api/storage/")) or path.startswith("/api/storage/assistant/"):
+            return False
+        # The native owner reads its storage policy at start: follow the scenario's current values.
+        # LUMEN_DATA stays as the server started, so a scenario sets it only after the server runs.
+        if native is not None and any(native.rust_env.get(name) != os.environ.get(name) for name in STORAGE_ENV):
+            for name in STORAGE_ENV:
+                if name in os.environ:
+                    native.rust_env[name] = os.environ[name]
+                else:
+                    native.rust_env.pop(name, None)
+            native.rust_restart()
+        return True
+
     def peer(client):
         """Each TestClient keeps its own loopback source, like its former per-client login budget."""
         import secrets
@@ -163,6 +180,7 @@ def native_presence_routes(monkeypatch, request):
             or inbox_rules.fullmatch(path)
             or vault.fullmatch(path)
             or method.upper() == "POST" and re.fullmatch(r"/api/vault/assistant/requests/[^/]+/approve", path)  # vault2
+            or storage_admin(path)  # vault2
             or projects.fullmatch(path) and method.upper() != "OPTIONS"
             or method.upper() in code and code[method.upper()].fullmatch(path)
             # browsers: R20e native browser sessions and paired-desktop browser hosts.

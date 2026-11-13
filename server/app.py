@@ -13,7 +13,7 @@ from .engine_extensions import router as engine_extensions_router
 from .db import migrate
 from .request_telemetry import RequestTelemetry
 from .note_collections_sync import router as note_collections_router
-from .storage import router as storage_router, prepare_clients as prepare_storage_clients
+from .storage import prepare_clients as prepare_storage_clients
 from .storage_assistant import router as storage_assistant_router
 from .content import router as content_router
 from .photo_library import router as photo_library_router
@@ -254,7 +254,6 @@ app.include_router(inbox_provider_contacts_router)
 app.include_router(speech_router)
 
 app.include_router(voice_router)
-app.include_router(storage_router)
 app.include_router(storage_assistant_router)
 app.include_router(persona_router)
 app.include_router(sync_preferences_router)

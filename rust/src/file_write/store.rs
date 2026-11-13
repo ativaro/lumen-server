@@ -253,6 +253,11 @@ fn valid_key(key: &str) -> bool {
             .strip_prefix("vault-migrate-")
             .and_then(|id| uuid::Uuid::parse_str(id).ok())
             .is_some_and(|id| key == format!("vault-migrate-{id}"))
+        // vault2: encrypt-existing keeps its established `encrypted-<uuid>` keys.
+        || key
+            .strip_prefix("encrypted-")
+            .and_then(|id| uuid::Uuid::parse_str(id).ok())
+            .is_some_and(|id| key == format!("encrypted-{id}"))
         || ["inbox-attachment-", "inbox-edit-", "inbox-", "vault-"]
             .iter()
             .any(|prefix| {

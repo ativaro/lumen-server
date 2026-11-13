@@ -926,10 +926,44 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::vault_catalogue::decline),
         )
         // vault end
-        // vault2: one-use Vault consent execution
+        // vault2: one-use Vault consent execution and storage administration
         .route(
             "/api/vault/assistant/requests/{id}/approve",
             axum::routing::post(crate::vault_use::approve),
+        )
+        .route("/api/storage", get(crate::storage_admin::settings))
+        .route("/api/storage/targets", axum::routing::post(crate::storage_admin::create))
+        .route(
+            "/api/storage/targets/{id}",
+            get(crate::storage_admin::details).put(crate::storage_admin::edit),
+        )
+        .route(
+            "/api/storage/targets/{id}/check",
+            axum::routing::post(crate::storage_admin::check),
+        )
+        .route(
+            "/api/storage/targets/{id}/credentials",
+            axum::routing::put(crate::storage_admin::credentials),
+        )
+        .route(
+            "/api/storage/targets/{id}/limits",
+            axum::routing::put(crate::storage_admin::limits),
+        )
+        .route(
+            "/api/storage/targets/{id}/encryption",
+            axum::routing::put(crate::storage_admin::encryption),
+        )
+        .route(
+            "/api/storage/classes/{category}",
+            axum::routing::put(crate::storage_admin::assign),
+        )
+        .route(
+            "/api/storage/encryption-pending",
+            get(crate::storage_admin::encryption_pending),
+        )
+        .route(
+            "/api/storage/encrypt/{id}",
+            axum::routing::post(crate::storage_admin::encrypt_existing),
         )
         // vault2 end
         .route(
