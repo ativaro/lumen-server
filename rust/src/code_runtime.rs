@@ -903,6 +903,313 @@ pub(crate) async fn merge_fork(
     Ok(Json(result))
 }
 
+/// A reviewed, independent copy: the runtime forks first, then the entry and its head are saved.
+pub(crate) async fn fork(
+    State(db): State<Database>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Result<Json<Value>> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Fork {
+        title: String,
+        branch: String,
+        operation_id: Uuid,
+    }
+    let id = identity(&id)?;
+    let (headers, method, uri, value) = input(&db, request).await?;
+    let body: Fork = parse(value)?;
+    if body.title.is_empty()
+        || !chars(&body.title, 160)
+        || body.branch.is_empty()
+        || !chars(&body.branch, 200)
+        || body.branch.starts_with('-')
+        || body.branch.chars().any(char::is_whitespace)
+    {
+        return Err(invalid().into());
+    }
+    let r = Call {
+        db: &db,
+        headers: &headers,
+        method: &method,
+        uri: &uri,
+        id,
+    };
+    let (mut tx, source) = r.authorized(false, false).await?;
+    let target = Uuid::new_v5(
+        &tx.session.id,
+        format!("code-fork:{}", body.operation_id).as_bytes(),
+    );
+    if target == id {
+        return Err(conflict("Die Zielkopie muss unabhängig sein."));
+    }
+    if let Device::Mobile(device) = tx.session.device {
+        sqlx::query("SELECT lumen_lock_mobile($1,'code')")
+            .bind(device)
+            .execute(tx.connection())
+            .await
+            .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
+    }
+    let running: i64 = sqlx::query_scalar("SELECT count(*) FROM code_native_turns n JOIN tasks t ON t.id=n.task_id WHERE t.actor_id=lumen_uid() AND t.state IN ('queued','running','waiting_approval')")
+        .fetch_one(tx.connection()).await?;
+    if running >= 4 {
+        return Err(conflict(
+            "Es laufen bereits vier Code-Aufträge. Bitte einen davon beenden.",
+        ));
+    }
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("code-fork:{target}"))
+        .execute(tx.connection())
+        .await?;
+    let head = saved_head(&mut tx, id).await?;
+    let result = runtime(
+        tx.session.id,
+        id,
+        Method::POST,
+        "fork",
+        Some(json!({"other":target,"branch":body.branch})),
+        Some(&head),
+    )
+    .await?;
+    // Only a finished runtime copy is saved: entry and head in one unit.
+    let entry = json!({"kind":"code","title":body.title,"project_id":source["project_id"]});
+    let row = crate::code_writes::saved(
+        &db,
+        &mut tx,
+        entry.as_object().ok_or_else(invalid)?,
+        target,
+        result["head"].as_str().ok_or_else(invalid)?,
+        None,
+    )
+    .await?;
+    r.finish(tx).await?;
+    Ok(Json(row))
+}
+
+/// The startup command of a saved app; the removed automatic static server starts nothing.
+fn startup(command: &str) -> &str {
+    if command == "python -m http.server \"$PORT\" --bind 127.0.0.1" {
+        ""
+    } else {
+        command
+    }
+}
+
+pub(crate) async fn app_snapshot(
+    State(db): State<Database>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Result<Json<Value>> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Snapshot {
+        path: String,
+    }
+    let id = identity(&id)?;
+    let (headers, method, uri, value) = input(&db, request).await?;
+    let body: Snapshot = parse(value)?;
+    if body.path.is_empty() {
+        return Err(invalid().into());
+    }
+    let r = Call {
+        db: &db,
+        headers: &headers,
+        method: &method,
+        uri: &uri,
+        id,
+    };
+    let (mut tx, _) = r.authorized(true, false).await?;
+    let head = saved_head(&mut tx, id).await?;
+    let result = runtime(
+        tx.session.id,
+        id,
+        Method::POST,
+        "snapshot",
+        Some(json!({"path":body.path})),
+        Some(&head),
+    )
+    .await?;
+    r.finish(tx).await?;
+    Ok(Json(result))
+}
+
+/// A reviewed complete app receives its own private files and runtime.
+pub(crate) async fn publish(
+    State(db): State<Database>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Result<Json<Value>> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Publish {
+        path: String,
+        operation_id: Uuid,
+        sha256: String,
+        title: String,
+        #[serde(default)]
+        command: String,
+        #[serde(default)]
+        ports: Vec<String>,
+        #[serde(default)]
+        connect_ports: Vec<u16>,
+    }
+    let port = |name: &String| {
+        let stem = name.strip_suffix("_PORT");
+        name == "PORT"
+            || stem.is_some_and(|stem| {
+                stem.starts_with(|c: char| c.is_ascii_uppercase())
+                    && stem
+                        .chars()
+                        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+            })
+    };
+    let id = identity(&id)?;
+    let (headers, method, uri, value) = input(&db, request).await?;
+    let body: Publish = parse(value)?;
+    if body.path.is_empty()
+        || body.sha256.len() != 64
+        || !body
+            .sha256
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        || body.title.is_empty()
+        || !chars(&body.title, 160)
+        || !body.ports.iter().all(port)
+        || body.connect_ports.contains(&0)
+    {
+        return Err(invalid().into());
+    }
+    let app_id = Uuid::new_v5(
+        &id,
+        format!("native-app:{}", body.operation_id).as_bytes(),
+    );
+    let r = Call {
+        db: &db,
+        headers: &headers,
+        method: &method,
+        uri: &uri,
+        id,
+    };
+    let (mut tx, source) = r.authorized(false, false).await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("code-publish:{id}"))
+        .execute(tx.connection())
+        .await?;
+    // FOR SHARE keeps the reviewed revision and still lets the new entry reference its source.
+    let current: Option<i32> =
+        sqlx::query_scalar("SELECT revision FROM code_library WHERE id=$1 FOR SHARE")
+            .bind(id)
+            .fetch_optional(tx.connection())
+            .await?;
+    if current.map(i64::from) != source["revision"].as_i64() {
+        return Err(conflict(
+            "Code-Projekt inzwischen geändert. Bitte neu laden.",
+        ));
+    }
+    let previous: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('app',to_jsonb(a),'entry',to_jsonb(e)-'owner_id') FROM code_native_apps a JOIN code_library e ON e.id=a.entry_id WHERE a.entry_id=$1")
+        .bind(app_id).fetch_optional(tx.connection()).await?;
+    if let Some(SqlJson(previous)) = previous {
+        let app = &previous["app"];
+        if app["sha256"] != json!(body.sha256)
+            || app["source_path"] != json!(body.path)
+            || startup(app["command"].as_str().unwrap_or("")) != startup(&body.command)
+            || app["ports"] != json!(body.ports)
+            || app["connect_ports"] != json!(body.connect_ports)
+            || previous["entry"]["title"] != json!(body.title)
+        {
+            return Err(conflict(
+                "Dieser App-Speichervorgang wurde bereits anders verwendet.",
+            ));
+        }
+        r.finish(tx).await?;
+        return Ok(Json(crate::drive::public_row(SqlJson(
+            previous["entry"].clone(),
+        ))));
+    }
+    let head = saved_head(&mut tx, id).await?;
+    let result = runtime(
+        tx.session.id,
+        id,
+        Method::POST,
+        "publish",
+        Some(json!({"app_id":app_id,"path":body.path,"sha256":body.sha256})),
+        Some(&head),
+    )
+    .await?;
+    // The reviewed app and its runtime rows are saved in one unit.
+    let entry = json!({"kind":"app","title":body.title,"project_id":source["project_id"],
+        "definition":{"runtime":"native","code_entry":id.to_string(),
+            "code_revision":source["revision"].to_string(),"code_sha256":body.sha256}});
+    let row = crate::code_writes::saved(
+        &db,
+        &mut tx,
+        entry.as_object().ok_or_else(invalid)?,
+        app_id,
+        result["head"].as_str().ok_or_else(invalid)?,
+        Some(crate::code_writes::App {
+            source: id,
+            path: &body.path,
+            sha256: &body.sha256,
+            command: &body.command,
+            ports: &body.ports,
+            connect_ports: &body.connect_ports,
+        }),
+    )
+    .await?;
+    r.finish(tx).await?;
+    Ok(Json(row))
+}
+
+/// Start a Code project or a saved app in its own runtime.
+pub(crate) async fn launch(
+    State(db): State<Database>,
+    Path(id): Path<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Json<Value>> {
+    let id = identity(&id)?;
+    let r = Call {
+        db: &db,
+        headers: &headers,
+        method: &method,
+        uri: &uri,
+        id,
+    };
+    let (mut tx, _) = r.authorized(true, true).await?;
+    let app: Option<(String, SqlJson<Value>, SqlJson<Value>)> = sqlx::query_as(
+        "SELECT command,ports,connect_ports FROM code_native_apps WHERE entry_id=$1",
+    )
+    .bind(id)
+    .fetch_optional(tx.connection())
+    .await?;
+    let head = saved_head(&mut tx, id).await?;
+    let owner = tx.session.id;
+    if let Some((_, ports, connect)) = &app {
+        runtime(
+            owner,
+            id,
+            Method::POST,
+            "ports",
+            Some(json!({"names":ports.0,"connect":connect.0})),
+            Some(&head),
+        )
+        .await?;
+    }
+    let command = app.as_ref().map(|(command, ..)| startup(command));
+    let result = runtime(
+        owner,
+        id,
+        Method::POST,
+        "launch",
+        Some(json!({"command":command})),
+        Some(&head),
+    )
+    .await?;
+    r.finish(tx).await?;
+    Ok(Json(result))
+}
+
 pub(crate) async fn parallel(
     State(db): State<Database>,
     Path(id): Path<String>,
@@ -1649,6 +1956,8 @@ pub(crate) fn router() -> Router<Database> {
             .route(&path("turns/stop"), post(stop_turns))
             .route(&path("apply"), post(apply))
             .route(&path("merge-fork"), post(merge_fork))
+            .route(&path("fork"), post(fork))
+            .route(&path("launch"), post(launch))
             .route(&path("parallel"), get(parallel).head(head_not_allowed))
             .route(
                 &path("{*path}"),
@@ -1662,7 +1971,13 @@ pub(crate) fn router() -> Router<Database> {
             );
     }
     // The paired `/bridge/code-library/{id}/preview/` window is served by `code_preview::boundary`.
-    router.route(
+    router
+        .route(
+            "/api/code-library/{id}/runtime/app-snapshot",
+            post(app_snapshot),
+        )
+        .route("/api/code-library/{id}/runtime/publish", post(publish))
+        .route(
         "/bridge/code-library/{id}/runtime/import",
         post(import_folder).layer(axum::extract::DefaultBodyLimit::disable()),
     )

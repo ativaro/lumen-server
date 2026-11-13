@@ -556,46 +556,51 @@ pub(crate) async fn insert(
     Ok(crate::drive::public_row(row))
 }
 
-/// Runtime rows of a finished fork or app publication, saved with their entry in one unit.
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Runtime {
-    head: String,
-    app: Option<App>,
+/// The runtime rows of a reviewed app version.
+pub(crate) struct App<'a> {
+    pub source: Uuid,
+    pub path: &'a str,
+    pub sha256: &'a str,
+    pub command: &'a str,
+    pub ports: &'a [String],
+    pub connect_ports: &'a [u16],
 }
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct App {
-    source: Uuid,
-    path: String,
-    sha256: String,
-    command: String,
-    ports: Vec<String>,
-    connect_ports: Vec<u16>,
+
+/// A finished fork or reviewed app: its entry and its runtime rows are saved in one unit.
+pub(crate) async fn saved(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    body: &Map<String, Value>,
+    id: Uuid,
+    head: &str,
+    app: Option<App<'_>>,
+) -> Result<Value, ApiError> {
+    let row = insert(db, tx, body, Some(id), app.is_some()).await?;
+    sqlx::query("INSERT INTO code_native_projects(entry_id,owner_id,head) VALUES($1,lumen_uid(),$2) ON CONFLICT(entry_id) DO NOTHING")
+        .bind(id).bind(head).execute(tx.connection()).await?;
+    if let Some(app) = app {
+        sqlx::query("INSERT INTO code_native_apps(entry_id,owner_id,source_entry_id,source_path,sha256,command,ports,connect_ports) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7) ON CONFLICT(entry_id) DO NOTHING")
+            .bind(id).bind(app.source).bind(app.path).bind(app.sha256).bind(app.command)
+            .bind(SqlJson(app.ports)).bind(SqlJson(app.connect_ports))
+            .execute(tx.connection()).await?;
+    }
+    Ok(row)
 }
 
 /// The signed draft ID an internal Code caller derived exactly as before.
-fn ticket_entry(headers: &HeaderMap) -> Result<(Option<Uuid>, Option<Runtime>), ApiError> {
+fn ticket_entry(headers: &HeaderMap) -> Result<Option<Uuid>, ApiError> {
     let Some(value) = headers.get("x-lumen-code-tool") else {
-        return Ok((None, None));
+        return Ok(None);
     };
-    let mut ticket = crate::service_config::ticket(value.to_str().map_err(|_| invalid())?, 60)?;
-    let entry = match ticket.get("entry") {
-        None | Some(Value::Null) => None,
-        Some(v) => Some(
+    let ticket = crate::service_config::ticket(value.to_str().map_err(|_| invalid())?, 60)?;
+    match ticket.get("entry") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => Ok(Some(
             v.as_str()
                 .and_then(|v| v.parse().ok())
                 .ok_or_else(invalid)?,
-        ),
-    };
-    let runtime = match ticket.get_mut("runtime").map(Value::take) {
-        None | Some(Value::Null) => None,
-        Some(v) => Some(serde_json::from_value::<Runtime>(v).map_err(|_| invalid())?),
-    };
-    if runtime.is_some() && entry.is_none() {
-        return Err(invalid());
+        )),
     }
-    Ok((entry, runtime))
 }
 
 async fn input(
@@ -663,7 +668,7 @@ pub(crate) async fn create(
         .transpose()?;
     let body = value.as_object().ok_or_else(invalid)?;
     let mut tx = begin(&db, &headers, &Method::POST, &uri, Route::Create).await?;
-    let (signed, runtime) = ticket_entry(&headers)?;
+    let signed = ticket_entry(&headers)?;
     let id = match (signed, operation) {
         (Some(id), _) => Some(id),
         (None, Some(operation)) => {
@@ -675,19 +680,8 @@ pub(crate) async fn create(
         }
         (None, None) => None,
     };
-    // Only a signed internal caller saves a reviewed app version, together with its runtime rows.
-    let app = runtime.as_ref().and_then(|r| r.app.as_ref());
-    let row = insert(&db, &mut tx, body, id, app.is_some()).await?;
-    if let (Some(id), Some(runtime)) = (signed, &runtime) {
-        sqlx::query("INSERT INTO code_native_projects(entry_id,owner_id,head) VALUES($1,lumen_uid(),$2) ON CONFLICT(entry_id) DO NOTHING")
-            .bind(id).bind(&runtime.head).execute(tx.connection()).await?;
-    }
-    if let (Some(id), Some(app)) = (signed, app) {
-        sqlx::query("INSERT INTO code_native_apps(entry_id,owner_id,source_entry_id,source_path,sha256,command,ports,connect_ports) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7) ON CONFLICT(entry_id) DO NOTHING")
-            .bind(id).bind(app.source).bind(&app.path).bind(&app.sha256).bind(&app.command)
-            .bind(SqlJson(&app.ports)).bind(SqlJson(&app.connect_ports))
-            .execute(tx.connection()).await?;
-    }
+    // A reviewed app version is saved by the Code project's own publish route only.
+    let row = insert(&db, &mut tx, body, id, false).await?;
     current(&db, &mut tx).await?;
     tx.commit().await?;
     Ok(Json(row))
