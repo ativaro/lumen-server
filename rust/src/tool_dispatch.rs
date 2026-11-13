@@ -68,6 +68,8 @@ pub(crate) struct Tools {
     /// The device the task was started on; a phone needs each tool's own areas.
     pub device: Option<Uuid>,
     pub mobile: bool,
+    /// The project of a project conversation and whether it is a research task.
+    pub project: Option<(Uuid, bool)>,
 }
 
 /// The body's guard as the engine layer expects it.
@@ -246,8 +248,26 @@ impl Tools {
     /// authorisation repeats the device and audience checks when it runs.
     async fn permitted(&self, tx: &mut RequestTransaction, name: &str) -> Result<(), ApiError> {
         let spec = tool_contract::get(name)?;
-        if CONTEXT_TOOLS.contains(&name) {
-            return Err(crate::access::Error::Scope.into());
+        match self.project {
+            Some((project, research)) => {
+                if !tool_contract::project(name, research) {
+                    return Err(ApiError(
+                        StatusCode::FORBIDDEN,
+                        "Dieses Werkzeug liegt außerhalb des Projektkontexts.",
+                    ));
+                }
+                sqlx::query("SELECT lumen_lock_project_chat_task($1,$2)")
+                    .bind(self.task)
+                    .bind(self.db.origin())
+                    .execute(tx.connection())
+                    .await
+                    .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
+                crate::project_collections::current(tx, project).await?;
+            }
+            None if CONTEXT_TOOLS.contains(&name) => {
+                return Err(crate::access::Error::Scope.into());
+            }
+            None => {}
         }
         let role: Option<String> =
             sqlx::query_scalar("SELECT lumen_data_role($1::text::lumen_data_owner)")
@@ -435,7 +455,10 @@ impl Tools {
                 isolated(mode, &proof, seconds).await?
             }
         };
-        let result = if name == "lumen_files_describe" {
+        let result = if matches!(
+            name,
+            "lumen_files_describe" | "lumen_project_source_describe"
+        ) {
             // The image expert sees one checked page view; the source is read again afterwards
             // and must be unchanged.
             let image = result.get("_image").cloned().ok_or(ApiError(
@@ -599,6 +622,31 @@ impl Tools {
             }
         }
         tx.commit().await?;
+        if self.project.is_some()
+            && matches!(
+                name,
+                "lumen_project_read"
+                    | "lumen_project_source_read"
+                    | "lumen_project_source_describe"
+            )
+        {
+            // The source snapshots this answer read, by kind, id and revision.
+            let single = result.get("source").map(std::slice::from_ref);
+            let listed = result["sources"].as_array().map(Vec::as_slice);
+            for source in single.or(listed).unwrap_or_default() {
+                if single.is_some() || source["eligible"] == true && source["request_only"] != true
+                {
+                    revisions.insert(
+                        format!(
+                            "project-source:{}:{}",
+                            source["kind"].as_str().unwrap_or(""),
+                            source["id"].as_str().unwrap_or("")
+                        ),
+                        source["revision"].clone(),
+                    );
+                }
+            }
+        }
         if name.starts_with("lumen_code_") {
             let listed = result.get("items").and_then(Value::as_array);
             let single = [result.clone()];
