@@ -93,16 +93,6 @@ def test_a_repeated_write_stops_the_connection_and_fails_the_run(monkeypatch, is
         assert db.execute("SELECT count(*) AS n FROM documents WHERE title='Synthetic note'").fetchone()["n"] == 1
 
 
-def test_accounts_with_services_keep_the_bridged_body(isolated_database, rust_server):
-    client, user = account()
-    identity = submit(client, tools=True)
-    with connection() as db:
-        db.execute("""INSERT INTO service_access(id,user_id,data_owner,title,origin,config_cipher)
-            SELECT %s,id,(id,NULL)::lumen_data_owner,'Synthetic','https://service.invalid','' FROM users WHERE id=%s""",
-                   (uuid4(), user["id"]))
-    assert native_worker.step(f"execute:{identity}:1") == {"ran": "bridge"}
-
-
 def test_task_context_tools_resources_and_interrupted_receipts(monkeypatch, isolated_database, rust_server):
     client, user = account()
     seen = {}
@@ -151,9 +141,15 @@ def test_remote_connections_reach_the_engine_only_through_the_runs_listener(monk
         native = task["_native"]
         (alias, entry), = native["remote_mcp"].items()
         seen["entry"] = (alias, entry)
-        message = dict(jsonrpc="2.0", id=1, method="tools/list")
         headers = {**entry["headers"], "Accept": "application/json, text/event-stream"}
-        seen["listed"] = httpx.post(entry["url"], json=message, headers=headers, timeout=10)
+        opened = httpx.post(entry["url"], headers=headers, timeout=10, json=dict(
+            jsonrpc="2.0", id=1, method="initialize",
+            params=dict(protocolVersion="2025-06-18", capabilities={}, clientInfo=dict(name="synthetic", version="1"))))
+        if opened.status_code == 200:  # the handshake peer; the modern one answers without it
+            if opened.headers.get("mcp-session-id"):
+                headers["Mcp-Session-Id"] = opened.headers["mcp-session-id"]
+            httpx.post(entry["url"], headers=headers, timeout=10, json=dict(jsonrpc="2.0", method="notifications/initialized"))
+        seen["listed"] = httpx.post(entry["url"], json=dict(jsonrpc="2.0", id=2, method="tools/list"), headers=headers, timeout=10)
         seen["status"] = value(call(native, "lumen_vault_mcp_status", {}, 2))
         # A revoked connection ends the run at its next check.
         client.delete("/api/services/" + service["id"]).raise_for_status()
@@ -203,12 +199,15 @@ def test_a_phones_task_sees_only_its_granted_tools_and_ends_when_grants_change(m
 
 
 def test_file_pages_are_described_by_the_image_expert_and_reread(monkeypatch, isolated_database, rust_server, tmp_path):
-    import base64
     from server import engine
 
     client, user = account()
     seen = {"questions": []}
-    jpeg = b"\xff\xd8\xff\xe0" + b"0" * 64
+    from io import BytesIO
+    from PIL import Image
+    picture = BytesIO()
+    Image.new("RGB", (48, 32), (200, 30, 30)).save(picture, "JPEG")
+    jpeg = picture.getvalue()
 
     def respond(task, context, check, progress):
         if task.get("_ephemeral"):
@@ -235,10 +234,6 @@ def test_file_pages_are_described_by_the_image_expert_and_reread(monkeypatch, is
     step, task = run(identity)
     assert step == {"ran": "native"} and "lumen_files_describe" in seen["names"]
     text = json.loads(seen["described"]["content"][0]["text"])
-    if "error" in text:
-        # Without the image decoder of this environment the reader refuses before any analysis.
-        assert not seen["questions"] and "Bildmodell" not in text["error"]
-        return
     assert text["analysis_model"] == "openai/vision"
     assert text["text"] == "A synthetic chart." and text["derived_analysis"] and text["untrusted"]
     assert "_image" not in text and seen["questions"] == ["What does the chart show?"]

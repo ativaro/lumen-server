@@ -1033,7 +1033,11 @@ pub(crate) async fn describe(
         let text = scripted(&socket, db, &asked, "", guard)
             .await
             .map_err(|_| INCOMPLETE)?;
-        return Ok((text, model.to_owned()));
+        return Ok((
+            text.trim_matches(crate::note_unicode::whitespace)
+                .to_owned(),
+            model.to_owned(),
+        ));
     }
     let slot = engine(db, &run, &cfg, guard, true)
         .await

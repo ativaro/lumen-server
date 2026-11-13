@@ -156,8 +156,8 @@ def test_other_kinds_stay_with_the_bridged_body(isolated_database, rust_server):
     client, user = account()
     identity = submit(client)
     with connection() as db:
-        # A rerun still belongs to the bridged body; tasks with tools are covered in test_taskexec_tools.
-        db.execute("UPDATE tasks SET idempotency_key='rerun:'||id WHERE id=%s", (identity,))
+        # A household check still belongs to the bridged body.
+        db.execute("UPDATE tasks SET kind='household_check' WHERE id=%s", (identity,))
     assert native_worker.step(f"execute:{identity}:1") == {"ran": "bridge"}
     with connection() as db:
         assert db.execute("SELECT state FROM tasks WHERE id=%s", (identity,)).fetchone()["state"] == "queued"
