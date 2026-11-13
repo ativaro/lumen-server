@@ -353,93 +353,112 @@ async fn tick(db: &Database, now: Timestamp) -> Result<usize, ApiError> {
     };
     let mut count = 0;
     for seed in &schedule.rows {
-        let actor = policy::id(seed, "user_id")?;
-        let id = policy::id(seed, "id")?;
-        let mut tx = match db.mcp_actor(actor).await {
-            Ok(tx) => tx,
-            Err(crate::access::Error::Login) => continue,
-            Err(error) => return Err(error.into()),
-        };
-        // Library editors take their row before the routine; a busy edit leaves this occurrence due.
-        let entries=sqlx::query_scalar::<_,bool>("SELECT archived FROM code_library WHERE owner_id=$1 AND definition->>'routine_id'=$2 ORDER BY id FOR UPDATE NOWAIT")
-            .bind(actor).bind(id.to_string()).fetch_all(tx.connection()).await;
-        let entries = match entries {
-            Ok(entries) => entries,
-            Err(error) if busy(&error) => continue,
-            Err(error) => return Err(error.into()),
-        };
-        let row:Option<Json<Value>>=sqlx::query_scalar("SELECT to_jsonb(r) FROM routines r WHERE r.id=$1 AND r.enabled AND r.next_run<=$2::text::timestamptz AND r.user_id=$3 AND r.revision=$4 AND lumen_data_role(r.data_owner) IN ('manager','editor') FOR UPDATE SKIP LOCKED")
-            .bind(id).bind(now.to_string()).bind(actor).bind(seed["revision"].as_i64().ok_or_else(invalid)?).fetch_optional(tx.connection()).await?;
-        let Some(row) = row.map(|v| v.0) else {
-            continue;
-        };
-        if entries.iter().any(|archived| *archived) {
-            sqlx::query("UPDATE routines SET enabled=false,revision=revision+1 WHERE id=$1")
-                .bind(id)
-                .execute(tx.connection())
-                .await?;
-            tx.commit().await?;
-            continue;
+        // One routine's failure (a withdrawn project role, a broken stored row) must not stop the clock
+        // for every other account; it stays due and is reported once per tick.
+        match due(db, seed, now).await {
+            Ok(queued) => count += queued,
+            Err(_) => eprintln!(
+                "{}",
+                json!({"event":"routine.tick_failed","routine":seed["id"]})
+            ),
         }
-        let next = crate::routine_clock::next(&row, now)?;
-        sqlx::query("UPDATE routines SET next_run=$2::text::timestamptz WHERE id=$1")
+    }
+    Ok(count)
+}
+
+async fn due(db: &Database, seed: &Value, now: Timestamp) -> Result<usize, ApiError> {
+    let mut count = 0;
+    let actor = policy::id(seed, "user_id")?;
+    let id = policy::id(seed, "id")?;
+    let mut tx = match db.mcp_actor(actor).await {
+        Ok(tx) => tx,
+        Err(crate::access::Error::Login) => return Ok(0),
+        Err(error) => return Err(error.into()),
+    };
+    // Library editors take their row before the routine; a busy edit leaves this occurrence due.
+    let entries=sqlx::query_scalar::<_,bool>("SELECT archived FROM code_library WHERE owner_id=$1 AND definition->>'routine_id'=$2 ORDER BY id FOR UPDATE NOWAIT")
+        .bind(actor).bind(id.to_string()).fetch_all(tx.connection()).await;
+    let entries = match entries {
+        Ok(entries) => entries,
+        Err(error) if busy(&error) => return Ok(0),
+        Err(error) => return Err(error.into()),
+    };
+    let row:Option<Json<Value>>=sqlx::query_scalar("SELECT to_jsonb(r) FROM routines r WHERE r.id=$1 AND r.enabled AND r.next_run<=$2::text::timestamptz AND r.user_id=$3 AND r.revision=$4 AND lumen_data_role(r.data_owner) IN ('manager','editor') FOR UPDATE SKIP LOCKED")
+        .bind(id).bind(now.to_string()).bind(actor).bind(seed["revision"].as_i64().ok_or_else(invalid)?).fetch_optional(tx.connection()).await?;
+    let Some(row) = row.map(|v| v.0) else {
+        return Ok(0);
+    };
+    if entries.iter().any(|archived| *archived) {
+        sqlx::query("UPDATE routines SET enabled=false,revision=revision+1 WHERE id=$1")
             .bind(id)
-            .bind(next.map(|t| t.to_string()))
             .execute(tx.connection())
             .await?;
-        if let Some(wake) = crate::routine_clock::quiet(&row, now)? {
-            sqlx::query("UPDATE routines SET next_run=$2::text::timestamptz WHERE id=$1")
-                .bind(id)
-                .bind(wake.to_string())
-                .execute(tx.connection())
-                .await?;
-            tx.commit().await?;
-            continue;
-        }
-        let active:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks WHERE routine_id=$1 AND state IN ('queued','running'))").bind(id).fetch_one(tx.connection()).await?;
-        if active {
-            tx.commit().await?;
-            continue;
-        }
-        if row["watch_project"] == true || !row["project_item_id"].is_null() {
-            if row["watch_project"] == true
-                && row["source_ids"]
-                    .as_array()
-                    .is_some_and(|v| v.iter().all(Value::is_string))
-            {
-                let latest = source_event(&mut tx, &row).await?;
-                let review = policy::time(&row, "next_review_at")?.is_some_and(|r| r <= now);
-                let failed:bool=sqlx::query_scalar("SELECT coalesce((SELECT state IN ('failed','interrupted') FROM tasks WHERE routine_id=$1 AND routine_revision=$2 ORDER BY created DESC,id DESC LIMIT 1),false)")
-                    .bind(id).bind(row["revision"].as_i64().ok_or_else(invalid)?).fetch_one(tx.connection()).await?;
-                if latest <= row["last_event"].as_i64().ok_or_else(invalid)? && !review && !failed {
-                    tx.commit().await?;
-                    continue;
-                }
-            }
-            if !row["project_item_id"].is_null() && !policy::admitted(&mut tx, &row, now).await? {
-                tx.commit().await?;
-                continue;
-            }
-            let occurrence = if row["project_item_id"].is_null() {
-                None
-            } else {
-                row["next_run"].as_str().map(str::to_owned)
-            };
-            if tx
-                .enqueue_routine_capture(
-                    id,
-                    row["revision"].as_i64().ok_or_else(invalid)? as i32,
-                    occurrence,
-                )
-                .await?
-            {
-                count += 1;
-            }
-        } else {
-            count += usize::from(ordinary(&mut tx, &row, now).await?);
-        }
         tx.commit().await?;
+        return Ok(0);
     }
+    let next = crate::routine_clock::next(&row, now)?;
+    sqlx::query("UPDATE routines SET next_run=$2::text::timestamptz WHERE id=$1")
+        .bind(id)
+        .bind(next.map(|t| t.to_string()))
+        .execute(tx.connection())
+        .await?;
+    if let Some(wake) = crate::routine_clock::quiet(&row, now)? {
+        sqlx::query("UPDATE routines SET next_run=$2::text::timestamptz WHERE id=$1")
+            .bind(id)
+            .bind(wake.to_string())
+            .execute(tx.connection())
+            .await?;
+        tx.commit().await?;
+        return Ok(0);
+    }
+    let active: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM tasks WHERE routine_id=$1 AND state IN ('queued','running'))",
+    )
+    .bind(id)
+    .fetch_one(tx.connection())
+    .await?;
+    if active {
+        tx.commit().await?;
+        return Ok(0);
+    }
+    if row["watch_project"] == true || !row["project_item_id"].is_null() {
+        if row["watch_project"] == true
+            && row["source_ids"]
+                .as_array()
+                .is_some_and(|v| v.iter().all(Value::is_string))
+        {
+            let latest = source_event(&mut tx, &row).await?;
+            let review = policy::time(&row, "next_review_at")?.is_some_and(|r| r <= now);
+            let failed:bool=sqlx::query_scalar("SELECT coalesce((SELECT state IN ('failed','interrupted') FROM tasks WHERE routine_id=$1 AND routine_revision=$2 ORDER BY created DESC,id DESC LIMIT 1),false)")
+                .bind(id).bind(row["revision"].as_i64().ok_or_else(invalid)?).fetch_one(tx.connection()).await?;
+            if latest <= row["last_event"].as_i64().ok_or_else(invalid)? && !review && !failed {
+                tx.commit().await?;
+                return Ok(0);
+            }
+        }
+        if !row["project_item_id"].is_null() && !policy::admitted(&mut tx, &row, now).await? {
+            tx.commit().await?;
+            return Ok(0);
+        }
+        let occurrence = if row["project_item_id"].is_null() {
+            None
+        } else {
+            row["next_run"].as_str().map(str::to_owned)
+        };
+        if tx
+            .enqueue_routine_capture(
+                id,
+                row["revision"].as_i64().ok_or_else(invalid)? as i32,
+                occurrence,
+            )
+            .await?
+        {
+            count += 1;
+        }
+    } else {
+        count += usize::from(ordinary(&mut tx, &row, now).await?);
+    }
+    tx.commit().await?;
     Ok(count)
 }
 

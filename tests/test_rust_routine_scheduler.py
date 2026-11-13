@@ -379,3 +379,25 @@ def test_scheduler_does_not_borrow_an_actor_selected_before_reassignment(clock):
             db.execute("SELECT actor_id FROM tasks WHERE routine_id=%s", (row["id"],)).fetchone()["actor_id"]
             == second["id"]
         )
+
+
+def test_one_unwritable_routine_does_not_stop_the_clock_for_other_accounts(clock):
+    # A project role withdrawn to reader keeps the routine visible but not writable for its owner.
+    from uuid import uuid4
+
+    blocked_client, blocked_user = account()
+    other_client, other_user = account()
+    blocked = ready(blocked_client)
+    healthy = ready(other_client)
+    project = uuid4()
+    with connection() as db:
+        db.execute("INSERT INTO project_collections(id,owner_id,title) VALUES(%s,%s,'Foreign')", (project, other_user["id"]))
+        db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'manager')", (project, other_user["id"]))
+        db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'reader')", (project, blocked_user["id"]))
+        db.execute("UPDATE routines SET project_id=%s WHERE id=%s", (project, blocked["id"]))
+    clock()
+    with connection() as db:
+        assert db.execute("SELECT count(*) n FROM tasks WHERE routine_id=%s", (healthy["id"],)).fetchone()["n"] == 1
+        assert db.execute("SELECT count(*) n FROM tasks WHERE routine_id=%s", (blocked["id"],)).fetchone()["n"] == 0
+        assert db.execute("SELECT next_run<=now() due FROM routines WHERE id=%s", (blocked["id"],)).fetchone()["due"]
+        db.execute("UPDATE routines SET enabled=false WHERE id=%s", (blocked["id"],))  # leave no due leftover behind
