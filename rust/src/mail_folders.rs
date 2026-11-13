@@ -6,7 +6,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use serde_json::Value;
 use sqlx::types::Json as SqlJson;
@@ -93,9 +93,7 @@ pub(crate) async fn folders(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let (tx, _, result) = request(&db, &headers, id, Read::Folders).await?;
     tx.commit().await?;
     Ok(Json(result))

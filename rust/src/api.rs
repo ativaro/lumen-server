@@ -1,7 +1,7 @@
 use axum::{
     Json, Router,
     extract::{MatchedPath, Request, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,
@@ -2524,22 +2524,6 @@ async fn not_allowed() -> impl IntoResponse {
 async fn ready(State(database): State<Database>) -> Result<StatusCode, Error> {
     database.ready().await?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-// no-workspaces: remaining caller `mail_folders.rs` belongs to the block-trigger stream; delete both together.
-pub(crate) fn reject_retired_scope(uri: &Uri) -> Result<(), ApiError> {
-    let params =
-        axum::extract::Query::<Vec<(String, String)>>::try_from_uri(uri).map_err(|_| invalid())?;
-    if params
-        .iter()
-        .any(|(key, _)| matches!(key.as_str(), "workspace" | "workspace_id"))
-    {
-        return Err(ApiError(
-            StatusCode::GONE,
-            "Dieser alte Bereichsfilter wird nicht mehr unterstützt. Lumen aktualisieren.",
-        ));
-    }
-    Ok(())
 }
 
 async fn me(State(database): State<Database>, headers: HeaderMap) -> Response {
