@@ -459,43 +459,77 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         {
             return Err(FAILED);
         }
-        let observer = Pipe { parent: input.parent, previous: std::sync::Mutex::new(None) };
+        let observer = Pipe {
+            parent: input.parent,
+            previous: std::sync::Mutex::new(None),
+        };
         observer.check().await?;
         let engine = Engine::attached(&input.url, &input.password)?;
         let deadline = Instant::now() + Duration::from_millis(input.milliseconds);
-        let mut stop = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).map_err(|_| FAILED)?;
-        let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).map_err(|_| FAILED)?;
-        let mut created = None;
-        let mut submitted = false;
-        let mut payload = input.payload;
-        let result = {
-            let work = async {
-                let session = crate::engine_session::create(&engine, &input.setup, &mut payload, deadline, &observer).await?;
-                created = Some(session.clone());
-                observer.session(&session).await?;
-                observer.phase("session_ready").await?;
-                submitted = true;
-                observer.phase("model_submitted").await?;
-                let path = format!("/session/{}", percent_encoding::utf8_percent_encode(&session, percent_encoding::NON_ALPHANUMERIC));
-                response(&engine, &path, payload, deadline, input.setup.native, &observer).await
-            };
-            tokio::select! {
-                result = tokio::time::timeout_at(deadline, work) => result.unwrap_or(Err(TIMEOUT)),
-                _ = stop.recv() => Err(ApiError(StatusCode::CONFLICT, "Die Modellanfrage wurde beendet.")),
-                _ = interrupt.recv() => Err(ApiError(StatusCode::CONFLICT, "Die Modellanfrage wurde beendet.")),
-            }
+        let mut stop = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .map_err(|_| FAILED)?;
+        let mut interrupt =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+                .map_err(|_| FAILED)?;
+        let stopped = async {
+            tokio::select! { _ = stop.recv() => {}, _ = interrupt.recv() => {} }
+            ApiError(StatusCode::CONFLICT, "Die Modellanfrage wurde beendet.")
         };
-        if let Some(session) = created {
-            crate::engine_session::finish(&engine, &session, &input.setup, submitted, &observer).await;
-        }
-        result
-    }.await;
+        exchange(
+            &engine,
+            &input.setup,
+            input.payload,
+            deadline,
+            &observer,
+            stopped,
+        )
+        .await
+    }
+    .await;
 
     let output = match result {
         Ok(message) => json!({"result":message}),
         Err(e) => json!({"error":{"status":e.0.as_u16(),"detail":e.1}}),
     };
     emit(output).map_err(|_| "Native response output failed".into())
+}
+
+/// One model exchange: session setup, consent recheck, response and bounded cleanup.
+pub(crate) async fn exchange(
+    engine: &Engine,
+    setup: &crate::engine_session::Setup,
+    mut payload: Value,
+    deadline: Instant,
+    observer: &impl Observer,
+    cancelled: impl Future<Output = ApiError>,
+) -> Result<Value, ApiError> {
+    let mut created = None;
+    let mut submitted = false;
+    let result = {
+        let work = async {
+            let session =
+                crate::engine_session::create(engine, setup, &mut payload, deadline, observer)
+                    .await?;
+            created = Some(session.clone());
+            observer.session(&session).await?;
+            observer.phase("session_ready").await?;
+            submitted = true;
+            observer.phase("model_submitted").await?;
+            let path = format!(
+                "/session/{}",
+                percent_encoding::utf8_percent_encode(&session, percent_encoding::NON_ALPHANUMERIC)
+            );
+            response(engine, &path, payload, deadline, setup.native, observer).await
+        };
+        tokio::select! {
+            result = tokio::time::timeout_at(deadline, work) => result.unwrap_or(Err(TIMEOUT)),
+            error = cancelled => Err(error),
+        }
+    };
+    if let Some(session) = created {
+        crate::engine_session::finish(engine, &session, setup, submitted, observer).await;
+    }
+    result
 }
 
 pub(crate) async fn response(

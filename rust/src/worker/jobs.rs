@@ -105,20 +105,27 @@ async fn bridged(shared: &Shared, operation: Value) -> Result_ {
 
 async fn body(shared: &Shared, claim: &Claim) -> Result_ {
     match claim.task() {
-        "lumen.execute" | "lumen.memory.learn" => {
+        "lumen.execute" => {
             let Some((task, generation)) = task_args(claim) else {
                 return Result_::Failed;
             };
-            let op = if claim.task() == "lumen.execute" {
-                "execute"
-            } else {
-                "memory_learn"
-            };
             bridged(
                 shared,
-                json!({"op":op,"task_id":task.to_string(),"generation":generation}),
+                json!({"op":"execute","task_id":task.to_string(),"generation":generation}),
             )
             .await
+        }
+        // taskexec: the pass settles its own outcome on the task; it is never repeated.
+        "lumen.memory.learn" => {
+            let Some((task, Ok(generation))) =
+                task_args(claim).map(|(task, generation)| (task, i32::try_from(generation)))
+            else {
+                return Result_::Failed;
+            };
+            match crate::taskexec_learning::job(&shared.db, task, generation).await {
+                Ok(()) => Result_::Done,
+                Err(_) => Result_::Failed,
+            }
         }
         // taskexec: the queue keeps one run at a time; failures were not retried before either.
         "lumen.inbox.process" => match crate::taskexec_inbox::process(&shared.db).await {

@@ -478,6 +478,26 @@ async fn execute(db: &Database, input: &Input) -> Result<Value, ApiError> {
     Ok(result)
 }
 
+/// taskexec: the same operations for the worker's in-process learning pass.
+pub(crate) async fn operate(
+    db: &Database,
+    task: Uuid,
+    generation: i32,
+    device: Option<Uuid>,
+    operation: &str,
+    arguments: Value,
+) -> Result<Value, ApiError> {
+    let input = Input {
+        parent: 0,
+        task,
+        generation,
+        device,
+        operation: operation.to_owned(),
+        arguments,
+    };
+    execute(db, &input).await
+}
+
 pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::KILL))?;
     let mut raw = Vec::new();

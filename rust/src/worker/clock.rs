@@ -621,6 +621,25 @@ pub(crate) async fn once(shared: &Shared, step: &str) -> Result<Value, Box<dyn s
             crate::taskexec_inbox::process(db).await.map_err(failed)?;
             json!({"step": step})
         }
+        // taskexec: the learning pass of one completed task, as its task body starts it.
+        #[cfg(debug_assertions)]
+        step if step.starts_with("learn:") => {
+            let task = Uuid::parse_str(&step[6..]).map_err(|_| "Invalid task step")?;
+            let mut tx = db
+                .worker_transaction()
+                .await
+                .map_err(ApiError::from)
+                .map_err(failed)?;
+            let row: Option<sqlx::types::Json<Value>> =
+                sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t WHERE id=$1")
+                    .bind(task)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            drop(tx);
+            let row = row.ok_or("Unknown task")?.0;
+            let learned = crate::taskexec_learning::learn(db, &row).await;
+            json!({"learned": learned.map_err(failed).is_ok()})
+        }
         "photos" => json!({"created": photo_tick(db).await.map_err(failed)?}),
         "storage" => json!({"collected": super::storage::collect(db).await.map_err(failed)?}),
         "reconcile" => json!({"stopped": reconcile(db).await.map_err(failed)?}),

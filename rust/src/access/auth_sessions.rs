@@ -32,7 +32,7 @@ pub(super) enum Mobile {
     Deny,
 }
 
-pub(super) fn token(bytes: usize) -> Result<String, ApiError> {
+pub(crate) fn token(bytes: usize) -> Result<String, ApiError> {
     let mut raw = Zeroizing::new(vec![0u8; bytes]);
     SystemRandom::new()
         .fill(&mut raw)

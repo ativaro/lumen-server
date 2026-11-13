@@ -138,6 +138,53 @@ fn call(state: &mut State, name: &str, arguments: Value) -> Result<Value, &'stat
     Ok(json!({"submitted":state.items.as_ref().map_or(0,Vec::len),"state":"pending_validation"}))
 }
 
+fn opened(context: Context, solutions: bool) -> Result<State, &'static str> {
+    if context
+        .user_message
+        .trim_matches(crate::note_unicode::whitespace)
+        .is_empty()
+        || !valid_text(&context.user_message, 6000)
+        || context.existing.len() > 40
+    {
+        return Err("Invalid learning event");
+    }
+    Ok(State {
+        context,
+        solutions,
+        read: false,
+        calls: 0,
+        items: None,
+        accepted: None,
+    })
+}
+
+/// taskexec: the learning tool of one bound run, held by the worker instead of a state file.
+pub(crate) struct Session(State);
+impl Session {
+    pub(crate) fn new(
+        user_message: &str,
+        existing: Vec<Value>,
+        previous_answer: Value,
+        solutions: bool,
+    ) -> Result<Self, &'static str> {
+        let context = Context {
+            user_message: user_message.to_owned(),
+            existing,
+            previous_answer,
+        };
+        opened(context, solutions).map(Self)
+    }
+    pub(crate) fn call(&mut self, name: &str, arguments: Value) -> Result<Value, &'static str> {
+        call(&mut self.0, name, arguments)
+    }
+    pub(crate) fn calls(&self) -> u64 {
+        self.0.calls
+    }
+    pub(crate) fn items(&self) -> Option<Value> {
+        self.0.items.as_ref().map(|items| json!(items))
+    }
+}
+
 pub(crate) fn accepted(
     context: Value,
     solutions: bool,
@@ -176,20 +223,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         match input {
             Input::New {
                 context, solutions, ..
-            } => {
-                if context
-                    .user_message
-                    .trim_matches(crate::note_unicode::whitespace)
-                    .is_empty()
-                    || !valid_text(&context.user_message, 6000)
-                    || context.existing.len() > 40
-                {
-                    return Err("Invalid learning event");
-                }
-                Ok(
-                    json!({"state":State{context,solutions,read:false,calls:0,items:None,accepted:None}}),
-                )
-            }
+            } => Ok(json!({"state":opened(context, solutions)?})),
             Input::Call {
                 mut state,
                 name,

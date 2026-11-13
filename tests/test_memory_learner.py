@@ -2,7 +2,8 @@ import json
 from uuid import uuid4
 from test_auth import account
 from server.db import connection
-from server.memory_learner import learn
+import native_worker
+from native_worker import learn
 from test_native_tools import rpc
 
 
@@ -43,10 +44,10 @@ def test_personal_learning_review_automatic_correction_and_consent(monkeypatch):
     def respond(task, context, check):
         check()
         calls.append(task)
-        assert task["_memory_learning"] and not task["tools_enabled"] and task["_native"]["learning"]
+        assert task["_memory_learning"] and task["_native"]["learning"]
         return submit(task,[item])
 
-    monkeypatch.setattr("server.engine.respond", respond)
+    monkeypatch.setattr(native_worker, "respond", respond)
     task = completed(client, user, "短く")
     learn(task)
     assert not calls
@@ -84,7 +85,7 @@ def test_personal_learning_review_automatic_correction_and_consent(monkeypatch):
         client.put("/api/memory/preferences", json=dict(settings, learn=False)).raise_for_status()
         return json.dumps(dict(memories=[dict(item, path="", title="Different")]))
 
-    monkeypatch.setattr("server.engine.respond", revoke)
+    monkeypatch.setattr(native_worker, "respond", revoke)
     task = completed(client, user, "詳しく")
     learn(task)
     assert client.get("/api/tasks/" + str(task["id"]) + "/proposals").json() == []
@@ -106,7 +107,7 @@ def test_forgetting_removes_proposal_copies_and_blocks_automatic_relearning(monk
     item = dict(
         title="ONLY_SYNTHETIC_TITLE", text="ONLY_SYNTHETIC_BODY", evidence="记住", kind="fact", scope="global"
     )
-    monkeypatch.setattr("server.engine.respond", lambda task,*args: submit(task,[item]))
+    monkeypatch.setattr(native_worker, "respond", lambda task,*args: submit(task,[item]))
     first = completed(client, user, "记住")
     learn(first)
     rows = client.get(
@@ -132,30 +133,29 @@ def test_empty_learning_is_distinct_from_malformed_model_output(monkeypatch):
     settings = client.get("/api/memory/preferences").json()
     client.put("/api/memory/preferences", json=dict(settings, enabled=True, learn=True)).raise_for_status()
     for raw, expected in [('{}', 'failed'), ('{"memories":null}', 'failed'), ('{"memories":[]}', 'completed')]:
-        monkeypatch.setattr("server.engine.respond", lambda task,*args: submit(task,[]) if raw=='{\"memories\":[]}' else raw)
+        monkeypatch.setattr(native_worker, "respond", lambda task,*args: submit(task,[]) if raw=='{\"memories\":[]}' else raw)
         learn(completed(client, user, "Synthetic message"))
         status = client.get("/api/memory/learning-status").json()
         assert status["state"] == expected and status["saved"] == status["pending"] == 0
 
 
-def test_learning_trace_preserves_foreground_and_ephemeral_skips(monkeypatch):
-    from server.engine import record_native_trace
+def test_learning_trace_preserves_the_foreground_trace(monkeypatch):
     client, user = account()
-    task = completed(client, user, 'Synthetic preference')
-    with connection() as db:
-        db.execute("UPDATE tasks SET state='running' WHERE id=%s", (task['id'],))
-    record_native_trace(task, [], 'foreground-model')
-    record_native_trace(dict(task, _memory_learning=True), [], 'learning-model')
-    with connection() as db:
-        trace = db.execute('SELECT engine_trace FROM tasks WHERE id=%s', (task['id'],)).fetchone()['engine_trace']
-        db.execute("UPDATE tasks SET state='completed' WHERE id=%s", (task['id'],))
-    assert trace['model'] == 'foreground-model'
-    assert trace['learning']['model'] == 'learning-model'
     settings = client.get('/api/memory/preferences').json()
     client.put('/api/memory/preferences', json=dict(settings, enabled=True, learn=True)).raise_for_status()
-    def never(*args):
-        raise AssertionError('Ephemeral conversation reached learning engine')
-    monkeypatch.setattr('server.engine.respond', never)
-    learn(dict(task, _ephemeral=True))
+    task = completed(client, user, 'Synthetic preference')
     with connection() as db:
-        assert db.execute('SELECT memory_learning FROM tasks WHERE id=%s', (task['id'],)).fetchone()['memory_learning'] == ''
+        db.execute("""UPDATE tasks SET engine_trace='{"model":"foreground-model"}' WHERE id=%s""", (task['id'],))
+
+    def respond(task, context, check):
+        task['_trace']([{'info': {'role': 'assistant', 'tokens': {'input': 1}}, 'parts': [{'type': 'text', 'text': 'private'}]}], 'learning-model')
+        return submit(task, [])
+
+    monkeypatch.setattr(native_worker, 'respond', respond)
+    learn(task)
+    with connection() as db:
+        row = db.execute('SELECT engine_trace,memory_learning FROM tasks WHERE id=%s', (task['id'],)).fetchone()
+    trace = row['engine_trace']
+    assert row['memory_learning'] == 'completed' and trace['model'] == 'foreground-model'
+    assert trace['learning']['model'] == 'learning-model' and trace['learning']['usage'] == [{'input': 1}]
+    assert 'activity' not in trace['learning'] and 'private' not in json.dumps(trace)

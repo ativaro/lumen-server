@@ -12,8 +12,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    future::IntoFuture,
+    future::{Future, IntoFuture},
     io::{BufRead, Read, Write},
+    pin::Pin,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -54,11 +55,22 @@ pub(crate) struct Input {
     stdio: Vec<String>,
     pub provider: Option<Provider>,
 }
+/// taskexec: domain callbacks of a listener the worker hosts in its own process.
+pub(crate) type Local = Arc<
+    dyn Fn(String, Value) -> Pin<Box<dyn Future<Output = Result<Value, ApiError>> + Send>>
+        + Send
+        + Sync,
+>;
+enum Dispatch {
+    /// `lumen-backend tool-host`: the Python body answers one request line at a time.
+    Pipe(mpsc::Receiver<Value>),
+    Local(Local),
+}
 pub(crate) struct Host {
     pub input: Input,
     pub port: u16,
     pub client: reqwest::Client,
-    replies: Mutex<mpsc::Receiver<Value>>,
+    dispatch: Mutex<Dispatch>,
     sequence: AtomicU64,
     active: AtomicBool,
     stopped: Notify,
@@ -103,10 +115,15 @@ impl Host {
         .map_err(|_| ENDED)?
     }
     async fn exchange(&self, operation: &str, data: Value) -> Result<Value, ApiError> {
-        let mut replies = self.replies.lock().await;
+        // One domain callback at a time, as the single reply pipe always enforced.
+        let mut dispatch = self.dispatch.lock().await;
         if !self.active.load(Ordering::Acquire) {
             return Err(ENDED);
         }
+        let replies = match &mut *dispatch {
+            Dispatch::Local(call) => return call(operation.to_owned(), data).await,
+            Dispatch::Pipe(replies) => replies,
+        };
         let id = self.sequence.fetch_add(1, Ordering::Relaxed);
         emit(&json!({"request":{"id":id,"operation":operation,"data":data}}))?;
         let reply = tokio::time::timeout(Duration::from_secs(180), replies.recv()).await;
@@ -332,6 +349,65 @@ async fn serve(State(host): State<Arc<Host>>, request: Request) -> Result<Respon
         crate::tool_proxy::forward(host.clone(), request, permit).await
     }
 }
+async fn bind(
+    input: Input,
+    dispatch: Dispatch,
+) -> Result<(Arc<Host>, tokio::net::TcpListener), ApiError> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|_| ENDED)?;
+    let port = listener.local_addr().map_err(|_| ENDED)?.port();
+    let host = Arc::new(Host {
+        input,
+        port,
+        client: reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .connect_timeout(Duration::from_secs(3))
+            .timeout(Duration::from_secs(180))
+            .build()
+            .map_err(|_| ENDED)?,
+        dispatch: Mutex::new(dispatch),
+        sequence: AtomicU64::new(1),
+        active: AtomicBool::new(true),
+        stopped: Notify::new(),
+        requests: Arc::new(Semaphore::new(4)),
+        callbacks: Arc::new(Semaphore::new(4)),
+    });
+    Ok((host, listener))
+}
+
+/// taskexec: a listener owned by the worker process; it ends with its handle.
+pub(crate) struct Listener {
+    pub host: Arc<Host>,
+    server: tokio::task::JoinHandle<()>,
+}
+impl Listener {
+    /// `token` authorizes the engine of exactly one bound task run.
+    pub(crate) async fn start(token: String, dispatch: Local) -> Result<Self, ApiError> {
+        let input = Input {
+            parent: 0,
+            token,
+            remotes: BTreeMap::new(),
+            stdio: vec![],
+            provider: None,
+        };
+        let (host, listener) = bind(input, Dispatch::Local(dispatch)).await?;
+        let router = Router::new().fallback(any(serve)).with_state(host.clone());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        Ok(Self { host, server })
+    }
+}
+impl Drop for Listener {
+    fn drop(&mut self) {
+        self.host.stop();
+        self.server.abort();
+    }
+}
+
 pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::KILL))?;
     let mut raw = vec![];
@@ -360,26 +436,11 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     }) {
         return Err("Invalid MCP name".into());
     }
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let port = listener.local_addr()?.port();
     let (send, recv) = mpsc::channel(1);
-    let host = Arc::new(Host {
-        input,
-        port,
-        client: reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .connect_timeout(Duration::from_secs(3))
-            .timeout(Duration::from_secs(180))
-            .build()?,
-        replies: Mutex::new(recv),
-        sequence: AtomicU64::new(1),
-        active: AtomicBool::new(true),
-        stopped: Notify::new(),
-        requests: Arc::new(Semaphore::new(4)),
-        callbacks: Arc::new(Semaphore::new(4)),
-    });
+    let (host, listener) = bind(input, Dispatch::Pipe(recv))
+        .await
+        .map_err(|_| "Tool listener failed")?;
+    let port = host.port;
     let worker = host.clone();
     std::thread::spawn(move || {
         loop {

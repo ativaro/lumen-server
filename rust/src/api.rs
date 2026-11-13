@@ -1065,7 +1065,10 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::vault_use::approve),
         )
         .route("/api/storage", get(crate::storage_admin::settings))
-        .route("/api/storage/targets", axum::routing::post(crate::storage_admin::create))
+        .route(
+            "/api/storage/targets",
+            axum::routing::post(crate::storage_admin::create),
+        )
         .route(
             "/api/storage/targets/{id}",
             get(crate::storage_admin::details).put(crate::storage_admin::edit),

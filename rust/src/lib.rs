@@ -4,8 +4,8 @@ mod audio; // audio
 mod audio_media; // audio
 mod audio_records; // audio
 // backups-admin
-mod backups_admin;
 mod automation_policy;
+mod backups_admin;
 // browsers
 mod browsers;
 mod calendar_accounts;
@@ -88,10 +88,10 @@ mod file_upload;
 pub mod file_write;
 mod inbox_accounts;
 // inbox-calendar
-mod inbox_calendar;
-mod inbox_chat;
 mod inbox_attachment_upload;
 mod inbox_attachments;
+mod inbox_calendar;
+mod inbox_chat;
 mod inbox_contact_provider;
 mod inbox_contact_tool;
 mod inbox_contacts;
@@ -303,9 +303,11 @@ mod process_group;
 
 mod mobile_push;
 pub mod push_background;
-pub mod worker; // worker: native job owner
-mod taskexec_inbox; // taskexec: native lumen.inbox.process body
 mod push_provider;
+mod taskexec_engine; // taskexec: engine orchestration of one model run
+mod taskexec_inbox; // taskexec: native lumen.inbox.process body
+mod taskexec_learning; // taskexec: native lumen.memory.learn body
+pub mod worker; // worker: native job owner
 
 // assistant-tools
 mod assistant_activity;

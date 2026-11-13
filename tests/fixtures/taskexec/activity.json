@@ -1,0 +1,122 @@
+{
+ "messages": [
+  {
+   "info": {
+    "role": "user",
+    "id": "u"
+   },
+   "parts": [
+    {
+     "type": "tool",
+     "id": "x",
+     "tool": "skill",
+     "state": {
+      "status": "completed"
+     }
+    }
+   ]
+  },
+  {
+   "info": {
+    "role": "assistant",
+    "id": "msg_ä",
+    "tokens": {
+     "input": 3,
+     "output": 1
+    }
+   },
+   "parts": [
+    {
+     "type": "text",
+     "text": "private"
+    },
+    {
+     "type": "tool",
+     "id": "p1",
+     "tool": "skill",
+     "state": {
+      "status": "completed",
+      "input": {
+       "name": "lumen-notes"
+      }
+     }
+    },
+    {
+     "type": "tool",
+     "callID": "c2",
+     "tool": "m_0123456789ab_search.items",
+     "state": {
+      "status": "running"
+     }
+    },
+    {
+     "type": "tool",
+     "id": "p3",
+     "tool": "lumen_notes_read",
+     "state": {
+      "status": "completed"
+     }
+    },
+    {
+     "type": "tool",
+     "id": "p4",
+     "tool": "m_0123456789AB_upper",
+     "state": {
+      "status": "error"
+     }
+    },
+    {
+     "type": "tool",
+     "id": "p1",
+     "tool": "skill",
+     "state": {
+      "status": "unknown"
+     }
+    }
+   ]
+  },
+  {
+   "info": {
+    "role": "assistant"
+   },
+   "parts": [
+    {
+     "type": "tool",
+     "tool": "skill",
+     "state": {
+      "status": "pending"
+     }
+    }
+   ]
+  }
+ ],
+ "activity": [
+  {
+   "id": "engine:29e915cbe18d0e0c8ff39a0e",
+   "name": "skill",
+   "state": "completed",
+   "error": null,
+   "source": "engine",
+   "created": null,
+   "finished": null
+  },
+  {
+   "id": "engine:887c2de252205c0188c83ba2",
+   "name": "m_0123456789ab_search.items",
+   "state": "started",
+   "error": null,
+   "source": "engine",
+   "created": null,
+   "finished": null
+  },
+  {
+   "id": "engine:8bbaaeff8f5c01d10d12c9a5",
+   "name": "skill",
+   "state": "queued",
+   "error": null,
+   "source": "engine",
+   "created": null,
+   "finished": null
+  }
+ ]
+}

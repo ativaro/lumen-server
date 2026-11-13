@@ -3,6 +3,7 @@
 The worker owns clock, outbox dispatch, queues and recovery; tests drive single clock steps with
 `worker --once STEP` or start the whole process, which supervises `server.task_execution`.
 """
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -39,11 +40,119 @@ def environment(extra=None):
     return value
 
 
+class StructuredResponseError(RuntimeError):
+    """The scripted model returned no usable structured result."""
+
+
+# Scripted model of the debug engine seam: `respond(task, context, check[, progress]) -> text`.
+# A test sets it with `monkeypatch.setattr(native_worker, "respond", ...)`; without it the worker
+# uses the configured engine binary.
+respond = None
+
+
+def _answer(stream, script, failures):
+    from server.db import connection
+
+    def ask(message):
+        stream.write(json.dumps(message) + "\n")
+        stream.flush()
+        reply = json.loads(stream.readline())
+        if not reply["ok"]:
+            if reply["kind"] == "structured":
+                raise StructuredResponseError(reply["text"])
+            if reply["kind"] == "shown":
+                raise RuntimeError(reply["text"])
+            raise OSError("The task guard failed")
+
+    try:
+        run = json.loads(stream.readline())
+        with connection() as db:
+            task = db.execute("SELECT * FROM tasks WHERE id=%s", (run["task"],)).fetchone() or {}
+        task = dict(task, prompt=run["prompt"], title=run["title"])
+        check = lambda: ask({"op": "check"})  # noqa: E731
+        if run["native"]:
+            task["_native"] = dict(run["native"], check=check)
+            task["_memory_learning"] = run["native"]["learning"]
+        for key in ("service_protocol", "service_schema", "structured_schema"):
+            if run[key] is not None:
+                task["_" + key] = run[key]
+        if run["ephemeral"]:
+            task["_ephemeral"] = True
+        task["_trace"] = lambda messages, model: ask({"op": "messages", "messages": messages, "model": model})
+        arguments = [task, run["context"], check, lambda text: ask({"op": "progress", "text": text})]
+        import inspect
+        parameters = inspect.signature(script).parameters.values()
+        if not any(p.kind == p.VAR_POSITIONAL for p in parameters):
+            arguments = arguments[:sum(p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD) for p in parameters)]
+        try:
+            text = script(*arguments)
+        except StructuredResponseError as error:
+            message = {"op": "raise", "kind": "structured", "text": str(error)}
+        except RuntimeError as error:
+            message = {"op": "raise", "kind": "shown", "text": str(error)}
+        except BaseException as error:
+            if isinstance(error, AssertionError):
+                failures.append(error)
+            message = {"op": "raise", "kind": "other", "text": ""}
+        else:
+            message = {"op": "result", "text": text}
+        stream.write(json.dumps(message) + "\n")
+        stream.flush()
+    except BaseException as error:  # A broken seam must fail the test, not hang the worker.
+        failures.append(error)
+
+
+@contextmanager
+def scripted():
+    """Answer the worker's model runs from this process while one step or worker runs."""
+    script = respond
+    if script is None:
+        yield {}
+        return
+    import shutil
+    import socket
+    import tempfile
+    from threading import Thread
+
+    directory = tempfile.mkdtemp(prefix="lumen-engine-")
+    path = os.path.join(directory, "engine.sock")
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(path)
+    server.listen(16)
+    failures = []
+
+    def accept():
+        while True:
+            try:
+                connection, _ = server.accept()
+            except OSError:
+                return
+            def serve(connection=connection):
+                with connection, connection.makefile("rw") as stream:
+                    _answer(stream, script, failures)
+            Thread(target=serve, daemon=True).start()
+
+    Thread(target=accept, daemon=True).start()
+    try:
+        yield {"LUMEN_TEST_ENGINE": path}
+    finally:
+        server.close()
+        shutil.rmtree(directory, ignore_errors=True)
+    if failures:
+        raise failures[0]
+
+
 def step(name, extra=None):
-    result = subprocess.run([str(binary()), "worker", "--once", name], env=environment(extra),
-                            capture_output=True, text=True, timeout=300, cwd=ROOT)
+    with scripted() as engine:
+        result = subprocess.run([str(binary()), "worker", "--once", name], env=environment({**(extra or {}), **engine}),
+                                capture_output=True, text=True, timeout=300, cwd=ROOT)
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout)
+
+
+def learn(task):
+    """The learning pass a completed task starts; settles its own outcome."""
+    return step("learn:" + str(task["id"]))
 
 
 def spawn(extra=None, **kwargs):
