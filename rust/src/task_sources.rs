@@ -189,6 +189,13 @@ async fn file_row(
     } else if let Some(device) = crate::task_create::audio_app(tx) {
         // audio: the Audio Studio device holds the file's concrete source area.
         crate::task_create::audio_file(tx, device, source.id).await?;
+    } else if let Device::Desktop { id, app } = &tx.session.device
+        && app == "code"
+    {
+        // The Code app holds the file's concrete source areas, as its former producer did.
+        let device = *id;
+        let file = json!({"kind":"file","id":source.id.to_string()});
+        crate::code_authoring::source_access(tx, device, &[], &[file]).await?;
     } else {
         crate::file_read::authorize(tx, source.id, false).await?;
     }

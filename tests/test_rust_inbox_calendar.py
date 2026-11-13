@@ -56,3 +56,12 @@ def test_native_analysis_is_text_only_idempotent_and_fenced_by_device(imap_serve
                            error='Die ursprüngliche Inbox-Gerätefreigabe wurde geändert oder entzogen.')]
     browser = native.post(path, headers=auth(owner), json=dict(operation_id=str(uuid4())))
     assert browser.status_code == 200 and browser.json()['purpose'] == 'summary'
+
+
+def test_inbox_chat_and_analyses_prove_the_session_before_judging_the_request(rust_server):
+    # Anonymous callers get 401, not a framework message about a missing query field or a malformed id.
+    for method, path in (("GET", "/api/inbox/chat"), ("POST", "/api/inbox/chat/not-an-id/save"),
+                         ("POST", "/api/inbox/chat/not-an-id/undo"), ("GET", "/api/inbox/messages/not-an-id/analyses"),
+                         ("DELETE", "/api/inbox/targets/not-an-id")):
+        response = rust_server.request(method, path, headers={"Origin": "http://testserver"}, json={})
+        assert response.status_code == 401, (method, path, response.text)

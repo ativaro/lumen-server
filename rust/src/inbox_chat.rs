@@ -379,11 +379,13 @@ fn stored(proof: &Value) -> Result<ChatScope, ApiError> {
 
 pub(crate) async fn latest(
     State(db): State<Database>,
-    Query(scope): Query<ChatScope>,
+    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let scope = scope.checked()?;
+    // The session is proven before the query is judged; a missing scope is the usual 422.
     let mut tx = reader(&db, &headers, &Method::GET).await?;
+    let Query(scope) = Query::<ChatScope>::try_from_uri(&uri).map_err(|_| invalid())?;
+    let scope = scope.checked()?;
     source(&db, &headers, &scope, true).await?;
     let found:Option<Uuid>=sqlx::query_scalar("SELECT id FROM tasks WHERE actor_id=lumen_uid() AND NOT dismissed AND attachments @> $1 AND EXISTS(SELECT 1 FROM jsonb_array_elements(attachments) ref WHERE ref->>'kind'='inbox' AND ref->'scope'=$2) ORDER BY created DESC,id DESC LIMIT 1")
         .bind(SqlJson(json!([{"kind":"inbox","scope":scope.json()}]))).bind(SqlJson(scope.json())).fetch_optional(tx.connection()).await?;
@@ -603,7 +605,7 @@ fn source_url(origin: &str, scope: &ChatScope) -> String {
 
 pub(crate) async fn save(
     State(db): State<Database>,
-    Path(identity): Path<Uuid>,
+    Path(identity): Path<String>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
     let (headers, value, _slot) = crate::notes::input(
@@ -614,6 +616,8 @@ pub(crate) async fn save(
         "inbox",
     )
     .await?;
+    // The session is proven before the path is judged; an invalid id is the usual 422.
+    let identity: Uuid = identity.parse().map_err(|_| invalid())?;
     let body: Save = serde_json::from_value(value).map_err(|_| invalid())?;
     if !matches!(body.target.as_str(), "note" | "project")
         || !(1..=200).contains(&body.title.chars().count())
@@ -685,11 +689,13 @@ struct Undo {
 
 pub(crate) async fn undo(
     State(db): State<Database>,
-    Path(identity): Path<Uuid>,
+    Path(identity): Path<String>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
     let (headers, value, _slot) =
         crate::notes::input(&db, request, 8192, Some(Scope::Area("inbox")), "inbox").await?;
+    // The session is proven before the path is judged; an invalid id is the usual 422.
+    let identity: Uuid = identity.parse().map_err(|_| invalid())?;
     let body: Undo = serde_json::from_value(value).map_err(|_| invalid())?;
     if !matches!(body.target.as_str(), "note" | "project") || body.revision < 1 {
         return Err(invalid());

@@ -501,10 +501,12 @@ async fn delegate(
 
 pub(crate) async fn projects(
     State(db): State<crate::access::Database>,
-    Path(identity): Path<Uuid>,
+    Path(identity): Path<String>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
     let (tx, value, _slot) = begin(&db, request).await?;
+    // The session is proven before the path is judged; an invalid id is the usual 422.
+    let identity: Uuid = identity.parse().map_err(|_| invalid())?;
     let body: Projects = serde_json::from_value(value).map_err(|_| invalid())?;
     delegate(
         tx,
@@ -519,10 +521,12 @@ pub(crate) async fn projects(
 
 pub(crate) async fn code(
     State(db): State<crate::access::Database>,
-    Path(identity): Path<Uuid>,
+    Path(identity): Path<String>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
     let (tx, value, _slot) = begin(&db, request).await?;
+    // The session is proven before the path is judged; an invalid id is the usual 422.
+    let identity: Uuid = identity.parse().map_err(|_| invalid())?;
     let body: Contexts = serde_json::from_value(value).map_err(|_| invalid())?;
     delegate(
         tx,
@@ -537,10 +541,12 @@ pub(crate) async fn code(
 
 pub(crate) async fn routines(
     State(db): State<crate::access::Database>,
-    Path(identity): Path<Uuid>,
+    Path(identity): Path<String>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
     let (tx, value, _slot) = begin(&db, request).await?;
+    // The session is proven before the path is judged; an invalid id is the usual 422.
+    let identity: Uuid = identity.parse().map_err(|_| invalid())?;
     let body: Contexts = serde_json::from_value(value).map_err(|_| invalid())?;
     delegate(
         tx,

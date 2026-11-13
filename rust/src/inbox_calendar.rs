@@ -100,12 +100,14 @@ pub(crate) async fn allow_target(
 
 pub(crate) async fn revoke_target(
     State(db): State<Database>,
-    Path(id): Path<Uuid>,
+    Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = db
         .begin(&headers, &Method::DELETE, Scope::Area("inbox"))
         .await?;
+    // The session is proven before the path is judged; an invalid id is the usual 422.
+    let id: Uuid = id.parse().map_err(|_| invalid())?;
     admin(&tx)?;
     sqlx::query("RESET ROLE").execute(tx.connection()).await?;
     sqlx::query("UPDATE mail_targets SET revoked=true WHERE id=$1")
@@ -200,10 +202,12 @@ async fn prior(tx: &mut RequestTransaction, id: Uuid) -> Result<Option<Value>, A
 
 pub(crate) async fn analyses(
     State(db): State<Database>,
-    Path(source): Path<Uuid>,
+    Path(source): Path<String>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = begin(&db, &headers, &Method::GET).await?;
+    // The session is proven before the path is judged; an invalid id is the usual 422.
+    let source: Uuid = source.parse().map_err(|_| invalid())?;
     crate::inbox_messages::reference(&mut tx, source, false).await?;
     let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(a) FROM inbox_mail_analyses a WHERE message_id=$1 AND NOT(automatic AND purpose='summary') ORDER BY created DESC LIMIT 5")
         .bind(source).fetch_all(tx.connection()).await?;
@@ -253,11 +257,13 @@ fn prompt(source: Uuid, purpose: &str, mail: &Value) -> String {
 
 pub(crate) async fn analyze(
     State(db): State<Database>,
-    Path(source): Path<Uuid>,
+    Path(source): Path<String>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
     let (headers, value, _slot) =
         crate::notes::input(&db, request, 8192, Some(Scope::Area("inbox")), "inbox").await?;
+    // The session is proven before the path is judged; an invalid id is the usual 422.
+    let source: Uuid = source.parse().map_err(|_| invalid())?;
     let body: Analysis = serde_json::from_value(value).map_err(|_| invalid())?;
     if !matches!(body.purpose.as_str(), "summary" | "reply" | "steps") {
         return Err(invalid());
