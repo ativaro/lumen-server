@@ -1,10 +1,13 @@
 """Cross-runtime resumable transfer contracts using synthetic actors and storage only."""
 
 import hashlib
-from uuid import uuid4
+from uuid import UUID, uuid4, uuid5
 
 import pytest
 
+from psycopg.types.json import Jsonb
+
+from server.data_ownership import DataOwner
 from server.db import connection
 from server import drive_uploads
 from test_auth import account
@@ -14,25 +17,6 @@ from test_rust_api import rust_server as rust_server, auth
 from test_rust_content import destination as destination
 from test_mobile_scopes import mobile_storage as mobile_storage
 from test_mobile_drive_uploads import upload_mobile as upload_mobile
-from test_mobile_upload_migration import old_upload as old_upload, preview, approve, complete
-
-
-def test_mobile_confirmation_has_no_native_bridge_alias(old_upload, request):
-    from server.app import app
-
-    # The two confirmations require a Mobile cookie, not a paired-device bearer.
-    from scripts.backend_inventory import effective_routes
-
-    paths = {route.path for route in effective_routes(app.routes)}
-    assert not any(path.startswith("/bridge/drive/uploads/") and path.endswith(("/review", "/adopt")) for path in paths)
-    c = old_upload
-    rust = request.getfixturevalue("rust_server")
-    native, _ = paired(c["owner"], ["drive"])
-    for action in ("review", "adopt"):
-        path = "/bridge/drive/uploads/" + str(c["request"]) + "/" + action
-        for client, headers in ((c["mobile"], auth(c["mobile"])), (native, dict(native.headers))):
-            assert client.post(path, json=c["expected"]).status_code == 404
-            assert rust.post(path, headers=headers, json=c["expected"]).status_code == 404
 
 
 def transport(kind, owner):
@@ -245,58 +229,6 @@ def test_chunk_budget_and_stranger(resume, request, monkeypatch):
     assert not drive_uploads.stage(key).exists()
 
 
-@pytest.mark.parametrize("completed", [False, True])
-@pytest.mark.parametrize("scope_free", [False, True])
-def test_mobile_historical_approval_and_immutable_receipt(old_upload, request, completed, scope_free):
-    c = old_upload
-    if completed:
-        complete(c)
-    if scope_free:
-        with connection() as db:
-            db.execute("UPDATE drive_uploads SET metadata=metadata-'workspace' WHERE id=%s", (c["key"],))
-    client = c["mobile"]
-    path = "/api/drive/uploads/" + str(c["key"])
-    rust = request.getfixturevalue("rust_server")
-    assert rust.get(path, headers=auth(client)).status_code in (403, 409)
-    assert approve(c, preview(c)).status_code == 200
-    headers = {**auth(client), "X-Lumen-Upload-Approval": client.headers["X-Lumen-Upload-Approval"]}
-    status = rust.get(path, headers=headers)
-    assert status.status_code == 200, status.text
-    assert status.json() == client.get(path).json()
-    if not completed:
-        response = rust.put(path, headers=headers, params={"offset": 4}, content=c["payload"][4:])
-        assert response.status_code == 200, response.text
-        assert rust.post(path + "/finish", headers=headers).status_code == 200
-    assert rust.get(path, headers=headers).status_code == 200
-    with connection() as db:
-        db.execute("DELETE FROM drive_binding_receipts WHERE user_id=%s", (c["user"]["id"],))
-    assert rust.get(path, headers=headers).status_code == 409
-
-
-def test_native_historical_approval_and_withdrawn_receipt(resume, request, monkeypatch, tmp_path):
-    import test_drive_binding_migration as binding
-
-    _, user, client, device, file = binding.setup(monkeypatch, tmp_path)
-    intent = str(uuid4())
-    body = binding.upload_body(user)
-    row = binding.historical_stage(user, device, intent, body)
-    path = "/bridge/drive/uploads/" + row["id"]
-    rust = request.getfixturevalue("rust_server")
-    headers = dict(client.headers)
-    assert rust.get(path, headers=headers).status_code == 409
-    plan = binding.plan(user, file)
-    plan["uploads"] = [{"request_id": intent, "body": body}]
-    binding.resume(client, plan, binding.preview(client, plan), row["id"])
-    assert rust.get(path, headers=headers).status_code == 200
-    assert rust.put(path, headers=headers, params={"offset": 0}, content=b"queued").status_code == 200
-    saved = rust.post(path + "/finish", headers=headers)
-    saved.raise_for_status()
-    assert rust.get(path, headers=headers).json() == client.get(path).json()
-    with connection() as db:
-        db.execute("DELETE FROM drive_binding_receipts WHERE user_id=%s", (user["id"],))
-    assert rust.get(path, headers=headers).status_code == 409
-
-
 def test_code_app_chunk_uses_original_device_and_requires_artifacts(resume, request):
     from test_desktop_code_delegation import environment
     from test_desktop_app_scopes import app_client
@@ -486,31 +418,6 @@ def test_native_begin_input_boundaries_and_replacement_revision(resume, request)
     assert rust.get(base + other, headers=headers).status_code == 409
 
 
-@pytest.mark.parametrize("change", ["bytes", "metadata"])
-def test_historical_mobile_approval_does_not_hide_changed_file(old_upload, request, change):
-    import os
-    from pathlib import Path
-
-    c = old_upload
-    complete(c)
-    assert approve(c, preview(c)).status_code == 200
-    headers = {**auth(c["mobile"]), "X-Lumen-Upload-Approval": c["mobile"].headers["X-Lumen-Upload-Approval"]}
-    rust = request.getfixturevalue("rust_server")
-    path = "/api/drive/uploads/" + str(c["key"])
-    assert rust.get(path, headers=headers).status_code == 200
-    if change == "bytes":
-        path_on_disk = Path(os.environ["LUMEN_DATA"]) / "files" / str(c["key"])
-        with path_on_disk.open("r+b") as stream:
-            first = stream.read(1)
-            stream.seek(0)
-            stream.write(bytes([first[0] ^ 1]))
-    else:
-        with connection() as db:
-            db.execute("UPDATE files SET mime='text/html' WHERE id=%s", (c["key"],))
-    assert rust.get(path, headers=headers).status_code in (409, 503)
-    assert rust.post(path + "/finish", headers=headers).status_code in (409, 503)
-
-
 @pytest.mark.parametrize("destination", ["s3"], indirect=True)
 @pytest.mark.parametrize("staged", [False, True])
 def test_project_revocation_is_fenced_until_native_publication(resume, request, monkeypatch, staged):
@@ -585,167 +492,70 @@ def test_project_revocation_is_fenced_until_native_publication(resume, request, 
     assert owner.get("/api/files/" + saved.json()["id"] + "/content").content == b"one"
 
 
+RETIRED = "Diese ältere Übertragung kann nicht fortgesetzt werden. Bitte die Datei erneut hochladen."
+
+
+@pytest.mark.parametrize("kind", ["mobile", "bridge"])
 @pytest.mark.parametrize("completed", [False, True])
-@pytest.mark.parametrize("scope_free", [False, True])
-def test_native_mobile_review_and_adopt_match_python_receipts(old_upload, request, completed, scope_free):
-    c = old_upload
-    client = c["mobile"]
-    if completed:
-        complete(c)
-    if scope_free:
-        with connection() as db:
-            db.execute("UPDATE drive_uploads SET metadata=metadata-'workspace' WHERE id=%s", (c["key"],))
+def test_transfer_keyed_to_a_pre_cutover_owner_is_not_resumed(resume, request, kind, completed):
+    owner_client, _, _ = resume
+    client, headers, base, device = transport(kind, owner_client)
     rust = request.getfixturevalue("rust_server")
-    headers = auth(client)
-    base = "/api/drive/uploads/" + str(c["request"])
-    expected = preview(c)
-    actual = rust.post(base + "/review", headers=headers, json=c["expected"])
-    assert actual.status_code == 200, actual.text
-    assert actual.json() == expected
-    assert actual.headers["cache-control"] == "no-store"
     with connection() as db:
-        assert not db.execute(
-            "SELECT 1 FROM drive_binding_receipts WHERE user_id=%s", (c["user"]["id"],)
-        ).fetchone()
-    approved = rust.post(
-        base + "/adopt",
-        headers=headers,
-        json={"expected": c["expected"], "fingerprint": expected["fingerprint"]},
-    )
-    assert approved.status_code == 200, approved.text
-    assert approved.json() == expected
-    # Both directions: Python confirms the native receipt, then native resumes it.
-    assert approve(c, expected).json() == expected
-    headers["X-Lumen-Upload-Approval"] = expected["fingerprint"]
-    path = "/api/drive/uploads/" + str(c["key"])
-    assert rust.get(path, headers=headers).status_code == 200
-    if not completed:
-        assert (
-            rust.put(path, headers=headers, params={"offset": 4}, content=c["payload"][4:]).status_code == 200
-        )
-    assert rust.post(path + "/finish", headers=headers).status_code == 200
-    with connection() as db:
-        assert (
-            db.execute(
-                "SELECT count(*) n FROM drive_binding_receipts WHERE user_id=%s", (c["user"]["id"],)
-            ).fetchone()["n"]
-            == 1
-        )
-        meta = db.execute("SELECT metadata FROM drive_uploads WHERE id=%s", (c["key"],)).fetchone()[
-            "metadata"
-        ]
-        original = {k: v for k, v in c["metadata"].items() if not (scope_free and k == "workspace")}
-        assert meta == original
-
-
-@pytest.mark.parametrize("change", ["offset", "metadata", "grant", "session", "fingerprint"])
-def test_native_mobile_confirmation_rejects_changed_preview(old_upload, request, change):
-    c = old_upload
-    client = c["mobile"]
-    rust = request.getfixturevalue("rust_server")
-    headers = auth(client)
-    base = "/api/drive/uploads/" + str(c["request"])
-    result = rust.post(base + "/review", headers=headers, json=c["expected"])
-    assert result.status_code == 200, result.text
-    view = result.json()
-    with connection() as db:
-        if change == "offset":
-            db.execute("UPDATE drive_uploads SET received=received+1 WHERE id=%s", (c["key"],))
-        elif change == "metadata":
-            db.execute(
-                "UPDATE drive_uploads SET metadata=jsonb_set(metadata,'{name}','\"Changed.txt\"') WHERE id=%s",
-                (c["key"],),
-            )
-        elif change == "grant":
-            db.execute(
-                "UPDATE devices SET permissions_revision=permissions_revision+1 WHERE id=%s", (c["device"],)
-            )
-        elif change == "session":
-            db.execute(
-                "UPDATE sessions SET expires=now()-interval '1 hour' WHERE csrf=%s",
-                (client.headers["X-Lumen-CSRF"],),
-            )
-        else:
-            view["fingerprint"] = "0" * 64
-    response = rust.post(
-        base + "/adopt", headers=headers, json={"expected": c["expected"], "fingerprint": view["fingerprint"]}
-    )
-    assert response.status_code in (401, 403, 409), response.text
-    assert drive_uploads.stage(c["key"]).read_bytes() == c["payload"][:4]
-    with connection() as db:
-        assert not db.execute(
-            "SELECT 1 FROM drive_binding_receipts WHERE user_id=%s", (c["user"]["id"],)
-        ).fetchone()
-
-
-def test_native_mobile_review_is_mobile_only_and_locks_original_intent(old_upload, request):
-    c = old_upload
-    rust = request.getfixturevalue("rust_server")
-    headers = auth(c["mobile"])
-    base = "/api/drive/uploads/" + str(c["request"])
-    assert rust.post(base + "/review", headers=auth(c["owner"]), json=c["expected"]).status_code == 403
-    other, _, client, device = paired_mobile()
-    path = "/api/devices/" + device + "/data-access"
-    other.put(
-        path, json={"areas": ["drive"], "revision": other.get(path).json()["revision"]}
-    ).raise_for_status()
-    assert rust.post(base + "/review", headers=auth(client), json=c["expected"]).status_code == 409
+        row = db.execute("SELECT user_id FROM devices WHERE id=%s", (device,)).fetchone()
+    owner = row["user_id"]
+    principal = owner if kind == "mobile" else UUID(str(device))
+    intent, payload = uuid4(), b"pre-cutover bytes"
+    key = uuid5(principal, str(uuid4()) + ":" + str(intent))
+    metadata = dict(name="old.txt", size=len(payload), sha256=hashlib.sha256(payload).hexdigest(), mime="text/plain",
+                    folder=None, replaces=None, revision=None, request_id=str(intent))
     with connection() as db:
         db.execute(
-            "SELECT pg_advisory_xact_lock(hashtextextended(%s,1))",
-            (f"drive-request:{c['user']['id']}:{c['request']}",),
+            "INSERT INTO drive_uploads(id,user_id,device_id,data_owner,size,received,completed,metadata)"
+            " VALUES(%s,%s,%s,%s,%s,2,%s,%s)",
+            (key, owner, principal, DataOwner(owner), len(payload), completed, Jsonb(metadata)),
         )
-        assert rust.post(base + "/review", headers=headers, json=c["expected"]).status_code == 409
-    assert (
-        rust.post(base + "/review", headers=headers, json={**c["expected"], "unknown": True}).status_code
-        == 422
-    )
-    assert (
-        rust.post(
-            base + "/adopt", headers=headers, json={"expected": c["expected"], "fingerprint": "no"}
-        ).status_code
-        == 422
-    )
+    drive_uploads.stage(key).write_bytes(payload[:2])
+    path = base + str(key)
+    begin = {k: metadata[k] for k in ("name", "size", "sha256", "mime")}
+    for response in (
+        rust.get(path, headers=headers),
+        rust.put(path, headers=headers, params={"offset": 2}, content=payload[2:]),
+        rust.post(path + "/finish", headers=headers),
+        rust.post(base + str(intent), headers=headers, json=begin),
+    ):
+        assert response.status_code == 409, response.text
+        assert response.json()["detail"] == RETIRED
+    assert client.get(path).json() == {"detail": RETIRED}
+    with connection() as db:
+        assert db.execute("SELECT received,completed FROM drive_uploads WHERE id=%s", (key,)).fetchone() == dict(
+            received=2, completed=completed
+        )
+        assert db.execute("SELECT count(*) n FROM files WHERE id=%s", (key,)).fetchone()["n"] == 0
+    # A completed transfer's stage is reclaimed by the ordinary reconciliation.
+    assert completed or drive_uploads.stage(key).read_bytes() == payload[:2]
+    cancelled = rust.delete(path, headers=headers)
+    assert cancelled.status_code == 200, cancelled.text
 
 
-def test_native_mobile_adopt_validates_existing_receipt_even_for_current_stage(upload_mobile, request):
-    from uuid import UUID, uuid5
-    from psycopg.types.json import Jsonb
+def test_retired_drive_migration_routes_are_absent(resume, request):
+    from server.app import app
+    from scripts.backend_inventory import effective_routes
 
-    _, user, client, device = upload_mobile
-    intent = uuid4()
-    base = "/api/drive/uploads/" + str(intent)
-    expected = {
-        "name": "Grüezi 🪶.txt",
-        "size": 0,
-        "sha256": hashlib.sha256(b"").hexdigest(),
-        "mime": "text/plain",
-    }
-    started = client.post(base, json=expected)
-    started.raise_for_status()
+    paths = {route.path for route in effective_routes(app.routes)}
+    assert not any("/drive/migrations" in path or path.endswith(("/review", "/adopt")) and "/drive/" in path for path in paths)
     rust = request.getfixturevalue("rust_server")
-    headers = auth(client)
-    preview = rust.post(base + "/review", headers=headers, json=expected)
-    assert preview.status_code == 200, preview.text
-    assert preview.json() == client.post(base + "/review", json=expected).json()
-    fingerprint = preview.json()["fingerprint"]
-    key = uuid5(UUID(started.json()["id"]), fingerprint)
-    with connection() as db:
-        db.execute(
-            "INSERT INTO drive_binding_receipts(id,user_id,device_id,fingerprint,request,result) VALUES(%s,%s,%s,%s,%s,%s)",
-            (
-                key,
-                user["id"],
-                device,
-                fingerprint,
-                Jsonb({}),
-                Jsonb({"mobile_resume": {"id": started.json()["id"], "proof": "different"}}),
-            ),
-        )
-    body = {"expected": expected, "fingerprint": fingerprint}
-    assert rust.post(base + "/adopt", headers=headers, json=body).status_code == 409
-    with connection() as db:
-        db.execute("DELETE FROM drive_binding_receipts WHERE id=%s", (key,))
-    confirmed = rust.post(base + "/adopt", headers=headers, json=body)
-    assert confirmed.status_code == 200, confirmed.text
-    assert confirmed.json() == client.post(base + "/adopt", json=body).json()
+    owner, _, _ = resume
+    native, _ = paired(owner, ["drive"])
+    identity = str(uuid4())
+    for method, path in (
+        ("POST", "/bridge/drive/migrations/preview"),
+        ("POST", "/bridge/drive/migrations/uploads/" + identity + "/resume"),
+        ("GET", "/bridge/drive/migrations/" + identity),
+        ("POST", "/bridge/drive/migrations/" + identity),
+        ("DELETE", "/bridge/drive/migrations/" + identity),
+    ):
+        assert rust.request(method, path, headers=dict(native.headers), json={}).status_code in (404, 405)
+    for action in ("review", "adopt"):
+        path = "/api/drive/uploads/" + identity + "/" + action
+        assert rust.post(path, headers=auth(owner), json={}).status_code in (404, 405)

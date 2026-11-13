@@ -513,7 +513,6 @@ pub(super) async fn publish_staged(
     database: &Database,
     tx: RequestTransaction,
     row: &crate::drive_upload::Transfer,
-    headers: &HeaderMap,
     source: std::fs::File,
 ) -> Result<Value, ApiError> {
     let mut source = tokio::fs::File::from_std(source);
@@ -561,16 +560,16 @@ pub(super) async fn publish_staged(
         photos: false,
         recording: false,
     };
-    publish_in_tx(database, tx, body, Some((row, headers))).await
+    publish_in_tx(database, tx, body, Some(row)).await
 }
 
 async fn publish_in_tx(
     database: &Database,
     mut tx: RequestTransaction,
     mut body: Upload,
-    staged: Option<(&crate::drive_upload::Transfer, &HeaderMap)>,
+    staged: Option<&crate::drive_upload::Transfer>,
 ) -> Result<Value, ApiError> {
-    let owner = if let Some((row, _)) = staged {
+    let owner = if let Some(row) = staged {
         row.owner.clone()
     } else {
         destination(&mut tx, &mut body.folder, body.replaces).await?
@@ -610,7 +609,7 @@ async fn publish_in_tx(
         _ => tx.session.id,
     };
     let id = staged
-        .map(|(row, _)| row.id)
+        .map(|row| row.id)
         .or_else(|| {
             body.request
                 .map(|r| Uuid::new_v5(&principal, format!("{}:{r}", owner.key()).as_bytes()))
@@ -641,12 +640,6 @@ async fn publish_in_tx(
     let fingerprint = fingerprint(&owner, &body);
     if body.recording {
         crate::audio_media::upload_reader(&mut tx, database.origin()).await?;
-        if let Device::Desktop { id: device, .. } = tx.session.device {
-            tx.upload_receipt(device, id, &fingerprint).await?;
-        }
-    }
-    if let Device::Mobile(device) | Device::Paired(device) = tx.session.device {
-        tx.upload_receipt(device, id, &fingerprint).await?;
     }
     if let Some(SqlJson(old)) =
         sqlx::query_scalar::<_, SqlJson<Value>>("SELECT to_jsonb(f) FROM files f WHERE id=$1")
@@ -679,8 +672,8 @@ async fn publish_in_tx(
     if body.recording {
         crate::audio_media::upload_reader(&mut tx, database.origin()).await?;
     }
-    if let Some((row, headers)) = staged {
-        crate::drive_upload::authority::check(&mut tx, row, headers).await?;
+    if let Some(row) = staged {
+        crate::drive_upload::authority::check(&mut tx, row).await?;
     }
     if body.photos {
         photo_folder(&mut tx, &owner, body.folder).await?;

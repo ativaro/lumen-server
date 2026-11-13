@@ -65,7 +65,6 @@ pub mod document_tool;
 mod document_write;
 mod documents;
 mod drive;
-mod drive_binding;
 mod drive_edit;
 mod drive_listing;
 mod drive_share;

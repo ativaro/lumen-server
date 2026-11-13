@@ -286,7 +286,7 @@ class UploadJournal(unittest.IsolatedAsyncioTestCase):
             def delete(self, key):
                 state['reserved'] = False
 
-        with tempfile.TemporaryDirectory(prefix='lumen-journal-regression-') as root, patch.dict(os.environ, {'HOME': root}), patch.object(files, 'connection', connection), patch.object(files, 'access'), patch.object(files, 'storage_target', return_value={'id': 'synthetic'}), patch.object(files, 'Objects', return_value=Store()), patch.object(files, 'check_quota'), patch.object(files, 'check_folder'), patch.object(files, 'event'), patch('server.mobile_devices.lock'), patch('server.drive_binding_migration.validate_upload'):
+        with tempfile.TemporaryDirectory(prefix='lumen-journal-regression-') as root, patch.dict(os.environ, {'HOME': root}), patch.object(files, 'connection', connection), patch.object(files, 'access'), patch.object(files, 'storage_target', return_value={'id': 'synthetic'}), patch.object(files, 'Objects', return_value=Store()), patch.object(files, 'check_quota'), patch.object(files, 'check_folder'), patch.object(files, 'event'), patch('server.mobile_devices.lock'):
             upload = UploadFile(io.BytesIO(b'new content'), filename='new.txt')
             try:
                 task = asyncio.create_task(files._accept_upload(upload, owner, None, {'id': owner.user_id}))

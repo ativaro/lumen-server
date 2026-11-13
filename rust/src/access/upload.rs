@@ -1,6 +1,6 @@
 //! Privileged storage metadata stays behind the actor transaction boundary.
 use axum::http::StatusCode;
-use sqlx::{Row, types::Json};
+use sqlx::Row;
 use uuid::Uuid;
 
 use super::{Database, RequestTransaction};
@@ -285,23 +285,5 @@ impl RequestTransaction {
                 .await?;
         }
         Ok(found)
-    }
-
-    pub(crate) async fn upload_receipt(
-        &mut self,
-        device: Uuid,
-        id: Uuid,
-        fingerprint: &str,
-    ) -> Result<(), ApiError> {
-        let actor = self.session.id;
-        let row: Option<Json<serde_json::Value>> = sqlx::query_scalar("SELECT item FROM drive_binding_receipts r,jsonb_array_elements(coalesce(r.result->'uploads','[]'::jsonb)) item WHERE r.user_id=$1 AND r.device_id=$2 AND item->>'id'=$3 AND item ? 'approved_upload_fingerprint' ORDER BY r.created DESC LIMIT 1")
-            .bind(actor).bind(device).bind(id.to_string()).fetch_optional(self.connection()).await?;
-        if row.is_some_and(|r| r.0["approved_upload_fingerprint"] != fingerprint) {
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                "Diese Übertragung wurde ausdrücklich einem Ordner zugeordnet. Den bestätigten Umstellungsstand verwenden.",
-            ));
-        }
-        Ok(())
     }
 }

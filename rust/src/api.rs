@@ -2067,21 +2067,6 @@ pub fn router(database: Database) -> Router {
             axum::routing::delete(crate::reader_marks::delete),
         )
         .route(
-            "/bridge/drive/migrations/preview",
-            axum::routing::post(crate::drive_binding::preview),
-        )
-        .route(
-            "/bridge/drive/migrations/uploads/{identity}/resume",
-            axum::routing::post(crate::drive_binding::resume),
-        )
-        .route(
-            "/bridge/drive/migrations/{identity}",
-            get(crate::drive_binding::status)
-                .head(not_allowed)
-                .post(crate::drive_binding::apply)
-                .delete(crate::drive_binding::cancel),
-        )
-        .route(
             "/api/files/{identity}/save",
             axum::routing::post(crate::file_save::save),
         )
@@ -2188,14 +2173,6 @@ pub fn router(database: Database) -> Router {
                 .head(not_allowed)
                 .put(crate::drive_upload::append)
                 .layer(axum::extract::DefaultBodyLimit::disable()),
-        )
-        .route(
-            "/api/drive/uploads/{identity}/review",
-            axum::routing::post(crate::drive_upload::mobile::handle),
-        )
-        .route(
-            "/api/drive/uploads/{identity}/adopt",
-            axum::routing::post(crate::drive_upload::mobile::handle),
         )
         .route(
             "/api/drive/uploads/{identity}/finish",
