@@ -1669,6 +1669,67 @@ pub(crate) fn router() -> Router<Database> {
 }
 
 /// r24: one runtime call of a Code turn's own tools, bound to the project's saved head.
+fn plain(failure: Failure) -> ApiError {
+    match failure {
+        Failure::Api(error) => error,
+        Failure::Runtime(status, detail) => crate::api::carried(
+            status,
+            detail.as_str().unwrap_or(""),
+            "Der Projektvorgang wurde nicht abgeschlossen.",
+        ),
+    }
+}
+
+/// taskexec: the running Code turn still owns its unarchived project.
+pub(crate) async fn turn_origin(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+    project: Uuid,
+) -> std::result::Result<(), ApiError> {
+    let valid: bool = sqlx::query_scalar("SELECT lumen_lock_code_native_turn($1,true)")
+        .bind(task)
+        .fetch_one(tx.connection())
+        .await
+        .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
+    if !valid {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Kein aktiver Code-Auftrag.",
+        ));
+    }
+    entry(tx, project, false, false)
+        .await
+        .map(drop)
+        .map_err(plain)
+}
+
+/// taskexec: the materials of a turn's session and its parent sessions are still released.
+pub(crate) async fn turn_materials(
+    tx: &mut RequestTransaction,
+    origin: &str,
+    project: Uuid,
+    session: Option<&str>,
+    lineage: Option<Vec<String>>,
+) -> std::result::Result<Vec<String>, ApiError> {
+    materials(tx, origin, project, session, lineage)
+        .await
+        .map_err(plain)
+}
+
+/// taskexec: one runtime call of the turn's project without a pinned head.
+pub(crate) async fn turn_call(
+    owner: Uuid,
+    project: Uuid,
+    method: Method,
+    path: &str,
+    value: Option<Value>,
+    head: Option<&str>,
+) -> std::result::Result<Value, ApiError> {
+    runtime(owner, project, method, path, value, head)
+        .await
+        .map_err(plain)
+}
+
 pub(crate) async fn tool(
     owner: Uuid,
     entry: Uuid,

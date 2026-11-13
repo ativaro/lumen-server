@@ -210,14 +210,14 @@ pub(crate) async fn config(db: &Database, user: Uuid) -> Result<Value, Failure> 
 }
 
 /// The anonymous OpenCode access is disabled; an own key or approved address is required.
-fn anonymous(cfg: &Value, model: &str) -> bool {
+pub(crate) fn anonymous(cfg: &Value, model: &str) -> bool {
     let text = |key| crate::provider::text(cfg, key);
     model.split('/').next() == Some("opencode")
         && !(text("provider") == "opencode"
             && (!matches!(text("api_key"), "" | "public") || !text("base_url").is_empty()))
 }
 
-async fn origin(db: &Database, user: Uuid, cfg: &Value) -> Result<(), Failure> {
+pub(crate) async fn origin(db: &Database, user: Uuid, cfg: &Value) -> Result<(), Failure> {
     let address = crate::provider::text(cfg, "base_url");
     if address.is_empty() {
         return Ok(());

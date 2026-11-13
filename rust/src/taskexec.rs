@@ -34,6 +34,8 @@ pub(crate) enum Ran {
 }
 
 /// Errors of guards are hidden unless the body shows a fixed text for them.
+mod code;
+
 fn hidden(error: ApiError) -> Failure {
     if error.0 == StatusCode::FORBIDDEN && error.1 == DENIED {
         Failure::Denied
@@ -606,6 +608,21 @@ impl Body {
     /// lives exactly as long as the run. A stopped tool connection fails the run.
     /// The dispatcher of this run's tools; `remote` are the connections offered to its engine.
     async fn dispatcher(self: &Arc<Self>, remote: Vec<Value>) -> Result<Arc<Tools>, Failure> {
+        let body = self.clone();
+        let check: crate::tool_dispatch::Check = Arc::new(move || {
+            let body = body.clone();
+            Box::pin(async move { Body::check(&body).await })
+        });
+        self.dispatcher_for(remote, None, check).await
+    }
+
+    /// `code` narrows the run to a Code turn; `check` is the live guard its tools recheck.
+    async fn dispatcher_for(
+        self: &Arc<Self>,
+        remote: Vec<Value>,
+        code: Option<crate::tool_dispatch::Code>,
+        check: crate::tool_dispatch::Check,
+    ) -> Result<Arc<Tools>, Failure> {
         let task = self.row();
         let device = task["tool_device_id"]
             .as_str()
@@ -613,7 +630,6 @@ impl Body {
         let mobile = crate::taskexec_device::phone(&self.db, &task, &self.phone)
             .await?
             .is_some();
-        let body = self.clone();
         let tools = Arc::new(Tools {
             db: self.db.clone(),
             task: self.id,
@@ -621,16 +637,14 @@ impl Body {
             generation: self.generation,
             owner: self.owner.clone(),
             identity: Uuid::new_v4(),
-            check: Arc::new(move || {
-                let body = body.clone();
-                Box::pin(async move { Body::check(&body).await })
-            }),
+            check,
             failed: AtomicBool::new(false),
             remote,
             device,
             mobile,
             delegated_only: !task["routine_id"].is_null() && task["tools_enabled"] != true,
             // Without a captured view no preparation can be bound; the owner refuses it.
+            code,
             watch: self.watch().map(|watch| {
                 let guard = self.observed.lock().ok().and_then(|kept| kept.clone());
                 (watch, guard.unwrap_or_default())
@@ -1071,7 +1085,6 @@ fn native(task: &Value) -> bool {
             || task["project_run"] == false && task["routine_plan"] == false)
         // Only a recording to transcribe and photo work name a media file.
         && (task["media_file"].is_null() || task["kind"] == "transcription" || photo(task))
-        && task["coding"] == false
         // A stored routine run keeps the bridged body; reruns and automation steps are fenced
         // by the task guard (`task_control::bound`).
         && !task["idempotency_key"]
@@ -1223,6 +1236,11 @@ pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<
         .await
         .map_err(hidden)?;
         tx.commit().await?;
+        if row["coding"] == true {
+            // A Code turn settles its own task and has no follow-ups.
+            body.coding().await?;
+            return Ok(false);
+        }
         if task["kind"] == "compose_pdf" {
             // The isolated PDF mode publishes and settles the task itself.
             let run = Run {

@@ -77,7 +77,34 @@ pub(crate) struct Tools {
     /// An observation run and the guard of the view it evaluates: only the preparations its
     /// topic permits exist, and each one is bound to that view.
     pub watch: Option<(crate::taskexec_watch::Watch, String)>,
+    /// The Code turn this run belongs to: only the project's own capabilities exist.
+    pub code: Option<Code>,
 }
+
+/// A Code turn: its project, whether it builds or only plans, and the MCP commands of the
+/// explicitly selected execution target with the fingerprint they were granted under.
+pub(crate) struct Code {
+    pub entry: Uuid,
+    pub build: bool,
+    pub stdio: Option<Value>,
+    pub kept: std::sync::Mutex<Option<std::time::Instant>>,
+}
+const BROWSER_TOOLS: [&str; 5] = [
+    "lumen_browser_sessions",
+    "lumen_browser_start",
+    "lumen_browser_tools",
+    "lumen_browser_call",
+    "lumen_browser_close",
+];
+const STDIO_RESULTS: [(&str, &str); 7] = [
+    ("tools/list", "tools"),
+    ("tools/call", "content"),
+    ("resources/list", "resources"),
+    ("resources/templates/list", "resourceTemplates"),
+    ("resources/read", "contents"),
+    ("prompts/list", "prompts"),
+    ("prompts/get", "messages"),
+];
 
 /// The body's guard as the engine layer expects it.
 struct Live<'a>(&'a Check);
@@ -236,12 +263,97 @@ impl Tools {
     fn open(&self) -> bool {
         !self.failed.load(Ordering::Acquire)
     }
-    async fn validate(&self) -> Result<(), ApiError> {
+    pub(crate) async fn validate(&self) -> Result<(), ApiError> {
         if !self.open() {
             return Err(ENDED);
         }
         (self.check)().await.map_err(|_| ENDED)?;
-        self.connections().await
+        self.connections().await?;
+        self.keepalive().await
+    }
+
+    /// One runtime call of this turn's project under its saved head.
+    async fn runtime(
+        &self,
+        entry: Uuid,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value, ApiError> {
+        let mut tx = self.actor().await?;
+        let head = crate::code_preview::head(&mut tx, entry).await?;
+        tx.commit().await?;
+        crate::code_runtime::tool(self.actor, entry, &head, method, path, body).await
+    }
+
+    /// The granted MCP commands stay bound to the selected execution target; a changed
+    /// target ends the connection. Asked at most every five seconds.
+    async fn keepalive(&self) -> Result<(), ApiError> {
+        let Some(code) = &self.code else {
+            return Ok(());
+        };
+        let Some(stdio) = code.stdio.as_ref().filter(|stdio| {
+            stdio["names"]
+                .as_array()
+                .is_some_and(|names| !names.is_empty())
+        }) else {
+            return Ok(());
+        };
+        let due = code
+            .kept
+            .lock()
+            .map(|kept| kept.is_none_or(|at| at.elapsed() > Duration::from_secs(5)))
+            .unwrap_or(true);
+        if !due {
+            return Ok(());
+        }
+        let current = self
+            .runtime(
+                code.entry,
+                reqwest::Method::POST,
+                &format!("stdio/{}/keepalive", self.identity),
+                Some(json!({"fingerprint":stdio["fingerprint"]})),
+            )
+            .await?;
+        if &current != stdio {
+            return Err(ENDED);
+        }
+        if let Ok(mut kept) = code.kept.lock() {
+            *kept = Some(std::time::Instant::now());
+        }
+        Ok(())
+    }
+
+    /// One request to a granted MCP command on the execution target.
+    async fn stdio(&self, data: &Value) -> Result<Value, ApiError> {
+        self.validate().await?;
+        let code = self.code.as_ref().ok_or(ENDED)?;
+        let stdio = code.stdio.as_ref().ok_or(ENDED)?;
+        let (name, method) = (
+            data["name"].as_str().ok_or(ENDED)?,
+            data["method"].as_str().ok_or(ENDED)?,
+        );
+        let field = STDIO_RESULTS.iter().find(|(known, _)| *known == method);
+        let granted = stdio["names"]
+            .as_array()
+            .is_some_and(|names| names.iter().any(|granted| granted == name));
+        let (Some((_, field)), true) = (field, granted) else {
+            return Err(ENDED);
+        };
+        let result = self
+            .runtime(
+                code.entry,
+                reqwest::Method::POST,
+                &format!("stdio/{}/{name}", self.identity),
+                Some(json!({"fingerprint":stdio["fingerprint"],"method":method,"params":data["params"]})),
+            )
+            .await?;
+        self.validate().await?;
+        // Only a result of the asked kind passes; anything else ends the connection.
+        if !result[*field].is_array() {
+            return Err(ENDED);
+        }
+        Ok(result)
     }
     /// The tool connection is intact and every offered remote connection still stands.
     pub(crate) async fn connections(&self) -> Result<(), ApiError> {
@@ -265,6 +377,27 @@ impl Tools {
     /// authorisation repeats the device and audience checks when it runs.
     async fn permitted(&self, tx: &mut RequestTransaction, name: &str) -> Result<(), ApiError> {
         let spec = tool_contract::get(name)?;
+        if let Some(code) = &self.code {
+            // A Code turn has its project's capabilities, the bounded wait and, while
+            // building, external browsers; planning only reads.
+            let refused = |text| Err(ApiError(StatusCode::FORBIDDEN, text));
+            if BROWSER_TOOLS.contains(&name) {
+                if !code.build {
+                    return refused("Zum Bedienen externer Browser bitte Bauen wählen.");
+                }
+            } else if name != "lumen_wait" && !CONTEXT_TOOLS[..7].contains(&name) {
+                return refused("Dieses Werkzeug gehört nicht zum aktuellen Code-Projekt.");
+            } else if !code.build
+                && !matches!(
+                    name,
+                    "lumen_code_material_read" | "lumen_code_process_status"
+                )
+            {
+                return refused(
+                    "Planen liest nur Projektdateien und ausgewählte Lumen-Materialien.",
+                );
+            }
+        }
         if self.delegated_only && name != "lumen_wait" {
             return Err(ApiError(
                 StatusCode::FORBIDDEN,
@@ -293,7 +426,7 @@ impl Tools {
                     .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
                 crate::project_collections::current(tx, project).await?;
             }
-            None if CONTEXT_TOOLS.contains(&name) => {
+            None if CONTEXT_TOOLS.contains(&name) && self.code.is_none() => {
                 return Err(crate::access::Error::Scope.into());
             }
             None => {}
@@ -762,7 +895,7 @@ impl Tools {
                 16000
             };
             let raw = python_json(result);
-            if raw.chars().count() > limit {
+            if raw.chars().count() > limit && self.code.is_none() {
                 *result = json!({"truncated":true,"text":raw.chars().take(limit).collect::<String>(),
                     "hint":"Use a narrower query or pagination for more detail."});
             }
@@ -816,7 +949,8 @@ impl Tools {
         self.permitted(&mut tx, name).await.map_err(|_| ENDED)?;
         tx.commit().await?;
         let call = Uuid::new_v5(&self.identity, python_json(&data["id"]).as_bytes());
-        let internal = spec["writes"] == true && spec["external"] != true;
+        // A Code turn repeats its own project steps freely; the project is its only target.
+        let internal = spec["writes"] == true && spec["external"] != true && self.code.is_none();
         let history = self.history().await?;
         let mut writes = 0;
         for row in &history {
@@ -864,6 +998,8 @@ impl Tools {
                 }
                 listed
             }
+            // A refused or failed command is an error of that one request, not of the run.
+            "stdio" => self.stdio(&data).await,
             "call" => Ok(match self.call(&data).await {
                 Ok(result) => {
                     let failed = result.get("error").is_some() || result["isError"] == true;

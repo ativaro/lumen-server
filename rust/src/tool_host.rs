@@ -391,13 +391,25 @@ impl Listener {
         remotes: BTreeMap<String, Relay>,
         dispatch: Local,
     ) -> Result<Self, ApiError> {
-        crate::tool_proxy::validate(&remotes, None).map_err(|_| ENDED)?;
+        Self::start_with(token, remotes, vec![], None, dispatch).await
+    }
+
+    /// A Code turn also gets its model provider behind this listener and the MCP commands
+    /// of its execution target.
+    pub(crate) async fn start_with(
+        token: String,
+        remotes: BTreeMap<String, Relay>,
+        stdio: Vec<String>,
+        provider: Option<Provider>,
+        dispatch: Local,
+    ) -> Result<Self, ApiError> {
+        crate::tool_proxy::validate(&remotes, provider.as_ref()).map_err(|_| ENDED)?;
         let input = Input {
             parent: 0,
             token,
             remotes,
-            stdio: vec![],
-            provider: None,
+            stdio,
+            provider,
         };
         let (host, listener) = bind(input, Dispatch::Local(dispatch)).await?;
         let router = Router::new().fallback(any(serve)).with_state(host.clone());
