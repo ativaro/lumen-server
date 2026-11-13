@@ -6,7 +6,6 @@ from uuid import uuid4
 import wave
 import pytest
 from server import speech, task_execution
-import native_worker
 from test_auth import account
 
 
@@ -151,70 +150,6 @@ def test_media_script_sources_and_model_context_are_explicit(monkeypatch, tmp_pa
     result = a.get("/api/tasks/" + task.json()["id"]).json()
     assert result["state"] == "completed" and prompts[0][1] == ""
     assert "Selected public text" in prompts[0][0]["prompt"] and "Never share" not in str(prompts)
-
-
-def test_recognizer_dies_with_worker_and_stale_recording_is_removed(monkeypatch, tmp_path):
-    import subprocess
-    import sys
-    import time
-    import hashlib
-    from server.db import connection
-
-    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
-    executable = tmp_path / "recognizer"
-    executable.write_text("#!/bin/sh\necho $$ > child.pid\nexec /bin/sleep 60\n")
-    executable.chmod(0o700)
-    monkeypatch.setenv("LUMEN_WHISPER_BIN", str(executable))
-    speech.model_path().parent.mkdir(parents=True)
-    speech.model_path().write_bytes(b"model")
-    monkeypatch.setattr(speech, "MODEL_SIZE", 5)
-    monkeypatch.setattr(speech, "MODEL_HASH", hashlib.sha256(b"model").hexdigest())
-    a, u = account()
-    file = a.post(
-        "/api/files",
-        data={},
-        files={"file": ("test.wav", wav(), "audio/wav")},
-    ).json()
-    from fastapi.encoders import jsonable_encoder
-    from server import media
-    # The worker contract needs the tiny patched model; the in-process producer skips native readiness.
-    task = jsonable_encoder(media.transcribe(media.Transcription(file_id=file["id"], idempotency_key=str(uuid4())), u))
-    code = "import sys,hashlib; from server import speech,task_execution; speech.MODEL_SIZE=5; speech.MODEL_HASH=hashlib.sha256(b'model').hexdigest(); task_execution.execute(sys.argv[1])"
-    parent = subprocess.Popen(
-        [sys.executable, "-c", code, task["id"]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-    )
-    child = None
-    try:
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            markers = list((tmp_path / "speech-jobs").glob("*/child.pid"))
-            if markers:
-                child = int(markers[0].read_text())
-                break
-            time.sleep(0.05)
-        assert child, "Recognizer did not start"
-        parent.kill()
-        parent.wait(timeout=5)
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            stat = Path("/proc") / str(child) / "stat"
-            try:
-                if stat.read_text().split()[2] == "Z":
-                    break
-            except FileNotFoundError:
-                break
-            time.sleep(0.05)
-        else:
-            raise AssertionError("Orphan recognizer survived worker")
-        with connection() as db:
-            db.execute("UPDATE tasks SET lease_until=now()-interval '1 second' WHERE id=%s", (task["id"],))
-            native_worker.recover_expired(db)
-        assert not list((tmp_path / "speech-jobs").iterdir())
-        assert a.get("/api/tasks/" + task["id"]).json()["state"] == "interrupted"
-    finally:
-        if parent.poll() is None:
-            parent.kill()
-            parent.wait(timeout=5)
 
 
 def test_deleted_media_source_never_reaches_model(monkeypatch, tmp_path):

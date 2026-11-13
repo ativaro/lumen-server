@@ -64,6 +64,8 @@ struct Body {
     waiting: AtomicBool,
     /// The guard of the view an observation run evaluates.
     observed: Mutex<Option<String>>,
+    /// The audio of a rendering; it becomes the task's result file.
+    audio: Mutex<Option<Vec<u8>>>,
 }
 
 async fn guard(
@@ -420,6 +422,17 @@ impl Body {
                     }
                 ))
             }
+            "transcription" => {
+                crate::taskexec_audio::transcribe(&self.db, &task, self.actor, &self.owner, &**self)
+                    .await
+            }
+            "speech" => {
+                let audio = crate::taskexec_audio::render(&self.db, &task, &**self).await?;
+                if let Ok(mut kept) = self.audio.lock() {
+                    *kept = Some(audio);
+                }
+                Ok("Vertonung abgeschlossen. Die Audiodatei ist bereit.".to_owned())
+            }
             "household_check" => {
                 let mut tx = self.actor().await?;
                 let evaluation = crate::taskexec_routine::household(&mut tx, &task, &self.owner)
@@ -750,7 +763,12 @@ impl Body {
             sqlx::query("SAVEPOINT task_artifact")
                 .execute(tx.connection())
                 .await?;
-            match artifact(&self.db, &mut tx, &task, result).await {
+            let audio = self.audio.lock().ok().and_then(|mut kept| kept.take());
+            let stored = match &audio {
+                Some(audio) => artifact(&self.db, &mut tx, &task, audio, true).await,
+                None => artifact(&self.db, &mut tx, &task, result.as_bytes(), false).await,
+            };
+            match stored {
                 Ok(id) => {
                     sqlx::query("UPDATE tasks SET artifact_id=$1 WHERE id=$2")
                         .bind(id)
@@ -762,6 +780,7 @@ impl Body {
                 Err(error)
                     if task["kind"] == "assistant"
                         && routine.is_none()
+                        && audio.is_none()
                         && matches!(
                             error.0,
                             StatusCode::SERVICE_UNAVAILABLE | StatusCode::INSUFFICIENT_STORAGE
@@ -970,7 +989,8 @@ async fn artifact(
     db: &Database,
     tx: &mut RequestTransaction,
     task: &Value,
-    result: &str,
+    result: &[u8],
+    audio: bool,
 ) -> Result<Uuid, ApiError> {
     use sha2::{Digest, Sha256};
     let id = uuid(&task["id"])?;
@@ -991,7 +1011,7 @@ async fn artifact(
     .fetch_optional(tx.connection())
     .await?;
     if let Some((purpose, owner, author, family, sha)) = previous {
-        let digest: String = Sha256::digest(result.as_bytes())
+        let digest: String = Sha256::digest(result)
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
@@ -1006,7 +1026,7 @@ async fn artifact(
             Err(crate::file_storage::DAMAGED)
         };
     }
-    crate::photo_publish::text_result(db, tx, task, result).await
+    crate::photo_publish::result_file(db, tx, task, result, audio).await
 }
 
 async fn stored(db: &Database, id: Uuid) -> Result<Option<Value>, ApiError> {
@@ -1028,12 +1048,15 @@ fn native(task: &Value) -> bool {
                 | "household_check"
                 | "radio_script"
                 | "meeting_summary"
+                | "transcription"
+                | "speech"
         )
     ) && task["target"] == "server"
         // Project runs and saved flow plans of a routine keep the bridged body.
         && (task["routine_id"].is_null()
             || task["project_run"] == false && task["routine_plan"] == false)
-        && task["media_file"].is_null()
+        // Apart from a recording to transcribe, media work keeps the bridged body.
+        && (task["media_file"].is_null() || task["kind"] == "transcription")
         && task["coding"] == false
         // A stored routine run keeps the bridged body; reruns and automation steps are fenced
         // by the task guard (`task_control::bound`).
@@ -1166,6 +1189,7 @@ pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<
         evaluation: Mutex::default(),
         waiting: AtomicBool::new(false),
         observed: Mutex::default(),
+        audio: Mutex::default(),
     });
     let ran = async {
         body.check().await?;

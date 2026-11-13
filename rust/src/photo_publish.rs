@@ -387,6 +387,18 @@ async fn artifact(
     result: &str,
     root: &OwnedFd,
 ) -> Result<Uuid, ApiError> {
+    content(db, tx, task, result.as_bytes(), false, root).await
+}
+
+/// The task's one result file: its report, or the audio of a rendering.
+async fn content(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    task: &Value,
+    result: &[u8],
+    audio: bool,
+    root: &OwnedFd,
+) -> Result<Uuid, ApiError> {
     let task_id = Uuid::parse_str(task["id"].as_str().ok_or(DAMAGED)?).map_err(|_| DAMAGED)?;
     let generation = task["generation"].as_i64().ok_or(DAMAGED)?;
     let suffix = if generation > 1 {
@@ -399,7 +411,7 @@ async fn artifact(
         format!("lumen-result:{task_id}{suffix}").as_bytes(),
     );
     let owner = owner(task)?;
-    if result.len() > 2 * 1024 * 1024 {
+    if result.len() > if audio { 64 } else { 2 } * 1024 * 1024 {
         return Err(DAMAGED);
     }
     let fd = openat(
@@ -412,13 +424,13 @@ async fn artifact(
     rustix::fs::unlinkat(root, "result.md", rustix::fs::AtFlags::empty())
         .map_err(|e| crate::file_write::io_error(e.into()))?;
     let mut file = File::from(fd);
-    file.write_all(result.as_bytes())
+    file.write_all(result)
         .map_err(crate::file_write::io_error)?;
     file.rewind().map_err(|_| DAMAGED)?;
     let out = Output {
         file,
         size: result.len() as i64,
-        sha: Sha256::digest(result.as_bytes())
+        sha: Sha256::digest(result)
             .iter()
             .map(|v| format!("{v:02x}"))
             .collect(),
@@ -428,14 +440,16 @@ async fn artifact(
     let target = tx.app_data_target().await?;
     store(db, tx, &target, id, &out.file, true).await?;
     let name = format!(
-        "Lumen-Bericht-{task_id}{}.md",
+        "Lumen-{}-{task_id}{}.{}",
+        if audio { "Audio" } else { "Bericht" },
         if generation > 1 {
             format!("-g{generation}")
         } else {
             String::new()
-        }
+        },
+        if audio { "wav" } else { "md" }
     );
-    sqlx::query("INSERT INTO files(id,data_owner,author_id,name,mime,size,sha256,family,storage_target,purpose) VALUES($1,$2::text::lumen_data_owner,$3,$4,'text/markdown',$5,$6,$1,$7,'task_result')").bind(id).bind(owner.sql()).bind(tx.session.id).bind(name).bind(out.size).bind(out.sha).bind(&target).execute(tx.connection()).await?;
+    sqlx::query("INSERT INTO files(id,data_owner,author_id,name,mime,size,sha256,family,storage_target,purpose) VALUES($1,$2::text::lumen_data_owner,$3,$4,$8,$5,$6,$1,$7,'task_result')").bind(id).bind(owner.sql()).bind(tx.session.id).bind(name).bind(out.size).bind(out.sha).bind(&target).bind(if audio { "audio/wav" } else { "text/markdown" }).execute(tx.connection()).await?;
     tx.retire_photo_marker(&target, id, id).await?;
     Ok(id)
 }
@@ -445,6 +459,16 @@ pub(crate) async fn text_result(
     task: &Value,
     result: &str,
 ) -> Result<Uuid, ApiError> {
+    result_file(db, tx, task, result.as_bytes(), false).await
+}
+
+pub(crate) async fn result_file(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    task: &Value,
+    result: &[u8],
+    audio: bool,
+) -> Result<Uuid, ApiError> {
     let directory = tempfile::tempdir().map_err(crate::file_write::io_error)?;
     let root = open(
         directory.path(),
@@ -452,7 +476,7 @@ pub(crate) async fn text_result(
         Mode::empty(),
     )
     .map_err(|e| crate::file_write::io_error(e.into()))?;
-    artifact(db, tx, task, result, &root).await
+    content(db, tx, task, result, audio, &root).await
 }
 
 fn cleanup_input(input: &Input, root: &OwnedFd) -> Result<(), ApiError> {

@@ -1,0 +1,705 @@
+//! taskexec: local speech recognition and synthesis of a task. The pinned engines run as
+//! isolated children without network behind the shared Landlock/seccomp launcher
+//! (`server/speech_exec.py`, `server/voice_exec.py`: launcher only, no domain logic). This
+//! body owns everything around them: consent, the one-at-a-time slot, private scratch,
+//! format limits, deadlines and the result.
+use crate::{
+    access::Database,
+    file_upload::Owner,
+    media_catalog,
+    taskexec_engine::{Failure, Guard},
+};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+
+fn shown(text: &str) -> Failure {
+    Failure::Shown(text.to_owned())
+}
+fn other<E>(_: E) -> Failure {
+    Failure::Other
+}
+
+/// A private job directory that disappears with the run.
+struct Scratch(PathBuf);
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn scratch(kind: &str, task: Uuid) -> Result<Scratch, Failure> {
+    use std::os::unix::fs::DirBuilderExt;
+    let root = std::path::absolute(media_catalog::jobs(kind)).map_err(other)?;
+    let mut private = std::fs::DirBuilder::new();
+    private.mode(0o700);
+    if !root.is_dir() {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&root)
+            .map_err(other)?;
+    }
+    let path = root.join(format!("{task}-{}", Uuid::new_v4().simple()));
+    private.create(&path).map_err(other)?;
+    Ok(Scratch(path))
+}
+
+/// Scratch a crashed run left behind; the clock already committed the task's recovery.
+pub(crate) fn cleanup(kind: &str, task: Uuid) {
+    let Ok(entries) = std::fs::read_dir(media_catalog::jobs(kind)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let owned = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(&format!("{task}-")));
+        if owned && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+fn digest(path: &Path) -> Result<String, Failure> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).map_err(other)?;
+    let mut hash = Sha256::new();
+    let mut buffer = vec![0; 1024 * 1024];
+    loop {
+        let read = file.read(&mut buffer).map_err(other)?;
+        if read == 0 {
+            break;
+        }
+        hash.update(&buffer[..read]);
+    }
+    Ok(hash
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+/// Uncompressed PCM as the engines read and write it.
+struct Wav {
+    channels: u16,
+    width: u16,
+    rate: u32,
+    frames: u64,
+    /// The sample bytes actually present; shorter than `frames` for a cut-off file.
+    data: Vec<u8>,
+}
+
+fn wav(raw: &[u8]) -> Option<Wav> {
+    if raw.get(..4)? != b"RIFF" || raw.get(8..12)? != b"WAVE" {
+        return None;
+    }
+    let mut at = 12;
+    let mut format = None;
+    while let (Some(id), Some(size)) = (raw.get(at..at + 4), raw.get(at + 4..at + 8)) {
+        let size = u32::from_le_bytes(size.try_into().ok()?) as usize;
+        let body = at + 8;
+        match id {
+            b"fmt " => {
+                let fmt = raw.get(body..body + size.min(40))?;
+                let word = |i: usize| Some(u16::from_le_bytes(fmt.get(i..i + 2)?.try_into().ok()?));
+                let tag = word(0)?;
+                // Plain PCM, or the extensible form declaring PCM.
+                if !(tag == 1 || tag == 0xFFFE && word(24)? == 1) {
+                    return None;
+                }
+                let width = word(14)?.div_ceil(8);
+                let rate = u32::from_le_bytes(fmt.get(4..8)?.try_into().ok()?);
+                if word(2)? == 0 || width == 0 {
+                    return None;
+                }
+                format = Some((word(2)?, width, rate));
+            }
+            b"data" => {
+                let (channels, width, rate) = format?;
+                let end = body.saturating_add(size).min(raw.len());
+                return Some(Wav {
+                    channels,
+                    width,
+                    rate,
+                    frames: (size / (channels as usize * width as usize)) as u64,
+                    data: raw.get(body..end)?.to_vec(),
+                });
+            }
+            _ => {}
+        }
+        at = body.checked_add(size + size % 2)?;
+    }
+    None
+}
+
+/// Run one isolated engine child to its end under the task's live consent.
+async fn engine(
+    module: &str,
+    arguments: &[&std::ffi::OsStr],
+    directory: &Path,
+    log: Stdio,
+    guard: &impl Guard,
+    deadline: impl Fn() -> Option<&'static str>,
+    failed: &'static str,
+) -> Result<(), Failure> {
+    let python = std::env::var_os("LUMEN_EXECUTOR_PYTHON").unwrap_or_else(|| "python".into());
+    let mut child = tokio::process::Command::new(python)
+        .args(["-m", module])
+        .args(arguments)
+        .arg(std::process::id().to_string())
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("LANG", "C.UTF-8")
+        .env("HOME", directory)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(log)
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(other)?;
+    let status = loop {
+        if let Ok(status) = tokio::time::timeout(Duration::from_millis(500), child.wait()).await {
+            break status.map_err(other)?;
+        }
+        // Withdrawn consent or an overrun deadline ends the child with this scope.
+        guard.check().await?;
+        if let Some(text) = deadline() {
+            return Err(shown(text));
+        }
+    };
+    if status.success() {
+        Ok(())
+    } else {
+        Err(shown(failed))
+    }
+}
+
+/// The selected recording must still be this owner's readable WAV.
+async fn recording(
+    db: &Database,
+    actor: Uuid,
+    owner: &Owner,
+    file: Uuid,
+) -> Result<(crate::file_storage::Location, Value), Failure> {
+    let mut tx = db.mcp_actor(actor).await?;
+    let (row, _) = crate::file_read::file(&mut tx, file, None, db.origin())
+        .await
+        .map_err(other)?;
+    let wav = matches!(
+        row["mime"].as_str(),
+        Some("audio/wav" | "audio/x-wav" | "audio/wave")
+    );
+    if crate::photo_publish::owner(&row).map_err(other)?.sql() != owner.sql()
+        || !wav
+        || row["size"]
+            .as_u64()
+            .is_none_or(|size| size > 32 * 1024 * 1024)
+    {
+        return Err(Failure::Other);
+    }
+    let location = tx.file_storage(file).await?;
+    tx.commit().await?;
+    Ok((location, row))
+}
+
+struct Consent<'a, G> {
+    db: &'a Database,
+    actor: Uuid,
+    owner: &'a Owner,
+    file: Uuid,
+    guard: &'a G,
+}
+impl<G: Guard> Guard for Consent<'_, G> {
+    async fn check(&self) -> Result<(), Failure> {
+        self.guard.check().await?;
+        recording(self.db, self.actor, self.owner, self.file)
+            .await
+            .map(|_| ())
+    }
+    async fn progress(&self, text: &str) -> Result<(), Failure> {
+        self.guard.progress(text).await
+    }
+}
+
+/// The timestamped transcript of the task's recording.
+pub(crate) async fn transcribe(
+    db: &Database,
+    task: &Value,
+    actor: Uuid,
+    owner: &Owner,
+    guard: &impl Guard,
+) -> Result<String, Failure> {
+    let id: Uuid = task["id"]
+        .as_str()
+        .and_then(|v| v.parse().ok())
+        .ok_or(Failure::Other)?;
+    let file: Uuid = task["media_file"]
+        .as_str()
+        .and_then(|v| v.parse().ok())
+        .ok_or(Failure::Other)?;
+    let consent = Consent {
+        db,
+        actor,
+        owner,
+        file,
+        guard,
+    };
+    consent.check().await?;
+    // one CPU recognition per server; add dedicated workers when demand warrants it.
+    let mut slot = db.worker_transaction().await?;
+    let free: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(86249004)")
+        .fetch_one(&mut *slot)
+        .await?;
+    if !free {
+        return Err(Failure::Other);
+    }
+    let directory = scratch("speech-jobs", id)?;
+    let (location, row) = recording(db, actor, owner, file).await?;
+    let stored = crate::file_storage::Object::open(location, false)
+        .await
+        .map_err(other)?;
+    let output = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(directory.0.join("audio.wav"))
+        .map_err(other)?;
+    // The private copy is exactly the stored recording: size and digest are verified.
+    crate::file_copy::verified(stored, &row, Some(output), false)
+        .await
+        .map_err(other)?;
+    let text = recognize(
+        &directory.0,
+        task["speech_language"].as_str().unwrap_or("auto"),
+        &consent,
+    )
+    .await?;
+    drop(slot);
+    Ok(if text.is_empty() {
+        "Keine Sprache erkannt.".to_owned()
+    } else {
+        text
+    })
+}
+
+async fn recognize(
+    directory: &Path,
+    language: &str,
+    guard: &impl Guard,
+) -> Result<String, Failure> {
+    const LIMIT: u64 = 900;
+    if !media_catalog::speech_ready() {
+        return Err(shown(
+            "Die lokale Spracherkennung ist noch nicht eingerichtet.",
+        ));
+    }
+    let (binary, model, expected) = media_catalog::speech();
+    let model = std::path::absolute(model).map_err(other)?;
+    let pinned = model.clone();
+    let actual = tokio::task::spawn_blocking(move || digest(&pinned))
+        .await
+        .map_err(other)??;
+    if actual != expected {
+        return Err(shown(
+            "Das Sprachmodell ist beschädigt. Bitte erneut einrichten.",
+        ));
+    }
+    let raw = tokio::fs::read(directory.join("audio.wav"))
+        .await
+        .map_err(other)?;
+    let audio = wav(&raw).ok_or(Failure::Other)?;
+    if (audio.channels, audio.width, audio.rate) != (1, 2, 16000)
+        || !(1..=16000 * LIMIT).contains(&audio.frames)
+    {
+        return Err(shown(
+            "Spracherkennung benötigt Mono-WAV, 16 kHz, 16 Bit und höchstens 15 Minuten.",
+        ));
+    }
+    if audio.data.len() as u64 != audio.frames * 2 {
+        return Err(shown("Die Audioaufnahme ist unvollständig."));
+    }
+    guard.check().await?;
+    if audio.data.iter().all(|byte| *byte == 0) {
+        // Digital silence never reaches a model that could invent speech.
+        return Ok(String::new());
+    }
+    guard
+        .progress("Sprache wird auf deinem Server erkannt …")
+        .await?;
+    let started = Instant::now();
+    engine(
+        "server.speech_exec",
+        &[
+            directory.as_os_str(),
+            binary.as_os_str(),
+            model.as_os_str(),
+            language.as_ref(),
+        ],
+        directory,
+        Stdio::null(),
+        guard,
+        || {
+            (started.elapsed() > Duration::from_secs(LIMIT))
+                .then_some("Die Spracherkennung hat das Zeitlimit erreicht.")
+        },
+        "Die lokale Spracherkennung ist fehlgeschlagen. Prüfe Aufnahme und Serverspeicher.",
+    )
+    .await?;
+    let output = directory.join("transcript.json");
+    if !output
+        .metadata()
+        .is_ok_and(|meta| meta.is_file() && meta.len() <= 4 * 1024 * 1024)
+    {
+        return Err(shown("Kein gültiges Transkript erzeugt."));
+    }
+    let data: Value =
+        serde_json::from_slice(&tokio::fs::read(output).await.map_err(other)?).map_err(other)?;
+    let result = transcript(&data, LIMIT, true).ok_or(Failure::Other)?;
+    if result.chars().count() > 200000 {
+        return Err(shown("Das Transkript ist zu lang."));
+    }
+    guard.check().await?;
+    Ok(result)
+}
+
+/// Ordered, bounded segments as text; anything else is no transcript.
+fn transcript(data: &Value, seconds: u64, timestamps: bool) -> Option<String> {
+    let none = vec![];
+    let segments = match data.as_object()?.get("transcription") {
+        None => &none,
+        Some(segments) => segments.as_array()?,
+    };
+    if segments.len() > 10000 {
+        return None;
+    }
+    let mut lines = Vec::with_capacity(segments.len());
+    let mut previous = 0;
+    for segment in segments {
+        let offset = |key: &str| segment["offsets"][key].as_u64();
+        let (start, end) = (offset("from")?, offset("to")?);
+        if !(previous <= start && start <= end && end <= seconds * 1000) {
+            return None;
+        }
+        let text = segment["text"].as_str()?.trim();
+        lines.push(if timestamps {
+            format!("[{:02}:{:02}] {text}", start / 60000, start / 1000 % 60)
+        } else {
+            text.to_owned()
+        });
+        previous = end;
+    }
+    Some(lines.join("\n\n"))
+}
+
+/// `textwrap.wrap(text, 100, break_long_words=True, break_on_hyphens=False)`: small fixed
+/// chunks bound the vocoder's memory.
+fn chunks(text: &str) -> Vec<String> {
+    const WIDTH: usize = 100;
+    // Tabs expand to their column, then every ASCII whitespace is one space.
+    let mut flat = String::with_capacity(text.len());
+    let mut column = 0;
+    for letter in text.chars() {
+        match letter {
+            '\t' => {
+                let pad = 8 - column % 8;
+                flat.extend(std::iter::repeat_n(' ', pad));
+                column += pad;
+            }
+            '\n' | '\r' => {
+                flat.push(' ');
+                column = 0;
+            }
+            '\x0b' | '\x0c' | ' ' => {
+                flat.push(' ');
+                column += 1;
+            }
+            other => {
+                flat.push(other);
+                column += 1;
+            }
+        }
+    }
+    // Alternating runs of spaces and of everything else.
+    let mut pieces: Vec<Vec<char>> = vec![];
+    for letter in flat.chars() {
+        match pieces.last_mut() {
+            Some(piece) if (piece[0] == ' ') == (letter == ' ') => piece.push(letter),
+            _ => pieces.push(vec![letter]),
+        }
+    }
+    let blank = |piece: &Vec<char>| {
+        piece
+            .iter()
+            .all(|c| c.is_whitespace() || ('\x1c'..='\x1f').contains(c))
+    };
+    pieces.reverse();
+    let mut lines = vec![];
+    while !pieces.is_empty() {
+        let mut line: Vec<Vec<char>> = vec![];
+        let mut length = 0;
+        if !lines.is_empty() && pieces.last().is_some_and(blank) {
+            pieces.pop();
+        }
+        while let Some(piece) = pieces.last() {
+            if length + piece.len() > WIDTH {
+                break;
+            }
+            length += piece.len();
+            line.push(pieces.pop().unwrap_or_default());
+        }
+        if let Some(piece) = pieces.last_mut().filter(|piece| piece.len() > WIDTH) {
+            let rest = piece.split_off((WIDTH - length).max(1));
+            line.push(std::mem::replace(piece, rest));
+        }
+        if line.last().is_some_and(blank) {
+            line.pop();
+        }
+        if !line.is_empty() {
+            lines.push(line.into_iter().flatten().collect());
+        }
+    }
+    lines
+}
+
+/// The spoken text as one mono 24 kHz WAV.
+pub(crate) async fn render(
+    db: &Database,
+    task: &Value,
+    guard: &impl Guard,
+) -> Result<Vec<u8>, Failure> {
+    const LIMIT: usize = 64 * 1024 * 1024;
+    if !media_catalog::voice_ready() {
+        return Err(shown("Die lokale Sprachausgabe ist noch nicht bereit."));
+    }
+    let id: Uuid = task["id"]
+        .as_str()
+        .and_then(|v| v.parse().ok())
+        .ok_or(Failure::Other)?;
+    let language = task["speech_language"].as_str().unwrap_or("");
+    let prompt = task["prompt"].as_str().unwrap_or("");
+    if !media_catalog::language(language)
+        || prompt.trim().is_empty()
+        || prompt.chars().count() > 18000
+    {
+        return Err(shown("Text oder Sprache ist für die Vertonung ungültig."));
+    }
+    if let Ok(limit) = std::fs::read_to_string("/sys/fs/cgroup/memory.max")
+        && limit.trim() != "max"
+        && limit.trim().parse::<u64>().map_err(other)? < 6 * 1024 * 1024 * 1024
+    {
+        return Err(shown(
+            "Die Sprachausgabe benötigt ein Worker-Speicherlimit von mindestens 6 GB.",
+        ));
+    }
+    let (binary, models) = media_catalog::voice();
+    let mut paths = vec![];
+    for (path, expected) in models {
+        let path = std::path::absolute(path).map_err(other)?;
+        let pinned = path.clone();
+        let actual = tokio::task::spawn_blocking(move || digest(&pinned))
+            .await
+            .map_err(other)??;
+        if actual != expected {
+            return Err(shown(
+                "Das Sprachmodell ist beschädigt. Bitte erneut einrichten.",
+            ));
+        }
+        paths.push(path);
+    }
+    let mut slot = db.worker_transaction().await?;
+    let free: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(86249006)")
+        .fetch_one(&mut *slot)
+        .await?;
+    if !free {
+        return Err(shown(
+            "Eine Vertonung läuft bereits. Bitte danach erneut starten.",
+        ));
+    }
+    let directory = scratch("voice-jobs", id)?;
+    let started = Instant::now();
+    let parts = chunks(prompt);
+    let mut samples: Vec<u8> = vec![];
+    for (index, part) in parts.iter().enumerate() {
+        guard.check().await?;
+        guard
+            .progress(&format!("Vertonung · {}/{}", index + 1, parts.len()))
+            .await?;
+        tokio::fs::write(directory.0.join("text.txt"), part)
+            .await
+            .map_err(other)?;
+        let log = std::fs::File::create(directory.0.join("engine.log")).map_err(other)?;
+        let chunk = Instant::now();
+        let mut arguments = vec![directory.0.as_os_str(), binary.as_os_str()];
+        arguments.extend(paths.iter().map(|path| path.as_os_str()));
+        arguments.push(language.as_ref());
+        engine(
+            "server.voice_exec",
+            &arguments,
+            &directory.0,
+            log.into(),
+            guard,
+            || {
+                (chunk.elapsed() > Duration::from_secs(120)
+                    || started.elapsed() > Duration::from_secs(1800))
+                .then_some("Die Vertonung hat das Zeitlimit erreicht.")
+            },
+            "Die lokale Vertonung ist fehlgeschlagen. Prüfe den Serverspeicher.",
+        )
+        .await?;
+        // The engine reports success even at its generation cap; a cut-off part is no result.
+        let log = tokio::fs::read(directory.0.join("engine.log"))
+            .await
+            .map_err(other)?;
+        if generated(&String::from_utf8_lossy(&log)).is_none_or(|frames| frames >= 256) {
+            return Err(shown(
+                "Die Stimme konnte einen Abschnitt nicht vollständig lesen. Bitte den Text kürzen.",
+            ));
+        }
+        let raw = tokio::fs::read(directory.0.join("audio.wav"))
+            .await
+            .map_err(other)?;
+        let audio = wav(&raw).ok_or(Failure::Other)?;
+        if (audio.channels, audio.width, audio.rate) != (1, 2, 24000) {
+            return Err(shown("Ungültiges Audioergebnis."));
+        }
+        if !(1..=24000 * 21).contains(&audio.frames) {
+            return Err(shown("Ungültige Audiolänge."));
+        }
+        let written = if samples.is_empty() {
+            0
+        } else {
+            44 + samples.len()
+        };
+        if audio.data.len() as u64 != audio.frames * 2 || written + audio.data.len() > LIMIT {
+            return Err(shown(
+                "Das Audioergebnis überschreitet die sichere Dateigröße.",
+            ));
+        }
+        samples.extend(audio.data);
+    }
+    guard.check().await?;
+    drop(slot);
+    Ok(pcm(&samples, 24000))
+}
+
+/// The first `generated N frames` the engine logged.
+fn generated(log: &str) -> Option<u64> {
+    log.match_indices("generated ").find_map(|(at, marker)| {
+        let rest = &log[at + marker.len()..];
+        let digits = rest.find(|c: char| !c.is_ascii_digit())?;
+        rest[digits..]
+            .starts_with(" frames")
+            .then(|| rest[..digits].parse().ok())
+            .flatten()
+    })
+}
+
+/// Mono 16-bit PCM in its canonical 44-byte frame.
+fn pcm(samples: &[u8], rate: u32) -> Vec<u8> {
+    let mut out = Vec::with_capacity(44 + samples.len());
+    out.extend(b"RIFF");
+    out.extend((36 + samples.len() as u32).to_le_bytes());
+    out.extend(b"WAVEfmt ");
+    out.extend(16u32.to_le_bytes());
+    out.extend(1u16.to_le_bytes());
+    out.extend(1u16.to_le_bytes());
+    out.extend(rate.to_le_bytes());
+    out.extend((rate * 2).to_le_bytes());
+    out.extend(2u16.to_le_bytes());
+    out.extend(16u16.to_le_bytes());
+    out.extend(b"data");
+    out.extend((samples.len() as u32).to_le_bytes());
+    out.extend(samples);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn wav_round_trip_and_rejections() {
+        let audio = wav(&pcm(&[1, 0, 2, 0], 16000)).unwrap();
+        assert_eq!(
+            (
+                audio.channels,
+                audio.width,
+                audio.rate,
+                audio.frames,
+                audio.data
+            ),
+            (1, 2, 16000, 2, vec![1, 0, 2, 0])
+        );
+        // A cut-off file keeps its declared length and shows fewer samples.
+        let mut cut = pcm(&[1, 0, 2, 0], 16000);
+        cut.truncate(46);
+        let audio = wav(&cut).unwrap();
+        assert_eq!((audio.frames, audio.data.len()), (2, 2));
+        let mut compressed = pcm(&[0, 0], 16000);
+        compressed[20] = 85;
+        assert!(wav(&compressed).is_none());
+        assert!(wav(b"RIFF\0\0\0\0WAVE").is_none() && wav(b"not audio").is_none());
+        // Other chunks before the samples are skipped, odd ones with their padding byte.
+        let mut listed = pcm(&[3, 0], 24000);
+        listed.splice(36..36, *b"LIST\x03\0\0\0abc\0");
+        assert_eq!(wav(&listed).unwrap().data, vec![3, 0]);
+    }
+
+    #[test]
+    fn transcripts_are_ordered_bounded_and_stamped() {
+        let data = json!({"transcription":[
+            {"offsets":{"from":0,"to":1500},"text":" Hallo "},
+            {"offsets":{"from":61000,"to":62000},"text":"Welt"}]});
+        assert_eq!(
+            transcript(&data, 900, true).unwrap(),
+            "[00:00] Hallo\n\n[01:01] Welt"
+        );
+        assert_eq!(transcript(&data, 900, false).unwrap(), "Hallo\n\nWelt");
+        assert_eq!(transcript(&json!({}), 900, true).unwrap(), "");
+        for bad in [
+            json!({"transcription":[{"offsets":{"from":5,"to":4},"text":"x"}]}),
+            json!({"transcription":[{"offsets":{"from":0,"to":900001},"text":"x"}]}),
+            json!({"transcription":[{"offsets":{"from":0.0,"to":1},"text":"x"}]}),
+            json!({"transcription":[{"offsets":{"from":0,"to":1},"text":1}]}),
+            json!({"transcription":{}}),
+            json!([]),
+        ] {
+            assert!(transcript(&bad, 900, true).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn text_is_wrapped_like_textwrap() {
+        assert_eq!(chunks("  Hallo\tWelt \n"), vec!["  Hallo Welt"]);
+        assert_eq!(chunks("a\tb"), vec!["a       b"]);
+        let long = "a".repeat(150);
+        assert_eq!(chunks(&long), vec!["a".repeat(100), "a".repeat(50)]);
+        let words = ["wort"; 30].join(" ");
+        let lines = chunks(&words);
+        assert_eq!(lines, vec![["wort"; 20].join(" "), ["wort"; 10].join(" ")]);
+        assert_eq!(
+            chunks(&format!("kurz {long}")),
+            vec![format!("kurz {}", "a".repeat(95)), "a".repeat(55)]
+        );
+        assert!(chunks(" \n ").is_empty());
+        // Random inputs with tabs, line breaks, long runs and non-ASCII spaces, wrapped by
+        // Python's own textwrap.
+        let cases: Vec<(String, Vec<String>)> =
+            serde_json::from_str(include_str!("taskexec_audio_wrap.json")).unwrap();
+        for (text, expected) in cases {
+            assert_eq!(chunks(&text), expected, "{text:?}");
+        }
+        assert_eq!(
+            generated("x generated 12 frames\ngenerated 256 frames"),
+            Some(12)
+        );
+        assert_eq!(generated("generated frames"), None);
+    }
+}

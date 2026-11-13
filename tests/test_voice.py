@@ -17,65 +17,6 @@ def sample():
     return result.getvalue()
 
 
-def test_voice_task_ownership_replay_artifact_and_boundaries(monkeypatch, tmp_path):
-    a, u = account()
-    b, _ = account()
-    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
-    body = {
-        "text": "Guten Morgen. Files und Vault sind bereit.",
-        "language": "de",
-        "idempotency_key": str(uuid4()),
-    }
-    assert a.post("/api/media/speak", json=body).status_code == 503
-    assert a.post("/api/voice/setup", json={}).status_code == 403
-    monkeypatch.setattr(voice, "ready", lambda: True)
-    monkeypatch.setattr(voice, "resources", lambda: True)
-    assert a.post("/api/media/speak", json={**body, "language": "auto"}).status_code == 422
-    assert a.post("/api/media/speak", json={**body, "text": " "}).status_code == 400
-    created = a.post("/api/media/speak", json=body)
-    assert created.status_code == 200, created.text
-    identity = created.json()["id"]
-    assert a.post("/api/media/speak", json=body).json()["id"] == identity
-    assert a.post("/api/media/speak", json={**body, "language": "en"}).status_code == 409
-    assert (
-        a.post(
-            "/api/tasks",
-            json={
-                "prompt": "text",
-                "kind": "speech",
-                "speech_language": "de",
-                "context_ids": [str(uuid4())],
-                "idempotency_key": str(uuid4()),
-            },
-        ).status_code
-        == 400
-    )
-
-    def render(task, check, progress):
-        check()
-        assert task["prompt"] == body["text"] and task["speech_language"] == "de"
-        return sample()
-
-    monkeypatch.setattr(voice, "render", render)
-    monkeypatch.setattr(task_execution, "respond", lambda *a: pytest.fail("TTS sent text to an LLM"))
-    task_execution.execute(identity)
-    task = a.get("/api/tasks/" + identity).json()
-    assert task["state"] == "completed", task["error"]
-    artifact = task["artifact_id"]
-    assert a.get("/api/files/" + artifact + "/content").content == sample()
-    assert b.get("/api/files/" + artifact + "/content").status_code == 404
-    assert a.get("/api/files").json() == []
-    files = a.get("/api/media/library").json()
-    assert len(files) == 1 and files[0]["mime"] == "audio/wav" and files[0]["name"].endswith(".wav")
-    task_execution.execute(identity)
-    assert len(a.get("/api/media/library").json()) == 1
-    assert a.get("/api/files/" + artifact).json()["purpose"] == "task_result"
-    for text in ["日" * 225, "Hello " * 50, "Ein längerer Text. Noch ein Satz."]:
-        pieces = voice.chunks(text)
-        assert all(0 < len(part) <= 100 for part in pieces)
-        assert "".join("".join(pieces).split()) == "".join(text.split())
-
-
 @pytest.mark.skipif(
     not os.getenv("LUMEN_LIVE_VOICE_FIXTURE"), reason="Explicit pinned public TTS fixture required"
 )

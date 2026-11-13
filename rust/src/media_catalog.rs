@@ -16,6 +16,7 @@ struct Speech {
     version: String,
     filename: String,
     model_size: u64,
+    model_hash: String,
 }
 #[derive(Deserialize)]
 struct Voice {
@@ -24,6 +25,14 @@ struct Voice {
     languages: Vec<String>,
 }
 static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
+    // Debug builds only: tests pin tiny synthetic models instead of the real weights.
+    #[cfg(debug_assertions)]
+    if let Some(catalog) = std::env::var_os("LUMEN_TEST_MEDIA_MODELS")
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+    {
+        return catalog;
+    }
     serde_json::from_str(include_str!("../../server/media_models.json"))
         .expect("checked built-in media catalog")
 });
@@ -38,12 +47,39 @@ fn file(path: &Path, size: u64) -> bool {
     path.metadata()
         .is_ok_and(|m| m.is_file() && m.len() == size)
 }
-fn binary(variable: &str, default: &str) -> bool {
+fn program(variable: &str, default: &str) -> PathBuf {
     std::env::var_os(variable)
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(default))
-        .is_file()
 }
+fn binary(variable: &str, default: &str) -> bool {
+    program(variable, default).is_file()
+}
+/// The scratch root of running recognitions or renderings, next to the model folders.
+pub(crate) fn jobs(directory: &str) -> PathBuf {
+    root(directory)
+}
+/// The pinned recognizer: program, model and the model's expected digest.
+pub(crate) fn speech() -> (PathBuf, PathBuf, &'static str) {
+    (
+        program("LUMEN_WHISPER_BIN", "/usr/local/bin/whisper-cli"),
+        root("speech-models").join(&CATALOG.speech.filename),
+        &CATALOG.speech.model_hash,
+    )
+}
+/// The pinned voice: program and each model file with its expected digest.
+pub(crate) fn voice() -> (PathBuf, Vec<(PathBuf, &'static str)>) {
+    (
+        program("LUMEN_TTS_BIN", "/usr/local/bin/llama-tts"),
+        CATALOG
+            .voice
+            .models
+            .iter()
+            .map(|(name, _, hash)| (root("voice-models").join(name), hash.as_str()))
+            .collect(),
+    )
+}
+
 pub(crate) fn speech_ready() -> bool {
     binary("LUMEN_WHISPER_BIN", "/usr/local/bin/whisper-cli")
         && file(

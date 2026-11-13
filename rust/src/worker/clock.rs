@@ -520,6 +520,14 @@ pub(crate) async fn photo_tick(db: &Database) -> Result<bool, ApiError> {
 }
 
 async fn cleanup(shared: &Shared, rows: Vec<(Uuid, String)>) {
+    // r24: recognitions and renderings keep their scratch with the native body.
+    for (id, kind) in &rows {
+        match kind.as_str() {
+            "transcription" => crate::taskexec_audio::cleanup("speech-jobs", *id),
+            "speech" => crate::taskexec_audio::cleanup("voice-jobs", *id),
+            _ => {}
+        }
+    }
     if !rows.is_empty() {
         let tasks: Vec<Value> = rows
             .iter()

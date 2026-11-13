@@ -328,6 +328,7 @@ mod device_management;
 mod inbox_tools;
 mod media_tools; // r24: Audio Studio tools of the assistant
 mod ops_tools;
+mod taskexec_audio; // r24: local speech recognition and synthesis of a task
 mod taskexec_device; // r24: phone grants of a running task
 mod taskexec_routine; // r24: findings and notices of a routine run
 mod taskexec_service; // r24: model decisions over delegated service operations
