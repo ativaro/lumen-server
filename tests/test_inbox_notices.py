@@ -1,16 +1,9 @@
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
-from server import inbox_notices, mail_transport
+import native_worker
+from server import mail_transport
 from server.db import connection
-from server.inbox_organization import Preferences
 from test_inbox import setup
-
-
-def test_quiet_time_crosses_midnight_without_changing_delivery_categories():
-    pref = Preferences(timezone="Europe/Zurich", quiet_enabled=True, quiet_start="22:00", quiet_end="07:00")
-    now = datetime(2026, 10, 27, 22, 15, tzinfo=timezone.utc)
-    assert inbox_notices.visible_after(pref, now) == datetime(2026, 10, 28, 6, tzinfo=timezone.utc)
-    assert inbox_notices.visible_after(pref, now.replace(hour=12)) == now.replace(hour=12)
 
 
 def test_opt_in_followup_and_calendar_reminder_are_deduplicated(monkeypatch, tmp_path, isolated_database):
@@ -41,7 +34,7 @@ def test_opt_in_followup_and_calendar_reminder_are_deduplicated(monkeypatch, tmp
         ).status_code
         == 200
     )
-    inbox_notices.process(now)
+    native_worker.step("inbox")
     with connection(user["id"]) as db:
         assert db.execute("SELECT count(*) n FROM notifications").fetchone()["n"] == 0
     pref = owner.get("/api/inbox/preferences").json()
@@ -67,13 +60,13 @@ def test_opt_in_followup_and_calendar_reminder_are_deduplicated(monkeypatch, tmp
         reminder_minutes=15,
     )
     assert owner.post("/api/calendar/local/" + cal["id"] + "/events", json=event).status_code == 200
-    inbox_notices.process(now)
+    native_worker.step("inbox")
     with connection(user["id"]) as db:
         rows = db.execute("SELECT * FROM notifications").fetchall()
         assert len(rows) == 2
         assert {r["origin"]["kind"] for r in rows} == {"inbox_message", "calendar_event"}
         assert all(not r["push_pending"] for r in rows)
         db.execute("UPDATE inbox_preferences SET processed_at=NULL")
-    inbox_notices.process(now + timedelta(seconds=10))
+    native_worker.step("inbox")
     with connection(user["id"]) as db:
         assert db.execute("SELECT count(*) n FROM notifications").fetchone()["n"] == 2

@@ -1,7 +1,7 @@
 from test_rust_api import rust_server as rust_server
 from test_inbox_tasks import inbox_target as inbox_target
 from datetime import datetime, timezone
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 from test_auth import account
 from test_inbox import setup
@@ -36,12 +36,11 @@ def test_direct_send_has_real_undo_window_and_restore_keeps_draft(monkeypatch, t
     approved = owner.post(path + '/approve', json={'revision': 1}).json()
     assert approved['state'] == 'queued'
     assert 5 <= (datetime.fromisoformat(approved['scheduled_at']) - datetime.now(timezone.utc)).total_seconds() <= 9
-    from server.inbox_drafts import dispatch
-    from fastapi import HTTPException
-    import pytest
-    with pytest.raises(HTTPException) as error:
-        dispatch(UUID(body['id']), user, approved['revision'])
-    assert error.value.status_code == 409
+    import native_worker
+    from server.db import connection
+    native_worker.step('inbox')
+    with connection(user['id']) as db:
+        assert db.execute('SELECT state FROM mail_drafts WHERE id=%s', (body['id'],)).fetchone()['state'] == 'queued'
     cancelled = owner.post(path + '/cancel', json={'revision': approved['revision']}).json()
     assert cancelled['state'] == 'pending' and cancelled['body'] == body['body']
     trashed = owner.post(path + '/decline', json={'revision': cancelled['revision']}).json()

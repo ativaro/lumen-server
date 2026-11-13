@@ -1,5 +1,5 @@
 from test_rust_api import rust_server as rust_server
-from uuid import UUID, uuid4
+from uuid import uuid4
 from icalendar import Calendar
 from test_auth import account
 from test_inbox import setup
@@ -60,10 +60,12 @@ def test_invitation_prepares_private_reviewable_draft_and_preserves_uid(inbox_ta
     assert queued.status_code==200,queued.text
     assert client.put(path+'/events/'+event['id'],json={**event,'revision':2,'title':'Changed after confirmation'}).status_code==200
     from server.db import connection
-    from server.inbox_drafts import dispatch
+    import native_worker
     with connection(user['id']) as db:
         db.execute("UPDATE mail_drafts SET scheduled_at=now()-interval '1 minute' WHERE id=%s",(update['id'],))
-    held=dispatch(UUID(update['id']),user,queued.json()['revision'])
+    native_worker.step('inbox')
+    with connection(user['id']) as db:
+        held=db.execute('SELECT state,detail FROM mail_drafts WHERE id=%s',(update['id'],)).fetchone()
     assert held['state']=='pending' and 'Einladung' in held['detail']
 
 

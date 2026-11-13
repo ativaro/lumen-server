@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
-from server import inbox_notices
+import native_worker
 from server.db import connection
 from test_auth import account
 from test_rust_mobile_push import run_native
@@ -48,10 +48,10 @@ def rows(user):
         return db.execute("SELECT * FROM notifications ORDER BY id").fetchall()
 
 
-def process(user, now):
+def process(user):
     with connection(user["id"]) as db:
         db.execute("UPDATE inbox_preferences SET processed_at=NULL")
-    inbox_notices.process(now)
+    native_worker.step("inbox")
 
 
 def pending(user, identity):
@@ -64,7 +64,7 @@ def test_calendar_context_and_push_use_calendar_rights_not_project_task_rights(i
     now = datetime.now(timezone.utc)
     event = body(now)
     assert owner.post(path, json=event).status_code == 200
-    process(user, now)
+    process(user)
     notice = rows(user)[0]
     assert owner.get("/api/notifications/" + str(notice["id"]) + "/context").status_code == 200
     assert pending(user, notice["id"]) is not None
@@ -78,7 +78,7 @@ def test_title_change_does_not_duplicate_or_rewake_an_acknowledged_reminder(isol
     now = datetime.now(timezone.utc)
     event = body(now)
     assert owner.post(path, json=event).status_code == 200
-    process(user, now)
+    process(user)
     notice = rows(user)[0]
     assert (
         owner.post(
@@ -93,7 +93,7 @@ def test_title_change_does_not_duplicate_or_rewake_an_acknowledged_reminder(isol
         ).status_code
         == 200
     )
-    process(user, now + timedelta(seconds=20))
+    process(user)
     current = rows(user)
     assert len(current) == 1
     assert current[0]["body"] == "Corrected title" and current[0]["read"] and current[0]["resolved"]
@@ -110,7 +110,7 @@ def test_future_custom_reminder_is_queued_without_becoming_visible_early(isolate
     }
     saved = owner.post(path, json=event)
     assert saved.status_code == 200, saved.text
-    process(user, now)
+    process(user)
     notices = rows(user)
     assert len(notices) == 1
     assert notices[0]["visible_after"] >= now + timedelta(minutes=82)
@@ -123,7 +123,7 @@ def test_changed_time_or_deleted_event_cannot_send_a_stale_push(isolated_databas
     now = datetime.now(timezone.utc)
     event = body(now)
     assert owner.post(path, json=event).status_code == 200
-    process(user, now)
+    process(user)
     original = rows(user)[0]
     assert pending(user, original["id"]) is not None
     changed = {
@@ -136,7 +136,7 @@ def test_changed_time_or_deleted_event_cannot_send_a_stale_push(isolated_databas
     assert pending(user, original["id"]) is None
     assert owner.get("/api/notifications/" + str(original["id"]) + "/context").status_code == 404
     assert owner.get("/api/notifications/feed").json()["items"] == []
-    process(user, now + timedelta(seconds=20))
+    process(user)
     assert len(rows(user)) == 2
     assert owner.delete(path + "/" + event["id"] + "?revision=2").status_code == 200
     assert all(pending(user, notice["id"]) is None for notice in rows(user))
@@ -165,8 +165,9 @@ def test_daily_yearly_and_exception_only_reminders_are_not_skipped(isolated_data
         operation_id=str(uuid4()), revision=1, scope="one", occurrence=parent["start"], event=exception
     )
     assert owner.patch(path + "/" + parent["id"] + "/occurrence", json=request).status_code == 200
-    process(user, now)
-    assert sum(notice["visible_after"] <= now for notice in rows(user)) == 3
+    process(user)
+    processed = datetime.now(timezone.utc)
+    assert sum(notice["visible_after"] <= processed for notice in rows(user)) == 3
 
 
 def test_inactive_reminders_remain_readable_without_rewriting_their_original_state(isolated_database):
@@ -174,7 +175,7 @@ def test_inactive_reminders_remain_readable_without_rewriting_their_original_sta
     now = datetime.now(timezone.utc)
     event = body(now)
     assert owner.post(path, json=event).status_code == 200
-    process(user, now)
+    process(user)
     notice = rows(user)[0]
     with connection(user["id"]) as db:
         db.execute(
@@ -229,7 +230,7 @@ def test_shared_calendar_revocation_stops_the_pending_phone_hint(isolated_databa
     )
     now = datetime.now(timezone.utc)
     assert owner.post(path, json=body(now)).status_code == 200
-    process(user, now)
+    process(user)
     notice = rows(user)[0]
     assert pending(user, notice["id"]) is not None
     current = owner.get(calendar + "/shares").json()[0]

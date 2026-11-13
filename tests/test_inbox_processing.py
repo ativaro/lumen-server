@@ -1,13 +1,12 @@
 from uuid import uuid4
 
-from server import inbox_processing
+import native_worker
 from server.db import connection
 from test_inbox import setup
 from test_rust_api import rust_server as rust_server
 
 
 def test_inbox_job_is_enqueued_transactionally_once(isolated_database):
-    import native_worker
     from test_auth import account
 
     with connection() as db:
@@ -51,7 +50,7 @@ def test_queued_mail_requires_original_device_grant_and_never_sends_after_revoke
         db.execute(
             "UPDATE mail_drafts SET scheduled_at=now()-interval '1 second' WHERE id=%s", (draft["id"],)
         )
-    inbox_processing.process()
+    native_worker.step("inbox")
     with connection(user["id"]) as db:
         row = db.execute("SELECT state,detail FROM mail_drafts WHERE id=%s", (draft["id"],)).fetchone()
         assert row["state"] == "pending" and "Gerätefreigabe" in row["detail"]

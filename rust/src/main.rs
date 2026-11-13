@@ -14,9 +14,6 @@ const USAGE: &str = "Usage: lumen-backend api | worker [--once STEP|--health] | 
 async fn main() -> Result<(), Box<dyn Error>> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let arguments: Vec<_> = env::args().skip(1).collect();
-    if arguments == ["inbox-send"] {
-        return lumen_backend::inbox_send::run().await;
-    }
     if arguments == ["inbox-draft"] {
         return lumen_backend::inbox_draft_tool::run().await;
     }

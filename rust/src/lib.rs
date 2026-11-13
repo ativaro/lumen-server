@@ -304,6 +304,7 @@ mod process_group;
 mod mobile_push;
 pub mod push_background;
 pub mod worker; // worker: native job owner
+mod taskexec_inbox; // taskexec: native lumen.inbox.process body
 mod push_provider;
 
 // assistant-tools

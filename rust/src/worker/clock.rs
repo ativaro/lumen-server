@@ -616,6 +616,11 @@ pub(crate) async fn once(shared: &Shared, step: &str) -> Result<Value, Box<dyn s
             json!({"step": step})
         }
         "devices" => json!({"scheduled": super::devices::tick(db).await.map_err(failed)?}),
+        // taskexec: one `lumen.inbox.process` body run.
+        "inbox" => {
+            crate::taskexec_inbox::process(db).await.map_err(failed)?;
+            json!({"step": step})
+        }
         "photos" => json!({"created": photo_tick(db).await.map_err(failed)?}),
         "storage" => json!({"collected": super::storage::collect(db).await.map_err(failed)?}),
         "reconcile" => json!({"stopped": reconcile(db).await.map_err(failed)?}),

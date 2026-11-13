@@ -471,6 +471,8 @@ pub(crate) struct HeaderScan {
     pub batch_size: usize,
     pub inventory: bool,
     pub criteria: String,
+    /// taskexec: arrivals strictly after this UID, oldest first, so bounded batches never skip mail.
+    pub after: Option<u32>,
 }
 impl HeaderScan {
     pub(crate) fn simple(page: HeaderPage) -> Self {
@@ -480,6 +482,7 @@ impl HeaderScan {
             batch_size: 30,
             inventory: false,
             criteria: String::new(),
+            after: None,
         }
     }
 }
@@ -517,6 +520,9 @@ fn validate_scan(scan: &HeaderScan) -> Result<(), ApiError> {
         || scan.page.search.chars().any(|c| c < ' ')
         || scan.criteria.len() > 4000
         || scan.criteria.contains(['\r', '\n', '\0'])
+        || scan
+            .after
+            .is_some_and(|v| v == u32::MAX || scan.page.before.is_some())
     {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
@@ -552,6 +558,9 @@ async fn scan_page<T: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug>(
         || "ALL".to_owned(),
         |before| format!("UID 1:{}", before - 1),
     );
+    if let Some(after) = scan.after {
+        query.push_str(&format!(" UID {}:*", after + 1));
+    }
     if !page.search.is_empty() {
         query.push_str(&format!(
             " TEXT \"{}\"",
@@ -586,8 +595,14 @@ async fn scan_page<T: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug>(
     let mut ids = found
         .into_iter()
         .filter(|id| page.before.is_none_or(|before| *id < before))
+        // `UID n:*` also matches the highest message when n exceeds it.
+        .filter(|id| scan.after.is_none_or(|after| *id > after))
         .collect::<Vec<_>>();
-    ids.sort_unstable_by(|a, b| b.cmp(a));
+    if scan.after.is_some() {
+        ids.sort_unstable();
+    } else {
+        ids.sort_unstable_by(|a, b| b.cmp(a));
+    }
     let selected = ids
         .iter()
         .take(scan.batch_size)
@@ -688,6 +703,7 @@ pub(crate) async fn search(
                 },
                 batch_size: 30 - messages.len(),
                 inventory: false,
+                after: None,
                 criteria: criteria.clone(),
             };
             validate_scan(&scan)?;

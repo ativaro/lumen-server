@@ -16,7 +16,7 @@ fn stamp(value: &Value) -> Option<Timestamp> {
     value.as_str().and_then(|v| v.parse().ok())
 }
 
-fn timing(event: &Value) -> Option<(Timestamp, Timestamp)> {
+pub(crate) fn timing(event: &Value) -> Option<(Timestamp, Timestamp)> {
     let minutes = event["reminder_minutes"].as_i64().filter(|v| *v > 0)?;
     let value = event["start"].as_str()?;
     let start = if value.len() == 10 {

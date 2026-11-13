@@ -120,7 +120,14 @@ async fn body(shared: &Shared, claim: &Claim) -> Result_ {
             )
             .await
         }
-        "lumen.inbox.process" => bridged(shared, json!({"op":"inbox_process"})).await,
+        // taskexec: the queue keeps one run at a time; failures were not retried before either.
+        "lumen.inbox.process" => match crate::taskexec_inbox::process(&shared.db).await {
+            Ok(()) => Result_::Done,
+            Err(error) => {
+                log("inbox.process_failed", &error.0.as_u16().to_string());
+                Result_::Failed
+            }
+        },
         "lumen.watch.capture" => {
             let args = claim.args();
             let (Some(id), Some(revision)) =

@@ -1,5 +1,5 @@
-//! Documented Python bridge: model-task bodies (`lumen.execute`, `lumen.memory.learn`,
-//! `lumen.inbox.process`) and their scratch cleanup run in one supervised child process.
+//! Documented Python bridge: model-task bodies (`lumen.execute`, `lumen.memory.learn`) and their
+//! scratch cleanup run in one supervised child process (`lumen.inbox.process` is native).
 //! The child has no queue, clock or claim; it receives one operation per line and answers once.
 use serde_json::{Value, json};
 use std::{

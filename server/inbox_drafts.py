@@ -241,14 +241,6 @@ def draft(body: Draft, user=Depends(current_user)):
 
 
 
-def dispatch(identity, user, expected):
-    from .rust_tools import _run
-    import os
-
-    return _run("inbox-send", dict(parent=os.getpid(), actor=str(user["id"]),
-                                  id=str(identity), revision=expected), mode="inbox-send")
-
-
 
 
 def compose(identity: UUID, mode: Literal["reply", "reply_all", "forward"], user=Depends(current_user)):

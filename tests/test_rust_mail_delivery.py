@@ -1,8 +1,5 @@
 """Actual native SMTP delivery, parsed independently by Python's email parser."""
 
-import json
-import os
-from pathlib import Path
 import subprocess
 from uuid import uuid4
 from email import policy
@@ -11,37 +8,32 @@ from io import BytesIO
 
 from PIL import Image
 import pytest
+import native_worker
 from server.db import connection
 from test_inbox import SECRET
 from test_inbox_tasks import inbox_target as inbox_target
 from test_rust_api import auth, rust_server as rust_server
 from test_rust_smtp import smtp_server as smtp_server, imap_server as imap_server, configure
-from test_rust_access import rust_test_database_url
 from test_desktop_inbox import connect
 
 
 def dispatch(user, draft):
-    root = Path(__file__).resolve().parents[1]
-    binary = os.environ.get("LUMEN_RUST_TOOL_BINARY", str(root / "rust/target/debug/lumen-backend"))
-    env = {**os.environ, "LUMEN_DATABASE_URL": rust_test_database_url(), "LUMEN_ORIGIN": "http://testserver"}
-    result = subprocess.run(
-        [binary, "inbox-send"],
-        input=json.dumps(
-            {
-                "parent": os.getpid(),
-                "actor": str(user["id"]),
-                "id": draft["id"],
-                "revision": draft["revision"],
-            }
-        ),
-        env=env,
-        text=True,
-        capture_output=True,
-        timeout=20,
-    )
+    """One native `lumen.inbox.process` run; 409 when this approved revision is not due."""
+    with connection(user["id"]) as db:
+        due = db.execute(
+            """SELECT 1 FROM mail_drafts WHERE id=%s AND revision=%s AND approved_revision=%s
+            AND state IN ('queued','scheduled') AND scheduled_at<=now()""",
+            (draft["id"], draft["revision"], draft["revision"]),
+        ).fetchone()
+    if not due:
+        return {"status": 409}
+    result = subprocess.run([str(native_worker.binary()), "worker", "--once", "inbox"],
+                            env=native_worker.environment(), text=True, capture_output=True, timeout=60)
     assert SECRET not in result.stdout + result.stderr
     assert result.returncode == 0, result.stderr
-    return json.loads(result.stdout)
+    with connection(user["id"]) as db:
+        row = db.execute("SELECT state,revision,detail FROM mail_drafts WHERE id=%s", (draft["id"],)).fetchone()
+    return {"result": dict(row)}
 
 
 def prepare(imap_server, smtp_server, request, monkeypatch, tmp_path):
@@ -184,12 +176,10 @@ def test_native_dispatch_rechecks_approval_before_smtp(
 def test_existing_background_job_uses_native_delivery_once(
     inbox_target, smtp_server, imap_server, request, monkeypatch, tmp_path
 ):
-    from server.inbox_processing import process
-
     owner, user, body, value, native = prepare(imap_server, smtp_server, request, monkeypatch, tmp_path)
     value = approve(owner, user, value, native)
-    process()
-    process()
+    native_worker.step("inbox")
+    native_worker.step("inbox")
     assert len(smtp_server["messages"]) == 1
     with connection(user["id"]) as db:
         row = db.execute("SELECT state,revision FROM mail_drafts WHERE id=%s", (value["id"],)).fetchone()
