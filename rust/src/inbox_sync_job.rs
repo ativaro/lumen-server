@@ -94,6 +94,7 @@ pub(crate) async fn process(db: &Database, selected: Option<Uuid>) -> Result<boo
                 },
                 batch_size: 200,
                 inventory: before.is_none(),
+                after: None,
                 criteria: String::new(),
             })
         }

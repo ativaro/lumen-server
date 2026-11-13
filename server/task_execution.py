@@ -510,12 +510,6 @@ def execute(task_id, generation=1):
                 event(db, paused["data_owner"], "task.changed", {"id": str(task_id)})
 
 
-def process_inbox():
-    from .inbox_processing import process
-
-    process()
-
-
 def cleanup(tasks):
     """Scratch of interrupted Python bodies; the native clock already committed the recovery."""
     for row in tasks:
@@ -545,7 +539,6 @@ def cleanup_finished():
 OPERATIONS = {
     "execute": lambda op: execute(op["task_id"], op["generation"]),
     "memory_learn": lambda op: memory_learn(op["task_id"], op["generation"]),
-    "inbox_process": lambda op: process_inbox(),
     "cleanup": lambda op: cleanup(op["tasks"]),
     "cleanup_finished": lambda op: cleanup_finished(),
 }

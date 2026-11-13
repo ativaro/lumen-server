@@ -210,7 +210,12 @@ async fn finish(
     };
     inbox_drafts::public(row, true)
 }
-async fn dispatch(db: &Database, actor: Uuid, id: Uuid, expected: i32) -> Result<Value, ApiError> {
+pub(crate) async fn dispatch(
+    db: &Database,
+    actor: Uuid,
+    id: Uuid,
+    expected: i32,
+) -> Result<Value, ApiError> {
     let mut tx = db.mcp_actor(actor).await?;
     crate::inbox_metadata::lock(&mut tx).await?;
     let row = inbox_drafts::active(&mut tx, id).await?;
@@ -369,45 +374,4 @@ async fn dispatch(db: &Database, actor: Uuid, id: Uuid, expected: i32) -> Result
             Ok(result)
         }
     }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Delivery {
-    parent: i32,
-    actor: Uuid,
-    id: Uuid,
-    revision: i32,
-}
-pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    use std::io::{Read, Write};
-    rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::KILL))?;
-    let mut raw = Vec::new();
-    std::io::stdin().take(8193).read_to_end(&mut raw)?;
-    let result = async {
-        if raw.len() > 8192 {
-            return Err(invalid());
-        }
-        let request: Delivery = serde_json::from_slice(&raw).map_err(|_| invalid())?;
-        if request.revision < 1
-            || rustix::process::getppid().map(|p| p.as_raw_nonzero().get()) != Some(request.parent)
-        {
-            return Err(invalid());
-        }
-        let db = Database::connect(
-            &std::env::var("LUMEN_DATABASE_URL").map_err(|_| invalid())?,
-            &std::env::var("LUMEN_ORIGIN").map_err(|_| invalid())?,
-        )
-        .await?;
-        let result = dispatch(&db, request.actor, request.id, request.revision).await;
-        db.close().await;
-        result
-    }
-    .await;
-    let result = match result {
-        Ok(value) => serde_json::json!({"result":value}),
-        Err(error) => serde_json::json!({"status":error.0.as_u16(),"detail":error.1}),
-    };
-    std::io::stdout().write_all(&serde_json::to_vec(&result)?)?;
-    Ok(())
 }

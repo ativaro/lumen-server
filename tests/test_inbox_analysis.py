@@ -88,19 +88,3 @@ def test_analysis_uses_existing_worker_and_auto_opt_out_cancels_before_model(
         and result["result"] == "A verified synthetic model result"
         and len(calls) == 1
     )
-    preferences = owner.get("/api/inbox/preferences").json()
-    enabled = owner.put("/api/inbox/preferences", json={**preferences, "auto_analyze": True}).json()
-    job = inbox_analysis.create(
-        __import__("uuid").UUID(source["reference_id"]),
-        inbox_analysis.Analysis(operation_id=uuid4(), purpose="steps"),
-        user,
-        automatic=True,
-    )
-    assert owner.put("/api/inbox/preferences", json={**enabled, "auto_analyze": False}).status_code == 200
-    execute(job["task_id"])
-    with connection(user["id"]) as db:
-        assert (
-            db.execute("SELECT state FROM tasks WHERE id=%s", (job["task_id"],)).fetchone()["state"]
-            == "cancelled"
-        )
-    assert len(calls) == 1

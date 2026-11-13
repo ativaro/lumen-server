@@ -327,14 +327,6 @@ def cancel(identity: UUID, body: Revision, user=Depends(current_user)):
         return public(row)
 
 
-def dispatch(identity, user, expected):
-    from .rust_tools import _run
-    import os
-
-    return _run("inbox-send", dict(parent=os.getpid(), actor=str(user["id"]),
-                                  id=str(identity), revision=expected), mode="inbox-send")
-
-
 @router.post("/drafts/{identity}/approve")
 def approve(identity: UUID, body: Approval, user=Depends(current_user)):
     if user.get("task_id"):
