@@ -104,7 +104,7 @@ def device(client):
 
 
 def test_native_complete_folder_preview_assets_and_revocation(isolated_database):
-    import io, tarfile, time
+    import io, tarfile
     client, _ = account()
     paired, native = device(client)
     entry = client.post('/api/code-library', json={'kind': 'code', 'title': 'Synthetic complete folder'}).json()
@@ -287,8 +287,6 @@ def test_history_survives_grant_revision_but_execution_and_current_read_stay_fen
 
 
 def test_different_code_projects_dispatch_in_parallel_with_normal_chat(isolated_database):
-    import ast
-    from pathlib import Path
     client, _ = account()
     tasks = []
     for title in ('First code project', 'Second code project'):
@@ -304,9 +302,8 @@ def test_different_code_projects_dispatch_in_parallel_with_normal_chat(isolated_
     response = client.post('/api/tasks', json={'prompt':'Ordinary chat','idempotency_key':str(uuid4())})
     assert response.status_code == 200, response.text
     tasks.append(response.json()['id'])
-    tree = ast.parse((Path(__file__).parents[1]/'server/worker.py').read_text())
-    statement = ast.literal_eval(next(n.value for n in tree.body if isinstance(n,ast.Assign)
-        and any(isinstance(t,ast.Name) and t.id=='PENDING_TASKS' for t in n.targets)))
+    from native_worker import pending_tasks
+    statement = pending_tasks()
     with connection() as db:
         assert {str(row['task_id']) for row in db.execute(statement).fetchall()} == set(tasks)
         db.execute('UPDATE outbox SET queued=true WHERE task_id=%s',(tasks[0],))
@@ -443,7 +440,7 @@ else:raise RuntimeError('Own synthetic engine not found')
 
 
 def test_api_cancel_bypasses_clone_writer_lock_and_ends_real_git_before_binding(isolated_database,monkeypatch,tmp_path):
-    import json,threading,time
+    import threading,time
     from contextlib import contextmanager
     from concurrent.futures import ThreadPoolExecutor
     from http.server import ThreadingHTTPServer
@@ -497,7 +494,7 @@ def test_api_cancel_bypasses_clone_writer_lock_and_ends_real_git_before_binding(
 
 
 def test_streamed_write_polls_and_health_share_one_asgi_loop_without_deadlock(isolated_database,monkeypatch):
-    import asyncio,json,socket,threading,time
+    import asyncio,socket,threading,time
     from concurrent.futures import ThreadPoolExecutor
     from http.server import ThreadingHTTPServer
     import httpx,uvicorn

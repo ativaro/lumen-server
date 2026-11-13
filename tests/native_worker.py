@@ -51,6 +51,13 @@ def spawn(extra=None, **kwargs):
     return subprocess.Popen([str(binary()), "worker"], env=environment(extra), cwd=ROOT, **kwargs)
 
 
+def pending_tasks():
+    """The native dispatcher's admission query, read from its source so tests fence the real statement."""
+    import re
+    source = (Path(__file__).resolve().parents[1] / "rust/src/worker/clock.rs").read_text()
+    return re.search(r'const PENDING_TASKS: &str = "([^"]+)";', source)[1]
+
+
 def apply_schema(db):
     if not db.execute("SELECT to_regclass('procrastinate_jobs') present").fetchone()["present"]:
         db.execute(QUEUE_SCHEMA)

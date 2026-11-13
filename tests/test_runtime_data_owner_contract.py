@@ -91,7 +91,7 @@ class RuntimeOwnershipTests(unittest.TestCase):
             self.assertEqual(len(db.calls),len(answers))
 
     def test_runtime_sql_cannot_reintroduce_workspace_or_membership_tables(self):
-        for name in ('identity.py','auth.py','devices.py','jobs.py','desktop_actions.py','worker.py','handoffs.py',
+        for name in ('identity.py','auth.py','devices.py','jobs.py','desktop_actions.py','task_execution.py','handoffs.py',
                      'files.py','audio_app_access.py','inbox.py','calendar.py','remote_mcp.py','memory_learner.py'):
             for node in ast.walk(ast.parse((ROOT/name).read_text())):
                 if isinstance(node,ast.Constant) and isinstance(node.value,str):

@@ -27,6 +27,8 @@ def profile_path(token):
                          " LEFT JOIN desktop_app_logins a ON a.session_hash=s.token_hash WHERE s.token_hash=%s",
                          (digest(token),)).fetchone()
     if row and row['kind'] == 'desktop':
+        if row['app'] == 'vault':  # the Vault app's only remaining Python route (one-use consent execution)
+            return '/api/vault/assistant/requests/{identity}/approve'
         return '/api/note-collections' if row['app'] == 'notes' else '/api/tasks/{identity}'
     return '/api/mobile/events/stream'
 
@@ -34,7 +36,7 @@ def profile_path(token):
 def principal(client):
     token = client.cookies.get('lumen_session')
     path = profile_path(token)
-    request = Request({'type':'http', 'method':'GET', 'path':path,
+    request = Request({'type':'http', 'method':'POST' if path.endswith('/approve') else 'GET', 'path':path,
                        'headers':[(b'cookie', ('lumen_session=' + token).encode())],
                        'route':SimpleNamespace(path=path)})
     return current_user(request)

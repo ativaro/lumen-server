@@ -1,5 +1,3 @@
-import ast
-from pathlib import Path
 from uuid import uuid4
 import pytest
 from server import code_native_turns, code_runtime_client, engine
@@ -33,8 +31,8 @@ def test_followups_are_durable_ordered_idempotent_and_cancel_together(isolated_d
         assert reply.status_code==200,reply.text
         tasks.append(reply.json()['id'])
     assert client.post(base+'/turns',json=bodies[1]).json()['id']==tasks[1]
-    tree=ast.parse((Path(__file__).parents[1]/'server/worker.py').read_text())
-    query=ast.literal_eval(next(n.value for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='PENDING_TASKS' for t in n.targets)))
+    from native_worker import pending_tasks
+    query=pending_tasks()
     with connection(user['id']) as db:
         assert [str(row['task_id']) for row in db.execute(query).fetchall()]==tasks[:1]
         db.execute('UPDATE outbox SET queued=true WHERE task_id=%s',(tasks[0],))
