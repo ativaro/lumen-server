@@ -78,14 +78,13 @@ neuen Vorschlag (409). Kontoweite Leserechte erlauben keine automatische Weiterg
 Stabile Agentenanweisungen, Skillbeschreibung und Persona werden von wechselnden
 Auftragsdaten getrennt. Erinnerungen werden im nativen Pfad über Werkzeuge geladen;
 es werden nicht zusätzlich pauschal die letzten 30 Einträge vorangestellt.
-Die Werkzeuge verwenden `server/memory_retrieval.py`: begrenzte Textsuche mit
+Die Werkzeuge verwenden `rust/src/memory_retrieval.rs`: begrenzte Textsuche mit
 Seitennavigation und lokalem Bedeutungsmodell. Unterstützte Serverpakete liefern
-das geprüfte Modell samt getrennter Laufzeit bereits unter `/opt/lumen-memory` mit;
-beim Worker-Start wird ein gemeinsamer lokaler Modellprozess im Worker-Speicherbudget
-gestartet und überwacht.
+das geprüfte Modell samt gepinnter ONNX-Runtime-Bibliothek bereits unter `/opt/lumen-memory` mit;
+der native Worker lädt es beim Start in seinem Speicherbudget (`rust/src/worker/encoder.rs`).
 Es gibt dabei keinen Download. Das Modell bleibt zwischen Anfragen geladen;
 API und Worker nutzen denselben privaten Unix-Socket unter dem Datenverzeichnis.
-Bei Prozessausfall startet die Worker-Aufsicht das Modell erneut.
+Das Modell läuft im Worker-Prozess selbst; nach einem Worker-Neustart wird es neu geladen.
 Eigene vollständige Suchumgebungen unter dem Datenverzeichnis und explizites
 `LUMEN_MEMORY_HOME` behalten Vorrang. Der Modell-Lock liegt bei Nutzung des Pakets
 auf dem gemeinsamen Datenvolume; API und Worker laden zusammen höchstens ein
@@ -96,8 +95,8 @@ Indexschritt Revision und Digest. Widerruf entwertet damit auch wartende Arbeit.
 Ein begrenzter Hintergrundabschnitt setzt den Index fort; Suchanfragen haben
 Vorrang. Fehlende oder fehlerhafte Dienste behalten Textsuche.
 Gedächtniseinstellungen und KI-Freigaben werden dadurch nicht aktiviert.
-Die gemeinsame Desktop-Implementierung `memory_local.py` bleibt unverändert;
-der dauerhafte Serverprozess liegt separat in `memory_service.py`.
+Der Desktop hat seine eigene lokale Suche; der Server-Encoder ist nativ
+(`rust/src/memory_encoder.rs`), der Python-Dienst `memory_service.py` ist entfernt.
 Das Standardimage wird auf einem unterstützten Linux-x86_64-AVX2-Buildhost gebaut;
 andernfalls bricht der Build ab, statt ein unvollständiges Suchpaket auszuliefern.
 Die Datenbank liefert

@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import secrets
 import stat
+import sys
 from urllib.parse import urlsplit
 
 FOLDERS = {"app": 10001, "app/code-projects": 10001, "app/code-runtime": 10001,
@@ -83,9 +84,10 @@ def check(state, host_dir):
 
 
 def preflight():
-    from .memory_install import supported
+    import platform
 
-    if not supported():
+    if not (sys.platform == "linux" and platform.machine() == "x86_64"
+            and "avx2" in Path("/proc/cpuinfo").read_text().split()):
         raise ValueError("Dieses Paket benötigt Linux x86_64 mit AVX2.")
     if ctypes.CDLL(None, use_errno=True).syscall(444, 0, 0, 1) < 6:
         raise ValueError("Die KI-Sandbox benötigt Landlock ABI 6 oder neuer.")

@@ -145,16 +145,13 @@ def test_native_note_search_uses_existing_private_encoder_protocol(drive_tools,m
     import socket
     import struct
     import threading
-    from fastapi.encoders import jsonable_encoder
-    from server.memory_retrieval import notes
-    from server.memory_service import cache_path
-    from server.memory_index import Index
+    from memory_cache_fixture import BUNDLE_FILES, Index, cache_path
     from server.memory_core import Entry
     data=tmp_path/'data'
     root=data/'memory-search'
     root.mkdir(parents=True,mode=0o700)
     home=tmp_path/'model' if location=='configured' else root
-    for name in ('env/bin/python','model/model.onnx','model/tokenizer.json'):
+    for name in BUNDLE_FILES:
         path=home/name
         path.parent.mkdir(parents=True,exist_ok=True)
         path.write_bytes(b'synthetic-protocol-only')
@@ -220,11 +217,10 @@ def test_native_note_search_uses_existing_private_encoder_protocol(drive_tools,m
         result={'result':assistant_tools.invoke(task,'lumen_notes_search',args,receipt(task,'lumen_notes_search',args))}
         native_status=json.loads((cache_path(data,str(user['id']),'note').parent/'status.json').read_text())
         assert native_status['mode']==('text' if model_reply=='failed' else 'hybrid')
-        with connection(user['id']) as db:
-            expected=notes(db,args['query'],browse=True,destination=task['data_owner'])
-        expected=jsonable_encoder([{k:r[k] for k in ('id','title','revision','collection','updated','excerpt') if k in r} for r in expected])
-        assert result=={'result':expected}
-        assert len(seen)==2
+        # Text match first, then the row only the model found; stale or failed model answers add nothing.
+        expected=[(second['id'],'Pack the bag'),(first['id'],'Beach and train')] if model_reply=='ready' else [(second['id'],None)]
+        assert [(row['id'],row.get('excerpt')) for row in result['result']]==expected
+        assert len(seen)==1
         status=json.loads((cache_path(data,str(user['id']),'note').parent/'status.json').read_text())
         assert status['mode']==('text' if model_reply=='failed' else 'hybrid')
         assert cache_path(data,str(user['id']),'note').stat().st_mode & 0o777 == 0o600

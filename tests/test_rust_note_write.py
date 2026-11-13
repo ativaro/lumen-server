@@ -7,7 +7,7 @@ from uuid import uuid4
 import pytest
 
 from server.db import connection
-from server.memory_index import Index
+from memory_cache_fixture import Index
 from server.memory_core import Entry
 from test_account_sync import share
 from test_auth import account

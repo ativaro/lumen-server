@@ -153,6 +153,8 @@ mod mcp_watch;
 mod media_catalog;
 mod memory_cache;
 mod memory_context;
+mod memory_encoder; // encoder
+pub mod memory_install; // encoder
 pub mod memory_learner;
 mod memory_learning;
 mod memory_lifecycle;

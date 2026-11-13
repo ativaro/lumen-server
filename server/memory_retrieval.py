@@ -2,27 +2,32 @@
 
 import os
 from pathlib import Path
+import sqlite3
 from uuid import UUID
 from fastapi import HTTPException
 from .memory_core import Entry, search
-from .memory_local import availability, invalidate
-from .memory_service import BUNDLED_HOME, retrieve
-
-
-def home():
-    if os.environ.get('LUMEN_MEMORY_HOME'):
-        return Path(os.environ['LUMEN_MEMORY_HOME']).resolve()
-    legacy = (Path(os.getenv('LUMEN_DATA', '.runtime/data')) / 'memory-search').resolve()
-    if availability(legacy):
-        return legacy
-    from .memory_install import supported
-    return BUNDLED_HOME if supported() and availability(BUNDLED_HOME) else legacy
 
 
 def cache(user):
     return (
         Path(os.getenv("LUMEN_DATA", ".runtime/data")).resolve() / "memory-index" / "accounts" / str(user)
     )
+
+
+def invalidate(cache):
+    """Drop vectors before a permission/forget operation can be observed as complete."""
+    for path in Path(cache).glob("*.sqlite3"):
+        os.close(os.open(path, os.O_RDWR | os.O_NOFOLLOW))
+        db = sqlite3.connect(path, timeout=2)
+        try:
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute("PRAGMA secure_delete=ON")
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                if db.execute("SELECT 1 FROM sqlite_master WHERE name='records'").fetchone():
+                    db.execute("DELETE FROM records")
+        finally:
+            db.close()
 
 
 def revoke(owner, user=None):
@@ -89,19 +94,12 @@ def documents(db, query, *, kind, limit, offset=0, browse=False, destination=Non
         )
         for row in rows
     ]
-    semantic = None
-    snippets = {}
-    if query.strip():
-        result = retrieve(entries, query, boundary=boundary, home=home(), cache=cache(user), project=kind)
-        semantic = result["scores"] or None
-        snippets = result.get("excerpts", {})
-        if diagnostics is not None:
-            diagnostics['mode'] = result.get('reason') or result.get('mode') or ('hybrid' if semantic else 'text')
-    matches = search(entries, query, boundary=boundary, limit=5000, browse=browse, semantic=semantic)
+    # Meaning search runs only in the native path (rust/src/memory_model.rs); this adapter ranks text.
+    matches = search(entries, query, boundary=boundary, limit=5000, browse=browse)
     if category:
         metadata = {str(row['id']): row['memory_meta'] for row in rows}
         matches = [entry for entry in matches if memory_category_matches(metadata[entry.id], category)]
-    # Recheck current RLS, confirmation and revision after the model worker returns.
+    # Recheck current RLS, confirmation and revision after ranking.
     fresh = db.execute(
         'SELECT id,data_owner,title,body,kind,revision,collection,updated FROM documents WHERE kind=%s '
         f'AND {permission} AND NOT deleted AND id=ANY(%s)',
@@ -119,9 +117,6 @@ def documents(db, query, *, kind, limit, offset=0, browse=False, destination=Non
         row = sources.get(entry.id)
         if not row or str(row["revision"]) != entry.revision:
             continue
-        snippet = snippets.get((entry.id, entry.revision))
-        if snippet and query.strip().casefold() not in row["body"].casefold():
-            row = dict(row, excerpt=snippet)
         result.append(row)
     return result
 

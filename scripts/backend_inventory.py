@@ -72,7 +72,8 @@ async def registered_entries():
     from server.assistant_tools import TOOLS
     from server.mcp import server as mcp
     # worker: clock, dispatcher and queues are native; only the execution bridge stays Python.
-    from server import code_runner, code_ssh, native_tools, memory_service, task_execution
+    # encoder: the resident memory encoder is native (rust/src/worker/encoder.rs).
+    from server import code_runner, code_ssh, native_tools, task_execution
     from starlette.routing import Mount
 
     entries = []
@@ -107,8 +108,7 @@ async def registered_entries():
                         **source_facts(spec["fn"])})
     for fn in (boundaries, lifespan):
         entries.append({"id": "lifecycle:" + symbol(fn), "kind": "lifecycle", **source_facts(fn)})
-    for fn in (code_runner.Handler.route, code_ssh.serve, native_tools.binding, memory_service.run,
-               task_execution.serve):
+    for fn in (code_runner.Handler.route, code_ssh.serve, native_tools.binding, task_execution.serve):
         entries.append({"id": "service:" + symbol(fn), "kind": "service", **source_facts(fn)})
     identifiers = [item["id"] for item in entries]
     if len(identifiers) != len(set(identifiers)):

@@ -1,9 +1,9 @@
 # Gemeinsame Text- und Bedeutungssuche
 
 Die unterstützten Serverimages enthalten das gepinnte mehrsprachige Suchmodell
-und seine getrennte Laufzeit. `server/memory_service.py` hält es nach Worker-Start
-in einem eigenen Prozess im Worker-Speicherbudget bereit; API und Worker verwenden
-denselben privaten Unix-Socket. Es wird nicht für jede Antwort neu geladen. Rund 500 MiB RAM sind
+und die gepinnte ONNX-Runtime-Bibliothek. Der native Worker (`rust/src/worker/encoder.rs`)
+lädt es nach dem Start einmal in seinem Speicherbudget; API und Werkzeugprozesse verwenden
+denselben privaten Unix-Socket. Eine Python-Suchumgebung gibt es nicht mehr. Es wird nicht für jede Antwort neu geladen. Rund 500 MiB RAM sind
 geteilte Serverkapazität, nicht pro Konto zu rechnen.
 
 Bestätigte Erinnerungen und für KI freigegebene Notizen werden vor dem Ranking
@@ -34,9 +34,9 @@ No active runtime or storage migration is performed by the evaluation script.
 
 ## Local semantic candidate (08 October 2026)
 
-`scripts/check_memory_semantic.py --model <directory> --output <report>` evaluates
-the pinned quantized multilingual MiniLM model. Dependencies are optional and
-isolated from the application runtime. No automatic download or activation occurs.
+The pinned quantized multilingual MiniLM model was evaluated with a Python script that
+is retired together with the Python encoder; the native encoder (`rust/src/memory_encoder.rs`)
+produces the same vectors bit for bit (`rust/tests/fixtures/memory_encoder.json`). No automatic download or activation occurs.
 The encoder verifies SHA-256, runs on one CPU thread and covers long notes through
 overlapping 126-token fragments; queries and index vectors stay local.
 
@@ -66,8 +66,8 @@ shared capacity, not a promise of one separate model per account.
 The rebuildable SQLite index commits bounded fragments, resumes after interruption,
 checks model/content/revision and drops revoked entries. It stores vectors without
 source text. Index scores cannot grant access: the common ranker independently
-filters visibility and rejects stale revisions. `memory_local.py` runs one isolated
-model process per installation, with a three-second foreground timeout and bounded
+filters visibility and rejects stale revisions. The native worker holds one
+model per installation, with a three-second foreground timeout and bounded
 background indexing. Busy/missing/failed models explicitly fall back to text search.
 Desktop forget/privacy changes and server document/membership revocations clear
 cached vectors; foreground authorization snapshots cannot refill a revoked cache.

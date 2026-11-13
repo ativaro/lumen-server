@@ -19,12 +19,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends git ca-certific
 COPY deploy/engine /engine-inputs
 RUN python /engine-inputs/build-engine.py --work /engine-build --output /engine-output
 
-FROM python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56 AS memory-build
-WORKDIR /build
-COPY server/__init__.py server/memory_install.py server/memory_embedding.py /build/server/
-COPY server/memory-runtime /build/server/memory-runtime
-COPY deploy/fetch_memory_model.py /build/deploy/fetch_memory_model.py
-RUN python /build/deploy/fetch_memory_model.py /opt/lumen-memory
+# encoder: the native installer bundles the hash-pinned search model and ONNX Runtime library.
+FROM drive-tools AS memory-build
+RUN /build/rust/target/release/lumen-backend memory-install /opt/lumen-memory
 
 FROM golang:1.26.9-bookworm@sha256:d9c68c2c51161e12fd77e4c6320687c9cd86e1af1e3ad6e6cd63ff970641453c AS photos-build
 WORKDIR /build

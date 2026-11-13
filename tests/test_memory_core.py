@@ -57,5 +57,4 @@ def test_shared_file_is_byte_identical_when_desktop_checkout_is_available():
     desktop = Path(__file__).parents[2] / 'lumen-search-qml/files'
     if not desktop.exists():
         pytest.skip('Separate desktop checkout unavailable; release verifies packaged hash')
-    for name in ('memory_core.py','memory_embedding.py','memory_index.py','memory_local.py'):
-        assert (source/name).read_bytes() == (desktop/name).read_bytes(),name
+    assert (source/'memory_core.py').read_bytes() == (desktop/'memory_core.py').read_bytes()
