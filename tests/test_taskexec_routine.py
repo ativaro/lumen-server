@@ -79,3 +79,48 @@ def test_findings_are_recorded_and_told_once(monkeypatch, isolated_database, rus
     third = run(routine, later=40)
     assert third["state"] == "failed"
     assert third["error"] == "Die proaktive Prüfung hat kein gültiges Ergebnis geliefert. Es wurde keine Meldung verschickt."
+
+
+def test_household_deadlines_become_findings_without_a_model(monkeypatch, isolated_database, rust_server):
+    from datetime import date
+    from uuid import uuid4
+
+    def respond(*_):
+        raise AssertionError("Household deadlines are read from the records, not from a model.")
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    client, user = account()
+    entry = dict(id=str(uuid4()), revision=0, kind="contract", title="Stromvertrag", due=date.today().isoformat(), remind_days=14)
+    saved = client.put("/api/household/" + entry["id"], json=entry)
+    assert saved.status_code == 200, saved.text
+    routine = due(client, dict(name="Fristen", kind="household_check"))
+    first = run(routine)
+    assert first["state"] == "completed", first["error"]
+    assert first["result"] == date.today().isoformat() + " · Stromvertrag"
+    (notice,) = notices(user)
+    assert notice["title"] == "Stromvertrag"
+    second = run(routine, later=20)
+    assert second["dismissed"] and len(notices(user)) == 1
+
+
+def test_audio_studio_script_is_a_plain_model_run(monkeypatch, isolated_database, rust_server):
+    from uuid import uuid4
+
+    seen = []
+
+    def respond(task, context, check, progress):
+        check()
+        seen.append((task["prompt"], "_native" in task))
+        return "Synthetic radio script"
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    client, user = account()
+    queued = client.post("/api/media/script", json=dict(mode="radio", text="Selected words", idempotency_key=str(uuid4())))
+    assert queued.status_code == 200, queued.text
+    identity = queued.json()["id"]
+    assert native_worker.step(f"execute:{identity}:1") == {"ran": "native"}
+    with connection() as db:
+        task = db.execute("SELECT state,result,kind FROM tasks WHERE id=%s", (identity,)).fetchone()
+    assert task == dict(state="completed", result="Synthetic radio script", kind="radio_script")
+    ((prompt, tools),) = seen
+    assert "Selected words" in prompt and not tools

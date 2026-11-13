@@ -63,6 +63,52 @@ pub(crate) fn parse(text: &str) -> Result<Evaluation, Failure> {
     Ok(value)
 }
 
+/// `household_check`: the household entries whose reminder window has opened, as one finding
+/// each. Trusted records are bounded at 500; the model's ten-finding schema is unaffected.
+pub(crate) async fn household(
+    tx: &mut RequestTransaction,
+    task: &Value,
+    owner: &Owner,
+) -> Result<Evaluation, ApiError> {
+    let routine: Option<Uuid> = task["routine_id"].as_str().and_then(|id| id.parse().ok());
+    let zone: Option<String> = sqlx::query_scalar("SELECT timezone FROM routines WHERE id=$1")
+        .bind(routine)
+        .fetch_optional(tx.connection())
+        .await?;
+    let zone = jiff::tz::TimeZone::get(zone.as_deref().unwrap_or("UTC"))
+        .map_err(|_| crate::api::invalid())?;
+    let today = Timestamp::now().to_zoned(zone.clone()).date();
+    let rows: Vec<(Uuid, String, String)> = sqlx::query_as("WITH source AS (SELECT lumen_data_destinations() AS owner) SELECT h.id,h.title,h.due::text FROM household h WHERE NOT h.archived AND h.due IS NOT NULL AND h.due-h.remind_days<=$2::text::date AND h.data_owner IN (SELECT owner FROM source WHERE NOT EXISTS(SELECT 1 FROM lumen_data_members($1::text::lumen_data_owner) recipient WHERE NOT EXISTS(SELECT 1 FROM lumen_data_members(source.owner) allowed WHERE allowed.user_id=recipient.user_id))) ORDER BY h.due,h.id LIMIT 500")
+        .bind(owner.sql()).bind(today.to_string()).fetch_all(tx.connection()).await?;
+    let summary = rows
+        .iter()
+        .map(|(_, title, due)| format!("{due} · {title}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let summary = if summary.is_empty() {
+        "Keine anstehenden Fristen.".to_owned()
+    } else if summary.chars().count() > 15900 {
+        format!("{}\n…", summary.chars().take(15900).collect::<String>())
+    } else {
+        summary
+    };
+    let mut findings = Vec::with_capacity(rows.len());
+    for (id, title, due) in rows {
+        let day: jiff::civil::Date = due.parse().map_err(|_| crate::api::invalid())?;
+        let midnight = day
+            .to_zoned(zone.clone())
+            .map_err(|_| crate::api::invalid())?
+            .timestamp();
+        findings.push(Finding {
+            key: format!("household:{id}"),
+            title,
+            detail: due,
+            due: Some(midnight.to_string()),
+        });
+    }
+    Ok(Evaluation { summary, findings })
+}
+
 /// The routine this run was started for, locked while its outcome is published; `None` when
 /// it was changed or paused meanwhile.
 pub(crate) async fn locked(

@@ -131,8 +131,13 @@ impl Body {
         let sources = context::sources(&mut tx, &ids, &self.owner)
             .await
             .map_err(hidden)?;
-        if !task["routine_id"].is_null() && sources.iter().any(|row| row["kind"] != "note") {
-            // A routine reads only notes released for Lumen.
+        let notes_only = !task["routine_id"].is_null()
+            || matches!(
+                task["kind"].as_str(),
+                Some("radio_script" | "meeting_summary")
+            );
+        if notes_only && sources.iter().any(|row| row["kind"] != "note") {
+            // A routine or an Audio Studio script reads only notes released for Lumen.
             return Err(Failure::Other);
         }
         if !bound {
@@ -374,6 +379,18 @@ impl Body {
                         notes.join("\n\n")
                     }
                 ))
+            }
+            "household_check" => {
+                let mut tx = self.actor().await?;
+                let evaluation = crate::taskexec_routine::household(&mut tx, &task, &self.owner)
+                    .await
+                    .map_err(hidden)?;
+                tx.commit().await?;
+                let summary = evaluation.summary.clone();
+                if let Ok(mut kept) = self.evaluation.lock() {
+                    *kept = Some(evaluation);
+                }
+                Ok(summary)
             }
             "backup_check" => {
                 let mut tx = self.db.worker_transaction().await?;
@@ -822,7 +839,15 @@ fn native(task: &Value) -> bool {
     let empty = |value: &Value| value.as_array().is_some_and(Vec::is_empty);
     matches!(
         task["kind"].as_str(),
-        Some("assistant" | "text_transform" | "summary" | "backup_check")
+        Some(
+            "assistant"
+                | "text_transform"
+                | "summary"
+                | "backup_check"
+                | "household_check"
+                | "radio_script"
+                | "meeting_summary"
+        )
     ) && task["target"] == "server"
         // Project runs and saved flow plans of a routine keep the bridged body.
         && (task["routine_id"].is_null()
