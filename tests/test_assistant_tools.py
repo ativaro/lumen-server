@@ -314,9 +314,11 @@ def test_followup_rechecks_tool_sources_before_model(monkeypatch, tmp_path):
     assert not reached
 
 
-def test_empty_server_read_catalogue_uses_real_adapters(monkeypatch):
-    # Browser runtime is external; keep its current task/scope checks and stub only that transport.
-    monkeypatch.setattr('server.rust_tools.browser_request', lambda *args: dict(items=[], providers=[]))
+from test_browsers import fake_runtime as fake_runtime  # noqa: E402,F401
+
+
+def test_empty_server_read_catalogue_uses_real_adapters(monkeypatch, fake_runtime):
+    # The browser runtime is external; the native tools reach a synthetic one, all checks stay real.
     client, user = account()
     preferences=client.get("/api/memory/preferences").json()
     client.put("/api/memory/preferences",json=dict(preferences,enabled=True)).raise_for_status()
