@@ -222,6 +222,12 @@ def test_file_pages_are_described_by_the_image_expert_and_reread(monkeypatch, is
         return "Synthetic answer"
 
     monkeypatch.setattr(native_worker, "respond", respond)
+    expert = dict(provider="openai", api_key="synthetic-key", base_url="", model="openai/vision")
+    cfg = dict(provider="openai", api_key="synthetic-key", base_url="", model="openai/text", vision=expert)
+    with connection() as db:
+        db.execute("""INSERT INTO providers(user_id,config_cipher) VALUES(%s,%s)
+            ON CONFLICT (user_id) DO UPDATE SET config_cipher=EXCLUDED.config_cipher""",
+                   (user["id"], engine.cipher().encrypt(json.dumps(cfg).encode()).decode()))
     upload = client.post("/api/files", files={"file": ("chart.jpg", jpeg, "image/jpeg")})
     assert upload.status_code == 200, upload.text
     seen["file"] = upload.json()["id"]
@@ -230,9 +236,9 @@ def test_file_pages_are_described_by_the_image_expert_and_reread(monkeypatch, is
     assert step == {"ran": "native"} and "lumen_files_describe" in seen["names"]
     text = json.loads(seen["described"]["content"][0]["text"])
     if "error" in text:
-        # Without a configured image model the tool names the setting; with a decoder missing
-        # in this environment the reader itself refuses. Neither starts an analysis.
-        assert not seen["questions"]
+        # Without the image decoder of this environment the reader refuses before any analysis.
+        assert not seen["questions"] and "Bildmodell" not in text["error"]
         return
+    assert text["analysis_model"] == "openai/vision"
     assert text["text"] == "A synthetic chart." and text["derived_analysis"] and text["untrusted"]
     assert "_image" not in text and seen["questions"] == ["What does the chart show?"]
