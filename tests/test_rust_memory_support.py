@@ -1,41 +1,70 @@
-"""Encoder administration stays isolated and can be revoked during setup."""
+"""Encoder status and administration are native; setup can be revoked while it runs."""
 
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
-from pathlib import Path
-import sys
+import json
+import os
+import socket
+import struct
+import threading
 import time
 
 import pytest
 
+from memory_cache_fixture import BUNDLE_FILES
 from server.db import connection
 from server.model_download import download
 from test_auth import account
 from test_rust_api import auth, rust_server as rust_server
-from test_memory_service import daemon as daemon
+
+
+pytestmark = pytest.mark.usefixtures("isolated_database")
 
 
 @pytest.fixture
 def support(monkeypatch, tmp_path, request):
-    worker = tmp_path / "worker.py"
-    worker.write_text("""import json,os,sys,time
-from pathlib import Path
-assert 'LUMEN_DATABASE_URL' not in os.environ and 'LUMEN_SECRET_KEY' not in os.environ
-root=Path(sys.argv[2]); root.mkdir(exist_ok=True)
-if sys.argv[1]=='status' and (root/'delay-status').exists():
- (root/'status-started').write_text('yes')
- time.sleep(.4)
-if sys.argv[1]=='install':
- (root/'started').write_text('yes')
- if (root/'slow').exists():time.sleep(10)
- (root/'done').write_text('yes')
-print(json.dumps(dict(ready=(root/'done').exists(),supported=True,ram_mib=500,model_bytes=127535388)))
-""")
-    monkeypatch.setenv("LUMEN_MEMORY_SETUP_WORKER", str(worker))
-    monkeypatch.setenv("LUMEN_MEMORY_SETUP_PYTHON", sys.executable)
     monkeypatch.setenv("LUMEN_MEMORY_HOME", str(tmp_path / "model"))
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
     return request.getfixturevalue("rust_server"), tmp_path / "model"
+
+
+def bundle(root):
+    for name in BUNDLE_FILES:
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_bytes(b"synthetic-status-only")
+
+
+@pytest.fixture
+def resident(tmp_path):
+    """The worker's private status socket, without a model."""
+    root = tmp_path / "data/memory-search"
+    root.mkdir(parents=True, mode=0o700)
+    server = socket.socket(socket.AF_UNIX)
+    descriptor = os.open(root, os.O_DIRECTORY)
+    server.bind(f"/proc/self/fd/{descriptor}/model.sock")
+    os.close(descriptor)
+    server.listen(4)
+    server.settimeout(0.1)
+    stopped = threading.Event()
+
+    def serve():
+        while not stopped.is_set():
+            try:
+                client, _ = server.accept()
+            except socket.timeout:
+                continue
+            with client:
+                size = struct.unpack("!I", client.recv(4))[0]
+                assert json.loads(client.recv(size))["op"] == "status"
+                answer = json.dumps(dict(loaded=True)).encode()
+                client.sendall(struct.pack("!I", len(answer)) + answer)
+
+    thread = threading.Thread(target=serve)
+    thread.start()
+    yield tmp_path / "data"
+    stopped.set()
+    thread.join(3)
+    server.close()
 
 
 def test_native_encoder_status_and_admin_setup(support):
@@ -53,14 +82,18 @@ def test_native_encoder_status_and_admin_setup(support):
         can_install=False,
     )
     assert native.post("/api/memory/search-setup", headers=auth(owner)).status_code == 403
-    assert not (root / "started").exists()
+    assert not root.exists()
     with connection() as db:
         db.execute("UPDATE users SET admin=true WHERE id=%s", (user["id"],))
-    assert native.get("/api/memory/search-status", headers=auth(owner)).json()["can_install"]
+    avx2 = "avx2" in open("/proc/cpuinfo").read().split()
+    assert native.get("/api/memory/search-status", headers=auth(owner)).json()["can_install"] is avx2
+    # An installed bundle is reported without downloading or loading anything in the API.
+    bundle(root)
     installed = native.post("/api/memory/search-setup", headers=auth(owner))
     assert installed.status_code == 200, installed.text
     assert installed.json() == dict(ready=True)
-    assert (root / "done").exists()
+    state = native.get("/api/memory/search-status", headers=auth(owner)).json()
+    assert state["mode"] == "unavailable" and state["model_loaded"] is False
 
 
 def test_encoder_status_requires_its_mobile_area(support):
@@ -76,70 +109,36 @@ def test_encoder_status_requires_its_mobile_area(support):
 
 
 def test_setup_stops_when_admin_grant_is_removed(support):
+    """Downloads the pinned bundle from its real sources; run with LUMEN_TEST_MEMORY_DOWNLOAD=1."""
+    if os.getenv("LUMEN_TEST_MEMORY_DOWNLOAD") != "1":
+        pytest.skip("Network download of the pinned search bundle not requested")
     native, root = support
     owner, user = account()
-    root.mkdir(exist_ok=True)
-    (root / "slow").write_text("yes")
     with connection() as db:
         db.execute("UPDATE users SET admin=true WHERE id=%s", (user["id"],))
     with ThreadPoolExecutor(max_workers=1) as pool:
-        reply = pool.submit(native.post, "/api/memory/search-setup", headers=auth(owner))
+        reply = pool.submit(native.post, "/api/memory/search-setup", headers=auth(owner), timeout=30)
         until = time.monotonic() + 4
-        while not (root / "started").exists() and time.monotonic() < until:
-            time.sleep(0.02)
-        assert (root / "started").exists()
+        while not list(root.glob(".setup-*")) and time.monotonic() < until:
+            time.sleep(0.01)
+        assert list(root.glob(".setup-*"))
         with connection() as db:
             db.execute("UPDATE users SET admin=false WHERE id=%s", (user["id"],))
-        result = reply.result(timeout=4)
+        result = reply.result(timeout=10)
     assert result.status_code == 403, result.text
-    assert not (root / "done").exists()
+    assert not (root / "model/model.onnx").exists()
+    assert not list(root.glob(".setup-*"))
+    assert native.get("/api/memory/search-status", headers=auth(owner)).json()["mode"] == "not_installed"
 
 
-def test_setup_rechecks_admin_after_status_before_launching_install(support):
-    native, root = support
-    owner, user = account()
-    root.mkdir(exist_ok=True)
-    (root / "delay-status").write_text("yes")
-    with connection() as db:
-        db.execute("UPDATE users SET admin=true WHERE id=%s", (user["id"],))
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        reply = pool.submit(native.post, "/api/memory/search-setup", headers=auth(owner))
-        until = time.monotonic() + 4
-        while not (root / "status-started").exists() and time.monotonic() < until:
-            time.sleep(0.02)
-        assert (root / "status-started").exists()
-        with connection() as db:
-            db.execute("UPDATE users SET admin=false WHERE id=%s", (user["id"],))
-        result = reply.result(timeout=4)
-    assert result.status_code == 403, result.text
-    assert not (root / "started").exists()
-
-
-def test_actual_isolated_support_worker_can_report_without_loading_model(monkeypatch, tmp_path, request):
-    monkeypatch.setenv(
-        "LUMEN_MEMORY_SETUP_WORKER",
-        str(Path(__file__).resolve().parents[1] / "server/memory_support_worker.py"),
-    )
-    monkeypatch.setenv("LUMEN_MEMORY_SETUP_PYTHON", sys.executable)
-    monkeypatch.setenv("LUMEN_MEMORY_HOME", str(tmp_path / "missing"))
-    native = request.getfixturevalue("rust_server")
-    owner, _ = account()
-    response = native.get("/api/memory/search-status", headers=auth(owner))
-    assert response.status_code == 200, response.text
-    assert response.json()["mode"] == "not_installed"
-
-
-def test_native_status_reports_only_this_accounts_index(daemon, monkeypatch, request):
+def test_native_status_reports_only_this_accounts_index(resident, monkeypatch, tmp_path, request):
     import sqlite3
 
-    data, home, _ = daemon
+    data = resident
+    home = tmp_path / "model"
+    bundle(home)
     monkeypatch.setenv("LUMEN_DATA", str(data))
     monkeypatch.setenv("LUMEN_MEMORY_HOME", str(home))
-    monkeypatch.setenv(
-        "LUMEN_MEMORY_SETUP_WORKER",
-        str(Path(__file__).resolve().parents[1] / "server/memory_support_worker.py"),
-    )
-    monkeypatch.setenv("LUMEN_MEMORY_SETUP_PYTHON", sys.executable)
     owner, user = account()
     other, _ = account()
     root = data / "memory-index/accounts" / str(user["id"])
@@ -150,6 +149,7 @@ def test_native_status_reports_only_this_accounts_index(daemon, monkeypatch, req
     native = request.getfixturevalue("rust_server")
     state = native.get("/api/memory/search-status", headers=auth(owner)).json()
     assert state["mode"] == "indexing" and state["ready"] == 2 and state["total"] == 4
+    assert state["model_loaded"] is True
     state = native.get("/api/memory/search-status", headers=auth(other)).json()
     assert state["mode"] == "ready" and state["total"] == 0
     (root / "status.json").write_text('{"reason":"busy"}')
@@ -157,43 +157,6 @@ def test_native_status_reports_only_this_accounts_index(daemon, monkeypatch, req
     (root / "status.json").unlink()
     (root / "test.sqlite3").write_bytes(b"invalid sqlite")
     assert native.get("/api/memory/search-status", headers=auth(owner)).json()["mode"] == "unavailable"
-
-
-def test_actual_support_worker_connects_installer_to_verified_download(monkeypatch, tmp_path):
-    import importlib
-    from server import memory_support_worker as worker
-
-    installer = importlib.import_module(worker.install.__module__)
-    source = tmp_path / "source"
-    source.mkdir()
-    for name in ("model.onnx", "tokenizer.json"):
-        (source / name).write_bytes(b"abc")
-    monkeypatch.setattr(installer, "supported", lambda: True)
-    monkeypatch.setattr(installer, "BASE", source.as_uri() + "/")
-    monkeypatch.setattr(
-        installer, "FILES", tuple((name, name, 3) for name in ("model.onnx", "tokenizer.json"))
-    )
-    monkeypatch.setattr(
-        installer,
-        "MODEL_FILES",
-        {name: hashlib.sha256(b"abc").hexdigest() for name in ("model.onnx", "tokenizer.json")},
-    )
-
-    def run(command, **kwargs):
-        if command[1:3] == ["-m", "venv"]:
-            python = Path(command[-1]) / "bin/python"
-            python.parent.mkdir()
-            python.touch()
-
-    monkeypatch.setattr(worker.subprocess, "run", run)
-    home = tmp_path / "home"
-    scratch = tmp_path / "scratch"
-    scratch.mkdir()
-    monkeypatch.setenv("TMPDIR", str(scratch))
-    monkeypatch.setattr(sys, "argv", ["memory_support_worker", "install", str(home)])
-    assert worker.main()["ready"]
-    assert (home / "env/bin/python").is_file() and (home / "model/model.onnx").read_bytes() == b"abc"
-    assert not list(scratch.iterdir())
 
 
 def test_model_download_preserves_existing_file_until_hash_and_consent_pass(tmp_path):

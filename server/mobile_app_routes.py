@@ -25,7 +25,7 @@ permit('projects', 'PATCH', '/api/projects/{project_id}/items/{identity}/archive
 permit('projects', 'POST', '/api/projects/{project_id}/items/{identity}/runs', extra=('tasks',))
 permit('notes', 'GET', '/api/notes/trash', '/api/notes/{identity}/versions', '/api/notes/{identity}/versions/{revision}')
 permit('notes', 'POST', '/api/notes/{identity}/restore')
-permit('memory_sync', 'GET', '/api/memory/search', '/api/memory/search-status',
+permit('memory_sync', 'GET', '/api/memory/search',
        '/api/memory/review', '/api/memory/learning-status')
 permit('memory_sync', 'POST', '/api/memory/permissions')
 permit('tasks', 'GET PUT', '/api/persona', '/api/automation-budget')

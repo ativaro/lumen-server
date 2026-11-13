@@ -1,4 +1,4 @@
-//! Native access checks around the existing isolated, pinned encoder installer.
+//! Memory search status and the admin setup of the pinned, hash-verified search bundle.
 use crate::{
     access::{Database, Scope},
     api::{ApiError, invalid},
@@ -11,12 +11,9 @@ use axum::{
 use serde_json::{Value, json};
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use std::{
-    io::{Read, Seek},
     path::{Path, PathBuf},
-    process::Stdio,
     time::{Duration, Instant},
 };
-use tokio::process::Command;
 
 const FAILED: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
@@ -32,117 +29,49 @@ fn data() -> Result<PathBuf, ApiError> {
         Ok(std::env::current_dir().map_err(|_| FAILED)?.join(path))
     }
 }
-async fn library(
-    db: &Database,
-    headers: &HeaderMap,
-    operation: &str,
-    target: &Path,
-) -> Result<Value, ApiError> {
-    let authority = if operation == "install" {
-        let tx = db.begin(headers, &Method::POST, Scope::Profile).await?;
-        if !tx.session.admin {
-            return Err(crate::access::Error::Scope.into());
-        }
-        Some(tx)
-    } else {
-        None
-    };
-    let python = std::env::var_os("LUMEN_MEMORY_SETUP_PYTHON").unwrap_or_else(|| "python3".into());
-    let worker = std::env::var_os("LUMEN_MEMORY_SETUP_WORKER")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/app/server/memory_support_worker.py"));
-    if !worker.is_absolute() {
-        return Err(FAILED);
+/// Bundle state for the status and setup routes; no model is loaded in the API process.
+fn support(target: &Path) -> Value {
+    json!({"ready":crate::memory_model::available(target),"supported":crate::memory_install::supported(),"ram_mib":crate::memory_install::RAM_MIB,"model_bytes":crate::memory_install::MODEL_BYTES})
+}
+/// encoder: native, hash-verified setup; the admin grant is rechecked while it downloads.
+async fn install(db: &Database, headers: &HeaderMap, target: &Path) -> Result<Value, ApiError> {
+    let tx = db.begin(headers, &Method::POST, Scope::Profile).await?;
+    if !tx.session.admin {
+        return Err(crate::access::Error::Scope.into());
     }
-    let scratch = if operation == "install" {
-        tokio::fs::create_dir_all(target)
-            .await
-            .map_err(|_| FAILED)?;
-        tempfile::Builder::new()
-            .prefix(".setup-")
-            .tempdir_in(target)
-            .map_err(|_| FAILED)?
-    } else {
-        tempfile::tempdir().map_err(|_| FAILED)?
-    };
-    let mut output = tempfile::tempfile().map_err(|_| FAILED)?;
-    let mut command = Command::new(python);
-    command
-        .args(["-I"])
-        .arg(worker)
-        .arg(operation)
-        .arg(target)
-        .env_clear()
-        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
-        .env("LANG", "C.UTF-8")
-        .env("HOME", scratch.path())
-        .env("TMPDIR", scratch.path())
-        .env("PYTHONDONTWRITEBYTECODE", "1")
-        .stdin(Stdio::null())
-        .stdout(output.try_clone().map_err(|_| FAILED)?)
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    command.process_group(0);
-    let mut child = command.spawn().map_err(|_| FAILED)?;
-    let mut group = crate::process_group::Group(Some(
-        rustix::process::Pid::from_raw(child.id().ok_or(FAILED)? as i32).ok_or(FAILED)?,
-    ));
-    if let Some(authority) = authority {
-        authority.commit().await?;
-    }
+    tokio::fs::create_dir_all(target)
+        .await
+        .map_err(|_| FAILED)?;
+    let scratch = tempfile::Builder::new()
+        .prefix(".setup-")
+        .tempdir_in(target)
+        .map_err(|_| FAILED)?;
+    tx.commit().await?;
+    let work = crate::memory_install::install(target, scratch.path());
+    tokio::pin!(work);
     let started = Instant::now();
-    let deadline = Duration::from_secs(if operation == "install" { 600 } else { 3 });
-    let status = loop {
+    let result = loop {
         tokio::select! {
-            status=child.wait()=>break status.map_err(|_|FAILED)?,
+            result=&mut work=>break result,
             _=tokio::time::sleep(Duration::from_millis(500))=>{
-                if started.elapsed()>deadline {return Err(ApiError(StatusCode::GATEWAY_TIMEOUT,"Die Einrichtung hat ihr Zeitlimit erreicht. Textsuche bleibt verfügbar."));}
-                if operation=="install" {
-                    let tx=db.begin(headers,&Method::GET,Scope::Profile).await?;
-                    if !tx.session.admin {return Err(crate::access::Error::Scope.into());}
-                    tx.commit().await?;
-                }
+                if started.elapsed()>Duration::from_secs(600) {return Err(ApiError(StatusCode::GATEWAY_TIMEOUT,"Die Einrichtung hat ihr Zeitlimit erreicht. Textsuche bleibt verfügbar."));}
+                let tx=db.begin(headers,&Method::GET,Scope::Profile).await?;
+                if !tx.session.admin {return Err(crate::access::Error::Scope.into());}
+                tx.commit().await?;
             }
         }
     };
-    group.stop().map_err(|_| FAILED)?;
-    if !status.success() {
-        return Err(FAILED);
+    match result {
+        Ok(()) => Ok(support(target)),
+        Err(crate::memory_install::Failure::Refused) => Err(ApiError(
+            StatusCode::CONFLICT,
+            "Die Suchumgebung ist nicht installierbar oder wird bereits eingerichtet. Textsuche bleibt verfügbar.",
+        )),
+        Err(crate::memory_install::Failure::Failed) => Err(ApiError(
+            StatusCode::BAD_GATEWAY,
+            "Die Suchumgebung konnte nicht eingerichtet werden. Textsuche bleibt verfügbar.",
+        )),
     }
-    output.rewind().map_err(|_| FAILED)?;
-    let mut raw = Vec::new();
-    output
-        .take(2049)
-        .read_to_end(&mut raw)
-        .map_err(|_| FAILED)?;
-    if raw.len() > 2048 {
-        return Err(FAILED);
-    }
-    let result: Value = serde_json::from_slice(&raw).map_err(|_| FAILED)?;
-    if let Some(code) = result["status"].as_u64() {
-        if !matches!(code, 409 | 502) {
-            return Err(FAILED);
-        }
-        let detail = if code == 409 {
-            "Die Suchumgebung ist nicht installierbar oder wird bereits eingerichtet. Textsuche bleibt verfügbar."
-        } else {
-            "Die Suchumgebung konnte nicht eingerichtet werden. Textsuche bleibt verfügbar."
-        };
-        return Err(ApiError(
-            StatusCode::from_u16(code as u16).map_err(|_| FAILED)?,
-            detail,
-        ));
-    }
-    if !result["ready"].is_boolean()
-        || !result["supported"].is_boolean()
-        || result["model_bytes"]
-            .as_u64()
-            .is_none_or(|v| v > 1024 * 1024 * 1024)
-        || result["ram_mib"].as_u64().is_none_or(|v| v > 32768)
-    {
-        return Err(FAILED);
-    }
-    Ok(result)
 }
 async fn count(root: &Path) -> Result<(i64, i64), ApiError> {
     let mut entries = match tokio::fs::read_dir(root).await {
@@ -193,13 +122,7 @@ pub(crate) async fn status(
     let (actor, admin) = (tx.session.id, tx.session.admin);
     tx.commit().await?;
     let data = data()?;
-    let support = library(
-        &db,
-        &headers,
-        "status",
-        &crate::memory_model::location(&data),
-    )
-    .await?;
+    let support = support(&crate::memory_model::location(&data));
     let loaded = crate::memory_model::loaded(&data).await;
     let mut mode = if support["ready"] != true {
         "not_installed"
@@ -252,11 +175,10 @@ pub(crate) async fn setup(
     }
     tx.commit().await?;
     let target = crate::memory_model::location(&data()?);
-    let status = library(&db, &headers, "status", &target).await?;
-    if status["ready"] == true {
+    if crate::memory_model::available(&target) {
         return Ok(Json(json!({"ready":true})));
     }
-    let result = library(&db, &headers, "install", &target).await?;
+    let result = install(&db, &headers, &target).await?;
     if result["ready"] != true {
         return Err(invalid());
     }

@@ -1,33 +1,37 @@
 """Database adapter for the shared, bounded memory ranking contract."""
 
 import os
-import json
 from pathlib import Path
+import sqlite3
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query
 from typing import Literal
-from .auth import current_user, admin_user
+from .auth import current_user
 from .memory_core import Entry, search
-from .memory_local import availability, invalidate, RAM_MIB, MODEL_BYTES
-from .memory_service import BUNDLED_HOME, retrieve, status
 
 router = APIRouter(prefix="/api")
-
-
-def home():
-    if os.environ.get('LUMEN_MEMORY_HOME'):
-        return Path(os.environ['LUMEN_MEMORY_HOME']).resolve()
-    legacy = (Path(os.getenv('LUMEN_DATA', '.runtime/data')) / 'memory-search').resolve()
-    if availability(legacy):
-        return legacy
-    from .memory_install import supported
-    return BUNDLED_HOME if supported() and availability(BUNDLED_HOME) else legacy
 
 
 def cache(user):
     return (
         Path(os.getenv("LUMEN_DATA", ".runtime/data")).resolve() / "memory-index" / "accounts" / str(user)
     )
+
+
+def invalidate(cache):
+    """Drop vectors before a permission/forget operation can be observed as complete."""
+    for path in Path(cache).glob("*.sqlite3"):
+        os.close(os.open(path, os.O_RDWR | os.O_NOFOLLOW))
+        db = sqlite3.connect(path, timeout=2)
+        try:
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute("PRAGMA secure_delete=ON")
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                if db.execute("SELECT 1 FROM sqlite_master WHERE name='records'").fetchone():
+                    db.execute("DELETE FROM records")
+        finally:
+            db.close()
 
 
 def revoke(owner, user=None):
@@ -40,63 +44,6 @@ def revoke(owner, user=None):
         for directory in [*root.glob("*"), *(root.parent / str(owner)).glob("*")]:
             if directory.is_dir():
                 invalidate(directory)
-
-
-@router.get("/memory/search-status")
-def search_status(user=Depends(current_user)):
-    import sqlite3
-    from contextlib import closing
-
-    loaded = bool(status().get('loaded'))
-    mode = ("ready" if loaded else "unavailable") if availability(home()) else "not_installed"
-    ready = total = 0
-    if mode == "ready":
-        try:
-            for path in cache(user["id"]).glob("*.sqlite3"):
-                with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.05)) as db:
-                    done, count = db.execute(
-                        "SELECT coalesce(sum(complete),0),count(*) FROM records"
-                    ).fetchone()
-                ready += done
-                total += count
-            if total:
-                mode = "hybrid" if ready == total else "indexing"
-            status_file = cache(user["id"]) / "status.json"
-            if status_file.is_file():
-                reason = json.loads(status_file.read_text()).get("reason")
-                if reason in ("unavailable", "capacity", "busy"):
-                    mode = reason
-        except (OSError, ValueError, sqlite3.Error):
-            mode = "unavailable"
-    from .memory_install import supported
-    return dict(mode=mode, ready=ready, total=total, ram_mib=RAM_MIB, model_bytes=MODEL_BYTES, model_loaded=loaded,
-                can_install=bool(user.get('admin')) and supported())
-
-
-@router.post('/memory/search-setup')
-def search_setup(user=Depends(admin_user)):
-    target = home()
-    if target == BUNDLED_HOME and availability(target):
-        return dict(ready=True)
-    import subprocess
-    from .memory_install import install
-    from .speech import install_model, admin_user_check
-
-    def run(command):
-        try:
-            subprocess.run(command, check=True, timeout=600, stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL,
-                           env=dict(os.environ, OPENBLAS_NUM_THREADS='1', TOKENIZERS_PARALLELISM='false'))
-        except (subprocess.SubprocessError, OSError):
-            raise HTTPException(502, 'Die Suchumgebung konnte nicht eingerichtet werden. Textsuche bleibt verfügbar.') from None
-    try:
-        install(target, run=run, report=lambda _: None, check=lambda: admin_user_check(user),
-                download=lambda url, path, digest, size:
-                    install_model(path, url, size, digest, lambda: admin_user_check(user)))
-    except (ValueError, OSError) as error:
-        raise HTTPException(409, str(error) if isinstance(error, ValueError) else
-                            'Die Suchumgebung konnte nicht eingerichtet werden. Textsuche bleibt verfügbar.') from None
-    return dict(ready=availability(home()))
 
 
 def memories(db, query, *, limit=30, offset=0, browse=False, destination=None, category=None, diagnostics=None):
@@ -151,19 +98,12 @@ def documents(db, query, *, kind, limit, offset=0, browse=False, destination=Non
         )
         for row in rows
     ]
-    semantic = None
-    snippets = {}
-    if query.strip():
-        result = retrieve(entries, query, boundary=boundary, home=home(), cache=cache(user), project=kind)
-        semantic = result["scores"] or None
-        snippets = result.get("excerpts", {})
-        if diagnostics is not None:
-            diagnostics['mode'] = result.get('reason') or result.get('mode') or ('hybrid' if semantic else 'text')
-    matches = search(entries, query, boundary=boundary, limit=5000, browse=browse, semantic=semantic)
+    # Meaning search runs only in the native path (rust/src/memory_model.rs); this adapter ranks text.
+    matches = search(entries, query, boundary=boundary, limit=5000, browse=browse)
     if category:
         metadata = {str(row['id']): row['memory_meta'] for row in rows}
         matches = [entry for entry in matches if memory_category_matches(metadata[entry.id], category)]
-    # Recheck current RLS, confirmation and revision after the model worker returns.
+    # Recheck current RLS, confirmation and revision after ranking.
     fresh = db.execute(
         'SELECT id,data_owner,title,body,kind,revision,collection,updated FROM documents WHERE kind=%s '
         f'AND {permission} AND NOT deleted AND id=ANY(%s)',
@@ -181,9 +121,6 @@ def documents(db, query, *, kind, limit, offset=0, browse=False, destination=Non
         row = sources.get(entry.id)
         if not row or str(row["revision"]) != entry.revision:
             continue
-        snippet = snippets.get((entry.id, entry.revision))
-        if snippet and query.strip().casefold() not in row["body"].casefold():
-            row = dict(row, excerpt=snippet)
         result.append(row)
     return result
 

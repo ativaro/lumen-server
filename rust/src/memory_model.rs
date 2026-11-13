@@ -1,4 +1,5 @@
-//! Optional resident local encoder. It receives an already authorized snapshot, never DB access.
+//! Optional local meaning search: callers prepare the authorized snapshot here; the resident
+//! encoder in the native worker (`worker::encoder`) fills and scores it, never with DB access.
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{Connection, QueryBuilder, Row, SqliteConnection, sqlite::SqliteConnectOptions};
@@ -11,14 +12,15 @@ use std::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use uuid::Uuid;
 const MAX_INPUT: usize = 16 * 1024 * 1024;
-const MODEL_VERSION: &str = "minilm-multilingual-e8f8c211-avx2-int8-mean-v1";
+pub(crate) const MODEL_VERSION: &str = "minilm-multilingual-e8f8c211-avx2-int8-mean-v1";
 pub(crate) type Scores = HashMap<(Uuid, i64), f64>;
 pub(crate) type Excerpts = HashMap<(Uuid, i64), String>;
 
-fn available(home: &Path) -> bool {
-    ["env/bin/python", "model/model.onnx", "model/tokenizer.json"]
+/// An installed bundle: model, tokenizer and the pinned ONNX Runtime library.
+pub(crate) fn available(home: &Path) -> bool {
+    crate::memory_encoder::FILES
         .iter()
-        .all(|p| home.join(p).is_file())
+        .all(|(p, _)| home.join(p).is_file())
 }
 pub(crate) fn location(data: &Path) -> PathBuf {
     if let Some(path) = std::env::var_os("LUMEN_MEMORY_HOME") {

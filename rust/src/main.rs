@@ -8,7 +8,7 @@ use tokio::{
     sync::oneshot,
 };
 
-const USAGE: &str = "Usage: lumen-backend api | worker [--once STEP|--health] | tool | engine-start | engine-response | tool-host | learning-session | memory-learning | task-context | observation-result | paired-tasks | note-create | photo-codec DIR PARENT MODE MIME | photo-publish | photo-import | document-read | pdf-codec DIR PARENT | pdf-export | text-transform | compose-pdf\nLUMEN_RUST_LISTEN defaults to 127.0.0.1:8090.\nAPI and internal worker modes require LUMEN_DATABASE_URL and LUMEN_ORIGIN. The worker owns the clock and every queue.";
+const USAGE: &str = "Usage: lumen-backend api | worker [--once STEP|--health] | tool | engine-start | engine-response | tool-host | learning-session | memory-learning | task-context | observation-result | paired-tasks | note-create | photo-codec DIR PARENT MODE MIME | photo-publish | photo-import | document-read | pdf-codec DIR PARENT | pdf-export | text-transform | compose-pdf | memory-install DIR\nLUMEN_RUST_LISTEN defaults to 127.0.0.1:8090.\nAPI and internal worker modes require LUMEN_DATABASE_URL and LUMEN_ORIGIN. The worker owns the clock and every queue.";
 
 #[tokio::main(worker_threads = 2)]
 async fn main() -> Result<(), Box<dyn Error>> {
@@ -78,6 +78,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
     }
     if arguments.first().is_some_and(|s| s == "worker") {
         return lumen_backend::worker::run(&arguments[1..]).await;
+    }
+    // encoder: bundle the memory search model and runtime at image build time.
+    if let [mode, target] = arguments.as_slice()
+        && mode == "memory-install"
+    {
+        return lumen_backend::memory_install::run(target).await;
     }
     if arguments == ["tool"] {
         return lumen_backend::tool::run().await.map_err(Into::into);

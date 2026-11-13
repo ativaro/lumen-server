@@ -40,10 +40,6 @@ COPY server/__init__.py server/resource_portion_worker.py server/document_reader
     server/office_text.py server/sandbox.py server/photo_decode.py \
     server/photo_formats.py server/photo_exec.py /app/server/
 COPY server/skills /app/server/skills
-COPY server/memory_support_worker.py server/memory_install.py server/memory_local.py \
-    server/memory_core.py server/memory_embedding.py server/memory_index.py \
-    server/model_download.py /app/server/
-COPY server/memory-runtime /app/server/memory-runtime
 COPY licenses/python/pillow /usr/share/lumen/licenses/python/pillow
 COPY licenses/python/pypdfium2 /usr/share/lumen/licenses/python/pypdfium2
 COPY --from=photos-build /lumen-media /usr/local/bin/lumen-media

@@ -54,8 +54,9 @@ def test_registered_inventory_is_offline_and_includes_hidden_routes_and_tools(mo
     assert not any(row["kind"] in ("queue", "queue-library", "scheduled") for row in entries)
     assert "lifecycle:server.worker.main" not in ids
     assert {"service:server.code_runner.Handler.route", "service:server.code_ssh.serve",
-            "service:server.native_tools.binding", "service:server.memory_service.run",
-            "service:server.task_execution.serve"} <= ids
+            "service:server.native_tools.binding", "service:server.task_execution.serve"} <= ids
+    # encoder: the resident memory encoder is the native worker's, not a Python service.
+    assert not any("memory_service" in item for item in ids)
     assert {"agent:" + name for name in TOOLS} <= ids
     assert {"mcp:" + tool.name for tool in asyncio.run(mcp.list_tools())} <= ids
     documented = {(method.upper(), path) for path, methods in app.openapi()["paths"].items()

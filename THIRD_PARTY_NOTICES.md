@@ -347,10 +347,14 @@ are in `media-tools/go.mod` and `go.sum`; original notices are supplied in
 
 ## Optional local memory search
 
-The opt-in multilingual MiniLM model and isolated CPU runtime are pinned, verified
-and installed separately. Original model card, Apache-2.0 license and dependency
-notices are included in server/memory-runtime/. Binary wheel licenses stay in the installed environment.
-No model weights or personal memory contents are included in this repository.
+The opt-in multilingual MiniLM model and its CPU runtime are pinned, verified
+and installed separately by the native installer. Original model card, Apache-2.0
+license and notice are included in rust/assets/memory-runtime/. The model runs in
+Lumen's native worker, which loads the unmodified ONNX Runtime 1.30.0 library (MIT)
+taken from the pinned onnxruntime wheel; its original LICENSE and
+ThirdPartyNotices.txt are installed next to it in the bundle's runtime/ directory.
+No Python environment is installed. No model weights, runtime binaries or personal
+memory contents are included in this repository.
 
 ## Local Lumen Fotos discovery
 
@@ -537,6 +541,12 @@ lockfile versions are included in `licenses/rust/manifest.json`.
 Local photo-place data is decompressed by flate2 1.1.10 (MIT OR Apache-2.0),
 miniz_oxide 0.9.1 (MIT OR Zlib OR Apache-2.0), crc32fast 1.5.4, adler2 2.0.1
 and simd-adler32 0.3.10. Exact original notices are in `licenses/rust/manifest.json`.
+
+The native memory encoder uses ort 2.0.0-rc.15 (MIT OR Apache-2.0, `load-dynamic`:
+no ONNX Runtime binary is downloaded or linked at build time) and tokenizers 0.23.2
+(Apache-2.0, with fancy-regex instead of the Oniguruma C library). Their resolved
+dependencies carry only MIT, Apache-2.0, ISC or Zlib terms; exact versions and
+original notices are included in the Rust manifest.
 
 Native project sources use async-imap 0.12.0, mail-parser 1.0.1,
 icalendar 0.17.17 and rrule 0.14.0 (MIT OR Apache-2.0), with Jiff 0.2.39

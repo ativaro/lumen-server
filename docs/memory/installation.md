@@ -11,26 +11,28 @@ Einrichtung durch Serveradministratoren verfügbar.
 Gedächtnis-/Lernfreigaben und Synchronisation werden dadurch nicht aktiviert.
 Der Wizard zeigt auch Lösungen/automatische Übernahme und den Ressourcenhinweis.
 
-Qualifizierte erste Plattform: Linux x86_64 mit AVX2 und CPython 3.14, wie das
-gepinnt ausgelieferte Serverimage. Andere Plattformen behalten die Textsuche.
+Qualifizierte erste Plattform: Linux x86_64 mit AVX2, wie das
+gepinnt ausgelieferte Serverimage (Server ohne Python-Suchumgebung, Stand 13.11.2026). Andere Plattformen behalten die Textsuche.
 Server: dauerhaft rund 500 MiB Arbeitsspeicher für ein gemeinsames Modell.
 Desktop: zusätzlich während einer lokalen Suche; 128 MB Modelldateien,
 Laufzeitpakete und bis zu 256 MiB Index. Die Einrichtung verlangt 1 GiB freien
 Speicher. Der frische Testdownload belegte einschließlich Python-Paketen 317 MiB.
 
-Gemeinsamer Installer `memory_install.py`: getrennte virtuelle Umgebung, exakt
-gepinnte Binary-Wheels mit SHA-256, feste Modellrevision/Hashes, CPU-Funktionstest
-vor atomarer Aktivierung. Keine Suche lädt automatisch aus dem Netz nach. Modellkarte,
-Lizenz und Abhängigkeitshinweise werden mit installiert; Wheel-Lizenzen bleiben erhalten.
+Server-Installer `rust/src/memory_install.rs` (Admin-Einrichtung und Imagebau
+`lumen-backend memory-install DIR`): feste Modellrevision, die ONNX-Runtime-Bibliothek
+aus dem gepinnten onnxruntime-1.30.0-Wheel, alles mit SHA-256 geprüft und erst nach
+bestandener Prüfung atomar veröffentlicht; keine virtuelle Umgebung, keine Python-Pakete.
+Keine Suche lädt automatisch aus dem Netz nach. Modellkarte, Lizenz und die Originalhinweise
+der Bibliothek werden mit installiert. Der Desktop verwendet seinen eigenen Installer.
 Ein fehlgeschlagener Download oder entzogene Administratorrechte aktivieren keine
 unvollständige Umgebung. Erneutes Einrichten lädt gültige Bestandteile nicht erneut.
 Aktivierte Vorgängerumgebungen bleiben für einen gezielten Rückweg erhalten.
 
 Desktop nutzt den bestehenden abbrechbaren Setup-Prozess; Server nutzt seinen
 bestehenden Administrator-/Modelldownload-Pfad. Ein Dateilock verhindert parallele
-Installationen. Auf dem Server lädt `memory_service.py` das Modell beim Worker-Start
-einmal in einem getrennten, dauerhaft laufenden Prozess innerhalb des Worker-Speicherbudgets.
-API und Worker verwenden dessen privaten Unix-Socket; Konto- und Notiz-/Gedächtnisindizes bleiben getrennt.
+Installationen. Auf dem Server lädt der native Worker das Modell beim Start
+einmal in seinem eigenen Prozess und Speicherbudget.
+API und Werkzeugprozesse verwenden dessen privaten Unix-Socket; Konto- und Notiz-/Gedächtnisindizes bleiben getrennt.
 Am Desktop gilt weiterhin der separate lokale Suchprozess. Bei fehlendem,
 überlastetem oder ausgefallenem Dienst bleibt die Textsuche verfügbar.
 Ein verfügbares Modell aktiviert weder Lernen noch neue Inhaltsfreigaben.
@@ -70,8 +72,8 @@ DB 146,67 MiB, Web 31,41 MiB, Restic 15,87 MiB (nicht notwendigerweise gleichzei
 Der erste Lauf entdeckte eine zu früh freigegebene Modellsperre beim Prozessabbau.
 Ein deterministischer Prozesstest reproduziert diese Überlappung; die Sperre bleibt
 jetzt bis zum Prozessende bestehen. Die obigen Werte stammen aus der korrigierten
-Version. `scripts/check_memory_budget.py` wiederholt den synthetischen Aufbau in
-einem ausdrücklich separaten begrenzten Container; Modell und Limits vorher prüfen.
+Version. Das damalige Python-Prüfskript ist mit dem Python-Encoder entfallen; die Werte
+dieses Abschnitts gelten für den Python-Stand vom 08.10.2026.
 
 Nicht behauptet: gleichzeitige Bildverarbeitung, lokale generative Inferenz oder
 beliebig viele aktive Nutzer auf 2 GiB. Der generative Lern-/Werkzeugtest wurde

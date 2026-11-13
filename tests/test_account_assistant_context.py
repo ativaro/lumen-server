@@ -102,7 +102,7 @@ def test_current_source_receipts_reject_revoked_ai_consent():
 def test_public_context_and_tool_catalogue_have_no_workspace_contract():
     client,user=account()
     schema=client.get("/openapi.json").json()
-    for path in ("/api/context/preview","/api/provider/models","/api/provider/setup","/api/memory/search-status"):
+    for path in ("/api/context/preview","/api/provider/models","/api/provider/setup","/api/memory/search"):
         for method,operation in schema["paths"][path].items():
             assert "workspace" not in {p["name"] for p in operation.get("parameters",[])}
     catalogue=client.get("/api/assistant/tools")
