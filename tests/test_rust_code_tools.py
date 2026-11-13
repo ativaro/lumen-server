@@ -9,9 +9,9 @@ from server.db import connection
 from test_browsers import fake_runtime as fake_runtime
 
 
-def turn(client, base, mode):
+def turn(client, base, mode, **fields):
     response = client.post(base + '/turns', json={'entry_revision': 1, 'prompt': 'Project tools', 'mode': mode,
-                                                  'session_id': 'ses_test', 'idempotency_key': str(uuid4())})
+                                                  'session_id': 'ses_test', 'idempotency_key': str(uuid4()), **fields})
     assert response.status_code == 200, response.text
     with connection() as db:
         task = db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '60 seconds' WHERE id=%s RETURNING *",
@@ -62,3 +62,30 @@ def test_planning_turn_only_reads_process_state(isolated_database, fake_runtime,
         with pytest.raises(HTTPException):
             tool({**task, '_code_mode': 'build'}, name, arguments)
     assert len(fake_runtime.calls) == calls
+
+
+def test_selected_material_is_read_at_its_exact_revision(isolated_database, fake_runtime, monkeypatch):
+    from test_code_followups import prepared
+
+    answer = fake_runtime.answer
+    fake_runtime.answer = lambda method, path, body: (200, {'head': 'a' * 40}) if path.endswith('/create') else answer(method, path, body)
+    client, user, entry, base = prepared(monkeypatch)
+    document = lambda title, body: client.post('/api/documents', json={'kind': 'note', 'title': title, 'body': body, 'ai_allowed': True}).json()
+    note, long = document('Chosen note', 'Chosen note body'), document('Copied note', 'c' * 13000)
+    refs = [{'id': note['id'], 'kind': 'note', 'revision': note['revision'], 'mode': 'reference'},
+            {'id': long['id'], 'kind': 'note', 'revision': long['revision'], 'mode': 'copy'}]
+    task = turn(client, base, 'plan', attachments=refs)
+    read = lambda **args: tool(task, 'lumen_code_material_read', args)
+    first = read(id=long['id'], kind='note', revision=long['revision'])
+    assert first['copied'] and first['next_offset'] == 12000 and first['text'] in 'c' * 13000 + first['text']
+    assert read(id=long['id'], kind='note', revision=long['revision'], offset=12000)['next_offset'] is None
+    chosen = read(id=note['id'], kind='note', revision=note['revision'])
+    assert chosen['text'] == 'Chosen note body' and chosen['next_offset'] is None
+    for refused in (dict(id=long['id'], kind='note', revision=long['revision'], page=1),  # a copy has no page images
+                    dict(id=note['id'], kind='note', revision=note['revision'] + 1),  # not the selected revision
+                    dict(id=str(uuid4()), kind='note', revision=1)):  # never selected
+        with pytest.raises(HTTPException):
+            read(**refused)
+    client.patch('/api/documents/' + note['id'], json={'title': note['title'], 'body': 'Edited', 'revision': note['revision']}).raise_for_status()
+    with pytest.raises(HTTPException):
+        read(id=note['id'], kind='note', revision=note['revision'])

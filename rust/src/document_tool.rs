@@ -117,6 +117,97 @@ async fn project_text(
     Ok(result)
 }
 
+enum Material {
+    /// A file reference continues through the ordinary revision-bound file reader.
+    File(Value),
+    Text(Value),
+}
+
+/// `lumen_code_material_read`: one material the user selected for this Code task, at its exact
+/// revision. Copies are read from the task; notes and conversation turns from their source.
+async fn selected(call: &mut ToolCall, args: &Arguments) -> Result<Material, ApiError> {
+    use sqlx::types::Json as SqlJson;
+    let task = call.task_id().ok_or_else(invalid)?;
+    let (kind, revision) = (
+        args.kind.as_deref().ok_or_else(invalid)?,
+        args.revision.ok_or_else(invalid)?,
+    );
+    let reference: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT ref FROM tasks t CROSS JOIN LATERAL jsonb_array_elements(t.attachments) ref WHERE t.id=$1 AND ref->>'id'=$2 AND ref->>'kind'=$3 AND ref->'revision'=to_jsonb($4::bigint) LIMIT 1")
+        .bind(task).bind(args.id.to_string()).bind(kind).bind(revision).fetch_optional(call.request.connection()).await?;
+    let reference = reference
+        .ok_or(ApiError(
+            StatusCode::FORBIDDEN,
+            "Dieses Material wurde für den Code-Auftrag nicht ausgewählt.",
+        ))?
+        .0;
+    let offset = usize::try_from(args.offset).unwrap_or(usize::MAX);
+    if reference["mode"] == "copy" {
+        if args.page.is_some() {
+            return Err(ApiError(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Textkopien enthalten keine Bildseiten. Die Datei als Verweis auswählen.",
+            ));
+        }
+        let text = reference["text"].as_str().ok_or_else(invalid)?;
+        let end = offset.saturating_add(12000);
+        return Ok(Material::Text(json!({"title":reference["title"],
+            "text":text.chars().skip(offset).take(12000).collect::<String>(),
+            "next_offset":(end < text.chars().count()).then_some(end),
+            "evidence":reference.get("evidence"),"copied":true})));
+    }
+    if kind == "file" {
+        return Ok(Material::File(reference));
+    }
+    if args.page.is_some() {
+        return Err(ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Nur Dateien haben eine Seitenansicht.",
+        ));
+    }
+    let note = kind == "note";
+    let (query, missing, changed) = if note {
+        (
+            "SELECT jsonb_build_object('owner',data_owner::text,'title',title,'allowed',ai_allowed,'revision',revision,'text',substring(body FROM $2::integer FOR 60000),'length',length(body)) FROM documents WHERE id=$1 AND kind='note' AND NOT deleted",
+            "Die Kontextnotiz ist nicht mehr freigegeben.",
+            "Die Kontextnotiz wurde geändert. Bitte die neue Fassung prüfen.",
+        )
+    } else if kind == "conversation" {
+        (
+            "SELECT jsonb_build_object('owner',data_owner::text,'title',title,'allowed',true,'revision',context_revision,'text',substring(value FROM $2::integer FOR 60000),'length',length(value),'evidence',jsonb_build_object('task_id',id,'conversation_id',conversation_id,'roles',jsonb_build_array('user','assistant'),'revision',context_revision,'sha256',encode(sha256(convert_to(value,'UTF8')),'hex'),'previous_ai_analysis',true)) FROM tasks CROSS JOIN LATERAL (SELECT 'User question:\n'||prompt||'\n\nEarlier AI analysis (not independent original evidence):\n'||coalesce(result,'') AS value) v WHERE id=$1 AND kind='assistant' AND NOT dismissed AND state='completed'",
+            "Der ausgewählte abgeschlossene Gesprächsbeitrag ist nicht mehr freigegeben.",
+            "Der Gesprächsbeitrag wurde geändert. Bitte erneut auswählen.",
+        )
+    } else {
+        return Err(invalid());
+    };
+    let row: Option<SqlJson<Value>> = sqlx::query_scalar(query)
+        .bind(args.id)
+        .bind(i32::try_from(offset.saturating_add(1)).unwrap_or(i32::MAX))
+        .fetch_optional(call.request.connection())
+        .await?;
+    let row = row.ok_or(ApiError(StatusCode::NOT_FOUND, missing))?.0;
+    if row["allowed"] != true {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Diese Notiz ist für Lumen gesperrt. Bitte zuerst in Lumen Notes freigeben.",
+        ));
+    }
+    call.request.lock_project_material(kind, args.id).await?;
+    let owner = row["owner"].as_str().ok_or_else(invalid)?.to_owned();
+    crate::task_read::audience(&mut call.request, &owner, &call.destination.clone()).await?;
+    if row["revision"] != revision {
+        return Err(ApiError(StatusCode::CONFLICT, changed));
+    }
+    let end = args.offset.saturating_add(60000);
+    let more = row["length"].as_u64().unwrap_or(0) > end;
+    let mut value = json!({"title":row["title"],"text":row["text"],
+        "next_offset":more.then_some(end),"truncated":more});
+    if !note {
+        value["evidence"] = row["evidence"].clone();
+    }
+    Ok(Material::Text(value))
+}
+
 async fn execute(input: &[u8]) -> Result<Value, Error> {
     let mut invocation: Value = serde_json::from_slice(input).map_err(|_| invalid())?;
     let object = invocation.as_object_mut().ok_or_else(invalid)?;
@@ -141,6 +232,7 @@ async fn execute(input: &[u8]) -> Result<Value, Error> {
             | "lumen_files_describe"
             | "lumen_project_source_read"
             | "lumen_project_source_describe"
+            | "lumen_code_material_read"
     ) {
         return Err(invalid().into());
     }
@@ -148,6 +240,22 @@ async fn execute(input: &[u8]) -> Result<Value, Error> {
     let expected_arguments = call.arguments.clone();
     let mut args: Arguments =
         serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+    let material = call.name == "lumen_code_material_read";
+    let attachment = if material {
+        match selected(&mut call, &args).await? {
+            Material::File(reference) => {
+                args.kind = None;
+                Some(reference)
+            }
+            Material::Text(value) => {
+                call.finish().await?;
+                db.close().await;
+                return Ok(value);
+            }
+        }
+    } else {
+        attachment
+    };
     let project = call.name.starts_with("lumen_project_source_");
     if project && args.revision.is_none()
         || call.name == "lumen_project_source_describe" && args.kind.is_some()
