@@ -230,7 +230,7 @@ def test_long_project_notes_keep_structured_tool_results(monkeypatch, tmp_path):
         response=rpc(task['_native'],'tools/call',dict(name='lumen_project_read',arguments=dict(project_id=project['id'])))
         assert response.status_code==200 and not response.json()['result'].get('isError'),response.text
         return 'Read'
-    monkeypatch.setattr('server.engine.respond',respond)
+    monkeypatch.setattr(task_execution,'run',respond)
     task_execution.execute(job["id"])
     with connection(user["id"]) as db:
         result = db.execute("SELECT result FROM assistant_tool_calls WHERE task_id=%s", (job["id"],)).fetchone()

@@ -251,9 +251,10 @@ pub(crate) async fn bound(
         Device::Desktop { id, ref app } if app == "compose" => Some(id),
         _ => None,
     };
-    let bound: bool = sqlx::query_scalar("SELECT lumen_lock_desktop_task($1,$2,true,$3,$4)")
+    let bound: bool = sqlx::query_scalar("SELECT lumen_lock_desktop_task($1,$2,$3,$4,$5)")
         .bind(id)
         .bind(origin)
+        .bind(request)
         .bind(device)
         .bind(device.map(|_| tx.session.csrf.clone()))
         .fetch_one(tx.connection())

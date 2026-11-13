@@ -128,6 +128,11 @@ async fn direct(
     let refs: Vec<Source> =
         serde_json::from_value(task["attachments"].clone()).map_err(|_| invalid())?;
     for mut source in refs {
+        if source.kind == "inbox" && source.mode == "copy" {
+            // The opened Inbox view an Inbox chat started with: a stored copy, no source row.
+            area(tx, device, "inbox").await?;
+            continue;
+        }
         source.normalize()?;
         area(
             tx,

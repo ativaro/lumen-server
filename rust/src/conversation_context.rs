@@ -14,6 +14,9 @@ pub(crate) struct Selection {
     pub rows: Vec<Value>,
     pub boundary: Option<Uuid>,
     pub refs: Vec<(Source, Uuid)>,
+    /// The selected sources exactly as their turns stored them (a confirmed copy keeps its
+    /// text), in the order they were first selected.
+    pub attachments: Vec<Value>,
     pub ids: Vec<Uuid>,
 }
 type Key = (String, Uuid);
@@ -38,15 +41,30 @@ fn reset(refs: &BTreeMap<Key, (Source, Uuid)>) -> Versions {
 fn select(rows: Vec<Value>, calls: BTreeMap<Uuid, Vec<(Key, i64)>>) -> Result<Selection, ApiError> {
     let mut known = Versions::new();
     let mut refs = BTreeMap::<Key, (Source, Uuid)>::new();
+    let mut stored = Vec::<(Key, Value)>::new();
     let mut ids = BTreeSet::new();
     let mut start = 0;
     for (index, row) in rows.iter().enumerate() {
         let origin = uuid(&row["id"])?;
         let sources: Vec<Source> =
             serde_json::from_value(row["attachments"].clone()).map_err(|_| invalid())?;
-        for mut source in sources {
-            source.normalize()?;
+        let raw = row["attachments"].as_array().ok_or_else(invalid)?;
+        for (mut source, raw) in sources.into_iter().zip(raw) {
+            if source.mode == "copy"
+                && !matches!(source.kind.as_str(), "note" | "conversation" | "file")
+            {
+                // An app's own snapshot (the opened Inbox view) carries its text; there is no
+                // source behind it to select again.
+                source.revision =
+                    serde_json::json!(crate::project_collections::revision(&source.revision)?);
+            } else {
+                source.normalize()?;
+            }
             let key = (source.kind.clone(), source.id);
+            match stored.iter_mut().find(|(known, _)| *known == key) {
+                Some(entry) => entry.1 = raw.clone(),
+                None => stored.push((key.clone(), raw.clone())),
+            }
             let version = (source.revision.as_i64(), source.mode.clone());
             let changed = refs
                 .get(&key)
@@ -72,6 +90,7 @@ fn select(rows: Vec<Value>, calls: BTreeMap<Uuid, Vec<(Key, i64)>>) -> Result<Se
             let key = ("note".to_owned(), id);
             let reselected = known.contains_key(&key);
             refs.remove(&key);
+            stored.retain(|(known, _)| *known != key);
             if reselected {
                 start = index;
                 known = reset(&refs);
@@ -103,6 +122,7 @@ fn select(rows: Vec<Value>, calls: BTreeMap<Uuid, Vec<(Key, i64)>>) -> Result<Se
         },
         rows: rows.into_iter().skip(start).collect(),
         refs: refs.into_values().collect(),
+        attachments: stored.into_iter().map(|(_, value)| value).collect(),
         ids: ids.into_iter().collect(),
     })
 }

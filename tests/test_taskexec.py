@@ -152,12 +152,14 @@ def test_summary_and_backup_overview_need_no_model(monkeypatch, isolated_databas
     assert task["state"] == "completed" and task["result"] == "Sicherungsübersicht\n\nNoch kein Gerät gekoppelt."
 
 
-def test_other_kinds_stay_with_the_bridged_body(isolated_database, rust_server):
+def test_learning_only_and_device_tasks_are_not_claimed(isolated_database, rust_server, monkeypatch):
     client, user = account()
-    identity = submit(client)
-    with connection() as db:
-        # A stored step of a saved Code run still belongs to the bridged body.
-        db.execute("UPDATE tasks SET idempotency_key='cr:'||id WHERE id=%s", (identity,))
-    assert native_worker.step(f"execute:{identity}:1") == {"ran": "bridge"}
-    with connection() as db:
-        assert db.execute("SELECT state FROM tasks WHERE id=%s", (identity,)).fetchone()["state"] == "queued"
+    monkeypatch.setattr(native_worker, "respond", lambda *args: pytest.fail("A task of another body reached the model"))
+    for change in ("kind='memory_learning'", "target='device'"):
+        identity = submit(client)
+        with connection() as db:
+            db.execute(f"UPDATE tasks SET {change} WHERE id=%s", (identity,))
+        native_worker.execute(identity)
+        with connection() as db:
+            assert db.execute("SELECT state FROM tasks WHERE id=%s", (identity,)).fetchone()["state"] == "queued"
+

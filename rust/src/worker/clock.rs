@@ -674,7 +674,6 @@ pub(crate) async fn once(shared: &Shared, step: &str) -> Result<Value, Box<dyn s
         "outbox" => json!({"dispatched": dispatch_outbox(db).await.map_err(failed)?}),
         "recover" => {
             let rows = recover(db).await.map_err(failed)?;
-            // Scratch of Python bodies; the running worker hands these rows to its bridge.
             json!({"recovered": rows.iter().map(|(id, kind)| json!({"id": id.to_string(), "kind": kind})).collect::<Vec<_>>()})
         }
         "housekeeping" => {
@@ -699,13 +698,27 @@ pub(crate) async fn once(shared: &Shared, step: &str) -> Result<Value, Box<dyn s
                 .next()
                 .and_then(|v| v.parse().ok())
                 .ok_or("Invalid task step")?;
-            match crate::taskexec::execute(db, task, generation)
+            crate::taskexec::execute(db, task, generation)
                 .await
-                .map_err(failed)?
-            {
-                crate::taskexec::Ran::Done => json!({"ran": "native"}),
-                crate::taskexec::Ran::Bridge => json!({"ran": "bridge"}),
-            }
+                .map_err(failed)?;
+            json!({"ran": "native"})
+        }
+        // taskexec: the queue body `lumen.memory.learn` without its queue job.
+        #[cfg(debug_assertions)]
+        step if step.starts_with("learn-job:") => {
+            let mut parts = step[10..].split(':');
+            let task = parts
+                .next()
+                .and_then(|v| Uuid::parse_str(v).ok())
+                .ok_or("Invalid task step")?;
+            let generation = parts
+                .next()
+                .and_then(|v| v.parse().ok())
+                .ok_or("Invalid task step")?;
+            crate::taskexec_learning::job(db, task, generation)
+                .await
+                .map_err(failed)?;
+            json!({"ran": "native"})
         }
         // taskexec: the learning pass of one completed task, as its task body starts it.
         #[cfg(debug_assertions)]

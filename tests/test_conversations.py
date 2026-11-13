@@ -1,3 +1,4 @@
+import native_worker
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 from test_auth import account
@@ -66,7 +67,7 @@ def test_conversations_keep_identity_title_and_separate_histories(monkeypatch, t
         return json.dumps({"action": "answer", "text": "Answer to " + task["prompt"]})
 
     monkeypatch.setattr("native_worker.respond", respond)
-    monkeypatch.setattr("server.native_tools.run", lambda *args: json.loads(respond(*args))["text"])
+    monkeypatch.setattr("native_worker.run", lambda *args: json.loads(respond(*args))["text"])
     client, user = account()
     outsider, _ = account()
     def send(prompt, parent=None):
@@ -106,7 +107,7 @@ def test_selected_note_context_identifies_kind_revision_and_reader(monkeypatch, 
     from native_worker import execute
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     contexts = []
-    monkeypatch.setattr('server.native_tools.run', lambda task, context, *args: contexts.append(context) or 'Source received')
+    monkeypatch.setattr('native_worker.run', lambda task, context, *args: contexts.append(context) or 'Source received')
     client, _ = account()
     note = client.post('/api/documents', json=dict(title='Selected source', body='Seven modules for Mara', ai_allowed=True)).json()
     job = client.post('/api/tasks', json=dict(prompt='Use the selected source', context_ids=[note['id']], idempotency_key=str(uuid4()))).json()

@@ -224,9 +224,6 @@ def test_worker_native_tools_keep_project_boundary_and_no_global_retrieval(isola
     from test_native_tools import rpc
     client,user,p,note=setup();job=start(client,p,question).json()['task'];calls=[]
     def forbidden(*args,**kwargs):raise AssertionError('Global retrieval/native/learning escaped project scope')
-    monkeypatch.setattr('server.memory_retrieval.memories',forbidden)
-    monkeypatch.setattr('server.memory_retrieval.notes',forbidden)
-    monkeypatch.setattr('server.memory_learner.learn',forbidden)
     monkeypatch.setattr(task_execution,'respond',forbidden)
     monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS','true')
     def respond(task,context,check,progress):
@@ -239,7 +236,7 @@ def test_worker_native_tools_keep_project_boundary_and_no_global_retrieval(isola
             result=rpc(native,'tools/call',dict(name=name,arguments=args),identity=name).json()['result']
             assert not result.get('isError'),result
         return 'Project source: measured value 37'
-    monkeypatch.setattr(engine,'respond',respond)
+    monkeypatch.setattr(task_execution,'run',respond)
     task_execution.execute(job['id'])
     saved=client.get('/api/tasks/'+job['id']).json()
     assert saved['state']=='completed',saved.get('error')

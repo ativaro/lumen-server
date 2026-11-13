@@ -1,3 +1,4 @@
+import native_worker
 """Missing optional storage must not take the control plane or conversation down."""
 
 from uuid import uuid4

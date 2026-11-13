@@ -1,6 +1,5 @@
 //! worker: the one native job owner. Clock, outbox dispatch, queue claims, heartbeat, abort and
-//! crash recovery run here. Python stays only the documented body of model tasks, started as
-//! the supervised `server/task_execution.py` child (`executor`), and the resident ONNX encoder.
+//! crash recovery and every job body run here.
 use crate::access::Database;
 use std::{error::Error, sync::Arc, time::Duration};
 use tokio::{
@@ -11,7 +10,6 @@ use tokio::{
 pub(crate) mod clock; // r24: the signed routine call also serves observation runs
 mod devices;
 mod encoder;
-mod executor;
 mod jobs;
 mod storage;
 #[cfg(test)]
@@ -25,7 +23,6 @@ const QUEUE_SCHEMA: &str = include_str!("worker/procrastinate_schema.sql");
 pub(crate) struct Shared {
     pub(crate) db: Database,
     pub(crate) url: String,
-    pub(crate) executor: executor::Executor,
     pub(crate) photos: Notify,
 }
 
@@ -86,7 +83,6 @@ pub async fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
         let shared = Arc::new(Shared {
             db,
             url,
-            executor: executor::Executor::disabled(),
             photos: Notify::new(),
         });
         let result = clock::once(&shared, step).await;
@@ -98,11 +94,9 @@ pub async fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
         return Err("Usage: lumen-backend worker [--once STEP|--health]".into());
     }
     let (stop, stopped) = watch::channel(false);
-    let executor = executor::Executor::start();
     let shared = Arc::new(Shared {
         db,
         url,
-        executor,
         photos: Notify::new(),
     });
     let mut running = vec![
@@ -126,7 +120,6 @@ pub async fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
         }
     })
     .await;
-    shared.executor.shutdown().await;
     shared.db.close().await;
     if drained.is_err() {
         log("worker.drain_timeout", "unfinished jobs stay recoverable");

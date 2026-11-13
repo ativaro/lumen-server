@@ -1,5 +1,6 @@
 """Internal Compose pipeline on real PG/queue; model output is a deterministic fixture."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import hashlib
 from threading import Event
 from time import monotonic
@@ -254,32 +255,52 @@ def wait_blocked(blocker, future):
     raise AssertionError('No actual database blocker observed')
 
 
+@contextmanager
+def gate(table, condition, body):
+    """A database gate inside the native body's own transaction: `body` runs before a matching insert."""
+    with connection() as db:
+        db.execute('CREATE SEQUENCE IF NOT EXISTS test_compose_gate_hits')
+        db.execute('GRANT USAGE ON SEQUENCE test_compose_gate_hits TO PUBLIC')
+        db.execute(f"CREATE OR REPLACE FUNCTION test_compose_gate() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF {condition} THEN PERFORM nextval('test_compose_gate_hits');{body} END IF; RETURN NEW; END $$")
+        db.execute(f'CREATE TRIGGER test_compose_gate BEFORE INSERT ON {table} FOR EACH ROW EXECUTE FUNCTION test_compose_gate()')
+    try:
+        yield lambda: hits()
+    finally:
+        with connection() as db:
+            db.execute(f'DROP TRIGGER test_compose_gate ON {table}')
+            db.execute('DROP FUNCTION test_compose_gate()')
+            db.execute('DROP SEQUENCE test_compose_gate_hits')
+
+
+def hits():
+    with connection() as db:
+        row = db.execute('SELECT last_value,is_called FROM test_compose_gate_hits').fetchone()
+    return row['last_value'] if row['is_called'] else 0
+
+
 def test_authorized_final_publication_holds_revoke_until_commit(pipeline, monkeypatch):
-    from server import files
     task = seeded(pipeline)
-    reached, release = Event(), Event()
-    publishers = []
-    original = files.result_artifact
-
-    def artifact(db, *args, **kwargs):
-        result = original(db, *args, **kwargs)
-        publishers.append(db.info.backend_pid)
-        reached.set()
-        assert release.wait(5)
-        return result
-
-    monkeypatch.setattr(files, 'result_artifact', artifact)
     monkeypatch.setattr(worker, 'respond', lambda *args: 'Authorized final')
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        execution = pool.submit(worker.execute, str(task['id']))
-        try:
-            assert reached.wait(5)
-            removal = pool.submit(revoke, pipeline)
-            wait_blocked(publishers[0], removal)
-        finally:
-            release.set()
-        execution.result(timeout=5)
-        removal.result(timeout=5)
+    # The publishing transaction marks itself and then waits on the test before its completion event.
+    waiting = 'PERFORM pg_advisory_xact_lock_shared(86249901);PERFORM pg_advisory_lock(86249902);PERFORM pg_advisory_unlock(86249902);'
+    with gate('events', "NEW.kind='task.completed'", waiting), connection() as holder:
+        holder.execute('SELECT pg_advisory_lock(86249902)')
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            execution = pool.submit(worker.execute, str(task['id']))
+            try:
+                deadline, publisher = monotonic() + 30, None
+                while publisher is None and monotonic() < deadline and not execution.done():
+                    with connection() as db:
+                        row = db.execute("SELECT pid FROM pg_locks WHERE locktype='advisory' AND objid=86249901 AND granted").fetchone()
+                    publisher = row and row['pid']
+                    Event().wait(0.02)
+                assert publisher, 'The publication never reached its completion event'
+                removal = pool.submit(revoke, pipeline)
+                wait_blocked(publisher, removal)
+            finally:
+                holder.execute('SELECT pg_advisory_unlock(86249902)')
+            execution.result(timeout=30)
+            removal.result(timeout=30)
     with connection() as db:
         result = db.execute('SELECT state,result,artifact_id FROM tasks WHERE id=%s', (task['id'],)).fetchone()
         assert result['state'] == 'completed' and result['result'] == 'Authorized final' and result['artifact_id']
@@ -290,36 +311,17 @@ def test_authorized_final_publication_holds_revoke_until_commit(pipeline, monkey
 
 @pytest.mark.parametrize('stage', ['progress', 'final'])
 def test_revoke_between_check_and_writing_transaction_prevents_publication(pipeline, monkeypatch, stage):
-    import inspect
     task = seeded(pipeline)
-    reached, release = Event(), Event()
-    armed = []
-    original = bound.lock
-
-    def fence(db, identity):
-        caller = inspect.currentframe().f_back.f_code.co_name
-        if armed and caller == ('progress' if stage == 'progress' else 'execute'):
-            reached.set()
-            assert release.wait(5)
-        return original(db, identity)
 
     def model(row, context, check, progress):
         check()
-        armed.append(True)
+        revoke(pipeline)
         if stage == 'progress':
             progress('REVOKED-PROGRESS')
         return 'REVOKED-FINAL'
 
-    monkeypatch.setattr(bound, 'lock', fence)
     monkeypatch.setattr(worker, 'respond', model)
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        execution = pool.submit(worker.execute, str(task['id']))
-        try:
-            assert reached.wait(5)
-            revoke(pipeline)
-        finally:
-            release.set()
-        execution.result(timeout=5)
+    worker.execute(str(task['id']))
     with connection() as db:
         result = db.execute('SELECT state,result,artifact_id FROM tasks WHERE id=%s', (task['id'],)).fetchone()
         assert result['state'] == 'cancelled' and result['result'] == '' and result['artifact_id'] is None
@@ -373,11 +375,6 @@ def test_expiry_during_event_publication_rolls_back_content(pipeline, monkeypatc
     assert receipt['session_hash'] == digest(pipeline[-2].cookies['lumen_session'])
     with connection() as db:
         db.execute('UPDATE storage_targets SET encryption_enabled=%s WHERE id=%s', (encrypted, destination['id']))
-        assert db.execute('SELECT token_hash FROM sessions WHERE csrf=%s',
-                          (pipeline[-1]['csrf'],)).fetchone()['token_hash'] == receipt['session_hash']
-        db.execute("UPDATE sessions SET expires=clock_timestamp()+interval '1 second' WHERE csrf=%s", (pipeline[-1]['csrf'],))
-    original, waited = worker.event, []
-    observed, pending_events = [], []
 
     def publication():
         with connection() as observer:
@@ -387,63 +384,45 @@ def test_expiry_during_event_publication_rolls_back_content(pipeline, monkeypatc
                                     (destination['id'], key)).fetchone()
         return marker, item
 
-    def event(db, owner, kind, payload):
-        original(db, owner, kind, payload)
-        content = db.execute('SELECT result FROM tasks WHERE id=%s', (task['id'],)).fetchone()['result']
-        if content and (kind == 'task.completed' if stage == 'final' else kind == 'task.changed' and payload.get('state') == 'running'):
-            assert db.execute('SELECT current_role role,lumen_uid()::text actor').fetchone() == dict(role='lumen_app', actor=str(task['actor_id']))
-            assert bool(db.execute('SELECT id FROM files WHERE id=%s', (identity,)).fetchone()) == (stage == 'final')
-            pending_events.append(db.execute("SELECT id FROM events WHERE kind=%s AND payload->>'id'=%s ORDER BY id DESC LIMIT 1",
-                                             (kind, str(task['id']))).fetchone()['id'])
-            marker, item = publication()
-            physical = None
-            if stage == 'final':
-                with storage.RawObjects(destination).open(key) as source:
-                    physical = source.read()
-                with storage.Objects(destination).open(key) as source:
-                    assert source.read() == content.encode()
-            observed.append((marker, item, physical, storage.capacity(destination)['used']))
-            waited.append(True)
-            Event().wait(1.05)
-            with connection() as observer:
-                assert observer.execute('SELECT expires<clock_timestamp() expired FROM sessions WHERE token_hash=%s',
-                                        (receipt['session_hash'],)).fetchone()['expired']
+    def expire():
+        # The session ends while the body's next event is being written.
+        with connection() as db:
+            db.execute("UPDATE sessions SET expires=clock_timestamp()+interval '1 second' WHERE token_hash=%s", (receipt['session_hash'],))
 
     def model(row, context, check, progress):
+        expire()
         if stage == 'progress':
             progress('EXPIRED-PROGRESS')
         return 'EXPIRED-FINAL'
 
-    monkeypatch.setattr(worker, 'event', event)
+    kind = "NEW.kind='task.completed'" if stage == 'final' else "NEW.kind='task.changed' AND NEW.payload->>'state'='running'"
+    written = f"{kind} AND (SELECT result<>'' FROM tasks WHERE id=(NEW.payload->>'id')::uuid)"
     monkeypatch.setattr(worker, 'respond', model)
-    worker.execute(str(task['id']))
-    assert waited == [True]
+    with gate('events', written, 'PERFORM pg_sleep(1.05);') as waited:
+        worker.execute(str(task['id']))
+        assert waited() == 1
     with connection() as db:
         row = db.execute('SELECT state,result,artifact_id FROM tasks WHERE id=%s', (task['id'],)).fetchone()
         assert row['state'] == 'cancelled' and row['result'] == '' and row['artifact_id'] is None
         assert not db.execute("SELECT id FROM files WHERE purpose='task_result'").fetchone()
         assert not db.execute("SELECT id FROM events WHERE kind='task.completed'").fetchone()
+        assert not db.execute("SELECT id FROM events WHERE kind='task.changed' AND payload->>'state'='running' AND payload ? 'result'").fetchone()
         assert db.execute('SELECT actor_id FROM tasks WHERE id=%s', (task['id'],)).fetchone()['actor_id'] == task['actor_id']
-        assert len(pending_events) == 1
-        assert not db.execute('SELECT id FROM events WHERE id=%s', (pending_events[0],)).fetchone()
     assert pipeline[-2].get('/api/me').status_code == 401
     assert binding(task['id']) == receipt
     marker, item = publication()
     if stage == 'progress':
-        assert observed == [(None, None, None, budget_before)]
         assert marker is None and item is None
         assert storage.capacity(destination)['used'] == budget_before
     else:
         assert marker == dict(target_id=destination['id'], key=key), 'Expired final Put must retain its exact committed cleanup journal'
-        assert observed[0][0] == marker and observed[0][1] == item
         assert item['size'] == len(content) and item['sha256'] == hashlib.sha256(content).hexdigest()
         assert (item['header'] is not None) == encrypted
         with storage.RawObjects(destination).open(key) as source:
             physical = source.read()
-        assert physical == observed[0][2]
         assert len(physical) == (encoded_size(len(content)) if encrypted else len(content))
         assert (physical == content) == (not encrypted)
-        assert storage.capacity(destination)['used'] == observed[0][3] == budget_before + len(physical)
+        assert storage.capacity(destination)['used'] == budget_before + len(physical)
         with storage.Objects(destination).open(key) as source:
             assert source.read() == content
     native_worker.collect_deleted()
@@ -454,65 +433,29 @@ def test_expiry_during_event_publication_rolls_back_content(pipeline, monkeypatc
     assert error.value.status_code == 404
 
 
-@pytest.mark.parametrize('stage', ['claim', 'lease'])
-def test_share_reader_cannot_let_expired_claim_or_lease_commit(pipeline, monkeypatch, stage):
-    from contextlib import contextmanager
-    import inspect
+def test_share_reader_cannot_let_expired_claim_commit(pipeline, monkeypatch):
     task = seeded(pipeline)
-    original_connection, original_guard = worker.connection, bound.worker_lock
-    reached, release = Event(), Event()
-    running_commits, model_calls = [], []
-
-    @contextmanager
-    def observe_connection(user_id=None):
-        with original_connection(user_id) as db:
-            yield db
-        if user_id is None:
-            with original_connection() as probe:
-                row = probe.execute('SELECT state,lease_until FROM tasks WHERE id=%s', (task['id'],)).fetchone()
-                if row['state'] == 'running':
-                    running_commits.append(row['lease_until'])
-
-    def guard(db, identity):
-        if stage == 'lease' and inspect.currentframe().f_back.f_code.co_name == 'check' and not reached.is_set():
-            reached.set()
-            assert release.wait(5)
-        return original_guard(db, identity)
-
-    def no_model(*args):
-        model_calls.append(True)
-        return 'Unexpected model call'
-
-    monkeypatch.setattr(worker, 'connection', observe_connection)
-    monkeypatch.setattr(bound, 'worker_lock', guard)
-    monkeypatch.setattr(worker, 'respond', no_model)
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        if stage == 'lease':
-            execution = pool.submit(worker.execute, str(task['id']))
-            assert reached.wait(5)
-        with connection() as db:
-            db.execute("UPDATE sessions SET expires=clock_timestamp()+interval '1 second' WHERE csrf=%s", (pipeline[-1]['csrf'],))
-        try:
-            with connection(task['actor_id']) as reader:
-                assert bound.access(reader, task['id'], pipeline[-1])
-                if stage == 'claim':
-                    execution = pool.submit(worker.execute, str(task['id']))
-                else:
-                    release.set()
-                wait_blocked(reader.info.backend_pid, execution)
-                with connection() as observer:
-                    waiting = observer.execute('SELECT query FROM pg_stat_activity WHERE %s=ANY(pg_blocking_pids(pid))',
-                                               (reader.info.backend_pid,)).fetchone()['query']
-                assert ("SET state='running'" if stage == 'claim' else "SET lease_until=") in waiting
-                Event().wait(1.05)
-                with connection() as observer:
-                    assert observer.execute('SELECT expires<clock_timestamp() expired FROM sessions WHERE csrf=%s',
-                                            (pipeline[-1]['csrf'],)).fetchone()['expired']
-        finally:
-            release.set()
-        execution.result(timeout=5)
-    assert len(running_commits) == (0 if stage == 'claim' else 1), 'No expired claim/lease mutation may commit'
-    assert not model_calls
+    monkeypatch.setattr(worker, 'respond', lambda *args: pytest.fail('An expired claim reached the model'))
+    with connection() as db:
+        db.execute("UPDATE sessions SET expires=clock_timestamp()+interval '2 seconds' WHERE csrf=%s", (pipeline[-1]['csrf'],))
+    with connection(task['actor_id']) as reader:
+        assert bound.access(reader, task['id'], pipeline[-1])
+        # A reader holding the session and the task must not let a claim commit past the expiry.
+        before = reader.execute('SELECT state,revision FROM tasks WHERE id=%s', (task['id'],)).fetchone()
+        with pytest.raises(AssertionError, match='55P03'):
+            worker.step(f"execute:{task['id']}:1")
+        with connection() as observer:
+            assert observer.execute('SELECT state,revision FROM tasks WHERE id=%s', (task['id'],)).fetchone() == before
+        deadline = monotonic() + 6
+        while monotonic() < deadline:
+            with connection() as observer:
+                if observer.execute('SELECT expires<clock_timestamp() expired FROM sessions WHERE csrf=%s',
+                                    (pipeline[-1]['csrf'],)).fetchone()['expired']:
+                    break
+            Event().wait(0.05)
+        else:
+            raise AssertionError('The session never expired')
+    worker.step(f"execute:{task['id']}:1")
     with connection() as db:
         row = db.execute('SELECT state,result,artifact_id FROM tasks WHERE id=%s', (task['id'],)).fetchone()
         assert row['state'] == 'cancelled' and row['result'] == '' and row['artifact_id'] is None

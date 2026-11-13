@@ -283,34 +283,42 @@ def test_background_preview_fails_closed_when_library_is_revoked():
         assert not db.execute("SELECT 1 FROM photos WHERE file_id=%s", (photo["id"],)).fetchone()
 
 
-def test_real_background_queue_keeps_chat_free_and_stops_gracefully(tmp_path):
+def test_real_background_queue_keeps_chat_free_and_stops_gracefully(tmp_path, monkeypatch, request):
+    import os
+    import shlex
+    from pathlib import Path
     from test_queue_process import wait_for
 
     client, user = account()
     photo = upload(client, private_owner(user))
-    began, release = tmp_path / "decoder-started", tmp_path / "decoder-release"
-    code = """import sys,time
-from pathlib import Path
-from server import photo_jobs
-import native_worker as worker
-real_process=photo_jobs.process
-def process(task,check,progress):
- Path(sys.argv[1]).touch()
- while not Path(sys.argv[2]).exists():
-  check()
-  time.sleep(0.05)
- return real_process(task,check,progress)
-photo_jobs.process=process
-worker.respond=lambda task,context,check,progress:'{"action":"answer","text":"Synthetic user answer"}'
-worker.serve()
-"""
-    env = {"LUMEN_NATIVE_MEMORY_TOOLS": "false", "LUMEN_PHOTO_PREVIEWS": "true", "LUMEN_JOB_CONCURRENCY": "1"}
+    # The real decoder, held in its own job folder until the test removes its marker. The decoder's
+    # sandbox allows no child process, so the wait uses shell builtins only.
+    jobs = Path(os.environ["LUMEN_DATA"]) / "photo-jobs"
+    held = tmp_path / "held-decoder"
+    held.write_text('#!/bin/sh\necho $$ > "$2/held.pid"\nwhile [ -e "$2/held.pid" ]; do :; done\nexec '
+                    + shlex.quote(os.environ["LUMEN_PHOTO_BIN"]) + ' "$@"\n')
+    held.chmod(0o700)
+
+    def began():
+        return any(path.read_text().strip() for path in jobs.glob("*/held.pid"))
+
+    def release():
+        for path in jobs.glob("*/held.pid"):
+            path.unlink(missing_ok=True)
+
+    monkeypatch.setattr(native_worker, "respond",
+                        lambda task, context, check, progress: '{"action":"answer","text":"Synthetic user answer"}')
+    request.getfixturevalue("rust_server")
+    scripted = native_worker.scripted()
+    engine = scripted.__enter__()
+    request.addfinalizer(lambda: scripted.__exit__(None, None, None))
+    env = {"LUMEN_NATIVE_MEMORY_TOOLS": "false", "LUMEN_PHOTO_PREVIEWS": "true", "LUMEN_JOB_CONCURRENCY": "1",
+           "LUMEN_PHOTO_BIN": str(held), **engine}
     with (tmp_path / "worker.log").open("wb") as output:
-        process = native_worker.spawn_bridge(tmp_path, code, began, release, env=env,
-                                             stdout=output, stderr=subprocess.STDOUT)
+        process = native_worker.spawn(env, stdout=output, stderr=subprocess.STDOUT)
         try:
             # No Photos request, /prepare, /process, or browser stays open after upload.
-            wait_for(began.exists)
+            wait_for(began)
             background = attempts(photo)[0]
             assert background["state"] == "running"
             ordinary = client.post("/api/tasks", json={"prompt": "Synthetic user question", "idempotency_key": str(uuid4())})
@@ -331,7 +339,7 @@ worker.serve()
                     ("default", ordinary_id), ("photo-previews", str(background["id"])),
                 }
             process.terminate()
-            release.touch()
+            release()
             assert process.wait(timeout=20) == 0
             with connection() as db:
                 ready = db.execute("SELECT * FROM photos WHERE file_id=%s", (photo["id"],)).fetchone()
@@ -340,7 +348,7 @@ worker.serve()
                 assert {r["status"] for r in db.execute("SELECT status FROM procrastinate_jobs").fetchall()} == {"succeeded"}
             assert client.get("/api/photos/" + photo["id"] + "/thumbnail").content.startswith(b"RIFF")
         finally:
-            release.touch()
+            release()
             if process.poll() is None:
                 process.terminate()
                 try:

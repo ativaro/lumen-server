@@ -1,3 +1,4 @@
+import native_worker
 """An explicit source refresh drops stale model context without rewriting history or granting other sources."""
 
 import json
@@ -52,7 +53,7 @@ def model(monkeypatch):
         check()
         contexts.append(context)
         return OLD if len(contexts) == 1 else CURRENT
-    monkeypatch.setattr(native_tools, 'run', answer)
+    monkeypatch.setattr(native_worker,'run', answer)
     monkeypatch.setattr('server.memory_learner.learn', lambda task: None)
     return contexts
 

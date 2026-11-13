@@ -47,10 +47,17 @@ class StructuredResponseError(RuntimeError):
 # Scripted model of the debug engine seam: `respond(task, context, check[, progress]) -> text`.
 # A test sets it with `monkeypatch.setattr(native_worker, "respond", ...)`; without it the worker
 # uses the configured engine binary.
+class Denied(OSError):
+    """The body's own guard ended the run; the script passes that on unchanged."""
+
+
 respond = None
+# The same seam for a run that reaches its tools through the tool connection (the task then carries
+# `_native`): `run(task, context, check[, progress]) -> text`. Without it such runs use `respond`.
+run = None
 
 
-def _answer(stream, script, failures):
+def _answer(stream, failures):
     from server.db import connection
 
     def ask(message):
@@ -62,25 +69,30 @@ def _answer(stream, script, failures):
                 raise StructuredResponseError(reply["text"])
             if reply["kind"] == "shown":
                 raise RuntimeError(reply["text"])
+            if reply["kind"] == "denied":
+                raise Denied("The task guard denied this run")
             raise OSError("The task guard failed")
 
     try:
-        run = json.loads(stream.readline())
+        asked = json.loads(stream.readline())
         with connection() as db:
-            task = db.execute("SELECT * FROM tasks WHERE id=%s", (run["task"],)).fetchone() or {}
-            project_run = bool(db.execute("SELECT 1 FROM project_runs WHERE task_id=%s", (run["task"],)).fetchone())
-        task = dict(task, prompt=run["prompt"], title=run["title"], project_run=project_run)
+            task = db.execute("SELECT * FROM tasks WHERE id=%s", (asked["task"],)).fetchone() or {}
+            project_run = bool(db.execute("SELECT 1 FROM project_runs WHERE task_id=%s", (asked["task"],)).fetchone())
+        task = dict(task, prompt=asked["prompt"], title=asked["title"], project_run=project_run)
         check = lambda: ask({"op": "check"})  # noqa: E731
-        if run["native"]:
-            task["_native"] = dict(run["native"], check=check)
-            task["_memory_learning"] = run["native"]["learning"]
+        if asked["native"]:
+            task["_native"] = dict(asked["native"], check=check)
+            task["_memory_learning"] = asked["native"]["learning"]
         for key in ("service_protocol", "service_schema", "structured_schema"):
-            if run[key] is not None:
-                task["_" + key] = run[key]
-        if run["ephemeral"]:
+            if asked[key] is not None:
+                task["_" + key] = asked[key]
+        if asked["ephemeral"]:
             task["_ephemeral"] = True
         task["_trace"] = lambda messages, model: ask({"op": "messages", "messages": messages, "model": model})
-        arguments = [task, run["context"], check, lambda text: ask({"op": "progress", "text": text})]
+        arguments = [task, asked["context"], check, lambda text: ask({"op": "progress", "text": text})]
+        script = run if asked["native"] and not asked["native"]["learning"] and run is not None else respond
+        if script is None:
+            raise AssertionError("This model run has no scripted answer")
         import inspect
         parameters = inspect.signature(script).parameters.values()
         if not any(p.kind == p.VAR_POSITIONAL for p in parameters):
@@ -91,6 +103,8 @@ def _answer(stream, script, failures):
             message = {"op": "raise", "kind": "structured", "text": str(error)}
         except RuntimeError as error:
             message = {"op": "raise", "kind": "shown", "text": str(error)}
+        except Denied:
+            message = {"op": "raise", "kind": "denied", "text": ""}
         except BaseException as error:
             if isinstance(error, AssertionError):
                 failures.append(error)
@@ -106,8 +120,7 @@ def _answer(stream, script, failures):
 @contextmanager
 def scripted():
     """Answer the worker's model runs from this process while one step or worker runs."""
-    script = respond
-    if script is None:
+    if respond is None and run is None:
         yield {}
         return
     import shutil
@@ -130,7 +143,7 @@ def scripted():
                 return
             def serve(connection=connection):
                 with connection, connection.makefile("rw") as stream:
-                    _answer(stream, script, failures)
+                    _answer(stream, failures)
             Thread(target=serve, daemon=True).start()
 
     Thread(target=accept, daemon=True).start()
@@ -148,12 +161,20 @@ def step(name, extra=None):
         result = subprocess.run([str(binary()), "worker", "--once", name], env=environment({**(extra or {}), **engine}),
                                 capture_output=True, text=True, timeout=300, cwd=ROOT)
     assert result.returncode == 0, result.stderr
+    if os.getenv("LUMEN_TEST_TRACE"):
+        print("WORKERTRACE", name, result.stderr)
     return json.loads(result.stdout)
 
 
 def execute(task_id, generation=1):
     """One run of the native task body for a queued task, as the worker's `lumen.execute` job runs it."""
-    assert step(f"execute:{task_id}:{generation}") == {"ran": "native"}, "The bridged body ran this task"
+    step(f"execute:{task_id}:{generation}")
+    if os.getenv("LUMEN_TEST_TRACE"):
+        # Opt-in diagnosis: how the run settled the task.
+        from server.db import connection
+        with connection() as db:
+            row = db.execute("SELECT kind,state,error,left(result,160) AS result FROM tasks WHERE id=%s", (task_id,)).fetchone()
+        print("TASKTRACE", task_id, row)
 
 
 def running_task(user, device=None, **fields):
@@ -185,7 +206,7 @@ def tool(task, name, arguments):
 
 def memory_learn(task_id, generation=1):
     """The queue body `lumen.memory.learn` for one task."""
-    return step("learn:" + str(task_id))
+    return step(f"learn-job:{task_id}:{generation}")
 
 
 def learn(task):
@@ -194,7 +215,7 @@ def learn(task):
 
 
 def spawn(extra=None, **kwargs):
-    """The whole worker process: clock, every queue and the supervised Python body bridge."""
+    """The whole worker process: clock and every queue."""
     return subprocess.Popen([str(binary()), "worker"], env=environment(extra), cwd=ROOT, **kwargs)
 
 
@@ -274,17 +295,6 @@ def defer(db, task, args, *, queue="default", queueing_lock=None, lock=None):
     return db.execute(
         "SELECT procrastinate_defer_jobs_v1(ARRAY[ROW(%s,%s,0,%s,%s,%s,NULL)::procrastinate_job_to_defer_v1]) AS ids",
         (queue, task, lock, queueing_lock, Jsonb(args))).fetchone()["ids"][0]
-
-
-def spawn_bridge(tmp_path, code, *arguments, env=None, **popen):
-    """The whole worker with a scripted Python body bridge (`code` ends with `serve()`)."""
-    import shlex
-    from uuid import uuid4
-    script = tmp_path / ("executor-" + uuid4().hex)
-    script.write_text("#!/bin/sh\nexec " + " ".join(shlex.quote(str(value)) for value in
-                                                   (sys.executable, "-c", code, *arguments)) + "\n")
-    script.chmod(0o700)
-    return spawn({**(env or {}), "LUMEN_EXECUTOR_PYTHON": str(script)}, **popen)
 
 
 def document_enqueue():

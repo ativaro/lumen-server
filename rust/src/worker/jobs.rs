@@ -1,6 +1,6 @@
 //! Queue owners. Every Procrastinate task name used by Lumen is claimed here; nothing else
-//! consumes `procrastinate_jobs`. Bodies are native except the documented executor bridge.
-use super::{Shared, executor::Failure, log};
+//! consumes `procrastinate_jobs`. Every body is native.
+use super::{Shared, log};
 use crate::queue::{Claim, Error, Outcome, Queue};
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
@@ -94,35 +94,17 @@ fn task_args(claim: &Claim) -> Option<(Uuid, i64)> {
     Some((id, generation))
 }
 
-async fn bridged(shared: &Shared, operation: Value) -> Result_ {
-    match shared.executor.call(operation).await {
-        Ok(()) => Result_::Done,
-        Err(Failure::Failed) => Result_::Failed,
-        // The body CAS-fences on `state='queued'`/generation; a repeat after a lost child is a no-op.
-        Err(Failure::Lost) => Result_::Retry,
-    }
-}
-
 async fn body(shared: &Shared, claim: &Claim) -> Result_ {
     match claim.task() {
         "lumen.execute" => {
             let Some((task, generation)) = task_args(claim) else {
                 return Result_::Failed;
             };
-            // taskexec: the native body claims the kinds it owns; the rest crosses the bridge.
-            let ran = match i32::try_from(generation) {
-                Ok(generation) => crate::taskexec::execute(&shared.db, task, generation).await,
-                Err(_) => return Result_::Failed,
+            let Ok(generation) = i32::try_from(generation) else {
+                return Result_::Failed;
             };
-            match ran {
-                Ok(crate::taskexec::Ran::Done) => Result_::Done,
-                Ok(crate::taskexec::Ran::Bridge) => {
-                    bridged(
-                        shared,
-                        json!({"op":"execute","task_id":task.to_string(),"generation":generation}),
-                    )
-                    .await
-                }
+            match crate::taskexec::execute(&shared.db, task, generation).await {
+                Ok(()) => Result_::Done,
                 Err(_) => Result_::Failed,
             }
         }

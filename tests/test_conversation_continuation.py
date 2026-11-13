@@ -1,3 +1,4 @@
+import native_worker
 """Terminal conversation continuation preserves provenance and never replays a parent."""
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
@@ -47,7 +48,7 @@ def test_terminal_parent_keeps_history_scope_idempotency_and_single_child(isolat
     contexts=[]
     def actual_context(task,context,check,progress):
         check();contexts.append(context);return 'A fresh answer'
-    monkeypatch.setattr(native_tools,'run',actual_context)
+    monkeypatch.setattr(native_worker,'run',actual_context)
     monkeypatch.setattr(task_execution,'respond',lambda task,context,check,progress:'{"action":"answer","text":"'+actual_context(task,context,check,progress)+'"}')
     task_execution.execute(child['id'])
     assert client.get('/api/tasks/'+child['id']).json()['state']=='completed'
@@ -77,12 +78,11 @@ def test_three_turns_retain_explicit_sources_without_changing_saved_requests(iso
     note=client.post('/api/documents',json=dict(title='Original source',body='Measured amount 137',ai_allowed=True)).json()
     ref=dict(id=note['id'],kind='note',revision=1,mode=mode if mode!='context_id' else 'reference')
     contexts=[]
-    monkeypatch.setattr(native_tools,'enabled',lambda task:True)
     def answer(task,context,check,progress):
         check()
         contexts.append(context)
         return 'Acknowledged'
-    monkeypatch.setattr(native_tools,'run',answer)
+    monkeypatch.setattr(native_worker,'run',answer)
     parent=None
     for index in range(3):
         body=dict(prompt='Read the selected source' if index==0 else 'Compare with the original source',idempotency_key=str(uuid4()))
@@ -106,8 +106,7 @@ def test_prior_unread_reference_is_rechecked_before_followup_model(isolated_data
     client,_=account()
     note=client.post('/api/documents',json=dict(title='Restricted source',body='Private source',ai_allowed=True)).json()
     called=[]
-    monkeypatch.setattr(native_tools,'enabled',lambda task:True)
-    monkeypatch.setattr(native_tools,'run',lambda *args:called.append(True) or 'Acknowledged without reading')
+    monkeypatch.setattr(native_worker,'run',lambda *args:called.append(True) or 'Acknowledged without reading')
     parent=client.post('/api/tasks',json=dict(prompt='Keep this source',attachments=[dict(id=note['id'],kind='note',revision=1,mode='reference')],idempotency_key=str(uuid4()))).json()
     task_execution.execute(parent['id'])
     assert len(called)==1
@@ -130,13 +129,12 @@ def test_web_mobile_desktop_followups_share_sources_and_mobile_grants_remain_liv
     desktop=TestClient(app,headers={'Authorization':'Bearer '+device['token']})
     note=owner.post('/api/documents',json=dict(title='Shared source',body='Synthetic source',ai_allowed=True)).json()
     seen=[]
-    monkeypatch.setattr(native_tools,'enabled',lambda task:True)
     def answer(task,context,check,progress):
         check()
         assert assistant_tools.execute(task,'lumen_notes_read',{'id':note['id']},uuid4(),check)['body']=='Synthetic source'
         seen.append(context)
         return 'Acknowledged'
-    monkeypatch.setattr(native_tools,'run',answer)
+    monkeypatch.setattr(native_worker,'run',answer)
     parent=None
     for index,(client,path) in enumerate([(owner,'/api/tasks'),(mobile,'/api/tasks'),(desktop,'/bridge/tasks')]):
         body=dict(prompt='Use the source',idempotency_key=str(uuid4()))
@@ -162,12 +160,11 @@ def test_explicit_source_refresh_keeps_conversation_without_rewriting_history(is
     owner,_=account()
     note=owner.post('/api/documents',json=dict(title='Versioned source',body='Before',ai_allowed=True)).json()
     seen=[]
-    monkeypatch.setattr(native_tools,'enabled',lambda task:True)
     def answer(task,context,check,progress):
         check()
-        seen.append(task['attachments'])
+        seen.append(context)
         return 'Acknowledged'
-    monkeypatch.setattr(native_tools,'run',answer)
+    monkeypatch.setattr(native_worker,'run',answer)
     ref=dict(id=note['id'],kind='note',revision=1,mode='reference')
     parent=owner.post('/api/tasks',json=dict(prompt='Keep the reference',attachments=[ref],idempotency_key=str(uuid4()))).json()
     task_execution.execute(parent['id'])
@@ -176,9 +173,10 @@ def test_explicit_source_refresh_keeps_conversation_without_rewriting_history(is
     task_execution.execute(child['id'])
     saved=owner.get('/api/tasks/'+child['id']).json()
     assert saved['state']=='completed' and saved['conversation_id']==parent['conversation_id']
-    assert len(seen)==2 and seen[1][0]['revision']==2
+    selected=f"id {note['id']}, revision "
+    assert len(seen)==2 and selected+'1' in seen[0] and selected+'2' in seen[1] and selected+'1' not in seen[1]
     assert owner.get('/api/tasks/'+parent['id']).json()['attachments'][0]['revision']==1
     followup=owner.post('/api/tasks',json=dict(prompt='Continue with that source',parent_id=child['id'],idempotency_key=str(uuid4()))).json()
     task_execution.execute(followup['id'])
     assert owner.get('/api/tasks/'+followup['id']).json()['state']=='completed'
-    assert len(seen)==3 and seen[2][0]['revision']==2
+    assert len(seen)==3 and selected+'2' in seen[2] and selected+'1' not in seen[2]

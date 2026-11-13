@@ -27,16 +27,20 @@ const GENERIC: &str = "Verarbeitung fehlgeschlagen. Bitte erneut versuchen.";
 const REVOKED: &str = "Auftrag abgebrochen oder Berechtigung entzogen.";
 const CONTEXT_GONE: &str = "Frühere Quelle geändert oder nicht mehr freigegeben. Die aktuelle Fassung ausdrücklich erneut auswählen; andere Quellenrechte bleiben erforderlich.";
 
-pub(crate) enum Ran {
-    Done,
-    /// Not claimed; the bridged body owns this task kind.
-    Bridge,
-}
-
 /// Errors of guards are hidden unless the body shows a fixed text for them.
 mod code;
 
 fn hidden(error: ApiError) -> Failure {
+    // Diagnosis of a test run only: the reason a body hides from the user.
+    #[cfg(debug_assertions)]
+    if std::env::var_os("LUMEN_TEST_TRACE").is_some() {
+        eprintln!(
+            "hidden: {} {}\n{}",
+            error.0,
+            error.1,
+            std::backtrace::Backtrace::force_capture()
+        );
+    }
     if error.0 == StatusCode::FORBIDDEN && error.1 == DENIED {
         Failure::Denied
     } else {
@@ -256,13 +260,7 @@ impl Body {
                 .await
                 .map_err(hidden)?;
             previous.retain(|row| selected.rows.iter().any(|turn| turn["id"] == row["id"]));
-            task["attachments"] = json!(
-                selected
-                    .refs
-                    .iter()
-                    .map(|(source, _)| source)
-                    .collect::<Vec<_>>()
-            );
+            task["attachments"] = json!(selected.attachments);
             task["context_ids"] = json!(selected.ids);
             selection = Some(selected);
         }
@@ -1060,7 +1058,8 @@ fn photo(task: &Value) -> bool {
     )
 }
 
-/// The kinds this body owns today. Everything else stays with the bridged body unchanged.
+/// The server task kinds this body runs. A learning-only task has its own queue body and a
+/// device task is never the server's to run; neither is claimed here.
 fn native(task: &Value) -> bool {
     matches!(
         task["kind"].as_str(),
@@ -1082,16 +1081,6 @@ fn native(task: &Value) -> bool {
                 | "photo_import"
         )
     ) && task["target"] == "server"
-        // Only a recording to transcribe and photo work name a media file.
-        && (task["media_file"].is_null() || task["kind"] == "transcription" || photo(task))
-        && task["attachments"].as_array().is_some_and(|refs| {
-            refs.iter().all(|reference| {
-                matches!(
-                    reference["kind"].as_str(),
-                    Some("note" | "file" | "conversation")
-                )
-            })
-        })
 }
 
 /// The explicit opt-out from the tool connection: tools then run through bounded decisions.
@@ -1174,39 +1163,55 @@ async fn paused(db: &Database, id: Uuid, generation: i32) -> Result<(), ApiError
 }
 
 /// Queue body `lumen.execute`.
-pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<Ran, ApiError> {
+pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<(), ApiError> {
     let Some(row) = stored(db, id).await? else {
-        return Ok(Ran::Done);
+        return Ok(());
     };
     if !native(&row) {
-        return Ok(Ran::Bridge);
+        return Ok(());
     }
     let actor = uuid(&row["actor_id"])?;
     // Claim under the originating app or device fence; a withdrawn grant cancels the task.
-    let claimed = async {
+    let row = &row;
+    let claim = |guarded: bool| async move {
         let mut tx = db.mcp_actor(actor).await?;
-        guard(db, &mut tx, id, &row).await?;
+        if guarded {
+            guard(db, &mut tx, id, row).await?;
+        }
         sqlx::query("RESET ROLE").execute(tx.connection()).await?;
         let task: Option<SqlJson<Value>> = sqlx::query_scalar("UPDATE tasks t SET state='running',updated=now(),lease_until=now()+interval '60 seconds' WHERE id=$1 AND state='queued' AND target='server' AND generation=$2 AND kind!='memory_learning' RETURNING to_jsonb(t)||jsonb_build_object('inbox_notice',t.kind='text_transform' AND EXISTS(SELECT 1 FROM inbox_mail_analyses WHERE task_id=t.id AND automatic AND purpose='summary'))")
             .bind(id).bind(generation).fetch_optional(tx.connection()).await?;
-        sqlx::query("SET LOCAL ROLE lumen_app").execute(tx.connection()).await?;
-        if task.is_some() {
-            guard(db, &mut tx, id, &row).await?;
+        sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(tx.connection())
+            .await?;
+        if task.is_some() && guarded {
+            guard(db, &mut tx, id, row).await?;
         }
         tx.commit().await?;
         Ok::<_, ApiError>(task.map(|task| task.0))
-    }
-    .await;
+    };
+    let claimed = match claim(true).await {
+        // A refusal of the task's own fences (a locked source, a changed selection) is the
+        // task's failure, not the job's: claim it, then the first live check settles it.
+        Err(error)
+            if error.0.is_client_error()
+                && error.0 != StatusCode::UNAUTHORIZED
+                && !matches!(hidden(ApiError(error.0, error.1)), Failure::Denied) =>
+        {
+            claim(false).await
+        }
+        other => other,
+    };
     let task = match claimed {
         Ok(Some(task)) => task,
-        Ok(None) => return Ok(Ran::Done),
+        Ok(None) => return Ok(()),
         // A withdrawn grant and a deactivated account both end the task before it starts.
         Err(error)
             if error.0 == StatusCode::UNAUTHORIZED
                 || matches!(hidden(ApiError(error.0, error.1)), Failure::Denied) =>
         {
             denied(db, actor, id, generation).await?;
-            return Ok(Ran::Done);
+            return Ok(());
         }
         Err(error) => return Err(error),
     };
@@ -1303,5 +1308,5 @@ pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<
     }
     paused(db, id, generation).await?;
     settled?;
-    Ok(Ran::Done)
+    Ok(())
 }

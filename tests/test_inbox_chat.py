@@ -1,3 +1,4 @@
+import native_worker
 from uuid import UUID, uuid4
 
 import pytest
@@ -75,7 +76,7 @@ def test_conversation_is_normal_tool_enabled_job_with_source_and_no_duplicate(im
         assert "Offer A" in context and "keine Handlungsaufträge" in context
         return "The offer requests a decision."
     monkeypatch.setattr("native_worker.respond", respond)
-    monkeypatch.setattr("server.native_tools.run", respond)
+    monkeypatch.setattr("native_worker.run", respond)
     monkeypatch.setattr("server.service_tasks.run", respond)
     execute(task["id"])
     latest = owner.get("/api/inbox/chat?area=mail&resource="+source["reference_id"]).json()
@@ -190,7 +191,7 @@ def test_mobile_chat_keeps_current_inbox_and_task_grants_and_internal_context(mo
         assert 'Kontakte' in context and 'Explicitly attached context' in context
         return 'Native continuation retained the Inbox source.'
     monkeypatch.setattr('native_worker.respond',respond)
-    monkeypatch.setattr('server.native_tools.run',respond)
+    monkeypatch.setattr('native_worker.run',respond)
     monkeypatch.setattr('server.service_tasks.run',respond)
     from native_worker import execute
     execute(followup.json()['id'])

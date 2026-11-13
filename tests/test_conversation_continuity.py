@@ -1,3 +1,4 @@
+import native_worker
 """Conversation recovery reads original authorized turns and receipts, never replays them."""
 
 import json
@@ -127,7 +128,7 @@ def test_start_projection_keeps_original_ids_latest_corrections_and_partial_stat
     pending = client.post('/api/tasks', json=dict(prompt='Continue accurately', parent_id=str(parent['id']),
                           idempotency_key=str(uuid4()))).json()
     captured = []
-    monkeypatch.setattr(native_tools, 'run', lambda task, context, check, progress: captured.append(context) or 'Done')
+    monkeypatch.setattr(native_worker,'run', lambda task, context, check, progress: captured.append(context) or 'Done')
     monkeypatch.setattr('server.memory_learner.learn', lambda task: None)
     task_execution.execute(pending['id'])
     assert len(captured) == 1
@@ -198,7 +199,7 @@ def test_revoked_ancestor_cannot_return_through_later_answers_beyond_ten_turns(i
                           idempotency_key=str(uuid4()))).json()
     def forbidden(*args):
         raise AssertionError('A revoked ancestor reached the model')
-    monkeypatch.setattr(native_tools, 'run', forbidden)
+    monkeypatch.setattr(native_worker,'run', forbidden)
     task_execution.execute(pending['id'])
     assert client.get('/api/tasks/'+pending['id']).json()['state'] == 'failed'
     with pytest.raises(HTTPException):

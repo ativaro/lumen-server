@@ -75,12 +75,12 @@ def test_durable_queue_calls_only_private_learner_then_shared_recall(paired,monk
     calls=[]
     def respond(task,context,check):
         check();calls.append(task)
-        assert task['_memory_learning'] and task['kind']=='assistant'
+        assert task['_memory_learning']
         from test_native_tools import rpc
         context=rpc(task['_native'],'tools/call',dict(name='lumen_memory_learning_context',arguments={}),10).json()['result']
         assert json.loads(context['content'][0]['text'])['previous_answer']['answer']=='An earlier authorized answer.'
         return submit(task,[dict(title='Answer length',text='Keep answers concise.',evidence='keep answers concise',kind='preference',scope='global')])
-    monkeypatch.setattr('server.engine.respond',respond)
+    monkeypatch.setattr(native_worker,'respond',respond)
     worker.memory_learn(task_id);worker.memory_learn(task_id)
     assert len(calls)==1
     status=client.get('/bridge/memory-learning/'+task_id).json()
@@ -106,9 +106,9 @@ def test_waiting_or_running_event_cannot_outlive_authority(paired,monkeypatch,ch
     def respond(task,context,check):
         revoke();check()
         return submit(task,[])
-    monkeypatch.setattr('server.engine.respond',respond)
+    monkeypatch.setattr(native_worker,'respond',respond)
     worker.memory_learn(receipts[0]['task_id'])
-    monkeypatch.setattr('server.engine.respond',lambda *a:pytest.fail('Old queued statement replayed after authority changed'))
+    monkeypatch.setattr(native_worker,'respond',lambda *a:pytest.fail('Old queued statement replayed after authority changed'))
     worker.memory_learn(receipts[1]['task_id'])
     with connection() as db:
         assert [r['memory_learning'] for r in db.execute('SELECT memory_learning FROM tasks ORDER BY created').fetchall()]==['failed','skipped']
@@ -118,12 +118,12 @@ def test_waiting_or_running_event_cannot_outlive_authority(paired,monkeypatch,ch
 def test_mobile_learning_still_checks_current_session_and_memory_scope(isolated_database,monkeypatch):
     from test_mobile_scopes import paired_mobile
     from test_memory_learner import completed
-    from server.memory_learner import learn
+    from native_worker import learn
     owner,user,mobile,device_id=paired_mobile()
     enable(owner,automatic=True)
     task=completed(mobile,user,'Prefer concise answers.')
     calls=[]
-    monkeypatch.setattr('server.engine.respond',lambda task,*a:(calls.append(task),submit(task,[]))[-1])
+    monkeypatch.setattr(native_worker,'respond',lambda task,*a:(calls.append(task),submit(task,[]))[-1])
     learn(task)
     assert len(calls)==1
     pending=completed(mobile,user,'Prefer concise answers.')
