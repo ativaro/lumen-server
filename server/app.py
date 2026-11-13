@@ -36,7 +36,7 @@ from .drive_sync import router as drive_sync_router, web_router as drive_web_rou
 from .jobs import router as jobs_router
 from .task_control import router as task_control_router
 from .engine import router as engine_router
-from .devices import router as devices_router, bridge
+from .devices import router as devices_router
 from .note_sync import router as note_sync_router
 from .native_conversations import router as native_conversations_router
 from .vault_catalogue import router as vault_catalogue_router
@@ -48,7 +48,6 @@ from .events import router as events_router
 from .proposals import router as proposals_router
 from .sources import router as sources_router
 from .context import router as context_router
-from .handoffs import router as handoffs_router
 from .projects import router as projects_router
 from .project_collections import router as project_collections_router, bridge as project_collections_bridge
 from .project_material import router as project_material_router
@@ -181,7 +180,6 @@ app.include_router(task_control_router)
 app.include_router(engine_router)
 
 app.include_router(devices_router)
-app.include_router(bridge)
 app.include_router(note_sync_router)
 app.include_router(memory_sync_router)
 app.include_router(memory_events_router)
@@ -207,7 +205,6 @@ app.include_router(sources_router)
 
 app.include_router(context_router)
 
-app.include_router(handoffs_router)
 app.include_router(project_collections_router)
 app.include_router(project_collections_bridge)
 app.include_router(project_material_router)

@@ -45,14 +45,3 @@ def legacy_model_scope(body, user):
     if extra:
         raise HTTPException(422, 'Unbekannte Übertragungsfelder.')
     return None
-
-
-def legacy_task(body, user):
-    from .jobs import TaskRequest
-    extra = body.model_extra or {}
-    if {'workspace', 'workspace_id'} & set(extra):
-        raise HTTPException(410, 'Die alte Zielauswahl wird nicht mehr unterstützt. Bitte Lumen aktualisieren.')
-    if extra:
-        raise HTTPException(422, 'Unbekannte Auftragsfelder.')
-    fields = body.model_dump(exclude=set(extra))
-    return TaskRequest(**fields)

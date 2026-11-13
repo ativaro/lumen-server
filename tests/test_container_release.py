@@ -233,6 +233,12 @@ def test_native_routes_reach_gateway(tmp_path, group):
             routes += [(m,'/api/project-collections/{project_id}/tasks'+p) for m,p in [('GET',''),('POST',''),('GET','/actions'),
                        ('GET','/{identity}'),('PUT','/{identity}'),('PATCH','/{identity}/archive'),('PUT','/{identity}/reminder'),
                        ('POST','/{identity}/action'),('GET','/{identity}/action'),('GET','/{identity}/action/preview'),('POST','/{identity}/action/advance')]]
+        if group=='conversations':
+            # devices2: retired Python registrations of paired tasks and handoffs stay native at the gateway.
+            routes += [('GET','/bridge/conversations'),('GET','/bridge/tasks/{id}'),('GET','/bridge/tasks/{id}/history'),
+                       ('POST','/bridge/tasks/{id}/complete'),('POST','/bridge/tasks/{id}/cancel'),('GET','/bridge/tasks/{id}/handoff'),
+                       ('POST','/bridge/tasks/{id}/claim'),('POST','/bridge/tasks/{id}/lease'),('POST','/bridge/tasks/{id}/paused'),
+                       ('POST','/api/tasks/{id}/handoff'),('GET','/api/tasks/{id}/handoffs'),('POST','/api/tasks/{id}/pause')]
         # audio: the two retired Python image setup handlers are appended below.
         assert len(routes)>=(64 if group=='projects' else 33 if group=='conversations' else 35)
     if group=='inbox-read':

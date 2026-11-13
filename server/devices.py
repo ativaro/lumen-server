@@ -1,17 +1,15 @@
 """Explicitly paired devices only receive their owner's permitted account data."""
 
 import secrets
-from uuid import UUID, uuid4
+from uuid import uuid4
 from typing import Literal, get_args
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field
 from .auth import current_user
 from .db import connection
 from .identity import digest
-from .jobs import TaskRequest, public_task, submit, get_task, cancel_task, conversations, task_history
 
 router = APIRouter(prefix="/api")
-bridge = APIRouter(prefix="/bridge")
 
 
 Capability = Literal[
@@ -52,19 +50,6 @@ class Permissions(BaseModel):
 
 class Device(Permissions):
     name: str = Field(min_length=1, max_length=90)
-
-
-def devices(user, include_removed: bool = False):
-    with connection() as db:
-        db.execute("UPDATE devices d SET revoked=true,permissions_revision=permissions_revision+1,disconnected_at=coalesce(disconnected_at,now()) WHERE d.user_id=%s AND d.kind='mobile' AND NOT d.revoked AND NOT EXISTS(SELECT 1 FROM sessions s WHERE s.device_id=d.id AND s.expires>now())", (user['id'],))
-        return db.execute(
-            """SELECT d.id,d.name,d.kind,d.capabilities,d.protocol,d.revoked,d.disconnected_at,d.backup_disposition,d.wake_profile,d.inventory,d.inventory_seen,d.last_seen,d.last_backup,d.created,d.backup_operation,d.backup_error,d.last_check,d.last_restore,d.backup_seen,d.memory_synced_at,d.memory_synced_count,
-            (SELECT a.result FROM desktop_actions a WHERE a.device_id=d.id AND a.user_id=d.user_id
-             AND a.app='system_snapshot' AND a.state='completed' ORDER BY a.updated DESC LIMIT 1) AS snapshot,
-            CASE WHEN backup_state='running' AND backup_seen<now()-interval '15 minutes' THEN 'interrupted' ELSE backup_state END AS backup_state
-            FROM devices d WHERE d.user_id=%s AND (NOT d.removed OR %s) ORDER BY d.created""",
-            (user["id"], include_removed),
-        ).fetchall()
 
 
 @router.post("/devices")
@@ -154,129 +139,3 @@ def device_user(request: Request):
     if scheme.lower() != "bearer":
         raise HTTPException(401, "Geräteschlüssel fehlt.")
     return token_user(token)
-
-
-@bridge.get('/persona')
-def persona(user=Depends(device_user)):
-    from .persona import read
-    require(user,'tasks')
-    result=read(user)
-    require(user,'tasks')
-    return {key:result[key] for key in ('profile','revision')}
-
-
-class PairedTaskRequest(TaskRequest):
-    model_config = ConfigDict(extra="allow")
-
-
-@bridge.post("/tasks")
-def send_task(body: PairedTaskRequest, user=Depends(device_user)):
-    require(user, "tasks")
-    if body.target != "server":
-        raise HTTPException(403, "Geräte können hier nur Serveraufträge senden.")
-    from .sync_migration import legacy_task
-    body = legacy_task(body, user)
-    if any(ref.mode == "copy" for ref in body.attachments):
-        raise HTTPException(403, "Kontextkopien bitte in der Web-Vorschau ausdrücklich bestätigen.")
-    if any(ref.kind == "file" for ref in body.attachments):
-        require(user, "artifacts")
-    return public_task(submit(body, user))
-
-
-@bridge.get("/conversations")
-def device_conversations(before: UUID | None = None, user=Depends(device_user)):
-    require(user, "tasks")
-    return conversations(before=before, user=user)
-
-
-@bridge.get("/task-receipts/{key}")
-def task_receipt(key: UUID, user=Depends(device_user)):
-    """Resolve an uncertain submission without submitting its prompt again."""
-    from .desktop_app_tasks import check_reader, read_result
-
-    require(user, "tasks")
-    with connection(user["id"]) as db:
-        check_reader(db, user)
-        candidate = db.execute(
-            "SELECT id FROM tasks WHERE actor_id=%s AND idempotency_key=%s",
-            (user["id"], str(key)),
-        ).fetchone()
-        if not candidate:
-            check_reader(db, user)
-            return None
-        read_result(db, candidate['id'], user)
-        # Keep the receipt DTO; the general task getter adds unrelated metadata.
-        row = db.execute('SELECT * FROM tasks WHERE id=%s AND actor_id=%s AND idempotency_key=%s',
-                         (candidate['id'], user['id'], str(key))).fetchone()
-        result = public_task(row) if row else None
-        read_result(db, candidate['id'], user)
-        return result
-
-
-@bridge.get("/tasks/{identity}")
-def task(identity: UUID, user=Depends(device_user)):
-    require(user, "tasks")
-    row = get_task(identity, user)
-    return public_task(row)
-
-
-@bridge.get("/tasks/{identity}/history")
-def device_history(identity: UUID, user=Depends(device_user)):
-    task(identity, user)
-    return task_history(identity, user)
-
-
-class Result(BaseModel):
-    generation: int = Field(default=1, ge=1)
-    result: str = Field(max_length=200000)
-    revision: int = Field(ge=1)
-
-
-@bridge.post("/tasks/{identity}/complete")
-def complete(identity: UUID, body: Result, user=Depends(device_user)):
-    require(user, "desktop")
-    require(user, "tasks")
-    with connection(user["id"]) as db:
-        previous = db.execute(
-            "SELECT * FROM tasks WHERE id=%s AND actor_id=%s AND target=%s FOR UPDATE",
-            (identity, user["id"], str(user["device_id"])),
-        ).fetchone()
-        if (
-            previous
-            and previous["generation"] == body.generation
-            and previous["state"] == "completed"
-            and previous["revision"] == body.revision + 1
-            and previous["result"] == body.result
-        ):
-            return {"ok": True, "replayed": True}
-        from .context import validate, sources
-
-        if previous:
-            validate(db, previous["attachments"], destination=previous["data_owner"])
-            sources(db, previous["context_ids"], destination=previous["data_owner"])
-        row = db.execute(
-            "UPDATE tasks SET result=%s,state='completed',revision=revision+1,updated=now() WHERE id=%s AND actor_id=%s AND target=%s AND (state='device_running' AND lease_until>now() OR state='waiting_device' AND generation=1) AND expires>now() AND revision=%s AND generation=%s RETURNING id",
-            (
-                body.result,
-                identity,
-                user["id"],
-                str(user["device_id"]),
-                body.revision,
-                body.generation,
-            ),
-        ).fetchone()
-        if not row:
-            raise HTTPException(409, "Auftrag ist nicht mehr zur Übergabe offen.")
-        from .files import result_artifact
-        from .content import event
-
-        artifact = result_artifact(db, previous, body.result)
-        db.execute("UPDATE tasks SET artifact_id=%s WHERE id=%s", (artifact, identity))
-        event(db, previous["data_owner"], "task.completed", {"id": str(identity)})
-    return {"ok": True}
-
-
-@bridge.post("/tasks/{identity}/cancel")
-def cancel(identity: UUID, user=Depends(device_user)):
-    task(identity, user)
-    return cancel_task(identity, user)

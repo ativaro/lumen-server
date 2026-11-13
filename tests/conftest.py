@@ -112,6 +112,12 @@ NATIVE_DEVICES2 = {
     "PUT": r"/api/devices/[^/]+/(wake|managers)|/api/device-schedules/[^/]+",
     "DELETE": r"/api/devices/[^/]+/(wake|managers/[^/]+)|/api/device-schedules/[^/]+",
 }
+# devices2: paired task, conversation, persona and handoff routes; the gateway already sends them to Rust.
+NATIVE_TASKS = {
+    "GET": r"/bridge/conversations|/bridge/tasks/[^/]+(/(history|handoff))?|/bridge/task-receipts/[^/]+|/bridge/persona"
+           r"|/api/tasks/[^/]+/handoffs",
+    "POST": r"/bridge/tasks(/[^/]+/(complete|cancel|claim|lease|paused))?|/api/tasks/[^/]+/(pause|handoff)",
+}
 
 
 @pytest.fixture(autouse=True)
@@ -132,6 +138,7 @@ def native_presence_routes(monkeypatch, request):
     writes = {method: re.compile(pattern) for method, pattern in NATIVE_CODE_WRITES.items()}  # code-writes
     devices = {method: re.compile(pattern) for method, pattern in NATIVE_DEVICES.items()}  # devices
     devices2 = {method: re.compile(pattern) for method, pattern in NATIVE_DEVICES2.items()}  # devices2
+    tasks = {method: re.compile(pattern) for method, pattern in NATIVE_TASKS.items()}  # devices2
     inbox_rules = re.compile(r"/api/inbox/(rules(/[^/]+)?|rule-templates|task-templates|task-automations|tasks/[^/]+/automation)")
     projects = re.compile(r"/api/project-collections/[^/]+/tasks(/.*)?")
     services = re.compile(r"^/api/services(/origins|/calls(/[a-fA-F0-9-]+/(approve|decline))?|/[a-fA-F0-9-]+(/unlock|/calls)?)?$")
@@ -210,6 +217,7 @@ def native_presence_routes(monkeypatch, request):
             or method.upper() in writes and writes[method.upper()].fullmatch(path)  # code-writes
             or method.upper() in devices and devices[method.upper()].fullmatch(path)  # devices
             or method.upper() in devices2 and devices2[method.upper()].fullmatch(path)  # devices2
+            or method.upper() in tasks and tasks[method.upper()].fullmatch(path)  # devices2
         )
         if not native_path:
             return original(client, method, url, **kwargs)

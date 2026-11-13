@@ -72,16 +72,14 @@ def test_native_context_receipts_limits_and_model_scope(isolated_database, monke
         ).status_code
         == 413
     )
-    monkeypatch.setattr("server.engine.models", lambda *args, **kwargs: [{"id": "synthetic/test", "name": "Test"}])
+    # The native owner validates models against the account's engine catalogue (tests/test_rust_provider_models.py).
     payload = dict(
         prompt="Summarize",
-        model="synthetic/test",
         idempotency_key=str(uuid4()),
         attachments=[dict(id=file["id"], kind="file", revision=1)],
     )
     task = native.post("/bridge/tasks", json=payload)
     assert task.status_code == 200, task.text
-    assert task.json()["model"] == "synthetic/test"
     assert native.post("/bridge/tasks", json={**payload, "model": "foreign/unavailable"}).status_code == 400
     assert other.get("/api/files/" + file["id"] + "/content").status_code == 404
     owner.put("/api/devices/" + device["id"] + "/permissions", json=dict(capabilities=["tasks"]))
@@ -293,18 +291,4 @@ def test_native_receipt_rejects_provenance_changed_during_task_row_wait(native_r
             finally:holder.commit()
         response=reader.result(timeout=6)
     assert wait is not None,'Receipt returned without waiting for the actual task row'
-    assert response.status_code==403,response.text
-
-
-def test_native_receipt_rechecks_after_actual_dto_materialization(native_receipt,monkeypatch):
-    from server import devices
-
-    case=native_receipt;original=devices.public_task
-    assert case['client'].get(case['path']).status_code==200
-    def materialize(row):
-        payload=original(row)
-        monkeypatch.setenv('LUMEN_ORIGIN','https://changed-after-payload.test.invalid')
-        return payload
-    monkeypatch.setattr(devices,'public_task',materialize)
-    response=case['client'].get(case['path'])
     assert response.status_code==403,response.text
