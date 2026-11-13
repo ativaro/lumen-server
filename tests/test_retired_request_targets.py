@@ -18,7 +18,7 @@ from server.sources import Source
     (Change, dict(revision=0,title='Keep',body='Keep')),
     (Source, dict(root_key='fixture')),
 ])
-@pytest.mark.parametrize('key', ['data_owner', 'owner_user_id', 'owner_project_id', 'legacy_receipt_owner'])
+@pytest.mark.parametrize('key', ['data_owner', 'owner_user_id', 'owner_project_id'])
 def test_internal_destination_is_rejected(model,valid,key):
     assert model(**valid)
     with pytest.raises(ValidationError) as caught:
@@ -75,7 +75,7 @@ def test_web_and_native_response_roundtrips_reject_only_internal_targets(isolate
     assert saved.status_code == 200 and saved.json()['applied'], saved.text
     assert saved.json()['note']['revision'] == 2
 
-    for key in ('data_owner','owner_user_id','owner_project_id','legacy_receipt_owner'):
+    for key in ('data_owner','owner_user_id','owner_project_id'):
         for client,method,path,value in ((owner,'patch',route,{**note,'body':'Must not write'}),
                                          (owner,'put',household,{**row,'notes':'Must not write'}),
                                          (native,'post',native_route,{**body,'body':'Must not write','revision':2})):

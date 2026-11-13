@@ -46,7 +46,7 @@ def test_native_collection_scope_validation_and_revocation(rust_server):
     for name in ('../escape', 'attachments', '/absolute', ' bad', 'bad ', 'a//b', 'a\\b', '.hidden', 'é'*101, 'x'*201, 'a/'*251+'last'):
         body = {'before': [], 'after': [name]}
         assert rust_server.post(path, headers=headers, json=body).status_code == native.post(path, json=body).status_code == 422
-    for field in ('data_owner', 'owner_user_id', 'owner_project_id', 'legacy_receipt_owner'):
+    for field in ('data_owner', 'owner_user_id', 'owner_project_id'):
         assert rust_server.post(path, headers=headers, json={'before': [], 'after': [], field: None}).status_code == 422
     with connection() as db:
         db.execute("UPDATE devices SET capabilities='{}' WHERE id=%s", (device['id'],))

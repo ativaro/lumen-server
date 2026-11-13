@@ -683,7 +683,7 @@ pub(crate) async fn compare(
     let mut result = Vec::new();
     for id in tasks {
         task_read::result(&mut tx, id, db.origin()).await?;
-        let row:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(t)-'data_owner'-'owner_user_id'-'owner_project_id'-'legacy_receipt_owner'-'photo_background' FROM tasks t WHERE id=$1").bind(id).fetch_one(tx.connection()).await?;
+        let row:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(t)-'data_owner'-'owner_user_id'-'owner_project_id'-'photo_background' FROM tasks t WHERE id=$1").bind(id).fetch_one(tx.connection()).await?;
         result.push(crate::drive::public_row(row));
     }
     tx.commit().await?;

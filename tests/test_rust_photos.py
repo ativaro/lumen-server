@@ -837,7 +837,7 @@ def test_native_latest_photo_text_keeps_public_task_and_original_scope(rust_serv
         assert actual.status_code == 200, actual.text
         assert actual.json() == owner.get(path).json()
     assert "Lumen Workshop" in actual.json()["result"] and actual.json()["state"] == "completed"
-    assert not {"data_owner", "owner_user_id", "owner_project_id", "legacy_receipt_owner", "photo_background"}.intersection(actual.json())
+    assert not {"data_owner", "owner_user_id", "owner_project_id", "photo_background"}.intersection(actual.json())
     assert rust_server.get(path, headers=auth(other)).status_code == 404
     owner.patch("/api/files/" + photo["id"], json={"name": photo["name"], "folder_id": photo["folder_id"], "revision": 1, "trashed": True}).raise_for_status()
     assert rust_server.get(path, headers=auth(owner)).status_code == 404

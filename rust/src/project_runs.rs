@@ -180,7 +180,7 @@ pub(crate) async fn history(
             "Projekteintrag nicht gefunden.",
         ));
     }
-    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(t)-'data_owner'-'owner_user_id'-'owner_project_id'-'legacy_receipt_owner'-'photo_background'||jsonb_build_object('snapshot',r.snapshot,'can_write',lumen_data_role(t.data_owner) IN ('manager','editor')) FROM project_runs r JOIN tasks t ON t.id=r.task_id WHERE r.project_id=$1 AND r.item_id=$2 ORDER BY t.created DESC,t.id DESC").bind(project).bind(id).fetch_all(tx.connection()).await?;
+    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(t)-'data_owner'-'owner_user_id'-'owner_project_id'-'photo_background'||jsonb_build_object('snapshot',r.snapshot,'can_write',lumen_data_role(t.data_owner) IN ('manager','editor')) FROM project_runs r JOIN tasks t ON t.id=r.task_id WHERE r.project_id=$1 AND r.item_id=$2 ORDER BY t.created DESC,t.id DESC").bind(project).bind(id).fetch_all(tx.connection()).await?;
     tx.commit().await?;
     Ok(Json(json!(
         rows.into_iter()
@@ -196,7 +196,7 @@ async fn replay(
     request: Uuid,
     revision: i64,
 ) -> Result<Option<Value>, ApiError> {
-    let row:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(t)-'data_owner'-'owner_user_id'-'owner_project_id'-'legacy_receipt_owner'-'photo_background'||jsonb_build_object('item_id',r.item_id,'snapshot',r.snapshot) FROM project_runs r JOIN tasks t ON t.id=r.task_id WHERE r.project_id=$1 AND r.request_id=$2").bind(project).bind(request).fetch_optional(tx.connection()).await?;
+    let row:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(t)-'data_owner'-'owner_user_id'-'owner_project_id'-'photo_background'||jsonb_build_object('item_id',r.item_id,'snapshot',r.snapshot) FROM project_runs r JOIN tasks t ON t.id=r.task_id WHERE r.project_id=$1 AND r.request_id=$2").bind(project).bind(request).fetch_optional(tx.connection()).await?;
     if let Some(row) = row {
         if row.0["item_id"] != json!(id)
             || row.0["actor_id"] != json!(tx.session.id)
@@ -639,7 +639,7 @@ impl Launch {
             tx.commit().await?;
             return Ok(Json(value).into_response());
         }
-        let row:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(t)-'data_owner'-'owner_user_id'-'owner_project_id'-'legacy_receipt_owner'-'photo_background' FROM tasks t WHERE id=$1").bind(task).fetch_one(tx.connection()).await?;
+        let row:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(t)-'data_owner'-'owner_user_id'-'owner_project_id'-'photo_background' FROM tasks t WHERE id=$1").bind(task).fetch_one(tx.connection()).await?;
         tx.commit().await?;
         Ok(Json(crate::drive::public_row(row)).into_response())
     }

@@ -194,7 +194,7 @@ pub(crate) async fn ask(
         if let Some((device,permissions))=desktop {
             sqlx::query("SELECT lumen_bind_project_chat_task($1,$2,$3,$4)").bind(task).bind(device).bind(permissions).bind(db.origin()).execute(tx.connection()).await.map_err(|e|crate::task_read::policy(e,crate::task_read::DENIED))?;
         }
-        let row:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(t)-'data_owner'-'owner_user_id'-'owner_project_id'-'legacy_receipt_owner'-'photo_background' FROM tasks t WHERE id=$1").bind(task).fetch_one(tx.connection()).await?;
+        let row:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(t)-'data_owner'-'owner_user_id'-'owner_project_id'-'photo_background' FROM tasks t WHERE id=$1").bind(task).fetch_one(tx.connection()).await?;
         let mut result=crate::drive::public_row(row);result["can_write"]=json!(true);
         if body.project_chat {result["project_context"]=context;}
         tx.commit().await?;Ok(json!({"task":result,"linked":writable}))

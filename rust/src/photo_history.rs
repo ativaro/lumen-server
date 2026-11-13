@@ -135,7 +135,6 @@ pub(crate) async fn latest_text(
         .await?
         .map_or(Value::Null, |v| file_read::public(v.0));
     if let Some(fields) = row.as_object_mut() {
-        fields.remove("legacy_receipt_owner");
         fields.remove("photo_background");
     }
     Ok(Json(row))

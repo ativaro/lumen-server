@@ -470,12 +470,11 @@ async fn publish(
         .execute(tx.connection())
         .await?;
     remember(tx, project, id, proof.entry, "task", task).await?;
-    let run: SqlJson<Value> = sqlx::query_scalar(
-        "SELECT to_jsonb(t)-'legacy_receipt_owner'-'photo_background' FROM tasks t WHERE id=$1",
-    )
-    .bind(task)
-    .fetch_one(tx.connection())
-    .await?;
+    let run: SqlJson<Value> =
+        sqlx::query_scalar("SELECT to_jsonb(t)-'photo_background' FROM tasks t WHERE id=$1")
+            .bind(task)
+            .fetch_one(tx.connection())
+            .await?;
     let result = json!({"kind":"task","run":crate::file_read::public(run.0)});
     Ok(result)
 }

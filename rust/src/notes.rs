@@ -297,14 +297,9 @@ pub(crate) async fn body(
     .map_err(|_| invalid())?;
     let value: Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
     let object = value.as_object().ok_or_else(invalid)?;
-    if [
-        "data_owner",
-        "owner_user_id",
-        "owner_project_id",
-        "legacy_receipt_owner",
-    ]
-    .iter()
-    .any(|k| object.contains_key(*k))
+    if ["data_owner", "owner_user_id", "owner_project_id"]
+        .iter()
+        .any(|k| object.contains_key(*k))
     {
         return Err(invalid());
     }

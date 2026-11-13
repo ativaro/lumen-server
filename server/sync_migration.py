@@ -9,7 +9,7 @@ class ResourceRequest(BaseModel):
     @classmethod
     def reject_internal_targets(cls, value):
         if isinstance(value, dict):
-            internal = {'data_owner', 'owner_user_id', 'owner_project_id', 'legacy_receipt_owner'} - cls.model_fields.keys()
+            internal = {'data_owner', 'owner_user_id', 'owner_project_id'} - cls.model_fields.keys()
             if value.keys() & internal:
                 raise ValueError('Die interne Zielauswahl wird nicht unterstützt. Bitte die Übertragung prüfen.')
         return value

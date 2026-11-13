@@ -94,10 +94,6 @@ async fn response(tx: &mut RequestTransaction, id: Uuid, origin: &str) -> Result
         value
             .as_object_mut()
             .ok_or_else(invalid)?
-            .remove("legacy_receipt_owner");
-        value
-            .as_object_mut()
-            .ok_or_else(invalid)?
             .remove("photo_background");
         value
     };

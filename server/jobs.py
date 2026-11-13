@@ -83,7 +83,7 @@ def resolve_task(body: TaskRequest, user):
 
 
 def public_task(row):
-    result = {key: value for key, value in row.items() if key not in ("data_owner", "owner_user_id", "owner_project_id", "legacy_receipt_owner", "photo_background")}
+    result = {key: value for key, value in row.items() if key not in ("data_owner", "owner_user_id", "owner_project_id", "photo_background")}
     inbox = next((ref for ref in row.get("attachments", []) if ref["kind"] == "inbox"), None)
     if inbox:
         from urllib.parse import urlencode

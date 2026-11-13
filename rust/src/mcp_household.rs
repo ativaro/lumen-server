@@ -76,14 +76,9 @@ fn date(value: &Option<String>) -> Result<Value, ApiError> {
 /// Display fields of a returned row (`can_write`, `linked_files`, times) are ignored as before.
 pub(crate) fn entry(mut value: Value) -> Result<(Entry, Value), ApiError> {
     let object = value.as_object_mut().ok_or_else(invalid)?;
-    if [
-        "data_owner",
-        "owner_user_id",
-        "owner_project_id",
-        "legacy_receipt_owner",
-    ]
-    .iter()
-    .any(|k| object.contains_key(*k))
+    if ["data_owner", "owner_user_id", "owner_project_id"]
+        .iter()
+        .any(|k| object.contains_key(*k))
     {
         return Err(invalid());
     }

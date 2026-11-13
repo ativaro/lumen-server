@@ -81,7 +81,6 @@ pub(crate) async fn selected_row(
         .ok_or(ApiError(StatusCode::NOT_FOUND, "Auftrag nicht gefunden."))?;
     let mut value = crate::file_read::public(row.0);
     if let Some(fields) = value.as_object_mut() {
-        fields.remove("legacy_receipt_owner");
         fields.remove("photo_background");
     }
     Ok(value)

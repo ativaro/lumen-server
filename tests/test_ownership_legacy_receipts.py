@@ -1,16 +1,21 @@
-"""Old receipts keep their exact preimages while current authority still fences use."""
+"""Receipts bound before the cutover stay readable once their old owner provenance is removed."""
 from contextlib import contextmanager
 import os
+from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
 import psycopg
 from psycopg import sql
 from psycopg.errors import InsufficientPrivilege
+from psycopg.types.json import Jsonb
 import pytest
 
 from server.data_ownership import DataOwner, register_owner
 from test_ownership_migrations import legacy_database, seed_legacy, cutover
+
+MIGRATIONS = Path(__file__).parents[1] / 'server' / 'migrations'
+REMOVAL = MIGRATIONS / '194_no_workspaces_receipt_owner.sql'
 
 ORIGIN = 'https://test.invalid'
 KINDS = ('desktop', 'plan', 'tool', 'code_project', 'project_chat', 'audio', 'pdf')
@@ -127,7 +132,7 @@ def receipts(legacy_database):
             'desktop': {'app':'compose','origin':ORIGIN,'session_hash':'old-producer'},
             'tool': {'entry_id':c.tool,'entry_revision':1},
             'project_chat': {'origin':ORIGIN},
-            'audio': {'recording': psycopg.types.json.Jsonb(db.execute('SELECT lumen_audio_recording(f) FROM files f WHERE id=%s',
+            'audio': {'recording': Jsonb(db.execute('SELECT lumen_audio_recording(f) FROM files f WHERE id=%s',
                                                                     (c.recording,)).fetchone()[0])},
         }.get(kind,{})
         columns.extend(extra)
@@ -147,66 +152,107 @@ def receipts(legacy_database):
     return SimpleNamespace(db=db,c=c)
 
 
-@pytest.mark.parametrize('kind', KINDS)
-def test_original_receipts_and_current_readers_survive_cutover(receipts, kind):
+def upgrade(db, before_later=None):
+    """The cutover rows as 158 left them, then every later migration in order, as on Production."""
+    with db.transaction():
+        cutover(db)
+        # 162 refuses to start before the separately approved retirement of the old Code projects.
+        for table in ('code_project_origins','code_project_runs','code_project_repos'):
+            db.execute(sql.SQL('DELETE FROM {}').format(sql.Identifier(table)))
+        if before_later:
+            before_later()
+        for path in sorted(MIGRATIONS.glob('*.sql')):
+            if path.name[:3] > '159':
+                db.execute(path.read_text())
+                db.execute('INSERT INTO schema_migrations VALUES(%s) ON CONFLICT DO NOTHING', (path.name,))
+
+
+def bindings(db):
+    rows = {}
+    for table in ('desktop_app_tasks','code_plan_tasks','code_tool_tasks','project_app_tasks','audio_desktop_tasks','compose_pdf_jobs'):
+        rows[table] = db.execute(sql.SQL('SELECT to_jsonb(b) FROM {} b ORDER BY task_id').format(sql.Identifier(table))).fetchall()
+    rows['drive_uploads'] = db.execute('SELECT id,metadata FROM drive_uploads ORDER BY id').fetchall()
+    rows['note_receipts'] = db.execute('SELECT to_jsonb(r) FROM note_receipts r ORDER BY operation_id').fetchall()
+    return rows
+
+
+def assert_no_owner_provenance(db):
+    assert db.execute("""SELECT table_name||'.'||column_name FROM information_schema.columns
+        WHERE table_schema='public' AND (column_name ~* 'workspace|legacy')""").fetchall() == []
+    assert db.execute("""SELECT p.oid::regprocedure::text FROM pg_proc p WHERE p.pronamespace='public'::regnamespace
+        AND p.prosrc ~* 'workspace|legacy_(receipt|create|recording)'""").fetchall() == []
+    assert db.execute("SELECT tgname FROM pg_trigger WHERE tgname IN ('keep_receipt_owner','keep_note_receipt_owner')").fetchall() == []
+    assert db.execute("SELECT count(*) FROM compose_pdf_jobs WHERE source ? 'workspace_id' OR output ? 'workspace_id'").fetchone()[0] == 0
+    assert db.execute("SELECT count(*) FROM drive_uploads WHERE metadata ?| ARRAY['workspace','workspace_id']").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize('kind', [kind for kind in KINDS if kind != 'code_project'])
+def test_bound_receipts_stay_readable_after_owner_provenance_is_removed(receipts, kind):
     db,c = receipts.db,receipts.c
     before = contract(db,c,kind)
     assert before is not None
     with actor_db(c.owner) as app:
         assert read(app,c,kind)
-    original_pdf = db.execute('SELECT source,output,contract_hash FROM compose_pdf_jobs').fetchone()
-    original_audio = db.execute('SELECT recording,contract_hash FROM audio_desktop_tasks').fetchone()
-    with db.transaction():
-        cutover(db)
-    assert contract(db,c,kind) == before
-    assert db.execute('SELECT legacy_receipt_owner FROM tasks WHERE id=%s',(c.tasks[kind],)).fetchone()[0] == c.scopes[0]
-    assert db.execute('SELECT source,output,contract_hash FROM compose_pdf_jobs').fetchone() == original_pdf
-    assert db.execute('SELECT recording,contract_hash FROM audio_desktop_tasks').fetchone() == original_audio
+    upgrade(db)
+    assert_no_owner_provenance(db)
+    after = contract(db,c,kind)
+    assert after is not None and after != before
     with actor_db(c.owner) as app:
         assert read(app,c,kind)
+    pdf = db.execute("""SELECT p.source=to_jsonb(i),p.output=to_jsonb(o) FROM compose_pdf_jobs p
+        JOIN files i ON i.id=p.input_id JOIN files o ON o.id=p.output_id""").fetchone()
+    assert pdf == (True,True)
+    assert db.execute('SELECT a.recording=lumen_audio_recording(f) FROM audio_desktop_tasks a JOIN files f ON f.id=%s',
+                      (c.recording,)).fetchone()[0]
     db.execute("UPDATE tasks SET prompt='Changed instruction' WHERE id=%s", (c.tasks[kind],))
     with actor_db(c.owner) as app:
         with pytest.raises(InsufficientPrivilege):
             read(app,c,kind)
 
 
-def test_legacy_receipt_owner_cannot_be_forged_erased_or_reassigned(receipts):
+def test_removal_is_idempotent(receipts):
     db,c = receipts.db,receipts.c
+    upgrade(db)
+    first = bindings(db)
     with db.transaction():
-        cutover(db)
-    for field, value in (('legacy_receipt_owner',uuid4()),('legacy_receipt_owner',None),
-                         ('data_owner',DataOwner(c.owner,c.projects[0]))):
-        with actor_db(c.owner) as app:
-            with pytest.raises(InsufficientPrivilege,match='immutable'):
-                app.execute(sql.SQL('UPDATE tasks SET {}=%s WHERE id=%s').format(sql.Identifier(field)),
-                            (value,c.tasks['desktop']))
+        db.execute(REMOVAL.read_text())
+    assert bindings(db) == first
     with actor_db(c.owner) as app:
-        with pytest.raises(InsufficientPrivilege,match='cannot be inserted'):
-            app.execute("""INSERT INTO tasks(id,data_owner,actor_id,title,prompt,idempotency_key,legacy_receipt_owner)
-                VALUES(%s,%s,%s,'Forgery','Forgery',%s,%s)""",
-                (uuid4(),DataOwner(c.owner),c.owner,str(uuid4()),c.scopes[0]))
-    from server.jobs import public_task
-    assert 'legacy_receipt_owner' not in public_task({'id':c.tasks['desktop'],'legacy_receipt_owner':c.scopes[0]})
+        assert read(app,c,'pdf') and read(app,c,'audio')
 
 
-def test_invalid_original_contract_is_not_given_legacy_provenance(receipts):
+def test_removal_is_a_no_op_on_a_database_without_legacy_rows(isolated_database):
+    with psycopg.connect(os.environ['LUMEN_DATABASE_URL']) as db:
+        register_owner(db)
+        before = bindings(db)
+        db.execute(REMOVAL.read_text())
+        assert bindings(db) == before
+        assert_no_owner_provenance(db)
+
+
+def test_invalid_original_contract_is_not_made_valid(receipts):
     db,c = receipts.db,receipts.c
     db.execute("UPDATE tasks SET prompt='Changed before cut' WHERE id=%s",(c.tasks['desktop'],))
     old = db.execute('SELECT contract_hash FROM desktop_app_tasks').fetchone()[0]
-    with db.transaction():
-        cutover(db)
-    assert db.execute('SELECT legacy_receipt_owner FROM tasks WHERE id=%s',(c.tasks['desktop'],)).fetchone()[0] is None
+    upgrade(db)
     assert db.execute('SELECT contract_hash FROM desktop_app_tasks').fetchone()[0] == old
     with actor_db(c.owner) as app:
         with pytest.raises(InsufficientPrivilege,match='contract changed'):
             read(app,c,'desktop')
 
 
+def test_binding_changed_after_the_cutover_is_not_made_valid(receipts):
+    db,c = receipts.db,receipts.c
+    upgrade(db, lambda: db.execute("UPDATE tasks SET prompt='Changed after cut' WHERE id=%s",(c.tasks['tool'],)))
+    with actor_db(c.owner) as app:
+        with pytest.raises(InsufficientPrivilege):
+            read(app,c,'tool')
+
+
 @pytest.mark.parametrize('kind', ('desktop','pdf'))
 def test_retained_completed_receipt_still_requires_current_reader(receipts,kind):
     db,c = receipts.db,receipts.c
-    with db.transaction():
-        cutover(db)
+    upgrade(db)
     db.execute("UPDATE sessions SET expires=now()-interval '1 day' WHERE token_hash='current-reader'")
     with actor_db(c.owner) as app:
         with pytest.raises(InsufficientPrivilege,match='current browser session revoked'):
@@ -215,10 +261,9 @@ def test_retained_completed_receipt_still_requires_current_reader(receipts,kind)
 
 @pytest.mark.parametrize('part', ('input','output'))
 @pytest.mark.parametrize('change', ('bytes','owner'))
-def test_legacy_pdf_keeps_exact_source_output_and_direct_owner_binding(receipts,part,change):
+def test_pdf_keeps_exact_source_output_and_owner_binding(receipts,part,change):
     db,c = receipts.db,receipts.c
-    with db.transaction():
-        cutover(db)
+    upgrade(db)
     identity = getattr(c,part)
     if change == 'bytes':
         db.execute('UPDATE files SET sha256=%s WHERE id=%s',('d'*64,identity))
@@ -230,11 +275,9 @@ def test_legacy_pdf_keeps_exact_source_output_and_direct_owner_binding(receipts,
 
 
 @pytest.mark.parametrize('change', ('bytes','owner','access'))
-def test_legacy_audio_keeps_recording_bytes_owner_and_current_permissions(receipts,change):
+def test_audio_keeps_recording_bytes_owner_and_current_permissions(receipts,change):
     db,c = receipts.db,receipts.c
-    with db.transaction():
-        cutover(db)
-    assert db.execute('SELECT legacy_recording_data_owner FROM audio_desktop_tasks').fetchone()[0] == DataOwner(c.editor,c.recording_project)
+    upgrade(db)
     if change == 'bytes':
         db.execute('UPDATE files SET sha256=%s WHERE id=%s',('d'*64,c.recording))
     elif change == 'owner':
@@ -246,13 +289,12 @@ def test_legacy_audio_keeps_recording_bytes_owner_and_current_permissions(receip
             read(app,c,'audio')
 
 
-def test_pending_legacy_pdf_can_finish_with_original_authority_after_cutover(receipts):
+def test_pending_pdf_can_finish_with_original_authority_after_removal(receipts):
     db,c = receipts.db,receipts.c
     db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '1 hour' WHERE id=%s",(c.tasks['pdf'],))
     db.execute('UPDATE compose_pdf_jobs SET output_id=NULL,output=NULL,report=NULL')
     db.execute("UPDATE sessions SET expires=now()+interval '1 hour' WHERE token_hash='old-producer'")
-    with db.transaction():
-        cutover(db)
+    upgrade(db)
     output = uuid4()
     db.execute("""INSERT INTO files(id,data_owner,author_id,name,mime,size,sha256,family,storage_key,purpose)
         VALUES(%s,%s,%s,'New output','application/pdf',3,%s,%s,%s,'task_result')""",
@@ -261,17 +303,15 @@ def test_pending_legacy_pdf_can_finish_with_original_authority_after_cutover(rec
         assert app.execute("SELECT lumen_finish_compose_pdf_task(%s,%s,1,%s,'{}')",(c.tasks['pdf'],ORIGIN,output)).fetchone()[0]
     with actor_db(c.owner) as app:
         result = read(app,c,'pdf')
-        assert result['output_id'] == str(output)
-        assert result['output']['workspace_id'] == str(c.scopes[0])
-        assert 'data_owner' not in result['output']
+        assert result['output_id'] == str(output) and 'workspace_id' not in result['output']
+    assert db.execute('SELECT p.output=to_jsonb(f) FROM compose_pdf_jobs p JOIN files f ON f.id=p.output_id').fetchone()[0]
 
 
-def test_pending_legacy_pdf_does_not_borrow_a_new_reader_as_execution_authority(receipts):
+def test_pending_pdf_does_not_borrow_a_new_reader_as_execution_authority(receipts):
     db,c = receipts.db,receipts.c
     db.execute("UPDATE tasks SET state='queued' WHERE id=%s",(c.tasks['pdf'],))
     db.execute('UPDATE compose_pdf_jobs SET output_id=NULL,output=NULL,report=NULL')
-    with db.transaction():
-        cutover(db)
+    upgrade(db)
     with actor_db(c.owner) as app:
         assert read(app,c,'pdf')
     with actor_db(c.owner) as app:
@@ -279,46 +319,25 @@ def test_pending_legacy_pdf_does_not_borrow_a_new_reader_as_execution_authority(
             app.execute('SELECT lumen_lock_compose_pdf_task(%s,%s)',(c.tasks['pdf'],ORIGIN))
 
 
-def test_unbound_old_tasks_keep_request_owner_but_new_tasks_cannot_claim_it(receipts):
+def test_note_receipt_and_upload_rows_keep_everything_but_the_old_owner(receipts):
     db,c = receipts.db,receipts.c
-    old = task(db,c,'assistant')
-    with db.transaction():
-        cutover(db)
-    assert db.execute('SELECT legacy_receipt_owner FROM tasks WHERE id=%s',(old,)).fetchone()[0] == c.scopes[0]
-    new = uuid4()
-    with actor_db(c.owner) as app:
-        app.execute("""INSERT INTO tasks(id,data_owner,actor_id,title,prompt,idempotency_key,request_hash,conversation_id)
-            VALUES(%s,%s,%s,'New task','New instruction',%s,%s,%s)""",(new,DataOwner(c.owner),c.owner,str(new),'a'*64,new))
-    assert db.execute('SELECT legacy_receipt_owner FROM tasks WHERE id=%s',(new,)).fetchone()[0] is None
-    with actor_db(c.owner) as app:
-        with pytest.raises(InsufficientPrivilege,match='immutable'):
-            app.execute('UPDATE tasks SET legacy_receipt_owner=%s WHERE id=%s',(c.scopes[0],new))
-
-
-def test_note_receipt_provenance_is_paired_immutable_and_unavailable_to_new_inserts(receipts):
-    db,c = receipts.db,receipts.c
-    operation = uuid4()
+    operation, upload, request = uuid4(), uuid4(), uuid4()
     db.execute('INSERT INTO note_receipts VALUES(%s,%s,%s,%s)',(c.owner,operation,'original-hash',c.notes[1]))
-    with db.transaction():
-        cutover(db)
-    assert db.execute('''SELECT fingerprint,document_id,legacy_create_owner,legacy_create_data_owner
-        FROM note_receipts WHERE operation_id=%s''',(operation,)).fetchone() == (
-            'original-hash',c.notes[1],c.scopes[1],DataOwner(c.owner,c.projects[0]))
-    for field,value in (('legacy_create_owner',None),('legacy_create_owner',uuid4()),
-                        ('legacy_create_data_owner',DataOwner(c.owner))):
-        with pytest.raises(InsufficientPrivilege,match='immutable'):
-            db.execute(sql.SQL('UPDATE note_receipts SET {}=%s WHERE operation_id=%s').format(sql.Identifier(field)),
-                       (value,operation))
-    for legacy_owner,direct in ((c.scopes[1],None),(None,DataOwner(c.owner)),
-                               (c.scopes[1],DataOwner(c.owner,c.projects[0]))):
-        with actor_db(c.owner) as app:
-            with pytest.raises(InsufficientPrivilege,match='cannot be inserted'):
-                app.execute('''INSERT INTO note_receipts(user_id,operation_id,fingerprint,document_id,
-                    legacy_create_owner,legacy_create_data_owner) VALUES(%s,%s,'new-hash',%s,%s,%s)''',
-                    (c.owner,uuid4(),c.notes[0],legacy_owner,direct))
-    new_operation = uuid4()
+    metadata = dict(name='old.txt',size=3,sha256='b'*64,mime='text/plain',folder=None,replaces=None,revision=None,
+                    request_id=str(request))
+    def old_upload():
+        db.execute("""INSERT INTO drive_uploads(id,user_id,device_id,data_owner,size,received,metadata)
+            VALUES(%s,%s,%s,%s,3,1,%s)""",(upload,c.owner,c.owner,DataOwner(c.owner),
+            Jsonb({**metadata,'workspace':str(c.scopes[0]),'workspace_id':str(c.scopes[0])})))
+    upgrade(db, old_upload)
+    assert_no_owner_provenance(db)
+    assert db.execute('SELECT fingerprint,document_id FROM note_receipts WHERE operation_id=%s',(operation,)).fetchone() == (
+        'original-hash',c.notes[1])
+    assert db.execute('SELECT metadata,received,data_owner FROM drive_uploads WHERE id=%s',(upload,)).fetchone() == (
+        metadata,1,DataOwner(c.owner))
     with actor_db(c.owner) as app:
         app.execute('INSERT INTO note_receipts(user_id,operation_id,fingerprint,document_id) VALUES(%s,%s,%s,%s)',
-                    (c.owner,new_operation,'new-hash',c.notes[0]))
-    assert db.execute('SELECT legacy_create_owner,legacy_create_data_owner FROM note_receipts WHERE operation_id=%s',
-                      (new_operation,)).fetchone() == (None,None)
+                    (c.owner,uuid4(),'new-hash',c.notes[0]))
+        new = uuid4()
+        app.execute("""INSERT INTO tasks(id,data_owner,actor_id,title,prompt,idempotency_key,request_hash,conversation_id)
+            VALUES(%s,%s,%s,'New task','New instruction',%s,%s,%s)""",(new,DataOwner(c.owner),c.owner,str(new),'a'*64,new))

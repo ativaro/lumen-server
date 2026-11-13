@@ -202,6 +202,9 @@ def test_final_schema_has_38_concrete_owners_and_no_old_entity(isolated_database
         assert db.execute("SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND column_name IN ('workspace_id','legacy_scope')").fetchone()[0]==0
         assert db.execute("""SELECT (SELECT count(*) FROM pg_constraint WHERE connamespace='public'::regnamespace AND conname LIKE '%workspace%')
             + (SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace AND relname LIKE '%workspace%')""").fetchone()[0]==0
+        assert db.execute("""SELECT count(*) FROM pg_proc WHERE pronamespace='public'::regnamespace AND
+            pg_get_functiondef(oid) ~ '\\m(workspace_id|workspaces|memberships|lumen_role|legacy_receipt_owner|legacy_create_owner|legacy_create_data_owner|legacy_recording_data_owner)\\M'""").fetchone()[0]==0
+        assert db.execute("SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND column_name LIKE 'legacy%'").fetchone()[0]==0
         owners=db.execute("SELECT table_name,is_nullable FROM information_schema.columns WHERE table_schema='public' AND column_name='data_owner'").fetchall()
         assert len(owners)==38
         for table,nullable in owners:
@@ -209,10 +212,6 @@ def test_final_schema_has_38_concrete_owners_and_no_old_entity(isolated_database
             attrs=db.execute("SELECT attname,attgenerated FROM pg_attribute WHERE attrelid=%s::regclass AND attname IN ('owner_user_id','owner_project_id')",(table,)).fetchall()
             assert set(attrs)=={('owner_user_id','s'),('owner_project_id','s')}
         assert db.execute("SELECT count(*) FROM pg_policies WHERE schemaname='public'").fetchone()[0]==167
-        assert db.execute("""SELECT count(*) FROM pg_proc WHERE pronamespace='public'::regnamespace AND
-            (CASE WHEN proname='lumen_receipt_file'
-             THEN replace(pg_get_functiondef(oid),quote_literal('workspace_id'),'')
-             ELSE pg_get_functiondef(oid) END) ~ '\\m(workspace_id|workspaces|memberships|lumen_role)\\M'""").fetchone()[0]==0
 
 
 @pytest.mark.parametrize('corruption',['private_member','duplicate_private','shared_role','unmapped_shared'])

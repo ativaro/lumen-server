@@ -77,7 +77,6 @@ pub(crate) async fn result(
 pub(crate) fn public(mut row: Value, origin: &str) -> Value {
     row = crate::file_read::public(row);
     if let Some(fields) = row.as_object_mut() {
-        fields.remove("legacy_receipt_owner");
         fields.remove("photo_background");
     }
     if let Some(references) = row["attachments"].as_array()

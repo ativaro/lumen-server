@@ -70,12 +70,7 @@ pub(crate) async fn save(
     if value.get("allowed").is_none() {
         return Err(invalid());
     }
-    for key in [
-        "data_owner",
-        "owner_user_id",
-        "owner_project_id",
-        "legacy_receipt_owner",
-    ] {
+    for key in ["data_owner", "owner_user_id", "owner_project_id"] {
         if value.get(key).is_some() {
             return Err(invalid());
         }
