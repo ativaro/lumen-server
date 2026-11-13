@@ -320,6 +320,7 @@ mod devices_bridge;
 mod devices_lifecycle;
 mod devices_registry;
 // devices2
+mod code_tools; // r24: Code automation tools of the assistant and paired MCP
 mod device_actions;
 mod device_management;
 mod inbox_tools;

@@ -297,7 +297,7 @@
       "private": true,
       "writes": true,
       "external": false,
-      "native": false,
+      "native": true,
       "description": "Enable or pause the exact saved trigger only when explicitly requested. First inspect the current plan and both revisions with lumen_code_read. Enable requires that same plan's successful test, current source/action permissions and no open run; never substitutes a different plan or auto-approves confirmation steps.",
       "inputSchema": {
         "additionalProperties": false,
@@ -337,7 +337,7 @@
       "private": true,
       "writes": true,
       "external": false,
-      "native": false,
+      "native": true,
       "description": "Pause, resume or explicitly cancel the requested run at its current run revision. Does not approve a human confirmation node, change its plan, activate a trigger or erase earlier results.",
       "inputSchema": {
         "additionalProperties": false,
@@ -456,7 +456,7 @@
       "private": true,
       "writes": false,
       "external": false,
-      "native": false,
+      "native": true,
       "description": "Discover current automation capabilities and find saved Lumen automations/revisions. The capabilities field describes supported blocks, triggers and plan contracts. Metadata only; does not read sources or start anything.",
       "inputSchema": {
         "additionalProperties": false,
@@ -576,7 +576,7 @@
       "private": true,
       "writes": true,
       "external": false,
-      "native": false,
+      "native": true,
       "description": "Save an explicitly requested version3 automation draft. plan is the exact JSON {version:3,nodes:[{id,kind,title,config}]} shown in Lumen Code. Unbound sources may remain drafts; no local paths or credentials. For updates supply entry_id/current revision and preserve node IDs. Saving pauses starts; never activates or runs. Report the returned review URL/ID, not a completed automation.",
       "inputSchema": {
         "additionalProperties": false,
@@ -703,7 +703,7 @@
       "private": true,
       "writes": false,
       "external": false,
-      "native": false,
+      "native": true,
       "description": "Inspect a saved automation's plan, run states, actual errors and activation/test status. Does not read source contents. Read before changing a plan; earlier revisions remain subject to current access.",
       "inputSchema": {
         "additionalProperties": false,
@@ -766,7 +766,7 @@
       "private": true,
       "writes": true,
       "external": false,
-      "native": false,
+      "native": true,
       "description": "Start the explicitly requested saved automation revision. Default testing=True reads selected sources and may run AI, but performs no result actions. testing=False permits that exact plan's configured writes only when the user requested the live run. Returns immediately; never wait or repeatedly poll for child AI inside this task. Finish your response so queued model work can proceed. Human confirmation nodes remain in Lumen's run UI.",
       "inputSchema": {
         "additionalProperties": false,

@@ -252,6 +252,20 @@ pub(crate) async fn execute_with(
             .await
             .map(|value| (value, limit));
     }
+    if matches!(
+        call.name.as_str(),
+        "lumen_code_list"
+            | "lumen_code_read"
+            | "lumen_code_prepare"
+            | "lumen_code_preview"
+            | "lumen_code_start"
+            | "lumen_code_control"
+            | "lumen_code_activation"
+    ) {
+        return crate::code_tools::execute(database, call, operation)
+            .await
+            .map(|value| (value, limit));
+    }
     if call.name.starts_with("lumen_browser_") {
         return crate::browsers::model(database, call, operation, input)
             .await

@@ -290,3 +290,32 @@ def test_native_media_tools_keep_request_ids_and_grants(rust_server):
     other = pair(account()[0], ['tasks', 'artifacts'])
     assert blocks(call(rust_server, other, 'lumen_media_library')) == []
     assert call(rust_server, other, 'lumen_media_script', chosen)['isError']
+
+
+def test_native_code_tools_share_discovery_drafts_test_and_control(rust_server):
+    from test_code_block_v3 import node, plan
+    from server.db import connection
+
+    owner, user = account()
+    device = pair(owner, ['tasks', 'notes'])
+    run = lambda name, **args: call(rust_server, device, 'lumen_server_code_' + name, args)
+    assert value(run('list'))['capabilities']['version'] == 3
+    flow = json.dumps(plan({'kind': 'text', 'text': 'Only a test'}, node('save_note', 'Paired note')))
+    request = str(uuid4())
+    item = value(run('prepare', title='Paired draft', plan=flow, request_id=request))
+    assert value(run('prepare', title='Paired draft', plan=flow, request_id=request))['id'] == item['id']
+    assert value(run('read', entry_id=item['id']))['url'] == '/?app=code&entry=' + item['id']
+    assert value(run('preview', entry_id=item['id'], revision=item['revision']))['writes'] is False
+    started = value(run('start', entry_id=item['id'], revision=item['revision'], request_id=str(uuid4())))
+    control = lambda revision, action: run('control', entry_id=item['id'], run_id=started['id'], revision=revision, action=action)
+    paused = value(control(started['revision'], 'pause'))
+    assert paused['state'] == 'paused'
+    assert control(paused['revision'], 'approve')['isError']
+    assert value(control(paused['revision'], 'cancel'))['state'] == 'cancelled'
+    with connection(user['id']) as db:
+        assert not db.execute("SELECT 1 FROM documents WHERE title='Paired note'").fetchone()
+    assert run('read', entry_id=item['id'])['isError'] is False
+    stranger = pair(account()[0], ['tasks'])
+    assert call(rust_server, stranger, 'lumen_server_code_read', {'entry_id': item['id']})['isError']
+    owner.put('/api/devices/' + device['id'] + '/permissions', json={'capabilities': ['notes']}).raise_for_status()
+    assert run('list')['isError']

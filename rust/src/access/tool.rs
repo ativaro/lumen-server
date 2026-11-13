@@ -42,6 +42,10 @@ impl Database {
             matches!(
                 name.as_str(),
                 "lumen_service_call"
+                    | "lumen_code_prepare"
+                    | "lumen_code_start"
+                    | "lumen_code_control"
+                    | "lumen_code_activation"
                     | "lumen_notification_send"
                     | "lumen_routine_prepare"
                     | "lumen_server_routine_create"
@@ -73,6 +77,9 @@ impl Database {
                 name.as_str(),
                 "lumen_service_catalogue"
                     // r24: paired media producers name their own retry key (request_id)
+                    | "lumen_code_list"
+                    | "lumen_code_read"
+                    | "lumen_code_preview"
                     | "lumen_media_library"
                     | "lumen_paired_media_transcribe"
                     | "lumen_paired_media_script"
@@ -497,6 +504,13 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         | "lumen_browser_call"
         | "lumen_browser_close" => ("services", true, &["services"]),
         "lumen_tool_read" => ("code", true, &[]),
+        "lumen_code_list"
+        | "lumen_code_read"
+        | "lumen_code_prepare"
+        | "lumen_code_preview"
+        | "lumen_code_start"
+        | "lumen_code_control"
+        | "lumen_code_activation" => ("tasks", true, &[]),
         "lumen_app_diagnose" => ("tasks", true, &["tasks"]),
         "lumen_system_status" => ("tasks", false, &[]),
         "lumen_backups_status" => ("backup", true, &[]),

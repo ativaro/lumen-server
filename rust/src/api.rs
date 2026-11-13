@@ -13,6 +13,26 @@ use crate::access::{Database, Device, Error, Scope};
 
 pub struct ApiError(pub StatusCode, pub &'static str);
 
+/// An error whose text arrived at run time (a native route's or the private runtime's own
+/// bounded detail). Each distinct text is kept once for the life of the process.
+pub(crate) fn carried(status: StatusCode, detail: &str, fallback: &'static str) -> ApiError {
+    static TEXTS: std::sync::Mutex<std::collections::BTreeSet<&'static str>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let Ok(mut texts) = TEXTS.lock() else {
+        return ApiError(status, fallback);
+    };
+    if let Some(known) = texts.get(detail) {
+        return ApiError(status, known);
+    }
+    // 4,096 distinct texts of at most 2,000 characters; beyond that the fallback.
+    if detail.is_empty() || detail.chars().count() > 2000 || texts.len() >= 4096 {
+        return ApiError(status, fallback);
+    }
+    let kept: &'static str = Box::leak(detail.to_owned().into_boxed_str());
+    texts.insert(kept);
+    ApiError(status, kept)
+}
+
 impl From<Error> for ApiError {
     fn from(value: Error) -> Self {
         let (status, detail) = value.response();

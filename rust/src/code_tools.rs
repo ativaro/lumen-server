@@ -1,0 +1,359 @@
+//! Code tools of the assistant and of paired MCP callers. Automations go through the native
+//! Code routes as the caller's own signed request, so every check, text and receipt of the
+//! Code owner applies unchanged; nothing here reads or writes Code tables itself.
+use crate::{
+    access::{Database, Device, ToolCall},
+    api::{ApiError, invalid},
+};
+use axum::{
+    body::Body,
+    http::{Method, Request, StatusCode},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tower_service::Service;
+use uuid::Uuid;
+
+const DOWN: &str = "Die native Code-Verwaltung ist vorübergehend nicht erreichbar.";
+const FAILED: &str = "Die native Code-Verwaltung ist fehlgeschlagen.";
+
+/// The caller of the signed Code route: its account, device and delegated Code grant.
+struct Caller {
+    actor: Uuid,
+    device: Option<Uuid>,
+    revision: Option<i32>,
+}
+
+impl Caller {
+    /// A tool delegated from a bound Code task carries its locked grant revision.
+    async fn of(call: &mut ToolCall) -> Result<Self, ApiError> {
+        let actor = call.request.session.id;
+        let device = match call.request.session.device {
+            Device::Paired(device) | Device::Mobile(device) => Some(device),
+            _ => None,
+        };
+        let mut revision = None;
+        if let (Some(task), Some(device)) = (call.task_id(), device) {
+            let bound: bool = sqlx::query_scalar("SELECT lumen_lock_code_tool_task($1)")
+                .bind(task)
+                .fetch_one(call.request.connection())
+                .await
+                .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
+            if bound {
+                revision = Some(
+                    sqlx::query_scalar("SELECT lumen_lock_code_workflow_device($1,NULL)")
+                        .bind(device)
+                        .fetch_one(call.request.connection())
+                        .await
+                        .map_err(|e| {
+                            crate::task_read::policy(
+                                e,
+                                "Die ursprüngliche Code-Gerätefreigabe ist nicht mehr gültig.",
+                            )
+                        })?,
+                );
+            }
+        }
+        Ok(Self {
+            actor,
+            device,
+            revision,
+        })
+    }
+
+    async fn route(
+        &self,
+        db: &Database,
+        method: Method,
+        path: &str,
+        query: &str,
+        body: Option<Value>,
+        entry: Option<Uuid>,
+    ) -> Result<Value, ApiError> {
+        let ticket =
+            crate::service_config::encrypt(&json!({"purpose":"code-tool","actor":self.actor,
+            "device":self.device,"method":method.as_str(),"path":path,"entry":entry,
+            "revision":self.revision,"runtime":null}))?;
+        let uri = if query.is_empty() {
+            path.to_owned()
+        } else {
+            format!("{path}?{query}")
+        };
+        let mut request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("x-lumen-code-tool", ticket);
+        let body = match body {
+            Some(body) => {
+                request = request.header("content-type", "application/json");
+                Body::from(body.to_string())
+            }
+            None => Body::empty(),
+        };
+        let request = request.body(body).map_err(|_| invalid())?;
+        let unavailable = || ApiError(StatusCode::SERVICE_UNAVAILABLE, DOWN);
+        let response = crate::api::router(db.clone())
+            .call(request)
+            .await
+            .map_err(|_| unavailable())?;
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 8 * 1024 * 1024)
+            .await
+            .map_err(|_| unavailable())?;
+        let value: Value = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
+        if status != StatusCode::OK {
+            let status = if status.is_client_error() || status.is_server_error() {
+                status
+            } else {
+                StatusCode::SERVICE_UNAVAILABLE
+            };
+            let detail = value["detail"]
+                .as_str()
+                .filter(|d| d.chars().count() <= 500);
+            return Err(crate::api::carried(status, detail.unwrap_or(""), FAILED));
+        }
+        Ok(value)
+    }
+
+    async fn entry(&self, db: &Database, id: Uuid) -> Result<Value, ApiError> {
+        let item = self
+            .route(
+                db,
+                Method::GET,
+                &format!("/api/code-library/{id}"),
+                "",
+                None,
+                None,
+            )
+            .await?;
+        if item["archived"] == true || item["kind"] != "automation" {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Bitte eine verfügbare Automation auswählen.",
+            ));
+        }
+        Ok(item)
+    }
+
+    async fn typed(&self, db: &Database, id: Uuid) -> Result<Value, ApiError> {
+        let item = self.entry(db, id).await?;
+        if version(&item) != Some(3) {
+            return Err(ApiError(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Diesen bestehenden Ablauf im Lumen-Editor verwenden. Neue Werkzeuge unterstützen Version drei.",
+            ));
+        }
+        Ok(item)
+    }
+}
+
+fn version(item: &Value) -> Option<i64> {
+    serde_json::from_str::<Value>(item["definition"]["flow"].as_str()?).ok()?["version"].as_i64()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Args {
+    #[serde(default)]
+    query: String,
+    #[serde(default)]
+    offset: i64,
+    entry_id: Option<Uuid>,
+    run_id: Option<Uuid>,
+    revision: Option<i64>,
+    trigger_revision: Option<i64>,
+    title: Option<String>,
+    plan: Option<String>,
+    testing: Option<bool>,
+    enabled: Option<bool>,
+    action: Option<String>,
+}
+
+pub(crate) async fn execute(
+    db: &Database,
+    mut call: ToolCall,
+    operation: Option<Uuid>,
+) -> Result<Value, ApiError> {
+    call.workflow(db).await?;
+    let args: Args = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+    let caller = Caller::of(&mut call).await?;
+    let name = call.name.clone();
+    // The Code owner proves the caller again in its own transaction; none stays open here.
+    call.finish().await?;
+    let entry = || args.entry_id.ok_or_else(invalid);
+    let revision = || args.revision.filter(|r| *r >= 1).ok_or_else(invalid);
+    match name.as_str() {
+        "lumen_code_list" => {
+            if args.query.chars().count() > 200 || !(0..=5000).contains(&args.offset) {
+                return Err(invalid());
+            }
+            let query = form_urlencoded::Serializer::new(String::new())
+                .append_pair("query", &args.query)
+                .append_pair("kind", "automation")
+                .append_pair("offset", &args.offset.to_string())
+                .finish();
+            let mut listing = caller
+                .route(db, Method::GET, "/api/code-library", &query, None, None)
+                .await?;
+            listing["capabilities"] =
+                serde_json::from_str(&crate::code_library::capabilities_text())
+                    .map_err(|_| invalid())?;
+            Ok(listing)
+        }
+        "lumen_code_read" => {
+            let id = entry()?;
+            let mut item = caller.entry(db, id).await?;
+            let base = format!("/api/code-library/{id}");
+            let history = caller
+                .route(
+                    db,
+                    Method::GET,
+                    &format!("{base}/block-runs"),
+                    "",
+                    None,
+                    None,
+                )
+                .await?;
+            let runs: Vec<Value> = history
+                .as_array()
+                .map(|runs| runs.iter().map(run).collect())
+                .unwrap_or_default();
+            if version(&item) == Some(3) {
+                item["trigger"] = caller
+                    .route(
+                        db,
+                        Method::GET,
+                        &format!("{base}/block-trigger"),
+                        "",
+                        None,
+                        None,
+                    )
+                    .await?;
+            }
+            item["url"] = json!(format!("/?app=code&entry={id}"));
+            item["runs"] = json!(runs);
+            Ok(item)
+        }
+        "lumen_code_prepare" => {
+            let title = args.title.clone().ok_or_else(invalid)?;
+            let plan = args.plan.clone().ok_or_else(invalid)?;
+            let receipt = operation.ok_or_else(invalid)?;
+            if crate::code_plan::parse(&plan)
+                .ok()
+                .map(|p| p["version"] == 3)
+                != Some(true)
+            {
+                return Err(ApiError(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "Bitte einen gültigen neuen Bausteinplan verwenden.",
+                ));
+            }
+            let Some(id) = args.entry_id else {
+                let draft = Uuid::new_v5(&caller.actor, format!("code-draft:{receipt}").as_bytes());
+                let body = json!({"kind":"automation","title":title,"definition":{"flow":plan}});
+                return caller
+                    .route(
+                        db,
+                        Method::POST,
+                        "/api/code-library",
+                        "",
+                        Some(body),
+                        Some(draft),
+                    )
+                    .await;
+            };
+            let old = caller.typed(db, id).await?;
+            let mut definition = old["definition"].clone();
+            definition["flow"] = json!(plan);
+            let body = json!({"kind":old["kind"],"description":old["description"],"definition":definition,
+                "project_id":old["project_id"],"favorite":old["favorite"],"archived":old["archived"],
+                "title":title,"revision":args.revision,"event_settings_version":1});
+            let mut result = caller
+                .route(
+                    db,
+                    Method::PUT,
+                    &format!("/api/code-library/{id}"),
+                    "",
+                    Some(body),
+                    None,
+                )
+                .await?;
+            result["previous_revision"] = json!(args.revision);
+            Ok(result)
+        }
+        "lumen_code_preview" => {
+            let id = entry()?;
+            caller.typed(db, id).await?;
+            let body = json!({ "revision": revision()? });
+            let path = format!("/api/code-library/{id}/block-preview");
+            caller
+                .route(db, Method::POST, &path, "", Some(body), None)
+                .await
+        }
+        "lumen_code_start" => {
+            let id = entry()?;
+            let receipt = operation.ok_or_else(invalid)?;
+            caller.typed(db, id).await?;
+            let body = json!({"revision":revision()?,"testing":args.testing.unwrap_or(true),
+                "idempotency_key":format!("tool:{receipt}")});
+            let path = format!("/api/code-library/{id}/block-runs");
+            caller
+                .route(db, Method::POST, &path, "", Some(body), None)
+                .await
+        }
+        "lumen_code_control" => {
+            let id = entry()?;
+            let run = args.run_id.ok_or_else(invalid)?;
+            caller.typed(db, id).await?;
+            let action = args.action.clone().unwrap_or_default();
+            if !matches!(action.as_str(), "pause" | "resume" | "cancel") {
+                return Err(ApiError(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "Bestätigungen werden im angezeigten Durchlauf erteilt.",
+                ));
+            }
+            let body = json!({"revision":revision()?,"action":action});
+            let path = format!("/api/code-library/{id}/block-runs/{run}");
+            caller
+                .route(db, Method::POST, &path, "", Some(body), None)
+                .await
+        }
+        "lumen_code_activation" => {
+            let id = entry()?;
+            let body = json!({"revision":revision()?,
+                "trigger_revision":args.trigger_revision.filter(|r| *r >= 1).ok_or_else(invalid)?,
+                "enabled":args.enabled.ok_or_else(invalid)?});
+            let path = format!("/api/code-library/{id}/block-trigger");
+            caller
+                .route(db, Method::PATCH, &path, "", Some(body), None)
+                .await
+        }
+        _ => Err(invalid()),
+    }
+}
+
+/// One run of the read tool: its position and the bounded errors of failed steps.
+fn run(run: &Value) -> Value {
+    let errors: Vec<Value> = run["value"]["plan"]["nodes"]
+        .as_array()
+        .zip(run["value"]["steps"].as_array())
+        .map(|(nodes, steps)| {
+            nodes
+                .iter()
+                .zip(steps)
+                .filter(|(_, step)| step["state"] == "failed")
+                .map(|(node, step)| {
+                    let error: String = step["error"]
+                        .as_str()
+                        .unwrap_or("")
+                        .chars()
+                        .take(240)
+                        .collect();
+                    json!({"node_id":node["id"],"error":error})
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    json!({"id":run["id"],"revision":run["revision"],"entry_revision":run["entry_revision"],
+        "state":run["state"],"cursor":run["cursor"],"testing":run["testing"],"errors":errors})
+}

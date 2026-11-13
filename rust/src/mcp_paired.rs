@@ -1313,6 +1313,54 @@ async fn dispatch(db: &Database, caller: &Caller, name: &str, a: Args) -> Result
             let args = json!({ "entry": a.get("entry") });
             reader(db, caller, "household", name, args, new()).await
         }
+        // r24: Code automations through the native Code owner, as the device's own caller.
+        "lumen_server_code_list" => {
+            offset(&a, 5000)?;
+            reader(
+                db,
+                caller,
+                "tasks",
+                "lumen_code_list",
+                a.pick(&["query", "offset"]),
+                None,
+            )
+            .await
+        }
+        "lumen_server_code_read" => {
+            let args = json!({"entry_id":a.uuid("entry_id")?.to_string()});
+            reader(db, caller, "tasks", "lumen_code_read", args, None).await
+        }
+        "lumen_server_code_preview" => {
+            let args =
+                json!({"entry_id":a.uuid("entry_id")?.to_string(),"revision":a.get("revision")});
+            reader(db, caller, "tasks", "lumen_code_preview", args, None).await
+        }
+        "lumen_server_code_prepare" => {
+            let key = a.uuid("request_id")?;
+            let mut args = a.pick(&["title", "plan"]);
+            let entry = optional_uuid(&a.get("entry_id"))?;
+            if !entry.is_null() {
+                args["entry_id"] = entry;
+                args["revision"] = a.get("revision");
+            }
+            reader(db, caller, "tasks", "lumen_code_prepare", args, Some(key)).await
+        }
+        "lumen_server_code_start" => {
+            let key = a.uuid("request_id")?;
+            let args = json!({"entry_id":a.uuid("entry_id")?.to_string(),"revision":a.get("revision"),
+                "testing":a.get("testing")});
+            reader(db, caller, "tasks", "lumen_code_start", args, Some(key)).await
+        }
+        "lumen_server_code_control" => {
+            let args = json!({"entry_id":a.uuid("entry_id")?.to_string(),"run_id":a.uuid("run_id")?.to_string(),
+                "revision":a.get("revision"),"action":a.get("action")});
+            reader(db, caller, "tasks", "lumen_code_control", args, new()).await
+        }
+        "lumen_server_code_activation" => {
+            let args = json!({"entry_id":a.uuid("entry_id")?.to_string(),"revision":a.get("revision"),
+                "trigger_revision":a.get("trigger_revision"),"enabled":a.get("enabled")});
+            reader(db, caller, "tasks", "lumen_code_activation", args, new()).await
+        }
         // r24: Audio Studio producers; the device's Audio grant binds the job as before.
         "lumen_media_library" => reader(db, caller, "artifacts", name, json!({}), None).await,
         "lumen_media_transcribe" => {

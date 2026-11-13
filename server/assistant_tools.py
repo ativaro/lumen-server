@@ -1213,43 +1213,37 @@ def lumen_drive_copy(task,user,call_id,id:UUID,revision:Annotated[int,Field(ge=1
 @tool()
 def lumen_code_list(task,user,call_id,query:Query='',offset:Offset=0):
     """Discover current automation capabilities and find saved Lumen automations/revisions. The capabilities field describes supported blocks, triggers and plan contracts. Metadata only; does not read sources or start anything."""
-    from .code_automation_tools import list_entries
-    return list_entries(user,query,offset)
+
 
 
 @tool()
 def lumen_code_read(task,user,call_id,entry_id:UUID):
     """Inspect a saved automation's plan, run states, actual errors and activation/test status. Does not read source contents. Read before changing a plan; earlier revisions remain subject to current access."""
-    from .code_automation_tools import read
-    return read(user,entry_id)
+
 
 
 @tool()
 def lumen_code_prepare(task,user,call_id,title:Annotated[str,Field(min_length=1,max_length=160)],plan:Annotated[str,Field(max_length=30000)],entry_id:UUID|None=None,revision:Annotated[int|None,Field(ge=1)]=None):
     """Save an explicitly requested version3 automation draft. plan is the exact JSON {version:3,nodes:[{id,kind,title,config}]} shown in Lumen Code. Unbound sources may remain drafts; no local paths or credentials. For updates supply entry_id/current revision and preserve node IDs. Saving pauses starts; never activates or runs. Report the returned review URL/ID, not a completed automation."""
-    from .code_automation_tools import prepare
-    return prepare(user,title,plan,call_id,entry_id,revision)
+
 
 
 @tool()
 def lumen_code_start(task,user,call_id,entry_id:UUID,revision:Annotated[int,Field(ge=1)],testing:bool=True):
     """Start the explicitly requested saved automation revision. Default testing=True reads selected sources and may run AI, but performs no result actions. testing=False permits that exact plan's configured writes only when the user requested the live run. Returns immediately; never wait or repeatedly poll for child AI inside this task. Finish your response so queued model work can proceed. Human confirmation nodes remain in Lumen's run UI."""
-    from .code_automation_tools import start
-    return start(user,entry_id,revision,call_id,testing)
+
 
 
 @tool()
 def lumen_code_control(task,user,call_id,entry_id:UUID,run_id:UUID,revision:Annotated[int,Field(ge=1)],action:Literal['pause','resume','cancel']):
     """Pause, resume or explicitly cancel the requested run at its current run revision. Does not approve a human confirmation node, change its plan, activate a trigger or erase earlier results."""
-    from .code_automation_tools import control
-    return control(user,entry_id,run_id,revision,action)
+
 
 
 @tool()
 def lumen_code_activation(task,user,call_id,entry_id:UUID,revision:Annotated[int,Field(ge=1)],trigger_revision:Annotated[int,Field(ge=1)],enabled:bool):
     """Enable or pause the exact saved trigger only when explicitly requested. First inspect the current plan and both revisions with lumen_code_read. Enable requires that same plan's successful test, current source/action permissions and no open run; never substitutes a different plan or auto-approves confirmation steps."""
-    from .code_automation_tools import activation
-    return activation(user,entry_id,revision,trigger_revision,enabled)
+
 
 
 @tool()

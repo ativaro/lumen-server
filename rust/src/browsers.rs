@@ -740,11 +740,11 @@ pub(crate) async fn model(
         Ok(Json(value)) => value,
         Err(Failure::Api(error)) => return Err(error),
         Err(Failure::Runtime(status, detail)) => {
-            // ApiError carries a static text; the runtime's own bounded detail is
-            // leaked once per failed call. Give ApiError an owned text if this ever runs hot.
-            let text = detail.as_str().unwrap_or(UNREACHABLE);
-            let text: String = text.chars().take(2000).collect();
-            return Err(ApiError(status, Box::leak(text.into_boxed_str())));
+            return Err(crate::api::carried(
+                status,
+                detail.as_str().unwrap_or(""),
+                UNREACHABLE,
+            ));
         }
     };
     if let Err(error) = recheck(true).await {
