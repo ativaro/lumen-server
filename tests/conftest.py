@@ -332,7 +332,10 @@ def native_presence_routes(monkeypatch, request):
                     monkeypatch.setenv("LUMEN_SERVICE_KEY_FILE", key)
                 native = request.getfixturevalue("rust_server")
             # drive-photos: like the deployed pair, the native process follows later API configuration changes.
-            own = ("LUMEN_DATABASE_URL", "LUMEN_RUST_LISTEN", "LUMEN_ORIGIN", "LUMEN_VAULT_CONNECTOR_URL")
+            own = ("LUMEN_DATABASE_URL", "LUMEN_RUST_LISTEN", "LUMEN_ORIGIN", "LUMEN_VAULT_CONNECTOR_URL", "LUMEN_TEST_PIN_NATIVE_DATA")
+            if os.environ.get("LUMEN_TEST_PIN_NATIVE_DATA"):
+                # integ: storage administration scenarios keep the native data folder on its start volume (vault2).
+                own += ("LUMEN_DATA",)
             current = {key: value for key, value in os.environ.items() if key.startswith("LUMEN_") and key not in own}
             # integ: compare with what the native process really runs with, so a scenario that changed its
             # service key or provider after a directly requested rust_server is followed too (inbox-calendar).

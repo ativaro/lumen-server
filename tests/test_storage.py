@@ -1,3 +1,4 @@
+from pathlib import Path
 """Storage placement, outage and append-only REST contract. S3 can run against a disposable service."""
 
 from contextlib import closing
@@ -19,6 +20,7 @@ def native_data(client, monkeypatch, path):
     Native storage administration applies the separate-volume rule against the data folder it
     started with (the checkout volume); the temporary roots of a scenario are on another one.
     """
+    monkeypatch.setenv("LUMEN_TEST_PIN_NATIVE_DATA", "1")
     client.get("/api/storage")
     monkeypatch.setenv("LUMEN_DATA", str(path))
 
@@ -28,6 +30,7 @@ def native_restart(request, data):
     rust = request.getfixturevalue("rust_server")
     if not hasattr(rust, "start_data"):
         rust.start_data = rust.rust_env.get("LUMEN_DATA")
+    request.getfixturevalue("monkeypatch").setenv("LUMEN_TEST_PIN_NATIVE_DATA", "1")  # integ: keep this choice
     value = rust.start_data if data is None else str(data)
     if value is None:
         rust.rust_env.pop("LUMEN_DATA", None)
@@ -95,7 +98,7 @@ KINDS = [
 
 
 @pytest.mark.parametrize("kind", KINDS)
-def test_storage_files_backups_and_fail_closed(kind, monkeypatch, tmp_path, isolated_database):
+def test_storage_files_backups_and_fail_closed(kind, monkeypatch, tmp_path, isolated_database, request):
     client, user = account()
     stranger, _ = account()
     assert stranger.get("/api/storage").status_code == 403
@@ -177,8 +180,10 @@ def test_storage_files_backups_and_fail_closed(kind, monkeypatch, tmp_path, isol
     with connection() as db:
         db.execute("UPDATE storage_classes SET target_id=%s WHERE name='data'", (identity,))
     assert upload("no-fallback.txt", b"do not write locally").status_code == 503
+    # integ: uploads are native now, so the local fallback to rule out is the native data folder too.
+    local = [tmp_path / "local", Path(request.getfixturevalue("rust_server").rust_env.get("LUMEN_DATA") or tmp_path / "local")]
     assert not any(
-        p.read_bytes() == b"do not write locally" for p in (tmp_path / "local" / "files").iterdir()
+        p.is_file() and p.read_bytes() == b"do not write locally" for root in local for p in (root / "files").rglob("*")
     )
 
 

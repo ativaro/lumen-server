@@ -421,7 +421,7 @@ pub(crate) async fn settings(
     uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = admin(&db, &headers, Method::GET, &uri).await?;
-    let SqlJson(mut targets): SqlJson<Value> = sqlx::query_scalar("SELECT coalesce(jsonb_agg(to_jsonb(q)-'created' ORDER BY q.created),'[]') FROM (SELECT t.id,t.name,t.kind,t.checked_at,t.budget_bytes,t.reserve_bytes,t.reserve_percent,t.encryption_enabled,t.created,(SELECT count(*) FROM files f WHERE f.storage_target=t.id) AS files,(SELECT count(*) FROM devices d WHERE d.backup_target=t.id) AS devices FROM storage_targets t) q")
+    let SqlJson(mut targets): SqlJson<Value> = sqlx::query_scalar("SELECT coalesce(jsonb_agg(to_jsonb(q)-'created' ORDER BY q.created,q.id),'[]') FROM (SELECT t.id,t.name,t.kind,t.checked_at,t.budget_bytes,t.reserve_bytes,t.reserve_percent,t.encryption_enabled,t.created,(SELECT count(*) FROM files f WHERE f.storage_target=t.id) AS files,(SELECT count(*) FROM devices d WHERE d.backup_target=t.id) AS devices FROM storage_targets t) q")
         .fetch_one(&mut *tx)
         .await?;
     let SqlJson(classes): SqlJson<Value> = sqlx::query_scalar(

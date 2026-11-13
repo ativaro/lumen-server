@@ -290,7 +290,7 @@ impl Guard {
     async fn catalogue(&self) -> Result<Value, ApiError> {
         let mut tx = self.db.storage_admin(self.admin().await?).await?;
         let targets: Vec<(String, String, String)> =
-            sqlx::query_as("SELECT id,name,kind FROM storage_targets ORDER BY created")
+            sqlx::query_as("SELECT id,name,kind FROM storage_targets ORDER BY created,id")
                 .fetch_all(&mut *tx)
                 .await?;
         tx.rollback().await?;

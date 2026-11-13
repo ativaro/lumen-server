@@ -151,7 +151,7 @@ def test_real_tools_and_private_continuation(setup):
     assert catalogue["roots"] == [{"id": "nas", "name": "Family NAS"}]
     assert catalogue["s3_endpoints"] == ["https://s3.example.invalid"] and catalogue["external_only"] is False
     assert catalogue["scope"] == "Only server-configured storage. No network discovery. No contents or credentials."
-    assert catalogue["targets"] == [{"id": t["id"], "name": t["name"], "kind": t["kind"]} for t in sorted(before[0], key=lambda t: t["created"])]
+    assert catalogue["targets"] == [{"id": t["id"], "name": t["name"], "kind": t["kind"]} for t in sorted(before[0], key=lambda t: (t["created"], t["id"]))]
     assert data["checks"][1]["result"] == {"root": "nas", "available": True, "dedicated": False, "write_test": False}
     assert str(setup.root) not in r.text and "test-volume" not in r.text and "synthetic-only-key" not in r.text
     second = setup({"expect": "Ist Family NAS dein Gerät?", "action": "answer", "text": "Hier ist der Vorschlag.",
