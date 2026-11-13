@@ -1050,6 +1050,7 @@ fn native(task: &Value) -> bool {
                 | "meeting_summary"
                 | "transcription"
                 | "speech"
+                | "compose_pdf"
         )
     ) && task["target"] == "server"
         // Project runs and saved flow plans of a routine keep the bridged body.
@@ -1170,7 +1171,11 @@ pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<
     let task = match claimed {
         Ok(Some(task)) => task,
         Ok(None) => return Ok(Ran::Done),
-        Err(error) if matches!(hidden(ApiError(error.0, error.1)), Failure::Denied) => {
+        // A withdrawn grant and a deactivated account both end the task before it starts.
+        Err(error)
+            if error.0 == StatusCode::UNAUTHORIZED
+                || matches!(hidden(ApiError(error.0, error.1)), Failure::Denied) =>
+        {
             denied(db, actor, id, generation).await?;
             return Ok(Ran::Done);
         }
@@ -1205,6 +1210,20 @@ pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<
         .await
         .map_err(hidden)?;
         tx.commit().await?;
+        if task["kind"] == "compose_pdf" {
+            // The isolated PDF mode publishes and settles the task itself.
+            let run = Run {
+                task: id,
+                actor,
+                generation: Some(generation),
+                title: task["title"].as_str().unwrap_or(""),
+                model: task["model"].as_str(),
+                persona_choice: task["persona_choice"].as_str().unwrap_or(""),
+                ..Default::default()
+            };
+            crate::taskexec_pdf::process(db, &run, &*body).await?;
+            return Ok(false);
+        }
         let result = body.result().await?;
         if body.waiting.load(Ordering::Acquire) {
             body.wait().await?;

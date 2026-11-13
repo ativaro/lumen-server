@@ -330,6 +330,7 @@ mod media_tools; // r24: Audio Studio tools of the assistant
 mod ops_tools;
 mod taskexec_audio; // r24: local speech recognition and synthesis of a task
 mod taskexec_device; // r24: phone grants of a running task
+mod taskexec_pdf; // r24: the model exchange of a Compose PDF job
 mod taskexec_routine; // r24: findings and notices of a routine run
 mod taskexec_service; // r24: model decisions over delegated service operations
 mod taskexec_watch; // r24: an opt-in observation run

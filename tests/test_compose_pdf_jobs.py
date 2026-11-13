@@ -12,7 +12,8 @@ from fastapi import HTTPException
 from psycopg.errors import InsufficientPrivilege
 
 from server import compose_pdf_jobs as pdf
-from server import storage, task_execution
+from server import storage
+import native_worker as task_execution
 from server.db import connection
 from server.engine import cipher
 from test_compose_pdf_core import document
@@ -42,6 +43,8 @@ def ready(environment, monkeypatch, tmp_path):
     document(source)
     raw = source.read_bytes()
     monkeypatch.setattr(sys, 'executable', sys.executable if os.getenv('LUMEN_TEST_INSTALLED_PHOTOS') == '1' else '/usr/bin/python3')
+    # The native worker starts the isolated PDF reader with the same interpreter.
+    monkeypatch.setenv('LUMEN_READER_PYTHON', sys.executable)
     yield dict(user=user, device=device, client=client, actor=actor, raw=raw, original=source, target=target_id,
                scratch=scratch, native=native, owner=owner)
     assert source.read_bytes() == raw

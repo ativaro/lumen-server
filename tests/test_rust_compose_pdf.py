@@ -86,7 +86,7 @@ def test_native_pdf_stream_limit_and_mobile_deny_publish_nothing(ready,request):
 def test_native_pdf_upload_runs_actual_queue_layout_and_publication(ready,request,monkeypatch):
     import json
     from test_rust_document_export import text
-    from server import task_execution
+    import native_worker as task_execution
     rust=request.getfixturevalue('rust_server')
     created=submit(rust,ready)
     assert created.status_code==200,created.text

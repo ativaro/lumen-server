@@ -224,11 +224,14 @@ pub(crate) async fn bound(
     if code {
         return Ok(true);
     }
+    // The worker rechecks the stored proof of the job; a request also proves its own session.
+    let request = !matches!(tx.session.device, Device::Worker);
     let pdf: Option<SqlJson<Value>> =
-        sqlx::query_scalar("SELECT lumen_lock_compose_pdf_task($1,$2,true,$3)")
+        sqlx::query_scalar("SELECT lumen_lock_compose_pdf_task($1,$2,$3,$4)")
             .bind(id)
             .bind(origin)
-            .bind(tx.session.csrf.clone())
+            .bind(request)
+            .bind(request.then(|| tx.session.csrf.clone()))
             .fetch_one(tx.connection())
             .await
             .map_err(|e| task_read::policy(e, task_read::DENIED))?;

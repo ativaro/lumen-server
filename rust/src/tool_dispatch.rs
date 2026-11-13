@@ -870,6 +870,20 @@ impl Tools {
     }
 }
 
+/// One isolated run of this binary for a task body; any failure is a plain refusal.
+pub(crate) async fn isolated_mode(
+    mode: &str,
+    invocation: &Value,
+    seconds: u64,
+) -> Result<Value, ApiError> {
+    isolated(mode, invocation, seconds)
+        .await
+        .map_err(|fault| match fault {
+            Fault::Told(error, _) => error,
+            Fault::Unknown => ApiError(StatusCode::SERVICE_UNAVAILABLE, "Werkzeug fehlgeschlagen."),
+        })
+}
+
 fn offers(observed: &Value, name: &str) -> bool {
     observed["tools"]
         .as_array()
