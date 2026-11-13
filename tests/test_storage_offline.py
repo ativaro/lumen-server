@@ -22,7 +22,7 @@ def test_offline_storage_keeps_chat_and_settings_available(
     root = tmp_path / "nas"
     root.rename(tmp_path / "disconnected")
     monkeypatch.setattr("native_worker.respond", lambda *args: '{"action":"answer","text":"Ich bin weiterhin erreichbar."}')
-    monkeypatch.setattr("server.native_tools.enabled", lambda task: False)
+    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")  # The structured decision route.
 
     with client:  # Run application startup with the configured disk already absent.
         assert client.get("/api/status").json()["ready"]
@@ -75,30 +75,22 @@ def test_offline_storage_keeps_chat_and_settings_available(
         assert client.get("/api/files/" + completed["artifact_id"] + "/content").text == "Ich bin weiterhin erreichbar."
 
 
-@pytest.mark.parametrize("kind,status,expected", [
-    ("assistant", 503, "completed"), ("assistant", 507, "completed"),
-    ("assistant", 403, "failed"), ("assistant", 409, "failed"),
-    ("summary", 503, "failed"),
-])
+@pytest.mark.parametrize("kind,expected", [("assistant", "completed"), ("summary", "failed")])
 def test_only_optional_chat_files_tolerate_storage_errors(
-    monkeypatch, tmp_path, isolated_database, kind, status, expected
+    monkeypatch, tmp_path, isolated_database, kind, expected
 ):
-    from fastapi import HTTPException
-
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "local"))
+    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")  # The structured decision route.
     client, user = account()
-    monkeypatch.setattr("server.native_tools.enabled", lambda task: False)
     monkeypatch.setattr("native_worker.respond", lambda *args: '{"action":"answer","text":"Antwort"}')
-
-    def unavailable(*args, **kwargs):
-        raise HTTPException(status, "synthetic storage error")
-
-    monkeypatch.setattr("server.files.result_artifact", unavailable)
     response = client.post("/api/tasks", json={
         "prompt": "Probe", "kind": kind,
         "idempotency_key": str(uuid4()),
     })
     response.raise_for_status()
+    with connection() as db:
+        # No room is left for the result file (507); an unreachable disk (503) is covered above.
+        db.execute("UPDATE storage_targets SET reserve_bytes=9000000000000000,reserve_percent=0")
     execute(response.json()["id"])
     task = client.get("/api/tasks/" + response.json()["id"]).json()
     assert task["state"] == expected

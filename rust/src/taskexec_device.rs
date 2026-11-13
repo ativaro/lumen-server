@@ -83,6 +83,15 @@ pub(crate) async fn sources(
         }
         _ => {}
     }
+    // A project conversation keeps needing the phone's project area while it waits.
+    let project: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project_chat_contexts WHERE task_id=$1)")
+            .bind(task["id"].as_str().and_then(|id| id.parse::<Uuid>().ok()))
+            .fetch_one(tx.connection())
+            .await?;
+    if project {
+        required.insert("projects".to_owned());
+    }
     let kinds: Vec<String> =
         sqlx::query_scalar("SELECT DISTINCT kind FROM documents WHERE id=ANY($1)")
             .bind(ids(&task["context_ids"]))

@@ -173,6 +173,37 @@ impl Body {
         crate::task_sources::validate(&mut tx, &refs, &[], &self.owner, self.db.origin())
             .await
             .map_err(hidden)?;
+        if task["kind"] == "assistant"
+            && let Some(scope) = crate::project_chat::lookup(&mut tx, self.id)
+                .await
+                .map_err(hidden)?
+        {
+            // A project conversation stays inside its project: the actor is still a member,
+            // every selected source still belongs to it, and so does every turn relied on.
+            let selected: Vec<crate::task_sources::Source> =
+                serde_json::from_value(task["attachments"].clone()).map_err(|_| Failure::Other)?;
+            crate::project_chat::inputs(&mut tx, self.id, self.db.origin(), &selected)
+                .await
+                .map_err(hidden)?;
+            let turns: Vec<Uuid> = self
+                .turns
+                .lock()
+                .map(|turns| {
+                    turns
+                        .iter()
+                        .filter_map(|turn| turn["id"].as_str()?.parse().ok())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let inside: i64 = sqlx::query_scalar("SELECT count(*) FROM project_chat_contexts WHERE task_id=ANY($1) AND project_id=($2::text)::uuid")
+                .bind(&turns)
+                .bind(scope["project_id"].as_str().unwrap_or(""))
+                .fetch_one(tx.connection())
+                .await?;
+            if usize::try_from(inside) != Ok(turns.len()) {
+                return Err(Failure::Other);
+            }
+        }
         let ids: Vec<Uuid> =
             serde_json::from_value(task["context_ids"].clone()).map_err(|_| Failure::Other)?;
         let sources = context::sources(&mut tx, &ids, &self.owner)

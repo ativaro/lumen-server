@@ -98,9 +98,10 @@ def test_observation_prepares_one_pending_draft(drive_tools, monkeypatch, tmp_pa
 @pytest.mark.parametrize('change', ['source', 'account', 'pause'])
 def test_observed_draft_rejects_changes_after_model_context(drive_tools, monkeypatch, tmp_path, imap_server, rust_server, change):
     client, _, cfg, project, messages, routine, task, args = watched(monkeypatch, tmp_path, imap_server, rust_server)
-    original, changed = rust_tools._run, []
-    def run(name, proof, *, mode='tool'):
-        if mode == 'routine-jobs' and proof.get('operation') == 'prepare' and not changed:
+    changed = []
+    def respond(*a):
+        # The model has its context; the observation changes before its tool call arrives.
+        if not changed:
             changed.append(True)
             if change == 'account':
                 client.delete('/api/inbox/accounts/' + cfg['id']).raise_for_status()
@@ -110,9 +111,8 @@ def test_observed_draft_rejects_changes_after_model_context(drive_tools, monkeyp
                 root = client.get('/api/projects/' + project).json()['project']
                 rust_server.put('/api/projects/' + project + '/watch', headers=auth(client), json=dict(revision=routine['revision'],
                     project_revision=root['revision'],enabled=False,source_ids=routine['source_ids'])).raise_for_status()
-        return original(name, proof, mode=mode)
-    monkeypatch.setattr(rust_tools, '_run', run)
-    monkeypatch.setattr(task_execution, 'respond', lambda *a: json.dumps(dict(action='tool',tool='lumen_inbox_draft',arguments=args)))
+        return json.dumps(dict(action='tool',tool='lumen_inbox_draft',arguments=args))
+    monkeypatch.setattr(task_execution, 'respond', respond)
     task_execution.execute(task['id'])
     assert changed and client.get('/api/inbox/drafts').json() == []
 

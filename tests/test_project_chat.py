@@ -129,7 +129,8 @@ def test_reference_derived_answer_is_rechecked_before_followup_without_tool_rece
     ref=dict(id=note['id'],kind='note',revision=1,mode='reference')
     child=client.post('/api/tasks',json=dict(prompt='Read the attached project source',parent_id=first['id'],attachments=[ref],idempotency_key=str(uuid4())))
     assert child.status_code==200,child.text
-    monkeypatch.setattr('server.engine.respond',lambda task,context,*args:calls.append(context) or 'Measured value37 from the reference')
+    answer=lambda task,context,*args:calls.append(context) or 'Measured value37 from the reference'
+    monkeypatch.setattr(task_execution,'respond',answer);monkeypatch.setattr(task_execution,'run',answer)
     task_execution.execute(child.json()['id'])
     assert client.get('/api/tasks/'+child.json()['id']).json()['state']=='completed'
     assert len(calls)==1 and note['id'] in calls[0] and 'Explicitly attached context' in calls[0]

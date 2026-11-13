@@ -37,10 +37,10 @@ def test_note_create_replays_one_receipt_and_preserves_current_data(drive_tools)
 def test_changed_observation_cannot_publish_after_model_context(drive_tools, monkeypatch, tmp_path, change):
     client, user, project_id, project, note, routine = prepared_watch(monkeypatch, tmp_path)
     queued = due(routine)[0]
-    original = rust_tools._run
     changed = []
-    def run(name, proof, *, mode='tool'):
-        if mode == 'routine-jobs' and proof.get('operation') == 'prepare' and not changed:
+    def respond(*args):
+        # The model has its context; the observation changes before its tool call arrives.
+        if not changed:
             changed.append(True)
             if change in ('source', 'permission'):
                 client.patch('/api/documents/' + note['id'], json=dict(revision=note['revision'], title=note['title'], body='Changed' if change == 'source' else note['body'], ai_allowed=change != 'permission')).raise_for_status()
@@ -49,9 +49,8 @@ def test_changed_observation_cannot_publish_after_model_context(drive_tools, mon
             else:
                 with connection(user['id']) as db:
                     db.execute("INSERT INTO routine_findings(routine_id,data_owner,key,title,detail,evidence,next_step,task_id,feedback) VALUES(%s,%s,'new','Changed feedback','Changed','[]','Wait',%s,'done')", (routine['id'], user['data_owner'], queued['id']))
-        return original(name, proof, mode=mode)
-    monkeypatch.setattr(rust_tools, '_run', run)
-    monkeypatch.setattr(task_execution, 'respond', lambda *args: '{"action":"tool","tool":"lumen_notes_create","arguments":{"title":"Must not appear","body":"Old source"}}')
+        return '{"action":"tool","tool":"lumen_notes_create","arguments":{"title":"Must not appear","body":"Old source"}}'
+    monkeypatch.setattr(task_execution, 'respond', respond)
     task_execution.execute(queued['id'])
     assert changed
     assert client.get('/api/documents?collection=Vorbereitungen').json() == []
