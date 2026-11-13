@@ -413,6 +413,22 @@
  handle @native_vault_decline {
   reverse_proxy lumen-proxy-api:8090
  }
+ # vault2: one-use Vault consent execution
+ @native_vault2_approve {
+  method POST
+  path /api/vault/assistant/requests/*/approve
+ }
+ handle @native_vault2_approve {
+  reverse_proxy lumen-proxy-api:8090
+ }
+ # vault2: storage administration and setup assistant
+ @native_vault2_storage {
+  path /api/storage /api/storage/*
+ }
+ handle @native_vault2_storage {
+  reverse_proxy lumen-proxy-api:8090
+ }
+ # end vault2
  # mcp: household records
  @native_mcp_household_get {
   method GET

@@ -299,7 +299,7 @@ def test_signed_native_observation_executes_only_validated_read_tool(peer, rust_
     assert response.status_code == 403
 
 
-@pytest.mark.usefixtures('vault_storage')
+@pytest.mark.usefixtures('vault_storage', 'drive_tools')
 def test_native_watch_proposal_uses_live_vault_grant(peer,rust_server,monkeypatch):
     from server import assistant_tools
     from rust_tool_fixture import running
@@ -392,13 +392,13 @@ def test_native_oauth_refresh_is_single_atomic_and_preserves_prior_scope(peer, r
 
 
 def vault_connection(peer, rust_server, monkeypatch):
-    from server import vault_mcp
-    from test_vault_catalogue import setup
+    from test_rust_vault_use import setup, tool
     owner, user, body, entry = setup(monkeypatch)
     monkeypatch.setenv('LUMEN_SERVICE_ORIGINS', peer['origin'])
     entry = {**entry, 'origin': peer['origin']}
     owner.put('/api/vault/assistant/catalogue', json={**body, 'entries': [entry]}).raise_for_status()
-    proposed = vault_mcp.propose(user, uuid4(), entry['id'], 'Task proxy', '/mcp', 'Synthetic task proxy')
+    proposed = tool(owner, user, 'lumen_vault_mcp_propose', dict(entry_id=entry['id'], title='Task proxy', path='/mcp',
+                                                                reason='Synthetic task proxy'))
     service_access.service_cipher()
     approval = rust_server.post('/api/services/mcp/requests/'+str(proposed['id'])+'/approve', headers=auth(owner), json=dict(origin=peer['origin'], url=peer['origin']+'/mcp', token_secret='synthetic-mcp-secret'))
     assert approval.status_code == 200, approval.text
@@ -406,7 +406,7 @@ def vault_connection(peer, rust_server, monkeypatch):
     return owner, user, identity
 
 
-@pytest.mark.usefixtures('vault_storage')
+@pytest.mark.usefixtures('vault_storage', 'drive_tools')
 def test_vault_task_proxy_preserves_receipts_and_refuses_uncertain_replay(peer, rust_server, monkeypatch):
     from server.engine import cipher
     from test_native_tools import running
@@ -457,7 +457,7 @@ def test_vault_task_proxy_preserves_receipts_and_refuses_uncertain_replay(peer, 
     assert peer['methods'].count('tools/call') == 2
 
 
-@pytest.mark.usefixtures('vault_storage')
+@pytest.mark.usefixtures('vault_storage', 'drive_tools')
 def test_vault_task_lifetime_and_routine_are_current(peer, rust_server, monkeypatch):
     from test_native_tools import running
     owner, user, identity = vault_connection(peer, rust_server, monkeypatch)

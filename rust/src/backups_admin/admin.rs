@@ -29,7 +29,7 @@ async fn browser(
     Ok(tx)
 }
 
-async fn admin(
+pub(crate) async fn admin(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,

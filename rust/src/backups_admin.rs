@@ -28,7 +28,7 @@ use crate::{
 };
 
 mod admin;
-pub(crate) use admin::{advance, installation, system};
+pub(crate) use admin::{admin, advance, installation, system};
 
 const KINDS: [&str; 5] = ["data", "index", "keys", "locks", "snapshots"];
 const LIMIT: ApiError = ApiError(

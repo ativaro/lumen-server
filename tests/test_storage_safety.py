@@ -167,13 +167,13 @@ def test_writer_session_lock_releases_after_success_and_object_failure(monkeypat
         assert value.read() == b'two'
 
 
-def test_vault_requires_storage_and_verified_legacy_migration(monkeypatch, tmp_path, isolated_database):
+def test_vault_requires_storage_and_verified_legacy_migration(monkeypatch, tmp_path, isolated_database, request):
     import hashlib
     import json
     from uuid import uuid4
     from server.db import connection
-    from server import storage
     from test_auth import account
+    from test_storage import native_restart
 
     # The native owner reads its deployment roots at start, like the installed service.
     root = tmp_path / "external"
@@ -198,15 +198,17 @@ def test_vault_requires_storage_and_verified_legacy_migration(monkeypatch, tmp_p
             (identity, user["id"], digest, data, len(data)),
         )
     assert client.get(route + identity + "/content").content == data
-    monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "local"))
     r = client.post(
         "/api/storage/targets", json={"name": "External fixture", "kind": "filesystem", "root": "test"}
     )
     assert r.status_code == 200
     target_id = r.json()["id"]
     # A different folder on the same physical filesystem must be rejected.
-    assert client.put("/api/storage/classes/vault", json={"target_id": target_id}).status_code == 409
-    monkeypatch.setattr(storage, "dedicated", lambda row: row)
+    native_restart(request, tmp_path / "local")
+    rejected = client.put("/api/storage/classes/vault", json={"target_id": target_id})
+    assert rejected.status_code == 409
+    assert rejected.json()["detail"].startswith("Dieses Verzeichnis liegt auf der System-Datenpartition.")
+    native_restart(request, None)  # Server data on the checkout volume again.
     assert client.put("/api/storage/classes/vault", json={"target_id": target_id}).status_code == 200
     migration = "/api/vault/storage/migrate/personal/" + identity
     assert client.post(migration, json={}).status_code == 200

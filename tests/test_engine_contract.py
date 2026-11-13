@@ -342,7 +342,7 @@ def test_native_learning_scopes_tools_preserves_chat_and_deletes_ephemeral_sessi
 def test_ephemeral_setup_uses_persona_but_deletes_session(monkeypatch):
     from server import engine
     from server import persona
-    from server.storage_assistant import Decision
+    schema = {"type": "object", "properties": {"action": {"type": "string"}, "text": {"type": "string"}}, "required": ["action"]}
 
     monkeypatch.setattr(engine, "engine", lambda *a: ("http://engine", "test"))
     monkeypatch.setattr(engine, "load_config", lambda *a: {"model": "test/model"})
@@ -358,12 +358,12 @@ def test_ephemeral_setup_uses_persona_but_deletes_session(monkeypatch):
             return httpx.Response(200, json={"id": "setup-session"})
         if request.url.path.endswith("/message"):
             payload = json.loads(request.content)
-            assert payload["format"]["schema"] == Decision.model_json_schema()
+            assert payload["format"]["schema"] == schema
             return httpx.Response(200, json={"info": {"role": "assistant", "time": {"completed": 1}, "structured": {"action": "answer", "text": "Welche NAS?"}}, "parts": []})
         return httpx.Response(200, json=True)
     monkeypatch.setattr(engine.httpx, "Client", lambda **kw: client_type(transport=httpx.MockTransport(handle), **kw))
     monkeypatch.setattr(engine.httpx, "AsyncClient", lambda **kw: async_client_type(transport=httpx.MockTransport(handle), **kw))
-    result = engine.respond(dict(id="unused",actor_id="test",title="Setup",prompt="Help",_ephemeral=True,_service_protocol="Storage only",_service_schema=Decision.model_json_schema()), "", lambda: None)
+    result = engine.respond(dict(id="unused",actor_id="test",title="Setup",prompt="Help",_ephemeral=True,_service_protocol="Storage only",_service_schema=schema), "", lambda: None)
     assert json.loads(result)["text"] == "Welche NAS?"
     db.return_value.__enter__.return_value.execute.assert_not_called()
     assert calls[-1].method == "DELETE" and calls[-1].url.path == "/session/setup-session"

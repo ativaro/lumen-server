@@ -236,87 +236,31 @@ pub(crate) async fn revoke(
     Ok(Json(json!({"ok":true})))
 }
 
-pub(crate) async fn propose(
+/// vault2: the MCP action of a proposal; an existing connection keeps its reference.
+pub(crate) async fn proposal(
     tx: &mut RequestTransaction,
-    id: Uuid,
     entry_id: &str,
     title: &str,
     path: &str,
-    reason: &str,
-    connection: Option<Uuid>,
-) -> Result<(), ApiError> {
+    connection: Uuid,
+    existing: bool,
+) -> Result<Value, ApiError> {
     let mut action = Action::parse(
-        &json!({"kind":"mcp","title":title,"path":path,"connection_id":connection.unwrap_or(id),"revision":0}),
+        &json!({"kind":"mcp","title":title,"path":path,"connection_id":connection,"revision":0}),
     )?;
-    if let Some(connection) = connection {
+    if existing {
         let (row, cfg) = grants::service(tx, connection, true).await?;
         if cfg["vault_ref"]["entry_id"] != entry_id {
-            return Err(grants::ended());
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Die Verbindung verweist auf einen anderen Tresoreintrag.",
+            ));
         }
         action.revision = row["revision"].as_i64().ok_or_else(invalid)?;
         action.title = row["title"].as_str().ok_or_else(invalid)?.to_owned();
         action.path = cfg["path"].as_str().ok_or_else(invalid)?.to_owned();
     }
-    let action = action.json();
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-        .bind(format!("vault-use:{}", tx.session.id))
-        .execute(tx.connection())
-        .await?;
-    let old: Option<SqlJson<Value>> =
-        sqlx::query_scalar("SELECT to_jsonb(r) FROM vault_use_requests r WHERE id=$1")
-            .bind(id)
-            .fetch_optional(tx.connection())
-            .await?;
-    if let Some(old) = old {
-        if old.0["scope"] != "personal"
-            || old.0["entry_id"] != entry_id
-            || old.0["action"] != action
-            || old.0["reason"] != reason
-        {
-            return Err(grants::ended());
-        }
-        return Ok(());
-    }
-    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(c) FROM vault_catalogues c JOIN vault_versions v ON v.id=c.version_id AND v.current WHERE c.scope='personal' FOR SHARE OF c,v")
-        .fetch_optional(tx.connection()).await?;
-    let row = row.ok_or_else(grants::ended)?.0;
-    let entry = row["entries"]
-        .as_array()
-        .and_then(|a| {
-            a.iter()
-                .find(|e| e["id"] == entry_id && e["kind"] == "token")
-        })
-        .ok_or_else(grants::ended)?;
-    let origin = entry["origin"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(invalid)?;
-    let parsed = reqwest::Url::parse(origin).map_err(|_| invalid())?;
-    if parsed.scheme() != "https" || parsed.origin().ascii_serialization() != origin {
-        return Err(invalid());
-    }
-    let count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM vault_use_requests WHERE created>now()-interval '1 hour'",
-    )
-    .fetch_one(tx.connection())
-    .await?;
-    if count >= 100 {
-        return Err(ApiError(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Zu viele Tresoranfragen. Bitte später erneut versuchen.",
-        ));
-    }
-    let version = row["version_id"]
-        .as_str()
-        .and_then(|s| s.parse::<Uuid>().ok())
-        .ok_or_else(invalid)?;
-    sqlx::query("INSERT INTO vault_use_requests(id,user_id,scope,version_id,entry_id,title,origin,action,reason) VALUES($1,$2,'personal',$3,$4,$5,$6,$7,$8)")
-        .bind(id).bind(tx.session.id).bind(version).bind(entry_id).bind(entry["title"].as_str().ok_or_else(invalid)?).bind(origin).bind(SqlJson(action)).bind(reason).execute(tx.connection()).await?;
-    sqlx::query("SELECT pg_notify('lumen_vault_use',$1)")
-        .bind(id.to_string())
-        .execute(tx.connection())
-        .await?;
-    Ok(())
+    Ok(action.json())
 }
 
 pub(crate) async fn renew(
@@ -331,16 +275,29 @@ pub(crate) async fn renew(
         .await?;
     let (row, cfg) = grants::service(&mut tx, id, true).await?;
     let identity = Uuid::new_v4();
-    propose(
+    let entry = cfg["vault_ref"]["entry_id"].as_str().ok_or_else(invalid)?;
+    let action = proposal(
         &mut tx,
-        identity,
-        cfg["vault_ref"]["entry_id"].as_str().ok_or_else(invalid)?,
+        entry,
         row["title"].as_str().ok_or_else(invalid)?,
         cfg["path"].as_str().ok_or_else(invalid)?,
-        "Die bestehende MCP-Verbindung für diese Anmeldung erneut freigeben.",
-        Some(id),
+        id,
+        true,
     )
     .await?;
+    crate::vault_use::propose(
+        &mut tx,
+        identity,
+        "personal",
+        entry,
+        action,
+        "Die bestehende MCP-Verbindung für diese Anmeldung erneut freigeben.",
+    )
+    .await
+    .map_err(|e| match e.1 {
+        crate::vault_use::STALE_CATALOGUE | crate::vault_use::UNSUPPORTED_ENTRY => grants::ended(),
+        _ => e,
+    })?;
     let value = public_request(&mut tx, identity)
         .await?
         .ok_or_else(grants::ended)?;
@@ -348,7 +305,7 @@ pub(crate) async fn renew(
     Ok(Json(value))
 }
 
-async fn visible(tx: &mut RequestTransaction) -> Result<Vec<Value>, ApiError> {
+pub(crate) async fn visible(tx: &mut RequestTransaction) -> Result<Vec<Value>, ApiError> {
     sqlx::query("UPDATE vault_use_requests SET state='uncertain' WHERE state='executing' AND started<now()-interval '2 minutes'")
         .execute(tx.connection()).await?;
     let values:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(r)||jsonb_build_object('expired',r.expires<=clock_timestamp()) FROM vault_use_requests r JOIN vault_catalogues c ON c.user_id=r.user_id AND c.scope=r.scope AND c.version_id=r.version_id WHERE EXISTS(SELECT 1 FROM jsonb_array_elements(c.entries) e WHERE e->>'id'=r.entry_id) AND ((r.scope='personal' AND EXISTS(SELECT 1 FROM vault_versions v WHERE v.id=r.version_id AND v.current)) OR (r.scope LIKE 'shared/%' AND EXISTS(SELECT 1 FROM shared_vault_versions v WHERE 'shared/'||v.vault_id::text=r.scope AND v.id=r.version_id AND v.current))) ORDER BY r.created DESC LIMIT 50")

@@ -1,16 +1,13 @@
 """Paired Vault windows transport encrypted versions; grants never unlock a vault."""
-from contextlib import contextmanager
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from fastapi import HTTPException
-from server import vault_catalogue
+from psycopg.types.json import Jsonb
 from server.db import connection
 from test_auth import account
 from test_desktop_app_scopes import app_ticket
 from test_desktop_app_session import paired, web, EXCHANGE
-from test_desktop_compose_pause import principal
 import native_worker
 
 BLOB = bytes.fromhex('03d9a29a67fb4bb501000400') + b'synthetic opaque ciphertext'
@@ -45,13 +42,19 @@ def personal(vault):
 
 
 def catalogue(vault, monkeypatch):
-    monkeypatch.setenv('LUMEN_SERVICE_ORIGINS', ORIGIN)
     identity = personal(vault)
     entry = dict(id=str(uuid4()), title='Synthetic API', kind='token', origin=ORIGIN)
     body = dict(scope='personal', version_id=identity, entries=[entry])
     vault.client.put('/api/vault/assistant/catalogue', json=body).raise_for_status()
-    pending = vault_catalogue.propose(vault.user, uuid4(), 'personal', entry['id'],
-                                     vault_catalogue.Action(path='/status'), 'Read synthetic status')
+    # A model proposal as the native tool stores it; the administrator approved the target.
+    pending = dict(id=uuid4())
+    action = dict(id='vault', title='Vault', method='GET', path='/status', body=None)
+    with connection() as db:
+        db.execute("INSERT INTO service_origins(origin,purpose,approved_by) VALUES(%s,'service',%s) ON CONFLICT DO NOTHING",
+                   (ORIGIN, vault.user['id']))
+        db.execute('INSERT INTO vault_use_requests(id,user_id,scope,version_id,entry_id,title,origin,action,reason) '
+                   "VALUES(%s,%s,'personal',%s,%s,%s,%s,%s,'Read synthetic status')",
+                   (pending['id'], vault.user['id'], identity, entry['id'], entry['title'], ORIGIN, Jsonb(action)))
     return body, pending
 
 
@@ -119,16 +122,14 @@ def test_shared_reader_cannot_edit_or_manage_members(vault):
 
 def test_assistant_still_requires_exact_one_use_manual_consent(vault, monkeypatch):
     body, pending = catalogue(vault, monkeypatch)
-    calls = []
-    monkeypatch.setattr(vault_catalogue, 'send_once', lambda cfg, action: calls.append(action) or {'http_status': 200, 'data': {'ok': True}})
     route = '/api/vault/assistant/requests/' + str(pending['id'])
-    assert vault.client.get(route).json()['state'] == 'pending' and calls == []
+    assert vault.client.get(route).json()['state'] == 'pending'
     assert SECRET not in vault.client.get('/api/vault/assistant/catalogue').text
     assert vault.client.post(route + '/approve', json=credential(), headers={'X-Lumen-CSRF': 'wrong'}).status_code == 403
-    assert calls == []
+    assert vault.client.get(route).json()['state'] == 'pending'
+    # The synthetic target never resolves: the read is consumed once and fails without output.
     result = vault.client.post(route + '/approve', json=credential())
-    assert result.status_code == 200 and result.json()['state'] == 'completed', result.text
-    assert len(calls) == 1
+    assert result.status_code == 200 and result.json() == {'state': 'failed', 'result': None}, result.text
     assert vault.client.post(route + '/approve', json=credential()).status_code == 409
     assert SECRET not in vault.client.get(route).text
     vault.client.delete('/api/vault/assistant/catalogue', params={'scope': body['scope']}).raise_for_status()
@@ -139,7 +140,7 @@ def test_assistant_still_requires_exact_one_use_manual_consent(vault, monkeypatc
 def test_captured_actor_cannot_bypass_live_read_or_write_fence(vault, monkeypatch, invalid):
     body, pending = catalogue(vault, monkeypatch)
     shared = vault.client.post('/api/vault/shared', json={'title': 'Synthetic shared'}).json()
-    actor = principal(vault.client)
+    actor = dict(csrf=vault.client.headers['X-Lumen-CSRF'], device_id=vault.device['id'])
     with connection() as db:
         if invalid == 'expired':
             db.execute("UPDATE sessions SET expires=clock_timestamp()-interval '1 second' WHERE csrf=%s", (actor['csrf'],))
@@ -161,15 +162,12 @@ def test_captured_actor_cannot_bypass_live_read_or_write_fence(vault, monkeypatc
         ('GET', '/api/vault/assistant/catalogue', None), ('PUT', '/api/vault/assistant/catalogue', body),
         ('DELETE', '/api/vault/assistant/catalogue?scope=personal', None), ('GET', '/api/vault/assistant/requests', None),
         ('POST', '/api/vault/assistant/requests/' + str(pending['id']) + '/decline', None),
+        ('POST', '/api/vault/assistant/requests/' + str(pending['id']) + '/approve', credential()),
         ('POST', '/api/vault/unlock-requests', {'id': str(uuid4()), 'version_id': version, 'public_key': 'AAAA'}),
     ]
     for method, path, payload in requests:
         kwargs = {'content': payload} if isinstance(payload, bytes) else {'json': payload} if payload else {}
         assert vault.client.request(method, path, **kwargs).status_code in (401, 403), (method, path)
-    for operation in (lambda: vault_catalogue.catalogues(actor), lambda: vault_catalogue.requests(actor)):
-        with pytest.raises(HTTPException) as error:
-            operation()
-        assert error.value.status_code == 403
     with connection(vault.user['id']) as db:
         assert db.execute('SELECT count(*) n FROM vault_versions').fetchone()['n'] == 1
         assert db.execute('SELECT count(*) n FROM shared_vaults').fetchone()['n'] == 1
@@ -197,24 +195,3 @@ def test_expiry_during_transfer_cannot_publish_or_write_objects(vault, shared):
         assert not db.execute('SELECT 1 FROM shared_vault_versions').fetchone()
         assert db.execute('SELECT count(*) n FROM storage_gc').fetchone()['n'] == 0
         assert db.execute('SELECT count(*) n FROM storage_objects').fetchone()['n'] == 0  # isolated database
-
-
-def test_expiry_between_confirmation_and_external_send_prevents_dispatch(vault, monkeypatch):
-    _, pending = catalogue(vault, monkeypatch)
-    actor = principal(vault.client)
-    original = vault_catalogue.connection
-    entered = 0
-    @contextmanager
-    def expire_after_consumption(*args, **kwargs):
-        nonlocal entered
-        entered += 1
-        current = entered
-        with original(*args, **kwargs) as db:
-            yield db
-        if current == 1:
-            with original() as db:
-                db.execute("UPDATE sessions SET expires=clock_timestamp()-interval '1 second' WHERE csrf=%s", (actor['csrf'],))
-    monkeypatch.setattr(vault_catalogue, 'connection', expire_after_consumption)
-    monkeypatch.setattr(vault_catalogue, 'send_once', lambda *args: pytest.fail('Expired session must not dispatch credentials'))
-    result = vault_catalogue.execute(pending['id'], credential(), actor)
-    assert result == {'state': 'failed', 'result': None}

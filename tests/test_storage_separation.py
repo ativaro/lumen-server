@@ -8,7 +8,7 @@ from server import storage
 from server.db import connection
 from test_auth import account
 from test_photos import configure as photos_folder, png
-from test_storage import configure
+from test_storage import configure, native_data
 
 
 def test_external_policy_blocks_defaults_and_pinned_local_writes_but_keeps_reads(monkeypatch, tmp_path, isolated_database):
@@ -30,8 +30,8 @@ def test_external_policy_blocks_defaults_and_pinned_local_writes_but_keeps_reads
 
 
 def test_photos_and_drive_have_independent_destinations_and_no_fallback(monkeypatch, tmp_path, isolated_database):
-    monkeypatch.setenv('LUMEN_DATA', str(tmp_path / 'runtime'))
     client, user = account()
+    native_data(client, monkeypatch, tmp_path / 'runtime')
     folder = photos_folder(client, user['data_owner'])
     destination = configure(client, user, monkeypatch, tmp_path, 'filesystem')
     assert client.put('/api/storage/classes/photos', json={'target_id': destination}).status_code == 200

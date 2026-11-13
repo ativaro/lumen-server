@@ -13,8 +13,37 @@ from server.files import immutable_file, result_artifact, open_content
 from test_auth import account
 
 
+def native_data(client, monkeypatch, path):
+    """Start the native owner first, then point the Python side's LUMEN_DATA at ``path``.
+
+    Native storage administration applies the separate-volume rule against the data folder it
+    started with (the checkout volume); the temporary roots of a scenario are on another one.
+    """
+    client.get("/api/storage")
+    monkeypatch.setenv("LUMEN_DATA", str(path))
+
+
+def native_restart(request, data):
+    """Restart the native owner with ``data`` as its own data folder (``None``: as started)."""
+    rust = request.getfixturevalue("rust_server")
+    if not hasattr(rust, "start_data"):
+        rust.start_data = rust.rust_env.get("LUMEN_DATA")
+    value = rust.start_data if data is None else str(data)
+    if value is None:
+        rust.rust_env.pop("LUMEN_DATA", None)
+    else:
+        rust.rust_env["LUMEN_DATA"] = value
+    rust.rust_restart()
+
+
 def configure(client, user, monkeypatch, tmp_path, kind):
-    # Separate-volume validation has its own test; transport fixtures use temporary folders.
+    """Create a destination through the native administration API.
+
+    The native owner applies the separate-volume rule against the data folder it started with,
+    so a scenario sets LUMEN_DATA only after a native request has started the server
+    (``native_data``).
+    Python object writes in the same scenario keep their own separate-volume stub.
+    """
     monkeypatch.setattr("server.storage.dedicated", lambda row: row)
     with connection() as db:
         db.execute("UPDATE users SET admin=true WHERE id=%s", (user["id"],))
@@ -67,10 +96,10 @@ KINDS = [
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_storage_files_backups_and_fail_closed(kind, monkeypatch, tmp_path, isolated_database):
-    monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "local"))
     client, user = account()
     stranger, _ = account()
     assert stranger.get("/api/storage").status_code == 403
+    native_data(stranger, monkeypatch, tmp_path / "local")
     assert (
         stranger.post(
             "/api/storage/targets", json={"name": "bad", "kind": "filesystem", "root": "nas"}
@@ -153,20 +182,40 @@ def test_storage_files_backups_and_fail_closed(kind, monkeypatch, tmp_path, isol
     )
 
 
-def test_builtin_rest_probe_uses_nonexistent_config_without_writing(monkeypatch):
-    import httpx
-    from server.storage import probe
+def test_builtin_rest_probe_uses_nonexistent_config_without_writing(monkeypatch, isolated_database):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
 
-    seen = []
+    seen, status = [], [404]
 
-    def get(url, **kwargs):
-        seen.append(url)
-        return httpx.Response(404)
+    class Rest(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append((self.command, self.path))
+            self.send_response(status[0])
+            self.send_header("content-length", "0")
+            self.end_headers()
 
-    monkeypatch.setattr("server.storage.httpx.get", get)
-    probe({"kind": "rest"})
-    assert len(seen) == 1 and "/lumen-check-" in seen[0] and seen[0].endswith("/config")
-    monkeypatch.setattr("server.storage.httpx.get", lambda *a, **k: httpx.Response(403))
-    with pytest.raises(HTTPException) as denied:
-        probe({"kind": "rest"})
-    assert denied.value.status_code == 503
+        do_POST = do_PUT = do_DELETE = do_GET
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Rest)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setenv("LUMEN_REST_URL", f"http://127.0.0.1:{server.server_port}/")
+        client, user = account()
+        with connection() as db:
+            db.execute("UPDATE users SET admin=true WHERE id=%s", (user["id"],))
+        response = client.post("/api/storage/targets/local-backup/check")
+        assert response.status_code == 200, response.text
+        assert len(seen) == 1 and seen[0][0] == "GET"
+        assert seen[0][1].startswith("/lumen-check-") and seen[0][1].endswith("/config")
+        status[0] = 403
+        denied = client.post("/api/storage/targets/local-backup/check")
+        assert denied.status_code == 503
+        assert denied.json()["detail"] == "Der Sicherungsdienst hat keine gültige Antwort geliefert."
+        assert [method for method, _ in seen] == ["GET", "GET"]
+    finally:
+        server.shutdown()
+        server.server_close()

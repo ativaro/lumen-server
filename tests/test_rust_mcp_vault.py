@@ -5,13 +5,14 @@ from uuid import uuid4
 
 import pytest
 
-from server import service_access, vault_mcp
+from server import service_access
 from server.db import connection
 from test_auth import account
 from test_rust_api import rust_server as rust_server, auth
-from test_vault_catalogue import setup, SECRET
+from rust_tool_fixture import drive_tools as drive_tools
+from test_rust_vault_use import BLOB, setup, tool, SECRET
 
-pytestmark = pytest.mark.usefixtures('vault_storage')
+pytestmark = pytest.mark.usefixtures('vault_storage', 'drive_tools')
 
 
 @pytest.fixture
@@ -27,7 +28,8 @@ def vault(monkeypatch, tmp_path):
 
 def proposal(vault):
     client, user, _, entry = vault
-    return vault_mcp.propose(user, uuid4(), entry['id'], 'Native consent', '/mcp', 'Synthetic native consent')
+    return tool(client, user, 'lumen_vault_mcp_propose', dict(entry_id=entry['id'], title='Native consent', path='/mcp',
+                                                              reason='Synthetic native consent'))
 
 
 def approve(rust, vault, proposed, changes=None, headers=None):
@@ -138,3 +140,15 @@ def test_connection_list_uses_native_grants_and_never_exposes_credentials(vault,
     rust_server.delete('/api/services/mcp/'+identity+'/grant',headers=auth(client)).raise_for_status()
     assert rust_server.get('/api/services/mcp',headers=auth(client)).json()[0]['grant_expires'] is None
     assert rust_server.get('/api/services/mcp').status_code == 401
+
+
+def test_renew_on_stale_catalogue_reports_ended_vault_session(vault, rust_server):
+    client, _, body, _ = vault
+    response = approve(rust_server, vault, proposal(vault))
+    response.raise_for_status()
+    identity = response.json()['result']['connection_id']
+    client.post('/api/vault/personal/versions/' + str(uuid4()), params=dict(expected=body['version_id']),
+                content=BLOB + b'new').raise_for_status()
+    renewed = rust_server.post('/api/services/mcp/'+identity+'/renew', headers=auth(client), json={})
+    assert renewed.status_code == 409, renewed.text
+    assert renewed.json()['detail'] == 'Die Vault-Sitzungsfreigabe ist beendet. Im Tresor erneut freigeben.'

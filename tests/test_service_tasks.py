@@ -19,15 +19,18 @@ def service_fixture(peer, rust_server):
     return create
 
 
-def test_invalid_service_choice_can_recover_to_vault_metadata_without_a_service_call(monkeypatch, tmp_path):
+def test_invalid_service_choice_can_recover_to_vault_metadata_without_a_service_call(monkeypatch, tmp_path, vault_storage):
     monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")  # Exercise the explicit structured fallback.
-    from server import vault_catalogue
-    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
+    version = str(uuid4())
+    uploaded = client.post("/api/vault/personal/versions/" + version,
+                content=bytes.fromhex("03d9a29a67fb4bb501000400") + b"fixture")
+    assert uploaded.status_code == 200, uploaded.text
     entry = dict(id="published-login-reference", title="Synthetic login", kind="login", origin="")
-    monkeypatch.setattr(vault_catalogue, "catalogues", lambda user: [
-        dict(scope="personal", entries=[entry], stale=False, updated="2026-10-22T00:00:00Z")
-    ])
+    client.put("/api/vault/assistant/catalogue",
+               json=dict(scope="personal", version_id=version, entries=[entry])).raise_for_status()
+    # Set after the native owner started: its Vault volume check compares against the data partition.
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     replies = iter([
         dict(action="call", service_id=str(uuid4()), operation="status", body={}),
         dict(action="tool", tool="lumen_vault_entries", arguments=dict(query="Synthetic login")),

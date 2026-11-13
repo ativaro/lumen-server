@@ -530,6 +530,13 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         "lumen_drive_search" | "lumen_drive_info" | "lumen_drive_edit" | "lumen_drive_copy" => {
             ("drive", true, &["drive"])
         }
+        // vault2: Vault labels, proposals and request status
+        "lumen_vault_entries"
+        | "lumen_vault_request"
+        | "lumen_vault_http_request"
+        | "lumen_vault_request_status"
+        | "lumen_vault_status" => ("vault_sync", true, &["vault_sync"]),
+        "lumen_vault_mcp_propose" => ("services", true, &["services", "vault_sync"]),
         // Mobile devices never received the assistant household tool; MCP keeps its own grant.
         "lumen_household_list" => ("household", false, &[]),
         "lumen_household_entries" | "lumen_household_save" => ("household", false, &["household"]),

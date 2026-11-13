@@ -10,13 +10,11 @@ from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
 from .db import migrate
 from .request_telemetry import RequestTelemetry
-from .storage import router as storage_router, prepare_clients as prepare_storage_clients
-from .storage_assistant import router as storage_assistant_router
+from .storage import prepare_clients as prepare_storage_clients
 from .drive_sync import router as drive_sync_router, web_router as drive_web_router
 from .jobs import router as jobs_router
 from .task_control import router as task_control_router
 from .devices import router as devices_router, bridge
-from .vault_catalogue import router as vault_catalogue_router
 from .code_runtime_api import router as code_runtime_router, bridge as code_runtime_bridge
 from .code_native_apps import router as code_native_apps_router, bridge as code_native_apps_bridge
 from .mcp import transport, PairedMCP
@@ -110,7 +108,6 @@ app.include_router(task_control_router)
 
 app.include_router(devices_router)
 app.include_router(bridge)
-app.include_router(vault_catalogue_router)
 app.include_router(code_native_apps_router)
 app.include_router(code_native_apps_bridge)
 app.include_router(code_runtime_router)
@@ -140,8 +137,6 @@ app.include_router(translate_router)
 app.include_router(speech_router)
 
 app.include_router(voice_router)
-app.include_router(storage_router)
-app.include_router(storage_assistant_router)
 
 
 
