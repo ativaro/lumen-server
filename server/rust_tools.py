@@ -69,7 +69,7 @@ def execute(task, name, arguments, call_id):
         if mode not in ("document-read", "pdf-export", "text-transform", "note-create", "inbox-draft") and name not in (
                 "lumen_inbox_task_create", "lumen_inbox_read", "lumen_inbox_folders", "lumen_inbox_search",
                 "lumen_inbox_attachment_read", "lumen_web_search", "lumen_web_read", "lumen_weather_places",
-                "lumen_weather_forecast") and not name.startswith("lumen_browser_"):
+                "lumen_weather_forecast") and not name.startswith(RUNTIME_TOOLS):
             return _run(name, invocation, mode=mode)
     # Source reads release task locks during I/O so cancellation can commit.
     result = _run(name, invocation, mode=mode)
@@ -77,6 +77,10 @@ def execute(task, name, arguments, call_id):
         lock(db, task["id"])
         guard(db, task["id"], {"id": task["actor_id"]}, task["generation"], ("running",))
     return result
+
+
+# Tools that wait on the private runtime hold no task lock and get its own deadline.
+RUNTIME_TOOLS = ("lumen_browser_", "lumen_code_ports", "lumen_code_git", "lumen_code_process_")
 
 
 def database_url(value):
@@ -305,7 +309,7 @@ def _run(name, invocation, *, mode="tool"):
             stderr=diagnostics if diagnostics is not None else subprocess.DEVNULL,
             env=env,
             check=True,
-            timeout=200 if name.startswith("lumen_browser_") else 100 if name == "lumen_inbox_task_create" else 45 if calendar_call or name == "lumen_media_script" else 40 if mode in ("task-context", "paired-tasks") else None if mode == "photo-import" else 420 if mode in ("pdf-export", "compose-pdf") else 275 if mode == "document-read" else 260 if name == "lumen_drive_copy" or mode == "photo-publish" else 20,
+            timeout=200 if name.startswith(RUNTIME_TOOLS) else 100 if name == "lumen_inbox_task_create" else 45 if calendar_call or name == "lumen_media_script" else 40 if mode in ("task-context", "paired-tasks") else None if mode == "photo-import" else 420 if mode in ("pdf-export", "compose-pdf") else 275 if mode == "document-read" else 260 if name == "lumen_drive_copy" or mode == "photo-publish" else 20,
         )
         if diagnostics is not None:
             diagnostics.seek(0)

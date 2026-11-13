@@ -1667,3 +1667,23 @@ pub(crate) fn router() -> Router<Database> {
         post(import_folder).layer(axum::extract::DefaultBodyLimit::disable()),
     )
 }
+
+/// r24: one runtime call of a Code turn's own tools, bound to the project's saved head.
+pub(crate) async fn tool(
+    owner: Uuid,
+    entry: Uuid,
+    head: &str,
+    method: Method,
+    path: &str,
+    value: Option<Value>,
+) -> std::result::Result<Value, ApiError> {
+    match runtime(owner, entry, method, path, value, Some(head)).await {
+        Ok(value) => Ok(value),
+        Err(Failure::Api(error)) => Err(error),
+        Err(Failure::Runtime(status, detail)) => Err(crate::api::carried(
+            status,
+            detail.as_str().unwrap_or(""),
+            "Der Projektvorgang wurde nicht abgeschlossen.",
+        )),
+    }
+}

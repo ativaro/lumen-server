@@ -511,6 +511,12 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         | "lumen_code_start"
         | "lumen_code_control"
         | "lumen_code_activation" => ("tasks", true, &[]),
+        "lumen_code_ports"
+        | "lumen_code_git"
+        | "lumen_code_process_start"
+        | "lumen_code_process_status"
+        | "lumen_code_process_stop"
+        | "lumen_code_result" => ("code", true, &[]),
         "lumen_app_diagnose" => ("tasks", true, &["tasks"]),
         "lumen_system_status" => ("tasks", false, &[]),
         "lumen_backups_status" => ("backup", true, &[]),

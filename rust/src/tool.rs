@@ -266,6 +266,19 @@ pub(crate) async fn execute_with(
             .await
             .map(|value| (value, limit));
     }
+    if matches!(
+        call.name.as_str(),
+        "lumen_code_ports"
+            | "lumen_code_git"
+            | "lumen_code_process_start"
+            | "lumen_code_process_status"
+            | "lumen_code_process_stop"
+            | "lumen_code_result"
+    ) {
+        return crate::code_tools::project(database, call, operation, input)
+            .await
+            .map(|value| (value, limit));
+    }
     if call.name.starts_with("lumen_browser_") {
         return crate::browsers::model(database, call, operation, input)
             .await

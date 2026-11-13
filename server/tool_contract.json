@@ -382,7 +382,7 @@
       "private": true,
       "writes": true,
       "external": false,
-      "native": false,
+      "native": true,
       "description": "Work with the real Git repository on this project's approved SSH target. Inspect before branch changes; review before commit and pass its exact head/tree. Returns a process ID: read its JSON output and exit_code using lumen_code_process_status. remote sets the project's explicit push destination; prepare_push only reads the remote state. pr_inspect reads the matching pull request and review feedback; pass its target base branch and provider. The user confirms the actual push and PR creation in the Git view. Never discards uncommitted changes or rewrites remote history.",
       "inputSchema": {
         "additionalProperties": false,
@@ -542,7 +542,7 @@
       "private": true,
       "writes": true,
       "external": false,
-      "native": false,
+      "native": true,
       "description": "Allocate named ports for this project's additional services, e.g. API_PORT or DATABASE_PORT. Allocate before starting servers. New project processes receive all ports as environment variables. In the preview use /_lumen/services/API_PORT/ for this service; never hardcode server-local port numbers into browser JavaScript. The optional connect list opens outbound TCP ports for external databases, SSH or other services; internal Lumen and other private-project ports cannot be granted. New processes receive the change immediately: use lumen_code_process_start during the current turn; native shell tools receive it next turn.",
       "inputSchema": {
         "additionalProperties": false,
@@ -632,7 +632,7 @@
       "private": true,
       "writes": true,
       "external": false,
-      "native": false,
+      "native": true,
       "description": "Start a normal build, test or long-running development server in this private project. Use $PORT for the preview server. The process survives model turns. Returns its real ID; inspect output/status before claiming success or retrying.",
       "inputSchema": {
         "additionalProperties": false,
@@ -655,7 +655,7 @@
       "private": true,
       "writes": false,
       "external": false,
-      "native": false,
+      "native": true,
       "description": "Read this project's processes, or output/exit_code for one ID. Continue from offset while more is true; null exit_code means running, not success.",
       "inputSchema": {
         "additionalProperties": false,
@@ -681,7 +681,7 @@
       "private": true,
       "writes": true,
       "external": false,
-      "native": false,
+      "native": true,
       "description": "Stop one exact project process. Does not delete or publish files, or affect other projects.",
       "inputSchema": {
         "additionalProperties": false,
@@ -726,7 +726,7 @@
       "private": true,
       "writes": false,
       "external": false,
-      "native": false,
+      "native": true,
       "description": "Offer a real project file or app folder for human review in Lumen. Write the actual content first. A note/task uses a text file; an app uses its complete output folder. This only offers a result; Lumen saves nothing until the user reviews and confirms it.",
       "inputSchema": {
         "additionalProperties": false,

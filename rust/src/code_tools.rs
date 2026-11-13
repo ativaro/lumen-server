@@ -9,6 +9,7 @@ use axum::{
     body::Body,
     http::{Method, Request, StatusCode},
 };
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tower_service::Service;
@@ -356,4 +357,125 @@ fn run(run: &Value) -> Value {
         .unwrap_or_default();
     json!({"id":run["id"],"revision":run["revision"],"entry_revision":run["entry_revision"],
         "state":run["state"],"cursor":run["cursor"],"testing":run["testing"],"errors":errors})
+}
+
+/// The live Code turn a project tool belongs to: its entry and whether it only plans.
+async fn turn(call: &mut ToolCall) -> Result<(Uuid, bool), ApiError> {
+    const NONE: ApiError = ApiError(StatusCode::FORBIDDEN, "Kein aktiver Code-Auftrag.");
+    let task = call.task_id().ok_or(NONE)?;
+    let valid: bool = sqlx::query_scalar("SELECT lumen_lock_code_native_turn($1,true)")
+        .bind(task)
+        .fetch_one(call.request.connection())
+        .await
+        .map_err(|e| {
+            crate::task_read::policy(e, "Die Code-Auftragsfreigabe wurde geändert oder entzogen.")
+        })?;
+    if !valid {
+        return Err(NONE);
+    }
+    let (entry, mode): (Uuid, String) =
+        sqlx::query_as("SELECT entry_id,mode FROM code_native_turns WHERE task_id=$1")
+            .bind(task)
+            .fetch_optional(call.request.connection())
+            .await?
+            .ok_or(NONE)?;
+    let project: Option<Option<Uuid>> = sqlx::query_scalar(
+        "SELECT project_id FROM code_library WHERE id=$1 AND NOT archived AND kind='code' FOR SHARE",
+    )
+    .bind(entry)
+    .fetch_optional(call.request.connection())
+    .await?;
+    // The visible project association is kept through the actual Code transaction.
+    if let Some(project) = project.ok_or(NONE)? {
+        crate::project_collections::current(&mut call.request, project).await?;
+    }
+    Ok((entry, mode == "plan"))
+}
+
+/// A relative path inside the project, as the repository itself would accept it.
+fn relative(value: &str) -> Result<(), ApiError> {
+    if value.is_empty() || value.contains('\0') {
+        return Err(ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Bitte einen relativen Projektpfad angeben.",
+        ));
+    }
+    let parts: Vec<&str> = value.split('/').collect();
+    if value.starts_with('/') || parts.iter().any(|p| matches!(*p, "" | "." | "..")) {
+        return Err(ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Der Pfad liegt außerhalb des Projekts.",
+        ));
+    }
+    Ok(())
+}
+
+/// `lumen_code_ports|git|process_*|result`: the project runtime of the task's own Code turn.
+pub(crate) async fn project(
+    db: &Database,
+    mut call: ToolCall,
+    operation: Option<Uuid>,
+    proof: &[u8],
+) -> Result<Value, ApiError> {
+    call.workflow(db).await?;
+    let (entry, planning) = turn(&mut call).await?;
+    let a = call.arguments.clone();
+    let text = |key: &str| a[key].as_str().unwrap_or("").to_owned();
+    if planning && call.name != "lumen_code_process_status" {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Planen liest nur Projektdateien und ausgewählte Lumen-Materialien.",
+        ));
+    }
+    let job = || utf8_percent_encode(&text("id"), NON_ALPHANUMERIC).to_string();
+    let (method, path, body) = match call.name.as_str() {
+        "lumen_code_result" => {
+            let (kind, path) = (text("kind"), text("path"));
+            if kind != "app" || path != "." {
+                relative(&path)?;
+            }
+            call.finish().await?;
+            return Ok(
+                json!({"status":"review_required","kind":kind,"title":a["title"],"path":path,
+                "result_id":operation.ok_or_else(invalid)?.to_string()}),
+            );
+        }
+        "lumen_code_ports" => (
+            Method::POST,
+            "ports".to_owned(),
+            Some(json!({"names":a.get("names").cloned().unwrap_or(json!([])),
+                "connect":a.get("connect").cloned().unwrap_or(json!([]))})),
+        ),
+        "lumen_code_git" => (Method::POST, "git".to_owned(), Some(a.clone())),
+        "lumen_code_process_start" => (
+            Method::POST,
+            "jobs".to_owned(),
+            Some(json!({ "command": a["command"] })),
+        ),
+        "lumen_code_process_status" if text("id").is_empty() => {
+            (Method::GET, "jobs".to_owned(), None)
+        }
+        "lumen_code_process_status" => (
+            Method::GET,
+            format!(
+                "jobs/{}?offset={}",
+                job(),
+                a["offset"].as_u64().unwrap_or(0)
+            ),
+            None,
+        ),
+        "lumen_code_process_stop" => (Method::DELETE, format!("jobs/{}", job()), None),
+        _ => return Err(invalid()),
+    };
+    let owner = call.request.session.id;
+    let head = crate::code_preview::head(&mut call.request, entry).await?;
+    // The runtime works without any task or project lock; the turn is proven again after.
+    call.finish().await?;
+    let result = crate::code_runtime::tool(owner, entry, &head, method, &path, body).await?;
+    let (mut again, _) = crate::tool::authorize(db, proof).await?;
+    if turn(&mut again).await?.0 != entry {
+        return Err(crate::access::Error::Scope.into());
+    }
+    again.finish().await?;
+    Ok(result)
 }

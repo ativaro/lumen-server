@@ -1270,8 +1270,7 @@ def lumen_code_material_read(task, user, call_id, id: UUID, kind: Literal['note'
 @tool()
 def lumen_code_ports(task, user, call_id, names: list[Annotated[str, Field(pattern=r'^(PORT|[A-Z][A-Z0-9_]*_PORT)$')]]=(), connect: list[Annotated[int,Field(ge=1,le=65535)]]=()):
     """Allocate named ports for this project's additional services, e.g. API_PORT or DATABASE_PORT. Allocate before starting servers. New project processes receive all ports as environment variables. In the preview use /_lumen/services/API_PORT/ for this service; never hardcode server-local port numbers into browser JavaScript. The optional connect list opens outbound TCP ports for external databases, SSH or other services; internal Lumen and other private-project ports cannot be granted. New processes receive the change immediately: use lumen_code_process_start during the current turn; native shell tools receive it next turn."""
-    from .code_native_tools import runtime
-    return runtime(task, 'POST', 'ports', dict(names=list(names),connect=list(connect)))
+
 
 
 @tool()
@@ -1281,41 +1280,32 @@ def lumen_code_git(task, user, call_id, operation: Literal['inspect','branch','r
                    tree: Annotated[str,Field(pattern=r'^([0-9a-f]{40}|[0-9a-f]{64})?$')]='',
                    message: Annotated[str,Field(max_length=4000)]='', remote: Annotated[str,Field(max_length=2048)]='', provider: Literal['forgejo','github']='forgejo'):
     """Work with the real Git repository on this project's approved SSH target. Inspect before branch changes; review before commit and pass its exact head/tree. Returns a process ID: read its JSON output and exit_code using lumen_code_process_status. remote sets the project's explicit push destination; prepare_push only reads the remote state. pr_inspect reads the matching pull request and review feedback; pass its target base branch and provider. The user confirms the actual push and PR creation in the Git view. Never discards uncommitted changes or rewrites remote history."""
-    from .code_native_tools import runtime
-    return runtime(task,'POST','git',dict(operation=operation,branch=branch,base=base,expected_head=expected_head,tree=tree,message=message,remote=remote,provider=provider))
+
 
 
 @tool()
 def lumen_code_process_start(task, user, call_id, command: Annotated[str, Field(min_length=1)]):
     """Start a normal build, test or long-running development server in this private project. Use $PORT for the preview server. The process survives model turns. Returns its real ID; inspect output/status before claiming success or retrying."""
-    from .code_native_tools import runtime
-    return runtime(task, 'POST', 'jobs', dict(command=command))
+
 
 
 @tool()
 def lumen_code_process_status(task, user, call_id, id: str='', offset: Annotated[int, Field(ge=0)]=0):
     """Read this project's processes, or output/exit_code for one ID. Continue from offset while more is true; null exit_code means running, not success."""
-    from .code_native_tools import runtime
-    from urllib.parse import quote
-    return runtime(task, 'GET', 'jobs' + ('/' + quote(id, safe='') + '?offset=' + str(offset) if id else ''))
+
 
 
 @tool()
 def lumen_code_process_stop(task, user, call_id, id: str):
     """Stop one exact project process. Does not delete or publish files, or affect other projects."""
-    from .code_native_tools import runtime
-    from urllib.parse import quote
-    return runtime(task, 'DELETE', 'jobs/' + quote(id, safe=''))
+
 
 
 @tool()
 def lumen_code_result(task, user, call_id, kind: Literal['note','task','app'], title: Title,
                        path: Annotated[str, Field(min_length=1)]):
     """Offer a real project file or app folder for human review in Lumen. Write the actual content first. A note/task uses a text file; an app uses its complete output folder. This only offers a result; Lumen saves nothing until the user reviews and confirms it."""
-    from .code_repository import relative
-    if kind != 'app' or path != '.':
-        relative(path)
-    return dict(status='review_required', kind=kind, title=title, path=path, result_id=str(call_id))
+
 
 
 @tool()
