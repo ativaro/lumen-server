@@ -124,10 +124,16 @@ def test_backup_delete_uses_existing_gc_and_never_deletes_account_or_other_devic
     )
     from fastapi import HTTPException
 
+    # integ: the collector is native; an unverifiable destination (marker gone) keeps the deletion pending.
+    marker = tmp_path / "vault-storage" / ".lumen-storage"
+    if kind == "filesystem":
+        marker.rename(marker.with_suffix(".off"))
     with monkeypatch.context() as patch:
         patch.setattr(Objects, "delete", lambda *_: (_ for _ in ()).throw(HTTPException(503, "offline")))
         collect_deleted()
         assert client.get(path + "/disconnection").json()["backup"]["state"] == "deleting"
+    if kind == "filesystem":
+        marker.with_suffix(".off").rename(marker)
     collect_deleted()
     assert client.get(path + "/disconnection").json()["backup"]["state"] == "deleted"
     with pytest.raises(HTTPException) as missing:
