@@ -240,6 +240,16 @@ async fn relay<C: AsyncRead + AsyncWrite>(client: C, upstream: BufReader<TcpStre
     }
     let _ = client_write.shutdown().await;
     let _ = upstream_write.shutdown().await;
+    if code.is_some() {
+        // Dropping a socket with unread input resets it and can discard the close frame just sent;
+        // read what the peer is still sending, bounded in time and size, so it sees the close code.
+        let (mut rest, mut sink) = ((&mut client_read).take(4 * LIMIT), tokio::io::sink());
+        let _ = tokio::time::timeout(
+            Duration::from_secs(2),
+            tokio::io::copy(&mut rest, &mut sink),
+        )
+        .await;
+    }
 }
 
 /// Relays frames of one direction; returns the close code for the browser, or None at EOF.
