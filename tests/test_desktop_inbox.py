@@ -100,7 +100,7 @@ def test_all_private_inbox_sections_and_shared_calendar_use_exact_app_routes(mon
     assert client.get(path + "/shares").status_code == 200
     assert client.get(path + "/events?start=2026-10-01&end=2026-11-01").status_code == 200
     assert client.get("/api/inbox/rules").status_code == 403  # Shared rules need the Code grant too.
-    assert client.post("/api/documents", json={}).status_code == 403
+    assert client.post("/api/documents", json={"title": "Denied", "body": ""}).status_code == 403  # native owner validates first
     assert client.get("/api/files").status_code == 403
     owner.put("/api/devices/" + device["id"] + "/permissions", json={"capabilities": []})
     assert client.get("/api/inbox/contacts").status_code == 403

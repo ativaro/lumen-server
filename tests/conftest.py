@@ -315,13 +315,14 @@ def native_presence_routes(monkeypatch, request):
             # drive-photos: like the deployed pair, the native process follows later API configuration changes.
             own = ("LUMEN_DATABASE_URL", "LUMEN_RUST_LISTEN", "LUMEN_ORIGIN", "LUMEN_VAULT_CONNECTOR_URL")
             current = {key: value for key, value in os.environ.items() if key.startswith("LUMEN_") and key not in own}
-            seen = getattr(native, "api_env", current)
+            # integ: compare with what the native process really runs with, so a scenario that changed its
+            # service key or provider after a directly requested rust_server is followed too (inbox-calendar).
+            seen = {key: value for key, value in native.rust_env.items() if key.startswith("LUMEN_") and key not in own}
             if current != seen:
                 for key in seen.keys() - current.keys():
                     native.rust_env.pop(key, None)
                 native.rust_env.update({key: value for key, value in current.items() if seen.get(key) != value})
                 native.rust_restart()
-            native.api_env = current
         headers = httpx.Headers(client.headers)
         if cookie := client.cookies.get("lumen_session"):
             headers["Cookie"] = "lumen_session=" + cookie
