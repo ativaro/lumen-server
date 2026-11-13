@@ -349,7 +349,7 @@ impl Tools {
         Ok(())
     }
 
-    async fn catalogue(&self) -> Result<Value, ApiError> {
+    pub(crate) async fn catalogue(&self) -> Result<Value, ApiError> {
         self.validate().await?;
         let mut tx = self.actor().await?;
         let mut tools = Vec::new();
@@ -378,7 +378,7 @@ impl Tools {
 
     /// Earlier calls of this task with their readable results. An interrupted or uncertain
     /// call ends the connection: its outcome has to be checked, not repeated.
-    async fn history(&self) -> Result<Vec<Value>, ApiError> {
+    pub(crate) async fn history(&self) -> Result<Vec<Value>, ApiError> {
         let mut tx = self.actor().await?;
         let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(
             "SELECT to_jsonb(c) FROM assistant_tool_calls c WHERE task_id=$1 ORDER BY created,id",
@@ -679,7 +679,12 @@ impl Tools {
     }
 
     /// One call under its durable receipt; the receipt commits before the tool runs.
-    async fn execute(&self, name: &str, arguments: &Value, call: Uuid) -> Result<Value, ApiError> {
+    pub(crate) async fn execute(
+        &self,
+        name: &str,
+        arguments: &Value,
+        call: Uuid,
+    ) -> Result<Value, ApiError> {
         self.validate().await?;
         let mut tx = self.actor().await?;
         let stored = sqlx::query("INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments) SELECT $1,t.id,t.data_owner,t.actor_id,$4,$5 FROM tasks t WHERE t.id=$2 AND t.actor_id=lumen_uid() AND t.state='running' AND t.generation=$3 AND t.lease_until>clock_timestamp()")

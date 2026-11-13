@@ -159,6 +159,22 @@ async fn catalogue(db: &Database, input: &Worker) -> Result<Value, ApiError> {
         json!({"catalogue":catalogue,"pending":pending,"calls":calls.into_iter().map(|v| v.0).collect::<Vec<_>>()}),
     )
 }
+/// taskexec: the delegated service catalogue, earlier calls and pending approvals of a task.
+pub(crate) async fn task_catalogue(
+    db: &Database,
+    task: Uuid,
+    generation: i32,
+) -> Result<Value, ApiError> {
+    let input = Worker {
+        purpose: "service-job".into(),
+        operation: "catalogue".into(),
+        task,
+        generation,
+        content_sha256: None,
+    };
+    catalogue(db, &input).await
+}
+
 pub(crate) async fn internal(
     State(db): State<Database>,
     request: Request,

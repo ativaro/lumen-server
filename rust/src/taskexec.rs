@@ -59,6 +59,8 @@ struct Body {
     phone: Mutex<Option<i32>>,
     /// The structured report of a routine check, kept for its completion.
     evaluation: Mutex<Option<crate::taskexec_routine::Evaluation>>,
+    /// A proposed service operation waits for the user's approval; nothing is published yet.
+    waiting: AtomicBool,
 }
 
 async fn guard(
@@ -444,7 +446,34 @@ impl Body {
                     } else {
                         task["tools_enabled"] == true
                     };
-                let answer = if tools {
+                let delegated = task["service_refs"]
+                    .as_array()
+                    .is_some_and(|refs| !refs.is_empty());
+                let answer = if delegated {
+                    // Explicitly delegated services: bounded decisions, app tools only for an
+                    // interactive task.
+                    let app = if task["tools_enabled"] == true && !routine {
+                        Some(self.dispatcher(vec![]).await?)
+                    } else {
+                        None
+                    };
+                    let step = crate::taskexec_service::run(
+                        &self.db,
+                        &task,
+                        &run,
+                        &text,
+                        app.as_deref(),
+                        &Silent(self),
+                    )
+                    .await?;
+                    match step {
+                        crate::taskexec_service::Step::Answer(answer) => answer,
+                        crate::taskexec_service::Step::Waiting => {
+                            self.waiting.store(true, Ordering::Release);
+                            return Ok(String::new());
+                        }
+                    }
+                } else if tools {
                     self.tooled(run, &text).await?
                 } else if routine {
                     // A background check shows no partial text.
@@ -467,18 +496,8 @@ impl Body {
 
     /// A model run with this task's tools: the engine reaches them through a listener that
     /// lives exactly as long as the run. A stopped tool connection fails the run.
-    async fn tooled(self: &Arc<Self>, mut run: Run<'_>, text: &str) -> Result<String, Failure> {
-        let token = crate::access::secret(32).map_err(engine::shown)?;
-        let mut remote = crate::tool_remote::configuration(
-            &self.db,
-            crate::tool_remote::Run {
-                task: self.id,
-                actor: self.actor,
-                generation: self.generation,
-            },
-        )
-        .await
-        .map_err(hidden)?;
+    /// The dispatcher of this run's tools; `remote` are the connections offered to its engine.
+    async fn dispatcher(self: &Arc<Self>, remote: Vec<Value>) -> Result<Arc<Tools>, Failure> {
         let task = self.row();
         let device = task["tool_device_id"]
             .as_str()
@@ -499,7 +518,7 @@ impl Body {
                 Box::pin(async move { Body::check(&body).await })
             }),
             failed: AtomicBool::new(false),
-            remote: std::mem::take(&mut remote.refs),
+            remote,
             device,
             mobile,
             delegated_only: !task["routine_id"].is_null() && task["tools_enabled"] != true,
@@ -534,6 +553,22 @@ impl Body {
                 })
             },
         });
+        Ok(tools)
+    }
+
+    async fn tooled(self: &Arc<Self>, mut run: Run<'_>, text: &str) -> Result<String, Failure> {
+        let token = crate::access::secret(32).map_err(engine::shown)?;
+        let mut remote = crate::tool_remote::configuration(
+            &self.db,
+            crate::tool_remote::Run {
+                task: self.id,
+                actor: self.actor,
+                generation: self.generation,
+            },
+        )
+        .await
+        .map_err(hidden)?;
+        let tools = self.dispatcher(std::mem::take(&mut remote.refs)).await?;
         let hook = tools.clone();
         let listener = Listener::start(
             token.clone(),
@@ -674,6 +709,47 @@ impl Body {
             .map_err(hidden)?;
         tx.commit().await?;
         Ok(true)
+    }
+
+    /// Pause for the user's approval of a proposed service operation and say so once.
+    async fn wait(&self) -> Result<(), Failure> {
+        let mut tx = self.actor().await?;
+        let changed: Option<Uuid> = sqlx::query_scalar("UPDATE tasks SET state='waiting_approval',result='',lease_until=NULL,revision=revision+1,updated=now() WHERE id=$1 AND state='running' AND generation=$2 RETURNING id")
+            .bind(self.id).bind(self.generation).fetch_optional(tx.connection()).await?;
+        if changed.is_some() {
+            let call: Option<Uuid> = sqlx::query_scalar("SELECT id FROM service_calls WHERE task_id=$1 AND state='pending' ORDER BY created DESC LIMIT 1")
+                .bind(self.id).fetch_optional(tx.connection()).await?;
+            let origin = match call {
+                Some(call) => json!({"kind":"service_call","id":call}),
+                None => json!({"kind":"task","id":self.id}),
+            };
+            let prefs = crate::notification_delivery::settings(&mut tx)
+                .await
+                .map_err(hidden)?;
+            crate::notification_delivery::publish_in(
+                &mut tx,
+                crate::notification_delivery::Notice {
+                    task_id: Some(self.id),
+                    title: "Eine Dienstanfrage wartet auf deine Freigabe",
+                    body: "Prüfe die angefragte Aktion. Erst deine ausdrückliche Bestätigung erlaubt die Ausführung.",
+                    kind: "decision",
+                    key: &format!("task-approval:{}", self.id),
+                    origin,
+                    attention: true,
+                    proactive: false,
+                    visible: jiff::Timestamp::now(),
+                },
+                &prefs,
+                &self.owner,
+            )
+            .await
+            .map_err(hidden)?;
+            crate::drive_edit::event(&mut tx, &self.owner, "task.changed", json!({"id":self.id}))
+                .await
+                .map_err(hidden)?;
+        }
+        tx.commit().await?;
+        Ok(())
     }
 
     /// Follow-ups of a published answer; their failures never change the task.
@@ -836,7 +912,6 @@ async fn stored(db: &Database, id: Uuid) -> Result<Option<Value>, ApiError> {
 
 /// The kinds this body owns today. Everything else stays with the bridged body unchanged.
 fn native(task: &Value) -> bool {
-    let empty = |value: &Value| value.as_array().is_some_and(Vec::is_empty);
     matches!(
         task["kind"].as_str(),
         Some(
@@ -853,7 +928,6 @@ fn native(task: &Value) -> bool {
         && (task["routine_id"].is_null()
             || task["project_run"] == false && task["routine_plan"] == false)
         && matches!(&task["watch_snapshot"], Value::Null) | (task["watch_snapshot"] == json!({}))
-        && empty(&task["service_refs"])
         && task["media_file"].is_null()
         && task["coding"] == false
         // A stored routine run keeps the bridged body; reruns and automation steps are fenced
@@ -983,6 +1057,7 @@ pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<
         bound: AtomicBool::new(false),
         phone: Mutex::default(),
         evaluation: Mutex::default(),
+        waiting: AtomicBool::new(false),
     });
     let ran = async {
         body.check().await?;
@@ -999,6 +1074,10 @@ pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<
         .map_err(hidden)?;
         tx.commit().await?;
         let result = body.result().await?;
+        if body.waiting.load(Ordering::Acquire) {
+            body.wait().await?;
+            return Ok(false);
+        }
         body.complete(&result).await
     }
     .await;
