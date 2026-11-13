@@ -138,18 +138,10 @@ impl Write {
             override_present: fields.contains_key("ai_override"),
         })
     }
-    fn fingerprint(&self, id: Option<Uuid>, legacy: Option<Uuid>) -> String {
-        let mut payload = self.payload.clone();
-        if let Some(legacy) = legacy {
-            payload
-                .as_object_mut()
-                .expect("normalized payload")
-                .remove("data_owner");
-            payload["workspace_id"] = json!(legacy);
-        }
+    fn fingerprint(&self, id: Option<Uuid>) -> String {
         crate::file_upload::python_digest(&crate::file_upload::python_json(&json!([
             id.map(|v| v.to_string()).unwrap_or("None".into()),
-            payload
+            self.payload
         ])))
     }
 }
@@ -157,7 +149,6 @@ async fn receipt(
     tx: &mut RequestTransaction,
     body: &Write,
     id: Option<Uuid>,
-    owner: &Owner,
 ) -> Result<Option<Value>, ApiError> {
     let Some(operation) = body.operation else {
         return Ok(None);
@@ -166,27 +157,21 @@ async fn receipt(
         .bind(format!("note-receipts:{}", tx.session.id))
         .execute(tx.connection())
         .await?;
-    let record=sqlx::query("SELECT fingerprint,document_id,legacy_create_owner,(legacy_create_data_owner).user_id AS owner,(legacy_create_data_owner).project_id AS project FROM note_receipts WHERE operation_id=$1").bind(operation).fetch_optional(tx.connection()).await?;
+    let record =
+        sqlx::query("SELECT fingerprint,document_id FROM note_receipts WHERE operation_id=$1")
+            .bind(operation)
+            .fetch_optional(tx.connection())
+            .await?;
     if let Some(record) = record {
         let fingerprint: String = record.try_get("fingerprint")?;
-        let legacy: Option<Uuid> = record.try_get("legacy_create_owner")?;
-        let original: Option<Uuid> = record.try_get("owner")?;
-        let project: Option<Uuid> = record.try_get("project")?;
-        let legacy = if id.is_none() && original == Some(owner.0) && project == owner.1 {
-            legacy
-        } else {
-            None
-        };
-        if fingerprint != body.fingerprint(id, None)
-            && !legacy.is_some_and(|v| fingerprint == body.fingerprint(id, Some(v)))
-        {
+        if fingerprint != body.fingerprint(id) {
             return Err(ApiError(
                 StatusCode::CONFLICT,
                 "Diese Übertragungskennung wurde bereits anders verwendet.",
             ));
         }
-        let row:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(d)||jsonb_build_object('can_write',lumen_data_role(data_owner) IN ('manager','editor')) FROM documents d WHERE id=$1 AND ($2::text IS NULL OR data_owner=$2::text::lumen_data_owner)")
-            .bind(record.try_get::<Uuid,_>("document_id")?).bind(legacy.map(|_|owner.sql())).fetch_optional(tx.connection()).await?;
+        let row:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(d)||jsonb_build_object('can_write',lumen_data_role(data_owner) IN ('manager','editor')) FROM documents d WHERE id=$1")
+            .bind(record.try_get::<Uuid,_>("document_id")?).fetch_optional(tx.connection()).await?;
         return row.map(|v| v.0).map(Some).ok_or(ApiError(
             StatusCode::FORBIDDEN,
             "Die Freigabe dieses Eintrags wurde entzogen.",
@@ -212,7 +197,7 @@ async fn finish(
     if let Some(operation) = body.operation {
         let actor = tx.session.id;
         sqlx::query("INSERT INTO note_receipts(user_id,operation_id,fingerprint,document_id) VALUES($1,$2,$3,$4)")
-            .bind(actor).bind(operation).bind(body.fingerprint(id,None)).bind(Uuid::parse_str(row["id"].as_str().ok_or_else(invalid)?).map_err(|_|invalid())?).execute(tx.connection()).await?;
+            .bind(actor).bind(operation).bind(body.fingerprint(id)).bind(Uuid::parse_str(row["id"].as_str().ok_or_else(invalid)?).map_err(|_|invalid())?).execute(tx.connection()).await?;
     }
     Ok(())
 }
@@ -357,7 +342,7 @@ pub(crate) async fn create_in(
     let owner = Owner(tx.session.id, None);
     body.payload["data_owner"] = json!([owner.0, owner.1]);
     memory_size(&kind, &body.payload)?;
-    if let Some(row) = receipt(tx, &body, None, &owner).await? {
+    if let Some(row) = receipt(tx, &body, None).await? {
         return Ok((row, false));
     }
     lock(tx, &owner).await?;
@@ -404,7 +389,7 @@ pub(crate) async fn edit(
         .await?;
     let (owner, old) = row(&mut tx, id, true).await?;
     memory_size(old["kind"].as_str().unwrap_or(""), &body.payload)?;
-    if let Some(row) = receipt(&mut tx, &body, Some(id), &owner).await? {
+    if let Some(row) = receipt(&mut tx, &body, Some(id)).await? {
         tx.commit().await?;
         return response(&db, &headers, &Method::PATCH, area, row, slot).await;
     }

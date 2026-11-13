@@ -67,7 +67,7 @@ struct Submission<'a> {
     prompt: Option<&'a str>,
 }
 
-fn fingerprint(request: &Submission<'_>, legacy: Option<Uuid>) -> String {
+fn fingerprint(request: &Submission<'_>) -> String {
     let Submission {
         job,
         owner,
@@ -94,12 +94,6 @@ fn fingerprint(request: &Submission<'_>, legacy: Option<Uuid>) -> String {
     if background {
         body["photo_background"] = json!(true);
     }
-    if let Some(id) = legacy {
-        // Approved immutable historical receipt preimages retain their original field name.
-        let object = body.as_object_mut().expect("constructed object");
-        object.remove("data_owner");
-        object.insert("workspace_id".into(), json!(id));
-    }
     file_upload::python_digest(&file_upload::python_json(&body))
 }
 
@@ -107,19 +101,20 @@ async fn replay(
     tx: &mut RequestTransaction,
     request: &Submission<'_>,
 ) -> Result<Option<Uuid>, ApiError> {
-    let Submission { owner, key, .. } = *request;
+    let Submission { key, .. } = *request;
     let actor = tx.session.id;
-    let row=sqlx::query("SELECT id,request_hash,legacy_receipt_owner,(data_owner).user_id AS owner,(data_owner).project_id AS project FROM tasks WHERE actor_id=$1 AND idempotency_key=$2")
-        .bind(actor).bind(key).fetch_optional(tx.connection()).await?;
+    let row =
+        sqlx::query("SELECT id,request_hash FROM tasks WHERE actor_id=$1 AND idempotency_key=$2")
+            .bind(actor)
+            .bind(key)
+            .fetch_optional(tx.connection())
+            .await?;
     let Some(row) = row else {
         return Ok(None);
     };
     let hash: String = row.try_get("request_hash")?;
-    if hash != fingerprint(request, None) {
-        let legacy: Option<Uuid> = row.try_get("legacy_receipt_owner")?;
-        if Owner::row(&row)? != *owner || legacy.is_none() || hash != fingerprint(request, legacy) {
-            return Err(CONFLICT);
-        }
+    if hash != fingerprint(request) {
+        return Err(CONFLICT);
     }
     Ok(Some(row.try_get("id")?))
 }
@@ -272,7 +267,7 @@ async fn submit(tx: &mut RequestTransaction, request: Submission<'_>) -> Result<
     let id = Uuid::new_v4();
     let title = prompt.chars().take(100).collect::<String>();
     let device = task_read::device(tx);
-    let hash = fingerprint(&request, None);
+    let hash = fingerprint(&request);
     let created:Option<Uuid>=sqlx::query_scalar("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,target,context_ids,idempotency_key,request_hash,parent_id,conversation_id,attachments,service_refs,media_file,speech_language,model,persona_choice,tools_enabled,tool_device_id,photo_import_id,photo_recipe,photo_background,dismissed) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,$10,'server','[]',$6,$7,NULL,$1,'[]','[]',$8,'auto',NULL,'',false,$9,$13,$12,$11,$11) ON CONFLICT(actor_id,idempotency_key) DO NOTHING RETURNING id")
         .bind(id).bind(owner.sql()).bind(actor).bind(title).bind(&prompt).bind(key).bind(hash).bind((job!=PhotoJob::Import).then_some(photo)).bind(device).bind(job.kind()).bind(background).bind(recipe.map(SqlJson)).bind((job==PhotoJob::Import).then_some(photo)).fetch_optional(tx.connection()).await?;
     if created.is_none() {
@@ -797,7 +792,7 @@ mod tests {
             prompt: None,
         };
         assert_eq!(
-            fingerprint(&request, None),
+            fingerprint(&request),
             "20a0d117fa0823304db8a50552ee61681eceee2082a498c8347ac9613ff06376"
         );
         let project = Owner(owner.0, Some(Uuid::from_u128(4)));
@@ -806,12 +801,8 @@ mod tests {
             ..request
         };
         assert_eq!(
-            fingerprint(&project_request, None),
+            fingerprint(&project_request),
             "aa5dbdba9e0d79121efd39088d1bdd4edac9dbb9b9692f97a1338add52ed0d60"
-        );
-        assert_eq!(
-            fingerprint(&project_request, Some(Uuid::from_u128(5))),
-            "804317d2ed9405a4a6865a0f253ace1c00f479154bc3a1ca7fbbaa4dd3c12798"
         );
     }
 }

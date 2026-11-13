@@ -270,7 +270,7 @@ pub(crate) async fn enqueue(
         .execute(tx.connection())
         .await
         .map_err(|e| task_read::policy(e, task_read::DENIED))?;
-    let mut request = json!({"prompt":prompt,"kind":"text_transform","target":"server","context_ids":[],"idempotency_key":key,"data_owner":[actor,null]});
+    let request = json!({"prompt":prompt,"kind":"text_transform","target":"server","context_ids":[],"idempotency_key":key,"data_owner":[actor,null]});
     let fingerprint = file_upload::python_digest(&file_upload::python_json(&request));
     let replay: Option<SqlJson<Value>> = sqlx::query_scalar(
         "SELECT to_jsonb(t) FROM tasks t WHERE actor_id=$1 AND idempotency_key=$2",
@@ -280,20 +280,7 @@ pub(crate) async fn enqueue(
     .fetch_optional(tx.connection())
     .await?;
     if let Some(SqlJson(old)) = replay {
-        let mut matches = old["request_hash"] == fingerprint;
-        if !matches
-            && !old["legacy_receipt_owner"].is_null()
-            && old["data_owner"] == json!({"user_id":actor,"project_id":null})
-        {
-            request
-                .as_object_mut()
-                .ok_or_else(invalid)?
-                .remove("data_owner");
-            request["workspace_id"] = old["legacy_receipt_owner"].clone();
-            matches = old["request_hash"]
-                == file_upload::python_digest(&file_upload::python_json(&request));
-        }
-        if !matches {
+        if old["request_hash"] != fingerprint {
             return Err(ApiError(
                 StatusCode::CONFLICT,
                 "Auftrags-ID wurde bereits anders verwendet.",

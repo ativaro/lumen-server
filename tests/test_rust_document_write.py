@@ -1,5 +1,7 @@
 """Browser document writes preserve CAS, durable replay, paths, and live authority."""
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import json
 from threading import Barrier
 from uuid import uuid4
 import pytest
@@ -102,22 +104,26 @@ def test_native_document_delete_forgets_memory_and_preserves_notes(rust_server):
     assert digests=={memory_fingerprint(original['title']),memory_fingerprint(original['body']),memory_fingerprint(evidence)}
 
 
-def test_native_document_historical_receipt_preimage_is_preserved(rust_server):
+def test_native_document_rejects_receipt_preimage_from_before_cutover(rust_server):
     owner,user=account()
     body={'operation_id':str(uuid4()),'title':'Historical 🙂','body':'Unchanged content'}
     saved=owner.post('/api/documents',json=body).json()
-    legacy=uuid4()
-    expected=fingerprint(Document(**body,data_owner=user['data_owner']),None,legacy_owner=legacy)
     with connection() as db:
-        db.execute('ALTER TABLE note_receipts DISABLE TRIGGER keep_note_receipt_owner')
-        try:
-            db.execute('UPDATE note_receipts SET fingerprint=%s,legacy_create_owner=%s,legacy_create_data_owner=%s WHERE operation_id=%s',(expected,legacy,user['data_owner'],body['operation_id']))
-        finally:
-            db.execute('ALTER TABLE note_receipts ENABLE TRIGGER keep_note_receipt_owner')
+        stored=db.execute('SELECT fingerprint FROM note_receipts WHERE operation_id=%s',(body['operation_id'],)).fetchone()
+    assert stored['fingerprint']==fingerprint(Document(**body,data_owner=user['data_owner']),None)
+    # The pre-cutover preimage named the old owner; replaying it is no longer recognized.
+    payload=Document(**body,data_owner=user['data_owner']).model_dump(mode='json',exclude={'operation_id'})
+    payload.pop('data_owner')
+    payload['workspace_id']=str(uuid4())
+    expected=hashlib.sha256(json.dumps(['None',payload],sort_keys=True).encode()).hexdigest()
+    with connection() as db:
+        db.execute('UPDATE note_receipts SET fingerprint=%s WHERE operation_id=%s',(expected,body['operation_id']))
     response=rust_server.post('/api/documents',headers=auth(owner),json=body)
-    assert response.status_code==200,response.text
-    assert response.json()==saved
+    assert response.status_code==409,response.text
+    assert response.json()=={'detail':'Diese Übertragungskennung wurde bereits anders verwendet.'}
+    assert owner.post('/api/documents',json=body).json()==response.json()
     with connection() as db:
+        assert db.execute('SELECT count(*) n FROM documents WHERE id=%s',(saved['id'],)).fetchone()['n']==1
         assert db.execute('SELECT fingerprint FROM note_receipts WHERE operation_id=%s',(body['operation_id'],)).fetchone()['fingerprint']==expected
 
 

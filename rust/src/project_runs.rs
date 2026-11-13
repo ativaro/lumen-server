@@ -725,19 +725,7 @@ pub(crate) async fn queue(
     .fetch_optional(tx.connection())
     .await?;
     let task = if let Some(value) = existing {
-        let mut valid = value.0["request_hash"] == hash;
-        if !valid
-            && !value.0["legacy_receipt_owner"].is_null()
-            && value.0["data_owner"] == json!({"user_id":owner.0,"project_id":null})
-        {
-            request
-                .as_object_mut()
-                .ok_or_else(invalid)?
-                .remove("data_owner");
-            request["workspace_id"] = value.0["legacy_receipt_owner"].clone();
-            valid = value.0["request_hash"] == python_digest(&python_json(&request));
-        }
-        if !valid {
+        if value.0["request_hash"] != hash {
             return Err(CONFLICT);
         }
         let task = value.0["id"]

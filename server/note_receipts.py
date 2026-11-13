@@ -4,11 +4,8 @@ import json
 from fastapi import HTTPException
 
 
-def fingerprint(body, identity, *, legacy_owner=None):
+def fingerprint(body, identity):
     payload = body.model_dump(mode='json', exclude={'operation_id'})
-    if legacy_owner is not None:
-        payload.pop('data_owner')
-        payload['workspace_id'] = str(legacy_owner)
     return hashlib.sha256(json.dumps([str(identity), payload], sort_keys=True).encode()).hexdigest()
 
 
@@ -19,15 +16,10 @@ def begin(db, user, body, identity=None):
     db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))', ('note-receipts:'+str(user['id']),))
     receipt = db.execute('SELECT * FROM note_receipts WHERE user_id=%s AND operation_id=%s', (user['id'], body.operation_id)).fetchone()
     if receipt:
-        expected = fingerprint(body, identity)
-        legacy = (identity is None and receipt.get('legacy_create_owner') is not None
-                  and getattr(body, 'data_owner', None) == receipt.get('legacy_create_data_owner'))
-        if receipt['fingerprint'] != expected and legacy:
-            expected = fingerprint(body, identity, legacy_owner=receipt['legacy_create_owner'])
-        if receipt['fingerprint'] != expected:
+        if receipt['fingerprint'] != fingerprint(body, identity):
             raise HTTPException(409, 'Diese Übertragungskennung wurde bereits anders verwendet.')
         row = db.execute('SELECT * FROM documents WHERE id=%s', (receipt['document_id'],)).fetchone()
-        if not row or (legacy and row['data_owner'] != receipt['legacy_create_data_owner']):
+        if not row:
             raise HTTPException(403, 'Die Freigabe dieses Eintrags wurde entzogen.')
         return row
     if db.execute('SELECT count(*) n FROM note_receipts').fetchone()['n'] >= 50000:
