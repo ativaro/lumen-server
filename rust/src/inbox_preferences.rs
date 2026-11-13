@@ -238,6 +238,11 @@ pub(crate) async fn read(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = begin(&db, &headers, &Method::GET).await?;
+    let value = read_in(&mut tx).await?;
+    tx.commit().await?;
+    Ok(Json(value))
+}
+pub(crate) async fn read_in(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
     let row: Option<(i32, SqlJson<Value>)> =
         sqlx::query_as("SELECT revision,payload FROM inbox_preferences WHERE owner_id=lumen_uid()")
             .fetch_optional(tx.connection())
@@ -248,8 +253,7 @@ pub(crate) async fn read(
     } else {
         Preferences::default()
     };
-    tx.commit().await?;
-    Ok(Json(value.json()?))
+    value.json()
 }
 
 pub(crate) async fn calendar_read(

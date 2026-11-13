@@ -218,6 +218,21 @@ pub(crate) async fn execute_with(
         };
         return result.map(|value| (value, limit));
     }
+    if matches!(
+        call.name.as_str(),
+        "lumen_inbox_accounts"
+            | "lumen_inbox_folders"
+            | "lumen_inbox_labels"
+            | "lumen_inbox_organized"
+            | "lumen_inbox_search"
+            | "lumen_inbox_thread"
+            | "lumen_inbox_attachment_read"
+    ) || call.name == "lumen_inbox_read" && call.arguments["area"] != "tasks"
+    {
+        return crate::inbox_tools::execute(database, call, input)
+            .await
+            .map(|value| (value, limit));
+    }
     if call.name == "lumen_inbox_read" {
         return crate::inbox_task_tool::source(database, call, input)
             .await

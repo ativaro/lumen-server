@@ -76,6 +76,13 @@ impl Database {
                     | "lumen_web_read"
                     | "lumen_weather_places"
                     | "lumen_weather_forecast"
+                    | "lumen_inbox_accounts"
+                    | "lumen_inbox_folders"
+                    | "lumen_inbox_labels"
+                    | "lumen_inbox_organized"
+                    | "lumen_inbox_search"
+                    | "lumen_inbox_thread"
+                    | "lumen_inbox_attachment_read"
                     | "lumen_system_status"
                     | "lumen_app_diagnose"
                     | "lumen_devices_list"
@@ -164,6 +171,13 @@ impl Database {
                     | "lumen_notification_remind"
                     | "lumen_inbox_calendars"
                     | "lumen_inbox_read"
+                    | "lumen_inbox_accounts"
+                    | "lumen_inbox_folders"
+                    | "lumen_inbox_labels"
+                    | "lumen_inbox_organized"
+                    | "lumen_inbox_search"
+                    | "lumen_inbox_thread"
+                    | "lumen_inbox_attachment_read"
                     | "lumen_inbox_contacts"
                     | "lumen_inbox_recipients"
                     | "lumen_inbox_contact_save"
@@ -457,6 +471,13 @@ impl ToolCall {
 fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static str]), ApiError> {
     Ok(match tool {
         "lumen_service_catalogue" | "lumen_service_call" => ("services", true, &["services"]),
+        "lumen_inbox_accounts"
+        | "lumen_inbox_folders"
+        | "lumen_inbox_labels"
+        | "lumen_inbox_organized"
+        | "lumen_inbox_search"
+        | "lumen_inbox_thread"
+        | "lumen_inbox_attachment_read" => ("inbox", true, &["inbox"]),
         "lumen_app_diagnose" => ("tasks", true, &["tasks"]),
         "lumen_system_status" => ("tasks", false, &[]),
         "lumen_backups_status" => ("backup", true, &[]),

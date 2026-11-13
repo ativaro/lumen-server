@@ -288,7 +288,12 @@ pub(crate) async fn detail(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = begin(&db, &headers, &Method::GET).await?;
-    let value = crate::code_library::entry(&mut tx, id).await?;
+    let value = detail_in(&mut tx, id).await?;
+    tx.commit().await?;
+    Ok(Json(value))
+}
+pub(crate) async fn detail_in(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
+    let value = crate::code_library::entry(tx, id).await?;
     let flow = value["definition"]["flow"]
         .as_str()
         .and_then(|s| serde_json::from_str::<Value>(s).ok());
@@ -298,6 +303,5 @@ pub(crate) async fn detail(
             "Diese Automation ist keine Inbox-Regel.",
         ));
     }
-    tx.commit().await?;
-    Ok(Json(value))
+    Ok(value)
 }

@@ -322,5 +322,6 @@ mod devices_registry;
 // devices2
 mod device_actions;
 mod device_management;
+mod inbox_tools;
 mod ops_tools;
-mod web_tools; // r24: public web reader, search and weather tools // r24: host, app, device and backup tools of the assistant
+mod web_tools; // r24: public web reader, search and weather tools // r24: host, app, device and backup tools of the assistant // r24: Inbox read tools of the assistant

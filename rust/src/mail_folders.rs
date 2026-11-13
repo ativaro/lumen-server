@@ -132,6 +132,8 @@ pub(crate) enum Principal<'a> {
     Project(&'a HeaderMap, Uuid),
     Personal(&'a HeaderMap),
     Observation(Uuid, Option<Uuid>),
+    /// A task-bound or paired tool call; every transaction proves its receipt and grant again.
+    Tool(&'a [u8]),
 }
 impl Principal<'_> {
     pub(crate) async fn begin(&self, db: &Database) -> Result<RequestTransaction, ApiError> {
@@ -174,6 +176,12 @@ impl Principal<'_> {
             Self::Personal(headers) => {
                 let tx = crate::project_watch::personal_session(db, headers, &Method::GET).await?;
                 Ok(tx)
+            }
+            Self::Tool(proof) => {
+                let (mut call, _) = crate::tool::authorize(db, proof).await?;
+                // Boxed: the workflow fence may itself read mail for a saved Code step.
+                Box::pin(call.workflow(db)).await?;
+                Ok(call.request)
             }
             Self::Observation(actor, project) => {
                 let mut tx = db.mcp_actor(*actor).await?;

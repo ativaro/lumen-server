@@ -66,7 +66,10 @@ def execute(task, name, arguments, call_id):
         invocation = dict(task=str(task["id"]), call=str(call_id), generation=task["generation"])
         if mode == "document-read":
             invocation["attachment"] = next((ref for ref in task.get("attachments", []) if ref["kind"] == "file" and str(ref["id"]) == arguments["id"]), None)
-        if mode not in ("document-read", "pdf-export", "text-transform", "note-create", "inbox-draft") and name not in ("lumen_inbox_task_create", "lumen_inbox_read"):
+        if mode not in ("document-read", "pdf-export", "text-transform", "note-create", "inbox-draft") and name not in (
+                "lumen_inbox_task_create", "lumen_inbox_read", "lumen_inbox_folders", "lumen_inbox_search",
+                "lumen_inbox_attachment_read", "lumen_web_search", "lumen_web_read", "lumen_weather_places",
+                "lumen_weather_forecast"):
             return _run(name, invocation, mode=mode)
     # Source reads release task locks during I/O so cancellation can commit.
     result = _run(name, invocation, mode=mode)
@@ -289,7 +292,7 @@ def _run(name, invocation, *, mode="tool"):
         env["LUMEN_ORIGIN"] = origin()
     if mode in ("photo-publish", "photo-import", "document-read", "pdf-export", "text-transform", "compose-pdf", "note-create", "inbox-draft"):
         invocation = {**invocation, "parent": os.getpid()}
-    if mode in ("document-read", "pdf-export", "compose-pdf"):
+    if mode in ("document-read", "pdf-export", "compose-pdf") or name == "lumen_inbox_attachment_read":
         env.update(LUMEN_READER_PYTHON=os.getenv("LUMEN_READER_PYTHON", sys.executable if mode in ("pdf-export", "compose-pdf") else str(Path(sys.prefix)/"bin/python")),
                    LUMEN_READER_WORKER=os.getenv("LUMEN_READER_WORKER", str(Path(__file__).with_name("resource_portion_worker.py").resolve())))
     if mode == "photo-import":

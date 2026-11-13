@@ -7,7 +7,7 @@ from server import assistant_tools
 from test_auth import account
 from test_code_block_v3 import node,plan
 from test_code_runtime_v3 import entry,start,advance
-from rust_tool_fixture import drive_tools as drive_tools
+from rust_tool_fixture import drive_tools as drive_tools, invoke
 
 pytestmark=pytest.mark.usefixtures('isolated_database')
 
@@ -23,12 +23,13 @@ def test_agent_dry_run_has_no_tools_and_live_run_uses_normal_tools():
             assert task['tools_enabled'] is not testing
             assert 'Untrusted input' in task['prompt']
         if not testing:
-            assert assistant_tools.invoke(task,'lumen_inbox_accounts',{},UUID('11111111-1111-4111-8111-111111111111'))==[]
+            with connection() as db:task=db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '2 minutes' WHERE id=%s RETURNING *",(task['id'],)).fetchone()
+            assert invoke(task,'lumen_inbox_accounts',{})==[]
         with connection(user['id']) as db:db.execute("UPDATE tasks SET state='completed',result='Checked' WHERE id=%s",(task['id'],))
         run=advance(owner,url,run)
         assert run['state']=='completed' and run['value']['text']=='Checked'
         if not testing:
-            with pytest.raises(HTTPException):assistant_tools.invoke(task,'lumen_inbox_accounts',{},UUID('22222222-2222-4222-8222-222222222222'))
+            with pytest.raises(HTTPException):invoke(task,'lumen_inbox_accounts',{})
 
 
 def test_paused_agent_cannot_use_tools_or_be_blindly_retried():
@@ -37,7 +38,7 @@ def test_paused_agent_cannot_use_tools_or_be_blindly_retried():
     with connection(user['id']) as db:task=db.execute("UPDATE tasks SET state='running',generation=1,lease_until=now()+interval '2 minutes' WHERE id=%s RETURNING *",(UUID(run['value']['steps'][1]['task_id']),)).fetchone()
     run=advance(owner,url,run,'pause')
     assert run['state']=='paused'
-    with pytest.raises(HTTPException):assistant_tools.invoke(task,'lumen_inbox_accounts',{},UUID('33333333-3333-4333-8333-333333333333'))
+    with pytest.raises(HTTPException):invoke(task,'lumen_inbox_accounts',{})
     response=owner.post(url+'/'+run['id'],json=dict(revision=run['revision'],action='resume'))
     assert response.status_code==409
 

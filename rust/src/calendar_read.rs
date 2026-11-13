@@ -45,7 +45,7 @@ fn detail_window(day: Date) -> Result<(Date, Date), ApiError> {
     Ok((start, end))
 }
 
-async fn detail_value(
+pub(crate) async fn detail_value(
     db: &Database,
     tx: &mut RequestTransaction,
     calendar: Uuid,

@@ -89,6 +89,21 @@ pub(crate) struct ChatScope {
     occurrence: Option<String>,
 }
 impl ChatScope {
+    /// The view a tool call names; the same areas and bounds as the chat's own scope.
+    pub(crate) fn of(
+        area: String,
+        resource: Option<Uuid>,
+        calendar: Option<Uuid>,
+        occurrence: Option<String>,
+    ) -> Result<Self, ApiError> {
+        Self {
+            area,
+            resource,
+            calendar,
+            occurrence,
+        }
+        .checked()
+    }
     fn checked(self) -> Result<Self, ApiError> {
         if !AREAS.contains(&self.area.as_str())
             || self
@@ -159,28 +174,52 @@ fn pick(value: &Value, keys: &[&str]) -> Value {
             .collect(),
     )
 }
-fn path(value: String) -> Result<Uri, ApiError> {
-    value.parse().map_err(|_| invalid())
+
+/// Who reads an Inbox view: the signed-in session of the Inbox chat, or a tool call that
+/// proves its receipt and device grant again in every transaction.
+#[derive(Clone, Copy)]
+pub(crate) enum Who<'a> {
+    Session(&'a HeaderMap),
+    Tool(&'a [u8]),
+}
+impl Who<'_> {
+    async fn begin(&self, db: &Database) -> Result<RequestTransaction, ApiError> {
+        match self {
+            Self::Session(headers) => Ok(db
+                .begin(headers, &Method::GET, crate::access::Scope::Area("inbox"))
+                .await?),
+            Self::Tool(proof) => crate::mail_folders::Principal::Tool(proof).begin(db).await,
+        }
+    }
+    fn mail(&self) -> crate::mail_folders::Principal<'_> {
+        match self {
+            Self::Session(headers) => crate::mail_folders::Principal::Inbox(headers),
+            Self::Tool(proof) => crate::mail_folders::Principal::Tool(proof),
+        }
+    }
 }
 
 /// Title and copied content of the opened Inbox view; `metadata` only proves it is still readable.
-async fn source(
+pub(crate) async fn source(
     db: &Database,
-    headers: &HeaderMap,
+    who: Who<'_>,
     scope: &ChatScope,
     metadata: bool,
 ) -> Result<(String, Value), ApiError> {
-    let state = || State(db.clone());
-    let h = || headers.clone();
+    use crate::inbox_metadata::lock;
     let mut title = label(&scope.area).to_owned();
     let mut value = json!({"area":scope.area});
     let text = |v: &Value, key: &str| v[key].as_str().unwrap_or("").to_owned();
+    let mut tx = who.begin(db).await?;
     match (scope.area.as_str(), scope.resource) {
         ("mail", Some(id)) => {
             if metadata {
-                let _ = crate::inbox_messages::read_reference(state(), Path(id), h()).await?;
+                crate::inbox_messages::metadata(
+                    crate::inbox_messages::reference(&mut tx, id, false).await?,
+                )?;
+                tx.commit().await?;
             } else {
-                let Json(mail) = crate::inbox_messages::read(state(), Path(id), h()).await?;
+                let mail = crate::inbox_messages::read_as(db, who.mail(), tx, id).await?;
                 if !text(&mail, "subject").is_empty() {
                     title = text(&mail, "subject");
                 }
@@ -198,6 +237,7 @@ async fn source(
                     ],
                 );
             }
+            return Ok((title, value));
         }
         ("drafts", None) => {
             return Err(ApiError(
@@ -206,7 +246,9 @@ async fn source(
             ));
         }
         ("drafts", Some(id)) => {
-            let Json(draft) = crate::inbox_drafts::read(state(), Path(id), h()).await?;
+            lock(&mut tx).await?;
+            let row = crate::inbox_drafts::record(&mut tx, id, false).await?;
+            let draft = crate::inbox_drafts::public(row, true)?;
             if !text(&draft, "subject").is_empty() {
                 title = text(&draft, "subject");
             }
@@ -232,75 +274,69 @@ async fn source(
             }
         }
         ("tasks", Some(id)) => {
-            let Json(task) = crate::inbox_tasks::read(state(), Path(id), h()).await?;
-            title = text(&task, "title");
-            value = task;
+            lock(&mut tx).await?;
+            value = crate::inbox_tasks::metadata(crate::inbox_tasks::row(&mut tx, id).await?);
+            title = text(&value, "title");
             if !metadata {
-                let Json(content) = crate::inbox_tasks::content(state(), Path(id), h()).await?;
-                if let (Some(target), Some(extra)) = (value.as_object_mut(), content.as_object()) {
-                    target.extend(extra.clone());
-                }
+                // The body is read without a transaction; the reader is proven again afterwards.
+                let (current, location) = crate::inbox_tasks::body_snapshot(&mut tx, id).await?;
+                tx.commit().await?;
+                let body = crate::inbox_tasks::read_body(&current, location).await?;
+                who.begin(db).await?.commit().await?;
+                value["body"] = json!(body);
+                return Ok((title, value));
             }
         }
         ("tasks", None) if !metadata => {
-            value = crate::inbox_metadata::tasks(state(), Query(Default::default()), h())
-                .await?
-                .0;
+            value = crate::inbox_metadata::task_values(&mut tx, Default::default()).await?;
         }
         ("calendar", Some(id)) => {
             let calendar = scope.calendar.ok_or(ApiError(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "Kalender zum Termin auswählen.",
             ))?;
-            let query = scope.occurrence.as_ref().map_or(String::new(), |v| {
-                form_urlencoded::Serializer::new(String::new())
-                    .append_pair("occurrence", v)
-                    .finish()
-            });
-            let uri = path(format!("/api/calendar/view/{calendar}/events/{id}?{query}"))?;
-            let Query(detail) = Query::try_from_uri(&uri).map_err(|_| invalid())?;
-            value = crate::calendar_read::detail(state(), Path((calendar, id)), Query(detail), h())
-                .await?
-                .0;
+            value = crate::calendar_read::detail_value(
+                db,
+                &mut tx,
+                calendar,
+                id,
+                scope.occurrence.as_deref(),
+            )
+            .await?;
             title = text(&value, "title");
         }
         ("calendar", None) if !metadata => {
-            value = crate::calendar_shared::overview(state(), Query(Default::default()), h())
-                .await?
-                .0;
+            value = json!(crate::calendar_shared::overview_in(&mut tx, false).await?);
         }
-        ("rules", Some(id)) => {
-            value = crate::inbox_rules::detail(state(), Path(id), h()).await?.0;
-            title = text(&value, "title");
-        }
-        ("rules", None) if !metadata => {
-            value = crate::inbox_rules::list(state(), Query(Default::default()), h())
-                .await?
-                .0;
+        ("rules", resource) if resource.is_some() || !metadata => {
+            lock(&mut tx).await?;
+            crate::code_library::authority(&mut tx).await?;
+            if let Some(id) = resource {
+                value = crate::inbox_rules::detail_in(&mut tx, id).await?;
+                title = text(&value, "title");
+            } else {
+                value = crate::code_library::inbox_list(&mut tx, 0, false).await?;
+            }
         }
         ("contacts", Some(id)) => {
-            value = crate::inbox_contacts::read(state(), Path(id), h())
-                .await
-                .map_err(|e| {
-                    if e.0 == StatusCode::NOT_FOUND {
-                        ApiError(
-                            StatusCode::NOT_FOUND,
-                            "Dieser Inbox-Inhalt ist nicht mehr verfügbar.",
-                        )
-                    } else {
-                        e
-                    }
-                })?
-                .0;
+            lock(&mut tx).await?;
+            let row = crate::inbox_contacts::row(&mut tx, id)
+                .await?
+                .ok_or(ApiError(
+                    StatusCode::NOT_FOUND,
+                    "Dieser Inbox-Inhalt ist nicht mehr verfügbar.",
+                ))?;
+            value = crate::inbox_contacts::record(row)?;
             title = text(&value, "name");
         }
         ("contacts", None) if !metadata => {
-            value = crate::inbox_contacts::list(state(), Query(Default::default()), h())
-                .await?
-                .0;
+            lock(&mut tx).await?;
+            value =
+                crate::inbox_contacts::list_in(&mut tx, String::new(), None, false, false).await?;
         }
         ("preferences", _) if !metadata => {
-            let settings = crate::inbox_preferences::read(state(), h()).await?.0;
+            lock(&mut tx).await?;
+            let settings = crate::inbox_preferences::read_in(&mut tx).await?;
             let help = FIELD_HELP
                 .iter()
                 .map(|(k, v)| ((*k).to_owned(), json!(v)))
@@ -308,29 +344,27 @@ async fn source(
             value = json!({"settings":settings,"field_help":help});
         }
         ("accounts", Some(id)) => {
-            let Json(rows) = crate::inbox_metadata::accounts(state(), h()).await?;
+            let rows = crate::inbox_metadata::account_values(&mut tx).await?;
             let row = rows
-                .as_array()
-                .and_then(|rows| rows.iter().find(|r| r["id"] == json!(id)))
+                .iter()
+                .find(|r| r["id"] == json!(id))
                 .ok_or(ApiError(StatusCode::NOT_FOUND, "Mailkonto nicht gefunden."))?;
             title = text(row, "title");
             value = pick(row, &["id", "title", "address", "checked_at"]);
         }
-        ("preferences", _) => {}
+        ("preferences", _) | ("rules", _) => {}
         _ if !metadata => {
             // Account secrets and provider credentials never enter the model context.
-            let Json(rows) = crate::inbox_metadata::accounts(state(), h()).await?;
+            let rows = crate::inbox_metadata::account_values(&mut tx).await?;
             value = json!(
-                rows.as_array()
-                    .map(|rows| rows
-                        .iter()
-                        .map(|r| pick(r, &["id", "title", "address", "last_error"]))
-                        .collect::<Vec<_>>())
-                    .unwrap_or_default()
+                rows.iter()
+                    .map(|r| pick(r, &["id", "title", "address", "last_error"]))
+                    .collect::<Vec<_>>()
             );
         }
         _ => {}
     }
+    tx.commit().await?;
     Ok((title, value))
 }
 
@@ -386,7 +420,7 @@ pub(crate) async fn latest(
     let mut tx = reader(&db, &headers, &Method::GET).await?;
     let Query(scope) = Query::<ChatScope>::try_from_uri(&uri).map_err(|_| invalid())?;
     let scope = scope.checked()?;
-    source(&db, &headers, &scope, true).await?;
+    source(&db, Who::Session(&headers), &scope, true).await?;
     let found:Option<Uuid>=sqlx::query_scalar("SELECT id FROM tasks WHERE actor_id=lumen_uid() AND NOT dismissed AND attachments @> $1 AND EXISTS(SELECT 1 FROM jsonb_array_elements(attachments) ref WHERE ref->>'kind'='inbox' AND ref->'scope'=$2) ORDER BY created DESC,id DESC LIMIT 1")
         .bind(SqlJson(json!([{"kind":"inbox","scope":scope.json()}]))).bind(SqlJson(scope.json())).fetch_optional(tx.connection()).await?;
     let Some(found) = found else {
@@ -515,7 +549,7 @@ pub(crate) async fn send(
             "Dieses Gespräch gehört zu einem anderen Inbox-Inhalt.",
         ));
     }
-    let (title, value) = source(&db, &headers, &scope, false).await?;
+    let (title, value) = source(&db, Who::Session(&headers), &scope, false).await?;
     let mut text = python_json(&value);
     if text.chars().count() > 24000 {
         text = text.chars().take(24000).collect::<String>()

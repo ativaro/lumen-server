@@ -206,7 +206,18 @@ pub(crate) async fn read(
     Path(id): Path<Uuid>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin(&db, &headers).await?;
+    let tx = begin(&db, &headers).await?;
+    let principal = crate::mail_folders::Principal::Inbox(&headers);
+    Ok(Json(read_as(&db, principal, tx, id).await?))
+}
+/// One message by its private reference for a session or a tool call; the caller's
+/// transaction ends before the mailbox is contacted.
+pub(crate) async fn read_as(
+    db: &Database,
+    principal: crate::mail_folders::Principal<'_>,
+    mut tx: RequestTransaction,
+    id: Uuid,
+) -> Result<Value, ApiError> {
     let selected = reference(&mut tx, id, false).await?;
     tx.commit().await?;
     let account = selected["account_id"]
@@ -224,16 +235,16 @@ pub(crate) async fn read(
             .and_then(|v| u32::try_from(v).ok())
             .ok_or_else(invalid)?,
     };
-    let (mut tx, _, mut result) = crate::mail_folders::request(
-        &db,
-        &headers,
+    let (mut tx, _, mut result) = crate::mail_folders::request_as(
+        db,
+        principal,
         account,
         crate::mail_folders::Read::Message(page),
     )
     .await?;
     crate::mail_messages::remember(&mut tx, account, std::slice::from_mut(&mut result)).await?;
     tx.commit().await?;
-    Ok(Json(result))
+    Ok(result)
 }
 #[derive(Deserialize)]
 pub(crate) struct Organization {
@@ -246,28 +257,33 @@ pub(crate) async fn organized(
     headers: HeaderMap,
     Query(query): Query<Organization>,
 ) -> Result<Json<Value>, ApiError> {
-    if !matches!(
-        query.view.as_str(),
-        "favorites" | "later" | "waiting" | "label"
-    ) {
+    let mut tx = begin(&db, &headers).await?;
+    let value = organized_in(&mut tx, &query.view, query.after, query.label.as_deref()).await?;
+    tx.commit().await?;
+    Ok(Json(value))
+}
+/// Shared by the HTTP route and the assistant tool; the caller commits.
+pub(crate) async fn organized_in(
+    tx: &mut RequestTransaction,
+    view: &str,
+    after: Option<Uuid>,
+    label: Option<&str>,
+) -> Result<Value, ApiError> {
+    if !matches!(view, "favorites" | "later" | "waiting" | "label") {
         return Err(invalid());
     }
-    if query
-        .label
-        .as_ref()
-        .is_some_and(|s| s.chars().count() > 100)
-        || (query.view == "label" && query.label.as_ref().is_none_or(|s| s.is_empty()))
+    if label.is_some_and(|s| s.chars().count() > 100)
+        || (view == "label" && label.is_none_or(|s| s.is_empty()))
     {
         return Err(invalid());
     }
-    let mut tx = begin(&db, &headers).await?;
     sqlx::query("SELECT lumen_lock_inbox_task($1)")
-        .bind(crate::task_read::device(&tx))
+        .bind(crate::task_read::device(tx))
         .execute(tx.connection())
         .await
         .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
     let mut rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(m) FROM inbox_message_states m JOIN mail_accounts a ON a.id=m.account_id WHERE NOT a.revoked AND CASE $2::text WHEN 'favorites' THEN m.favorite WHEN 'later' THEN m.snoozed_until IS NOT NULL WHEN 'waiting' THEN m.wait_for_reply WHEN 'label' THEN coalesce(m.metadata->'labels','[]'::jsonb) ? $3::text ELSE false END AND ($1::uuid IS NULL OR m.id>$1) ORDER BY m.id LIMIT 201")
-        .bind(query.after).bind(query.view).bind(query.label).fetch_all(tx.connection()).await?;
+        .bind(after).bind(view).bind(label).fetch_all(tx.connection()).await?;
     let next = if rows.len() > 200 {
         Some(rows[199].0["id"].clone())
     } else {
@@ -278,8 +294,7 @@ pub(crate) async fn organized(
         .into_iter()
         .map(|v| metadata(v.0))
         .collect::<Result<Vec<_>, _>>()?;
-    tx.commit().await?;
-    Ok(Json(json!({"items":items,"next":next})))
+    Ok(json!({"items":items,"next":next}))
 }
 #[derive(Deserialize)]
 pub(crate) struct Labels {
