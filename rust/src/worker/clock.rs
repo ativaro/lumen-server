@@ -520,25 +520,24 @@ pub(crate) async fn photo_tick(db: &Database) -> Result<bool, ApiError> {
 }
 
 async fn cleanup(shared: &Shared, rows: Vec<(Uuid, String)>) {
-    // r24: recognitions and renderings keep their scratch with the native body.
+    // r24: every body that keeps scratch is native; nothing is left to the bridged body.
     for (id, kind) in &rows {
         match kind.as_str() {
             "transcription" => crate::taskexec_audio::cleanup("speech-jobs", *id),
             "speech" => crate::taskexec_audio::cleanup("voice-jobs", *id),
+            kind if kind.starts_with("photo_") => {
+                report(
+                    "cleanup",
+                    crate::taskexec_photo::cleanup(&shared.db, *id).await,
+                );
+            }
             _ => {}
         }
     }
-    if !rows.is_empty() {
-        let tasks: Vec<Value> = rows
-            .iter()
-            .map(|(id, kind)| json!({"id": id.to_string(), "kind": kind}))
-            .collect();
-        let _ = shared
-            .executor
-            .call(json!({"op":"cleanup","tasks":tasks}))
-            .await;
-    }
-    let _ = shared.executor.call(json!({"op":"cleanup_finished"})).await;
+    report(
+        "cleanup",
+        crate::taskexec_photo::cleanup_finished(&shared.db).await,
+    );
 }
 
 fn report<T>(step: &str, result: Result<T, ApiError>) -> Option<T> {

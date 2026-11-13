@@ -98,3 +98,67 @@ def installed_photo_tools(monkeypatch, root):
     for key, value in (('LUMEN_PHOTO_BIN', tool), ('LUMEN_PHOTO_OCR_BIN', tool),
                        ('LUMEN_PHOTO_AI_PYTHON', sys.executable), ('LUMEN_PHOTO_MODELS', models)):
         monkeypatch.setenv(key, str(value))
+
+
+def analysis_runtime(monkeypatch, root, result=None):
+    """A stand-in analysis runtime that reports `result` for every photo; no model runs."""
+    import json
+    import os
+    import shlex
+    import sys
+    real = os.environ.get('LUMEN_PHOTO_AI_PYTHON') or sys.executable
+    runtime = Path(root) / ('analysis-' + uuid4().hex)
+    # Only the inference module is replaced; every other step keeps the real interpreter.
+    runtime.write_text('#!/bin/sh\nif [ "$2" != server.photo_inference ]; then exec ' + shlex.quote(real)
+                       + ' "$@"; fi\n' + "printf '%s' '" + json.dumps(result or {'faces': [], 'categories': []})
+                       + "' > \"$3/result.json\"\n")
+    runtime.chmod(0o700)
+    models = Path(root) / 'photo-models'
+    models.mkdir(exist_ok=True)
+    for name in ('shape_predictor_5_face_landmarks.dat', 'dlib_face_recognition_resnet_model_v1.dat',
+                 'open_clip_model.safetensors'):
+        (models / name).touch()
+    monkeypatch.setenv('LUMEN_PHOTO_AI_PYTHON', str(runtime))
+    monkeypatch.setenv('LUMEN_PHOTO_MODELS', str(models))
+
+
+def while_decoding(monkeypatch, root, task_id, action=lambda: None, *, stage='decoder'):
+    """Run the native body for one photo task with a decoder (or, with stage='analysis', an analysis
+    runtime) that never finishes and perform `action` while it waits. The body rechecks consent and
+    the original all along, so a withdrawn one ends the run. Returns the held process id."""
+    import concurrent.futures
+    import os
+    import shlex
+    import sys
+    import time
+    import native_worker
+    variable = 'LUMEN_PHOTO_BIN' if stage == 'decoder' else 'LUMEN_PHOTO_AI_PYTHON'
+    previous = os.environ.get(variable)
+    held = Path(root) / ('held-' + uuid4().hex)
+    if stage == 'decoder':
+        held.write_text('#!/bin/sh\necho $$ > "$2/held.pid"\nexec /usr/bin/sleep 60\n')
+    else:
+        analysis_runtime(monkeypatch, root)
+        held.write_text('#!/bin/sh\nif [ "$2" != server.photo_inference ]; then exec '
+                        + shlex.quote(previous or sys.executable)
+                        + ' "$@"; fi\necho $$ > "$3/held.pid"\nexec /usr/bin/sleep 60\n')
+    held.chmod(0o700)
+    monkeypatch.setenv(variable, str(held))
+    jobs = Path(os.environ['LUMEN_DATA']) / 'photo-jobs'
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        run = pool.submit(native_worker.execute, task_id)
+        deadline = time.monotonic() + 20
+        while True:
+            markers = [path for path in jobs.glob(str(task_id) + '-*/held.pid') if path.read_text().strip()]
+            if markers:
+                break
+            assert not run.done() and time.monotonic() < deadline, 'The held step was not started'
+            time.sleep(0.02)
+        pid = int(markers[0].read_text())
+        action()
+        run.result(timeout=30)
+    if previous is None:
+        monkeypatch.delenv(variable)
+    else:
+        monkeypatch.setenv(variable, previous)
+    return pid

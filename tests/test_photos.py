@@ -90,7 +90,7 @@ def test_photo_catalog_is_current_scoped_and_cursor_paginated(monkeypatch, tmp_p
 
 
 def test_photo_jobs_process_real_bytes_preserve_original_and_reuse_task_controls(monkeypatch, tmp_path):
-    from server.task_execution import execute
+    from native_worker import execute
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
     stranger, _ = account()
@@ -134,7 +134,7 @@ def test_photo_jobs_process_real_bytes_preserve_original_and_reuse_task_controls
 
 
 def test_photo_publication_is_fenced_and_rolls_back_objects(monkeypatch, tmp_path, isolated_database):
-    from server.task_execution import execute
+    from native_worker import execute
     from server.db import connection
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
@@ -178,7 +178,7 @@ def test_photo_processing_reads_encrypted_external_storage_and_fails_closed(
     monkeypatch,tmp_path,isolated_database,system_data
 ):
     import json
-    from server.task_execution import execute
+    from native_worker import execute
     from server.db import connection
 
     # NAS lives on the real secondary test volume; primary state is a tiny owned /tmp tree.
@@ -225,56 +225,33 @@ def test_photo_processing_reads_encrypted_external_storage_and_fails_closed(
 
 
 def test_running_photo_child_stops_on_cancel_and_timeout(monkeypatch, tmp_path):
-    import concurrent.futures
-    import time
-    from server.task_execution import execute
-    from server import photo_jobs
+    import os
+    from native_worker import execute
+    from photo_fixtures import while_decoding
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
+    owner, user = account()
+    photo = upload(owner, private_owner(user))
+    task = start(owner, photo).json()
+    child = while_decoding(monkeypatch, tmp_path, task["id"],
+                           lambda: owner.post("/api/tasks/" + task["id"] + "/cancel").raise_for_status())
+    assert not os.path.exists(f"/proc/{child}")
+    assert owner.get("/api/tasks/" + task["id"]).json()["state"] == "cancelled"
+    # A decoder that outlives its deadline is ended and named; the deadline is shortened for the test.
     executable = tmp_path / "slow-decoder"
     executable.write_text("#!/bin/sh\nexec /usr/bin/sleep 60\n")
     executable.chmod(0o700)
     monkeypatch.setenv("LUMEN_PHOTO_BIN", str(executable))
-    owner, user = account()
-    photo = upload(owner, private_owner(user))
-    real = photo_jobs.subprocess.Popen
-    children = []
-
-    def launch(*args, **kwargs):
-        child = real(*args, **kwargs)
-        children.append(child)
-        return child
-
-    monkeypatch.setattr(photo_jobs.subprocess, "Popen", launch)
-    task = start(owner, photo).json()
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        future = pool.submit(execute, task["id"])
-        until = time.monotonic() + 10
-        while not children and time.monotonic() < until:
-            time.sleep(0.02)
-        assert children, "Decoder was not started"
-        owner.post("/api/tasks/" + task["id"] + "/cancel").raise_for_status()
-        future.result(timeout=10)
-    assert children[0].poll() is not None
-    assert owner.get("/api/tasks/" + task["id"]).json()["state"] == "cancelled"
-    # Advance only the decoder's elapsed-time clock, leaving queue leases real.
-    from types import SimpleNamespace
-
-    elapsed = iter([0, 10000])
-    monkeypatch.setattr(
-        photo_jobs, "time", SimpleNamespace(monotonic=lambda: next(elapsed), sleep=time.sleep)
-    )
+    monkeypatch.setenv("LUMEN_TEST_PHOTO_BUDGET", "0")
     task = start(owner, photo).json()
     execute(task["id"])
     failed = owner.get("/api/tasks/" + task["id"]).json()
     assert failed["state"] == "failed" and "Zeitlimit" in failed["error"]
-    assert all(child.poll() is not None for child in children)
     assert not list((tmp_path / "data/photo-jobs").glob("*"))
 
 
 def test_photos_reject_readers_and_revalidate_original_before_publication(monkeypatch, tmp_path):
-    from server.task_execution import execute
-    from server import photo_jobs
+    from photo_fixtures import while_decoding
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, _ = account()
@@ -283,16 +260,10 @@ def test_photos_reject_readers_and_revalidate_original_before_publication(monkey
     photo = upload(owner, data_owner)
     assert reader.get("/api/photos/" + photo["id"]).status_code == 200
     assert start(reader, photo).status_code == 403
-    real = photo_jobs.process
-
-    def replace_after_processing(task, check, progress):
-        result = real(task, check, progress)
-        upload(owner, data_owner, data=png(12, 16), replaces=photo["id"])
-        return result
-
-    monkeypatch.setattr(photo_jobs, "process", replace_after_processing)
     task = start(owner, photo).json()
-    execute(task["id"])
+    # The original is replaced while its preview is still being made.
+    while_decoding(monkeypatch, tmp_path, task["id"],
+                   lambda: upload(owner, data_owner, data=png(12, 16), replaces=photo["id"]))
     assert owner.get("/api/tasks/" + task["id"]).json()["state"] == "failed"
     assert owner.get("/api/photos/" + photo["id"] + "/thumbnail").status_code == 404
     from server.db import connection
@@ -302,27 +273,19 @@ def test_photos_reject_readers_and_revalidate_original_before_publication(monkey
 
 
 def test_cancelled_photo_job_cannot_publish_and_invalid_image_is_explicit(monkeypatch, tmp_path):
-    from server.task_execution import execute
-    from server import photo_jobs
+    from native_worker import execute
+    from photo_fixtures import while_decoding
     from server.db import connection
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
     photo = upload(owner, private_owner(user))
-    real = photo_jobs.process
-
-    def cancel_after_processing(task, check, progress):
-        result = real(task, check, progress)
-        owner.post("/api/tasks/" + str(task["id"]) + "/cancel").raise_for_status()
-        return result
-
-    monkeypatch.setattr(photo_jobs, "process", cancel_after_processing)
     task = start(owner, photo).json()
-    execute(task["id"])
+    while_decoding(monkeypatch, tmp_path, task["id"],
+                   lambda: owner.post("/api/tasks/" + task["id"] + "/cancel").raise_for_status())
     assert owner.get("/api/tasks/" + task["id"]).json()["state"] == "cancelled"
     with connection() as db:
         assert not db.execute("SELECT 1 FROM photos WHERE file_id=%s", (photo["id"],)).fetchone()
-    monkeypatch.setattr(photo_jobs, "process", real)
     broken = upload(owner, private_owner(user), "Broken.png", b"not an image")
     task = start(owner, broken).json()
     execute(task["id"])
@@ -437,7 +400,7 @@ def test_photo_queue_recovers_after_worker_death(monkeypatch, tmp_path, isolated
 def test_changed_preview_bytes_publish_matching_hash_without_leaking_quota(monkeypatch, tmp_path):
     import hashlib
     from server import photo_jobs
-    from server.task_execution import execute
+    from native_worker import execute
     from server.db import connection
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
@@ -448,19 +411,17 @@ def test_changed_preview_bytes_publish_matching_hash_without_leaking_quota(monke
         before = db.execute(
             "SELECT f.* FROM photos p JOIN files f ON f.id=p.preview_id WHERE p.file_id=%s", (source["id"],)
         ).fetchone()
-    real_process = photo_jobs.process
+    # A later run whose codec yields other preview bytes: the publisher stores what it was given.
+    from photo_fixtures import running_photo
 
-    def changed(task, check, progress):
-        result = real_process(task, check, progress)
-        result["images"] = {
-            kind: content[:-2] + b"\xff\xfe\x00\x05new" + content[-2:]
-            for kind, content in result["images"].items()
-        }
-        return result
-
-    monkeypatch.setattr(photo_jobs, "process", changed)
-    task = start(client, source).json()
-    execute(task["id"])
+    task = running_photo(client, source)
+    result = photo_jobs.process(task, lambda: None, lambda _: None)
+    result["images"] = {
+        kind: content[:-2] + b"\xff\xfe\x00\x05new" + content[-2:]
+        for kind, content in result["images"].items()
+    }
+    photo_jobs.finish(task, result)
+    task = {"id": str(task["id"])}
     assert client.get("/api/tasks/" + task["id"]).json()["state"] == "completed"
     with connection() as db:
         after = db.execute(

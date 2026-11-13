@@ -5,7 +5,9 @@ from uuid import uuid4
 
 import pytest
 
-from server import photo_analysis, task_execution
+from server import photo_analysis
+
+import native_worker as task_execution
 from server.db import connection
 from native_worker import photo_tick as tick
 from test_auth import account

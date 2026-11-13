@@ -1,13 +1,13 @@
 from photo_fixtures import private_owner
 from photo_fixtures import shared_library, revoke
 from uuid import uuid4
-from copy import deepcopy
 import pytest
 from test_auth import account
 from test_photos import upload
 from server.db import connection
-from server.task_execution import execute
+from native_worker import execute
 from server import photo_analysis
+from photo_fixtures import analysis_runtime
 
 
 def result(value=0):
@@ -30,8 +30,7 @@ def run(client, photo):
 @pytest.fixture
 def setup(monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
-    monkeypatch.setattr(photo_analysis, "ready", lambda: True)
-    monkeypatch.setattr(photo_analysis, "process", lambda *args: deepcopy(result()))
+    analysis_runtime(monkeypatch, tmp_path, result())
 
 
 def test_discover_filters_corrections_retry_and_cross_account(setup, monkeypatch):
@@ -107,7 +106,9 @@ def test_discover_filters_corrections_retry_and_cross_account(setup, monkeypatch
         == 422
     )
     # An already analyzed file is never overwritten by a repeated publication.
-    run(owner, a)
+    from photo_fixtures import running_photo
+    from server import photo_jobs
+    photo_jobs.finish(running_photo(owner, a, "photo_analyze"), analysis=result())
     assert owner.get("/api/photos/discover/photo/" + a["id"]).json()["analysis"]["categories"] == [
         {"category": "food", "manual": True}
     ]
@@ -122,14 +123,14 @@ def test_discover_filters_corrections_retry_and_cross_account(setup, monkeypatch
     assert owner.get("/api/photos/discover/photo/" + a["id"]).status_code == 404
 
 
-def test_merge_is_revision_bound_scoped_and_reader_cannot_analyze(setup, monkeypatch):
+def test_merge_is_revision_bound_scoped_and_reader_cannot_analyze(setup, monkeypatch, tmp_path):
     owner, user = account()
     reader, person = account()
     data_owner = shared_library(owner, person)
     a = upload(owner, data_owner)
     b = upload(owner, data_owner, "B.png")
     run(owner, a)
-    monkeypatch.setattr(photo_analysis, "process", lambda *args: result(1))
+    analysis_runtime(monkeypatch, tmp_path, result(1))
     run(owner, b)
     people = owner.get("/api/photos/discover/people", params={}).json()["items"]
     assert len(people) == 2
@@ -153,30 +154,24 @@ def test_merge_is_revision_bound_scoped_and_reader_cannot_analyze(setup, monkeyp
     assert reader.get("/api/photos/discover/people").json()["items"] == []
 
 
-def test_cancelled_generation_and_changed_original_cannot_publish(setup, monkeypatch):
+def test_cancelled_generation_and_changed_original_cannot_publish(setup, monkeypatch, tmp_path):
+    from photo_fixtures import while_decoding
+    from test_photos import start
+
     owner, user = account()
     a = upload(owner, private_owner(user))
-
-    def cancelled(task, *_):
-        owner.post("/api/tasks/" + str(task["id"]) + "/cancel").raise_for_status()
-        return result()
-
-    monkeypatch.setattr(photo_analysis, "process", cancelled)
+    execute(start(owner, a).json()["id"])
     task = owner.post("/api/photos/discover/analyze/" + a["id"], json={"request_id": str(uuid4())}).json()
-    execute(task["id"])
+    while_decoding(monkeypatch, tmp_path, task["id"], stage="analysis",
+                   action=lambda: owner.post("/api/tasks/" + task["id"] + "/cancel").raise_for_status())
     assert owner.get("/api/tasks/" + task["id"]).json()["state"] == "cancelled"
     assert owner.get("/api/photos/discover/photo/" + a["id"]).json()["analysis"] is None
-
-    def replaced(*_):
-        owner.patch(
-            "/api/files/" + a["id"],
-            json={"name": a["name"], "folder_id": None, "revision": a["revision"], "trashed": True},
-        ).raise_for_status()
-        return result()
-
-    monkeypatch.setattr(photo_analysis, "process", replaced)
     task = owner.post("/api/photos/discover/analyze/" + a["id"], json={"request_id": str(uuid4())}).json()
-    execute(task["id"])
+    # The photo is moved to the trash while it is being analysed.
+    while_decoding(monkeypatch, tmp_path, task["id"], stage="analysis", action=lambda: owner.patch(
+        "/api/files/" + a["id"],
+        json={"name": a["name"], "folder_id": None, "revision": a["revision"], "trashed": True},
+    ).raise_for_status())
     assert owner.get("/api/tasks/" + task["id"]).json()["state"] == "failed"
     with connection(user["id"]) as db:
         assert not db.execute("SELECT 1 FROM photo_analysis WHERE file_id=%s", (a["id"],)).fetchone()
@@ -245,36 +240,26 @@ def test_real_local_analysis_of_synthetic_image(monkeypatch, tmp_path):
 
 
 def test_analysis_cancellation_terminates_child_and_removes_plaintext(monkeypatch, tmp_path):
-    import concurrent.futures
-    import subprocess
+    import os
     import time
+    from pathlib import Path
+    from photo_fixtures import while_decoding
     from test_photos import start
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
-    monkeypatch.setattr(photo_analysis, "ready", lambda: True)
     owner, user = account()
     photo = upload(owner, private_owner(user))
     preview = start(owner, photo).json()
     execute(preview["id"])
-    real = subprocess.Popen
-    children = []
-
-    def slow(*args, **kwargs):
-        child = real(["/usr/bin/sleep", "60"], **kwargs)
-        children.append(child)
-        return child
-
-    monkeypatch.setattr(subprocess, "Popen", slow)
+    analysis_runtime(monkeypatch, tmp_path)
     task = owner.post("/api/photos/discover/analyze/" + photo["id"], json={"request_id": str(uuid4())}).json()
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        future = pool.submit(execute, task["id"])
-        until = time.monotonic() + 10
-        while not children and time.monotonic() < until:
-            time.sleep(0.02)
-        assert children
-        owner.post("/api/tasks/" + task["id"] + "/cancel").raise_for_status()
-        future.result(timeout=10)
-    assert children[0].poll() is not None
+    child = while_decoding(monkeypatch, tmp_path, task["id"], stage="analysis",
+                           action=lambda: owner.post("/api/tasks/" + task["id"] + "/cancel").raise_for_status())
+    # The runtime dies with its codec, whether or not it protected itself.
+    deadline = time.monotonic() + 5
+    while os.path.exists(f"/proc/{child}") and Path(f"/proc/{child}/stat").read_text().split()[2] != "Z":
+        assert time.monotonic() < deadline, "The analysis runtime survived its cancelled task"
+        time.sleep(0.05)
     assert owner.get("/api/tasks/" + task["id"]).json()["state"] == "cancelled"
     assert owner.get("/api/photos/discover/photo/" + photo["id"]).json()["analysis"] is None
     assert not list((tmp_path / "photo-jobs").glob("*"))

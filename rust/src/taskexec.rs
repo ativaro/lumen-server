@@ -137,6 +137,7 @@ impl Body {
             .execute(tx.connection())
             .await
             .map_err(|_| Failure::Other)?;
+        crate::taskexec_photo::background(&mut tx, &task, &self.owner).await?;
         let valid: Option<String> = sqlx::query_scalar("UPDATE tasks t SET lease_until=now()+interval '60 seconds' WHERE t.actor_id=lumen_uid() AND t.id=$1 AND t.generation=$2 AND t.state='running' AND t.lease_until>now() AND lumen_data_role(t.data_owner) IN ('manager','editor') AND (t.routine_id IS NULL OR EXISTS(SELECT 1 FROM routines r WHERE r.id=t.routine_id AND (r.enabled OR t.manual_run) AND r.revision=t.routine_revision)) RETURNING t.state")
             .bind(self.id).bind(self.generation).fetch_optional(tx.connection()).await?;
         guard(&self.db, &mut tx, self.id, &task)
@@ -1036,6 +1037,13 @@ async fn stored(db: &Database, id: Uuid) -> Result<Option<Value>, ApiError> {
     Ok(row.map(|row| row.0))
 }
 
+fn photo(task: &Value) -> bool {
+    matches!(
+        task["kind"].as_str(),
+        Some("photo_process" | "photo_ocr" | "photo_edit" | "photo_analyze" | "photo_import")
+    )
+}
+
 /// The kinds this body owns today. Everything else stays with the bridged body unchanged.
 fn native(task: &Value) -> bool {
     matches!(
@@ -1051,13 +1059,18 @@ fn native(task: &Value) -> bool {
                 | "transcription"
                 | "speech"
                 | "compose_pdf"
+                | "photo_process"
+                | "photo_ocr"
+                | "photo_edit"
+                | "photo_analyze"
+                | "photo_import"
         )
     ) && task["target"] == "server"
         // Project runs and saved flow plans of a routine keep the bridged body.
         && (task["routine_id"].is_null()
             || task["project_run"] == false && task["routine_plan"] == false)
-        // Apart from a recording to transcribe, media work keeps the bridged body.
-        && (task["media_file"].is_null() || task["kind"] == "transcription")
+        // Only a recording to transcribe and photo work name a media file.
+        && (task["media_file"].is_null() || task["kind"] == "transcription" || photo(task))
         && task["coding"] == false
         // A stored routine run keeps the bridged body; reruns and automation steps are fenced
         // by the task guard (`task_control::bound`).
@@ -1224,6 +1237,19 @@ pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<
             crate::taskexec_pdf::process(db, &run, &*body).await?;
             return Ok(false);
         }
+        if photo(&task) {
+            // The isolated publisher settles the task; only the follow-ups remain here.
+            let granted = body.phone.lock().ok().and_then(|revision| *revision);
+            let run = crate::taskexec_photo::Photo {
+                db,
+                task: &task,
+                actor,
+                owner: &body.owner,
+                guard: &*body,
+            };
+            run.run(granted).await?;
+            return Ok(true);
+        }
         let result = body.result().await?;
         if body.waiting.load(Ordering::Acquire) {
             body.wait().await?;
@@ -1249,6 +1275,10 @@ pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<
             failed(&body, message).await
         }
     };
+    if photo(&body.row()) {
+        // Whatever this run left unpublished goes, however it ended.
+        let _ = crate::taskexec_photo::cleanup(db, id).await;
+    }
     paused(db, id, generation).await?;
     settled?;
     Ok(Ran::Done)

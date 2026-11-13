@@ -103,7 +103,7 @@ def test_restore_rejects_trashed_destination_atomically(monkeypatch, tmp_path):
 def test_series_reuses_pictus_grouping_without_crossing_folders_or_access(monkeypatch, tmp_path):
     from uuid import uuid4
     from server.db import connection
-    from server.task_execution import execute
+    from native_worker import execute
     from psycopg.types.json import Jsonb
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))

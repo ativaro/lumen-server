@@ -121,7 +121,7 @@ pub(crate) async fn process(
     let call = |operation: Value| async move {
         let job = json!({"parent":std::process::id(),"task":task.task,
             "generation":task.generation,"operation":operation});
-        crate::tool_dispatch::isolated_mode("compose-pdf", &job, 420)
+        crate::tool_dispatch::isolated_mode("compose-pdf", &job, 420, &[])
             .await
             .map_err(|_| Failure::Other)
     };

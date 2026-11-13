@@ -5,7 +5,7 @@ import pytest
 
 from test_auth import account
 from test_photos import png, upload
-from server.task_execution import execute
+from native_worker import execute
 from server.db import connection
 
 
@@ -151,7 +151,7 @@ def test_edit_failure_rolls_back_variant_and_collects_bytes(monkeypatch, tmp_pat
 
 
 def test_cancelled_and_replaced_sources_cannot_publish_variants(monkeypatch, tmp_path):
-    from server import photo_jobs
+    from photo_fixtures import while_decoding
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
@@ -166,22 +166,14 @@ def test_cancelled_and_replaced_sources_cannot_publish_variants(monkeypatch, tmp
     execute(task["id"])
     assert owner.get(route).json() == []
     newer = owner.post(route, json={"request_id": str(uuid4()), "recipe": {"rotation": 1}}).json()
-    process = photo_jobs.process
-
-    def replace_before_publish(task, check, progress):
-        result = process(task, check, progress)
-        upload(
-            owner,
-            private_owner(user),
-            name=source["name"],
-            replaces=source["id"],
-            expected_revision=source["revision"],
-        )
-        return result
-
-    with monkeypatch.context() as patch:
-        patch.setattr(photo_jobs, "process", replace_before_publish)
-        execute(newer["id"])
+    # The source is replaced while its variant is still being made.
+    while_decoding(monkeypatch, tmp_path, newer["id"], lambda: upload(
+        owner,
+        private_owner(user),
+        name=source["name"],
+        replaces=source["id"],
+        expected_revision=source["revision"],
+    ))
     assert owner.get("/api/tasks/" + newer["id"]).json()["state"] == "failed"
     with connection() as db:
         assert not db.execute("SELECT 1 FROM photo_variants WHERE source_id=%s", (source["id"],)).fetchone()

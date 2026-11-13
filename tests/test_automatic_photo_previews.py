@@ -11,7 +11,9 @@ from uuid import uuid4
 
 import pytest
 
-from server import jobs, task_execution
+from server import jobs
+
+import native_worker as task_execution
 import native_worker
 from server.db import connection
 from test_auth import account
@@ -289,7 +291,8 @@ def test_real_background_queue_keeps_chat_free_and_stops_gracefully(tmp_path):
     began, release = tmp_path / "decoder-started", tmp_path / "decoder-release"
     code = """import sys,time
 from pathlib import Path
-from server import photo_jobs,task_execution as worker
+from server import photo_jobs
+import native_worker as worker
 real_process=photo_jobs.process
 def process(task,check,progress):
  Path(sys.argv[1]).touch()

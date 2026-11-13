@@ -43,7 +43,7 @@ def test_all_format_families_through_folder_import(monkeypatch, tmp_path):
     from test_auth import account
     from test_photos import configure
     from server.db import connection
-    from server.task_execution import execute
+    from native_worker import execute
     from uuid import uuid4
     inputs = tmp_path/'inputs';inputs.mkdir()
     expected = {}

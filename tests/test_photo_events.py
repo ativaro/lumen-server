@@ -1,8 +1,9 @@
+from photo_fixtures import analysis_runtime
 """Real native publication commits its event, content and task together, even after a DB fault."""
 
 import pytest
 from photo_fixtures import private_owner, running_photo
-from server import photo_analysis, photo_jobs
+from server import photo_jobs
 from server.db import connection
 from test_auth import account
 from test_photos import upload
@@ -13,7 +14,7 @@ pytestmark = pytest.mark.usefixtures("isolated_database")
 @pytest.mark.parametrize("kind", ["preview", "analysis"])
 def test_photo_publication_events_commit_and_rollback_with_content(monkeypatch, tmp_path, kind):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
-    monkeypatch.setattr(photo_analysis, "ready", lambda: True)
+    analysis_runtime(monkeypatch, tmp_path)
     client, user = account()
     source = upload(client, private_owner(user))
     job_kind = "photo_process" if kind == "preview" else "photo_analyze"

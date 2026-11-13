@@ -167,7 +167,7 @@ if mode=='LA':assert image.getchannel('A').getextrema()==(80,80)
 def test_upload_catalog_and_worker_render_the_actual_format(monkeypatch,tmp_path,format,extension,mime):
     from test_auth import account
     from test_photos import configure,start
-    from server.task_execution import execute
+    from native_worker import execute
     monkeypatch.setenv('LUMEN_DATA',str(tmp_path/'data'))
     client, user = account()
     folder = configure(client, private_owner(user))

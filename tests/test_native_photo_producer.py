@@ -34,7 +34,7 @@ def attempts():
 
 
 def test_native_producer_is_globally_bounded_and_shares_python_receipts():
-    from server.task_execution import execute
+    from native_worker import execute
     from native_worker import photo_tick as tick
     for _ in range(3):
         client, user = account()
@@ -69,8 +69,9 @@ def test_native_producer_honors_the_scheduler_lock_and_operator_hold(monkeypatch
     assert not produce() and not attempts()
 
 
-def test_native_producer_analysis_rechecks_opt_out_and_uses_the_same_worker(monkeypatch):
-    from server import photo_analysis, task_execution
+def test_native_producer_analysis_rechecks_opt_out_and_uses_the_same_worker(monkeypatch, tmp_path):
+    from server import photo_analysis
+    import native_worker as task_execution
     client, user = account()
     photo = upload(client, private_owner(user))
     assert produce()
@@ -88,6 +89,7 @@ def test_native_producer_analysis_rechecks_opt_out_and_uses_the_same_worker(monk
     replay=submit(NewTask(data_owner=task["data_owner"],kind=task["kind"],media_file=task["media_file"],prompt=task["prompt"],
         idempotency_key=task["idempotency_key"],photo_background=True), {"id":task["actor_id"]})
     assert replay["id"] == task["id"] and replay["request_hash"] == task["request_hash"]
-    monkeypatch.setattr(photo_analysis, "process", lambda *_: {"faces": [], "categories": []})
+    from photo_fixtures import analysis_runtime
+    analysis_runtime(monkeypatch, tmp_path)
     task_execution.execute(str(task["id"]))
     assert attempts()[-1]["state"] == "completed"

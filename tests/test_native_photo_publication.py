@@ -1,3 +1,4 @@
+from photo_fixtures import analysis_runtime
 """The actual native publisher rejects stale ownership and invalid inference before commit."""
 
 from pathlib import Path
@@ -6,7 +7,7 @@ import pytest
 from photo_fixtures import private_owner, running_photo
 from test_auth import account
 from test_photos import upload
-from server import photo_jobs, photo_analysis
+from server import photo_jobs
 from server.db import connection
 
 
@@ -43,7 +44,7 @@ def test_native_publisher_rejects_stale_generation_and_expired_lease(monkeypatch
 )
 def test_native_publisher_rejects_invalid_model_results(monkeypatch, tmp_path, analysis):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
-    monkeypatch.setattr(photo_analysis, "ready", lambda: True)
+    analysis_runtime(monkeypatch, tmp_path)
     client, user = account()
     source = upload(client, private_owner(user))
     task = running_photo(client, source, "photo_analyze")

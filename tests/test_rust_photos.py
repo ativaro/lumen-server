@@ -292,7 +292,7 @@ def test_photo_library_changes_keep_revisions_folders_and_manager_access(rust_se
 
 def test_album_pages_covers_and_counts_match_current_visible_files(rust_server):
     from server.db import connection
-    from server.task_execution import execute
+    from native_worker import execute
     owner, user = account()
     outsider, _ = account()
     photo = upload(owner, private_owner(user))
@@ -408,7 +408,7 @@ def test_native_labels_follow_family_and_reject_stale_or_revoked_writes(rust_ser
 
 def test_native_detail_duplicates_and_series_match_visible_current_photos(rust_server):
     from server.db import connection
-    from server.task_execution import execute
+    from native_worker import execute
     from psycopg.types.json import Jsonb
     owner, user = account()
     outsider, _ = account()
@@ -447,7 +447,7 @@ def test_native_detail_duplicates_and_series_match_visible_current_photos(rust_s
 def test_native_timeline_and_comparison_counters_match_scoped_metadata(rust_server):
     from datetime import datetime, timezone
     from server.db import connection
-    from server.task_execution import execute
+    from native_worker import execute
     from psycopg.types.json import Jsonb
     owner, user = account()
     outsider, _ = account()
@@ -688,7 +688,7 @@ def test_native_discovery_mobile_denies_and_concurrent_rename(monkeypatch, tmp_p
 
 def test_native_import_reports_keep_preview_paging_and_account_scope(import_source, rust_server):
     from test_photo_import import scan, image, start
-    from server.task_execution import execute
+    from native_worker import execute
     owner, _, directory, _ = import_source
     other, _ = account()
     for n in range(102):
@@ -721,7 +721,7 @@ def test_native_import_reports_keep_preview_paging_and_account_scope(import_sour
 
 
 def test_native_variant_history_keeps_descendants_and_original_visibility(monkeypatch, tmp_path, rust_server):
-    from server.task_execution import execute
+    from native_worker import execute
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
     other, _ = account()
@@ -822,7 +822,7 @@ def test_native_locked_envelopes_keep_prefix_ranges_and_live_authority(rust_serv
 
 def test_native_latest_photo_text_keeps_public_task_and_original_scope(rust_server):
     from pathlib import Path
-    from server.task_execution import execute
+    from native_worker import execute
     owner, user = account()
     other, _ = account()
     photo = upload(owner, private_owner(user), data=Path("tests/fixtures/photo-ocr.png").read_bytes())
@@ -854,7 +854,7 @@ def test_native_ocr_capabilities_match_the_installed_engine(rust_server):
 
 def test_native_ocr_request_keeps_receipt_worker_result_and_source_checks(rust_server):
     from pathlib import Path
-    from server.task_execution import execute
+    from native_worker import execute
     from server.db import connection
     owner, user = account()
     other, _ = account()
@@ -898,7 +898,7 @@ def test_native_ocr_missing_engine_fails_without_queuing(monkeypatch, request, t
 def test_native_preview_requests_keep_receipts_legacy_retry_and_worker_handoff(rust_server):
     from concurrent.futures import ThreadPoolExecutor
     from server.db import connection
-    from server.task_execution import execute
+    from native_worker import execute
     owner, user = account()
     photo = upload(owner, private_owner(user), "Été 😀.png")
     path = "/api/photos/" + photo["id"]
@@ -1050,15 +1050,10 @@ def test_native_discovery_and_editing_capabilities_match_current_libraries(monke
 
 
 def test_native_foreground_analysis_shares_receipts_and_publishes(monkeypatch, tmp_path, request):
-    from server import photo_analysis, task_execution
+    import native_worker as task_execution
     from server.db import connection
-    model_root=tmp_path/'models';model_root.mkdir()
-    import sys
-    interpreter=sys.executable
-    monkeypatch.setenv('LUMEN_PHOTO_AI_PYTHON',str(interpreter))
-    monkeypatch.setenv('LUMEN_PHOTO_MODELS',str(model_root))
-    for name in photo_analysis.MODEL_FILES:(model_root/name).touch()
-    monkeypatch.setattr(photo_analysis,'process',lambda *_:{'faces':[],'categories':[]})
+    from photo_fixtures import analysis_runtime
+    analysis_runtime(monkeypatch, tmp_path)
     rust=request.getfixturevalue('rust_server');owner,user=account();other,_=account()
     photo=upload(owner,private_owner(user));path='/api/photos/discover/analyze/'+photo['id'];body={'request_id':str(uuid4())}
     task=rust.post(path,json=body,headers=auth(owner));assert task.status_code==200,task.text
@@ -1097,7 +1092,7 @@ def test_native_analysis_rechecks_shared_rights_and_missing_models(monkeypatch, 
     {'x':False,'brightness':True},
 ])
 def test_native_edit_recipes_match_python_receipts_and_existing_worker(monkeypatch, tmp_path, rust_server, recipe):
-    from server.task_execution import execute
+    from native_worker import execute
     owner,user=account();photo=upload(owner,private_owner(user));path='/api/photos/'+photo['id']+'/variants';body={'request_id':str(uuid4()),'recipe':recipe}
     task=rust_server.post(path,json=body,headers=auth(owner));assert task.status_code==200,task.text
     legacy=owner.post(path,json=body);assert legacy.status_code==200,legacy.text
@@ -1307,7 +1302,7 @@ def test_native_comparison_batch_preserves_receipts_limits_and_scope(rust_server
 
 
 def test_native_import_preview_and_start_keep_manifest_receipts_and_worker_handoff(import_source,rust_server):
-    from server.task_execution import execute
+    from native_worker import execute
     from test_photo_import import scan
     owner,user,folder,source_id=import_source;stranger,outsider=account();base='/api/photos/imports'
     from test_photos import configure
@@ -1340,7 +1335,7 @@ def test_native_import_rejects_replaced_source_before_queuing(import_source,rust
 
 def test_native_ocr_note_preserves_source_receipt_path_and_revocation(rust_server):
     from server.db import connection
-    from server.task_execution import execute
+    from native_worker import execute
     from pathlib import Path
     owner,user=account();other,_=account();pixels=Path('tests/fixtures/photo-ocr.png').read_bytes()
     photo=upload(owner,private_owner(user),data=pixels)
@@ -1363,7 +1358,7 @@ def test_native_ocr_note_preserves_source_receipt_path_and_revocation(rust_serve
 def test_native_lock_withdraws_generated_ocr_reports_alongside_plaintext(rust_server):
     from test_photo_locked import config,envelope
     from pathlib import Path
-    from server.task_execution import execute
+    from native_worker import execute
     from server.db import connection
     owner,user=account();photo=upload(owner,private_owner(user),data=Path('tests/fixtures/photo-ocr.png').read_bytes())
     task=owner.post('/api/photos/'+photo['id']+'/text',json={'request_id':str(uuid4())});task.raise_for_status();execute(task.json()['id'])

@@ -1,9 +1,9 @@
 from photo_fixtures import private_owner
-from photo_fixtures import shared_library, revoke
+from photo_fixtures import shared_library
 from test_auth import account
 from test_photos import upload, png
 from test_photo_discover import result, run
-from server import photo_analysis
+from photo_fixtures import analysis_runtime
 
 
 def test_caption_rating_revision_scope_and_file_versions(monkeypatch, tmp_path):
@@ -31,8 +31,7 @@ def test_caption_rating_revision_scope_and_file_versions(monkeypatch, tmp_path):
 
 def test_hidden_faces_leave_people_search_and_matching_but_can_be_restored(monkeypatch, tmp_path):
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
-    monkeypatch.setattr(photo_analysis, 'ready', lambda: True)
-    monkeypatch.setattr(photo_analysis, 'process', lambda *args: result())
+    analysis_runtime(monkeypatch, tmp_path, result())
     owner, user = account()
     other, _ = account()
     photo = upload(owner, private_owner(user))

@@ -177,9 +177,19 @@ fn mode(name: &str) -> (&'static str, u64) {
 
 /// One isolated run of this binary; the reply is `{"result":…}` or `{"status","detail"}`.
 async fn isolated(mode: &str, invocation: &Value, seconds: u64) -> Result<Value, Fault> {
+    isolated_with(mode, invocation, seconds, &[]).await
+}
+
+async fn isolated_with(
+    mode: &str,
+    invocation: &Value,
+    seconds: u64,
+    env: &[(&str, std::ffi::OsString)],
+) -> Result<Value, Fault> {
     let binary = std::env::current_exe().map_err(|_| Fault::Unknown)?;
     let mut child = tokio::process::Command::new(binary)
         .arg(mode)
+        .envs(env.iter().map(|(key, value)| (key, value)))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -875,8 +885,9 @@ pub(crate) async fn isolated_mode(
     mode: &str,
     invocation: &Value,
     seconds: u64,
+    env: &[(&str, std::ffi::OsString)],
 ) -> Result<Value, ApiError> {
-    isolated(mode, invocation, seconds)
+    isolated_with(mode, invocation, seconds, env)
         .await
         .map_err(|fault| match fault {
             Fault::Told(error, _) => error,

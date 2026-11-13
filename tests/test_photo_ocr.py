@@ -6,7 +6,7 @@ import pytest
 from test_auth import account
 from test_photos import upload
 from server.db import connection
-from server.task_execution import execute
+from native_worker import execute
 def test_real_ocr_and_reviewed_wissen_copy(monkeypatch, tmp_path):
     if not shutil.which("tesseract"):
         pytest.skip("Tesseract with German/English data required")
@@ -57,22 +57,18 @@ def test_real_ocr_and_reviewed_wissen_copy(monkeypatch, tmp_path):
 def test_ocr_cannot_publish_or_copy_a_revoked_photo(monkeypatch, tmp_path):
     if not shutil.which("tesseract"):
         pytest.skip("Tesseract with German/English data required")
-    from server import photo_jobs
+    from photo_fixtures import while_decoding
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
     source = upload(client, private_owner(user), data=Path("tests/fixtures/photo-ocr.png").read_bytes())
     task = client.post(f"/api/photos/{source['id']}/text", json={"request_id": str(uuid4())}).json()
-    original_process = photo_jobs.process
-
-    def revoke(task, check, progress):
-        result = original_process(task, check, progress)
+    def revoke():
         with connection() as db:
             db.execute("UPDATE files SET trashed=true WHERE id=%s", (source["id"],))
-        return result
 
-    monkeypatch.setattr(photo_jobs, "process", revoke)
-    execute(task["id"])
+    # The photo is withdrawn while its text is still being prepared.
+    while_decoding(monkeypatch, tmp_path, task["id"], revoke)
     assert client.get("/api/tasks/" + task["id"]).json()["state"] == "failed"
     with connection() as db:
         assert not db.execute("SELECT 1 FROM photos WHERE file_id=%s", (source["id"],)).fetchone()

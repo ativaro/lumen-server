@@ -138,6 +138,25 @@ fn wav(raw: &[u8]) -> Option<Wav> {
     None
 }
 
+/// The process group of an isolated child; whatever is left of it dies with this value.
+pub(crate) struct Group(Option<rustix::process::Pid>);
+impl Group {
+    pub(crate) fn of(child: &tokio::process::Child) -> Self {
+        Self(
+            child
+                .id()
+                .and_then(|id| rustix::process::Pid::from_raw(id as i32)),
+        )
+    }
+}
+impl Drop for Group {
+    fn drop(&mut self) {
+        if let Some(group) = self.0 {
+            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+        }
+    }
+}
+
 /// Run one isolated engine child to its end under the task's live consent.
 async fn engine(
     module: &str,
@@ -164,6 +183,7 @@ async fn engine(
         .kill_on_drop(true)
         .spawn()
         .map_err(other)?;
+    let _group = Group::of(&child);
     let status = loop {
         if let Ok(status) = tokio::time::timeout(Duration::from_millis(500), child.wait()).await {
             break status.map_err(other)?;

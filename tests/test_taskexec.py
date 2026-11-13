@@ -156,8 +156,8 @@ def test_other_kinds_stay_with_the_bridged_body(isolated_database, rust_server):
     client, user = account()
     identity = submit(client)
     with connection() as db:
-        # A photo preview still belongs to the bridged body.
-        db.execute("UPDATE tasks SET kind='photo_process' WHERE id=%s", (identity,))
+        # A stored step of a saved Code run still belongs to the bridged body.
+        db.execute("UPDATE tasks SET idempotency_key='cr:'||id WHERE id=%s", (identity,))
     assert native_worker.step(f"execute:{identity}:1") == {"ran": "bridge"}
     with connection() as db:
         assert db.execute("SELECT state FROM tasks WHERE id=%s", (identity,)).fetchone()["state"] == "queued"
