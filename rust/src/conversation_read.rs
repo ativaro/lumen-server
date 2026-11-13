@@ -41,7 +41,7 @@ fn uuid(value: &Value) -> Result<Uuid, ApiError> {
         .and_then(|s| s.parse().ok())
         .ok_or_else(invalid)
 }
-fn excerpt(value: &Value, limit: usize) -> String {
+pub(crate) fn excerpt(value: &Value, limit: usize) -> String {
     let text = value.as_str().unwrap_or_default();
     if text.chars().count() <= limit {
         return text.to_owned();

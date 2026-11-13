@@ -109,11 +109,22 @@ async fn body(shared: &Shared, claim: &Claim) -> Result_ {
             let Some((task, generation)) = task_args(claim) else {
                 return Result_::Failed;
             };
-            bridged(
-                shared,
-                json!({"op":"execute","task_id":task.to_string(),"generation":generation}),
-            )
-            .await
+            // taskexec: the native body claims the kinds it owns; the rest crosses the bridge.
+            let ran = match i32::try_from(generation) {
+                Ok(generation) => crate::taskexec::execute(&shared.db, task, generation).await,
+                Err(_) => return Result_::Failed,
+            };
+            match ran {
+                Ok(crate::taskexec::Ran::Done) => Result_::Done,
+                Ok(crate::taskexec::Ran::Bridge) => {
+                    bridged(
+                        shared,
+                        json!({"op":"execute","task_id":task.to_string(),"generation":generation}),
+                    )
+                    .await
+                }
+                Err(_) => Result_::Failed,
+            }
         }
         // taskexec: the pass settles its own outcome on the task; it is never repeated.
         "lumen.memory.learn" => {

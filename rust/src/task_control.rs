@@ -177,6 +177,19 @@ pub(crate) async fn original(
     origin: &str,
     executing: bool,
 ) -> Result<(), ApiError> {
+    bound(db, tx, id, task, origin, executing).await.map(drop)
+}
+
+/// taskexec: the same fences; `true` when an app, device or saved automation owns the task,
+/// whose own guard then replaces the generic conversation receipt checks.
+pub(crate) async fn bound(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    task: &Value,
+    origin: &str,
+    executing: bool,
+) -> Result<bool, ApiError> {
     if executing
         && let Some(device) = task["tool_device_id"]
             .as_str()
@@ -200,7 +213,7 @@ pub(crate) async fn original(
         }
     }
     if inbox(db, tx, task, executing).await? || inbox_analysis(tx, task, executing).await? {
-        return Ok(());
+        return Ok(true);
     }
     let code: bool = sqlx::query_scalar("SELECT lumen_lock_code_native_turn($1,$2)")
         .bind(id)
@@ -209,7 +222,7 @@ pub(crate) async fn original(
         .await
         .map_err(|e| task_read::policy(e, task_read::DENIED))?;
     if code {
-        return Ok(());
+        return Ok(true);
     }
     let pdf: Option<SqlJson<Value>> =
         sqlx::query_scalar("SELECT lumen_lock_compose_pdf_task($1,$2,true,$3)")
@@ -220,7 +233,7 @@ pub(crate) async fn original(
             .await
             .map_err(|e| task_read::policy(e, task_read::DENIED))?;
     if pdf.is_some() {
-        return Ok(());
+        return Ok(true);
     }
     let audio: Option<i32> = sqlx::query_scalar("SELECT lumen_audio_task($1,true)")
         .bind(id)
@@ -229,7 +242,7 @@ pub(crate) async fn original(
         .map_err(|e| task_read::policy(e, task_read::DENIED))?;
     if audio.is_some() {
         task_read::audio_sources(tx, id).await?;
-        return Ok(());
+        return Ok(true);
     }
     let device = match tx.session.device {
         Device::Desktop { id, ref app } if app == "compose" => Some(id),
@@ -244,7 +257,7 @@ pub(crate) async fn original(
         .await
         .map_err(|e| task_read::policy(e, task_read::DENIED))?;
     if bound {
-        return Ok(());
+        return Ok(true);
     }
     let plan: bool = sqlx::query_scalar("SELECT lumen_lock_code_plan_task($1)")
         .bind(id)
@@ -252,7 +265,7 @@ pub(crate) async fn original(
         .await
         .map_err(|e| task_read::policy(e, task_read::DENIED))?;
     if plan {
-        return Ok(());
+        return Ok(true);
     }
     let tool: bool = sqlx::query_scalar("SELECT lumen_lock_code_tool_task($1)")
         .bind(id)
@@ -260,16 +273,20 @@ pub(crate) async fn original(
         .await
         .map_err(|e| task_read::policy(e, task_read::DENIED))?;
     if tool {
-        return Ok(());
+        return Ok(true);
     }
+    let lineage = !task["rerun_of"].is_null()
+        || task["idempotency_key"]
+            .as_str()
+            .is_some_and(|key| key.starts_with("block:") || key.starts_with("cr:"));
     code_run(db, tx, task).await?;
-    sqlx::query("SELECT lumen_lock_project_chat_task($1,$2)")
+    let project: bool = sqlx::query_scalar("SELECT lumen_lock_project_chat_task($1,$2)")
         .bind(id)
         .bind(origin)
-        .execute(tx.connection())
+        .fetch_one(tx.connection())
         .await
         .map_err(|e| task_read::policy(e, task_read::DENIED))?;
-    Ok(())
+    Ok(lineage || project)
 }
 
 pub(crate) async fn manual(tx: &mut RequestTransaction, task: &Value) -> Result<bool, ApiError> {

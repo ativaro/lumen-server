@@ -304,6 +304,8 @@ mod process_group;
 mod mobile_push;
 pub mod push_background;
 mod push_provider;
+mod taskexec; // taskexec: native lumen.execute body
+mod taskexec_context; // taskexec: model context of a running task
 mod taskexec_engine; // taskexec: engine orchestration of one model run
 mod taskexec_inbox; // taskexec: native lumen.inbox.process body
 mod taskexec_learning; // taskexec: native lumen.memory.learn body

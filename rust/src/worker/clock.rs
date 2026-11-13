@@ -621,6 +621,26 @@ pub(crate) async fn once(shared: &Shared, step: &str) -> Result<Value, Box<dyn s
             crate::taskexec_inbox::process(db).await.map_err(failed)?;
             json!({"step": step})
         }
+        // taskexec: one `lumen.execute` body run without its queue job.
+        #[cfg(debug_assertions)]
+        step if step.starts_with("execute:") => {
+            let mut parts = step[8..].split(':');
+            let task = parts
+                .next()
+                .and_then(|v| Uuid::parse_str(v).ok())
+                .ok_or("Invalid task step")?;
+            let generation = parts
+                .next()
+                .and_then(|v| v.parse().ok())
+                .ok_or("Invalid task step")?;
+            match crate::taskexec::execute(db, task, generation)
+                .await
+                .map_err(failed)?
+            {
+                crate::taskexec::Ran::Done => json!({"ran": "native"}),
+                crate::taskexec::Ran::Bridge => json!({"ran": "bridge"}),
+            }
+        }
         // taskexec: the learning pass of one completed task, as its task body starts it.
         #[cfg(debug_assertions)]
         step if step.starts_with("learn:") => {

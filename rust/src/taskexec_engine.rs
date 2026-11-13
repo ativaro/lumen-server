@@ -33,6 +33,8 @@ pub(crate) enum Failure {
     Shown(String),
     /// The model returned no usable structured result; a caller may ask again.
     Structured(String),
+    /// The app session or task grant behind the task was withdrawn; the task is cancelled.
+    Denied,
     /// Anything else; the task shows the generic failure text.
     Other,
 }
@@ -802,6 +804,7 @@ async fn scripted(
         Ok(()) => json!({"ok": true}),
         Err(Failure::Shown(text)) => json!({"ok": false, "kind": "shown", "text": text}),
         Err(Failure::Structured(text)) => json!({"ok": false, "kind": "structured", "text": text}),
+        Err(Failure::Denied) => json!({"ok": false, "kind": "denied", "text": ""}),
         Err(Failure::Other) => json!({"ok": false, "kind": "other", "text": ""}),
     };
     let stream = tokio::net::UnixStream::connect(socket)
@@ -852,6 +855,7 @@ async fn scripted(
                 return Err(match request["kind"].as_str() {
                     Some("shown") => Failure::Shown(text),
                     Some("structured") => Failure::Structured(text),
+                    Some("denied") => Failure::Denied,
                     _ => Failure::Other,
                 });
             }

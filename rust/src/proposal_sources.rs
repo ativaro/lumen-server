@@ -8,7 +8,10 @@ use crate::{
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use sqlx::{Row, types::Json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::atomic::{AtomicBool, Ordering},
+};
 use uuid::Uuid;
 
 fn denied() -> ApiError {
@@ -377,6 +380,7 @@ async fn context(
     device: Option<Uuid>,
     destination: &Owner,
     current: &Value,
+    receipts_stage: &AtomicBool,
 ) -> Result<(), ApiError> {
     let policy = if let Some(key) = current["idempotency_key"]
         .as_str()
@@ -445,7 +449,9 @@ async fn context(
                 .await?;
             }
             if receipts.insert(id(&row["id"])?) {
+                receipts_stage.store(true, Ordering::Relaxed);
                 pending.extend(reads(db, tx, &row, device, destination, current, &scope).await?);
+                receipts_stage.store(false, Ordering::Relaxed);
             }
         }
     }
@@ -478,7 +484,16 @@ pub(crate) async fn validate(
     let previous = std::mem::replace(&mut tx.session.device, Device::Paired(device));
     let previous_caps = std::mem::replace(&mut tx.session.capabilities, caps);
     let destination = crate::photo_publish::owner(task)?;
-    let result = context(db, tx, task, Some(device), &destination, task).await;
+    let result = context(
+        db,
+        tx,
+        task,
+        Some(device),
+        &destination,
+        task,
+        &AtomicBool::new(false),
+    )
+    .await;
     tx.session.device = previous;
     tx.session.capabilities = previous_caps;
     result
@@ -552,6 +567,18 @@ pub(crate) async fn conversation(
     current: &Value,
     other: &[Value],
 ) -> Result<(), ApiError> {
+    staged(db, tx, current, other, &AtomicBool::new(false)).await
+}
+
+/// taskexec: `receipts` is set while a failure concerns a recorded tool receipt, not a source
+/// inherited from the conversation; the task body reports the two differently.
+pub(crate) async fn staged(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    current: &Value,
+    other: &[Value],
+    receipts: &AtomicBool,
+) -> Result<(), ApiError> {
     let device = current["tool_device_id"]
         .as_str()
         .map(str::parse::<Uuid>)
@@ -576,9 +603,9 @@ pub(crate) async fn conversation(
     }
     let destination = crate::photo_publish::owner(current)?;
     let result = async {
-        context(db, tx, current, device, &destination, current).await?;
+        context(db, tx, current, device, &destination, current, receipts).await?;
         for task in other {
-            context(db, tx, task, device, &destination, current).await?;
+            context(db, tx, task, device, &destination, current, receipts).await?;
         }
         Ok(())
     }
