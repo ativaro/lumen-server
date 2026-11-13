@@ -221,7 +221,9 @@ impl Body {
                 .await
                 .map_err(hidden)?;
         }
-        if assistant {
+        // A run with tools reads memories and referenced sources itself, at their current state.
+        let tooled = assistant && task["tools_enabled"] == true;
+        if assistant && !tooled {
             let recalled = crate::memory_sources::recall(&mut tx, &task)
                 .await
                 .map_err(hidden)?;
@@ -244,7 +246,7 @@ impl Body {
             stored["attachments"] = task["attachments"].clone();
             stored["context_ids"] = task["context_ids"].clone();
         }
-        let attachments = context::attachments(&self.db, self.actor, &refs, &self.owner, false)
+        let attachments = context::attachments(&self.db, self.actor, &refs, &self.owner, tooled)
             .await
             .map_err(hidden)?;
         let mut text = String::new();
