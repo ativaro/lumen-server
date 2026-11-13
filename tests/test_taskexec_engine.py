@@ -58,6 +58,8 @@ def contract():
         findings_schema=findings.Evaluation.model_json_schema(),
         watch_schema=project_watch.Evaluation.model_json_schema(),
         watch_instruction=project_watch.instruction(),
+        watch_instruction_preparing=project_watch.instruction(preparing=True),
+        watch_review_schema=project_watch.ChangeReview.model_json_schema(),
         learning_prompt=memory_agent.PROMPT,
         learning_tools=memory_agent.TOOLS,
     )

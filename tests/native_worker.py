@@ -150,6 +150,11 @@ def step(name, extra=None):
     return json.loads(result.stdout)
 
 
+def execute(task_id, generation=1):
+    """One run of the native task body for a queued task, as the worker's `lumen.execute` job runs it."""
+    assert step(f"execute:{task_id}:{generation}") == {"ran": "native"}, "The bridged body ran this task"
+
+
 def running_task(user, device=None, **fields):
     """A stored running server task of this account, optionally bound to one of its devices."""
     from uuid import uuid4

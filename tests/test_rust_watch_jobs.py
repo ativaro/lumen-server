@@ -281,7 +281,7 @@ def test_internal_job_rejects_missing_forged_expired_and_wrong_purpose(probe, ru
 
 @pytest.mark.parametrize("personal", [False, True])
 def test_native_admission_remains_executable_and_updates_one_notification(probe, drive_tools, monkeypatch, tmp_path, personal):
-    from server.task_execution import execute
+    from native_worker import execute
     from test_project_watch import controlled_watch_model, output
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, _, _, _, note, row = setup_watch()
@@ -295,7 +295,7 @@ def test_native_admission_remains_executable_and_updates_one_notification(probe,
         check()
         assert note["body"] in context
         return output(note)
-    monkeypatch.setattr("server.task_execution.respond", controlled_watch_model(respond, attention="Selected delivery date changed."))
+    monkeypatch.setattr("native_worker.respond", controlled_watch_model(respond, attention="Selected delivery date changed."))
     first = probe(row)
     execute(first)
     result = client.get("/api/tasks/" + first).json()

@@ -4,7 +4,8 @@ from rust_tool_fixture import drive_tools as drive_tools
 from test_rust_api import rust_server as rust_server, auth
 import json
 import pytest
-from server import assistant_tools, task_execution
+from server import assistant_tools
+import native_worker as task_execution
 from server.db import connection
 from rust_tool_fixture import invoke_project_tool
 from test_project_watch import setup_watch, due, output
@@ -346,7 +347,7 @@ def test_source_instruction_cannot_grant_mail_or_vault_tools(isolated_database, 
 
 @pytest.mark.parametrize("failure", ["provider", "invalid_decision", "invalid_evaluation"])
 def test_invalid_final_format_after_preparing_only_reads_receipts(isolated_database, monkeypatch, tmp_path, failure):
-    from server.engine import StructuredResponseError
+    from native_worker import StructuredResponseError
     client, _, _, _, note, routine = prepared_watch(monkeypatch, tmp_path)
     phases = []
 

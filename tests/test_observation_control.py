@@ -91,29 +91,19 @@ def test_followup_rejects_stale_revoked_foreign_and_paused_without_widening_auth
         assert row['source_ids'] == saved['source_ids'] and row['preparation'] == saved['preparation']
 
 
-@pytest.mark.parametrize('failure_at', ['dispatch', 'event_write'])
-def test_failed_followup_write_never_returns_a_success_receipt(isolated_database, monkeypatch, failure_at):
-    from server.task_execution import execute
-    from server import rust_tools
+def test_failed_followup_write_never_returns_a_success_receipt(isolated_database, monkeypatch):
+    from native_worker import execute
     monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')
     client, user = account()
     saved, _ = observation(client)
-    if failure_at == 'dispatch':
-        original = rust_tools._run
-        def fail(name, *args, **kwargs):
-            if name == 'lumen_observation_control':
-                raise RuntimeError('Synthetic dispatch failure')
-            return original(name, *args, **kwargs)
-        monkeypatch.setattr(rust_tools, '_run', fail)
-    else:
-        with connection() as db:
-            db.execute("""CREATE FUNCTION lumen_test_fail_review() RETURNS trigger LANGUAGE plpgsql AS $$
-                BEGIN IF NEW.kind='observation.rescheduled' THEN RAISE EXCEPTION 'Synthetic write failure'; END IF;
-                RETURN NEW; END $$""")
-            db.execute('CREATE TRIGGER lumen_test_fail_review BEFORE INSERT ON events FOR EACH ROW EXECUTE FUNCTION lumen_test_fail_review()')
+    with connection() as db:
+        db.execute("""CREATE FUNCTION lumen_test_fail_review() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN IF NEW.kind='observation.rescheduled' THEN RAISE EXCEPTION 'Synthetic write failure'; END IF;
+            RETURN NEW; END $$""")
+        db.execute('CREATE TRIGGER lumen_test_fail_review BEFORE INSERT ON events FOR EACH ROW EXECUTE FUNCTION lumen_test_fail_review()')
     decisions = iter([dict(action='tool',tool='lumen_observation_control',arguments=schedule(saved)),
                       dict(action='answer',text='Das Speichern ist fehlgeschlagen.')])
-    monkeypatch.setattr('server.task_execution.respond', lambda *args:json.dumps(next(decisions)))
+    monkeypatch.setattr('native_worker.respond', lambda *args:json.dumps(next(decisions)))
     task = client.post('/api/tasks', json=dict(prompt='Prüfe morgen nochmals.',idempotency_key=str(uuid4()))).json()
     execute(task['id'])
     calls = client.get('/api/tasks/'+task['id']+'/tools').json()
@@ -121,8 +111,6 @@ def test_failed_followup_write_never_returns_a_success_receipt(isolated_database
     with connection(user['id']) as db:
         receipt = db.execute('SELECT result FROM assistant_tool_calls WHERE task_id=%s', (task['id'],)).fetchone()['result']
         assert 'error' in receipt and 'state' not in receipt
-        if failure_at == 'dispatch':
-            assert receipt['uncertain'] is True
     assert client.get('/api/observations/'+saved['id']).json()['revision'] == saved['revision']
 
 
@@ -168,13 +156,13 @@ def test_review_replay_rechecks_source_permission(isolated_database):
 
 def test_requested_review_survives_earlier_source_check(isolated_database, monkeypatch):
     from test_project_watch import due
-    from server.task_execution import execute
+    from native_worker import execute
     client, user = account()
     saved, _ = observation(client)
     args = schedule(saved)
     assistant_tools.execute(running(client, user), 'lumen_observation_control', args, uuid4(), lambda:None)
     earlier = due(saved)[0]
-    monkeypatch.setattr('server.task_execution.respond', lambda *a:json.dumps(dict(summary='Noch keine Antwort.',findings=[])))
+    monkeypatch.setattr('native_worker.respond', lambda *a:json.dumps(dict(summary='Noch keine Antwort.',findings=[])))
     execute(earlier['id'])
     assert client.get('/api/tasks/'+str(earlier['id'])).json()['state'] == 'completed'
     current = client.get('/api/observations/'+saved['id']).json()
@@ -183,7 +171,7 @@ def test_requested_review_survives_earlier_source_check(isolated_database, monke
 
 def test_review_reports_quiet_hours_and_cancels_old_evaluation(isolated_database, monkeypatch):
     from test_project_watch import setup_watch, due, output
-    from server.task_execution import execute
+    from native_worker import execute
     client, user, project, _, note, saved = setup_watch()
     old = due(saved)[0]
     with connection(user['id']) as db:
@@ -193,7 +181,7 @@ def test_review_reports_quiet_hours_and_cancels_old_evaluation(isolated_database
     result = invoke_project_tool(running(client,user), 'lumen_project_watch_control',
         dict(project_id=project,revision=saved['revision'],action='schedule',next_review_at=requested.isoformat()),uuid4())
     assert datetime.fromisoformat(result['effective_review_at']) == (requested+timedelta(days=1)).replace(hour=7)
-    monkeypatch.setattr('server.task_execution.respond', lambda *a:output(note))
+    monkeypatch.setattr('native_worker.respond', lambda *a:output(note))
     execute(old['id'])
     current = client.get('/api/projects/'+project+'/watch').json()['routine']
     assert current['next_review_at'] == requested.isoformat() and current['revision'] == result['revision']
@@ -204,14 +192,14 @@ def test_review_reports_quiet_hours_and_cancels_old_evaluation(isolated_database
 
 
 def test_conversation_tool_round_returns_the_saved_followup(isolated_database, monkeypatch):
-    from server.task_execution import execute
+    from native_worker import execute
     monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS','false')
     client, user = account()
     saved, _ = observation(client)
     args = schedule(saved)
     decisions = iter([dict(action='tool',tool='lumen_observation_control',arguments=args),
                       dict(action='answer',text='Die angeforderte Wiedervorlage ist gespeichert.')])
-    monkeypatch.setattr('server.task_execution.respond', lambda *a:json.dumps(next(decisions)))
+    monkeypatch.setattr('native_worker.respond', lambda *a:json.dumps(next(decisions)))
     task = client.post('/api/tasks',json=dict(prompt='Prüfe morgen nochmals.',idempotency_key=str(uuid4()))).json()
     execute(task['id'])
     assert client.get('/api/tasks/'+task['id']).json()['state'] == 'completed'

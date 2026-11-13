@@ -5,11 +5,12 @@
 use crate::{
     access::{Database, RequestTransaction},
     api::ApiError,
-    file_upload::Owner,
+    file_upload::{Owner, python_json},
     notification_delivery::{self, Notice},
     task_read::DENIED,
     taskexec_context::{self as context, head, uuid},
     taskexec_engine::{self as engine, Binding, Failure, Guard, Run},
+    taskexec_watch::Watch,
     tool_dispatch::Tools,
     tool_host::Listener,
 };
@@ -61,6 +62,8 @@ struct Body {
     evaluation: Mutex<Option<crate::taskexec_routine::Evaluation>>,
     /// A proposed service operation waits for the user's approval; nothing is published yet.
     waiting: AtomicBool,
+    /// The guard of the view an observation run evaluates.
+    observed: Mutex<Option<String>>,
 }
 
 async fn guard(
@@ -78,6 +81,37 @@ async fn guard(
 }
 
 impl Body {
+    /// The observation this task evaluates, if it is one.
+    fn watch(&self) -> Option<Watch> {
+        let snapshot = &self.row()["watch_snapshot"];
+        (!snapshot.is_null() && *snapshot != json!({})).then_some(Watch {
+            task: self.id,
+            generation: self.generation,
+        })
+    }
+
+    /// Whether this run reaches its tools through the tool connection: an interactive task
+    /// with tools and no delegated service, or a routine with services delegated to it.
+    async fn connected(&self, task: &Value) -> Result<bool, Failure> {
+        if opted_out() || task["kind"] != "assistant" {
+            return Ok(false);
+        }
+        if !task["routine_id"].is_null() {
+            let remote = crate::tool_remote::Run {
+                task: self.id,
+                actor: self.actor,
+                generation: self.generation,
+            };
+            return crate::tool_remote::delegated(&self.db, remote)
+                .await
+                .map_err(hidden);
+        }
+        Ok(task["tools_enabled"] == true
+            && task["service_refs"]
+                .as_array()
+                .is_none_or(|refs| refs.is_empty()))
+    }
+
     fn row(&self) -> Value {
         self.task
             .lock()
@@ -167,6 +201,9 @@ impl Body {
                 .map_err(hidden)?;
         }
         tx.commit().await?;
+        if let Some(watch) = self.watch() {
+            watch.check().await?;
+        }
         if valid.as_deref() != Some("running") {
             return Err(shown(REVOKED));
         }
@@ -201,6 +238,7 @@ impl Body {
     async fn context(&self) -> Result<(String, Vec<Value>), Failure> {
         let mut task = self.row();
         let assistant = task["kind"] == "assistant";
+        let connected = self.connected(&task).await?;
         let mut tx = self.actor().await?;
         let mut previous = vec![];
         let mut selection = None;
@@ -242,8 +280,8 @@ impl Body {
         } else {
             None
         };
-        let tooled = assistant && (task["tools_enabled"] == true || project.is_some());
-        if assistant && !tooled {
+        let tooled = connected || project.is_some();
+        if assistant && !tooled && self.watch().is_none() {
             let recalled = crate::memory_sources::recall(&mut tx, &task)
                 .await
                 .map_err(hidden)?;
@@ -432,27 +470,56 @@ impl Body {
                 let routine = !task["routine_id"].is_null();
                 let mut run = run;
                 run.routine = routine && kind == "assistant";
-                let remote = crate::tool_remote::Run {
-                    task: self.id,
-                    actor: self.actor,
-                    generation: self.generation,
+                // An observation evaluates the view its owner captured, nothing else.
+                let watch = self.watch();
+                run.watch = watch.is_some();
+                let mut observed = Value::Null;
+                let text = match &watch {
+                    Some(watch) => {
+                        let (view, guard) = watch.context().await?;
+                        if let Ok(mut kept) = self.observed.lock() {
+                            *kept = Some(guard);
+                        }
+                        observed = view;
+                        python_json(&observed)
+                    }
+                    None => text,
                 };
-                // A routine gets a tool connection only for services delegated to it.
-                let tools = kind == "assistant"
-                    && if routine {
-                        crate::tool_remote::delegated(&self.db, remote)
-                            .await
-                            .map_err(hidden)?
-                    } else {
-                        task["tools_enabled"] == true
-                    };
+                let tools = self.connected(&task).await?;
                 let delegated = task["service_refs"]
                     .as_array()
                     .is_some_and(|refs| !refs.is_empty());
-                let answer = if delegated {
-                    // Explicitly delegated services: bounded decisions, app tools only for an
-                    // interactive task.
-                    let app = if task["tools_enabled"] == true && !routine {
+                // App tools through bounded decisions: an interactive task without the tool
+                // connection, or the preparations of an observation.
+                let applied = task["tools_enabled"] == true && (!routine || watch.is_some());
+                let prepares = watch.is_some() && task["tools_enabled"] == true;
+                // Changed sources are compared first; new preparation needs a stated reason.
+                let reviewed = if watch.is_some() && !tools && observed["sources_changed"] == true {
+                    let (result, reason) =
+                        crate::taskexec_watch::review(&self.db, &run, &observed, &Silent(self))
+                            .await?;
+                    match reason.filter(|_| prepares) {
+                        Some(reason) => {
+                            observed["reviewed_change"] =
+                                serde_json::from_str(&result).map_err(|_| Failure::Other)?;
+                            observed["new_preparation_reason"] = json!(reason);
+                            None
+                        }
+                        None => Some(result),
+                    }
+                } else {
+                    None
+                };
+                let prepared = observed
+                    .get("reviewed_change")
+                    .map(|_| python_json(&observed));
+                let answer = if let Some(result) = reviewed {
+                    result
+                } else if tools {
+                    self.tooled(run, &text).await?
+                } else if delegated || applied {
+                    // Explicitly delegated services and app tools: bounded decisions.
+                    let app = if applied {
                         Some(self.dispatcher(vec![]).await?)
                     } else {
                         None
@@ -461,7 +528,7 @@ impl Body {
                         &self.db,
                         &task,
                         &run,
-                        &text,
+                        prepared.as_deref().unwrap_or(&text),
                         app.as_deref(),
                         &Silent(self),
                     )
@@ -473,8 +540,6 @@ impl Body {
                             return Ok(String::new());
                         }
                     }
-                } else if tools {
-                    self.tooled(run, &text).await?
                 } else if routine {
                     // A background check shows no partial text.
                     engine::respond(&self.db, &run, &text, &Silent(self)).await?
@@ -483,6 +548,35 @@ impl Body {
                 };
                 if !(routine && kind == "assistant") {
                     return Ok(answer);
+                }
+                if watch.is_some() {
+                    // Every finding must quote the current sources exactly; one fresh attempt.
+                    let evaluation =
+                        match crate::taskexec_watch::parse(&answer, &observed["sources"]) {
+                            Ok(evaluation) => evaluation,
+                            Err(_) => {
+                                self.check().await?;
+                                let prompt = crate::taskexec_watch::retry(
+                                    task["prompt"].as_str().unwrap_or(""),
+                                );
+                                let again = Run {
+                                    task: self.id,
+                                    actor: self.actor,
+                                    generation: Some(self.generation),
+                                    title: task["title"].as_str().unwrap_or(""),
+                                    prompt: &prompt,
+                                    model: task["model"].as_str(),
+                                    persona_choice: task["persona_choice"].as_str().unwrap_or(""),
+                                    routine: true,
+                                    watch: true,
+                                    ..Default::default()
+                                };
+                                let fresh =
+                                    engine::respond(&self.db, &again, &text, &Silent(self)).await?;
+                                crate::taskexec_watch::parse(&fresh, &observed["sources"])?
+                            }
+                        };
+                    return Ok(evaluation.to_string());
                 }
                 let evaluation = crate::taskexec_routine::parse(&answer)?;
                 let summary = evaluation.summary.clone();
@@ -522,6 +616,11 @@ impl Body {
             device,
             mobile,
             delegated_only: !task["routine_id"].is_null() && task["tools_enabled"] != true,
+            // Without a captured view no preparation can be bound; the owner refuses it.
+            watch: self.watch().map(|watch| {
+                let guard = self.observed.lock().ok().and_then(|kept| kept.clone());
+                (watch, guard.unwrap_or_default())
+            }),
             policy: {
                 // The saved policy of the automation step this task belongs to, if any.
                 let run = task["idempotency_key"]
@@ -613,6 +712,13 @@ impl Body {
     /// running under this claim.
     async fn complete(&self, result: &str) -> Result<bool, Failure> {
         self.check().await?;
+        if let Some(watch) = self.watch() {
+            // The observation owner verifies the evaluation against its sources and publishes.
+            return watch
+                .complete(result)
+                .await
+                .map_err(crate::taskexec_watch::told);
+        }
         if result.len() > 2 * 1024 * 1024 {
             return Err(shown("Ergebnis ist zu groß."));
         }
@@ -927,7 +1033,6 @@ fn native(task: &Value) -> bool {
         // Project runs and saved flow plans of a routine keep the bridged body.
         && (task["routine_id"].is_null()
             || task["project_run"] == false && task["routine_plan"] == false)
-        && matches!(&task["watch_snapshot"], Value::Null) | (task["watch_snapshot"] == json!({}))
         && task["media_file"].is_null()
         && task["coding"] == false
         // A stored routine run keeps the bridged body; reruns and automation steps are fenced
@@ -945,8 +1050,7 @@ fn native(task: &Value) -> bool {
         })
 }
 
-/// Whether this body owns the task's tool run: the explicit opt-out keeps the older
-/// service protocol of the bridged body.
+/// The explicit opt-out from the tool connection: tools then run through bounded decisions.
 fn opted_out() -> bool {
     std::env::var("LUMEN_NATIVE_MEMORY_TOOLS").is_ok_and(|value| value != "true")
 }
@@ -964,6 +1068,9 @@ async fn denied(db: &Database, actor: Uuid, id: Uuid, generation: i32) -> Result
 }
 
 async fn failed(body: &Body, message: &str) -> Result<(), ApiError> {
+    if let Some(watch) = body.watch() {
+        return watch.fail(message).await;
+    }
     let task = body.row();
     let message = head(message, 300);
     let mut tx = body.db.worker_actor(body.actor).await?;
@@ -1018,7 +1125,7 @@ pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<
     let Some(row) = stored(db, id).await? else {
         return Ok(Ran::Done);
     };
-    if !native(&row) || row["kind"] == "assistant" && row["tools_enabled"] == true && opted_out() {
+    if !native(&row) {
         return Ok(Ran::Bridge);
     }
     let actor = uuid(&row["actor_id"])?;
@@ -1058,6 +1165,7 @@ pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<
         phone: Mutex::default(),
         evaluation: Mutex::default(),
         waiting: AtomicBool::new(false),
+        observed: Mutex::default(),
     });
     let ran = async {
         body.check().await?;

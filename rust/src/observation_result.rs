@@ -224,6 +224,22 @@ fn evaluate(input: Input, now: Timestamp) -> Result<Value, ()> {
     }
 }
 
+/// taskexec: check one model result (`evaluate` or `review`) against the supplied sources.
+/// Any defect is the one fixed refusal; nothing of the model's text is repeated.
+pub(crate) fn checked(input: Value) -> Result<Value, crate::api::ApiError> {
+    serde_json::from_value::<Input>(input)
+        .map_err(|_| ())
+        .and_then(|input| evaluate(input, Timestamp::now()))
+        .map_err(|_| crate::api::ApiError(axum::http::StatusCode::UNPROCESSABLE_ENTITY, INVALID))
+}
+
+/// taskexec: the shape of an evaluation alone; its evidence is checked against the sources later.
+pub(crate) fn shaped(value: Value) -> Option<String> {
+    let value: Evaluation = serde_json::from_value(value).ok()?;
+    shape(&value, Timestamp::now()).ok()?;
+    serde_json::to_string(&value).ok()
+}
+
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut raw = Vec::new();
     std::io::stdin()

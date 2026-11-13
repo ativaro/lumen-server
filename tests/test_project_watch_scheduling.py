@@ -5,7 +5,7 @@ import time
 import pytest
 from datetime import datetime, timedelta, timezone
 
-from server import task_execution
+import native_worker as task_execution
 
 import native_worker
 from server.db import connection

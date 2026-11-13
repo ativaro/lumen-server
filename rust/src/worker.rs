@@ -8,7 +8,7 @@ use tokio::{
     sync::{Notify, watch},
 };
 
-mod clock;
+pub(crate) mod clock; // r24: the signed routine call also serves observation runs
 mod devices;
 mod encoder;
 mod executor;

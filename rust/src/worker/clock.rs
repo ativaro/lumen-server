@@ -389,6 +389,65 @@ pub(crate) async fn routine_job(mut operation: Value, seconds: u64) -> Result<Va
     Ok(value)
 }
 
+/// The same signed operation with an optional payload bound by its digest; a refusal keeps
+/// the API's own fixed text (bounded, never provider content).
+pub(crate) async fn routine_call(
+    mut operation: Value,
+    payload: Option<&Value>,
+    seconds: u64,
+) -> Result<Value, ApiError> {
+    use sha2::{Digest, Sha256};
+    const DOWN: ApiError = ApiError(
+        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+        "Die native Quellenprüfung ist vorübergehend nicht erreichbar.",
+    );
+    operation["purpose"] = json!("routine-job");
+    let body = match payload {
+        Some(payload) => {
+            let body = serde_json::to_vec(payload).map_err(|_| DOWN)?;
+            let digest: String = Sha256::digest(&body)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            operation["content_sha256"] = json!(digest);
+            body
+        }
+        None => vec![],
+    };
+    let ticket = crate::service_config::encrypt(&operation)?;
+    let response = client()
+        .ok_or(DOWN)?
+        .post(connector_base().ok_or(DOWN)? + "/api/internal/routine-job")
+        .bearer_auth(ticket)
+        .body(body)
+        .timeout(Duration::from_secs(seconds))
+        .send()
+        .await
+        .map_err(|_| DOWN)?;
+    let status = response.status();
+    let raw = response.bytes().await.map_err(|_| DOWN)?;
+    if raw.len() > 1024 * 1024 {
+        return Err(DOWN);
+    }
+    let value: Value = serde_json::from_slice(&raw).map_err(|_| DOWN)?;
+    if status != axum::http::StatusCode::OK || !value.is_object() {
+        let status = if status.is_client_error() || status.is_server_error() {
+            status
+        } else {
+            axum::http::StatusCode::SERVICE_UNAVAILABLE
+        };
+        return Err(crate::api::carried(
+            status,
+            value["detail"]
+                .as_str()
+                .filter(|d| d.chars().count() <= 500)
+                .unwrap_or(""),
+            DOWN.1,
+        ));
+    }
+    Ok(value)
+}
+
 /// Archived entries and inactive accounts lose their private Code runtime processes.
 pub(crate) async fn reconcile(db: &Database) -> Result<usize, ApiError> {
     let token = crate::code_preview::runtime_token();
