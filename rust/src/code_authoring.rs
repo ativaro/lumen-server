@@ -28,7 +28,6 @@ pub(crate) async fn input(
 ) -> Result<(HeaderMap, Uri, Value), ApiError> {
     let uri = request.uri().clone();
     let (headers, value, _slot) = if request.headers().contains_key("x-lumen-code-tool") {
-        crate::api::reject_retired_scope(&uri)?;
         // A signed Code agent-tool caller is authenticated by its exact route ticket.
         begin(db, request.headers(), request.method(), &uri, Route::Runs)
             .await?

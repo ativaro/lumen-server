@@ -346,7 +346,6 @@ pub(crate) async fn begin(
     uri: &Uri,
     route: Route,
 ) -> Result<RequestTransaction, ApiError> {
-    crate::api::reject_retired_scope(uri)?;
     if let Some(tx) = tool(db, headers, method, uri, route).await? {
         return Ok(tx);
     }

@@ -90,7 +90,6 @@ def test_collection_device_grants_and_input_bounds(monkeypatch, tmp_path):
     assert device.post(f"/bridge/project-collections/{item['id']}/links", json=body).status_code == 403
     assert owner.post("/api/project-collections", json={"id": str(uuid4()), "title": "   "}).status_code == 422
     assert owner.get("/api/project-collections?offset=-1").status_code == 422
-    assert owner.post(f"/api/project-collections/{item['id']}/links", json={**body, "workspace": str(uuid4())}).status_code == 422
     assert owner.post(f"/api/project-collections/{item['id']}/links", json={**body, "resource_id": str(uuid4())}).status_code == 404
 
 

@@ -2,7 +2,7 @@
 //! bounded management operation. No local paths or executable commands; ownership is never inferred.
 use crate::{
     access::{Database, Device, RequestTransaction},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     devices_registry::{identity, owner_for, parse},
     file_read,
     file_upload::Owner,
@@ -67,7 +67,7 @@ pub(crate) async fn caller(
 ) -> Result<RequestTransaction, ApiError> {
     let mut values = headers.get_all("x-lumen-device-tool").iter();
     let Some(value) = values.next() else {
-        return owner_for(db, headers, &method, uri, mobile).await;
+        return owner_for(db, headers, &method, mobile).await;
     };
     const DENIED: ApiError = ApiError(StatusCode::FORBIDDEN, "Ungültiger Geräteauftrag.");
     #[derive(Deserialize)]
@@ -88,7 +88,6 @@ pub(crate) async fn caller(
     {
         return Err(DENIED);
     }
-    reject_retired_scope(uri)?;
     Ok(db.mcp_actor(ticket.actor).await?)
 }
 
@@ -96,10 +95,8 @@ pub(crate) async fn caller(
 pub(crate) async fn paired(
     db: &Database,
     headers: &HeaderMap,
-    uri: &Uri,
     capabilities: &[&str],
 ) -> Result<(RequestTransaction, Uuid), ApiError> {
-    reject_retired_scope(uri)?;
     let tx = db
         .begin_paired(headers, capabilities.first().copied())
         .await?;
@@ -163,7 +160,7 @@ pub(crate) async fn history(
     headers: HeaderMap,
     uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = owner_for(&db, &headers, &Method::GET, &uri, true).await?;
+    let mut tx = owner_for(&db, &headers, &Method::GET, true).await?;
     let device = query_uuid(&uri, "device_id")?;
     let user = tx.session.id;
     let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(a)||jsonb_build_object('expired',expires<=now() AND state IN ('pending','claimed')) FROM desktop_actions a WHERE user_id=$1 AND NOT dismissed AND ($2::uuid IS NULL OR device_id=$2 OR wake_target=$2) ORDER BY created DESC LIMIT 50")
@@ -178,9 +175,8 @@ pub(crate) async fn dismiss(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = owner_for(&db, &headers, &Method::POST, &uri, true).await?;
+    let mut tx = owner_for(&db, &headers, &Method::POST, true).await?;
     let id = identity(&id)?;
     let user = tx.session.id;
     let conn = tx.registry().await?;
@@ -212,9 +208,8 @@ pub(crate) async fn dismiss(
 pub(crate) async fn pending(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let (mut tx, device) = paired(&db, &headers, &uri, &[]).await?;
+    let (mut tx, device) = paired(&db, &headers, &[]).await?;
     let has = |name: &str| tx.session.capabilities.iter().any(|v| v == name);
     if !has("desktop") {
         tx.commit().await?;
@@ -384,9 +379,8 @@ pub(crate) async fn preview(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let (mut tx, device) = paired(&db, &headers, &uri, &[]).await?;
+    let (mut tx, device) = paired(&db, &headers, &[]).await?;
     let id = identity(&id)?;
     let row = action_record(&db, &mut tx, device, id).await?;
     finish(&db, &mut tx, &row).await?;
@@ -421,10 +415,9 @@ pub(crate) async fn progress(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    let (mut tx, device) = paired(&db, &headers, &uri, &[]).await?;
+    let (mut tx, device) = paired(&db, &headers, &[]).await?;
     let id = identity(&id)?;
     let body: Value = parse(&body)?;
     let map = object(&body)?;
@@ -577,10 +570,9 @@ pub(crate) async fn decision(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    let (mut tx, device) = paired(&db, &headers, &uri, &[]).await?;
+    let (mut tx, device) = paired(&db, &headers, &[]).await?;
     let id = identity(&id)?;
     let body: Value = parse(&body)?;
     object(&body)?;
@@ -857,10 +849,9 @@ pub(crate) async fn configure_wake(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = owner_for(&db, &headers, &Method::PUT, &uri, true).await?;
+    let mut tx = owner_for(&db, &headers, &Method::PUT, true).await?;
     let id = identity(&id)?;
     let profile = wake_profile(&parse(&body)?)?;
     let relay = uuid(&profile["relay"]).ok_or_else(invalid)?;
@@ -886,9 +877,8 @@ pub(crate) async fn disable_wake(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = owner_for(&db, &headers, &Method::DELETE, &uri, true).await?;
+    let mut tx = owner_for(&db, &headers, &Method::DELETE, true).await?;
     let id = identity(&id)?;
     let user = tx.session.id;
     sqlx::query("UPDATE devices SET wake_profile=NULL WHERE id=$1 AND user_id=$2")

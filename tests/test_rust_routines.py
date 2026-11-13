@@ -97,7 +97,6 @@ def test_native_routine_reads_require_current_task_permission(rust_server):
     for path in paths:
         assert rust_server.get(path, headers=headers).status_code == 200
         assert rust_server.head(path, headers=headers).status_code == 405
-        assert rust_server.get(path + "?workspace=removed", headers=auth(owner)).status_code == 410
     revision = owner.get(access_path).json()["revision"]
     owner.put(access_path, json={"areas": ["notes"], "revision": revision}).raise_for_status()
     for path in paths:

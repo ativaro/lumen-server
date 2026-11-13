@@ -83,7 +83,7 @@ def resolve_task(body: TaskRequest, user):
 
 
 def public_task(row):
-    result = {key: value for key, value in row.items() if key not in ("data_owner", "owner_user_id", "owner_project_id", "legacy_receipt_owner", "photo_background")}
+    result = {key: value for key, value in row.items() if key not in ("data_owner", "owner_user_id", "owner_project_id", "photo_background")}
     inbox = next((ref for ref in row.get("attachments", []) if ref["kind"] == "inbox"), None)
     if inbox:
         from urllib.parse import urlencode
@@ -269,11 +269,8 @@ def _request(body, user):
     return body, request_fingerprint(body)
 
 
-def request_fingerprint(body, *, legacy_owner=None):
+def request_fingerprint(body):
     request = body.model_dump(mode="json", exclude_none=True)
-    if legacy_owner is not None:
-        request.pop('data_owner')
-        request['workspace_id'] = str(legacy_owner)
     if not body.photo_background:
         request.pop("photo_background")  # Keep existing interactive idempotency receipts valid.
     if body.photo_recipe:
@@ -294,9 +291,6 @@ def _replay(db, body, user, request_hash):
         "SELECT * FROM tasks WHERE actor_id=%s AND idempotency_key=%s", (user["id"], body.idempotency_key)
     ).fetchone()
     if replay:
-        if (replay["request_hash"] != request_hash and replay.get('legacy_receipt_owner') is not None
-                and replay['data_owner'] == body.data_owner):
-            request_hash = request_fingerprint(body, legacy_owner=replay['legacy_receipt_owner'])
         if replay["request_hash"] != request_hash:
             raise HTTPException(409, "Auftrags-ID wurde bereits anders verwendet.")
         desktop_app_tasks.access(db, replay['id'], user)

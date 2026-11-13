@@ -1,7 +1,7 @@
 //! Owner view of paired devices: grants, data areas and groups. Device ownership is never inferred.
 use crate::{
     access::{Database, Device, Error, RequestTransaction, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
 };
 use axum::{
     Json,
@@ -102,9 +102,8 @@ pub(crate) async fn owner(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,
-    uri: &Uri,
 ) -> Result<RequestTransaction, ApiError> {
-    owner_for(db, headers, method, uri, true).await
+    owner_for(db, headers, method, true).await
 }
 
 /// `mobile=false`: routes outside the mobile catalogue.
@@ -112,10 +111,8 @@ pub(crate) async fn owner_for(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,
-    uri: &Uri,
     mobile: bool,
 ) -> Result<RequestTransaction, ApiError> {
-    reject_retired_scope(uri)?;
     let tx = db.begin(headers, method, Scope::Profile).await?;
     match tx.session.device {
         Device::Browser => {}
@@ -187,7 +184,7 @@ pub(crate) async fn list(
     headers: HeaderMap,
     uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = owner(&db, &headers, &Method::GET, &uri).await?;
+    let mut tx = owner(&db, &headers, &Method::GET).await?;
     let removed = flag(&uri, "include_removed")?;
     let rows = devices_of(&mut tx, removed).await?;
     tx.commit().await?;
@@ -212,10 +209,9 @@ pub(crate) async fn permissions(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = owner(&db, &headers, &Method::PUT, &uri).await?;
+    let mut tx = owner(&db, &headers, &Method::PUT).await?;
     let id = identity(&id)?;
     let body: Permissions = parse(&body)?;
     if body.protocol != 1
@@ -289,9 +285,8 @@ pub(crate) async fn data_access(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = owner(&db, &headers, &Method::GET, &uri).await?;
+    let mut tx = owner(&db, &headers, &Method::GET).await?;
     let row = owned(&mut tx, identity(&id)?, false).await?;
     tx.commit().await?;
     Ok(Json(view(&row)))
@@ -308,10 +303,9 @@ pub(crate) async fn update_data_access(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = owner(&db, &headers, &Method::PUT, &uri).await?;
+    let mut tx = owner(&db, &headers, &Method::PUT).await?;
     let id = identity(&id)?;
     let body: DataAccess = parse(&body)?;
     if body.revision < 0
@@ -384,9 +378,8 @@ pub(crate) async fn update_data_access(
 pub(crate) async fn groups(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = owner_for(&db, &headers, &Method::GET, &uri, false).await?;
+    let mut tx = owner_for(&db, &headers, &Method::GET, false).await?;
     let user = tx.session.id;
     let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'name',name,'devices',devices,'updated',updated) FROM device_groups WHERE user_id=$1 ORDER BY name")
         .bind(user).fetch_all(tx.registry().await?).await?;
@@ -405,10 +398,9 @@ pub(crate) async fn save_group(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = owner_for(&db, &headers, &Method::PUT, &uri, false).await?;
+    let mut tx = owner_for(&db, &headers, &Method::PUT, false).await?;
     let id = identity(&id)?;
     let body: Group = parse(&body)?;
     let length = body.name.chars().count();
@@ -491,9 +483,8 @@ pub(crate) async fn delete_group(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = owner_for(&db, &headers, &Method::DELETE, &uri, false).await?;
+    let mut tx = owner_for(&db, &headers, &Method::DELETE, false).await?;
     let id = identity(&id)?;
     let user = tx.session.id;
     sqlx::query("DELETE FROM device_groups WHERE id=$1 AND user_id=$2")

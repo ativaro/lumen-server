@@ -1,7 +1,7 @@
 //! Rebuildable document search and preferences use the existing source-bound RLS tables.
 use crate::{
     access::{Database, RequestTransaction, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
 };
 use axum::{
     Json,
@@ -41,10 +41,8 @@ async fn lock(tx: &mut RequestTransaction) -> Result<(), ApiError> {
 
 pub(crate) async fn status(
     State(db): State<Database>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("drive"))
         .await?;
@@ -67,7 +65,6 @@ pub(crate) async fn settings(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(request.uri())?;
     let mut tx = db
         .begin(request.headers(), &Method::PUT, Scope::Area("drive"))
         .await?;
@@ -88,10 +85,8 @@ pub(crate) async fn settings(
 
 pub(crate) async fn retry(
     State(db): State<Database>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::POST, Scope::Area("drive"))
         .await?;
@@ -106,7 +101,6 @@ pub(crate) async fn search(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("drive"))
         .await?;
@@ -185,7 +179,6 @@ pub(crate) async fn content(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    reject_retired_scope(&uri)?;
     let id = Uuid::parse_str(&identity).map_err(|_| invalid())?;
     let Query(params) =
         Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid())?;

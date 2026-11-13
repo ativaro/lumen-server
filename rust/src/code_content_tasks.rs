@@ -49,7 +49,6 @@ pub(crate) async fn cancel(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     belongs(&db, &headers, &project, &id).await?;
     crate::task_control::change(State(db), Path(id), uri, headers).await
 }
@@ -59,7 +58,6 @@ pub(crate) async fn rerun(
     Path((project, id)): Path<(String, String)>,
     request: Request,
 ) -> Result<Response, ApiError> {
-    crate::api::reject_retired_scope(request.uri())?;
     belongs(&db, request.headers(), &project, &id).await?;
     crate::task_rerun::rerun(State(db), Path(id), request).await
 }

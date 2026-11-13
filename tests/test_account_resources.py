@@ -117,9 +117,11 @@ def test_account_lists_preserve_rights_pagination_and_legacy_filters(
     assert {r["conversation_id"] for r in first.json()["items"] + second.json()["items"]} == set(
         conversations[own] + conversations[shared]
     )
-    assert (
-        owner.post("/api/documents", json={"workspace_id": str(shared.project_id), "title": "Old client"}).status_code == 422
-    )
+    schema = owner.get("/openapi.json").json()
+    for route in ("documents", "photos", "photos/albums", "note-collections"):
+        assert not any(
+            p["name"] == "workspace" for p in schema["paths"]["/api/" + route]["get"].get("parameters", [])
+        )
     with connection() as db:
         db.execute("DELETE FROM project_collection_members WHERE project_id=%s AND user_id=%s", (shared.project_id, b["id"]))
     assert {r["id"] for r in reader.get("/api/documents").json()} == {notes[own]["id"], created.json()["id"]}
@@ -148,7 +150,6 @@ def test_resource_destinations_and_unavailable_personal_owner_fail_closed(isolat
     target.raise_for_status()
     assert "workspace_id" not in target.json()
     assert target.json()["folder_id"] == folder_id
-    assert upload_to(owner, workspace=str(b["id"]), folder=folder_id).status_code == 410
     with connection() as db:
         grant=uuid4()
         db.execute("INSERT INTO drive_shares(id,resource_kind,resource_id,owner_id,recipient_id,role) VALUES(%s,'folder',%s,%s,%s,'reader')",(grant,folder_id,a['id'],b['id']))
@@ -192,93 +193,6 @@ def test_resource_destinations_and_unavailable_personal_owner_fail_closed(isolat
     assert kept["data_owner"] == DataOwner(a["id"]) and kept["size"] == 8
 
 
-def test_legacy_upload_only_replays_existing_receipts_or_checks_resource_target(
-    legacy_database, monkeypatch, tmp_path
-):
-    import hashlib
-    import io
-    import json
-    from uuid import uuid5
-    from fastapi.testclient import TestClient
-    from psycopg.types.json import Jsonb
-    from server.app import app
-    from server.identity import digest
-    from server.storage import Objects, target
-
-    monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "objects"))
-    db=legacy_database
-    user,device,private,legacy,project,folder,wrong=(uuid4() for _ in range(7))
-    token="synthetic-retro-transfer-"+str(uuid4())
-    db.execute("INSERT INTO users(id,email,name,password_hash) VALUES(%s,%s,'Synthetic','unused')",(user,str(user)+'@test.invalid'))
-    for scope,personal in ((private,True),(legacy,False)):
-        db.execute("INSERT INTO workspaces(id,title,private,owner_id) VALUES(%s,'Historical',%s,%s)",(scope,personal,user))
-        db.execute("INSERT INTO memberships VALUES(%s,%s,'manager')",(scope,user))
-    db.execute("INSERT INTO project_collections(id,owner_id,title,legacy_scope) VALUES(%s,%s,'Project',%s)",(project,user,legacy))
-    db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'manager')",(project,user))
-    db.execute("INSERT INTO devices(id,user_id,name,token_hash,capabilities) VALUES(%s,%s,'Retro desktop',%s,ARRAY['drive'])",(device,user,digest(token)))
-    for identity,scope in ((folder,legacy),(wrong,private)):
-        db.execute("INSERT INTO file_folders(id,workspace_id,name) VALUES(%s,%s,'Explicit')",(identity,scope))
-    queued=[]
-    for name,payload,completed in (("queued.txt",b"keep",False),("stored.txt",b"stored",True)):
-        request=uuid4();key=uuid5(device,str(legacy)+':'+str(request));sha=hashlib.sha256(payload).hexdigest()
-        body=dict(workspace=str(legacy),name=name,size=len(payload),sha256=sha,mime='text/plain',folder=None,replaces=None,revision=None)
-        db.execute("""INSERT INTO drive_uploads(id,user_id,device_id,workspace_id,size,received,metadata,completed)
-            VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",(key,user,device,legacy,len(payload),len(payload) if completed else 2,
-                Jsonb({**body,'request_id':str(request)}),completed))
-        if completed:
-            destination=target(category='data')
-            Objects(destination).put(str(key),io.BytesIO(payload))
-            proof=hashlib.sha256(json.dumps([str(legacy),name,str(None),str(None),None,sha]).encode()).hexdigest()
-            db.execute("""INSERT INTO files(id,workspace_id,author_id,name,mime,size,sha256,family,storage_target,upload_fingerprint)
-                VALUES(%s,%s,%s,%s,'text/plain',%s,%s,%s,%s,%s)""",(key,legacy,user,name,len(payload),sha,key,destination['id'],proof))
-        else:
-            upload_stage(key).write_bytes(payload[:2])
-        queued.append(dict(request_id=str(request),transfer_id=str(key),body=body,payload=payload))
-    original=db.execute("SELECT id,upload_fingerprint,sha256 FROM files").fetchone()
-    db.close()
-    close_pool()
-    migrate_current(ownership_cutover=True)
-    client=TestClient(app,headers={'Authorization':'Bearer '+token})
-    pending,stored=queued
-    plan=dict(binding_fingerprint='a'*64,legacy_target=str(legacy),folder=str(folder),new_name=None,
-              files=[stored['transfer_id']],folders=[],uploads=[{k:v for k,v in item.items() if k!='payload'} for item in queued])
-    base='/bridge/drive/migrations'
-    def current():
-        response=client.post(base+'/preview',json=plan)
-        assert response.status_code==200,response.text
-        return response.json()
-    def approve(item,view,body=None):
-        return client.post(base+'/uploads/'+item['transfer_id']+'/resume',
-            json=dict(plan=body or plan,fingerprint=view['fingerprint']))
-    assert client.post('/bridge/drive/uploads/'+pending['request_id'],json=pending['body']).status_code==410
-    assert client.post('/bridge/drive/upload',data={'workspace':str(legacy),'request_id':str(uuid4()),'sha256':hashlib.sha256(b'changed').hexdigest()},files={'file':('bad.txt',b'changed')}).status_code==410
-    view=current()
-    tampered={**plan,'uploads':[{**plan['uploads'][0],'body':{**pending['body'],'sha256':'b'*64}},plan['uploads'][1]]}
-    assert approve(pending,view,tampered).status_code==409
-    assert approve(pending,view,{**plan,'folder':str(wrong)}).status_code==409
-    assert approve(pending,view).status_code==200
-    assert client.put('/bridge/drive/uploads/'+pending['transfer_id'],params={'offset':2},content=b'ep').status_code==200
-    completed=client.post('/bridge/drive/uploads/'+pending['transfer_id']+'/finish')
-    assert completed.status_code==200,completed.text
-    assert completed.json()['id']==pending['transfer_id']
-    assert approve(stored,current()).status_code==200
-    replay=client.post('/bridge/drive/uploads/'+stored['transfer_id']+'/finish')
-    assert replay.status_code==200,replay.text
-    assert replay.json()['id']==stored['transfer_id']
-    assert client.post('/bridge/drive/uploads/'+stored['transfer_id']+'/finish').json()['id']==stored['transfer_id']
-    view=current()
-    moved=client.post(base+'/'+str(uuid4()),json=dict(plan=plan,fingerprint=view['fingerprint']))
-    assert moved.status_code==200,moved.text
-    for item in queued:
-        assert client.get('/bridge/drive/files/'+item['transfer_id']+'/content').content==item['payload']
-    with connection() as now:
-        kept=now.execute('SELECT id,upload_fingerprint,sha256,data_owner FROM files WHERE id=%s',(stored['transfer_id'],)).fetchone()
-        assert (kept['id'],kept['upload_fingerprint'],kept['sha256'])==tuple(original)
-        assert kept['data_owner']==DataOwner(user,project)
-        assert now.execute('SELECT count(*) n FROM files').fetchone()['n']==2
-        assert now.execute('SELECT data_owner FROM drive_uploads WHERE id=%s',(pending['transfer_id'],)).fetchone()['data_owner']==DataOwner(user,project)
-
-
 def test_album_references_preserve_source_acl_and_hide_revoked_titles(isolated_database):
     owner, a = account()
     collector, b = account()
@@ -297,13 +211,6 @@ def test_album_references_preserve_source_acl_and_hide_revoked_titles(isolated_d
     added = collector.put(route + "/items", json={"files": [photo["id"]]})
     added.raise_for_status()
     selection = {"files": [{"id": photo["id"], "revision": photo["revision"]}], "album_id": album["id"]}
-    assert (
-        collector.post(
-            "/api/photos/organize",
-            json={**selection, "action": "album-add", "workspace_id": str(source_owner.project_id)},
-        ).status_code
-        == 422
-    )
     removed = collector.post("/api/photos/organize", json={**selection, "action": "album-remove"})
     removed.raise_for_status()
     assert collector.get(route).json()["count"] == 0
@@ -354,16 +261,6 @@ def test_photo_settings_use_library_identity_and_preserve_revision(isolated_data
         "enabled": False,
         "folder_id": before["folder_id"],
     }
-    assert (
-        owner.put("/api/photos/settings", json={**body, "workspace_id": str(source_owner.project_id)}).status_code
-        == 422
-    )
-    assert (
-        owner.post(
-            "/api/photos/imports", json={"source_id": str(uuid4()), "workspace_id": str(source_owner.project_id)}
-        ).status_code
-        == 422
-    )
     assert reader.put("/api/photos/settings", json=body).status_code == 403
     updated = owner.put("/api/photos/settings", json=body)
     updated.raise_for_status()

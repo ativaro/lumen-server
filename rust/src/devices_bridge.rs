@@ -1,7 +1,7 @@
 //! A paired device reads and reports only its own connection; grants are rechecked per request.
 use crate::{
     access::{Database, Device, RequestTransaction},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     devices_registry::parse,
     file_upload::Owner,
 };
@@ -30,10 +30,8 @@ const SYNC_FEATURES: &[&str] = &[
 async fn paired(
     db: &Database,
     headers: &HeaderMap,
-    uri: &Uri,
     capability: Option<&str>,
 ) -> Result<(RequestTransaction, Uuid), ApiError> {
-    reject_retired_scope(uri)?;
     let tx = db.begin_paired(headers, capability).await?;
     let Device::Paired(device) = tx.session.device else {
         return Err(crate::access::Error::Device.into());
@@ -51,9 +49,8 @@ async fn principal(tx: &mut RequestTransaction, device: Uuid) -> Result<Value, A
 pub(crate) async fn me(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let (mut tx, device) = paired(&db, &headers, &uri, None).await?;
+    let (mut tx, device) = paired(&db, &headers, None).await?;
     let mut user = principal(&mut tx, device).await?;
     let id = tx.session.id;
     user["id"] = json!(id);
@@ -94,7 +91,7 @@ pub(crate) async fn sync(
             _ => {}
         }
     }
-    let (mut tx, device) = paired(&db, &headers, &uri, None).await?;
+    let (mut tx, device) = paired(&db, &headers, None).await?;
     let user = principal(&mut tx, device).await?;
     let id = tx.session.id;
     let owner = Owner(id, None);
@@ -166,10 +163,9 @@ struct SyncReceipt {
 pub(crate) async fn sync_complete(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    let (mut tx, device) = paired(&db, &headers, &uri, Some("memory")).await?;
+    let (mut tx, device) = paired(&db, &headers, Some("memory")).await?;
     let body: SyncReceipt = parse(&body)?;
     let valid = body.version.len() <= 90
         && body.version.split_once(':').is_some_and(|(a, b)| {
@@ -226,10 +222,9 @@ struct Ack {
 pub(crate) async fn acknowledge(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    let (mut tx, device) = paired(&db, &headers, &uri, Some("notifications")).await?;
+    let (mut tx, device) = paired(&db, &headers, Some("notifications")).await?;
     let body: Ack = parse(&body)?;
     if body.notification_id < 1 {
         return Err(invalid());
@@ -259,9 +254,8 @@ pub(crate) async fn acknowledge(
 pub(crate) async fn backup_complete(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let (mut tx, device) = paired(&db, &headers, &uri, Some("backup")).await?;
+    let (mut tx, device) = paired(&db, &headers, Some("backup")).await?;
     sqlx::query("UPDATE devices SET last_backup=now() WHERE id=$1")
         .bind(device)
         .execute(tx.registry().await?)
@@ -273,9 +267,8 @@ pub(crate) async fn backup_complete(
 pub(crate) async fn connection(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let (mut tx, device) = paired(&db, &headers, &uri, None).await?;
+    let (mut tx, device) = paired(&db, &headers, None).await?;
     let user = tx.session.id;
     let owner = Owner(user, None);
     let conn = tx.registry().await?;
@@ -323,10 +316,9 @@ struct Inventory {
 pub(crate) async fn inventory(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    let (mut tx, device) = paired(&db, &headers, &uri, None).await?;
+    let (mut tx, device) = paired(&db, &headers, None).await?;
     let body: Inventory = parse(&body)?;
     let within = |v: &str, n: usize| v.chars().count() <= n;
     if !within(&body.connector, 40)
@@ -365,10 +357,9 @@ struct SystemAccess {
 pub(crate) async fn system_access(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    let (mut tx, device) = paired(&db, &headers, &uri, None).await?;
+    let (mut tx, device) = paired(&db, &headers, None).await?;
     let body: SystemAccess = parse(&body)?;
     let user = tx.session.id;
     let conn = tx.registry().await?;

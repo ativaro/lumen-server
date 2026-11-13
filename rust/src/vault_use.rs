@@ -13,7 +13,7 @@ use axum::{
     Json,
     body::Body,
     extract::{Path, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use futures_util::StreamExt;
 use plan::{Outbound, Reply, Stop};
@@ -758,7 +758,6 @@ async fn send_once(cfg: &Token, origin: &str, action: &Value) -> Result<Value, S
 struct Live<'a> {
     db: &'a Database,
     headers: &'a HeaderMap,
-    uri: &'a Uri,
     row: &'a Value,
     client: reqwest::Client,
 }
@@ -766,7 +765,7 @@ impl plan::Transport for Live<'_> {
     async fn check(&mut self) -> Result<(), Stop> {
         let result: Result<bool, ApiError> = async {
             // The approving login must still be live, as must the request, catalogue and target.
-            let mut tx = browser(self.db, self.headers, &Method::POST, self.uri, ALL).await?;
+            let mut tx = browser(self.db, self.headers, &Method::POST, ALL).await?;
             let live: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM vault_use_requests WHERE id=$1 AND state='executing' AND expires>now())")
                 .bind(self.row["id"].as_str().and_then(|s| s.parse::<Uuid>().ok()))
                 .fetch_one(tx.connection())
@@ -813,10 +812,9 @@ pub(crate) async fn approve(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
     payload: Body,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = browser(&db, &headers, &Method::POST, &uri, ALL).await?;
+    let mut tx = browser(&db, &headers, &Method::POST, ALL).await?;
     let id = crate::vault_sync::uuid(&id)?;
     let raw = body(payload).await?;
     let value: Value = serde_json::from_slice(&raw)
@@ -888,7 +886,7 @@ pub(crate) async fn approve(
     let result: Result<Value, Stop> = match &credential {
         Credential::Token(cfg) => {
             async {
-                let mut tx = browser(&db, &headers, &Method::POST, &uri, ALL)
+                let mut tx = browser(&db, &headers, &Method::POST, ALL)
                     .await
                     .map_err(|_| Stop)?;
                 if !published(&mut tx, &row).await.map_err(|_| Stop)? {
@@ -914,7 +912,6 @@ pub(crate) async fn approve(
                 let mut live = Live {
                     db: &db,
                     headers: &headers,
-                    uri: &uri,
                     row: &row,
                     client,
                 };

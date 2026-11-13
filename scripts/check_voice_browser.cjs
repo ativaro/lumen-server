@@ -31,7 +31,7 @@ run(String.raw`async (page) => {
     const url=new URL(route.request().url());
     if(url.pathname==="/api/events/stream")return route.fulfill({contentType:"text/event-stream",body:": fixture\n\n"});
     let data=[];
-    if(url.pathname==='/api/me') data={user:{id:'preview',name:'Testkonto',email:'preview@test.invalid',admin:true,csrf:'fixture'},workspaces:[{id:'preview',title:'Mein Bereich',private:true,role:'owner'}]};
+    if(url.pathname==='/api/me') data={user:{id:'preview',name:'Testkonto',email:'preview@test.invalid',admin:true,csrf:'fixture'}};
     if(url.pathname==='/api/conversations') data={items:[],next:null};
     if(url.pathname==='/api/tasks') data=tasks;
     if(url.pathname==='/api/provider') data={provider:'opencode',model:'',model_name:'',base_url:'',has_key:false,configured:false,verified_at:null};

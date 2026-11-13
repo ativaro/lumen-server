@@ -7,7 +7,7 @@ use crate::{
 use axum::{
     Json,
     extract::State,
-    http::{HeaderMap, Method, Uri},
+    http::{HeaderMap, Method},
 };
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
@@ -16,9 +16,7 @@ use uuid::Uuid;
 pub(crate) async fn list(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("services"))
         .await?;

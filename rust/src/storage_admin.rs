@@ -6,7 +6,7 @@ use axum::{
     Json,
     body::Bytes,
     extract::{Path, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use object_store::{ObjectStore, ObjectStoreExt, PutMode, PutOptions};
 use ring::rand::{SecureRandom, SystemRandom};
@@ -77,9 +77,8 @@ async fn admin(
     db: &Database,
     headers: &HeaderMap,
     method: Method,
-    uri: &Uri,
 ) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, ApiError> {
-    let proof = crate::backups_admin::admin(db, headers, &method, uri).await?;
+    let proof = crate::backups_admin::admin(db, headers, &method).await?;
     db.storage_admin(proof).await
 }
 
@@ -418,9 +417,8 @@ async fn probe(id: &str, kind: &str, cfg: &Value) -> Result<(), ApiError> {
 pub(crate) async fn settings(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = admin(&db, &headers, Method::GET, &uri).await?;
+    let mut tx = admin(&db, &headers, Method::GET).await?;
     let SqlJson(mut targets): SqlJson<Value> = sqlx::query_scalar("SELECT coalesce(jsonb_agg(to_jsonb(q)-'created' ORDER BY q.created,q.id),'[]') FROM (SELECT t.id,t.name,t.kind,t.checked_at,t.budget_bytes,t.reserve_bytes,t.reserve_percent,t.encryption_enabled,t.created,(SELECT count(*) FROM files f WHERE f.storage_target=t.id) AS files,(SELECT count(*) FROM devices d WHERE d.backup_target=t.id) AS devices FROM storage_targets t) q")
         .fetch_one(&mut *tx)
         .await?;
@@ -508,10 +506,9 @@ fn encrypted(cfg: &Value) -> Result<String, ApiError> {
 pub(crate) async fn create(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
     raw: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    drop(admin(&db, &headers, Method::POST, &uri).await?);
+    drop(admin(&db, &headers, Method::POST).await?);
     let body: NewTarget = self::body(&raw)?;
     length(&body.name, 1, 80)?;
     length(&body.root, 0, 80)?;
@@ -557,7 +554,7 @@ pub(crate) async fn create(
     }
     let id = Uuid::new_v4().to_string();
     probe(&id, &body.kind, &cfg).await?;
-    let mut tx = admin(&db, &headers, Method::POST, &uri).await?;
+    let mut tx = admin(&db, &headers, Method::POST).await?;
     sqlx::query("INSERT INTO storage_targets(id,name,kind,config_cipher,checked_at) VALUES ($1,$2,$3,$4,now())")
         .bind(&id)
         .bind(name)
@@ -573,10 +570,9 @@ async fn loaded(
     db: &Database,
     headers: &HeaderMap,
     method: Method,
-    uri: &Uri,
     id: &str,
 ) -> Result<Target, ApiError> {
-    let mut tx = admin(db, headers, method, uri).await?;
+    let mut tx = admin(db, headers, method).await?;
     let row = target(&mut tx, id).await?;
     tx.rollback().await?;
     Ok(row)
@@ -586,10 +582,9 @@ async fn update(
     db: &Database,
     headers: &HeaderMap,
     method: Method,
-    uri: &Uri,
     statement: sqlx::query::Query<'_, sqlx::Postgres, sqlx::postgres::PgArguments>,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = admin(db, headers, method, uri).await?;
+    let mut tx = admin(db, headers, method).await?;
     statement.execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(Json(json!({"ok": true})))
@@ -599,13 +594,12 @@ pub(crate) async fn check(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let row = loaded(&db, &headers, Method::POST, &uri, &id).await?;
+    let row = loaded(&db, &headers, Method::POST, &id).await?;
     probe(&row.id, &row.kind, &row.config).await?;
     let statement =
         sqlx::query("UPDATE storage_targets SET checked_at=now() WHERE id=$1").bind(&id);
-    update(&db, &headers, Method::POST, &uri, statement).await
+    update(&db, &headers, Method::POST, statement).await
 }
 
 #[derive(Deserialize)]
@@ -617,10 +611,9 @@ pub(crate) async fn assign(
     State(db): State<Database>,
     Path(category): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
     raw: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    drop(admin(&db, &headers, Method::PUT, &uri).await?);
+    drop(admin(&db, &headers, Method::PUT).await?);
     let body: Selection = self::body(&raw)?;
     length(&body.target_id, 1, 80)?;
     if !matches!(
@@ -629,7 +622,7 @@ pub(crate) async fn assign(
     ) {
         return Err(invalid());
     }
-    let row = loaded(&db, &headers, Method::PUT, &uri, &body.target_id).await?;
+    let row = loaded(&db, &headers, Method::PUT, &body.target_id).await?;
     if row.kind
         == if category != "backup" {
             "rest"
@@ -649,7 +642,7 @@ pub(crate) async fn assign(
     let statement = sqlx::query("INSERT INTO storage_classes(name,target_id) VALUES($1,$2) ON CONFLICT(name) DO UPDATE SET target_id=excluded.target_id")
         .bind(category)
         .bind(row.id);
-    update(&db, &headers, Method::PUT, &uri, statement).await
+    update(&db, &headers, Method::PUT, statement).await
 }
 
 #[derive(Deserialize)]
@@ -681,28 +674,26 @@ pub(crate) async fn credentials(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
     raw: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    drop(admin(&db, &headers, Method::PUT, &uri).await?);
+    drop(admin(&db, &headers, Method::PUT).await?);
     let body: Credentials = self::body(&raw)?;
     body.valid()?;
-    let mut row = loaded(&db, &headers, Method::PUT, &uri, &id).await?;
+    let mut row = loaded(&db, &headers, Method::PUT, &id).await?;
     let cipher = rotated(&mut row, &body).await?;
     let statement =
         sqlx::query("UPDATE storage_targets SET config_cipher=$1,checked_at=now() WHERE id=$2")
             .bind(cipher)
             .bind(id);
-    update(&db, &headers, Method::PUT, &uri, statement).await
+    update(&db, &headers, Method::PUT, statement).await
 }
 
 pub(crate) async fn details(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let row = loaded(&db, &headers, Method::GET, &uri, &id).await?;
+    let row = loaded(&db, &headers, Method::GET, &id).await?;
     // Explicit allowlist: never return credentials or the encrypted configuration.
     let mut result = serde_json::Map::new();
     for key in ["endpoint", "bucket", "prefix", "region", "root"] {
@@ -750,10 +741,9 @@ pub(crate) async fn edit(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
     raw: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    drop(admin(&db, &headers, Method::PUT, &uri).await?);
+    drop(admin(&db, &headers, Method::PUT).await?);
     let body: TargetEdit = self::body(&raw)?;
     Limits {
         budget_bytes: body.budget_bytes,
@@ -765,7 +755,7 @@ pub(crate) async fn edit(
     if let Some(keys) = &body.credentials {
         keys.valid()?;
     }
-    let mut row = loaded(&db, &headers, Method::PUT, &uri, &id).await?;
+    let mut row = loaded(&db, &headers, Method::PUT, &id).await?;
     let name = body.name.trim();
     if name.is_empty() {
         return Err(NAME);
@@ -789,20 +779,19 @@ pub(crate) async fn edit(
         .bind(&cipher)
         .bind(cipher.is_some())
         .bind(id);
-    update(&db, &headers, Method::PUT, &uri, statement).await
+    update(&db, &headers, Method::PUT, statement).await
 }
 
 pub(crate) async fn limits(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
     raw: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    drop(admin(&db, &headers, Method::PUT, &uri).await?);
+    drop(admin(&db, &headers, Method::PUT).await?);
     let body: Limits = self::body(&raw)?;
     body.valid()?;
-    loaded(&db, &headers, Method::PUT, &uri, &id).await?;
+    loaded(&db, &headers, Method::PUT, &id).await?;
     let statement = sqlx::query(
         "UPDATE storage_targets SET budget_bytes=$1,reserve_bytes=$2,reserve_percent=$3 WHERE id=$4",
     )
@@ -810,7 +799,7 @@ pub(crate) async fn limits(
     .bind(body.reserve_bytes)
     .bind(body.reserve_percent)
     .bind(id);
-    update(&db, &headers, Method::PUT, &uri, statement).await
+    update(&db, &headers, Method::PUT, statement).await
 }
 
 #[derive(Deserialize)]
@@ -823,12 +812,11 @@ pub(crate) async fn encryption(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
     raw: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    drop(admin(&db, &headers, Method::PUT, &uri).await?);
+    drop(admin(&db, &headers, Method::PUT).await?);
     let body: EncryptionChoice = self::body(&raw)?;
-    let row = loaded(&db, &headers, Method::PUT, &uri, &id).await?;
+    let row = loaded(&db, &headers, Method::PUT, &id).await?;
     if row.kind == "rest" {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
@@ -838,15 +826,14 @@ pub(crate) async fn encryption(
     let statement = sqlx::query("UPDATE storage_targets SET encryption_enabled=$1 WHERE id=$2")
         .bind(body.enabled)
         .bind(id);
-    update(&db, &headers, Method::PUT, &uri, statement).await
+    update(&db, &headers, Method::PUT, statement).await
 }
 
 pub(crate) async fn encryption_pending(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = admin(&db, &headers, Method::GET, &uri).await?;
+    let mut tx = admin(&db, &headers, Method::GET).await?;
     let SqlJson(rows): SqlJson<Value> = sqlx::query_scalar("SELECT coalesce(jsonb_agg(jsonb_build_object('id',q.id,'name',q.name,'size',q.size) ORDER BY q.created),'[]') FROM (SELECT f.id,f.name,f.size,f.created FROM files f JOIN storage_objects o ON o.target_id=f.storage_target AND o.key=coalesce(f.storage_key,f.id::text) WHERE o.header IS NULL ORDER BY f.created LIMIT 200) q")
         .fetch_one(&mut *tx)
         .await?;
@@ -904,9 +891,8 @@ pub(crate) async fn encrypt_existing(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = admin(&db, &headers, Method::POST, &uri).await?;
+    let mut tx = admin(&db, &headers, Method::POST).await?;
     let id: Uuid = id.parse().map_err(|_| invalid())?;
     // The file row stays locked across the bounded copy, as before.
     sqlx::query("SET LOCAL idle_in_transaction_session_timeout=0")

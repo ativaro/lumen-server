@@ -8,7 +8,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, Query, State},
-    http::{HeaderMap, Uri},
+    http::HeaderMap,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -34,10 +34,8 @@ pub(crate) async fn headers(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
     Query(page): Query<Page>,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let (mut tx, _, mut result) = mail_folders::request(
         &db,
         &headers,
@@ -136,10 +134,8 @@ pub(crate) async fn body(
     State(db): State<Database>,
     Path((id, uid)): Path<(Uuid, u32)>,
     headers: HeaderMap,
-    uri: Uri,
     Query(page): Query<MessageQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let (mut tx, _, mut result) = mail_folders::request(
         &db,
         &headers,

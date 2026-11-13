@@ -31,7 +31,7 @@ from server.db import connection
 """ + (Path(__file__).resolve().parents[1] / "tests/accounts.py").read_text() + """
 u=create_user('note-sync-'+uuid.uuid4().hex+'@test.invalid','Note sync test',secrets.token_urlsafe(32))
 with connection() as db: token,csrf=new_session(db,u['id'])
-print(json.dumps(dict(user=str(u['id']),workspace=str(u['workspace_id']),token=token,csrf=csrf)))
+print(json.dumps(dict(user=str(u['id']),token=token,csrf=csrf)))
 """)
     )
     base = "https://localhost:18443"
@@ -194,9 +194,8 @@ with connection() as db:
  db.execute('DELETE FROM documents WHERE author_id=%%s',(u,))
  from server.files import storage
  for row in db.execute('DELETE FROM files WHERE author_id=%%s RETURNING id',(u,)).fetchall(): (storage()/str(row['id'])).unlink(missing_ok=True)
- db.execute('DELETE FROM events WHERE workspace_id IN(SELECT id FROM workspaces WHERE owner_id=%%s)',(u,))
- for table in ('devices','sessions','memberships'):db.execute('DELETE FROM '+table+' WHERE user_id=%%s',(u,))
- db.execute('DELETE FROM workspaces WHERE owner_id=%%s',(u,))
+ db.execute('DELETE FROM events WHERE owner_user_id=%%s',(u,))
+ for table in ('devices','sessions'):db.execute('DELETE FROM '+table+' WHERE user_id=%%s',(u,))
  db.execute('DELETE FROM users WHERE id=%%s',(u,))
 """
             % fixture["user"]

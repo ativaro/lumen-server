@@ -1,7 +1,7 @@
 //! Durable task admission. The user intent and its retry key are stored in one transaction.
 use crate::{
     access::{Database, Device, RequestTransaction, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     file_upload::{Owner, python_digest, python_json},
     task_api, task_read,
 };
@@ -237,7 +237,7 @@ impl Intent {
         }
         Ok(())
     }
-    fn fingerprint(&self, owner: &Owner, legacy: Option<Uuid>) -> Result<String, ApiError> {
+    fn fingerprint(&self, owner: &Owner) -> Result<String, ApiError> {
         let mut value = serde_json::to_value(self).map_err(|_| invalid())?;
         if !matches!(self.kind.as_str(), "transcription" | "speech") {
             value
@@ -257,12 +257,7 @@ impl Intent {
                 .ok_or_else(invalid)?
                 .remove("attachments");
         }
-        if let Some(legacy) = legacy {
-            // Previously approved immutable receipt preimages retain their original field name.
-            value["workspace_id"] = json!(legacy);
-        } else {
-            value["data_owner"] = json!([owner.0, owner.1]);
-        }
+        value["data_owner"] = json!([owner.0, owner.1]);
         Ok(python_digest(&python_json(&value)))
     }
 }
@@ -314,20 +309,18 @@ async fn replay(
     intent: &Intent,
     owner: &Owner,
 ) -> Result<Option<Uuid>, ApiError> {
-    let row=sqlx::query("SELECT id,request_hash,legacy_receipt_owner,(data_owner).user_id AS owner,(data_owner).project_id AS project FROM tasks WHERE actor_id=$1 AND idempotency_key=$2")
-        .bind(tx.session.id).bind(&intent.idempotency_key).fetch_optional(tx.connection()).await?;
+    let row =
+        sqlx::query("SELECT id,request_hash FROM tasks WHERE actor_id=$1 AND idempotency_key=$2")
+            .bind(tx.session.id)
+            .bind(&intent.idempotency_key)
+            .fetch_optional(tx.connection())
+            .await?;
     let Some(row) = row else {
         return Ok(None);
     };
     let hash: String = row.try_get("request_hash")?;
-    if hash != intent.fingerprint(owner, None)? {
-        let legacy: Option<Uuid> = row.try_get("legacy_receipt_owner")?;
-        if legacy.is_none()
-            || Owner::row(&row)? != *owner
-            || hash != intent.fingerprint(owner, legacy)?
-        {
-            return Err(CONFLICT);
-        }
+    if hash != intent.fingerprint(owner)? {
+        return Err(CONFLICT);
     }
     Ok(Some(row.try_get("id")?))
 }
@@ -512,7 +505,7 @@ async fn submit_to(
             persona = previous.try_get("persona_choice")?;
         }
     }
-    let hash = intent.fingerprint(&owner, None)?;
+    let hash = intent.fingerprint(&owner)?;
     sqlx::query("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,target,context_ids,idempotency_key,request_hash,parent_id,conversation_id,attachments,service_refs,speech_language,persona_choice,tools_enabled,tool_device_id,photo_background,dismissed,model,media_file,photo_recipe,photo_import_id) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,$6,$16,$14,$7,$8,$9,$10,$15,$17,$18,$11,$12,$13,false,false,$19,$20,$21,$22)")
         .bind(id).bind(owner.sql()).bind(actor).bind(intent.prompt.chars().take(100).collect::<String>()).bind(&intent.prompt).bind(&intent.kind)
         .bind(&intent.idempotency_key).bind(hash).bind(intent.parent_id).bind(conversation).bind(persona).bind(intent.kind=="assistant" && intent.target=="server").bind(task_read::device(tx))
@@ -860,7 +853,6 @@ pub(crate) async fn create(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Response, ApiError> {
-    reject_retired_scope(request.uri())?;
     let paired = request.uri().path().starts_with("/bridge/");
     let (headers, value, slot) = crate::notes::input(
         &db,

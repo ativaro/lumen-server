@@ -232,7 +232,6 @@ pub(crate) async fn preview(
     headers: HeaderMap,
     uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let mut tx = project_collections::begin(&db, &headers, &Method::GET, &uri).await?;
     let (_, todo, code, proof) = entry(&mut tx, project, id, false).await?;
     if code["definition"]["flow"]
@@ -471,12 +470,11 @@ async fn publish(
         .execute(tx.connection())
         .await?;
     remember(tx, project, id, proof.entry, "task", task).await?;
-    let run: SqlJson<Value> = sqlx::query_scalar(
-        "SELECT to_jsonb(t)-'legacy_receipt_owner'-'photo_background' FROM tasks t WHERE id=$1",
-    )
-    .bind(task)
-    .fetch_one(tx.connection())
-    .await?;
+    let run: SqlJson<Value> =
+        sqlx::query_scalar("SELECT to_jsonb(t)-'photo_background' FROM tasks t WHERE id=$1")
+            .bind(task)
+            .fetch_one(tx.connection())
+            .await?;
     let result = json!({"kind":"task","run":crate::file_read::public(run.0)});
     Ok(result)
 }
@@ -486,7 +484,6 @@ pub(crate) async fn result(
     headers: HeaderMap,
     uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let mut tx = project_collections::begin(&db, &headers, &Method::GET, &uri).await?;
     let result = result_value(&db, &mut tx, project, id).await?;
     tx.commit().await?;

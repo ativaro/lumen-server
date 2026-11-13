@@ -32,7 +32,6 @@ pub(crate) async fn read(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let project = project.parse().map_err(|_| invalid())?;
     let turn = turn.parse().map_err(|_| invalid())?;
     let mut tx = project_collections::begin(&db, &headers, &Method::GET, &uri).await?;

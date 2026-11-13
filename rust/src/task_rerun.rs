@@ -33,7 +33,6 @@ pub(crate) async fn disable(
     Path(id): Path<String>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(request.uri())?;
     let id = id.parse::<Uuid>().map_err(|_| invalid())?;
     let (headers, value, _slot) = crate::notes::input(
         &db,
@@ -146,7 +145,6 @@ pub(crate) async fn rerun(
     Path(id): Path<String>,
     request: Request,
 ) -> Result<Response, ApiError> {
-    crate::api::reject_retired_scope(request.uri())?;
     // Paired project clients reach this through their project task route.
     let bridge = request.uri().path().starts_with("/bridge/");
     let id = id.parse::<Uuid>().map_err(|_| invalid())?;

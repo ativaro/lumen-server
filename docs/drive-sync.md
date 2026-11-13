@@ -5,58 +5,23 @@ bleibt Lumen Files. Bestehende Dateirouten und IDs bleiben unverändert. Der akt
 Die ursprüngliche S-00–S-14-Planung ist kein Bestandteil dieses Quellarchivs;
 ihre alten Checkboxen wären kein Nachweis heutiger Verfügbarkeit.
 
-## Aktueller Vertrag und Umstellung vorhandener Bindungen
+## Aktueller Vertrag
 
 Drive zeigt im verbundenen Konto anhand der bestehenden Ressourcenfreigaben an,
 welche Dateien zugänglich sind. Es gibt keinen auswählbaren Arbeitsraum und keine
-`/spaces`-API. Alte Bereichsfilter werden mit 410 abgewiesen. Cursor v3 sind an
-Konto, Rollen und Gerätefähigkeiten gebunden; Änderungen verlangen eine neue
-Bestandsaufnahme. Schreiben leitet sein Ziel aus konkretem Ordner/Original ab.
-Neue Root-Inhalte gehören zur persönlichen Ablage. Historische interne ACL-IDs
-bleiben zur Erhaltung der Rechte und Upload-Quittungen gespeichert.
+`/spaces`-API. Cursor v3 sind an Konto, Rollen und Gerätefähigkeiten gebunden;
+Änderungen verlangen eine neue Bestandsaufnahme. Schreiben leitet sein Ziel aus
+konkretem Ordner/Original ab. Neue Root-Inhalte gehören zur persönlichen Ablage.
 
-Alte Bindungen ohne konkreten Ordner bleiben mit **Umstellung erforderlich**
-pausiert. Lumen Files → Drive → Synchronisation → **Ordner zuordnen …** bietet
-neuen Ordner, leeren bestehenden Ordner oder ausdrückliche Übernahme der Zuordnung
-eines anderen Geräts. Vorschau nennt Originale und Uploadkennungen. Erst die
-Bestätigung ordnet Servermetadaten und lokale Bindung um. IDs, Freigaben, Inhalte,
-lokaler Pfad und Uploadkennungen bleiben erhalten. Neue unabhängige Bindungen sind
-auch während einer pausierten Altbindung möglich; Entfernen/Fortsetzen der alten
-Bindung ersetzt keine Migration.
-
-`/bridge/drive/migrations/preview` prüft Konto/Gerät, Original-IDs, aktuelle
-Revisionen, Queue-Fingerprint und ursprüngliche ACL. `POST /{uuid}` bindet die
-gezeigte Vorschau an einen dauerhaften Receipt (Migration 108). `GET /{uuid}` löst
-verlorene Antworten auf; `DELETE /{uuid}` bestätigt entweder den Abbruch oder die
-schon abgeschlossene Operation. Ein Abbruch-Receipt sperrt verspätetes Apply.
-Angefangene Uploads werden mit unverändertem Originalbody abgeschlossen. Nur noch
-nicht gestartete Uploads erhalten nach Bestätigung dieselbe Request-ID mit dem
-konkreten Ordner; verspätete alte Bodies werden schon beim Begin und beim
-Multipart-Upload abgewiesen. Nach bestätigter Umstellung kann ein alter Root-Body
-mit gespeicherter Bereichsassertion keine neue Session oder Datei mehr anlegen.
-Bestehende Originalreceipts bleiben wiederholbar; normale Konto-Rootuploads ohne
-Altbereichsassertion funktionieren weiter. Ein auf den Lock wartender Neustart
-wird erst nach dem Lock geprüft. Multipart prüft zusätzlich vor dem finalen Insert,
-falls der Move während der Byteübertragung erfolgte.
-Ein zweites Gerät übernimmt denselben bestehenden Ordner. Bereits dort liegende
-Originale bleiben einschließlich ihrer Revision unverändert. Hat es vor der
-ersten Umstellung zusätzliche Originale im Root fertig hochgeladen, zeigt die
-Vorschau getrennt, was unverändert bleibt und was noch ins Ziel verschoben wird.
-Nur diese ausdrücklich gezeigten ursprünglichen Rootdateien/-ordner werden bei
-Bestätigung verschoben. Auch diese Übernahme wartet auf offene Rootuploads anderer
-Geräte; unbekannte Zielinhalte sowie Datei-/Ordnernamenskollisionen bleiben Konflikte.
-Ein alter Ersatz-Upload darf ausschließlich eine
-nachweisbare reine Ordnerrevision aus einem Receipt übernehmen; Inhaltsänderungen
-bleiben Konflikte.
-
-Die lokale Originalbindung liegt unter `lumen-drive/migrations/<uuid>.json` im
-Datenverzeichnis; Staging-Dateien bleiben zusätzlich als Hardlinks unter
-`.lumen-drive/migrations/<uuid>/` erhalten. Das Journal wird vor dem Serveraufruf
-synchron geschrieben. Neustart oder verlorene Antwort wiederholen dieselbe
-Migration. Ein bestätigter Servercommit wird lokal abgeschlossen, auch wenn danach
-„sicher abbrechen“ gewählt wird. Persönliche Dateien werden nicht automatisch
-verbunden. Dies ist der getestete Quellenvertrag; der gemeinsame Staging- und
-Produktionsrollout wird gesondert abgenommen.
+Die frühere Drive-Umstellung alter Bindungen (`/bridge/drive/migrations/*`) und
+die Mobile-Bestätigung alter Übertragungen (`/api/drive/uploads/{id}/review`,
+`/adopt`) sind entfernt (13.11.2026); Desktop und Mobile migrieren nichts mehr.
+Eine Übertragung, deren Kennung noch aus einem Besitzer vor der Eigentumsumstellung
+abgeleitet ist, wird nicht fortgesetzt: Status, Abschnitt, Abschluss und Begin
+antworten 409 „Diese ältere Übertragung kann nicht fortgesetzt werden. Bitte die
+Datei erneut hochladen.“; Abbrechen bleibt möglich. Vorhandene Dateien, IDs und
+Freigaben bleiben unverändert; die Tabelle `drive_binding_receipts` bleibt als
+historischer Bestand ohne Leser erhalten.
 
 ## Historische Ausgangsprüfung und Umsetzung (06.–07.10.2026)
 

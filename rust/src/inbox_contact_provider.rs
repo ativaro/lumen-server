@@ -7,7 +7,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, Query, Request, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use futures_util::StreamExt;
 use serde::Deserialize;
@@ -63,9 +63,8 @@ pub(crate) async fn status(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = crate::inbox_oauth::begin(&db, &headers, &Method::GET, &uri).await?;
+    let mut tx = crate::inbox_oauth::begin(&db, &headers, &Method::GET).await?;
     account(&mut tx, id).await?;
     let row = source_state(&mut tx, id, false).await?;
     tx.commit().await?;
@@ -81,9 +80,7 @@ pub(crate) async fn disconnect(
     Path(id): Path<Uuid>,
     Query(body): Query<Revision>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     if body.revision < 1 {
         return Err(invalid());
     }

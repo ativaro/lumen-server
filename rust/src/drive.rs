@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use crate::{
     access::{Database, Device, RequestTransaction, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
 };
 
 pub(crate) async fn browse(
@@ -21,7 +21,6 @@ pub(crate) async fn browse(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<impl axum::response::IntoResponse, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut request = database
         .begin(&headers, &Method::GET, Scope::Area("drive"))
         .await?;
@@ -188,7 +187,6 @@ pub(crate) async fn web_inventory(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let request = database
         .begin(&headers, &Method::GET, Scope::Area("drive"))
         .await?;
@@ -200,7 +198,6 @@ pub(crate) async fn bridge_inventory(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let request = database.begin_device(&headers, "drive").await?;
     inventory(request, &uri, false).await.map(Json)
 }
@@ -210,7 +207,6 @@ pub(crate) async fn changes(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = database.begin_device(&headers, "drive").await?;
     let Query(params) =
         Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid())?;
@@ -481,7 +477,6 @@ pub(crate) async fn search(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut request = database.begin_device(&headers, "drive").await?;
     let Query(params) =
         Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid())?;

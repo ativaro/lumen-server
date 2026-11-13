@@ -6,7 +6,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, State},
-    http::{HeaderMap, Uri},
+    http::HeaderMap,
 };
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
@@ -14,10 +14,8 @@ use sqlx::types::Json as SqlJson;
 pub(crate) async fn list(
     State(db): State<Database>,
     Path(id): Path<String>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let id = id.parse::<uuid::Uuid>().map_err(|_| invalid())?;
     let mut tx = db.begin_device(&headers, "tasks").await?;
     crate::task_api::result(&mut tx, id, db.origin(), crate::task_read::Columns::Full).await?;

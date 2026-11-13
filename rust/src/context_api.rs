@@ -1,7 +1,7 @@
 //! Explicit context selection: metadata is paged; content is read only after a fresh grant check.
 use crate::{
     access::{Database, Device, RequestTransaction, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     task_sources::Source,
 };
 use axum::{
@@ -162,7 +162,6 @@ fn metadata(source: &Source, row: &Value) -> Result<Value, ApiError> {
     Ok(value)
 }
 fn params(uri: &Uri) -> Result<HashMap<String, String>, ApiError> {
-    reject_retired_scope(uri)?;
     let Query(params) = Query::try_from_uri(uri).map_err(|_| invalid())?;
     Ok(params)
 }

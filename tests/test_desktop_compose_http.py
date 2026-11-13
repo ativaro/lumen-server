@@ -106,7 +106,7 @@ def test_other_app_with_translate_grant_still_cannot_use_compose_http(environmen
     assert snapshot(user) == before
 
 
-@pytest.mark.parametrize('field', ['context_ids', 'attachments', 'service_ids', 'media_file', 'parent_id', 'model', 'tools_enabled', 'workspace_id', 'target', 'kind'])
+@pytest.mark.parametrize('field', ['context_ids', 'attachments', 'service_ids', 'media_file', 'parent_id', 'model', 'tools_enabled', 'target', 'kind'])
 def test_closed_translate_body_cannot_smuggle_other_capabilities(environment, field):
     _, user, _, _, client, _ = environment
     before = snapshot(user)

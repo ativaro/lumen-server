@@ -1,7 +1,7 @@
 //! R21 Audio Studio readers: processing summary, selected sources, recordings, library and tasks.
 use crate::{
     access::{Database, Device, RequestTransaction, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     task_read,
     task_sources::Source,
 };
@@ -149,10 +149,8 @@ pub(crate) async fn processing_access(
 
 pub(crate) async fn processing(
     State(db): State<Database>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let (cfg, models) = crate::provider_models::media(&db, &headers).await?;
     let speech = crate::media_catalog::speech_status();
     let model = if crate::provider::anonymous(&cfg) {
@@ -168,7 +166,6 @@ pub(crate) async fn processing(
 }
 
 fn params(uri: &Uri) -> Result<HashMap<String, String>, ApiError> {
-    reject_retired_scope(uri)?;
     let Query(params) = Query::try_from_uri(uri).map_err(|_| invalid())?;
     Ok(params)
 }
@@ -386,10 +383,8 @@ pub(crate) async fn library(
 
 pub(crate) async fn tasks(
     State(db): State<Database>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = begin(&db, &headers, &Method::GET, Some(&["media", "tasks"])).await?;
     let origin = db.origin();
     reader(&mut tx, origin).await?;
@@ -502,10 +497,8 @@ pub(crate) async fn recording(
 pub(crate) async fn recording_info(
     State(db): State<Database>,
     Path(id): Path<String>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = begin(&db, &headers, &Method::GET, None).await?;
     let id = Uuid::parse_str(&id).map_err(|_| invalid())?;
     let row = recording(&mut tx, id, db.origin(), false).await?;

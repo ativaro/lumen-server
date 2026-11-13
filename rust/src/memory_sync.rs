@@ -1,7 +1,7 @@
 //! Personal replication keeps the existing operation hashes and never grants AI consent.
 use crate::{
     access::{Database, RequestTransaction},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     file_upload::Owner,
 };
 use axum::{
@@ -28,7 +28,6 @@ pub(crate) async fn listing(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let Query(cursor) = Query::<Cursor>::try_from_uri(&uri).map_err(|_| invalid())?;
     if cursor.after < 0 {
         return Err(invalid());
@@ -82,10 +81,8 @@ async fn current(
 pub(crate) async fn read(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = db.begin_device(&headers, "memory_sync").await?;
     let owner = Owner(tx.session.id, None);
     let row = current(&mut tx, &owner, id, false).await?.ok_or(ApiError(

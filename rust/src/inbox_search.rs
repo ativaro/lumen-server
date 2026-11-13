@@ -6,7 +6,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, Query, State},
-    http::{HeaderMap, Uri},
+    http::HeaderMap,
 };
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -149,10 +149,8 @@ pub(crate) async fn search(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
     Query(options): Query<Search>,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     options.criteria()?;
     options.resume()?;
     let (mut tx, _, mut result) = crate::mail_folders::request(

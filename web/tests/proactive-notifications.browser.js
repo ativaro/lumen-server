@@ -67,8 +67,8 @@ async page => {
   assert(!await page.locator('.settings-sidebar').isVisible(),'Selecting a setting closes mobile navigation');
   await page.locator('.settings-mobile-navigation').click();
   await main.getByRole('button',{name:'Geräte',exact:true}).click();
-  await main.locator('.device-workspace h1').waitFor();
-  await page.waitForFunction(()=>document.querySelector('.device-workspace h1')===document.activeElement);
+  await main.locator('.device-page h1').waitFor();
+  await page.waitForFunction(()=>document.querySelector('.device-page h1')===document.activeElement);
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Mobile settings fit the viewport');
   for(const theme of ['graphite','glass','atelier','midnight']){
     await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);

@@ -86,7 +86,6 @@ async fn begin(
     headers: &HeaderMap,
     method: &Method,
 ) -> Result<RequestTransaction, ApiError> {
-    crate::api::reject_retired_scope(uri)?;
     if uri.path().starts_with("/bridge/") {
         return code_preview::device(db, headers).await;
     }

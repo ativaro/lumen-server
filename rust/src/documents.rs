@@ -1,7 +1,7 @@
 //! Human document reads authorize the stored kind before fetching any content.
 use crate::{
     access::{Database, Device, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     file_read,
 };
 use axum::{
@@ -67,7 +67,6 @@ pub(crate) async fn list(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    reject_retired_scope(&uri)?;
     let tx = db.begin(&headers, &Method::GET, Scope::Profile).await?;
     if matches!(&tx.session.device, Device::Desktop { app, .. } if app != "notes") {
         return Err(crate::access::Error::Scope.into());
@@ -196,7 +195,6 @@ pub(crate) async fn read(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    reject_retired_scope(&uri)?;
     let (id, area) = context(&db, &headers, &Method::GET, &identity).await?;
     let slot = crate::notes::work_slot().await?;
     let mut tx = db.begin(&headers, &Method::GET, Scope::Area(area)).await?;
@@ -352,10 +350,8 @@ fn references(body: &str, base: Option<&str>) -> (Vec<Uuid>, Vec<String>) {
 pub(crate) async fn connections(
     State(db): State<Database>,
     Path(identity): Path<String>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let tx = db
         .begin(&headers, &Method::GET, Scope::Area("notes"))
         .await?;

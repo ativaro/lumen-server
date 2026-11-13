@@ -57,10 +57,6 @@ def test_collections_paths_permissions_and_sync():
     ).json()["note"]
     assert synced["ai_allowed"] and synced["collection"] == "Team/Workshop"
     assert {"name":"Team/Workshop","count":1,"can_write":True} in owner.get(route).json()
-    assert (
-        reader.get("/api/note-collections", params={"workspace": str(uuid4())}).status_code
-        == 410
-    )
     new_note = native.post(
         "/bridge/notes/" + str(uuid4()),
         json={"revision": 0, "title": "Local", "body": "Private", "ai_allowed": True},

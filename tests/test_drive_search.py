@@ -45,15 +45,10 @@ def test_drive_search_shared_by_assistant_and_paired_desktop(monkeypatch, tmp_pa
     assert response.status_code == 200 and response.json() == result
     assert len(desktop.get("/bridge/drive/search", params={"query": "Rechnung"}).json()) == 2
     assert denied.get("/bridge/drive/search").status_code == 403
-    # Legacy query parameters cannot select another account's Drive.
-    response = desktop.get("/bridge/drive/search", params={"workspace": str(other['id']), "query": "100%_öl"})
-    assert response.status_code == 410
     for params in ({"offset": -1}, {"offset": 5001}, {"query": "x" * 201}):
         assert desktop.get("/bridge/drive/search", params=params).status_code == 422
         with pytest.raises(ValidationError):
             drive_invoke(task, "lumen_drive_search", params)
-    with pytest.raises(ValidationError):
-        drive_invoke(task, "lumen_drive_search", {"workspace": str(other['id'])})
     # Paginate the same stable order through both public entry points.
     for i in range(51):
         create(f"Page {i:02d}.txt")

@@ -3,7 +3,7 @@ use axum::{
     Json,
     body::Bytes,
     extract::State,
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -11,16 +11,14 @@ use sqlx::types::Json as SqlJson;
 
 use crate::{
     access::{Database, Device, Error, RequestTransaction, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
 };
 
 async fn browser(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,
-    uri: &Uri,
 ) -> Result<RequestTransaction, ApiError> {
-    reject_retired_scope(uri)?;
     let tx = db.begin(headers, method, Scope::Profile).await?;
     // Device sessions have their own route grants; none covers administration.
     if tx.session.device != Device::Browser {
@@ -33,9 +31,8 @@ pub(crate) async fn admin(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,
-    uri: &Uri,
 ) -> Result<RequestTransaction, ApiError> {
-    let tx = browser(db, headers, method, uri).await?;
+    let tx = browser(db, headers, method).await?;
     if !tx.session.admin {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
@@ -86,13 +83,9 @@ fn host(stat: &str, meminfo: &str) -> Option<Value> {
 
 pub(crate) async fn system(
     State(db): State<Database>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    browser(&db, &headers, &Method::GET, &uri)
-        .await?
-        .commit()
-        .await?;
+    browser(&db, &headers, &Method::GET).await?.commit().await?;
     let read = |path| std::fs::read_to_string(path).unwrap_or_default();
     Ok(Json(
         host(&read("/proc/stat"), &read("/proc/meminfo"))
@@ -107,10 +100,9 @@ const NO_SETUP: ApiError = ApiError(
 
 pub(crate) async fn installation(
     State(db): State<Database>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = admin(&db, &headers, &Method::GET, &uri).await?;
+    let mut tx = admin(&db, &headers, &Method::GET).await?;
     let user = tx.session.id;
     let row: Option<SqlJson<Value>> = sqlx::query_scalar(
         "SELECT json_build_object('step',step,'completed',completed,'revision',revision) FROM installation_setup WHERE user_id=$1",
@@ -133,11 +125,10 @@ struct Change {
 
 pub(crate) async fn advance(
     State(db): State<Database>,
-    uri: Uri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = admin(&db, &headers, &Method::PUT, &uri).await?;
+    let mut tx = admin(&db, &headers, &Method::PUT).await?;
     let body: Change = serde_json::from_slice(&body).map_err(|_| invalid())?;
     if body.revision < 1 || !(0..=2).contains(&body.step) {
         return Err(invalid());

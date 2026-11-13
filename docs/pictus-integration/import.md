@@ -15,7 +15,7 @@ Wiederverwendet werden Lumen-Quellenzugriff mit `O_NOFOLLOW`, Speicher-/Quota-Me
 
 ## Prüfung
 
-- `tests/test_photo_import.py`: 5 erfolgreiche Fälle für Vorschau, echte Byteübernahme und Prüfsummen, Albumzuordnung, wiederholten Scan, Quote/Duplikate, falschen MIME-Typ, Symlinks/Traversal, Fremdarbeitsraum, Quellenentzug, geänderte Datei, Abbruch/Wiederaufnahme, veraltete Worker und Albumlöschung.
+- `tests/test_photo_import.py`: 5 erfolgreiche Fälle für Vorschau, echte Byteübernahme und Prüfsummen, Albumzuordnung, wiederholten Scan, Quote/Duplikate, falschen MIME-Typ, Symlinks/Traversal, fremdes Konto, Quellenentzug, geänderte Datei, Abbruch/Wiederaufnahme, veraltete Worker und Albumlöschung.
 - Bestehende Foto-/Bibliotheks-/Quellen-/Projektfoto-/Task-Control-Regressionen zusammen mit den ersten drei Importfällen: 23 bestanden.
 - TypeScript/Web-Build und Ruff bestanden; bestehende Vite-Bundle-/kdbxweb-Warnungen bleiben.
 - Browser `127.0.0.1:18790`, eigenes synthetisches Testkonto: 6 Bilddateien und 3 ausgeschlossene Dateien in Vorschau; 4 vorhandene Bilder erkannt, 2 neue Dateien übernommen; Bericht zeigt Abschluss und Prüfsummen. Beleg: `lumen-fotos-demo-20261008/lumen-import-test.jpg` im übergeordneten Arbeitsverzeichnis.

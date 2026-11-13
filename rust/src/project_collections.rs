@@ -1,7 +1,7 @@
 //! Project membership never grants access to the resources linked by a project.
 use crate::{
     access::{Database, RequestTransaction, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
 };
 use axum::{
     Json,
@@ -152,7 +152,6 @@ pub(crate) async fn read(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = begin(&db, &headers, &Method::GET, &uri).await?;
     let id = Uuid::parse_str(&identity).map_err(|_| invalid())?;
     let Query(params) =
@@ -291,7 +290,6 @@ pub(crate) async fn list(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = begin(&db, &headers, &Method::GET, &uri).await?;
     let Query(params) =
         Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid())?;

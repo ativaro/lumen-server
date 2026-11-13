@@ -37,7 +37,6 @@ pub(crate) async fn list(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let mut tx = project_collections::begin(&db, &headers, &Method::GET, &uri).await?;
     let routine = routine(&mut tx, project, false).await?;
     project_collections::current(&mut tx, project).await?;

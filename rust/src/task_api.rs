@@ -1,7 +1,7 @@
 //! Account conversation views retain the current result-reader and original source fences.
 use crate::{
     access::{Database, Device, RequestTransaction, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     task_read,
 };
 use axum::{
@@ -20,7 +20,6 @@ pub(crate) async fn begin(
     headers: &HeaderMap,
     uri: &Uri,
 ) -> Result<RequestTransaction, ApiError> {
-    reject_retired_scope(uri)?;
     let mut tx = if uri.path().starts_with("/bridge/") {
         db.begin_device(headers, "tasks").await?
     } else {
@@ -78,7 +77,6 @@ pub(crate) async fn result(
 pub(crate) fn public(mut row: Value, origin: &str) -> Value {
     row = crate::file_read::public(row);
     if let Some(fields) = row.as_object_mut() {
-        fields.remove("legacy_receipt_owner");
         fields.remove("photo_background");
     }
     if let Some(references) = row["attachments"].as_array()

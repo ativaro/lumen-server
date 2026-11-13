@@ -42,7 +42,7 @@ test("an unsuccessful refresh does not prevent recovery", async (t) => {
   queue.dispose();
 });
 
-test("disposal cancels scheduled and in-flight followups for a departed workspace", async (t) => {
+test("disposal cancels scheduled and in-flight followups for a departed view", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   for (const finishBeforeDisposal of [true, false]) {
     let calls = 0;

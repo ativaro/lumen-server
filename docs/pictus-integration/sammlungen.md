@@ -27,7 +27,7 @@ Unter Duplikate lassen sich „Identische Dateien“ und „Aufnahmeserien“ ge
 vergleichen. Serien übernehmen die EXIF-Gruppenregel aus Pictus
 `server/internal/quality/tidy.go` (`queryBurstCandidates`/`burstKey`, 9c532102):
 gleiche Sekunde, Quellordner, Kamera und Abmessungen. Lumen bindet zusätzlich den
-Speicher und Arbeitsraum ein. Ungültige Zeitangaben, alte Fassungen, Papierkorb
+Speicher und Datenbesitzer ein. Ungültige Zeitangaben, alte Fassungen, Papierkorb
 und geschützte Medien kommen nicht in die Gruppe. Gruppierung erfolgt vor dem
 Seitenlimit; große Serien bleiben über Cursor vollständig erreichbar.
 

@@ -1,7 +1,7 @@
 //! Import manifests and edit history expose bounded pages under the same source-file visibility.
 use crate::{
     access::{Database, Device, Error, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     drive::public_row,
     file_read,
     photo_catalog::{ELIGIBLE, mimes, original},
@@ -21,7 +21,6 @@ pub(crate) async fn imports(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("photos"))
         .await?;
@@ -81,7 +80,6 @@ pub(crate) async fn variants(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("photos"))
         .await?;
@@ -114,7 +112,6 @@ pub(crate) async fn latest_text(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("photos"))
         .await?;
@@ -138,7 +135,6 @@ pub(crate) async fn latest_text(
         .await?
         .map_or(Value::Null, |v| file_read::public(v.0));
     if let Some(fields) = row.as_object_mut() {
-        fields.remove("legacy_receipt_owner");
         fields.remove("photo_background");
     }
     Ok(Json(row))
@@ -146,10 +142,8 @@ pub(crate) async fn latest_text(
 
 pub(crate) async fn text_capabilities(
     State(db): State<Database>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let tx = db
         .begin(&headers, &Method::GET, Scope::Area("photos"))
         .await?;

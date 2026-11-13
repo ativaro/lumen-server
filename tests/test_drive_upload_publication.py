@@ -5,9 +5,8 @@ import pytest
 from psycopg.types.json import Jsonb
 from server.data_ownership import DataOwner
 from server.db import connection
-from test_mobile_upload_migration import old_upload as old_upload,preview as legacy_mobile_preview,approve as legacy_mobile_approve
-from test_mobile_drive_uploads import upload_mobile as upload_mobile
-from test_mobile_scopes import mobile_storage as mobile_storage
+from test_mobile_drive_uploads import upload_mobile
+from test_mobile_scopes import mobile_storage
 from test_project_sync import paired
 from test_drive_uploads import stage as upload_stage
 
@@ -17,47 +16,25 @@ def ok(response):
     return response.json()
 
 
-@pytest.fixture(params=['desktop','mobile','legacy-desktop','legacy-mobile'])
+@pytest.fixture(params=['desktop','mobile'])
 def replacement(request,upload_mobile):
     owner,user,mobile,mobile_device=upload_mobile
     desktop,device=paired(owner,['drive'])
     source=ok(desktop.post('/bridge/drive/upload',files={'file':('version.txt',b'original','text/plain')},
         data={'request_id':str(uuid4()),'sha256':hashlib.sha256(b'original').hexdigest()}))
-    kind=request.param.removeprefix('whitespace:')
-    legacy=kind.startswith('legacy-');is_mobile=kind.endswith('mobile')
+    is_mobile=request.param.removeprefix('whitespace:')=='mobile'
     client=mobile if is_mobile else desktop
     base='/api/drive/uploads/' if is_mobile else '/bridge/drive/uploads/'
     device_id=mobile_device if is_mobile else UUID(device['id'])
-    principal=user['id'] if is_mobile else device_id
     intent=uuid4();payload=b'exact replacement bytes'
     body=dict(name=source['name'],size=len(payload),sha256=hashlib.sha256(payload).hexdigest(),
               mime='text/plain',folder=None,replaces=source['id'],revision=source['revision'])
     if request.param.startswith('whitespace:'):body['name']=' '+body['name']+' '
-    if legacy:
-        provenance=uuid4();body['workspace']=str(provenance)
-        key=uuid5(principal,str(provenance)+':'+str(intent))
-        metadata={**body,'request_id':str(intent)}
-        with connection() as db:
-            db.execute('''INSERT INTO drive_uploads(id,user_id,device_id,data_owner,size,received,metadata)
-                VALUES(%s,%s,%s,%s,%s,0,%s)''',(key,user['id'],principal,DataOwner(user['id']),len(payload),Jsonb(metadata)))
-        upload_stage(key).write_bytes(b'')
-        if is_mobile:
-            expected={k:body[k] for k in ('name','size','sha256','mime')}
-            view=ok(client.post(base+str(intent)+'/review',json=expected))
-            ok(client.post(base+str(intent)+'/adopt',json=dict(expected=expected,fingerprint=view['fingerprint'])))
-            client.headers['X-Lumen-Upload-Approval']=view['fingerprint']
-        else:
-            plan=dict(binding_fingerprint='a'*64,legacy_target=str(provenance),folder=str(uuid4()),new_name='Converted',
-                      files=[source['id']],folders=[],uploads=[dict(request_id=str(intent),transfer_id=str(key),body=body)])
-            view=ok(client.post('/bridge/drive/migrations/preview',json=plan))
-            ok(client.post('/bridge/drive/migrations/uploads/'+str(key)+'/resume',json=dict(plan=plan,fingerprint=view['fingerprint'])))
-    else:
-        key=UUID(ok(client.post(base+str(intent),json=body))['id'])
+    key=UUID(ok(client.post(base+str(intent),json=body))['id'])
     with connection() as db:
         original=db.execute('SELECT * FROM drive_uploads WHERE id=%s',(key,)).fetchone()
-        approvals=db.execute('SELECT * FROM drive_binding_receipts WHERE user_id=%s ORDER BY id',(user['id'],)).fetchall()
     return dict(client=client,path=base+str(key),start=base+str(intent),body=body,key=key,user=user,device=device_id,
-                legacy=legacy,mobile=is_mobile,source=source,payload=payload,original=original,approvals=approvals)
+                mobile=is_mobile,source=source,payload=payload,original=original)
 
 
 def append(c):
@@ -70,10 +47,7 @@ def assert_receipt_retry(c,lost_reply):
     assert saved['id']==str(c['key']) and saved['family']==c['source']['family'] and saved['version']==2
     if lost_reply:
         with connection() as db:db.execute('UPDATE drive_uploads SET completed=false WHERE id=%s',(c['key'],))
-    if not c['legacy']:
-        assert ok(c['client'].post(c['start'],json=c['body']))['id']==str(c['key'])
-    else:
-        assert c['client'].post(c['start'],json=c['body']).status_code==410
+    assert ok(c['client'].post(c['start'],json=c['body']))['id']==str(c['key'])
     assert ok(c['client'].post(c['path']+'/finish'))['id']==str(c['key'])
     assert ok(c['client'].get(c['path']))['completed']
     content=('/api/files/' if c['mobile'] else '/bridge/drive/files/')+str(c['key'])+'/content'
@@ -81,7 +55,6 @@ def assert_receipt_retry(c,lost_reply):
     with connection() as db:
         stage=db.execute('SELECT * FROM drive_uploads WHERE id=%s',(c['key'],)).fetchone()
         assert stage['metadata']==c['original']['metadata'] and stage['data_owner']==c['original']['data_owner']
-        assert db.execute('SELECT * FROM drive_binding_receipts WHERE user_id=%s ORDER BY id',(c['user']['id'],)).fetchall()==c['approvals']
         rows=db.execute('SELECT * FROM files WHERE family=%s ORDER BY version',(saved['family'],)).fetchall()
         assert len(rows)==2 and [r['current'] for r in rows]==[False,True]
         assert rows[0]['sha256']==c['source']['sha256'] and rows[0]['revision']==c['source']['revision']
@@ -93,7 +66,7 @@ def test_replacement_and_exact_receipt_retry_keep_one_current_version(replacemen
     assert_receipt_retry(replacement,lost_reply)
 
 
-@pytest.mark.parametrize('replacement',['whitespace:desktop','whitespace:mobile','whitespace:legacy-desktop','whitespace:legacy-mobile'],indirect=True)
+@pytest.mark.parametrize('replacement',['whitespace:desktop','whitespace:mobile'],indirect=True)
 def test_original_whitespace_body_uses_same_normalized_receipt_in_every_path(replacement):
     assert_receipt_retry(replacement,True)
 
@@ -122,27 +95,32 @@ def test_native_authority_rpc_is_exact_under_real_app_role(replacement,change):
         assert db.execute('SELECT * FROM lumen_drive_migration_upload(%s,%s)',(key,device)).fetchone() is None
 
 
-@pytest.mark.parametrize('lost_reply',[False,True])
-def test_legacy_mobile_photo_receipt_uses_existing_mime_normalization(old_upload,lost_reply):
-    from test_photos import configure,png
-    from test_mobile_panorama import grants
-    c=old_upload;folder=configure(c['owner'],DataOwner(c['user']['id']))
-    grants(c['owner'],c['device'],['drive','photos'])
-    c['payload']=png();c['expected']=dict(name='photo.png',mime='application/octet-stream',size=len(c['payload']),sha256=hashlib.sha256(c['payload']).hexdigest())
-    c['metadata']={**c['metadata'],**c['expected'],'folder':folder}
-    with connection() as db:db.execute('UPDATE drive_uploads SET size=%s,metadata=%s WHERE id=%s',(len(c['payload']),Jsonb(c['metadata']),c['key']))
-    upload_stage(c['key']).write_bytes(c['payload'][:4])
-    ok(legacy_mobile_approve(c,legacy_mobile_preview(c)))
-    path='/api/drive/uploads/'+str(c['key'])
-    ok(c['mobile'].put(path,params={'offset':4},content=c['payload'][4:]))
-    saved=ok(c['mobile'].post(path+'/finish'))
-    assert saved['name']=='photo.png' and saved['mime']=='image/png' and saved['id']==str(c['key'])
-    if lost_reply:
-        with connection() as db:db.execute('UPDATE drive_uploads SET completed=false WHERE id=%s',(c['key'],))
-    assert ok(c['mobile'].post(path+'/finish'))['id']==str(c['key'])
+@pytest.mark.parametrize('mobile',[False,True])
+@pytest.mark.parametrize('completed',[False,True])
+def test_transfer_keyed_to_a_pre_cutover_owner_is_not_resumed(upload_mobile,mobile,completed):
+    owner,user,phone,device=upload_mobile
+    desktop,native_device=paired(owner,['drive']);client=phone if mobile else desktop
+    base='/api/drive/uploads/' if mobile else '/bridge/drive/uploads/'
+    principal=user['id'] if mobile else UUID(native_device['id'])
+    request=uuid4();payload=b'pre-cutover bytes'
+    key=uuid5(principal,str(uuid4())+':'+str(request))
+    metadata=dict(name='old.txt',size=len(payload),sha256=hashlib.sha256(payload).hexdigest(),mime='text/plain',
+                  folder=None,replaces=None,revision=None,request_id=str(request))
     with connection() as db:
-        assert db.execute('SELECT metadata FROM drive_uploads WHERE id=%s',(c['key'],)).fetchone()['metadata']==c['metadata']
-        assert db.execute('SELECT count(*) n FROM files').fetchone()['n']==1
+        db.execute('''INSERT INTO drive_uploads(id,user_id,device_id,data_owner,size,received,completed,metadata)
+            VALUES(%s,%s,%s,%s,%s,%s,%s,%s)''',(key,user['id'],principal,DataOwner(user['id']),len(payload),2,completed,Jsonb(metadata)))
+    upload_stage(key).write_bytes(payload[:2])
+    path=base+str(key)
+    for response in (client.get(path),client.put(path,params={'offset':2},content=payload[2:]),client.post(path+'/finish'),
+                     client.post(base+str(request),json={k:metadata[k] for k in ('name','size','sha256','mime')})):
+        assert response.status_code==409,response.text
+        assert response.json()['detail']=='Diese ältere Übertragung kann nicht fortgesetzt werden. Bitte die Datei erneut hochladen.'
+    with connection() as db:
+        assert db.execute('SELECT received,completed,metadata FROM drive_uploads WHERE id=%s',(key,)).fetchone()==dict(
+            received=2,completed=completed,metadata=metadata)
+        assert db.execute('SELECT count(*) n FROM files WHERE id=%s',(key,)).fetchone()['n']==0
+    # A completed transfer's stage is reclaimed by the ordinary reconciliation.
+    assert completed or upload_stage(key).read_bytes()==payload[:2]
 
 
 @pytest.mark.parametrize('mobile',[False,True])

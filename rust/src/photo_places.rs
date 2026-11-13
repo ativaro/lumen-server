@@ -1,7 +1,7 @@
 //! Bounded local GeoNames lookup; no coordinates are sent to another service.
 use crate::{
     access::{Database, Device, Error, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     photo_catalog::{ELIGIBLE, mimes},
 };
 use axum::{
@@ -104,7 +104,6 @@ pub(crate) async fn places(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("photos"))
         .await?;

@@ -92,7 +92,6 @@ pub(crate) async fn read(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let mut tx = begin(
         &db,
         &headers,
@@ -109,7 +108,6 @@ pub(crate) async fn write(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(request.uri())?;
     let bridge = request.uri().path().starts_with("/bridge/");
     let method = request.method().clone();
     begin(&db, request.headers(), &method, bridge)

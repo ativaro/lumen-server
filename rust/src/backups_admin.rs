@@ -23,7 +23,7 @@ use uuid::Uuid;
 
 use crate::{
     access::{BackupStore, CatalogueFilter, Database, Principal, Report, Scope, Snapshot, Target},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     file_storage::{Location, Object, UNAVAILABLE, config, local_target, s3_target},
 };
 
@@ -78,18 +78,15 @@ async fn owner(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,
-    uri: &Uri,
 ) -> Result<crate::access::RequestTransaction, ApiError> {
-    reject_retired_scope(uri)?;
     Ok(db.begin(headers, method, Scope::Area("backup")).await?)
 }
 
 pub(crate) async fn devices(
     State(db): State<Database>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = owner(&db, &headers, &Method::GET, &uri).await?;
+    let mut tx = owner(&db, &headers, &Method::GET).await?;
     let rows = tx.backup_devices().await?;
     tx.commit().await?;
     Ok(Json(rows))
@@ -97,11 +94,10 @@ pub(crate) async fn devices(
 
 pub(crate) async fn catalogue(
     State(db): State<Database>,
-    uri: Uri,
     headers: HeaderMap,
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = owner(&db, &headers, &Method::GET, &uri).await?;
+    let mut tx = owner(&db, &headers, &Method::GET).await?;
     let flag = |key: &str| crate::drive_listing::boolean(params.get(key));
     let time = |key: &str| match params.get(key) {
         Some(raw) => aware(&Value::String(raw.clone())).map(Some),
@@ -144,11 +140,10 @@ struct Mark {
 pub(crate) async fn mark(
     State(db): State<Database>,
     Path((device, snapshot)): Path<(String, String)>,
-    uri: Uri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = owner(&db, &headers, &Method::POST, &uri).await?;
+    let mut tx = owner(&db, &headers, &Method::POST).await?;
     let device = uuid(&device)?;
     let body: Mark = serde_json::from_slice(&body).map_err(|_| invalid())?;
     if !hex64(&snapshot)
@@ -180,10 +175,9 @@ fn quota() -> Result<i64, ApiError> {
 
 pub(crate) async fn overview(
     State(db): State<Database>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = owner(&db, &headers, &Method::GET, &uri).await?;
+    let mut tx = owner(&db, &headers, &Method::GET).await?;
     let mut value = tx.backup_overview().await?;
     tx.commit().await?;
     value["quota_per_device"] = json!(quota()?);
@@ -276,11 +270,10 @@ async fn rest_usage(client: &reqwest::Client, prefix: &str) -> Result<i64, ()> {
 pub(crate) async fn usage(
     State(db): State<Database>,
     Path(device): Path<String>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
-    let mut tx = owner(&db, &headers, &Method::GET, &uri).await?;
+    let mut tx = owner(&db, &headers, &Method::GET).await?;
     let device = uuid(&device)?;
     let (kind, size) = tx.device_backup_usage(device).await?.ok_or(DEVICE)?;
     let user = tx.session.id;
@@ -313,11 +306,10 @@ pub(crate) async fn usage(
 pub(crate) async fn retention(
     State(db): State<Database>,
     Path(device): Path<String>,
-    uri: Uri,
     headers: HeaderMap,
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = owner(&db, &headers, &Method::GET, &uri).await?;
+    let mut tx = owner(&db, &headers, &Method::GET).await?;
     let device = uuid(&device)?;
     let days = integer(&params, "days", 30, (1, 365))? as i32;
     let weeks = integer(&params, "weeks", 12, (0, 156))? as i32;
@@ -338,11 +330,10 @@ struct Grant {
 pub(crate) async fn grant(
     State(db): State<Database>,
     Path(source): Path<String>,
-    uri: Uri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = owner(&db, &headers, &Method::POST, &uri).await?;
+    let mut tx = owner(&db, &headers, &Method::POST).await?;
     let source = uuid(&source)?;
     let body: Grant = serde_json::from_slice(&body).map_err(|_| invalid())?;
     if source == body.target_device {
@@ -370,10 +361,9 @@ pub(crate) async fn grant(
 
 pub(crate) async fn grants(
     State(db): State<Database>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = owner(&db, &headers, &Method::GET, &uri).await?;
+    let mut tx = owner(&db, &headers, &Method::GET).await?;
     let rows = tx.backup_grants().await?;
     tx.commit().await?;
     Ok(Json(rows))
@@ -382,10 +372,9 @@ pub(crate) async fn grants(
 pub(crate) async fn revoke(
     State(db): State<Database>,
     Path(identity): Path<String>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = owner(&db, &headers, &Method::DELETE, &uri).await?;
+    let mut tx = owner(&db, &headers, &Method::DELETE).await?;
     let identity = uuid(&identity)?;
     tx.backup_revoke(identity).await?;
     tx.commit().await?;
@@ -394,10 +383,8 @@ pub(crate) async fn revoke(
 
 pub(crate) async fn targets(
     State(db): State<Database>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = db.begin_bridge_device(&headers).await?;
     let rows = tx.backup_targets().await?;
     tx.commit().await?;
@@ -462,11 +449,9 @@ fn snapshots(body: &[u8]) -> Result<Vec<Snapshot>, ApiError> {
 
 pub(crate) async fn report_catalogue(
     State(db): State<Database>,
-    uri: Uri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = db.begin_device(&headers, "backup").await?;
     let items = snapshots(&body)?;
     tx.backup_report_catalogue(&items).await?;
@@ -479,11 +464,9 @@ pub(crate) async fn report_catalogue(
 pub(crate) async fn recovery_catalogue(
     State(db): State<Database>,
     Path(identity): Path<String>,
-    uri: Uri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let identity = uuid(&identity)?;
     let mut tx = db.begin_bridge_device(&headers).await?;
     let items = snapshots(&body)?;
@@ -539,11 +522,9 @@ fn report(body: &[u8], operations: &[&str]) -> Result<Report, ApiError> {
 
 pub(crate) async fn status(
     State(db): State<Database>,
-    uri: Uri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = db.begin_device(&headers, "backup").await?;
     let report = report(&body, &["backup", "check", "restore"])?;
     tx.backup_status(&report).await?;
@@ -554,11 +535,9 @@ pub(crate) async fn status(
 pub(crate) async fn recovery_status(
     State(db): State<Database>,
     Path(identity): Path<String>,
-    uri: Uri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let identity = uuid(&identity)?;
     let mut tx = db.begin_bridge_device(&headers).await?;
     let report = report(&body, &["check", "restore"])?;

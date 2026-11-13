@@ -128,9 +128,8 @@ async fn reader(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,
-    uri: &Uri,
 ) -> Result<RequestTransaction, ApiError> {
-    let mut tx = crate::inbox_oauth::begin(db, headers, method, uri).await?;
+    let mut tx = crate::inbox_oauth::begin(db, headers, method).await?;
     if matches!(&tx.session.device, Device::Desktop { app, .. } if app != "inbox") {
         return Err(forbidden("Dieses Gespräch gehört zu Inbox."));
     }
@@ -178,11 +177,10 @@ async fn source(
     let text = |v: &Value, key: &str| v[key].as_str().unwrap_or("").to_owned();
     match (scope.area.as_str(), scope.resource) {
         ("mail", Some(id)) => {
-            let uri = path(format!("/api/inbox/messages/{id}"))?;
             if metadata {
-                let _ = crate::inbox_messages::read_reference(state(), Path(id), h(), uri).await?;
+                let _ = crate::inbox_messages::read_reference(state(), Path(id), h()).await?;
             } else {
-                let Json(mail) = crate::inbox_messages::read(state(), Path(id), h(), uri).await?;
+                let Json(mail) = crate::inbox_messages::read(state(), Path(id), h()).await?;
                 if !text(&mail, "subject").is_empty() {
                     title = text(&mail, "subject");
                 }
@@ -208,8 +206,7 @@ async fn source(
             ));
         }
         ("drafts", Some(id)) => {
-            let uri = path(format!("/api/inbox/drafts/{id}"))?;
-            let Json(draft) = crate::inbox_drafts::read(state(), Path(id), h(), uri).await?;
+            let Json(draft) = crate::inbox_drafts::read(state(), Path(id), h()).await?;
             if !text(&draft, "subject").is_empty() {
                 title = text(&draft, "subject");
             }
@@ -235,21 +232,18 @@ async fn source(
             }
         }
         ("tasks", Some(id)) => {
-            let uri = path(format!("/api/inbox/tasks/{id}"))?;
-            let Json(task) = crate::inbox_tasks::read(state(), Path(id), h(), uri.clone()).await?;
+            let Json(task) = crate::inbox_tasks::read(state(), Path(id), h()).await?;
             title = text(&task, "title");
             value = task;
             if !metadata {
-                let Json(content) =
-                    crate::inbox_tasks::content(state(), Path(id), h(), uri).await?;
+                let Json(content) = crate::inbox_tasks::content(state(), Path(id), h()).await?;
                 if let (Some(target), Some(extra)) = (value.as_object_mut(), content.as_object()) {
                     target.extend(extra.clone());
                 }
             }
         }
         ("tasks", None) if !metadata => {
-            let uri = path("/api/inbox/tasks".into())?;
-            value = crate::inbox_metadata::tasks(state(), Query(Default::default()), h(), uri)
+            value = crate::inbox_metadata::tasks(state(), Query(Default::default()), h())
                 .await?
                 .0;
         }
@@ -265,20 +259,13 @@ async fn source(
             });
             let uri = path(format!("/api/calendar/view/{calendar}/events/{id}?{query}"))?;
             let Query(detail) = Query::try_from_uri(&uri).map_err(|_| invalid())?;
-            value = crate::calendar_read::detail(
-                state(),
-                Path((calendar, id)),
-                Query(detail),
-                h(),
-                uri,
-            )
-            .await?
-            .0;
+            value = crate::calendar_read::detail(state(), Path((calendar, id)), Query(detail), h())
+                .await?
+                .0;
             title = text(&value, "title");
         }
         ("calendar", None) if !metadata => {
-            let uri = path("/api/calendar/overview".into())?;
-            value = crate::calendar_shared::overview(state(), Query(Default::default()), h(), uri)
+            value = crate::calendar_shared::overview(state(), Query(Default::default()), h())
                 .await?
                 .0;
         }
@@ -292,8 +279,7 @@ async fn source(
                 .0;
         }
         ("contacts", Some(id)) => {
-            let uri = path(format!("/api/inbox/contacts/{id}"))?;
-            value = crate::inbox_contacts::read(state(), Path(id), h(), uri)
+            value = crate::inbox_contacts::read(state(), Path(id), h())
                 .await
                 .map_err(|e| {
                     if e.0 == StatusCode::NOT_FOUND {
@@ -309,8 +295,7 @@ async fn source(
             title = text(&value, "name");
         }
         ("contacts", None) if !metadata => {
-            let uri = path("/api/inbox/contacts".into())?;
-            value = crate::inbox_contacts::list(state(), Query(Default::default()), h(), uri)
+            value = crate::inbox_contacts::list(state(), Query(Default::default()), h())
                 .await?
                 .0;
         }
@@ -323,8 +308,7 @@ async fn source(
             value = json!({"settings":settings,"field_help":help});
         }
         ("accounts", Some(id)) => {
-            let uri = path("/api/inbox/accounts".into())?;
-            let Json(rows) = crate::inbox_metadata::accounts(state(), h(), uri).await?;
+            let Json(rows) = crate::inbox_metadata::accounts(state(), h()).await?;
             let row = rows
                 .as_array()
                 .and_then(|rows| rows.iter().find(|r| r["id"] == json!(id)))
@@ -335,8 +319,7 @@ async fn source(
         ("preferences", _) => {}
         _ if !metadata => {
             // Account secrets and provider credentials never enter the model context.
-            let uri = path("/api/inbox/accounts".into())?;
-            let Json(rows) = crate::inbox_metadata::accounts(state(), h(), uri).await?;
+            let Json(rows) = crate::inbox_metadata::accounts(state(), h()).await?;
             value = json!(
                 rows.as_array()
                     .map(|rows| rows
@@ -398,10 +381,9 @@ pub(crate) async fn latest(
     State(db): State<Database>,
     Query(scope): Query<ChatScope>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
     let scope = scope.checked()?;
-    let mut tx = reader(&db, &headers, &Method::GET, &uri).await?;
+    let mut tx = reader(&db, &headers, &Method::GET).await?;
     source(&db, &headers, &scope, true).await?;
     let found:Option<Uuid>=sqlx::query_scalar("SELECT id FROM tasks WHERE actor_id=lumen_uid() AND NOT dismissed AND attachments @> $1 AND EXISTS(SELECT 1 FROM jsonb_array_elements(attachments) ref WHERE ref->>'kind'='inbox' AND ref->'scope'=$2) ORDER BY created DESC,id DESC LIMIT 1")
         .bind(SqlJson(json!([{"kind":"inbox","scope":scope.json()}]))).bind(SqlJson(scope.json())).fetch_optional(tx.connection()).await?;
@@ -420,9 +402,8 @@ pub(crate) async fn latest(
 pub(crate) async fn tools(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = reader(&db, &headers, &Method::GET, &uri).await?;
+    let mut tx = reader(&db, &headers, &Method::GET).await?;
     grant(&mut tx, "code").await?;
     let SqlJson(rows):SqlJson<Value>=sqlx::query_scalar("SELECT COALESCE(jsonb_agg(jsonb_build_object('id',id,'title',title,'description',description,'revision',revision) ORDER BY lower(title),id),'[]') FROM (SELECT id,title,description,revision FROM code_library WHERE kind='tool' AND NOT archived ORDER BY lower(title),id LIMIT 100) s")
         .fetch_one(tx.connection()).await?;
@@ -448,7 +429,6 @@ pub(crate) async fn send(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let uri = request.uri().clone();
     let (headers, value, _slot) =
         crate::notes::input(&db, request, 64 * 1024, Some(Scope::Area("inbox")), "inbox").await?;
     let body: Turn = serde_json::from_value(value).map_err(|_| invalid())?;
@@ -471,7 +451,7 @@ pub(crate) async fn send(
         ));
     }
     let key = format!("inbox-chat:{}", body.operation_id);
-    let mut tx = reader(&db, &headers, &Method::POST, &uri).await?;
+    let mut tx = reader(&db, &headers, &Method::POST).await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!(
             "inbox-chat:{}:{}",
@@ -626,7 +606,6 @@ pub(crate) async fn save(
     Path(identity): Path<Uuid>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let uri = request.uri().clone();
     let (headers, value, _slot) = crate::notes::input(
         &db,
         request,
@@ -643,7 +622,7 @@ pub(crate) async fn save(
     {
         return Err(invalid());
     }
-    let mut tx = reader(&db, &headers, &Method::POST, &uri).await?;
+    let mut tx = reader(&db, &headers, &Method::POST).await?;
     let (task, proof) = guard(&mut tx, identity).await?.ok_or(ApiError(
         StatusCode::NOT_FOUND,
         "Inbox-Gespräch nicht gefunden.",
@@ -709,14 +688,13 @@ pub(crate) async fn undo(
     Path(identity): Path<Uuid>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let uri = request.uri().clone();
     let (headers, value, _slot) =
         crate::notes::input(&db, request, 8192, Some(Scope::Area("inbox")), "inbox").await?;
     let body: Undo = serde_json::from_value(value).map_err(|_| invalid())?;
     if !matches!(body.target.as_str(), "note" | "project") || body.revision < 1 {
         return Err(invalid());
     }
-    let mut tx = reader(&db, &headers, &Method::POST, &uri).await?;
+    let mut tx = reader(&db, &headers, &Method::POST).await?;
     if guard(&mut tx, identity).await?.is_none() {
         return Err(ApiError(
             StatusCode::NOT_FOUND,

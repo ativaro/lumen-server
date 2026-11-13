@@ -7,7 +7,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, Query, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use jiff::{civil::Date, tz::TimeZone};
 use serde::Deserialize;
@@ -143,7 +143,6 @@ pub(crate) async fn detail(
     Path((calendar, id)): Path<(Uuid, Uuid)>,
     Query(query): Query<DetailQuery>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
     if query
         .occurrence
@@ -152,7 +151,7 @@ pub(crate) async fn detail(
     {
         return Err(invalid());
     }
-    let mut tx = crate::calendar_shared::begin(&db, &headers, &Method::GET, &uri).await?;
+    let mut tx = crate::calendar_shared::begin(&db, &headers, &Method::GET).await?;
     let value = detail_value(&db, &mut tx, calendar, id, query.occurrence.as_deref()).await?;
     tx.commit().await?;
     Ok(Json(value))
@@ -210,9 +209,7 @@ pub(crate) async fn list(
     State(db): State<Database>,
     Query(input): Query<CalendarList>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("inbox"))
         .await?;
@@ -509,9 +506,7 @@ pub(crate) async fn events(
     Path(id): Path<Uuid>,
     Query(input): Query<Window>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("inbox"))
         .await?;

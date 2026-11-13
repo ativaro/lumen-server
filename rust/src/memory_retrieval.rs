@@ -1,7 +1,7 @@
 //! One ranking path for authorized notes and memories; vectors never grant access.
 use crate::{
     access::{Database, RequestTransaction, Scope, ToolCall},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     file_upload::Owner,
     memory_rank::Ranking,
 };
@@ -73,7 +73,6 @@ pub(crate) async fn general(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     // Python authorized the session before validating the query.
     let mut tx = db.begin(&headers, &Method::GET, Scope::Profile).await?;
     crate::code_content_preferences::browser(&tx)?;
@@ -363,7 +362,6 @@ pub(crate) async fn search(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let Query(args) = Query::<Human>::try_from_uri(&uri).map_err(|_| invalid())?;
     if args.q.chars().count() > 200
         || !(0..=5000).contains(&args.offset)

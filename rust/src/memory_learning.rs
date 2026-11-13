@@ -1,13 +1,13 @@
 //! Learning intake is an authorized statement, never an ordinary executable prompt.
 use crate::{
     access::{Database, Device, RequestTransaction},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     file_upload::Owner,
 };
 use axum::{
     Json,
     extract::{Path, Request, State},
-    http::{HeaderMap, StatusCode, Uri},
+    http::{HeaderMap, StatusCode},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -134,10 +134,8 @@ pub(crate) async fn submit(
 pub(crate) async fn read(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = db.begin_device(&headers, "memory").await?;
     if !tx.session.capabilities.iter().any(|c| c == "tasks") {
         return Err(crate::access::Error::DeviceCapability.into());

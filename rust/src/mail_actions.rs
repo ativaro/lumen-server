@@ -7,7 +7,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, Request, State},
-    http::{HeaderMap, StatusCode, Uri},
+    http::{HeaderMap, StatusCode},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -219,9 +219,7 @@ pub(crate) async fn receipt(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let mut tx = Principal::Inbox(&headers).begin(&db).await?;
     let row: SqlJson<Value> =
         sqlx::query_scalar("SELECT to_jsonb(o) FROM inbox_mail_operations o WHERE id=$1")

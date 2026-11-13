@@ -1,7 +1,7 @@
 //! Durable text-transform admission; model execution remains in the existing provider runtime.
 use crate::{
     access::{Database, Device, RequestTransaction, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     file_upload::{self, Owner},
     task_read,
 };
@@ -94,10 +94,6 @@ async fn response(tx: &mut RequestTransaction, id: Uuid, origin: &str) -> Result
         value
             .as_object_mut()
             .ok_or_else(invalid)?
-            .remove("legacy_receipt_owner");
-        value
-            .as_object_mut()
-            .ok_or_else(invalid)?
             .remove("photo_background");
         value
     };
@@ -174,7 +170,6 @@ pub(crate) async fn create(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(request.uri())?;
     let mut tx = db
         .begin(request.headers(), &Method::POST, Scope::Area("translate"))
         .await?;
@@ -271,7 +266,7 @@ pub(crate) async fn enqueue(
         .execute(tx.connection())
         .await
         .map_err(|e| task_read::policy(e, task_read::DENIED))?;
-    let mut request = json!({"prompt":prompt,"kind":"text_transform","target":"server","context_ids":[],"idempotency_key":key,"data_owner":[actor,null]});
+    let request = json!({"prompt":prompt,"kind":"text_transform","target":"server","context_ids":[],"idempotency_key":key,"data_owner":[actor,null]});
     let fingerprint = file_upload::python_digest(&file_upload::python_json(&request));
     let replay: Option<SqlJson<Value>> = sqlx::query_scalar(
         "SELECT to_jsonb(t) FROM tasks t WHERE actor_id=$1 AND idempotency_key=$2",
@@ -281,20 +276,7 @@ pub(crate) async fn enqueue(
     .fetch_optional(tx.connection())
     .await?;
     if let Some(SqlJson(old)) = replay {
-        let mut matches = old["request_hash"] == fingerprint;
-        if !matches
-            && !old["legacy_receipt_owner"].is_null()
-            && old["data_owner"] == json!({"user_id":actor,"project_id":null})
-        {
-            request
-                .as_object_mut()
-                .ok_or_else(invalid)?
-                .remove("data_owner");
-            request["workspace_id"] = old["legacy_receipt_owner"].clone();
-            matches = old["request_hash"]
-                == file_upload::python_digest(&file_upload::python_json(&request));
-        }
-        if !matches {
+        if old["request_hash"] != fingerprint {
             return Err(ApiError(
                 StatusCode::CONFLICT,
                 "Auftrags-ID wurde bereits anders verwendet.",

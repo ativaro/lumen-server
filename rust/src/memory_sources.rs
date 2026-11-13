@@ -1,7 +1,7 @@
 //! Source receipts expose current metadata, never retained copies of the text.
 use crate::{
     access::{Database, Device, RequestTransaction, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
 };
 
 use axum::{
@@ -220,10 +220,8 @@ pub(crate) async fn validate(
 pub(crate) async fn listing(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = db.begin(&headers, &Method::GET, Scope::Profile).await?;
     let task_uri: Uri = format!("/api/tasks/{id}").parse().map_err(|_| invalid())?;
     crate::task_access::reader(&mut tx, db.origin(), &task_uri).await?;

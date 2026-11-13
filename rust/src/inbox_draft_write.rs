@@ -7,7 +7,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, Request, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -214,7 +214,6 @@ pub(crate) async fn edit(
 }
 
 async fn write(db: Database, id: Option<Uuid>, request: Request) -> Result<Json<Value>, ApiError> {
-    let uri = request.uri().clone();
     let method = request.method().clone();
     let (headers, value, slot) = crate::notes::input(
         &db,
@@ -233,7 +232,7 @@ async fn write(db: Database, id: Option<Uuid>, request: Request) -> Result<Json<
     }
     crate::telemetry::owned_request(async move {
         let _slot = slot;
-        save(&db, &headers, &method, &uri, input, id.is_some()).await
+        save(&db, &headers, &method, input, id.is_some()).await
     })
     .await
 }
@@ -242,14 +241,13 @@ async fn save(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,
-    uri: &Uri,
     input: Input,
     update: bool,
 ) -> Result<Json<Value>, ApiError> {
     let body = input.body;
     let mut forwarded = Value::Null;
     if body.forward {
-        let mut tx = inbox_drafts::begin(db, headers, method, uri).await?;
+        let mut tx = inbox_drafts::begin(db, headers, method).await?;
         crate::inbox_messages::account(&mut tx, body.account_id).await?;
         if let Some(old) = inbox_drafts::optional(&mut tx, body.id, false).await?
             && old["details"]["source_id"] == json!(body.source_id)
@@ -262,13 +260,12 @@ async fn save(
                 State(db.clone()),
                 Path(body.source_id.ok_or_else(invalid)?),
                 headers.clone(),
-                uri.clone(),
             )
             .await?;
             forwarded = crate::mail_forward::snapshot(&source);
         }
     }
-    let mut tx = inbox_drafts::begin(db, headers, method, uri).await?;
+    let mut tx = inbox_drafts::begin(db, headers, method).await?;
     let (result, _) = store(
         &mut tx,
         Input {

@@ -25,7 +25,7 @@ keine neue Tabelle, Queue oder Kontext-Engine.
 
 ## Nachweise
 
-`tests/test_project_photos.py` prüft Arbeitsraumgrenzen, Schreibrechte und
+`tests/test_project_photos.py` prüft Konto-/Projektgrenzen, Schreibrechte und
 Rechteentzug, feste Version, Ausschluss aus Modellkontext, Austausch der Quelle
 und Entfernen veralteter Verweise. Bestehende Projekt-, Automations-, Sync-,
 Kontext-, Foto-, Sammlungs- und Sperrordner-Tests werden mitgeprüft.

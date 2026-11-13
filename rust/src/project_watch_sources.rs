@@ -6,7 +6,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, Query, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -48,10 +48,8 @@ pub(crate) async fn options(
     State(db): State<Database>,
     Path(project): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
     Query(query): Query<Options>,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     if !(0..=500).contains(&query.offset)
         || !["accounts", "folders", "calendars", "tasks", "services"].contains(&query.kind.as_str())
     {

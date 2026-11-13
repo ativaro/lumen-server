@@ -328,8 +328,7 @@ u=UUID(%r)
 with connection() as db:
  assert db.execute("SELECT 1 FROM users WHERE id=%%s AND email LIKE 'vault-sync-%%%%@test.invalid'",(u,)).fetchone()
  db.execute('DELETE FROM vault_versions WHERE user_id=%%s',(u,))
- for table in ('devices','sessions','memberships'):db.execute('DELETE FROM '+table+' WHERE user_id=%%s',(u,))
- db.execute('DELETE FROM workspaces WHERE owner_id=%%s',(u,))
+ for table in ('devices','sessions'):db.execute('DELETE FROM '+table+' WHERE user_id=%%s',(u,))
  db.execute('DELETE FROM users WHERE id=%%s',(u,))
 """
             % fixture["user"]

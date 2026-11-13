@@ -1,7 +1,7 @@
 //! Disconnect keeps account data; only the owner disposes of a device's backups.
 use crate::{
     access::{Database, Device, RequestTransaction},
-    api::{ApiError, reject_retired_scope},
+    api::ApiError,
     devices_registry::{flag, identity, owner, parse},
 };
 use axum::{
@@ -113,7 +113,7 @@ pub(crate) async fn revoke(
     headers: HeaderMap,
     uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = owner(&db, &headers, &Method::DELETE, &uri).await?;
+    let mut tx = owner(&db, &headers, &Method::DELETE).await?;
     let id = identity(&id)?;
     let remove = flag(&uri, "remove")?;
     let user = tx.session.id;
@@ -126,9 +126,8 @@ pub(crate) async fn disconnection(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = owner(&db, &headers, &Method::GET, &uri).await?;
+    let mut tx = owner(&db, &headers, &Method::GET).await?;
     let id = identity(&id)?;
     let user = tx.session.id;
     let result = overview(tx.registry().await?, id, user).await?;
@@ -148,10 +147,9 @@ pub(crate) async fn backup_disposition(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = owner(&db, &headers, &Method::POST, &uri).await?;
+    let mut tx = owner(&db, &headers, &Method::POST).await?;
     let id = identity(&id)?;
     let body: Disposition = parse(&body)?;
     if !matches!(body.decision.as_str(), "retain" | "delete")
@@ -228,9 +226,7 @@ pub(crate) async fn backup_disposition(
 async fn paired(
     db: &Database,
     headers: &HeaderMap,
-    uri: &Uri,
 ) -> Result<(RequestTransaction, Uuid), ApiError> {
-    reject_retired_scope(uri)?;
     let tx = db.begin_paired(headers, None).await?;
     let Device::Paired(device) = tx.session.device else {
         return Err(crate::access::Error::Device.into());
@@ -241,9 +237,8 @@ async fn paired(
 pub(crate) async fn preview(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let (mut tx, device) = paired(&db, &headers, &uri).await?;
+    let (mut tx, device) = paired(&db, &headers).await?;
     let user = tx.session.id;
     let result = overview(tx.registry().await?, device, user).await?;
     tx.commit().await?;
@@ -254,9 +249,7 @@ pub(crate) async fn preview(
 pub(crate) async fn disconnect_self(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let missing = ApiError(StatusCode::UNAUTHORIZED, "Geräteschlüssel fehlt.");
     let mut values = headers.get_all("authorization").iter();
     let value = values.next().and_then(|v| v.to_str().ok()).unwrap_or("");

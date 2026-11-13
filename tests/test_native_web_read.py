@@ -41,7 +41,7 @@ def test_native_public_read_is_listed_and_keeps_bound_identity_and_offset(isolat
     assert rows[0]["arguments"] == dict(url=URL, offset=12000) and rows[0]["result"]["untrusted"]
 
 
-@pytest.mark.parametrize("injection", ["actor_id", "workspace_id", "task", "headers"])
+@pytest.mark.parametrize("injection", ["actor_id", "task", "headers"])
 def test_model_cannot_inject_identity_or_request_headers(isolated_database, monkeypatch, injection):
     client, user = account()
     task = running(client, user)

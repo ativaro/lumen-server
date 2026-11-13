@@ -1,7 +1,7 @@
 //! App-result copies release reader locks during source I/O, then publish under fresh authority.
 use crate::{
     access::{Database, RequestTransaction, Scope},
-    api::{ApiError, reject_retired_scope},
+    api::ApiError,
     file_copy, file_read,
     file_storage::Object,
     file_upload,
@@ -9,7 +9,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
@@ -86,10 +86,8 @@ async fn receipt(
 pub(crate) async fn save(
     State(database): State<Database>,
     Path(identity): Path<Uuid>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = database
         .begin(&headers, &Method::POST, Scope::File { inbox_copy: false })
         .await?;

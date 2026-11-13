@@ -1,7 +1,7 @@
 //! OCR text is copied only from its current authorized source, with a stable receipt ID.
 use crate::{
     access::{Database, Error, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     drive_edit,
     file_upload::Owner,
     photo_catalog::{ELIGIBLE, mimes},
@@ -46,7 +46,6 @@ pub(crate) async fn save(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(request.uri())?;
     let task = request
         .uri()
         .path()

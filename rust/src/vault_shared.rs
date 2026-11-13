@@ -2,7 +2,7 @@
 use axum::{
     Json,
     extract::{Path, Request, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
     response::Response,
 };
 use serde::Deserialize;
@@ -42,9 +42,8 @@ async fn begin(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,
-    uri: &Uri,
 ) -> Result<RequestTransaction, ApiError> {
-    browser(db, headers, method, uri, ALL).await
+    browser(db, headers, method, ALL).await
 }
 
 /// Serializes one shared vault and returns its owner after checking the caller's live role.
@@ -82,9 +81,8 @@ async fn json_rows(
 pub(crate) async fn vaults(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin(&db, &headers, &Method::GET, &uri).await?;
+    let mut tx = begin(&db, &headers, &Method::GET).await?;
     let result = json_rows(&mut tx, "SELECT jsonb_build_object('id',id,'title',title,'epoch',epoch,'role',lumen_vault_role(id)) FROM shared_vaults ORDER BY created,id LIMIT 100".into(), None).await?;
     tx.commit().await?;
     Ok(Json(result))
@@ -93,10 +91,9 @@ pub(crate) async fn vaults(
 pub(crate) async fn create(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
     body: axum::body::Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin(&db, &headers, &Method::POST, &uri).await?;
+    let mut tx = begin(&db, &headers, &Method::POST).await?;
     let body: NewVault = serde_json::from_slice(&body).map_err(|_| invalid())?;
     if !(1..=100).contains(&body.title.chars().count()) {
         return Err(invalid());
@@ -126,9 +123,8 @@ pub(crate) async fn members(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin(&db, &headers, &Method::GET, &uri).await?;
+    let mut tx = begin(&db, &headers, &Method::GET).await?;
     let id = uuid(&id)?;
     access(&mut tx, id, MEMBERS).await?;
     let result = json_rows(&mut tx, "SELECT jsonb_build_object('user_id',user_id,'name',name,'role',role) FROM vault_members WHERE vault_id=$1 ORDER BY name,user_id".into(), Some(id)).await?;
@@ -140,10 +136,9 @@ pub(crate) async fn add_member(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
     body: axum::body::Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin(&db, &headers, &Method::POST, &uri).await?;
+    let mut tx = begin(&db, &headers, &Method::POST).await?;
     let id = uuid(&id)?;
     let body: Member = serde_json::from_slice(&body).map_err(|_| invalid())?;
     if !(3..=254).contains(&body.email.chars().count())
@@ -181,9 +176,8 @@ pub(crate) async fn versions(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin(&db, &headers, &Method::GET, &uri).await?;
+    let mut tx = begin(&db, &headers, &Method::GET).await?;
     let id = uuid(&id)?;
     access(&mut tx, id, MEMBERS).await?;
     let result = json_rows(&mut tx, format!("SELECT to_jsonb(v) FROM (SELECT {FIELDS},epoch FROM shared_vault_versions WHERE vault_id=$1 ORDER BY created DESC,id LIMIT 200) v"), Some(id)).await?;
@@ -195,9 +189,8 @@ pub(crate) async fn content(
     State(db): State<Database>,
     Path((id, version)): Path<(String, String)>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Response, ApiError> {
-    let mut tx = begin(&db, &headers, &Method::GET, &uri).await?;
+    let mut tx = begin(&db, &headers, &Method::GET).await?;
     let (id, version) = (uuid(&id)?, uuid(&version)?);
     access(&mut tx, id, MEMBERS).await?;
     download(tx, "shared_vault_versions", version, Some(id)).await
@@ -210,7 +203,7 @@ pub(crate) async fn upload(
 ) -> Result<Json<Value>, ApiError> {
     let (parts, body) = request.into_parts();
     let (headers, uri) = (parts.headers, parts.uri);
-    let mut tx = begin(&db, &headers, &Method::POST, &uri).await?;
+    let mut tx = begin(&db, &headers, &Method::POST).await?;
     let (id, version) = (uuid(&id)?, uuid(&version)?);
     let epoch: i32 = query(&uri, "epoch")
         .and_then(|v| v.trim().parse().ok())
@@ -222,7 +215,7 @@ pub(crate) async fn upload(
     let device = std::mem::replace(&mut tx.session.device, Device::Browser);
     tx.commit().await?;
     let upload = receive(&db, body).await?;
-    let mut tx = reauthorize(&db, &headers, &uri, false, &device).await?;
+    let mut tx = reauthorize(&db, &headers, false, &device).await?;
     access(&mut tx, id, roles).await?;
     let current: i32 = sqlx::query_scalar("SELECT epoch FROM shared_vaults WHERE id=$1")
         .bind(id)
@@ -324,9 +317,8 @@ pub(crate) async fn remove(
     State(db): State<Database>,
     Path((id, version)): Path<(String, String)>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin(&db, &headers, &Method::DELETE, &uri).await?;
+    let mut tx = begin(&db, &headers, &Method::DELETE).await?;
     let (id, version) = (uuid(&id)?, uuid(&version)?);
     access(&mut tx, id, OWNER).await?;
     let found = sqlx::query("SELECT current,storage_target,object_key FROM shared_vault_versions WHERE vault_id=$1 AND id=$2")

@@ -7,7 +7,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, Query, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -192,13 +192,12 @@ pub(crate) async fn remove(
     Path((draft, id)): Path<(Uuid, Uuid)>,
     Query(query): Query<Revision>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
     if query.revision < 1 {
         return Err(invalid());
     }
     crate::telemetry::owned_request(async move {
-        let mut tx=crate::inbox_drafts::begin(&db,&headers,&Method::DELETE,&uri).await?;
+        let mut tx=crate::inbox_drafts::begin(&db,&headers,&Method::DELETE).await?;
         let row=crate::inbox_drafts::record(&mut tx,draft,true).await?;
         if row["revision"]!=query.revision || row["state"]!="pending" {return Err(ApiError(StatusCode::CONFLICT,"Entwurf inzwischen geändert oder bereits freigegeben."));}
         let attachment:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(a) FROM inbox_draft_attachments a WHERE id=$1 AND draft_id=$2 AND NOT removed FOR UPDATE")

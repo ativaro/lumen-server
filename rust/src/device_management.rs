@@ -38,9 +38,8 @@ pub(crate) async fn managers(
     State(db): State<Database>,
     Path(device): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = owner_for(&db, &headers, &Method::GET, &uri, true).await?;
+    let mut tx = owner_for(&db, &headers, &Method::GET, true).await?;
     let device = identity(&device)?;
     let user = tx.session.id;
     let conn = tx.registry().await?;
@@ -83,10 +82,9 @@ pub(crate) async fn grant(
     State(db): State<Database>,
     Path(device): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = owner_for(&db, &headers, &Method::PUT, &uri, false).await?;
+    let mut tx = owner_for(&db, &headers, &Method::PUT, false).await?;
     let device = identity(&device)?;
     let body: Value = parse(&body)?;
     only(&body, &["email", "operations"])?;
@@ -117,9 +115,8 @@ pub(crate) async fn withdraw(
     State(db): State<Database>,
     Path((device, id)): Path<(String, String)>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = owner_for(&db, &headers, &Method::DELETE, &uri, false).await?;
+    let mut tx = owner_for(&db, &headers, &Method::DELETE, false).await?;
     let (device, id) = (identity(&device)?, identity(&id)?);
     let user = tx.session.id;
     let conn = tx.registry().await?;
@@ -336,9 +333,8 @@ pub(crate) async fn status(
 pub(crate) async fn bridge_devices(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let (mut tx, _) = paired(&db, &headers, &uri, &["device_control"]).await?;
+    let (mut tx, _) = paired(&db, &headers, &["device_control"]).await?;
     let own = devices_of(&mut tx, false).await?;
     let user = tx.session.id;
     let mut rows: Vec<Value> = managed_of(tx.registry().await?, user)
@@ -377,10 +373,9 @@ pub(crate) async fn bridge_devices(
 pub(crate) async fn bridge_manage(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    let (mut tx, _) = paired(&db, &headers, &uri, &["device_control"]).await?;
+    let (mut tx, _) = paired(&db, &headers, &["device_control"]).await?;
     let value = manage_as(&mut tx, &parse(&body)?).await?;
     tx.commit().await?;
     Ok(Json(value))
@@ -390,9 +385,8 @@ pub(crate) async fn bridge_status(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let (mut tx, _) = paired(&db, &headers, &uri, &["device_control"]).await?;
+    let (mut tx, _) = paired(&db, &headers, &["device_control"]).await?;
     let id = identity(&id)?;
     let value = status_as(&mut tx, id).await?;
     tx.commit().await?;
@@ -403,10 +397,9 @@ pub(crate) async fn bridge_wake(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    let (mut tx, _) = paired(&db, &headers, &uri, &["device_control", "wake"]).await?;
+    let (mut tx, _) = paired(&db, &headers, &["device_control", "wake"]).await?;
     let id = identity(&id)?;
     let value = wake_as(&mut tx, id, &parse(&body)?).await?;
     tx.commit().await?;
@@ -417,9 +410,8 @@ pub(crate) async fn bridge_wake_status(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let (mut tx, _) = paired(&db, &headers, &uri, &["device_control"]).await?;
+    let (mut tx, _) = paired(&db, &headers, &["device_control"]).await?;
     require(&tx, &["wake"])?;
     let id = identity(&id)?;
     let value = status_of(&mut tx, id).await?;
@@ -436,9 +428,8 @@ pub(crate) async fn bridge_wake_status(
 pub(crate) async fn schedules(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = owner_for(&db, &headers, &Method::GET, &uri, true).await?;
+    let mut tx = owner_for(&db, &headers, &Method::GET, true).await?;
     let user = tx.session.id;
     let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(
         "SELECT to_jsonb(s) FROM device_schedules s WHERE user_id=$1 ORDER BY name",
@@ -457,10 +448,9 @@ pub(crate) async fn save_schedule(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = owner_for(&db, &headers, &Method::PUT, &uri, true).await?;
+    let mut tx = owner_for(&db, &headers, &Method::PUT, true).await?;
     let id = identity(&id)?;
     let body: Value = parse(&body)?;
     only(&body, &["name", "request", "interval_minutes", "first_run"])?;
@@ -550,9 +540,8 @@ pub(crate) async fn remove_schedule(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = owner_for(&db, &headers, &Method::DELETE, &uri, true).await?;
+    let mut tx = owner_for(&db, &headers, &Method::DELETE, true).await?;
     let id = identity(&id)?;
     let user = tx.session.id;
     sqlx::query("DELETE FROM device_schedules WHERE id=$1 AND user_id=$2")

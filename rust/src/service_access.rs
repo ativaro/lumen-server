@@ -7,7 +7,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, Request, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -77,17 +77,14 @@ pub(crate) async fn begin(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,
-    uri: &Uri,
 ) -> Result<RequestTransaction, ApiError> {
-    crate::api::reject_retired_scope(uri)?;
     Ok(db.begin(headers, method, Scope::Area("services")).await?)
 }
 pub(crate) async fn list(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin(&db, &headers, &Method::GET, &uri).await?;
+    let mut tx = begin(&db, &headers, &Method::GET).await?;
     let values = list_values(&mut tx).await?;
     tx.commit().await?;
     Ok(Json(values))
@@ -221,7 +218,6 @@ pub(crate) async fn save(
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
     let method = request.method().clone();
-    let uri = request.uri().clone();
     let (headers, value, _slot) = crate::notes::input(
         &db,
         request,
@@ -232,7 +228,7 @@ pub(crate) async fn save(
     .await?;
     let body: Service = serde_json::from_value(value).map_err(|_| invalid())?;
     body.validate()?;
-    let mut tx = begin(&db, &headers, &method, &uri).await?;
+    let mut tx = begin(&db, &headers, &method).await?;
     let user = tx.session.id;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(user.to_string())
@@ -327,7 +323,6 @@ pub(crate) async fn unlock(
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
     let method = request.method().clone();
-    let uri = request.uri().clone();
     let (headers, value, _slot) = crate::notes::input(
         &db,
         request,
@@ -341,7 +336,7 @@ pub(crate) async fn unlock(
     if password.chars().count() > 512 {
         return Err(invalid());
     }
-    let mut tx = begin(&db, &headers, &method, &uri).await?;
+    let mut tx = begin(&db, &headers, &method).await?;
     let (initial, _) = owned(&mut tx, id).await?;
     let user = tx.session.id;
     sqlx::query("RESET ROLE").execute(tx.connection()).await?;
@@ -380,7 +375,7 @@ pub(crate) async fn unlock(
             "Passphrase nicht bestätigt.",
         ));
     }
-    let mut tx = begin(&db, &headers, &method, &uri).await?;
+    let mut tx = begin(&db, &headers, &method).await?;
     let (row, _) = owned(&mut tx, id).await?;
     if row["revision"] != initial["revision"] {
         return Err(ApiError(
@@ -397,9 +392,8 @@ pub(crate) async fn revoke(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin(&db, &headers, &Method::DELETE, &uri).await?;
+    let mut tx = begin(&db, &headers, &Method::DELETE).await?;
     let changed =
         sqlx::query("UPDATE service_access SET revoked=true WHERE id=$1 AND user_id=lumen_uid()")
             .bind(id)

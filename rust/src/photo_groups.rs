@@ -1,7 +1,7 @@
 //! Exact duplicate and capture-series pages keep the existing group keys and Photos scope.
 use crate::{
     access::{Database, Device, Error, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     photo_catalog::{ELIGIBLE, SERIES, mimes},
 };
 use axum::{
@@ -18,7 +18,6 @@ pub(crate) async fn groups(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("photos"))
         .await?;
@@ -71,7 +70,6 @@ pub(crate) async fn similar(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     use crate::photo_catalog::{PROJECTION, original};
-    reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("photos"))
         .await?;

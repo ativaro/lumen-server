@@ -10,7 +10,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, State},
-    http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri},
+    http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
 };
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
@@ -327,9 +327,7 @@ pub(crate) async fn tools(
     State(db): State<Database>,
     Path((project, id)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     Ok(Json(
         observe(&db, &Principal::Session(headers), project, id, None, None).await?,
     ))

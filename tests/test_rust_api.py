@@ -112,7 +112,6 @@ def test_me_http_parity_and_revocation(rust_server):
     anonymous = rust_server.get('/api/me')
     assert anonymous.status_code == 401
     assert 'db_pool;dur=0.000' in anonymous.headers['server-timing']
-    assert rust_server.get('/api/me?workspace=obsolete', headers=auth(browser)).status_code == 410
     assert rust_server.head('/api/me', headers=auth(browser)).status_code == browser.head('/api/me').status_code == 405
     previous = auth(browser)
     assert browser.post('/api/auth/logout').status_code == 200

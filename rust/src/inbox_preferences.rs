@@ -255,9 +255,7 @@ pub(crate) async fn read(
 pub(crate) async fn calendar_read(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: axum::http::Uri,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let Json(value) = read(State(db), headers).await?;
     let mut calendar = value["calendar"].clone();
     calendar["week_start"] = value["week_start"].clone();
@@ -269,7 +267,6 @@ pub(crate) async fn calendar_save(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(request.uri())?;
     let (headers, changes, slot) = crate::notes::input(
         &db,
         request,

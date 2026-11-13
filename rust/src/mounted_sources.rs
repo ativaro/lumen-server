@@ -1,14 +1,14 @@
 //! Read-only configured mounts; client paths are walked by descriptor without symlinks.
 use crate::{
     access::{Database, Device, RequestTransaction, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     file_upload::Owner,
 };
 use axum::{
     Json,
     body::{Body, Bytes},
     extract::{Path, Query, Request, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
     response::{IntoResponse, Response},
 };
 use caseless::Caseless;
@@ -68,10 +68,8 @@ fn admin(tx: &RequestTransaction) -> Result<(), ApiError> {
 
 pub(crate) async fn options(
     State(db): State<Database>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let tx = session(&db, &headers, &Method::GET).await?;
     admin(&tx)?;
     let value = roots()?
@@ -84,10 +82,8 @@ pub(crate) async fn options(
 
 pub(crate) async fn list(
     State(db): State<Database>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = session(&db, &headers, &Method::GET).await?;
     let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(
         "SELECT jsonb_build_object('id',id,'title',title) FROM sources ORDER BY title",
@@ -126,10 +122,8 @@ pub(crate) async fn attach(
 pub(crate) async fn detach(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = session(&db, &headers, &Method::DELETE).await?;
     let removed = sqlx::query("DELETE FROM sources WHERE id=$1")
         .bind(id)
@@ -242,11 +236,9 @@ async fn local<T: Send + 'static>(
 pub(crate) async fn browse(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
-    uri: Uri,
     headers: HeaderMap,
     Query(location): Query<Location>,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     checked(&location.path, true)?;
     let (root, title) = source(&db, &headers, id).await?;
     let path = location.path;
@@ -278,11 +270,9 @@ pub(crate) async fn browse(
 pub(crate) async fn content(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
-    uri: Uri,
     headers: HeaderMap,
     Query(location): Query<Location>,
 ) -> Result<Response, ApiError> {
-    reject_retired_scope(&uri)?;
     checked(&location.path, false)?;
     let (root, _) = source(&db, &headers, id).await?;
     let path = location.path.clone();

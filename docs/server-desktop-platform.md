@@ -9,8 +9,8 @@ inzwischen gemeinsame Server-Apps; sie sind keine zweiten lokalen Fachprogramme.
 Bestätigte Erinnerungen und lokale Rechnerfähigkeiten bleiben davon getrennt.
 
 Projekte verbinden ausgewählte Quellen, Gespräche und Aufgaben. Eine globale
-Arbeitsraumwahl gibt es nicht. Historische SQL-/RLS-Speicherkennungen bleiben
-für Bestandsrechte erhalten, siehe [Konten und Projekte](account-resources.md).
+Bereichswahl gibt es nicht; Besitz und Rechte laufen über `data_owner`, siehe
+[Konten und Projekte](account-resources.md).
 Heutige Einzelverträge: [Notes](wissen.md), [Vault](vault-web.md),
 [Drive](drive-sync.md), [Geräte](device-management.md),
 [Gerätesicherung](backups.md) und [Mobile](mobile-access.md).

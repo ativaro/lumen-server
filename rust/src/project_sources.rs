@@ -1,7 +1,7 @@
 //! Bounded metadata lookup under the caller's resource RLS and current device grants.
 use crate::{
     access::{Database, Device, RequestTransaction},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
 };
 use axum::{
     Json as ResponseJson,
@@ -18,7 +18,6 @@ pub(crate) async fn search(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<ResponseJson<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = crate::project_collections::begin(&db, &headers, &Method::GET, &uri).await?;
     let Query(params) =
         Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid())?;

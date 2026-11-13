@@ -1,6 +1,6 @@
 use crate::{
     access::{Database, RequestTransaction},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     project_collections,
 };
 use axum::{
@@ -43,7 +43,6 @@ pub(crate) async fn overview(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = project_collections::begin(&db, &headers, &Method::GET, &uri).await?;
     let activity = uri.path().starts_with("/bridge/") && uri.path().ends_with("/activity");
     if activity {

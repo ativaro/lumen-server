@@ -1,7 +1,7 @@
 use axum::{
     Json, Router,
     extract::{MatchedPath, Request, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,
@@ -94,51 +94,150 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::browsers::reply),
         )
         // auth: session creation, renewal, revocation and pairing.
-        .route("/api/status", get(crate::access::auth_sessions::status).head(not_allowed))
-        .route("/api/health", get(crate::access::auth_sessions::health).head(not_allowed))
-        .route("/api/auth/setup", axum::routing::post(crate::access::auth_sessions::setup))
-        .route("/api/auth/login", axum::routing::post(crate::access::auth_sessions::login))
-        .route("/api/auth/accept", axum::routing::post(crate::access::auth_sessions::accept))
-        .route("/api/auth/logout", axum::routing::post(crate::access::auth_sessions::logout))
-        .route("/api/people", get(crate::access::auth_sessions::people).head(not_allowed))
-        .route("/api/people/invitations", axum::routing::post(crate::access::auth_sessions::invite))
-        .route("/api/people/{person}/disable", axum::routing::post(crate::access::auth_sessions::disable))
-        .route("/api/mobile/catalog", get(crate::access::auth_sessions::catalog).head(not_allowed))
-        .route("/api/auth/mobile", axum::routing::post(crate::access::auth_mobile::create))
-        .route("/api/auth/mobile/password", axum::routing::post(crate::access::auth_mobile::password))
-        .route("/api/auth/mobile/revocation", axum::routing::post(crate::access::auth_mobile::revocation))
-        .route("/api/auth/mobile/revoke", axum::routing::post(crate::access::auth_mobile::revoke))
-        .route("/api/auth/mobile/enrol", axum::routing::post(crate::access::auth_mobile::enrol))
-        .route("/api/auth/mobile/claim", axum::routing::post(crate::access::auth_mobile::claim))
-        .route("/api/auth/mobile/exchange", axum::routing::post(crate::access::auth_mobile::exchange))
-        .route("/api/auth/mobile/renewal", axum::routing::put(crate::access::auth_mobile::register_renewal))
-        .route("/api/auth/mobile/renew", axum::routing::post(crate::access::auth_mobile::renew))
-        .route("/api/auth/mobile/sessions", get(crate::access::auth_mobile::sessions).head(not_allowed))
-        .route("/api/auth/mobile/sessions/{identity}", axum::routing::delete(crate::access::auth_mobile::end_session))
+        .route(
+            "/api/status",
+            get(crate::access::auth_sessions::status).head(not_allowed),
+        )
+        .route(
+            "/api/health",
+            get(crate::access::auth_sessions::health).head(not_allowed),
+        )
+        .route(
+            "/api/auth/setup",
+            axum::routing::post(crate::access::auth_sessions::setup),
+        )
+        .route(
+            "/api/auth/login",
+            axum::routing::post(crate::access::auth_sessions::login),
+        )
+        .route(
+            "/api/auth/accept",
+            axum::routing::post(crate::access::auth_sessions::accept),
+        )
+        .route(
+            "/api/auth/logout",
+            axum::routing::post(crate::access::auth_sessions::logout),
+        )
+        .route(
+            "/api/people",
+            get(crate::access::auth_sessions::people).head(not_allowed),
+        )
+        .route(
+            "/api/people/invitations",
+            axum::routing::post(crate::access::auth_sessions::invite),
+        )
+        .route(
+            "/api/people/{person}/disable",
+            axum::routing::post(crate::access::auth_sessions::disable),
+        )
+        .route(
+            "/api/mobile/catalog",
+            get(crate::access::auth_sessions::catalog).head(not_allowed),
+        )
+        .route(
+            "/api/auth/mobile",
+            axum::routing::post(crate::access::auth_mobile::create),
+        )
+        .route(
+            "/api/auth/mobile/password",
+            axum::routing::post(crate::access::auth_mobile::password),
+        )
+        .route(
+            "/api/auth/mobile/revocation",
+            axum::routing::post(crate::access::auth_mobile::revocation),
+        )
+        .route(
+            "/api/auth/mobile/revoke",
+            axum::routing::post(crate::access::auth_mobile::revoke),
+        )
+        .route(
+            "/api/auth/mobile/enrol",
+            axum::routing::post(crate::access::auth_mobile::enrol),
+        )
+        .route(
+            "/api/auth/mobile/claim",
+            axum::routing::post(crate::access::auth_mobile::claim),
+        )
+        .route(
+            "/api/auth/mobile/exchange",
+            axum::routing::post(crate::access::auth_mobile::exchange),
+        )
+        .route(
+            "/api/auth/mobile/renewal",
+            axum::routing::put(crate::access::auth_mobile::register_renewal),
+        )
+        .route(
+            "/api/auth/mobile/renew",
+            axum::routing::post(crate::access::auth_mobile::renew),
+        )
+        .route(
+            "/api/auth/mobile/sessions",
+            get(crate::access::auth_mobile::sessions).head(not_allowed),
+        )
+        .route(
+            "/api/auth/mobile/sessions/{identity}",
+            axum::routing::delete(crate::access::auth_mobile::end_session),
+        )
         .route(
             "/api/auth/mobile/{identity}",
             get(crate::access::auth_mobile::ticket)
                 .head(not_allowed)
                 .delete(crate::access::auth_mobile::cancel),
         )
-        .route("/api/auth/mobile/{identity}/approve", axum::routing::post(crate::access::auth_mobile::approve))
-        .route("/api/device-pairings", axum::routing::post(crate::access::auth_pairing::start))
+        .route(
+            "/api/auth/mobile/{identity}/approve",
+            axum::routing::post(crate::access::auth_mobile::approve),
+        )
+        .route(
+            "/api/device-pairings",
+            axum::routing::post(crate::access::auth_pairing::start),
+        )
         .route(
             "/api/device-pairings/{identity}",
             get(crate::access::auth_pairing::status)
                 .head(not_allowed)
                 .delete(crate::access::auth_pairing::cancel),
         )
-        .route("/bridge/pairings/preview", axum::routing::post(crate::access::auth_pairing::preview))
-        .route("/bridge/pairings/approve", axum::routing::post(crate::access::auth_pairing::approve))
-        .route("/bridge/pairings/decline", axum::routing::post(crate::access::auth_pairing::decline))
-        .route("/api/auth/desktop/exchange", axum::routing::post(crate::access::auth_desktop::exchange))
-        .route("/bridge/apps/session-ticket", axum::routing::post(crate::access::auth_desktop::ticket))
-        .route("/bridge/apps/session-renew", axum::routing::post(crate::access::auth_desktop::renew))
-        .route("/api/security", get(crate::access::auth_security::state).head(not_allowed))
-        .route("/api/security/totp/start", axum::routing::post(crate::access::auth_security::start))
-        .route("/api/security/totp/activate", axum::routing::post(crate::access::auth_security::activate))
-        .route("/api/auth/recover", axum::routing::post(crate::access::auth_security::recover))
+        .route(
+            "/bridge/pairings/preview",
+            axum::routing::post(crate::access::auth_pairing::preview),
+        )
+        .route(
+            "/bridge/pairings/approve",
+            axum::routing::post(crate::access::auth_pairing::approve),
+        )
+        .route(
+            "/bridge/pairings/decline",
+            axum::routing::post(crate::access::auth_pairing::decline),
+        )
+        .route(
+            "/api/auth/desktop/exchange",
+            axum::routing::post(crate::access::auth_desktop::exchange),
+        )
+        .route(
+            "/bridge/apps/session-ticket",
+            axum::routing::post(crate::access::auth_desktop::ticket),
+        )
+        .route(
+            "/bridge/apps/session-renew",
+            axum::routing::post(crate::access::auth_desktop::renew),
+        )
+        .route(
+            "/api/security",
+            get(crate::access::auth_security::state).head(not_allowed),
+        )
+        .route(
+            "/api/security/totp/start",
+            axum::routing::post(crate::access::auth_security::start),
+        )
+        .route(
+            "/api/security/totp/activate",
+            axum::routing::post(crate::access::auth_security::activate),
+        )
+        .route(
+            "/api/auth/recover",
+            axum::routing::post(crate::access::auth_security::recover),
+        )
         .route(
             "/api/mobile/push",
             get(crate::mobile_push::status)
@@ -2078,21 +2177,6 @@ pub fn router(database: Database) -> Router {
             axum::routing::delete(crate::reader_marks::delete),
         )
         .route(
-            "/bridge/drive/migrations/preview",
-            axum::routing::post(crate::drive_binding::preview),
-        )
-        .route(
-            "/bridge/drive/migrations/uploads/{identity}/resume",
-            axum::routing::post(crate::drive_binding::resume),
-        )
-        .route(
-            "/bridge/drive/migrations/{identity}",
-            get(crate::drive_binding::status)
-                .head(not_allowed)
-                .post(crate::drive_binding::apply)
-                .delete(crate::drive_binding::cancel),
-        )
-        .route(
             "/api/files/{identity}/save",
             axum::routing::post(crate::file_save::save),
         )
@@ -2201,14 +2285,6 @@ pub fn router(database: Database) -> Router {
                 .layer(axum::extract::DefaultBodyLimit::disable()),
         )
         .route(
-            "/api/drive/uploads/{identity}/review",
-            axum::routing::post(crate::drive_upload::mobile::handle),
-        )
-        .route(
-            "/api/drive/uploads/{identity}/adopt",
-            axum::routing::post(crate::drive_upload::mobile::handle),
-        )
-        .route(
             "/api/drive/uploads/{identity}/finish",
             axum::routing::post(crate::drive_upload::finish),
         )
@@ -2241,24 +2317,82 @@ pub fn router(database: Database) -> Router {
             get(crate::drive::search).head(not_allowed),
         )
         // backups-admin
-        .route("/api/backups/devices", get(crate::backups_admin::devices).head(not_allowed))
-        .route("/api/backups/catalogue", get(crate::backups_admin::catalogue).head(not_allowed))
-        .route("/api/backups/overview", get(crate::backups_admin::overview).head(not_allowed))
-        .route("/api/backups/recovery", get(crate::backups_admin::grants).head(not_allowed))
-        .route("/api/backups/recovery/{identity}", axum::routing::delete(crate::backups_admin::revoke))
-        .route("/api/backups/{device}/usage", get(crate::backups_admin::usage).head(not_allowed))
-        .route("/api/backups/{device}/retention-preview", get(crate::backups_admin::retention).head(not_allowed))
-        .route("/api/backups/{device}/snapshots/{snapshot}/mark", axum::routing::post(crate::backups_admin::mark))
-        .route("/api/backups/{source}/recovery", axum::routing::post(crate::backups_admin::grant))
-        .route("/bridge/backup-catalogue", axum::routing::post(crate::backups_admin::report_catalogue))
-        .route("/bridge/backup-status", axum::routing::post(crate::backups_admin::status))
-        .route("/bridge/backup-targets", get(crate::backups_admin::targets).head(not_allowed))
-        .route("/bridge/backup-recovery/{identity}/catalogue", axum::routing::post(crate::backups_admin::recovery_catalogue))
-        .route("/bridge/backup-recovery/{identity}/status", axum::routing::post(crate::backups_admin::recovery_status))
-        .route("/backup/{device}/", axum::routing::any(crate::backups_admin::repository_root).layer(axum::extract::DefaultBodyLimit::disable()))
-        .route("/backup/{device}/{*path}", axum::routing::any(crate::backups_admin::repository).layer(axum::extract::DefaultBodyLimit::disable()))
-        .route("/api/system", get(crate::backups_admin::system).head(not_allowed))
-        .route("/api/installation", get(crate::backups_admin::installation).put(crate::backups_admin::advance).head(not_allowed))
+        .route(
+            "/api/backups/devices",
+            get(crate::backups_admin::devices).head(not_allowed),
+        )
+        .route(
+            "/api/backups/catalogue",
+            get(crate::backups_admin::catalogue).head(not_allowed),
+        )
+        .route(
+            "/api/backups/overview",
+            get(crate::backups_admin::overview).head(not_allowed),
+        )
+        .route(
+            "/api/backups/recovery",
+            get(crate::backups_admin::grants).head(not_allowed),
+        )
+        .route(
+            "/api/backups/recovery/{identity}",
+            axum::routing::delete(crate::backups_admin::revoke),
+        )
+        .route(
+            "/api/backups/{device}/usage",
+            get(crate::backups_admin::usage).head(not_allowed),
+        )
+        .route(
+            "/api/backups/{device}/retention-preview",
+            get(crate::backups_admin::retention).head(not_allowed),
+        )
+        .route(
+            "/api/backups/{device}/snapshots/{snapshot}/mark",
+            axum::routing::post(crate::backups_admin::mark),
+        )
+        .route(
+            "/api/backups/{source}/recovery",
+            axum::routing::post(crate::backups_admin::grant),
+        )
+        .route(
+            "/bridge/backup-catalogue",
+            axum::routing::post(crate::backups_admin::report_catalogue),
+        )
+        .route(
+            "/bridge/backup-status",
+            axum::routing::post(crate::backups_admin::status),
+        )
+        .route(
+            "/bridge/backup-targets",
+            get(crate::backups_admin::targets).head(not_allowed),
+        )
+        .route(
+            "/bridge/backup-recovery/{identity}/catalogue",
+            axum::routing::post(crate::backups_admin::recovery_catalogue),
+        )
+        .route(
+            "/bridge/backup-recovery/{identity}/status",
+            axum::routing::post(crate::backups_admin::recovery_status),
+        )
+        .route(
+            "/backup/{device}/",
+            axum::routing::any(crate::backups_admin::repository_root)
+                .layer(axum::extract::DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/backup/{device}/{*path}",
+            axum::routing::any(crate::backups_admin::repository)
+                .layer(axum::extract::DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/api/system",
+            get(crate::backups_admin::system).head(not_allowed),
+        )
+        .route(
+            "/api/installation",
+            get(crate::backups_admin::installation)
+                .put(crate::backups_admin::advance)
+                .head(not_allowed),
+        )
         // end backups-admin
         // assistant-tools
         .route(
@@ -2288,8 +2422,14 @@ pub fn router(database: Database) -> Router {
             "/api/voice/status",
             get(crate::audio::voice_status).head(not_allowed),
         )
-        .route("/api/media/transcribe", axum::routing::post(crate::audio::transcribe))
-        .route("/api/media/script", axum::routing::post(crate::audio::script))
+        .route(
+            "/api/media/transcribe",
+            axum::routing::post(crate::audio::transcribe),
+        )
+        .route(
+            "/api/media/script",
+            axum::routing::post(crate::audio::script),
+        )
         .route("/api/media/speak", axum::routing::post(crate::audio::speak))
         .route(
             "/api/media/processing",
@@ -2593,25 +2733,7 @@ async fn ready(State(database): State<Database>) -> Result<StatusCode, Error> {
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub(crate) fn reject_retired_scope(uri: &Uri) -> Result<(), ApiError> {
-    let params =
-        axum::extract::Query::<Vec<(String, String)>>::try_from_uri(uri).map_err(|_| invalid())?;
-    if params
-        .iter()
-        .any(|(key, _)| matches!(key.as_str(), "workspace" | "workspace_id"))
-    {
-        return Err(ApiError(
-            StatusCode::GONE,
-            "Dieser alte Bereichsfilter wird nicht mehr unterstützt. Lumen aktualisieren.",
-        ));
-    }
-    Ok(())
-}
-
-async fn me(State(database): State<Database>, uri: Uri, headers: HeaderMap) -> Response {
-    if let Err(error) = reject_retired_scope(&uri) {
-        return error.into_response();
-    }
+async fn me(State(database): State<Database>, headers: HeaderMap) -> Response {
     match profile(&database, &headers).await {
         Ok(value) => ([("cache-control", "no-store")], Json(value)).into_response(),
         Err(error) => error.into_response(),

@@ -7,7 +7,7 @@ use crate::{
 use axum::{
     body::Body,
     extract::{Path, Query, State},
-    http::{HeaderMap, Uri},
+    http::HeaderMap,
     response::Response,
 };
 use serde::Deserialize;
@@ -26,10 +26,8 @@ pub(crate) async fn download(
     State(db): State<Database>,
     Path((id, uid, part)): Path<(Uuid, u32, usize)>,
     headers: HeaderMap,
-    uri: Uri,
     Query(query): Query<QueryPage>,
 ) -> Result<Response, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     if uid == 0 || query.validity == 0 || part >= 1000 {
         return Err(invalid());
     }

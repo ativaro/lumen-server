@@ -1,7 +1,7 @@
 //! Library settings stay in the caller's existing Photos and project scope.
 use crate::{
     access::{Database, Device, Error, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     file_read,
     photo_catalog::FORMATS,
 };
@@ -20,7 +20,6 @@ pub(crate) async fn settings(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("photos"))
         .await?;
@@ -72,10 +71,8 @@ pub(crate) async fn settings(
 
 pub(crate) async fn formats(
     State(db): State<Database>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let _tx = db
         .begin(&headers, &Method::GET, Scope::Area("photos"))
         .await?;
@@ -98,7 +95,6 @@ pub(crate) async fn save(
         file_upload::{self, Owner},
     };
     let headers = request.headers().clone();
-    reject_retired_scope(request.uri())?;
     let access = db
         .begin(&headers, &Method::PUT, Scope::Area("photos"))
         .await?;

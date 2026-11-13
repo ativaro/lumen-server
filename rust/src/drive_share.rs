@@ -1,7 +1,7 @@
 //! Personal, revision-bound Drive grants; paired clients cannot manage other users' access.
 use crate::{
     access::{Database, Device, RequestTransaction, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     drive::public_row,
     drive_edit::{event, id, mobile, revision, row},
     file_upload::Owner,
@@ -100,7 +100,6 @@ pub(crate) async fn handle(
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
     let uri = request.uri().clone();
-    reject_retired_scope(&uri)?;
     let parts: Vec<_> = uri.path().split('/').collect();
     let kind = *parts.get(4).ok_or_else(invalid)?;
     let folder = match kind {

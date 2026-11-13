@@ -5,7 +5,7 @@ use axum::{
     Json,
     body::Bytes,
     extract::State,
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use base64::Engine as _;
 use rustix::fs::{Mode, OFlags};
@@ -245,7 +245,6 @@ fn validate_proposal(mut proposal: Proposal) -> Option<Proposal> {
 struct Guard {
     db: Database,
     headers: HeaderMap,
-    uri: Uri,
     user: Uuid,
     cfg: Value,
     deadline: Instant,
@@ -254,7 +253,7 @@ struct Guard {
 
 impl Guard {
     async fn admin(&self) -> Result<RequestTransaction, ApiError> {
-        let proof = crate::backups_admin::admin(&self.db, &self.headers, &Method::POST, &self.uri)
+        let proof = crate::backups_admin::admin(&self.db, &self.headers, &Method::POST)
             .await
             .and_then(|tx| {
                 if tx.session.id == self.user {
@@ -435,10 +434,9 @@ async fn converse(
 pub(crate) async fn turn(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
     raw: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    let mut proof = crate::backups_admin::admin(&db, &headers, &Method::POST, &uri).await?;
+    let mut proof = crate::backups_admin::admin(&db, &headers, &Method::POST).await?;
     let body: Turn = serde_json::from_slice(&raw).map_err(|_| invalid())?;
     if body.message.is_empty()
         || !within(&body.message, 4000)
@@ -487,7 +485,6 @@ pub(crate) async fn turn(
     let guard = Guard {
         db,
         headers,
-        uri,
         user,
         cfg,
         deadline: Instant::now() + Duration::from_secs(120),

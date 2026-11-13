@@ -2,7 +2,7 @@
 use crate::file_upload::Owner;
 use crate::{
     access::{Database, Device, RequestTransaction, Scope, Session},
-    api::{ApiError, reject_retired_scope},
+    api::ApiError,
 };
 use axum::{
     Json,
@@ -19,7 +19,6 @@ use std::{
 };
 use uuid::Uuid;
 pub(super) mod authority;
-pub(crate) mod mobile;
 const CHUNK: usize = 4 * 1024 * 1024;
 const STAGE: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
@@ -79,12 +78,6 @@ fn metadata(value: Value, request: Uuid) -> Result<Value, ApiError> {
         )
     };
     let mut value = value.as_object().ok_or_else(invalid)?.clone();
-    if value.contains_key("workspace") || value.contains_key("workspace_id") {
-        return Err(ApiError(
-            StatusCode::GONE,
-            "Die alte Zielauswahl wird nicht mehr unterstützt. Bitte Lumen aktualisieren und die Übertragung prüfen.",
-        ));
-    }
     if value.keys().any(|k| {
         ![
             "name", "size", "sha256", "mime", "folder", "replaces", "revision",
@@ -183,7 +176,7 @@ pub(crate) async fn begin(
         if let Some(id)=tx.previous_transfer(intent,true).await? {
             let row=tx.transfer(id).await?;
             if row.metadata!=meta { return Err(ApiError(StatusCode::CONFLICT,"Anfragekennung bereits anders verwendet.")); }
-            authority::check(&mut tx,&row,&headers).await?;
+            authority::check(&mut tx,&row).await?;
             tx.commit().await?; return Ok(Json(row.result()));
         }
         let original_folder=authority::optional_uuid(&meta,"folder")?;
@@ -198,13 +191,11 @@ pub(crate) async fn begin(
                 .bind(replaces).bind(owner.sql()).fetch_optional(tx.connection()).await?.ok_or(OFFSET)?;
             if previous.try_get::<Option<Uuid>,_>("folder_id")?!=original_folder || meta["revision"]!=i64::from(previous.try_get::<i32,_>("revision")?) { return Err(OFFSET); }
         }
-        let fingerprint=crate::file_upload::fingerprint_fields(&owner.key(),authority::string(&meta,"name")?,original_folder,replaces,meta["revision"].as_i64(),authority::string(&meta,"sha256")?);
-        if let Device::Mobile(device)|Device::Paired(device)|Device::Desktop{id:device,..}=tx.session.device { tx.upload_receipt(device,id,&fingerprint).await?; }
         let row=Transfer{id,user:tx.session.id,owner,size:meta["size"].as_i64().ok_or(OFFSET)?,received:0,completed:false,metadata:meta};
         let locked:bool=sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1,1))").bind(id.to_string()).fetch_one(tx.connection()).await?;
         if !locked { return Err(OFFSET); }
         tx.insert_transfer(&row).await?;
-        authority::check(&mut tx,&row,&headers).await?;
+        authority::check(&mut tx,&row).await?;
         tx.transfer_quota(&row,crate::file_upload::quota()?).await?;
         let directory=tokio::task::spawn_blocking(directory).await.map_err(|_|STAGE)??;
         check_staging(&mut tx,&directory,0).await?;
@@ -239,12 +230,9 @@ pub(crate) async fn status(
     sqlx::query("SET LOCAL idle_in_transaction_session_timeout='250s'")
         .execute(tx.connection())
         .await?;
-    tokio::time::timeout(
-        Duration::from_secs(240),
-        authority::check(&mut tx, &row, &headers),
-    )
-    .await
-    .map_err(|_| STAGE)??;
+    tokio::time::timeout(Duration::from_secs(240), authority::check(&mut tx, &row))
+        .await
+        .map_err(|_| STAGE)??;
     tx.commit().await?;
     Ok(Json(row.result()))
 }
@@ -286,12 +274,9 @@ pub(crate) async fn append(
         sqlx::query("SET LOCAL idle_in_transaction_session_timeout='250s'")
             .execute(tx.connection())
             .await?;
-        tokio::time::timeout(
-            Duration::from_secs(240),
-            authority::check(&mut tx, &row, &headers),
-        )
-        .await
-        .map_err(|_| STAGE)??;
+        tokio::time::timeout(Duration::from_secs(240), authority::check(&mut tx, &row))
+            .await
+            .map_err(|_| STAGE)??;
         let next = offset.checked_add(data.len() as i64).ok_or(OFFSET)?;
         if row.completed || row.received != offset || data.is_empty() || next > row.size {
             return Err(OFFSET);
@@ -334,7 +319,7 @@ pub(crate) async fn finish(
                 .execute(tx.connection())
                 .await?;
             let row = tx.transfer(id).await?;
-            let saved = authority::check(&mut tx, &row, &headers).await?;
+            let saved = authority::check(&mut tx, &row).await?;
             if row.received != row.size {
                 return Err(ApiError(
                     StatusCode::CONFLICT,
@@ -349,7 +334,7 @@ pub(crate) async fn finish(
                 let source = tokio::task::spawn_blocking(move || open_source(id, row.size))
                     .await
                     .map_err(|_| STAGE)??;
-                crate::file_upload::publish_staged(&database, tx, &row, &headers, source).await?
+                crate::file_upload::publish_staged(&database, tx, &row, source).await?
             };
             tokio::task::spawn_blocking(move || discard(id))
                 .await
@@ -463,7 +448,6 @@ pub(crate) async fn cancel(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = if uri.path().starts_with("/bridge/") {
         database.begin_device(&headers, "drive").await?
     } else {

@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use crate::{
     access::{Database, Device, Error, RequestTransaction, Scope, Session, vault::VaultSlot},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     file_storage::{DAMAGED, Object, UNAVAILABLE},
     file_write::io_error,
 };
@@ -68,10 +68,8 @@ pub(crate) async fn browser(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,
-    uri: &Uri,
     clients: Clients,
 ) -> Result<RequestTransaction, ApiError> {
-    reject_retired_scope(uri)?;
     let tx = db.begin(headers, method, Scope::Area("vault_sync")).await?;
     admit(&tx.session, clients)?;
     Ok(tx)
@@ -81,7 +79,6 @@ pub(crate) async fn browser(
 pub(crate) async fn reauthorize(
     db: &Database,
     headers: &HeaderMap,
-    uri: &Uri,
     bridge: bool,
     device: &Device,
 ) -> Result<RequestTransaction, ApiError> {
@@ -96,7 +93,7 @@ pub(crate) async fn reauthorize(
                 other => other.into(),
             });
     }
-    match (browser(db, headers, &Method::POST, uri, ALL).await, device) {
+    match (browser(db, headers, &Method::POST, ALL).await, device) {
         (Err(ApiError(StatusCode::UNAUTHORIZED, _)), Device::Mobile(_)) => {
             Err(Error::Device.into())
         }
@@ -384,14 +381,12 @@ async fn personal(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,
-    uri: &Uri,
     bridge: bool,
 ) -> Result<RequestTransaction, ApiError> {
     if bridge {
-        reject_retired_scope(uri)?;
         Ok(db.begin_device(headers, "vault_sync").await?)
     } else {
-        browser(db, headers, method, uri, ALL).await
+        browser(db, headers, method, ALL).await
     }
 }
 
@@ -401,13 +396,8 @@ async fn locked(tx: &mut RequestTransaction) -> Result<(), ApiError> {
     advisory(tx, format!("vault:{user}")).await
 }
 
-async fn list(
-    db: Database,
-    headers: HeaderMap,
-    uri: Uri,
-    bridge: bool,
-) -> Result<Json<Value>, ApiError> {
-    let mut tx = personal(&db, &headers, &Method::GET, &uri, bridge).await?;
+async fn list(db: Database, headers: HeaderMap, bridge: bool) -> Result<Json<Value>, ApiError> {
+    let mut tx = personal(&db, &headers, &Method::GET, bridge).await?;
     let values: Vec<SqlJson<Value>> = sqlx::query_scalar(
         sqlx::AssertSqlSafe(format!("SELECT to_jsonb(v) FROM (SELECT {FIELDS} FROM vault_versions ORDER BY created DESC,id LIMIT 200) v")),
     )
@@ -422,11 +412,10 @@ async fn list(
 async fn content(
     db: Database,
     headers: HeaderMap,
-    uri: Uri,
     id: String,
     bridge: bool,
 ) -> Result<Response, ApiError> {
-    let tx = personal(&db, &headers, &Method::GET, &uri, bridge).await?;
+    let tx = personal(&db, &headers, &Method::GET, bridge).await?;
     download(tx, "vault_versions", uuid(&id)?, None).await
 }
 
@@ -438,13 +427,13 @@ async fn upload(
 ) -> Result<Json<Value>, ApiError> {
     let (parts, body) = request.into_parts();
     let (headers, uri) = (parts.headers, parts.uri);
-    let mut tx = personal(&db, &headers, &Method::POST, &uri, bridge).await?;
+    let mut tx = personal(&db, &headers, &Method::POST, bridge).await?;
     let device = std::mem::replace(&mut tx.session.device, Device::Browser);
     drop(tx);
     let id = uuid(&id)?;
     let expected = optional_uuid(&uri, "expected")?;
     let upload = receive(&db, body).await?;
-    let mut tx = reauthorize(&db, &headers, &uri, bridge, &device).await?;
+    let mut tx = reauthorize(&db, &headers, bridge, &device).await?;
     locked(&mut tx).await?;
     let select = format!("SELECT to_jsonb(v) FROM (SELECT {FIELDS} FROM vault_versions WHERE ");
     let head = row(&mut tx, format!("{select}current) v"), &[]).await?;
@@ -497,11 +486,10 @@ async fn upload(
 async fn remove(
     db: Database,
     headers: HeaderMap,
-    uri: Uri,
     id: String,
     bridge: bool,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = personal(&db, &headers, &Method::DELETE, &uri, bridge).await?;
+    let mut tx = personal(&db, &headers, &Method::DELETE, bridge).await?;
     let id = uuid(&id)?;
     locked(&mut tx).await?;
     let found =
@@ -530,32 +518,28 @@ async fn remove(
 pub(crate) async fn bridge_list(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    list(db, headers, uri, true).await
+    list(db, headers, true).await
 }
 pub(crate) async fn browser_list(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    list(db, headers, uri, false).await
+    list(db, headers, false).await
 }
 pub(crate) async fn bridge_content(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Response, ApiError> {
-    content(db, headers, uri, id, true).await
+    content(db, headers, id, true).await
 }
 pub(crate) async fn browser_content(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Response, ApiError> {
-    content(db, headers, uri, id, false).await
+    content(db, headers, id, false).await
 }
 pub(crate) async fn bridge_upload(
     State(db): State<Database>,
@@ -575,17 +559,15 @@ pub(crate) async fn bridge_remove(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    remove(db, headers, uri, id, true).await
+    remove(db, headers, id, true).await
 }
 pub(crate) async fn browser_remove(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    remove(db, headers, uri, id, false).await
+    remove(db, headers, id, false).await
 }
 
 // `/api/vault/storage`: destination readiness and the explicit, verified legacy migration.
@@ -593,9 +575,8 @@ pub(crate) async fn browser_remove(
 pub(crate) async fn status(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = browser(&db, &headers, &Method::GET, &uri, ALL).await?;
+    let mut tx = browser(&db, &headers, &Method::GET, ALL).await?;
     let legacy: i64 = sqlx::query_scalar("SELECT (SELECT count(*) FROM vault_versions WHERE data IS NOT NULL)+(SELECT count(*) FROM shared_vault_versions WHERE data IS NOT NULL)")
         .fetch_one(tx.connection()).await?;
     let admin = tx.session.admin;
@@ -619,13 +600,11 @@ async fn administrator(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,
-    uri: &Uri,
 ) -> Result<(), ApiError> {
     let tx = browser(
         db,
         headers,
         method,
-        uri,
         Clients {
             desktop: false,
             mobile: false,
@@ -643,9 +622,8 @@ pub(crate) async fn migrate(
     State(db): State<Database>,
     Path((kind, id)): Path<(String, String)>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    administrator(&db, &headers, &Method::POST, &uri).await?;
+    administrator(&db, &headers, &Method::POST).await?;
     let id = uuid(&id)?;
     let table = match kind.as_str() {
         "personal" => "vault_versions",
@@ -747,9 +725,8 @@ pub(crate) async fn object_digest(mut object: Object) -> Result<String, ApiError
 pub(crate) async fn migration(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    administrator(&db, &headers, &Method::GET, &uri).await?;
+    administrator(&db, &headers, &Method::GET).await?;
     let mut admin = db.vault_admin().await?;
     let mut result = Vec::new();
     for (kind, table) in [

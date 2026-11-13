@@ -8,7 +8,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, Request, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -447,9 +447,7 @@ pub(crate) async fn read(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let mut tx = begin(&db, &headers, &Method::GET).await?;
     let value = metadata(row(&mut tx, id).await?);
     tx.commit().await?;
@@ -459,9 +457,7 @@ pub(crate) async fn content(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let mut tx = begin(&db, &headers, &Method::GET).await?;
     let (current, location) = body_snapshot(&mut tx, id).await?;
     tx.commit().await?;

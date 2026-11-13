@@ -8,7 +8,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use jiff::{
     Span, Timestamp,
@@ -133,7 +133,6 @@ pub(crate) async fn edit(
     State(db): State<Database>,
     Path((calendar, id)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
-    uri: Uri,
     Json(mut body): Json<Change>,
 ) -> Result<Json<Value>, ApiError> {
     if body.revision < 1
@@ -167,7 +166,7 @@ pub(crate) async fn edit(
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect::<String>();
-    let mut tx = shared::begin(&db, &headers, &Method::PATCH, &uri).await?;
+    let mut tx = shared::begin(&db, &headers, &Method::PATCH).await?;
     let row = locked(&mut tx, calendar, id, false).await?;
     let last = &row["payload"]["_change"];
     if last["operation_id"] == body.operation_id.to_string() {
@@ -369,13 +368,12 @@ pub(crate) async fn undo(
     State(db): State<Database>,
     Path((calendar, id)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
-    uri: Uri,
     Json(body): Json<Undo>,
 ) -> Result<Json<Value>, ApiError> {
     if body.revision < 1 {
         return Err(invalid());
     }
-    let mut tx = shared::begin(&db, &headers, &Method::POST, &uri).await?;
+    let mut tx = shared::begin(&db, &headers, &Method::POST).await?;
     let row = locked(&mut tx, calendar, id, false).await?;
     let receipt = &row["payload"]["_undo"];
     if receipt["operation_id"] == body.operation_id.to_string()

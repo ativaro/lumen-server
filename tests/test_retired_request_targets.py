@@ -1,4 +1,4 @@
-"""Old queued destinations must not silently fall back to the current account."""
+"""Internal owner fields cannot be supplied by clients."""
 from uuid import uuid4
 import pytest
 from pydantic import ValidationError
@@ -9,8 +9,8 @@ from server.data_ownership import DataOwner
 @pytest.mark.parametrize('model,valid', [
     (Collection, dict(collection='Notes')),
 ])
-@pytest.mark.parametrize('key', ['workspace', 'workspace_id', 'data_owner', 'owner_user_id', 'owner_project_id', 'legacy_receipt_owner'])
-def test_retired_or_internal_destination_is_rejected(model,valid,key):
+@pytest.mark.parametrize('key', ['data_owner', 'owner_user_id', 'owner_project_id'])
+def test_internal_destination_is_rejected(model,valid,key):
     assert model(**valid)
     with pytest.raises(ValidationError) as caught:
         model(**valid, **{key:str(uuid4())})
@@ -24,7 +24,7 @@ def test_existing_web_response_roundtrips_keep_ignoring_display_fields():
         DocumentRequest(data_owner=owner,title='Not a public target')
 
 
-def test_web_and_native_response_roundtrips_reject_only_removed_targets(isolated_database):
+def test_web_and_native_response_roundtrips_reject_only_internal_targets(isolated_database):
     from fastapi.testclient import TestClient
     from server.app import app
     from test_auth import account
@@ -63,7 +63,7 @@ def test_web_and_native_response_roundtrips_reject_only_removed_targets(isolated
     assert saved.status_code == 200 and saved.json()['applied'], saved.text
     assert saved.json()['note']['revision'] == 2
 
-    for key in ('workspace','workspace_id','data_owner','owner_user_id','owner_project_id','legacy_receipt_owner'):
+    for key in ('data_owner','owner_user_id','owner_project_id'):
         for client,method,path,value in ((owner,'patch',route,{**note,'body':'Must not write'}),
                                          (owner,'put',household,{**row,'notes':'Must not write'}),
                                          (native,'post',native_route,{**body,'body':'Must not write','revision':2})):

@@ -73,7 +73,7 @@ def test_native_compose_binds_only_its_current_app_session(environment,request):
     assert rust.post('/api/translate',headers=headers,json=body).status_code in (401,403)
 
 
-def test_native_text_preserves_historical_hash_without_rewriting_it(legacy_database,request):
+def test_native_text_rejects_receipt_created_before_cutover(legacy_database,request):
     import hashlib
     import json
     from fastapi.testclient import TestClient
@@ -99,11 +99,13 @@ def test_native_text_preserves_historical_hash_without_rewriting_it(legacy_datab
     owner.cookies.set('lumen_session',token)
     owner.headers.update({'Origin':'http://testserver','X-Lumen-CSRF':csrf})
     reply=rust.post('/api/translate',headers=auth(owner),json=body)
-    assert reply.status_code==200,reply.text
-    assert reply.json()['id']==str(identity) and 'legacy_receipt_owner' not in reply.json()
+    # The pre-cutover preimage named the old owner; replaying it is no longer recognized.
+    assert reply.status_code==409,reply.text
+    assert reply.json()=={'detail':'Auftrags-ID wurde bereits anders verwendet.'}
     with connection() as db:
-        row=db.execute('SELECT legacy_receipt_owner,request_hash FROM tasks WHERE id=%s',(identity,)).fetchone()
-    assert row['legacy_receipt_owner']==seeded.scopes[0] and row['request_hash']==fingerprint
+        row=db.execute('SELECT request_hash,state FROM tasks WHERE id=%s',(identity,)).fetchone()
+        assert db.execute('SELECT count(*) n FROM tasks WHERE idempotency_key=%s',(body['idempotency_key'],)).fetchone()['n']==1
+    assert row['request_hash']==fingerprint and row['state']=='completed'
 
 
 def test_native_mobile_text_requires_translate_and_tasks(rust_server):

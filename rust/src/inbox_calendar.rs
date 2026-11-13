@@ -8,7 +8,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, Request, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -102,9 +102,7 @@ pub(crate) async fn revoke_target(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::DELETE, Scope::Area("inbox"))
         .await?;
@@ -204,9 +202,7 @@ pub(crate) async fn analyses(
     State(db): State<Database>,
     Path(source): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let mut tx = begin(&db, &headers, &Method::GET).await?;
     crate::inbox_messages::reference(&mut tx, source, false).await?;
     let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(a) FROM inbox_mail_analyses a WHERE message_id=$1 AND NOT(automatic AND purpose='summary') ORDER BY created DESC LIMIT 5")
@@ -260,7 +256,6 @@ pub(crate) async fn analyze(
     Path(source): Path<Uuid>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let uri = request.uri().clone();
     let (headers, value, _slot) =
         crate::notes::input(&db, request, 8192, Some(Scope::Area("inbox")), "inbox").await?;
     let body: Analysis = serde_json::from_value(value).map_err(|_| invalid())?;
@@ -282,7 +277,7 @@ pub(crate) async fn analyze(
     tx.commit().await?;
     // Provider I/O happens outside the writer transaction, as in the handoff flow.
     let Json(mail) =
-        crate::inbox_messages::read(State(db.clone()), Path(source), headers.clone(), uri).await?;
+        crate::inbox_messages::read(State(db.clone()), Path(source), headers.clone()).await?;
     let prompt = prompt(source, &body.purpose, &mail);
     let mut tx = begin(&db, &headers, &Method::POST).await?;
     crate::inbox_messages::reference(&mut tx, source, false).await?;

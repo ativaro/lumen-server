@@ -1,7 +1,7 @@
 //! Task state transitions remain fenced by current and originating authorities.
 use crate::{
     access::{Database, Device, RequestTransaction, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
     file_upload::Owner,
     task_read,
 };
@@ -366,7 +366,6 @@ pub(crate) async fn change(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let action = uri.path().rsplit('/').next().ok_or_else(invalid)?;
     if !["cancel", "pause", "dismiss"].contains(&action) {
         return Err(invalid());

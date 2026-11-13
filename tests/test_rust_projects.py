@@ -74,7 +74,7 @@ def test_project_create_replay_collision_and_validation(rust_server):
         with connection() as db:
             db.execute('UPDATE project_collections SET archived=true WHERE id=%s', (identity,))
         assert rust_server.post(path, headers=headers, json=body).json()['archived'] is True
-        for bad in ({'title': ''}, {'title': ' '}, {'title': 'x'*161}, {'title': 1}, {'notes': None}, {'notes': 'x'*12001}, {'id': 'invalid'}, {'owner_id': str(uuid4())}, {'workspace_id': str(uuid4())}):
+        for bad in ({'title': ''}, {'title': ' '}, {'title': 'x'*161}, {'title': 1}, {'notes': None}, {'notes': 'x'*12001}, {'id': 'invalid'}, {'owner_id': str(uuid4())}):
             payload = {**body, 'id': str(uuid4()), **bad}
             expected = owner.post('/api/project-collections', json=payload)
             result = rust_server.post(path, headers=headers, json=payload)

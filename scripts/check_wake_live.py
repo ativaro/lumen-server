@@ -88,8 +88,7 @@ from uuid import UUID
 with connection() as db:
  u=UUID(%r)
  assert db.execute("SELECT 1 FROM users WHERE id=%%s AND email LIKE 'wake-%%%%@test.invalid'",(u,)).fetchone()
- for table in ('desktop_actions','devices','sessions','memberships'):db.execute('DELETE FROM '+table+' WHERE user_id=%%s',(u,))
- db.execute('DELETE FROM workspaces WHERE owner_id=%%s',(u,))
+ for table in ('desktop_actions','devices','sessions'):db.execute('DELETE FROM '+table+' WHERE user_id=%%s',(u,))
  db.execute('DELETE FROM users WHERE id=%%s',(u,))
 """
             % fixture["id"]

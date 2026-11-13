@@ -1,7 +1,7 @@
 //! Opaque invalidations for the currently granted mobile areas, never event payloads.
 use crate::{
     access::{Database, Device, RequestTransaction, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
 };
 use axum::{
     extract::{Query, State},
@@ -432,7 +432,6 @@ pub(crate) async fn stream(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    reject_retired_scope(&uri)?;
     begin(&db, &headers).await?.0.commit().await?;
     let Query(params) =
         Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid())?;

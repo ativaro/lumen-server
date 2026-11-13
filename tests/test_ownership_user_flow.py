@@ -32,7 +32,6 @@ def test_personal_notes_drive_and_projects_without_containers(isolated_database,
     assert linked.status_code == 200, linked.text
     assert native.get('/bridge/workspaces').status_code == 404
     assert owner.post('/api/workspaces',json=dict(title='Invalid')).status_code == 404
-    assert owner.post('/api/documents',json=dict(title='Invalid',workspace_id=str(uuid4()))).status_code == 422
     with connection() as db:
         assert db.execute("SELECT to_regclass('public.workspaces') AS name").fetchone()['name'] is None
         assert db.execute("SELECT to_regclass('public.memberships') AS name").fetchone()['name'] is None

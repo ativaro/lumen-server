@@ -37,8 +37,7 @@ permit('projects', 'GET', '/api/projects/{project_id}/watch/mcp/{identity}/tools
 permit('drive', 'GET', '/api/drive/documents/status', '/api/drive/documents/search', '/api/drive/documents/{identity}/content', '/api/files', '/api/file-folders', '/api/file-destinations', '/api/files-storage',
        '/api/drive/shares/{kind}/{identity}', '/api/drive/uploads/{key}')
 permit('drive', 'POST', '/api/file-folders',
-       '/api/drive/uploads/{request_id}', '/api/drive/uploads/{key}/finish',
-       '/api/drive/uploads/{request_id}/review', '/api/drive/uploads/{request_id}/adopt')
+       '/api/drive/uploads/{request_id}', '/api/drive/uploads/{key}/finish')
 permit('drive', 'POST', '/api/drive/shares/{kind}/{identity}', extra=('drive_sharing',))
 permit('drive', 'PATCH', '/api/file-folders/{identity}')
 permit('drive', 'PUT', '/api/drive/uploads/{key}')

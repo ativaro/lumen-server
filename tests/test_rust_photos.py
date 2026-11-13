@@ -837,7 +837,7 @@ def test_native_latest_photo_text_keeps_public_task_and_original_scope(rust_serv
         assert actual.status_code == 200, actual.text
         assert actual.json() == owner.get(path).json()
     assert "Lumen Workshop" in actual.json()["result"] and actual.json()["state"] == "completed"
-    assert not {"data_owner", "owner_user_id", "owner_project_id", "legacy_receipt_owner", "photo_background"}.intersection(actual.json())
+    assert not {"data_owner", "owner_user_id", "owner_project_id", "photo_background"}.intersection(actual.json())
     assert rust_server.get(path, headers=auth(other)).status_code == 404
     owner.patch("/api/files/" + photo["id"], json={"name": photo["name"], "folder_id": photo["folder_id"], "revision": 1, "trashed": True}).raise_for_status()
     assert rust_server.get(path, headers=auth(owner)).status_code == 404
@@ -928,23 +928,29 @@ def test_native_preview_requests_keep_receipts_legacy_retry_and_worker_handoff(r
     ("photo_process", "Fotovorschau erstellen", "/process", "photo"),
     ("photo_ocr", "Text aus Foto erkennen", "/text", "photo-ocr"),
 ])
-def test_native_photo_request_reads_receipt_created_before_cutover(legacy_database, request, kind, prefix, suffix, key_prefix):
+def test_native_photo_request_rejects_receipt_created_before_cutover(legacy_database, request, kind, prefix, suffix, key_prefix, monkeypatch):
+    # Readiness is checked before the receipt; any executable satisfies it here.
+    monkeypatch.setenv("LUMEN_PHOTO_BIN", "/usr/bin/true")
+    monkeypatch.setenv("LUMEN_PHOTO_OCR_BIN", "/usr/bin/true")
     from fastapi.testclient import TestClient
     from server.app import app
     from server.identity import digest
-    from server.jobs import NewTask, request_fingerprint
-    from server.data_ownership import DataOwner
+    import hashlib
+    import json
     from test_ownership_migrations import seed_legacy
     db = legacy_database
     seeded = seed_legacy(db)
     photo, task, request_id = seeded.files[0], uuid4(), uuid4()
     token, csrf = str(uuid4()), str(uuid4())
     name = "Été 😀.png"
-    body = NewTask(data_owner=DataOwner(seeded.owner), kind=kind, media_file=photo, prompt=prefix + ": " + name, idempotency_key=key_prefix + ":" + str(request_id))
-    fingerprint = request_fingerprint(body, legacy_owner=seeded.scopes[0])
+    prompt, key = prefix + ": " + name, key_prefix + ":" + str(request_id)
+    # The pre-cutover preimage named the old owner; replaying it is no longer recognized.
+    preimage = dict(prompt=prompt, kind=kind, target="server", context_ids=[], idempotency_key=key,
+                    media_file=str(photo), workspace_id=str(seeded.scopes[0]))
+    fingerprint = hashlib.sha256(json.dumps(preimage, sort_keys=True).encode()).hexdigest()
     db.execute("UPDATE files SET name=%s,mime='image/png',folder_id=%s WHERE id=%s", (name, seeded.folders[0], photo))
     db.execute("INSERT INTO sessions(token_hash,user_id,csrf,expires) VALUES(%s,%s,%s,now()+interval '1 hour')", (digest(token), seeded.owner, csrf))
-    db.execute("INSERT INTO tasks(id,workspace_id,actor_id,title,prompt,kind,idempotency_key,request_hash,conversation_id,media_file,tools_enabled,state) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,false,'completed')", (task, seeded.scopes[0], seeded.owner, body.prompt[:100], body.prompt, kind, body.idempotency_key, fingerprint, task, photo))
+    db.execute("INSERT INTO tasks(id,workspace_id,actor_id,title,prompt,kind,idempotency_key,request_hash,conversation_id,media_file,tools_enabled,state) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,false,'completed')", (task, seeded.scopes[0], seeded.owner, prompt[:100], prompt, kind, key, fingerprint, task, photo))
     from test_rust_api import migrate as migrate_all
     db.close()  # The real operator guard also requires the synthetic seed client to disconnect.
     migrate_all(ownership_cutover=True)
@@ -955,13 +961,13 @@ def test_native_photo_request_reads_receipt_created_before_cutover(legacy_databa
     owner.headers.update({"Origin": "http://testserver", "X-Lumen-CSRF": csrf})
     path = "/api/photos/" + str(photo) + suffix
     response = native.post(path, json={"request_id": str(request_id)}, headers=auth(owner))
-    assert response.status_code == 200, response.text
-    assert response.json() == owner.post(path, json={"request_id": str(request_id)}).json()
-    assert response.json()["id"] == str(task)
+    assert response.status_code == 409, response.text
+    assert response.json() == {"detail": "Auftrags-ID wurde bereits anders verwendet."}
     from server.db import connection
     with connection() as current:
-        stored = current.execute("SELECT legacy_receipt_owner,request_hash FROM tasks WHERE id=%s", (task,)).fetchone()
-        assert (stored["legacy_receipt_owner"], stored["request_hash"]) == (seeded.scopes[0], fingerprint)
+        stored = current.execute("SELECT request_hash,state FROM tasks WHERE id=%s", (task,)).fetchone()
+        assert (stored["request_hash"], stored["state"]) == (fingerprint, "completed")
+        assert current.execute("SELECT count(*) n FROM tasks WHERE idempotency_key=%s", (key,)).fetchone()["n"] == 1
 
 
 def test_native_prepare_is_revision_bound_reuses_active_work_and_denies_readers(rust_server):

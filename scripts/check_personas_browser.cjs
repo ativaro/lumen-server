@@ -12,7 +12,7 @@ const code = String.raw`async page => {
  await page.route('**/api/**',async route=>{
   const req=route.request(),p=new URL(req.url()).pathname;let data=[];
   if(p==='/api/events/stream')return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});
-  if(p==='/api/me')data={user:{id:'test',name:'Alex',email:'fixture@example.test',csrf:'test',admin:false},workspaces:[{id:'space',title:'Lumen Zuhause',private:true,role:'manager'}]};
+  if(p==='/api/me')data={user:{id:'test',name:'Alex',email:'fixture@example.test',csrf:'test',admin:false}};
   if(p==='/api/health')data={worker:true};
   if(p==='/api/status')data={ready:true};
   if(p==='/api/sync-preferences')data={enabled:false,revision:0,profile:{language:'de',appearance:'system'}};

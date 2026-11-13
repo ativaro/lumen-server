@@ -227,7 +227,6 @@ zurück. Null bedeutet, dass aktuell kein berechtigtes Handy für Push registrie
 `delivery_mode` nennt die wirksame persönliche Zustellregel (`inbox`, `immediate`
 oder `digest`); die Einstellung wird vom Werkzeug nicht verändert.
 
-Migrationsreste: `workspace_id` ist weiterhin eine interne Speicher-/ACL-Zuordnung;
-Migration145 erhält Besitzer, Daten und Rechte. Daraus entsteht keine Arbeitsraum-Auswahl.
-Der native CLI-Parser führt zudem noch den alten `--open-page workplace`-Wert; die
-Notification-Änderung verwendet ihn nicht und führt keinen Arbeitsraum-Bedienweg ein.
+Besitz und Rechte laufen über `data_owner`; Migration 145 erhält Besitzer, Daten
+und Rechte. Der native CLI-Parser führt zudem noch den alten
+`--open-page workplace`-Wert; die Notification-Änderung verwendet ihn nicht.

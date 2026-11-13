@@ -11,7 +11,6 @@ from fastapi.exceptions import RequestValidationError
 from .db import migrate
 from .request_telemetry import RequestTelemetry
 from .storage import prepare_clients as prepare_storage_clients
-from .drive_sync import router as drive_sync_router, web_router as drive_web_router
 from .jobs import router as jobs_router
 from .task_control import router as task_control_router
 from .devices import router as devices_router
@@ -55,9 +54,6 @@ async def boundaries(request: Request, call_next):
     request_id = uuid4().hex
     request.state.request_id = request_id
     try:
-        if request.url.path.startswith(('/api/', '/bridge/')):
-            from .sync_migration import reject_scope
-            reject_scope(request)
         # one buffered upload across API processes; increase only with measured RAM headroom.
         media = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
         buffered = request.method in ("POST", "PUT") and (
@@ -128,5 +124,3 @@ app.include_router(voice_router)
 
 
 
-app.include_router(drive_sync_router)
-app.include_router(drive_web_router)

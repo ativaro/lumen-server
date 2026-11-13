@@ -74,7 +74,6 @@ async fn caller(
     method: &Method,
     uri: &Uri,
 ) -> Result<RequestTransaction> {
-    crate::api::reject_retired_scope(uri)?;
     let mut tx = if uri.path().starts_with("/bridge/") {
         db.begin_device(headers, "code").await.map_err(|e| {
             if e == Error::DeviceCapability {

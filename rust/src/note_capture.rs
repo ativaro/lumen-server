@@ -1,7 +1,7 @@
 //! Template descriptors use the same current Notes visibility as document reads.
 use crate::{
     access::{Database, Scope},
-    api::{ApiError, invalid, reject_retired_scope},
+    api::{ApiError, invalid},
 };
 use axum::{
     Json,
@@ -267,7 +267,6 @@ pub(crate) async fn templates(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("notes"))
         .await?;

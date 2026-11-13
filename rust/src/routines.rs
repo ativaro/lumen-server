@@ -6,7 +6,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, Request, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
@@ -623,9 +623,8 @@ pub(crate) async fn delete(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin(&db, &headers, &Method::DELETE, &uri).await?;
+    let mut tx = begin(&db, &headers, &Method::DELETE).await?;
     let (row, _) = writable(&mut tx, id).await?;
     if !row["project_item_id"].is_null() || row["watch_project"] == true {
         return Err(ApiError(
@@ -645,9 +644,7 @@ pub(crate) async fn begin(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,
-    uri: &Uri,
 ) -> Result<RequestTransaction, ApiError> {
-    crate::api::reject_retired_scope(uri)?;
     Ok(db.begin(headers, method, Scope::Area("tasks")).await?)
 }
 fn public(mut value: Value) -> Value {
@@ -673,9 +670,8 @@ pub(crate) async fn list_value(tx: &mut RequestTransaction) -> Result<Value, Api
 pub(crate) async fn list(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin(&db, &headers, &Method::GET, &uri).await?;
+    let mut tx = begin(&db, &headers, &Method::GET).await?;
     let result = list_value(&mut tx).await?;
     tx.commit().await?;
     Ok(Json(result))
@@ -700,9 +696,8 @@ pub(crate) async fn history(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin(&db, &headers, &Method::GET, &uri).await?;
+    let mut tx = begin(&db, &headers, &Method::GET).await?;
     let result = history_value(&mut tx, id, None).await?;
     tx.commit().await?;
     Ok(Json(result))
@@ -711,9 +706,8 @@ pub(crate) async fn findings(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin(&db, &headers, &Method::GET, &uri).await?;
+    let mut tx = begin(&db, &headers, &Method::GET).await?;
     let value = findings_value(&mut tx, id).await?;
     tx.commit().await?;
     Ok(Json(value))
@@ -839,9 +833,7 @@ pub(crate) async fn control_tool(
 pub(crate) async fn read_budget(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("tasks"))
         .await?;

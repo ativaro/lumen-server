@@ -6,7 +6,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, Query, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -25,9 +25,7 @@ pub(crate) async fn begin(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,
-    uri: &Uri,
 ) -> Result<RequestTransaction, ApiError> {
-    crate::api::reject_retired_scope(uri)?;
     Ok(db.begin(headers, method, Scope::Area("inbox")).await?)
 }
 
@@ -44,7 +42,6 @@ pub(crate) async fn overview(
     State(db): State<Database>,
     Query(input): Query<crate::calendar_read::CalendarList>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
     let archived = match input.include_archived {
         Some(value) => crate::drive_edit::boolean(
@@ -54,7 +51,7 @@ pub(crate) async fn overview(
         )?,
         None => false,
     };
-    let mut tx = begin(&db, &headers, &Method::GET, &uri).await?;
+    let mut tx = begin(&db, &headers, &Method::GET).await?;
     let items = overview_in(&mut tx, archived).await?;
     tx.commit().await?;
     Ok(Json(json!(items)))
@@ -186,11 +183,10 @@ pub(crate) struct Create {
 pub(crate) async fn create(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
     Json(body): Json<Create>,
 ) -> Result<Json<Value>, ApiError> {
     let title = title(&body.title)?;
-    let mut tx = begin(&db, &headers, &Method::POST, &uri).await?;
+    let mut tx = begin(&db, &headers, &Method::POST).await?;
     sqlx::query("SELECT lumen_lock_inbox_task($1)")
         .bind(crate::task_read::device(&tx))
         .execute(tx.connection())
@@ -235,14 +231,13 @@ pub(crate) async fn edit(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
     Json(body): Json<Edit>,
 ) -> Result<Json<Value>, ApiError> {
     let title = title(&body.title)?;
     if body.revision < 1 {
         return Err(invalid());
     }
-    let mut tx = begin(&db, &headers, &Method::PUT, &uri).await?;
+    let mut tx = begin(&db, &headers, &Method::PUT).await?;
     let old = guard(&mut tx, id, Access::Owner, true).await?;
     if old["revision"] != body.revision {
         return Err(CHANGED);
@@ -257,9 +252,8 @@ pub(crate) async fn shares(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin(&db, &headers, &Method::GET, &uri).await?;
+    let mut tx = begin(&db, &headers, &Method::GET).await?;
     guard(&mut tx, id, Access::Owner, false).await?;
     let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(
         "SELECT to_jsonb(m) FROM inbox_calendar_members m WHERE calendar_id=$1 ORDER BY created,id",
@@ -311,12 +305,11 @@ pub(crate) async fn invite(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
     Json(body): Json<Invite>,
 ) -> Result<Json<Value>, ApiError> {
     role(&body.role, body.revision)?;
     crate::inbox_identity::address(&body.email)?;
-    let mut tx = begin(&db, &headers, &Method::POST, &uri).await?;
+    let mut tx = begin(&db, &headers, &Method::POST).await?;
     let row = guard(&mut tx, id, Access::Owner, false).await?;
     if row["revision"] != body.revision {
         return Err(CHANGED);
@@ -367,11 +360,10 @@ pub(crate) async fn edit_share(
     State(db): State<Database>,
     Path((id, grant)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
-    uri: Uri,
     Json(body): Json<ShareEdit>,
 ) -> Result<Json<Value>, ApiError> {
     role(&body.role, body.revision)?;
-    let mut tx = begin(&db, &headers, &Method::PUT, &uri).await?;
+    let mut tx = begin(&db, &headers, &Method::PUT).await?;
     guard(&mut tx, id, Access::Owner, false).await?;
     let row: SqlJson<Value> = sqlx::query_scalar("UPDATE inbox_calendar_members SET role=$3,revision=revision+1,updated=now() WHERE id=$1 AND calendar_id=$2 AND revision=$4 RETURNING to_jsonb(inbox_calendar_members)")
         .bind(grant).bind(id).bind(body.role).bind(body.revision).fetch_optional(tx.connection()).await?.ok_or(SHARE_CHANGED)?;
@@ -389,12 +381,11 @@ pub(crate) async fn remove_share(
     Path((id, grant)): Path<(Uuid, Uuid)>,
     Query(body): Query<Revision>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
     if body.revision < 1 {
         return Err(invalid());
     }
-    let mut tx = begin(&db, &headers, &Method::DELETE, &uri).await?;
+    let mut tx = begin(&db, &headers, &Method::DELETE).await?;
     guard(&mut tx, id, Access::Owner, false).await?;
     if sqlx::query(
         "DELETE FROM inbox_calendar_members WHERE calendar_id=$1 AND id=$2 AND revision=$3",
@@ -423,13 +414,12 @@ pub(crate) async fn membership(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
     Json(body): Json<Membership>,
 ) -> Result<Json<Value>, ApiError> {
     if !matches!(body.action.as_str(), "accept" | "decline" | "leave") {
         return Err(invalid());
     }
-    let mut tx = begin(&db, &headers, &Method::POST, &uri).await?;
+    let mut tx = begin(&db, &headers, &Method::POST).await?;
     guard(&mut tx, id, Access::Membership, false).await?;
     let changed = if body.action == "accept" {
         sqlx::query_scalar::<_, bool>("SELECT lumen_calendar_accept($1,$2)")

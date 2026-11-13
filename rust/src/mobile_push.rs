@@ -6,7 +6,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Request, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -68,9 +68,7 @@ async fn lock(tx: &mut RequestTransaction, id: Uuid) -> Result<(), ApiError> {
 pub(crate) async fn status(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let (mut tx, who) = actor(&db, &headers, &Method::GET).await?;
     let (revision, enabled) = setting(&mut tx, &who).await?;
     tx.commit().await?;
@@ -114,9 +112,7 @@ pub(crate) async fn register(
 pub(crate) async fn unregister(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let (mut tx, who) = actor(&db, &headers, &Method::DELETE).await?;
     lock(&mut tx, who.device).await?;
     let revision:i64=sqlx::query_scalar("INSERT INTO mobile_push_tokens(device_id,user_id,session_hash,permissions_revision,token_cipher,revision) VALUES($1,$2,$3,$4,NULL,1) ON CONFLICT(device_id) DO UPDATE SET token_cipher=NULL,revision=mobile_push_tokens.revision+1,updated=clock_timestamp() RETURNING revision")

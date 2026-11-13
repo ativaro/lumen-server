@@ -6,7 +6,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, Query, State},
-    http::{HeaderMap, Method, Uri},
+    http::{HeaderMap, Method},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -17,10 +17,8 @@ async fn account(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,
-    uri: &Uri,
     id: Uuid,
 ) -> Result<RequestTransaction, ApiError> {
-    crate::api::reject_retired_scope(uri)?;
     let mut tx = db.begin(headers, method, Scope::Area("inbox")).await?;
     sqlx::query("SELECT lumen_lock_inbox_task($1)")
         .bind(crate::task_read::device(&tx))
@@ -79,7 +77,6 @@ pub(crate) async fn status(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
     Query(page): Query<Page>,
 ) -> Result<Json<Value>, ApiError> {
     if page.folder.chars().count() > 1400 || page.visible.chars().count() > 8000 {
@@ -94,7 +91,7 @@ pub(crate) async fn status(
     if visible.len() > 200 {
         return Err(invalid());
     }
-    let mut tx = account(&db, &headers, &Method::GET, &uri, id).await?;
+    let mut tx = account(&db, &headers, &Method::GET, id).await?;
     let mut result = public(&mut tx, id).await?;
     result.as_object_mut().ok_or_else(invalid)?.extend(
         json!({"messages":[],"gone":[],"validity":null,"stale":false})
@@ -134,9 +131,8 @@ pub(crate) async fn request(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = account(&db, &headers, &Method::POST, &uri, id).await?;
+    let mut tx = account(&db, &headers, &Method::POST, id).await?;
     sqlx::query("INSERT INTO inbox_sync_state(account_id,user_id,requested) VALUES($1,lumen_uid(),true) ON CONFLICT(account_id) DO UPDATE SET requested=true,discovered=NULL,next_due=now(),last_error='',revision=inbox_sync_state.revision+1")
         .bind(id).execute(tx.connection()).await?;
     let result = public(&mut tx, id).await?;

@@ -13,7 +13,7 @@ await page.route('**/api/**',async route=>{
  const req=route.request(),path=new URL(req.url()).pathname;let data=[];
  if(req.method()!=='GET')writes.push({path,body:req.postDataJSON()});
  if(path==='/api/events/stream')return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});
- if(path==='/api/me')data={user:{id:'fixture',name:'Alex',email:'fixture@test.invalid',csrf:'test',admin:true},workspaces:[{id:'space',title:'Privat',private:true,role:'manager'}]};
+ if(path==='/api/me')data={user:{id:'fixture',name:'Alex',email:'fixture@test.invalid',csrf:'test',admin:true}};
  if(path==='/api/health')data={worker:true};
  if(path==='/api/provider')data={configured:true,provider:'test',model:'test/model'};
  if(path==='/api/security')data={two_factor:true};

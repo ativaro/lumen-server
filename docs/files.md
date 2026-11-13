@@ -50,9 +50,9 @@ nicht. Server-Verzeichnisse bleiben ein eigener Weg.
 
 ## Technische Kompatibilität
 
-Es gibt keine globale Arbeitsraum-Auswahl. Die vorhandenen SQL-Speichergrenzen
-`workspace_id`/`memberships` bleiben für Bestandsdaten und bestehende Rechte
-erhalten. Neue Freigaben in `drive_shares` erzeugen keine Mitgliedschaft.
+Es gibt keine globale Bereichsauswahl. Besitz und Rechte laufen über
+`data_owner` und Projektmitgliedschaften. Neue Freigaben in `drive_shares`
+erzeugen keine Mitgliedschaft.
 Die zusätzlichen RLS-Rechte gelten ausschließlich für normale Nutzerdateien
 und freigegebene Ordner. Editorrechte geben keinen Zugriff auf andere App-Daten
 oder die Freigabeverwaltung. Nur persönliche angemeldete Nutzer können Freigaben vergeben; Modell-

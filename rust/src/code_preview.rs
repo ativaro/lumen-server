@@ -8,7 +8,7 @@ use axum::{
     Json,
     body::{Body, Bytes},
     extract::{Path, Request, State},
-    http::{HeaderMap, Method, StatusCode, Uri, header},
+    http::{HeaderMap, Method, StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
 };
@@ -400,11 +400,9 @@ pub(crate) async fn grant(db: &Database, token: &str, expected: &str) -> Result<
 pub(crate) async fn issue(
     State(db): State<Database>,
     Path(id): Path<String>,
-    uri: Uri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let mut tx = db.begin(&headers, &Method::POST, Scope::Profile).await?;
     let id = crate::code_library::identity(&id)?;
     let body: Value = serde_json::from_slice(&body).map_err(|_| invalid())?;
@@ -934,7 +932,6 @@ fn bridge_target(path: &str) -> Option<(&str, &str)> {
 
 async fn bridge(db: Database, request: Request) -> Result<Response, ApiError> {
     let (parts, body) = request.into_parts();
-    crate::api::reject_retired_scope(&parts.uri)?;
     let (id, rest) = bridge_target(parts.uri.path()).ok_or(invalid())?;
     let mut tx = device(&db, &parts.headers).await?;
     if cookie(&parts.headers, "lumen_session").is_some() {

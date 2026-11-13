@@ -8,7 +8,7 @@ use crate::{
 use axum::{
     Json,
     extract::State,
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use serde_json::{Value, json};
 use std::{path::PathBuf, time::Duration};
@@ -101,10 +101,8 @@ async fn engine(user: uuid::Uuid, cfg: &Value) -> Result<(Value, Value), ApiErro
 
 pub(crate) async fn inventory(
     State(db): State<Database>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    crate::api::reject_retired_scope(&uri)?;
     let mut tx = db.begin(&headers, &Method::GET, Scope::Profile).await?;
     crate::code_content_preferences::browser(&tx)?;
     let user = tx.session.id;

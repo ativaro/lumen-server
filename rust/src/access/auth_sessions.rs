@@ -2,7 +2,7 @@
 use super::{
     Database, Device, Error, RequestTransaction, Scope, digest, session_hash, single_header,
 };
-use crate::api::{ApiError, invalid, reject_retired_scope};
+use crate::api::{ApiError, invalid};
 use axum::{
     Json,
     extract::{ConnectInfo, Path, Query, Request, State},
@@ -92,7 +92,6 @@ pub(super) fn anonymous(db: &Database, request: &Request) -> Result<String, ApiE
     {
         return Err(Error::Origin.into());
     }
-    reject_retired_scope(request.uri())?;
     Ok(peer(request))
 }
 
@@ -125,7 +124,6 @@ pub(super) async fn limit(db: &Database, peer: &str, subject: &str) -> Result<()
 pub(super) async fn user(
     db: &Database,
     headers: &HeaderMap,
-    uri: &Uri,
     method: &Method,
     mobile: Mobile,
     desktop: bool,
@@ -135,7 +133,6 @@ pub(super) async fn user(
     {
         return Err(Error::Origin.into());
     }
-    reject_retired_scope(uri)?;
     let mut tx = db.begin(headers, method, Scope::Profile).await?;
     match (&tx.session.device, mobile) {
         (Device::Browser, _) | (Device::Mobile(_), Mobile::Any) => {}
@@ -570,9 +567,8 @@ pub(crate) async fn accept(
 pub(crate) async fn logout(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Response, ApiError> {
-    let mut tx = user(&db, &headers, &uri, &Method::POST, Mobile::Any, true).await?;
+    let mut tx = user(&db, &headers, &Method::POST, Mobile::Any, true).await?;
     if let Some(device) = mobile_device(&tx) {
         let owner = tx.session.id;
         sqlx::query("UPDATE devices SET revoked=true,disconnected_at=coalesce(disconnected_at,now()) WHERE id=$1 AND user_id=$2")
@@ -593,10 +589,9 @@ pub(crate) async fn logout(
 async fn admin(
     db: &Database,
     headers: &HeaderMap,
-    uri: &Uri,
     method: &Method,
 ) -> Result<RequestTransaction, ApiError> {
-    let tx = user(db, headers, uri, method, Mobile::Deny, false).await?;
+    let tx = user(db, headers, method, Mobile::Deny, false).await?;
     if !tx.session.admin {
         return Err(ADMIN);
     }
@@ -606,9 +601,8 @@ async fn admin(
 pub(crate) async fn people(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Response, ApiError> {
-    let mut tx = admin(&db, &headers, &uri, &Method::GET).await?;
+    let mut tx = admin(&db, &headers, &Method::GET).await?;
     let rows: Value = sqlx::query_scalar("SELECT coalesce(jsonb_agg(jsonb_build_object('id',id,'name',name,'email',email,'admin',admin,'active',active,'created',created) ORDER BY created),'[]') FROM (SELECT * FROM users ORDER BY created LIMIT 200) u")
         .fetch_one(tx.connection()).await?;
     tx.commit().await?;
@@ -618,9 +612,8 @@ pub(crate) async fn people(
 pub(crate) async fn invite(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Response, ApiError> {
-    let mut tx = admin(&db, &headers, &uri, &Method::POST).await?;
+    let mut tx = admin(&db, &headers, &Method::POST).await?;
     let token = token(32)?;
     let owner = tx.session.id;
     sqlx::query("INSERT INTO invitations VALUES ($1,$2,clock_timestamp()+interval '2 days',false)")
@@ -640,9 +633,8 @@ pub(crate) async fn disable(
     State(db): State<Database>,
     Path(person): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Response, ApiError> {
-    let mut tx = admin(&db, &headers, &uri, &Method::POST).await?;
+    let mut tx = admin(&db, &headers, &Method::POST).await?;
     let person = path_id(&person)?;
     let owner = tx.session.id;
     if person == owner {
@@ -677,8 +669,7 @@ pub(crate) async fn disable(
     Ok(reply(StatusCode::OK, json!({"ok":true}), None))
 }
 
-pub(crate) async fn status(State(db): State<Database>, uri: Uri) -> Result<Response, ApiError> {
-    reject_retired_scope(&uri)?;
+pub(crate) async fn status(State(db): State<Database>) -> Result<Response, ApiError> {
     let ready: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM users WHERE admin)")
         .fetch_one(&db.pool)
         .await?;
@@ -692,9 +683,8 @@ pub(crate) async fn status(State(db): State<Database>, uri: Uri) -> Result<Respo
 pub(crate) async fn health(
     State(db): State<Database>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Response, ApiError> {
-    let mut tx = user(&db, &headers, &uri, &Method::GET, Mobile::Deny, false).await?;
+    let mut tx = user(&db, &headers, &Method::GET, Mobile::Deny, false).await?;
     let healthy: Option<bool> = sqlx::query_scalar(
         "SELECT seen>now()-interval '30 seconds' FROM service_health WHERE name='worker'",
     )
@@ -732,7 +722,7 @@ pub(crate) async fn catalog(
     headers: HeaderMap,
     uri: Uri,
 ) -> Result<Response, ApiError> {
-    let mut tx = user(&db, &headers, &uri, &Method::GET, Mobile::Any, false).await?;
+    let mut tx = user(&db, &headers, &Method::GET, Mobile::Any, false).await?;
     let query = Query::<Vec<(String, String)>>::try_from_uri(&uri).map_err(|_| invalid())?;
     let client = match query.0.iter().rev().find(|(k, _)| k == "client") {
         None => 1,
