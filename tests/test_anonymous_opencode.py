@@ -90,8 +90,8 @@ def test_legacy_anonymous_settings_are_retained_but_not_reported_ready(isolated_
     models = native.get('/bridge/models')
     assert models.status_code == 200 and models.json() == dict(selected='', items=[])
     assert client.get('/api/me').status_code == 200
-    from server.app_diagnostics import diagnose
-    diagnostics = diagnose('lumen', user)
+    from native_worker import running_task, tool
+    diagnostics = tool(running_task(user), 'lumen_app_diagnose', dict(app='lumen'))
     text = next(row for row in diagnostics['checks'] if row['component'] == 'text_engine')
     assert text['state'] == 'not_configured'
 

@@ -18,8 +18,8 @@ pub(crate) mod auth_mobile;
 pub(crate) mod auth_pairing;
 pub(crate) mod auth_security;
 pub(crate) mod auth_sessions;
-pub(crate) use auth_sessions::token as secret;
-pub use auth_sessions::trust_forwarding_proxy; // auth: login budget behind the gateway // taskexec: bearer of a task-bound tool listener
+pub(crate) use auth_sessions::token as secret; // taskexec: bearer of a task-bound tool listener
+pub use auth_sessions::trust_forwarding_proxy; // auth: login budget behind the gateway
 mod calendar_sync;
 mod compose_pdf;
 // devices: registry reads and capability-free paired routes.

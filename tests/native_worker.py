@@ -150,6 +150,33 @@ def step(name, extra=None):
     return json.loads(result.stdout)
 
 
+def running_task(user, device=None, **fields):
+    """A stored running server task of this account, optionally bound to one of its devices."""
+    from uuid import uuid4
+    from server.db import connection
+
+    identity = uuid4()
+    values = dict(id=identity, actor_id=user["id"], data_owner=user["data_owner"], title="Synthetic task",
+                  prompt="Synthetic task", idempotency_key=str(uuid4()), request_hash="synthetic",
+                  conversation_id=identity, state="running", tool_device_id=device, **fields)
+    with connection() as db:
+        return db.execute(
+            "INSERT INTO tasks(" + ",".join(values) + ",lease_until) VALUES(" + ",".join(["%s"] * len(values))
+            + ",now()+interval '10 minutes') RETURNING *", list(values.values())).fetchone()
+
+
+def tool(task, name, arguments):
+    """One task-bound tool call through its durable receipt. A refusal raises, as a direct call did."""
+    from uuid import uuid4
+    from fastapi import HTTPException
+    from server import assistant_tools
+
+    result = assistant_tools.execute(task, name, arguments, uuid4(), lambda: None)
+    if isinstance(result, dict) and isinstance(result.get("error"), str) and set(result) <= {"error", "uncertain", "inputSchema", "error_code"}:
+        raise HTTPException(409, result["error"])
+    return result
+
+
 def learn(task):
     """The learning pass a completed task starts; settles its own outcome."""
     return step("learn:" + str(task["id"]))

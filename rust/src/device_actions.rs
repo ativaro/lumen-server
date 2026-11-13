@@ -753,9 +753,18 @@ pub(crate) async fn diagnose(
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = caller(&db, &headers, Method::POST, &uri, true).await?;
-    let body: Value = parse(&body)?;
-    only(object(&body)?, &["request_id", "devices"])?;
-    let (request, devices) = targets(&body)?;
+    let value = diagnose_as(&mut tx, &parse(&body)?).await?;
+    tx.commit().await?;
+    Ok(Json(value))
+}
+
+/// One diagnostic batch of the caller's account: replayed by its request id, never partial.
+pub(crate) async fn diagnose_as(
+    tx: &mut RequestTransaction,
+    body: &Value,
+) -> Result<Value, ApiError> {
+    only(object(body)?, &["request_id", "devices"])?;
+    let (request, devices) = targets(body)?;
     let user = tx.session.id;
     let conn = tx.registry().await?;
     // Serialize receipts per owner; max 20 devices, no new queue or worker.
@@ -768,16 +777,14 @@ pub(crate) async fn diagnose(
                 "Diese Anfrage gehört zu einer anderen Geräteauswahl.",
             ));
         }
-        tx.commit().await?;
-        return Ok(Json(json!({"id":request,"actions":previous})));
+        return Ok(json!({"id":request,"actions":previous}));
     }
     // One transaction: unauthorized/full targets cannot leave partial requests.
     let mut actions = Vec::new();
     for device in devices {
         actions.push(enqueue(conn, device, "system_snapshot", user, Some(request)).await?);
     }
-    tx.commit().await?;
-    Ok(Json(json!({"id":request,"actions":actions})))
+    Ok(json!({"id":request,"actions":actions}))
 }
 
 async fn batch(conn: &mut PgConnection, user: Uuid, id: Uuid) -> Result<Vec<Value>, ApiError> {
@@ -791,14 +798,21 @@ pub(crate) async fn diagnostic_status(
     uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = caller(&db, &headers, Method::GET, &uri, true).await?;
-    let id = identity(&id)?;
+    let value = diagnostic_status_as(&mut tx, identity(&id)?).await?;
+    tx.commit().await?;
+    Ok(Json(value))
+}
+
+pub(crate) async fn diagnostic_status_as(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+) -> Result<Value, ApiError> {
     let user = tx.session.id;
     let actions = batch(tx.registry().await?, user, id).await?;
     if actions.is_empty() {
         return Err(ApiError(StatusCode::NOT_FOUND, "Diagnose nicht gefunden."));
     }
-    tx.commit().await?;
-    Ok(Json(json!({"id":id,"actions":actions})))
+    Ok(json!({"id":id,"actions":actions}))
 }
 
 /// Pydantic `WakeProfile` in JSON mode: unicast MAC (lower case) and a LAN broadcast address.

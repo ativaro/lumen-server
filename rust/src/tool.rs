@@ -242,6 +242,15 @@ pub(crate) async fn execute_with(
         | "lumen_notification_remind" => {
             crate::notification_tool::execute(database, &mut call, operation).await?
         }
+        "lumen_system_status"
+        | "lumen_app_diagnose"
+        | "lumen_devices_list"
+        | "lumen_backups_status"
+        | "lumen_desktop_diagnose"
+        | "lumen_desktop_diagnostic_result"
+        | "lumen_desktop_check"
+        | "lumen_desktop_result"
+        | "lumen_desktop_wake" => crate::ops_tools::execute(database, &mut call, operation).await?,
         "lumen_inbox_tasks" => crate::inbox_task_tool::list(database, &mut call).await?,
         "lumen_household_list" | "lumen_household_entries" | "lumen_household_save" => {
             call.workflow(database).await?;

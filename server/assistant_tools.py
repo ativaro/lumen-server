@@ -12,7 +12,6 @@ from fastapi.encoders import jsonable_encoder
 from pydantic import ConfigDict, Field, create_model
 from .content import access
 from .db import connection
-from .app_diagnostics import App as DiagnosticApp
 from .document_export import ExportPlan
 from .mail_search import MailSearch
 from .inbox_messages import OrganizationEdit
@@ -26,6 +25,7 @@ TOOL_CONTRACTS = json.loads(Path(__file__).with_name("tool_contract.json").read_
 TOOLS = {}
 # The native connector validates each step; the contract is the one schema source.
 STEP_SCHEMA = TOOL_CONTRACTS["lumen_vault_http_request"]["inputSchema"]["properties"]["requests"]["items"]
+DiagnosticApp = Literal['lumen', 'drive', 'photos', 'notes', 'projects', 'code', 'compose', 'audio', 'vault', 'inbox']
 Query = Annotated[str, Field(max_length=200)]
 Offset = Annotated[int, Field(ge=0, le=5000)]
 Title = Annotated[str, Field(min_length=1, max_length=200)]
@@ -397,7 +397,6 @@ def lumen_tasks_list(task, user, call_id):
     """Show recent task titles, states and timestamps across accessible content. Does not execute, approve or cancel them."""
 
 
-
 @tool()
 def lumen_conversation_read(task, user, call_id,
                             view: Literal['turns', 'turn', 'calls', 'call'] = 'turns',
@@ -456,7 +455,6 @@ def lumen_project_unlink(task, user, call_id, project_id: UUID, revision: Annota
 @tool()
 def lumen_project_resources(task, user, call_id, kind: Literal["file", "note", "conversation", "task", "project_task", "folder", "url"], query: Query = "", offset: Offset = 0):
     """Find accessible material, conversations or tasks for project references. Returns IDs and titles, never contents or credentials. Does not change app context. Paginate with next_offset; project_task means an existing planned project task."""
-
 
 
 @tool()
@@ -549,9 +547,6 @@ def lumen_routines_list(task, user, call_id):
 @tool()
 def lumen_system_status(task, user, call_id):
     """Read server CPU counters and RAM usage. Host totals, not desktop telemetry or container limits; CPU counters need two samples for a percentage."""
-    from .system import system_status
-
-    return system_status(user)
 
 
 @tool()
@@ -559,43 +554,19 @@ def lumen_wait(task, user, call_id, seconds: Annotated[float, Field(ge=0, le=30,
     """Wait 0-30 seconds between dependent actions in a requested short sequence. Returns the measured monotonic server wait. Task cancellation, expiry and permission loss stop the wait. This is not a scheduler; model/network latency adds to the physical interval between external actions. No shell or external request."""
 
 
-
 @tool()
 def lumen_app_diagnose(task, user, call_id, app: DiagnosticApp):
     """Diagnose one authorized server app: current caller, database, worker heartbeat, storage assignment/budget, own text-engine configuration and optional audio models. Read-only metadata; no content, secrets, network/inference tests or repairs. configured/not_checked is not proof of readiness. Missing components include the actual reason and a setup_url on this server; give that link instead of a blanket refusal. Discover schemas before separate repair actions."""
-    from .app_diagnostics import diagnose
-    return diagnose(app, user)
 
 
 @tool()
 def lumen_devices_list(task, user, call_id):
     """Find explicitly authorized desktops and their recent connection state before choosing a target. With device_control, other authorized desktops are visible; otherwise a paired caller sees only itself. Mobile entries are sign-ins, not proof of online presence. Desktop recently_seen means contacted within 90 seconds, not that a command completed. Use lumen_desktop_diagnose for fresh system measurements or lumen_desktop_check for Lumen service status."""
-    from .rust_tools import device_request
-    rows = device_request(user, "GET", "/api/managed-devices")
-    if "device_id" in user:
-        if "device_control" in user.get("capabilities", []):
-            return rows
-        return [r for r in rows if str(r["id"]) == str(user["device_id"])]
-    return rows + [
-        dict(**session, name="Lumen Mobile", kind="mobile", status="signed_in",
-             owned=True, last_seen=None, operations=[])
-        for session in _mobile_sessions(user)
-    ]
-
-
-def _mobile_sessions(user):
-    with connection() as db:
-        return db.execute("SELECT device_id AS id,created,expires FROM sessions WHERE user_id=%s AND mobile_id IS NOT NULL AND expires>now() ORDER BY expires DESC", (user["id"],)).fetchall()
 
 
 @tool()
 def lumen_backups_status(task, user, call_id):
     """Read last backup, check and restore reports for your own devices. Never reads vault secrets or starts a restore."""
-    with connection() as db:
-        return db.execute(
-            "SELECT id,name,last_backup,last_check,last_restore,backup_seen FROM devices WHERE user_id=%s AND NOT revoked AND (%s::uuid IS NULL OR id=%s) ORDER BY name",
-            (user["id"], user.get("device_id"), user.get("device_id")),
-        ).fetchall()
 
 
 @tool()
@@ -716,34 +687,14 @@ def lumen_routine_history(task, user, call_id, id: UUID):
     """Read recent run states of a routine across accessible content, without executing it or reading historical private results."""
 
 
-def target_device(user, id):
-    if user.get("device_id") and user["device_id"] != id:
-        from .devices import require
-        require(user, "device_control")
-
-
 @tool()
 def lumen_desktop_diagnose(task, user, call_id, id: UUID):
     """Request fresh CPU, memory, disk and network counters from one explicitly authorized desktop. No file contents or shell commands. Discover the exact target with lumen_devices_list first. An offline target returns unreachable and creates no request. An online target still needs its local system-read permission; pending is not a measurement. Use lumen_desktop_diagnostic_result with the returned request id; only completed results are observations."""
-    from .rust_tools import device_request
-    target_device(user, id)
-    rows = device_request(user, 'GET', '/api/managed-devices')
-    target = next((r for r in rows if r['id'] == str(id) and r['owned']), None)
-    if not target:
-        raise HTTPException(403, 'Dieser Desktop ist nicht für deine Systemabfrage freigegeben.')
-    if not target['recently_seen']:
-        return dict(state='unreachable', device_id=id, last_seen=target['last_seen'])
-    return device_request(user, 'POST', '/api/device-diagnostics', dict(request_id=str(call_id), devices=[str(id)]))
 
 
 @tool()
 def lumen_desktop_diagnostic_result(task, user, call_id, id: UUID):
     """Read an own desktop diagnostic request. Distinguish pending, expired and completed; completed counters are historical measurements at result.measured, never current values unless freshly collected. No request is executed again."""
-    from .rust_tools import device_request
-    result = device_request(user, 'GET', f'/api/device-diagnostics/{id}')
-    for action in result['actions']:
-        target_device(user, UUID(action['device_id']))
-    return result
 
 
 @tool()
@@ -751,31 +702,16 @@ def lumen_desktop_check(
     task, user, call_id, id: UUID, operation: Literal["services", "update-check"] = "services"
 ):
     """Request a services or update-availability check on an authorized desktop. No updates, restart or shell command. Returns a request ID; use lumen_desktop_result later. Pending is not success."""
-    from .rust_tools import device_request
-
-    target_device(user, id)
-    return device_request(user, "POST", "/api/device-management",
-                          dict(request_id=str(call_id), devices=[str(id)], operation=operation, revision=None))
 
 
 @tool()
 def lumen_desktop_result(task, user, call_id, id: UUID):
     """Read progress/results of a diagnostic request made by this user. Distinguishes pending, expired and completed; never claim success without a completed result."""
-    from .rust_tools import device_request
-
-    result = device_request(user, "GET", f"/api/device-management/{id}")
-    for action in result["actions"]:
-        target_device(user, UUID(action["device_id"]))
-    return result
 
 
 @tool()
 def lumen_desktop_wake(task, user, call_id, id: UUID):
     """Send Wake-on-LAN through an already configured, authorized online relay. Requires the user's explicit request to wake that device. Queued or sent is not proof the target booted."""
-    from .rust_tools import device_request
-
-    target_device(user, id)
-    return device_request(user, "POST", f"/api/devices/{id}/wake", dict(request_id=str(call_id)))
 
 
 @tool()
@@ -1316,7 +1252,6 @@ def lumen_drive_create_folder(task, user, call_id, name: Title, parent_id: UUID 
 @tool()
 def lumen_drive_pdf_export(task,user,call_id,plan:ExportPlan):
     """Execute the user's explicit PDF page recipe as a NEW personal Drive PDF. Never overwrites originals. sources contain current file IDs and metadata revisions from lumen_drive_info. pages is the exact output order: source is the zero-based index in sources, page is one-based, rotation is 0/90/180/270; omitted pages are excluded, repeated pages are duplicated. boxes are normalized top-left [x0,y0,x1,y1] redactions after rotation. Any redaction rasterizes the ENTIRE export into fresh objects, removing original hidden text, annotations, attachments and metadata. ocr=True adds a local searchable text layer from the sanitized pixels. Explain loss of selectable vector text/links on redaction and ask the user to choose exact redaction areas; never guess sensitive regions. Up to 20 sources, 64 MiB total, 2000 pages within time/output budgets. No model or cloud OCR is used. Link the returned file, disclose partial failure and never retry an uncertain write under a new ID."""
-
 
 
 @tool()

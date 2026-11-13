@@ -6,7 +6,7 @@
       "private": true,
       "writes": false,
       "external": false,
-      "native": false,
+      "native": true,
       "description": "Diagnose one authorized server app: current caller, database, worker heartbeat, storage assignment/budget, own text-engine configuration and optional audio models. Read-only metadata; no content, secrets, network/inference tests or repairs. configured/not_checked is not proof of readiness. Missing components include the actual reason and a setup_url on this server; give that link instead of a blanket refusal. Discover schemas before separate repair actions.",
       "inputSchema": {
         "additionalProperties": false,
@@ -40,7 +40,7 @@
       "private": true,
       "writes": false,
       "external": false,
-      "native": false,
+      "native": true,
       "description": "Read last backup, check and restore reports for your own devices. Never reads vault secrets or starts a restore.",
       "inputSchema": {
         "additionalProperties": false,
@@ -859,7 +859,7 @@
       "private": true,
       "writes": true,
       "external": false,
-      "native": false,
+      "native": true,
       "description": "Request a services or update-availability check on an authorized desktop. No updates, restart or shell command. Returns a request ID; use lumen_desktop_result later. Pending is not success.",
       "inputSchema": {
         "additionalProperties": false,
@@ -891,7 +891,7 @@
       "private": true,
       "writes": true,
       "external": false,
-      "native": false,
+      "native": true,
       "description": "Request fresh CPU, memory, disk and network counters from one explicitly authorized desktop. No file contents or shell commands. Discover the exact target with lumen_devices_list first. An offline target returns unreachable and creates no request. An online target still needs its local system-read permission; pending is not a measurement. Use lumen_desktop_diagnostic_result with the returned request id; only completed results are observations.",
       "inputSchema": {
         "additionalProperties": false,
@@ -914,7 +914,7 @@
       "private": true,
       "writes": false,
       "external": false,
-      "native": false,
+      "native": true,
       "description": "Read an own desktop diagnostic request. Distinguish pending, expired and completed; completed counters are historical measurements at result.measured, never current values unless freshly collected. No request is executed again.",
       "inputSchema": {
         "additionalProperties": false,
@@ -937,7 +937,7 @@
       "private": true,
       "writes": false,
       "external": false,
-      "native": false,
+      "native": true,
       "description": "Read progress/results of a diagnostic request made by this user. Distinguishes pending, expired and completed; never claim success without a completed result.",
       "inputSchema": {
         "additionalProperties": false,
@@ -960,7 +960,7 @@
       "private": true,
       "writes": true,
       "external": false,
-      "native": false,
+      "native": true,
       "description": "Send Wake-on-LAN through an already configured, authorized online relay. Requires the user's explicit request to wake that device. Queued or sent is not proof the target booted.",
       "inputSchema": {
         "additionalProperties": false,
@@ -983,7 +983,7 @@
       "private": true,
       "writes": false,
       "external": false,
-      "native": false,
+      "native": true,
       "description": "Find explicitly authorized desktops and their recent connection state before choosing a target. With device_control, other authorized desktops are visible; otherwise a paired caller sees only itself. Mobile entries are sign-ins, not proof of online presence. Desktop recently_seen means contacted within 90 seconds, not that a command completed. Use lumen_desktop_diagnose for fresh system measurements or lumen_desktop_check for Lumen service status.",
       "inputSchema": {
         "additionalProperties": false,
@@ -5452,7 +5452,7 @@
       "private": false,
       "writes": false,
       "external": false,
-      "native": false,
+      "native": true,
       "description": "Read server CPU counters and RAM usage. Host totals, not desktop telemetry or container limits; CPU counters need two samples for a percentage.",
       "inputSchema": {
         "additionalProperties": false,

@@ -4,6 +4,7 @@ from uuid import uuid4
 from server import assistant_tools as tools
 from server.db import connection
 from test_assistant_tools import task_for
+from native_worker import tool
 from test_auth import account
 from test_mobile_login import phone, start
 
@@ -18,7 +19,7 @@ def connect(browser):
 
 
 def devices(user):
-    return tools.invoke(task_for(user), 'lumen_devices_list', {}, uuid4())
+    return tool(task_for(user), 'lumen_devices_list', {})
 
 
 def test_mobile_sessions_visible_only_to_owner_until_revoked_or_expired():
@@ -48,8 +49,7 @@ def test_desktop_scoped_tools_do_not_expose_mobile_sessions():
     desktop = browser.post('/api/devices', json={
         'name': 'Scoped desktop', 'capabilities': ['tasks', 'desktop', 'system_read'],
     }).json()
-    task = task_for(user)
-    task['tool_device_id'] = desktop['id']
-    rows = tools.invoke(task, 'lumen_devices_list', {}, uuid4())
+    task = task_for(user, desktop['id'])
+    rows = tool(task, 'lumen_devices_list', {})
     assert [r['id'] for r in rows] == [desktop['id']]
     assert len(devices(user)) == 2

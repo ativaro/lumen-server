@@ -299,7 +299,7 @@ pub(crate) async fn manage(
     Ok(Json(value))
 }
 
-async fn status_as(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
+pub(crate) async fn status_as(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
     let user = tx.session.id;
     let conn = tx.registry().await?;
     let actions = rows(conn, "SELECT to_jsonb(a)||jsonb_build_object('expired',expires<=now() AND state IN ('pending','claimed')) FROM desktop_actions a WHERE requested_by=$1 AND management->>'request_id'=$2 ORDER BY device_id", user, &id.to_string()).await?;

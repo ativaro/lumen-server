@@ -27,7 +27,7 @@ use crate::{
     file_storage::{Location, Object, UNAVAILABLE, config, local_target, s3_target},
 };
 
-mod admin;
+pub(crate) mod admin;
 pub(crate) use admin::{admin, advance, installation, system};
 
 const KINDS: [&str; 5] = ["data", "index", "keys", "locks", "snapshots"];

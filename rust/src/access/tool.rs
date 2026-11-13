@@ -72,6 +72,16 @@ impl Database {
             matches!(
                 name.as_str(),
                 "lumen_service_catalogue"
+                    | "lumen_web_search"
+                    | "lumen_web_read"
+                    | "lumen_weather_places"
+                    | "lumen_weather_forecast"
+                    | "lumen_system_status"
+                    | "lumen_app_diagnose"
+                    | "lumen_devices_list"
+                    | "lumen_backups_status"
+                    | "lumen_desktop_diagnostic_result"
+                    | "lumen_desktop_result"
                     | "lumen_routines_list"
                     | "lumen_routine_preview"
                     | "lumen_server_routine_preview"
@@ -447,6 +457,15 @@ impl ToolCall {
 fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static str]), ApiError> {
     Ok(match tool {
         "lumen_service_catalogue" | "lumen_service_call" => ("services", true, &["services"]),
+        "lumen_app_diagnose" => ("tasks", true, &["tasks"]),
+        "lumen_system_status" => ("tasks", false, &[]),
+        "lumen_backups_status" => ("backup", true, &[]),
+        "lumen_devices_list"
+        | "lumen_desktop_diagnose"
+        | "lumen_desktop_diagnostic_result"
+        | "lumen_desktop_check"
+        | "lumen_desktop_result"
+        | "lumen_desktop_wake" => ("desktop", true, &["device_control"]),
         "lumen_web_search"
         | "lumen_web_read"
         | "lumen_weather_places"

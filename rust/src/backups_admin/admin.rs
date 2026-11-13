@@ -86,11 +86,14 @@ pub(crate) async fn system(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     browser(&db, &headers, &Method::GET).await?.commit().await?;
+    Ok(Json(counters()))
+}
+
+/// Host totals for the settings page and the assistant's status tool.
+pub(crate) fn counters() -> Value {
     let read = |path| std::fs::read_to_string(path).unwrap_or_default();
-    Ok(Json(
-        host(&read("/proc/stat"), &read("/proc/meminfo"))
-            .unwrap_or_else(|| json!({"scope": "host", "unavailable": true})),
-    ))
+    host(&read("/proc/stat"), &read("/proc/meminfo"))
+        .unwrap_or_else(|| json!({"scope": "host", "unavailable": true}))
 }
 
 const NO_SETUP: ApiError = ApiError(

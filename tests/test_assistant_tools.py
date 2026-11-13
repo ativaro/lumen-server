@@ -6,10 +6,10 @@ from test_auth import account
 from server import assistant_tools as tools
 
 
-def task_for(user):
-    return dict(
-        id=uuid4(), actor_id=user["id"], data_owner=user["data_owner"], attachments=[], generation=1
-    )
+def task_for(user, device=None):
+    """Native tools act on a stored running task, never on a synthetic identity."""
+    from native_worker import running_task
+    return running_task(user, device)
 
 
 def test_notes_exclude_blocked_and_other_accounts():
