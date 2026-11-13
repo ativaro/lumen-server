@@ -491,6 +491,11 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         // r24: the paired MCP names keep their former device capabilities
         "lumen_media_library" | "lumen_paired_media_transcribe" => ("artifacts", true, &[]),
         "lumen_paired_media_script" | "lumen_speak" => ("tasks", true, &[]),
+        "lumen_browser_sessions"
+        | "lumen_browser_start"
+        | "lumen_browser_tools"
+        | "lumen_browser_call"
+        | "lumen_browser_close" => ("services", true, &["services"]),
         "lumen_app_diagnose" => ("tasks", true, &["tasks"]),
         "lumen_system_status" => ("tasks", false, &[]),
         "lumen_backups_status" => ("backup", true, &[]),

@@ -11,7 +11,7 @@ import pytest
 from fastapi import HTTPException
 from test_auth import account
 from test_native_tools import running, rpc
-from server import browsers, native_tools
+from server import native_tools
 from server.db import connection
 
 
@@ -143,26 +143,8 @@ def test_model_uses_current_context_and_actions_can_repeat_intentionally(isolate
 
 def test_model_cannot_use_background_or_plan_browser():
     from server.code_native_tools import scope
-    with pytest.raises(HTTPException):browsers.task_scope({'routine_id':uuid4()})
     with pytest.raises(HTTPException):scope({'_code_project':True,'_code_mode':'plan'},'lumen_browser_call')
     scope({'_code_project':True,'_code_mode':'build'},'lumen_browser_call')
-
-
-def test_internal_tool_route_requires_its_signed_ticket(isolated_database,fake_runtime,rust_server):
-    from server.service_access import service_cipher
-    client,user=account();root=conversation(client);stranger,_=account()
-    def ticket(**changes):
-        value=dict(purpose='browser-tool',actor=str(user['id']),kind='conversation',identity=root,method='GET',suffix='')
-        return 'Bearer '+service_cipher().encrypt(json.dumps({**value,**changes}).encode()).decode()
-    url='/api/internal/browser-tool'
-    assert rust_server.post(url).status_code==403
-    for changes in (dict(purpose='code-tool'),dict(method='PATCH'),dict(suffix='/../x'),dict(kind='unknown')):
-        assert rust_server.post(url,headers={'Authorization':ticket(**changes)}).status_code==403,changes
-    assert rust_server.post(url,headers={'Authorization':ticket(identity=conversation(stranger))}).status_code==404
-    assert not fake_runtime.browser_calls()
-    listing=rust_server.post(url,headers={'Authorization':ticket()})
-    assert listing.status_code==200,listing.text
-    assert listing.json()['setup_url']=='/?app=settings&section=code-build'
 
 
 def test_browser_images_are_mcp_image_parts_not_base64_text():
@@ -213,12 +195,14 @@ def test_code_task_uses_its_durable_grant_not_a_cookie_session(isolated_database
     assert response.status_code==200,response.text
     with connection() as db:
         task=db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '60 seconds' WHERE id=%s RETURNING *",(response.json()['id'],)).fetchone()
-    principal,kind,identity=browsers.task_scope(task)
-    assert kind=='code' and str(identity)==entry['id'] and str(principal['id'])==str(user['id'])
-    assert 'csrf' not in principal
-    assert browsers.model(task,'list')['items']==[]
+    from uuid import UUID, uuid5
+    from native_worker import tool
+    assert tool(task,'lumen_browser_sessions',{})['items']==[]
+    # The task acts in its Code project's own browser context, without any cookie session.
+    context=uuid5(UUID(str(user['id'])),'browser:code:'+entry['id'])
+    assert fake_runtime.browser_calls()[-1][1]=='/browsers/'+str(user['id'])+'/'+str(context)
     with connection() as db:db.execute("UPDATE tasks SET state='cancelled' WHERE id=%s",(task['id'],))
-    with pytest.raises(HTTPException):browsers.task_scope(task)
+    with pytest.raises(HTTPException):tool(task,'lumen_browser_sessions',{})
 
 
 def test_code_browsers_need_the_callers_own_active_project(isolated_database,fake_runtime):

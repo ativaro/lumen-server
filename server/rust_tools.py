@@ -69,7 +69,7 @@ def execute(task, name, arguments, call_id):
         if mode not in ("document-read", "pdf-export", "text-transform", "note-create", "inbox-draft") and name not in (
                 "lumen_inbox_task_create", "lumen_inbox_read", "lumen_inbox_folders", "lumen_inbox_search",
                 "lumen_inbox_attachment_read", "lumen_web_search", "lumen_web_read", "lumen_weather_places",
-                "lumen_weather_forecast"):
+                "lumen_weather_forecast") and not name.startswith("lumen_browser_"):
             return _run(name, invocation, mode=mode)
     # Source reads release task locks during I/O so cancellation can commit.
     result = _run(name, invocation, mode=mode)
@@ -161,21 +161,6 @@ def _code_tool(invocation):
                         failed='Die native Code-Verwaltung ist fehlgeschlagen.')
 
 
-def browser_request(actor, kind, identity, method, suffix='', body=None):
-    """Model browser tools reach the native browser owner with their task-checked context."""
-    return _run('browser', dict(actor=str(actor), kind=kind, identity=str(identity), method=method,
-                                suffix=suffix, body=body), mode='browser-tool')
-
-
-def _browser_tool(invocation):
-    body = invocation.pop('body')
-    ticket = _ticket('browser-tool', **invocation)
-    return _native_http('POST', '/api/internal/browser-tool', headers={'Authorization': 'Bearer '+ticket},
-                        timeout=190, content=json.dumps(body).encode() if body is not None else b'',
-                        unavailable='Der Browserdienst ist nicht erreichbar. Laufende Aktionen nicht ungeprüft wiederholen.',
-                        failed='Browseraktion nicht abgeschlossen.', detail_limit=2000)
-
-
 DEVICE_ROUTES = re.compile(r'(GET /api/managed-devices|POST /api/device-management|GET /api/device-management/[0-9a-f-]{36}'
                            r'|POST /api/device-diagnostics|GET /api/device-diagnostics/[0-9a-f-]{36}'
                            r'|POST /api/devices/[0-9a-f-]{36}/(wake|launch)|GET /api/desktop-actions/[0-9a-f-]{36})')
@@ -208,8 +193,6 @@ def _device_tool(invocation):
 def _run(name, invocation, *, mode="tool"):
     if mode == 'code-tool':
         return _code_tool(invocation)
-    if mode == 'browser-tool':
-        return _browser_tool(invocation)
     if mode == 'device-tool':
         return _device_tool(invocation)
     if mode in ('routine-jobs', 'service-jobs', 'code-events') or mode == 'tool' and name in ('lumen_project_watch_propose','lumen_observation_propose'):
@@ -280,6 +263,9 @@ def _run(name, invocation, *, mode="tool"):
             "LUMEN_SERVICE_ORIGINS",
             "LUMEN_AUTOMATIC_MODEL_MAX",
             "LUMEN_AUTOMATIC_MODEL_BUDGET",
+            "LUMEN_CODE_RUNTIME_URL",
+            "LUMEN_CODE_RUNTIME_TOKEN",
+            "LUMEN_CODE_RUNTIME_TOKEN_FILE",
             "LUMEN_WHISPER_BIN",
             "LUMEN_TTS_BIN",
             "TMPDIR",
@@ -309,7 +295,7 @@ def _run(name, invocation, *, mode="tool"):
     calendar_call = name in {'lumen_inbox_calendar_search', 'lumen_inbox_calendars', 'lumen_calendar_events', 'lumen_calendars_list', 'lumen_inbox_calendar_events', 'lumen_calendar_accounts', 'lumen_calendar_propose', 'lumen_inbox_calendar_edit', 'lumen_inbox_calendar_availability', 'lumen_inbox_calendar_propose'}
     household_call = name in {'lumen_household_list', 'lumen_household_entries', 'lumen_household_save'}
     vault_call = name in {'lumen_vault_entries', 'lumen_vault_request', 'lumen_vault_http_request', 'lumen_vault_request_status', 'lumen_vault_mcp_propose', 'lumen_vault_status'}  # vault2
-    if len(encoded) > (128 * 1024 if household_call or vault_call else 256 * 1024 if contact_call else 65536 if calendar_call else 4 * 1024 * 1024 if mode == 'learning-session' else 8 * 1024 * 1024 if mode == "compose-pdf" else 256 * 1024 if mode == "paired-tasks" else 1024 * 1024 if mode in ("memory-learning", "photo-publish", "document-read", "observation-result") or mode == "tool" and name == "lumen_inbox_draft" else 32 * 1024 if mode == "tool" and name == "lumen_inbox_organize" else 256 * 1024 if mode == "text-transform" else 256 * 1024 if mode == "tool" and name in ("lumen_project_create", "lumen_project_update", "lumen_project_task_update", "lumen_project_watch_propose", "lumen_inbox_rule_prepare", "lumen_media_script", "lumen_media_speak") else 8192):
+    if len(encoded) > (128 * 1024 if household_call or vault_call else 256 * 1024 if contact_call else 65536 if calendar_call else 4 * 1024 * 1024 if mode == 'learning-session' else 8 * 1024 * 1024 if mode == "compose-pdf" else 256 * 1024 if mode == "paired-tasks" else 1024 * 1024 if mode in ("memory-learning", "photo-publish", "document-read", "observation-result") or mode == "tool" and name == "lumen_inbox_draft" else 32 * 1024 if mode == "tool" and name == "lumen_inbox_organize" else 256 * 1024 if mode == "text-transform" else 256 * 1024 if mode == "tool" and name in ("lumen_project_create", "lumen_project_update", "lumen_project_task_update", "lumen_project_watch_propose", "lumen_inbox_rule_prepare", "lumen_media_script", "lumen_media_speak", "lumen_browser_call") else 8192):
         raise HTTPException(422, "Ungültige Werkzeugparameter.")
     with tempfile.TemporaryFile() as output, (tempfile.TemporaryFile() if mode == "photo-publish" else nullcontext()) as diagnostics:
         subprocess.run(
@@ -319,14 +305,14 @@ def _run(name, invocation, *, mode="tool"):
             stderr=diagnostics if diagnostics is not None else subprocess.DEVNULL,
             env=env,
             check=True,
-            timeout=100 if name == "lumen_inbox_task_create" else 45 if calendar_call or name == "lumen_media_script" else 40 if mode in ("task-context", "paired-tasks") else None if mode == "photo-import" else 420 if mode in ("pdf-export", "compose-pdf") else 275 if mode == "document-read" else 260 if name == "lumen_drive_copy" or mode == "photo-publish" else 20,
+            timeout=200 if name.startswith("lumen_browser_") else 100 if name == "lumen_inbox_task_create" else 45 if calendar_call or name == "lumen_media_script" else 40 if mode in ("task-context", "paired-tasks") else None if mode == "photo-import" else 420 if mode in ("pdf-export", "compose-pdf") else 275 if mode == "document-read" else 260 if name == "lumen_drive_copy" or mode == "photo-publish" else 20,
         )
         if diagnostics is not None:
             diagnostics.seek(0)
             _photo_diagnostics(diagnostics.read(16385), invocation.get("task"))
         output.seek(0)
         # 1,000 marks, two 4,000-character fields, including JSON control-character escaping.
-        limit = 48 * 1024 * 1024 if household_call else 2 * 1024 * 1024 if vault_call else 16 * 1024 * 1024 + 4096 if name == "lumen_inbox_contacts" else 8 * 1024 * 1024 + 4096 if calendar_call else 4 * 1024 * 1024 if mode == 'memory-learning' else 8 * 1024 * 1024 if mode == 'learning-session' else 2 * 1024 * 1024 if mode == "paired-tasks" else 52 * 1024 * 1024 if name == "lumen_reader_marks" else 4 * 1024 * 1024 + 4096 if mode == "compose-pdf" else 2 * 1024 * 1024 if name in ("lumen_notes_propose_edit", "lumen_notes_propose_connections") else 1024 * 1024
+        limit = 4 * 1024 * 1024 + 4096 if name.startswith("lumen_browser_") else 48 * 1024 * 1024 if household_call else 2 * 1024 * 1024 if vault_call else 16 * 1024 * 1024 + 4096 if name == "lumen_inbox_contacts" else 8 * 1024 * 1024 + 4096 if calendar_call else 4 * 1024 * 1024 if mode == 'memory-learning' else 8 * 1024 * 1024 if mode == 'learning-session' else 2 * 1024 * 1024 if mode == "paired-tasks" else 52 * 1024 * 1024 if name == "lumen_reader_marks" else 4 * 1024 * 1024 + 4096 if mode == "compose-pdf" else 2 * 1024 * 1024 if name in ("lumen_notes_propose_edit", "lumen_notes_propose_connections") else 1024 * 1024
         raw = output.read(limit + 1)
     if len(raw) > limit:
         raise RuntimeError("Native tool response exceeds its bound")

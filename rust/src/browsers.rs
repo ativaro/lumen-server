@@ -620,96 +620,153 @@ pub(crate) async fn view(
     Ok(Json(json!({"tabs": tabs, "image": image})))
 }
 
-// --- model tools: internal signed request --------------------------------------
+// --- model tools ----------------------------------------------------------------
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ToolTicket {
-    purpose: String,
-    actor: Uuid,
-    kind: String,
-    identity: Uuid,
-    method: String,
-    suffix: String,
+struct ModelCall {
+    #[serde(default)]
+    session_id: Option<Uuid>,
+    #[serde(default)]
+    target: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    arguments: Option<Map<String, Value>>,
 }
 
-/// The model's task authority is checked by its caller; a Code task carries its durable
-/// task grant, a conversation is rechecked here like the HTTP routes.
-pub(crate) async fn tool(State(db): State<Database>, request: Request) -> Answer {
-    let denied = || ApiError(StatusCode::FORBIDDEN, "Ungültiger Browserauftrag.");
-    let mut values = request.headers().get_all("authorization").iter();
-    let token = values
-        .next()
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .ok_or_else(denied)?;
-    if values.next().is_some() {
-        return Err(denied().into());
-    }
-    let ticket: ToolTicket =
-        serde_json::from_value(crate::service_config::ticket(token, 60)?).map_err(|_| denied())?;
-    let kind = Kind::parse(&ticket.kind).map_err(|_| denied())?;
-    let method = match ticket.method.as_str() {
-        "GET" => Method::GET,
-        "POST" => Method::POST,
-        "DELETE" => Method::DELETE,
-        _ => return Err(denied().into()),
-    };
-    let parts: Vec<&str> = ticket.suffix.split('/').collect();
-    let starting = method == Method::POST && parts.len() == 2;
-    let valid = match parts.as_slice() {
-        [""] => method == Method::GET,
-        ["", session] => Uuid::parse_str(session).is_ok() && method != Method::GET,
-        ["", session, "call"] => Uuid::parse_str(session).is_ok() && method == Method::POST,
-        _ => false,
-    };
-    if ticket.purpose != "browser-tool" || !valid {
-        return Err(denied().into());
-    }
-    let bytes = tokio::time::timeout(
-        Duration::from_secs(60),
-        axum::body::to_bytes(request.into_body(), 1024 * 1024),
+/// The browser context a running task may use: its Code project or its own conversation.
+async fn task_context(
+    db: &Database,
+    call: &mut crate::access::ToolCall,
+) -> Result<(Uuid, Kind, Uuid), ApiError> {
+    let task = call.task_id().ok_or_else(invalid)?;
+    let (generation, routine, conversation): (i32, Option<Uuid>, Uuid) = sqlx::query_as(
+        "SELECT generation,routine_id,conversation_id FROM tasks WHERE id=$1 AND actor_id=lumen_uid()",
     )
-    .await
-    .map_err(|_| invalid())?
-    .map_err(|_| invalid())?;
-    let body: Option<Value> = if bytes.is_empty() {
-        None
-    } else {
-        Some(serde_json::from_slice(&bytes).map_err(|_| invalid())?)
+    .bind(task)
+    .fetch_one(call.request.connection())
+    .await?;
+    if routine.is_some() {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Hintergrundroutinen besitzen keine interaktive Browsersitzung.",
+        ));
+    }
+    let scope = crate::mcp_tasks::authority(db, &mut call.request, task, generation, false).await?;
+    let actor = call.request.session.id;
+    Ok(match scope.code {
+        // A running Code task carries a durable task grant; conversations are rechecked below.
+        Some(entry) => (actor, Kind::Code, entry),
+        None => (actor, Kind::Conversation, conversation),
+    })
+}
+
+/// `lumen_browser_*`: the task's authority is proven before and after the runtime call, and no
+/// task or source lock is held while the browser works.
+pub(crate) async fn model(
+    db: &Database,
+    mut call: crate::access::ToolCall,
+    operation: Option<Uuid>,
+    proof: &[u8],
+) -> Result<Value, ApiError> {
+    call.workflow(db).await?;
+    let args: ModelCall = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+    let receipt = operation.ok_or_else(invalid)?;
+    let session = || args.session_id.ok_or_else(invalid);
+    let (method, identity, suffix, body) = match call.name.as_str() {
+        "lumen_browser_sessions" => (Method::GET, None, String::new(), None),
+        "lumen_browser_start" => {
+            let identity = Uuid::new_v5(&receipt, b"browser");
+            let target = args.target.clone().ok_or_else(invalid)?;
+            (
+                Method::POST,
+                Some(identity),
+                format!("/{identity}"),
+                Some(json!({ "target": target })),
+            )
+        }
+        "lumen_browser_tools" => (
+            Method::POST,
+            Some(session()?),
+            format!("/{}/call", session()?),
+            Some(json!({"method":"tools/list"})),
+        ),
+        "lumen_browser_call" => (
+            Method::POST,
+            Some(session()?),
+            format!("/{}/call", session()?),
+            Some(
+                json!({"method":"tools/call","params":{"name":args.name.clone().ok_or_else(invalid)?,
+                "arguments":args.arguments.clone().unwrap_or_default()},"call_id":receipt.to_string()}),
+            ),
+        ),
+        "lumen_browser_close" => (
+            Method::DELETE,
+            Some(session()?),
+            format!("/{}", session()?),
+            None,
+        ),
+        _ => return Err(invalid()),
     };
+    let (actor, kind, source) = task_context(db, &mut call).await?;
+    call.finish().await?;
     let closing = method == Method::DELETE;
-    let recheck = async || -> Result<(), ApiError> {
+    let starting = call_starts(&method, &suffix);
+    let recheck = async |task: bool| -> Result<(), ApiError> {
         // Closing carries no content, as on the HTTP route; it stays possible after revocation.
         if kind == Kind::Conversation && !closing {
-            let mut tx = db.mcp_actor(ticket.actor).await?;
-            check(&db, &mut tx, kind, ticket.identity).await?;
+            let mut tx = db.mcp_actor(actor).await?;
+            check(db, &mut tx, kind, source).await?;
             tx.commit().await?;
+        }
+        if task {
+            let (mut again, _) = crate::tool::authorize(db, proof).await?;
+            if task_context(db, &mut again).await? != (actor, kind, source) {
+                return Err(crate::access::Error::Scope.into());
+            }
+            again.finish().await?;
         }
         Ok(())
     };
-    recheck().await?;
-    let context = context(ticket.actor, kind, ticket.identity);
-    let Json(mut result) =
-        runtime(&db, ticket.actor, context, method, &ticket.suffix, body).await?;
-    if let Err(error) = recheck().await {
+    recheck(false).await?;
+    let context = context(actor, kind, source);
+    let stop = async || {
         if starting {
-            let _ = runtime(
-                &db,
-                ticket.actor,
-                context,
-                Method::DELETE,
-                &ticket.suffix,
-                None,
-            )
-            .await;
+            let _ = runtime(db, actor, context, Method::DELETE, &suffix, None).await;
         }
-        return Err(error.into());
+    };
+    let mut result = match runtime(db, actor, context, method, &suffix, body).await {
+        Ok(Json(value)) => value,
+        Err(Failure::Api(error)) => return Err(error),
+        Err(Failure::Runtime(status, detail)) => {
+            // ApiError carries a static text; the runtime's own bounded detail is
+            // leaked once per failed call. Give ApiError an owned text if this ever runs hot.
+            let text = detail.as_str().unwrap_or(UNREACHABLE);
+            let text: String = text.chars().take(2000).collect();
+            return Err(ApiError(status, Box::leak(text.into_boxed_str())));
+        }
+    };
+    if let Err(error) = recheck(true).await {
+        stop().await;
+        return Err(error);
     }
-    if ticket.suffix.is_empty() {
-        result["setup_url"] = json!(SETUP);
+    match identity {
+        None => result["setup_url"] = json!(SETUP),
+        Some(identity) => {
+            result["panel_url"] = json!(match kind {
+                Kind::Code => format!("/?app=code&entry={source}&browser={identity}"),
+                Kind::Conversation => {
+                    format!("/?app=conversations&task={source}&browser={identity}")
+                }
+            })
+        }
     }
-    Ok(Json(result))
+    Ok(result)
+}
+
+fn call_starts(method: &Method, suffix: &str) -> bool {
+    method == Method::POST && suffix.split('/').count() == 2
 }
 
 // --- /bridge/browser: paired desktop as browser host ---------------------------

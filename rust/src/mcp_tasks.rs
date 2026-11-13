@@ -41,30 +41,176 @@ fn denied() -> ApiError {
     )
 }
 
-async fn routine(
+/// What an external-service call of a running task may act for.
+pub(crate) struct Scope {
+    pub code: Option<Uuid>,
+    pub project: Option<Uuid>,
+    pub routine: Option<Uuid>,
+}
+
+/// The one task authority for external services (remote MCP, Vault MCP, browser sessions):
+/// a live personal assistant task, its Code turn, project conversation or manual routine, the
+/// automation run it belongs to and its device grants. The relay answers every refusal with
+/// one text; a model tool keeps the specific reason.
+pub(crate) async fn authority(
+    db: &Database,
     tx: &mut RequestTransaction,
-    task: &Value,
-    cfg: &Value,
     id: Uuid,
-) -> Result<(), ApiError> {
-    let row:Option<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'data_owner',lumen_data_key(data_owner),'revision',revision,'enabled',enabled,'kind',kind,'project_item_id',project_item_id,'watch_project',watch_project,'service_refs',service_refs,'code_plan',code_plan,'prompt',prompt,'name',name,'source_ids',source_ids) FROM routines WHERE id=$1 AND user_id=lumen_uid() FOR SHARE")
+    generation: i32,
+    relay: bool,
+) -> Result<Scope, ApiError> {
+    let no = |text: &'static str| {
+        if relay {
+            denied()
+        } else {
+            ApiError(StatusCode::FORBIDDEN, text)
+        }
+    };
+    const PERSONAL: &str = "Remote-MCP-Verbindungen sind nur für persönliche Aufträge freigegeben.";
+    const BACKGROUND: &str = "Dieser Hintergrundkontext ist nicht für MCP freigegeben.";
+    let user = tx.session.id;
+    let task:Option<Json<Value>>=sqlx::query_scalar(r#"SELECT jsonb_build_object(
+        'id',id,'actor_id',actor_id,'data_owner',lumen_data_key(data_owner),'generation',generation,'state',state,'live',lease_until>clock_timestamp(),
+        'kind',kind,'target',target,'tools_enabled',tools_enabled,'service_refs',service_refs,'routine_id',routine_id,
+        'routine_revision',routine_revision,'manual_run',manual_run,'idempotency_key',idempotency_key,'tool_device_id',tool_device_id,
+        'parent_id',parent_id,'rerun_of',rerun_of,'context_ids',context_ids,'attachments',attachments,'media_file',media_file,'photo_import_id',photo_import_id,
+        'prompt',CASE WHEN idempotency_key LIKE 'cr:%' THEN prompt ELSE NULL END)
+        FROM tasks WHERE id=$1 AND actor_id=lumen_uid() FOR SHARE"#)
         .bind(id).fetch_optional(tx.connection()).await?;
-    let row = row.ok_or_else(denied)?.0;
-    if row["revision"] != task["routine_revision"]
-        || row["enabled"] != true && task["manual_run"] != true
-        || row["kind"] != "assistant"
-        || row["data_owner"] != task["data_owner"]
-        || !row["project_item_id"].is_null()
-        || row["watch_project"] == true
-        || row["service_refs"].as_array().is_none_or(|v| !v.is_empty())
-        || cfg["routine_ids"]
-            .as_array()
-            .is_none_or(|v| !v.contains(&json!(id)))
-    {
-        return Err(denied());
+    let task = task.ok_or_else(ended)?.0;
+    if task["generation"] != generation || task["state"] != "running" || task["live"] != true {
+        return Err(ended());
     }
-    crate::task_control::manual(tx, task).await?;
-    Ok(())
+    let routine = task["routine_id"]
+        .as_str()
+        .map(|id| id.parse::<Uuid>().map_err(|_| denied()))
+        .transpose()?;
+    if task["kind"] != "assistant"
+        || task["target"] != "server"
+        || task["tools_enabled"] != true && routine.is_none()
+        || task["service_refs"]
+            .as_array()
+            .is_none_or(|v| !v.is_empty())
+        || task["data_owner"] != json!(crate::file_upload::Owner(user, None).key())
+    {
+        return Err(no(PERSONAL));
+    }
+    let project_run: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project_runs WHERE task_id=$1)")
+            .bind(id)
+            .fetch_one(tx.connection())
+            .await?;
+    if project_run {
+        return Err(no(PERSONAL));
+    }
+    sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner,true)")
+        .bind(crate::file_upload::Owner(user, None).sql())
+        .execute(tx.connection())
+        .await?;
+    let code: Option<Json<Value>> =
+        sqlx::query_scalar("SELECT jsonb_build_object('mode',mode,'entry_id',entry_id) FROM code_native_turns WHERE task_id=$1")
+            .bind(id)
+            .fetch_optional(tx.connection())
+            .await?;
+    let project: Option<Uuid> =
+        sqlx::query_scalar("SELECT project_id FROM project_chat_contexts WHERE task_id=$1")
+            .bind(id)
+            .fetch_optional(tx.connection())
+            .await?;
+    let mut entry = None;
+    if let Some(code) = code.as_ref() {
+        if project.is_some() || routine.is_some() {
+            return Err(no(if project.is_some() {
+                "Widersprüchliche Auftragskontexte."
+            } else {
+                BACKGROUND
+            }));
+        }
+        let valid: bool = sqlx::query_scalar("SELECT lumen_lock_code_native_turn($1,true)")
+            .bind(id)
+            .fetch_one(tx.connection())
+            .await
+            .map_err(|e| {
+                crate::task_read::policy(
+                    e,
+                    if relay {
+                        crate::task_read::DENIED
+                    } else {
+                        "Die Code-Auftragsfreigabe wurde geändert oder entzogen."
+                    },
+                )
+            })?;
+        if code.0["mode"] != "build" || !valid {
+            return Err(no("Planen erteilt keinen externen Dienstzugriff."));
+        }
+        let identity = code.0["entry_id"]
+            .as_str()
+            .and_then(|s| s.parse::<Uuid>().ok())
+            .ok_or_else(denied)?;
+        let item:Option<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('project_id',project_id) FROM code_library WHERE id=$1 AND NOT archived AND kind='code' FOR SHARE").bind(identity).fetch_optional(tx.connection()).await?;
+        let item = item.ok_or_else(denied)?.0;
+        if let Some(project) = item["project_id"].as_str() {
+            crate::project_collections::current(tx, project.parse().map_err(|_| denied())?).await?;
+        }
+        entry = Some(identity);
+    } else if let Some(project) = project {
+        if routine.is_some() {
+            return Err(no("Widersprüchliche Auftragskontexte."));
+        }
+        sqlx::query("SELECT lumen_lock_project_chat_task($1,$2)")
+            .bind(id)
+            .bind(db.origin())
+            .execute(tx.connection())
+            .await
+            .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
+        let row = crate::project_collections::current(tx, project)
+            .await
+            .map_err(|e| {
+                if relay || !matches!(e.0.as_u16(), 403 | 404 | 409) {
+                    e
+                } else {
+                    ApiError(
+                        StatusCode::FORBIDDEN,
+                        "Das Projekt ist nicht mehr für diesen Dienstzugriff freigegeben.",
+                    )
+                }
+            })?;
+        if row["archived"] == true || !matches!(row["role"].as_str(), Some("manager" | "editor")) {
+            return Err(no("Dieses Projekt hat keinen freigegebenen Dienstzugriff."));
+        }
+    }
+    if let Some(routine) = routine {
+        let row:Option<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'data_owner',lumen_data_key(data_owner),'revision',revision,'enabled',enabled,'kind',kind,'project_item_id',project_item_id,'watch_project',watch_project,'service_refs',service_refs,'code_plan',code_plan,'prompt',prompt,'name',name,'source_ids',source_ids) FROM routines WHERE id=$1 AND user_id=lumen_uid() FOR SHARE")
+            .bind(routine).fetch_optional(tx.connection()).await?;
+        let row = row.ok_or_else(|| no(BACKGROUND))?.0;
+        if row["revision"] != task["routine_revision"]
+            || row["enabled"] != true && task["manual_run"] != true
+            || row["kind"] != "assistant"
+            || row["data_owner"] != task["data_owner"]
+            || !row["project_item_id"].is_null()
+            || row["watch_project"] == true
+            || row["service_refs"].as_array().is_none_or(|v| !v.is_empty())
+        {
+            return Err(no(BACKGROUND));
+        }
+        crate::task_control::manual(tx, &task).await?;
+    }
+    crate::code_workflow::task(db, tx, &task).await?;
+    if let Some(device) = task["tool_device_id"]
+        .as_str()
+        .and_then(|s| s.parse::<Uuid>().ok())
+    {
+        let mut areas = vec!["services", if entry.is_some() { "code" } else { "tasks" }];
+        if project.is_some() {
+            areas.push("projects");
+        }
+        crate::code_content::device(tx, device, &areas).await?;
+    }
+    Ok(Scope {
+        code: entry,
+        project,
+        routine,
+    })
 }
 
 struct Access {
@@ -90,117 +236,24 @@ async fn check(
     ticket: &Ticket,
     tx: &mut RequestTransaction,
 ) -> Result<(Value, Value, Option<Arc<grants::Grant>>), ApiError> {
-    let task:Option<Json<Value>>=sqlx::query_scalar(r#"SELECT jsonb_build_object(
-        'id',id,'actor_id',actor_id,'data_owner',lumen_data_key(data_owner),'generation',generation,'state',state,'live',lease_until>clock_timestamp(),
-        'kind',kind,'target',target,'tools_enabled',tools_enabled,'service_refs',service_refs,'routine_id',routine_id,
-        'routine_revision',routine_revision,'manual_run',manual_run,'idempotency_key',idempotency_key,'tool_device_id',tool_device_id,
-        'parent_id',parent_id,'rerun_of',rerun_of,'context_ids',context_ids,'attachments',attachments,'media_file',media_file,'photo_import_id',photo_import_id,
-        'prompt',CASE WHEN idempotency_key LIKE 'cr:%' THEN prompt ELSE NULL END)
-        FROM tasks WHERE id=$1 AND actor_id=lumen_uid() FOR SHARE"#)
-        .bind(ticket.task_id).fetch_optional(tx.connection()).await?;
-    let task = task.ok_or_else(ended)?.0;
-    if task["generation"] != ticket.generation || task["state"] != "running" || task["live"] != true
-    {
-        return Err(ended());
-    }
-    if task["kind"] != "assistant"
-        || task["target"] != "server"
-        || task["tools_enabled"] != true && !task["routine_id"].is_string()
-        || task["service_refs"]
-            .as_array()
-            .is_none_or(|v| !v.is_empty())
-        || task["data_owner"] != json!(crate::file_upload::Owner(ticket.user_id, None).key())
-    {
-        return Err(denied());
-    }
-    let project_run: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project_runs WHERE task_id=$1)")
-            .bind(ticket.task_id)
-            .fetch_one(tx.connection())
-            .await?;
-    if project_run {
-        return Err(denied());
-    }
-    sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner,true)")
-        .bind(crate::file_upload::Owner(ticket.user_id, None).sql())
-        .execute(tx.connection())
-        .await?;
+    let scope = authority(db, tx, ticket.task_id, ticket.generation, true).await?;
     let (row, cfg) = grants::service(tx, ticket.connection_id, false).await?;
+    let listed = |field: &str, id: Option<Uuid>| {
+        id.is_none_or(|id| {
+            cfg[field]
+                .as_array()
+                .is_some_and(|a| a.contains(&json!(id)))
+        })
+    };
     if row["revision"] != ticket.revision
         || cfg["enabled"] != true
         || cfg["allow_tools"] != true
         || cfg["vault_ref"].is_object() != (ticket.purpose == "vault-mcp")
+        || !listed("code_ids", scope.code)
+        || !listed("project_ids", scope.project)
+        || !listed("routine_ids", scope.routine)
     {
         return Err(denied());
-    }
-    let code: Option<Json<Value>> =
-        sqlx::query_scalar("SELECT jsonb_build_object('mode',mode,'entry_id',entry_id) FROM code_native_turns WHERE task_id=$1")
-            .bind(ticket.task_id)
-            .fetch_optional(tx.connection())
-            .await?;
-    let project: Option<Uuid> =
-        sqlx::query_scalar("SELECT project_id FROM project_chat_contexts WHERE task_id=$1")
-            .bind(ticket.task_id)
-            .fetch_optional(tx.connection())
-            .await?;
-    if let Some(code) = code.as_ref() {
-        if code.0["mode"] != "build" || project.is_some() || task["routine_id"].is_string() {
-            return Err(denied());
-        }
-        let valid: bool = sqlx::query_scalar("SELECT lumen_lock_code_native_turn($1,true)")
-            .bind(ticket.task_id)
-            .fetch_one(tx.connection())
-            .await
-            .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
-        let entry = code.0["entry_id"]
-            .as_str()
-            .and_then(|s| s.parse::<Uuid>().ok())
-            .ok_or_else(denied)?;
-        let item:Option<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('project_id',project_id) FROM code_library WHERE id=$1 AND NOT archived AND kind='code' FOR SHARE").bind(entry).fetch_optional(tx.connection()).await?;
-        let item = item.ok_or_else(denied)?.0;
-        if !valid
-            || cfg["code_ids"]
-                .as_array()
-                .is_none_or(|a| !a.contains(&json!(entry)))
-        {
-            return Err(denied());
-        }
-        if let Some(project) = item["project_id"].as_str() {
-            crate::project_collections::current(tx, project.parse().map_err(|_| denied())?).await?;
-        }
-    } else if let Some(project) = project {
-        if task["routine_id"].is_string() {
-            return Err(denied());
-        }
-        sqlx::query("SELECT lumen_lock_project_chat_task($1,$2)")
-            .bind(ticket.task_id)
-            .bind(db.origin())
-            .execute(tx.connection())
-            .await
-            .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
-        let row = crate::project_collections::current(tx, project).await?;
-        if row["archived"] == true
-            || !matches!(row["role"].as_str(), Some("manager" | "editor"))
-            || cfg["project_ids"]
-                .as_array()
-                .is_none_or(|a| !a.contains(&json!(project)))
-        {
-            return Err(denied());
-        }
-    }
-    if let Some(id) = task["routine_id"].as_str() {
-        routine(tx, &task, &cfg, id.parse().map_err(|_| denied())?).await?;
-    }
-    crate::code_workflow::task(db, tx, &task).await?;
-    if let Some(device) = task["tool_device_id"]
-        .as_str()
-        .and_then(|s| s.parse::<Uuid>().ok())
-    {
-        let mut areas = vec!["services", if code.is_some() { "code" } else { "tasks" }];
-        if project.is_some() {
-            areas.push("projects");
-        }
-        crate::code_content::device(tx, device, &areas).await?;
     }
     crate::service_config::approved(tx, row["origin"].as_str().ok_or_else(denied)?).await?;
     let grant = if ticket.purpose == "vault-mcp" {

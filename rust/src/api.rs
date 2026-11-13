@@ -78,10 +78,6 @@ pub fn router(database: Database) -> Router {
             get(crate::browsers::view).head(not_allowed),
         )
         .route(
-            "/api/internal/browser-tool",
-            axum::routing::post(crate::browsers::tool),
-        )
-        .route(
             "/bridge/browser/access",
             axum::routing::post(crate::browsers::access),
         )
