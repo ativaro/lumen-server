@@ -128,7 +128,7 @@ services:
       <<: *env
       LUMEN_VAULT_CONNECTOR_URL: http://api:8000
     mem_limit: ${LUMEN_WORKER_MEMORY:-2g}
-    command: [python, -c, "import asyncio; from server.worker import main; asyncio.run(main())"]
+    command: [/usr/local/bin/lumen-backend, worker]
   rest:
     image: restic/rest-server:0.14.0@sha256:d2aff06f47eb38637dff580c3e6bce4af98f386c396a25d32eb6727ec96214a5
     restart: unless-stopped

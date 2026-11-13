@@ -7,7 +7,7 @@ from server.db import connection
 
 @pytest.mark.parametrize('mutation', ['edit', 'revoke', 'forget'])
 def test_worker_context_receipts_recheck_sources_and_followups(isolated_database, monkeypatch, tmp_path, mutation):
-    from server import worker, native_tools
+    from server import task_execution, native_tools
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     monkeypatch.setattr(native_tools, 'enabled', lambda task: False)
     client, user = account()
@@ -23,8 +23,8 @@ def test_worker_context_receipts_recheck_sources_and_followups(isolated_database
     def respond(task, context, check, progress):
         check();seen.append(context)
         return json.dumps(dict(action='answer',text='Synthetic answer')) if '_service_schema' in task else 'Synthetic answer'
-    monkeypatch.setattr(worker, 'respond', respond)
-    worker.execute(first['id'])
+    monkeypatch.setattr(task_execution, 'respond', respond)
+    task_execution.execute(first['id'])
     out=client.get('/api/tasks/'+first['id']).json()
     assert out['state']=='completed', out.get('error')
     assert len(seen)==1 and 'blue alpine train' in seen[0]
@@ -49,6 +49,6 @@ def test_worker_context_receipts_recheck_sources_and_followups(isolated_database
     result=client.get(url).json()
     if mutation=='edit':assert result['items'][0]['state']=='changed'
     else:assert result==dict(items=[],unavailable=1)
-    worker.execute(followup['id'])
+    task_execution.execute(followup['id'])
     assert client.get('/api/tasks/'+followup['id']).json()['state']=='failed'
     assert len(seen)==1

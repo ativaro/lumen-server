@@ -5,9 +5,9 @@ from uuid import uuid4
 
 import pytest
 
-from server import photo_analysis, worker
+from server import photo_analysis, task_execution
 from server.db import connection
-from server.photo_previews import tick
+from native_worker import photo_tick as tick
 from test_auth import account
 from test_photos import upload
 
@@ -34,7 +34,7 @@ def step():
     tick()
     queued = [task for task in tasks() if task['state']=='queued']
     for task in queued:
-        worker.execute(str(task['id']))
+        task_execution.execute(str(task['id']))
     return queued
 
 
@@ -96,7 +96,7 @@ def test_failure_backs_off_stops_after_three_and_manual_retry_is_real(monkeypatc
     assert duplicate.json()['id']==manual.json()['id']
     assert not step()
     monkeypatch.setattr(photo_analysis, 'process', lambda *_: RESULT)
-    worker.execute(manual.json()['id'])
+    task_execution.execute(manual.json()['id'])
     assert client.get('/api/photos/discover').json()['analyzed']==2
 
 
@@ -157,7 +157,7 @@ def test_opt_out_after_enqueue_and_before_publication_is_respected(when, monkeyp
     if when=='queued':
         with connection() as db:
             db.execute('UPDATE photo_libraries SET auto_analysis=false')
-    worker.execute(str(queued['id']))
+    task_execution.execute(str(queued['id']))
     assert tasks(photo)[-1]['state']=='failed'
     assert len(calls)==(1 if when=='inference' else 0)
     assert client.get('/api/photos/discover/photo/'+photo['id']).json()['analysis'] is None
@@ -170,7 +170,7 @@ def test_manual_replay_keeps_its_task_and_conflicting_photo_is_rejected():
     endpoint = '/api/photos/discover/analyze/'
     first = client.post(endpoint+photo['id'], json=key)
     assert first.status_code==200, first.text
-    worker.execute(first.json()['id'])
+    task_execution.execute(first.json()['id'])
     second = client.post(endpoint+photo['id'], json={'request_id': str(uuid4())})
     assert second.status_code==200 and second.json()['id']!=first.json()['id']
     assert client.post(endpoint+photo['id'], json=key).json()['id']==first.json()['id']
@@ -229,7 +229,7 @@ def test_fair_actor_rotation_and_global_limit(monkeypatch):
     assert len(active)<=2 and len({t['actor_id'] for t in active})==len(active)
     selected = {t['actor_id'] for t in active}
     for task in active:
-        worker.execute(str(task['id']))
+        task_execution.execute(str(task['id']))
     tick()
     next_actors = {t['actor_id'] for t in tasks() if t['state']=='queued'}
     assert next_actors-selected

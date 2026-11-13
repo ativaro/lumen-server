@@ -2,6 +2,7 @@ from server.data_ownership import DataOwner
 from concurrent.futures import ThreadPoolExecutor
 from test_auth import account
 from server.files import storage
+import native_worker
 
 
 def test_explicit_versions_preserve_bytes_and_reject_stale_replacements(isolated_database, monkeypatch, tmp_path):
@@ -35,7 +36,7 @@ def test_explicit_versions_preserve_bytes_and_reject_stale_replacements(isolated
         assert raw - set(expected) <= reserved & pending
         assert reserved - set(expected) <= pending
         # Rejected publications retain committed reservations/journal entries until normal GC.
-        objects.collect_deleted()
+        native_worker.collect_deleted()
         assert {path.name for path in storage().iterdir()} == set(expected)
         with connection() as db:
             assert {row["key"] for row in db.execute("SELECT key FROM storage_objects WHERE target_id=%s", (destination,))} == set(expected)

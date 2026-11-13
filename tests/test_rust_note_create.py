@@ -3,7 +3,7 @@ import json
 
 import pytest
 from fastapi import HTTPException
-from server import assistant_tools, rust_tools, worker
+from server import assistant_tools, rust_tools, task_execution
 from server.db import connection
 from test_auth import account
 from test_observation_preparation import prepared_watch
@@ -50,8 +50,8 @@ def test_changed_observation_cannot_publish_after_model_context(drive_tools, mon
                     db.execute("INSERT INTO routine_findings(routine_id,data_owner,key,title,detail,evidence,next_step,task_id,feedback) VALUES(%s,%s,'new','Changed feedback','Changed','[]','Wait',%s,'done')", (routine['id'], user['data_owner'], queued['id']))
         return original(name, proof, mode=mode)
     monkeypatch.setattr(rust_tools, '_run', run)
-    monkeypatch.setattr(worker, 'respond', lambda *args: '{"action":"tool","tool":"lumen_notes_create","arguments":{"title":"Must not appear","body":"Old source"}}')
-    worker.execute(queued['id'])
+    monkeypatch.setattr(task_execution, 'respond', lambda *args: '{"action":"tool","tool":"lumen_notes_create","arguments":{"title":"Must not appear","body":"Old source"}}')
+    task_execution.execute(queued['id'])
     assert changed
     assert client.get('/api/documents?collection=Vorbereitungen').json() == []
     with connection(user['id']) as db:
@@ -78,8 +78,8 @@ def external_preparation(monkeypatch, tmp_path, kind, *, peer=None, imap_server=
     configured.raise_for_status()
     task = due(configured.json())[0]
     decisions = iter([dict(action='tool', tool='lumen_notes_create', arguments=dict(title='Prepared source', body='Selected source checked.')), dict(action='answer', evaluation=dict(summary='Prepared', findings=[]))])
-    monkeypatch.setattr(worker, 'respond', lambda *args: json.dumps(next(decisions)))
-    worker.execute(task['id'])
+    monkeypatch.setattr(task_execution, 'respond', lambda *args: json.dumps(next(decisions)))
+    task_execution.execute(task['id'])
     calls = client.get(f"/api/tasks/{task['id']}/tools").json()
     assert calls[0]['state'] == 'completed', calls
     notes = client.get('/api/documents?collection=Prepared').json()

@@ -79,6 +79,9 @@ def test_native_backend_package_resolves_with_private_shared_scratch(tmp_path,mo
     assert volume['driver_opts']['type']=='tmpfs'
     for name in ('worker','web'):
         assert services[name]['depends_on']['native-backend']['condition']=='service_healthy'
+    # worker: the native worker owns clock and queues; its health reads the clock heartbeat.
+    assert services['worker']['command']==['/usr/local/bin/lumen-backend','worker']
+    assert services['worker']['healthcheck']['test']==['CMD','/usr/local/bin/lumen-backend','worker','--health']
     # auth: both API processes trust X-Forwarded-For only from Caddy's fixed proxy address.
     assert native['environment']['FORWARDED_ALLOW_IPS']==services['api']['environment']['FORWARDED_ALLOW_IPS']==services['web']['networks']['proxy']['ipv4_address']
 

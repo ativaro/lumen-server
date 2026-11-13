@@ -71,11 +71,8 @@ async def registered_entries():
     from server.app import app, boundaries, lifespan
     from server.assistant_tools import TOOLS
     from server.mcp import server as mcp
-    from server.worker import queue, dispatch, _dispatch_pending, main
-    from server import (code_runner, code_ssh, native_tools, memory_service,
-                        routines, device_schedules, photo_previews,
-                        code_runtime_client, storage, inbox_processing, inbox_sync,
-                        calendar_cache, document_index, vault_remote_unlock)
+    # worker: clock, dispatcher and queues are native; only the execution bridge stays Python.
+    from server import code_runner, code_ssh, native_tools, memory_service, task_execution
     from starlette.routing import Mount
 
     entries = []
@@ -108,20 +105,11 @@ async def registered_entries():
         entries.append({"id": "agent:" + name, "kind": "agent",
                         **{key: spec[key] for key in ("capability", "private", "writes", "external")},
                         **source_facts(spec["fn"])})
-    for name, task in sorted(queue.tasks.items()):
-        if not name.startswith("lumen."):
-            entries.append({"id": "queue:" + name, "kind": "queue-library",
-                            "owner": "procrastinate", "disposition": "Queue housekeeping; qualify with R07, remove Python dependency in R24."})
-            continue
-        entries.append({"id": "queue:" + name, "kind": "queue", **source_facts(task.func)})
-    for fn in (boundaries, lifespan, dispatch, _dispatch_pending, main):
+    for fn in (boundaries, lifespan):
         entries.append({"id": "lifecycle:" + symbol(fn), "kind": "lifecycle", **source_facts(fn)})
-    for fn in (code_runner.Handler.route, code_ssh.serve, native_tools.binding, memory_service.run):
+    for fn in (code_runner.Handler.route, code_ssh.serve, native_tools.binding, memory_service.run,
+               task_execution.serve):
         entries.append({"id": "service:" + symbol(fn), "kind": "service", **source_facts(fn)})
-    for fn in (routines.tick, device_schedules.tick, photo_previews.tick,
-               code_runtime_client.reconcile, storage.collect_deleted, inbox_processing.enqueue,
-               inbox_sync.enqueue, calendar_cache.enqueue, document_index.enqueue, vault_remote_unlock.cleanup):
-        entries.append({"id": "scheduled:" + symbol(fn), "kind": "scheduled", **source_facts(fn)})
     identifiers = [item["id"] for item in entries]
     if len(identifiers) != len(set(identifiers)):
         raise ValueError("Duplicate registered contract identifiers")
@@ -148,10 +136,6 @@ def assign_ownership(entries, policy):
             group = override["group"]
         elif kind in ("agent", "mcp"):
             group = policy["tool_groups"][identity]
-        elif kind == "queue":
-            group = policy["queue_groups"][identity.removeprefix("queue:")]
-        elif kind == "queue-library":
-            group = "queue"
         elif kind == "mount":
             group = "code"
         elif kind == "framework":
@@ -166,8 +150,6 @@ def assign_ownership(entries, policy):
         raise ValueError("Stale entry override: " + ", ".join(sorted(stale)))
     if set(policy["tool_groups"]) != {row["id"] for row in entries if row["kind"] in ("agent", "mcp")}:
         raise ValueError("Tool ownership inventory differs from registered tools")
-    if set(policy["queue_groups"]) != {row["id"].removeprefix("queue:") for row in entries if row["kind"] == "queue"}:
-        raise ValueError("Queue ownership inventory differs from registered tasks")
     return assigned
 
 
@@ -230,7 +212,7 @@ def main():
     clients = client_references(entries, roots)
     result = {"schema": 1, "counts": dict(Counter(item["kind"] for item in entries)),
               "entries": entries, "groups": policy["groups"], "clients": clients,
-              "versions": {name: version(name) for name in ("fastapi", "mcp", "procrastinate")},
+              "versions": {name: version(name) for name in ("fastapi", "mcp")},
               "generator_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
               "policy_sha256": hashlib.sha256((ROOT / "tasks/backend-ownership.json").read_bytes()).hexdigest(),
               "limits": ["Registration/source evidence, not behavior or authorization acceptance.",

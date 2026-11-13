@@ -11,8 +11,7 @@ from test_photo_import import scan, start as start_import
 
 from test_photos import png, start, upload
 from server.db import connection
-from server.worker import execute
-
+from server.task_execution import execute
 import_source = test_photo_import.source
 
 

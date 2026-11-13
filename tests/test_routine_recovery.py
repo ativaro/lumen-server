@@ -4,10 +4,8 @@ from datetime import datetime, timezone, timedelta
 from concurrent.futures import ThreadPoolExecutor
 from test_auth import account
 from server.db import connection
-from server.routines import tick
-from server.worker import execute
-
-
+from native_worker import routine_tick as tick
+from server.task_execution import execute
 def routine():
     client, user = account()
     body = dict(

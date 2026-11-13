@@ -43,7 +43,7 @@ def test_existing_tool_editor_can_read_usages_and_save_current_rules():
 
 
 def test_tool_example_runs_once_after_ui_expiry_and_is_readable_in_a_fresh_code_session(monkeypatch):
-    from server.worker import execute
+    from server.task_execution import execute
     from test_desktop_app_scopes import app_client
     owner,user,device,native,code,actor=environment()
     item=tool(code);key=str(uuid4());response=submit_test(code,item,key)
@@ -57,7 +57,7 @@ def test_tool_example_runs_once_after_ui_expiry_and_is_readable_in_a_fresh_code_
     with connection() as db:
         db.execute("UPDATE sessions SET expires=clock_timestamp()-interval '1 second' WHERE csrf=%s",(actor['csrf'],))
     calls=[]
-    monkeypatch.setattr('server.worker.respond',lambda *args:(calls.append(args[0]['id']) or 'Lumen Beispiel geprüft'))
+    monkeypatch.setattr('server.task_execution.respond',lambda *args:(calls.append(args[0]['id']) or 'Lumen Beispiel geprüft'))
     execute(UUID(task['id']));execute(UUID(task['id']))
     assert calls==[UUID(task['id'])]
     fresh=app_client(native,user,device,'code')
@@ -66,7 +66,7 @@ def test_tool_example_runs_once_after_ui_expiry_and_is_readable_in_a_fresh_code_
 
 
 def test_example_needs_tasks_and_original_grant_cannot_be_regranted(monkeypatch):
-    from server.worker import execute
+    from server.task_execution import execute
     owner,user,device,native,code,actor=environment(('code','notes'))
     item=tool(code)
     assert submit_test(code,item).status_code==403
@@ -76,7 +76,7 @@ def test_example_needs_tasks_and_original_grant_cannot_be_regranted(monkeypatch)
     task=response.json();path='/api/devices/'+device['id']+'/data-access'
     before=owner.get(path).json();removed=owner.put(path,json={'areas':['notes'],'revision':before['revision']}).json()
     assert owner.put(path,json={'areas':['code','tasks','notes'],'revision':removed['revision']}).status_code==200
-    monkeypatch.setattr('server.worker.respond',lambda *args:pytest.fail('No model call after revoke/regrant'))
+    monkeypatch.setattr('server.task_execution.respond',lambda *args:pytest.fail('No model call after revoke/regrant'))
     execute(UUID(task['id']))
     with connection(user['id']) as db:
         row=db.execute('SELECT state,result FROM tasks WHERE id=%s',(task['id'],)).fetchone()
@@ -85,14 +85,14 @@ def test_example_needs_tasks_and_original_grant_cannot_be_regranted(monkeypatch)
 
 @pytest.mark.parametrize('field,value',[('prompt','Changed after binding'),('tools_enabled',True),('kind','assistant')])
 def test_example_contract_cannot_gain_tool_execution_or_change_input(monkeypatch,field,value):
-    from server.worker import execute
+    from server.task_execution import execute
     owner,user,device,native,code,actor=environment()
     item=tool(code);response=submit_test(code,item)
     assert response.status_code==200,response.text
     task=response.json()
     with connection(user['id']) as db:
         db.execute(sql.SQL('UPDATE tasks SET {}=%s WHERE id=%s').format(sql.Identifier(field)),(value,task['id']))
-    monkeypatch.setattr('server.worker.respond',lambda *args:pytest.fail('No model call for changed contract'))
+    monkeypatch.setattr('server.task_execution.respond',lambda *args:pytest.fail('No model call for changed contract'))
     execute(UUID(task['id']))
     assert code.get('/api/tasks/'+task['id']).status_code==403
 

@@ -5,7 +5,8 @@ import shutil
 from uuid import uuid4
 import wave
 import pytest
-from server import speech, worker
+from server import speech, task_execution
+import native_worker
 from test_auth import account
 
 
@@ -109,7 +110,7 @@ def test_real_offline_transcription_worker(monkeypatch, tmp_path):
     )
     assert response.status_code == 200, response.text
     identity = response.json()["id"]
-    worker.execute(identity)
+    task_execution.execute(identity)
     task = a.get("/api/tasks/" + identity).json()
     assert task["state"] == "completed", (task["state"], task["error"])
     assert "country" in task["result"].lower() and "[00:" in task["result"]
@@ -142,11 +143,11 @@ def test_media_script_sources_and_model_context_are_explicit(monkeypatch, tmp_pa
     assert a.post("/api/media/script", json={**values, "minutes": 21}).status_code == 422
     prompts = []
     monkeypatch.setattr(
-        worker,
+        task_execution,
         "respond",
         lambda task, context, *a: prompts.append((task, context)) or "Synthetic radio script",
     )
-    worker.execute(task.json()["id"])
+    task_execution.execute(task.json()["id"])
     result = a.get("/api/tasks/" + task.json()["id"]).json()
     assert result["state"] == "completed" and prompts[0][1] == ""
     assert "Selected public text" in prompts[0][0]["prompt"] and "Never share" not in str(prompts)
@@ -178,7 +179,7 @@ def test_recognizer_dies_with_worker_and_stale_recording_is_removed(monkeypatch,
     from server import media
     # The worker contract needs the tiny patched model; the in-process producer skips native readiness.
     task = jsonable_encoder(media.transcribe(media.Transcription(file_id=file["id"], idempotency_key=str(uuid4())), u))
-    code = "import sys,hashlib; from server import speech,worker; speech.MODEL_SIZE=5; speech.MODEL_HASH=hashlib.sha256(b'model').hexdigest(); worker.execute(sys.argv[1])"
+    code = "import sys,hashlib; from server import speech,task_execution; speech.MODEL_SIZE=5; speech.MODEL_HASH=hashlib.sha256(b'model').hexdigest(); task_execution.execute(sys.argv[1])"
     parent = subprocess.Popen(
         [sys.executable, "-c", code, task["id"]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
     )
@@ -207,7 +208,7 @@ def test_recognizer_dies_with_worker_and_stale_recording_is_removed(monkeypatch,
             raise AssertionError("Orphan recognizer survived worker")
         with connection() as db:
             db.execute("UPDATE tasks SET lease_until=now()-interval '1 second' WHERE id=%s", (task["id"],))
-            worker.recover_expired(db)
+            native_worker.recover_expired(db)
         assert not list((tmp_path / "speech-jobs").iterdir())
         assert a.get("/api/tasks/" + task["id"]).json()["state"] == "interrupted"
     finally:
@@ -239,8 +240,8 @@ def test_deleted_media_source_never_reaches_model(monkeypatch, tmp_path):
     ).json()
     assert a.delete("/api/documents/" + note["id"], params={"revision": note["revision"]}).status_code == 200
     sent = []
-    monkeypatch.setattr(worker, "respond", lambda *args: sent.append(args) or "Must not run")
-    worker.execute(task["id"])
+    monkeypatch.setattr(task_execution, "respond", lambda *args: sent.append(args) or "Must not run")
+    task_execution.execute(task["id"])
     assert a.get("/api/tasks/" + task["id"]).json()["state"] == "failed" and sent == []
 
 
@@ -265,10 +266,9 @@ def test_media_file_context_uses_existing_artifact_permission(monkeypatch, tmp_p
         a.put("/api/devices/" + device["id"] + "/permissions", json={"capabilities": ["tasks", "artifacts"]})
         task = lumen_media_script(str(uuid4()), "radio", attachments=[ref])
         prompts = []
-        monkeypatch.setattr(
-            worker, "respond", lambda task, context, *args: prompts.append(context) or "Synthetic script"
+        monkeypatch.setattr(task_execution, "respond", lambda task, context, *args: prompts.append(context) or "Synthetic script"
         )
-        worker.execute(task["id"])
+        task_execution.execute(task["id"])
         assert "Chosen source only" in prompts[0]
         assert a.get("/api/tasks/" + task["id"]).json()["state"] == "completed"
     finally:

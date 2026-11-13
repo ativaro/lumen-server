@@ -256,9 +256,9 @@ def _run(name, invocation, *, mode="tool"):
         env["LUMEN_DATABASE_URL"] = database_url(env["LUMEN_DATABASE_URL"])
         from .desktop_app_session import origin
         env["LUMEN_ORIGIN"] = origin()
-    if mode in ("photo-publish", "photo-import", "document-index", "document-read", "pdf-export", "text-transform", "compose-pdf", "note-create", "inbox-draft"):
+    if mode in ("photo-publish", "photo-import", "document-read", "pdf-export", "text-transform", "compose-pdf", "note-create", "inbox-draft"):
         invocation = {**invocation, "parent": os.getpid()}
-    if mode in ("document-index", "document-read", "pdf-export", "compose-pdf"):
+    if mode in ("document-read", "pdf-export", "compose-pdf"):
         env.update(LUMEN_READER_PYTHON=os.getenv("LUMEN_READER_PYTHON", sys.executable if mode in ("pdf-export", "compose-pdf") else str(Path(sys.prefix)/"bin/python")),
                    LUMEN_READER_WORKER=os.getenv("LUMEN_READER_WORKER", str(Path(__file__).with_name("resource_portion_worker.py").resolve())))
     if mode == "photo-import":
@@ -282,7 +282,7 @@ def _run(name, invocation, *, mode="tool"):
             stderr=diagnostics if diagnostics is not None else subprocess.DEVNULL,
             env=env,
             check=True,
-            timeout=100 if name == "lumen_inbox_task_create" else 45 if calendar_call else 660 if mode == "inbox-send" else 75 if mode in ("inbox-sync", "calendar-sync") else 40 if mode in ("task-context", "paired-tasks") else None if mode == "photo-import" else 420 if mode in ("pdf-export", "compose-pdf") else 275 if mode in ("document-index", "document-read") else 260 if name == "lumen_drive_copy" or mode == "photo-publish" else 20,
+            timeout=100 if name == "lumen_inbox_task_create" else 45 if calendar_call else 660 if mode == "inbox-send" else 40 if mode in ("task-context", "paired-tasks") else None if mode == "photo-import" else 420 if mode in ("pdf-export", "compose-pdf") else 275 if mode == "document-read" else 260 if name == "lumen_drive_copy" or mode == "photo-publish" else 20,
         )
         if diagnostics is not None:
             diagnostics.seek(0)

@@ -4,7 +4,7 @@ from uuid import uuid4
 import pytest
 from psycopg.types.json import Jsonb
 from server.db import connection
-from server import project_chat,worker,assistant_tools as tools
+from server import project_chat,task_execution,assistant_tools as tools
 from test_mobile_scopes import paired_mobile
 from test_project_collections import create
 from test_project_chat import start,raw
@@ -47,8 +47,8 @@ def test_mobile_queued_project_turn_rechecks_projects_before_respond(isolated_da
     child=mobile.post('/api/tasks',json=dict(prompt='Continue',parent_id=first['id'],idempotency_key=str(uuid4())))
     assert child.status_code==200,child.text
     areas(owner,device,['tasks']);seen=[]
-    monkeypatch.setattr(worker,'respond',lambda *args:seen.append(args) or '{"action":"answer","text":"Unexpected project metadata"}')
-    worker.execute(child.json()['id'])
+    monkeypatch.setattr(task_execution,'respond',lambda *args:seen.append(args) or '{"action":"answer","text":"Unexpected project metadata"}')
+    task_execution.execute(child.json()['id'])
     assert owner.get('/api/tasks/'+child.json()['id']).json()['state']=='failed'
     assert seen==[]
     assert owner.get('/api/tasks/'+first['id']).json()['result']=='Historical project answer'
@@ -63,8 +63,8 @@ def test_mobile_project_followup_with_current_grants_remains_usable(isolated_dat
     child=mobile.post('/api/tasks',json=dict(prompt='Continue with permission',parent_id=first['id'],idempotency_key=str(uuid4())))
     assert child.status_code==200,child.text
     seen=[]
-    monkeypatch.setattr(worker,'respond',lambda task,context,*args:seen.append(context) or '{"action":"answer","text":"Permitted project follow-up"}')
-    worker.execute(child.json()['id'])
+    monkeypatch.setattr(task_execution,'respond',lambda task,context,*args:seen.append(context) or '{"action":"answer","text":"Permitted project follow-up"}')
+    task_execution.execute(child.json()['id'])
     saved=owner.get('/api/tasks/'+child.json()['id']).json()
     assert saved['state']=='completed',saved.get('error')
     assert saved['project_context']['id']==project['id']
@@ -104,8 +104,8 @@ def test_mobile_historical_sources_require_current_source_area(isolated_database
     assert child.status_code==200,child.text
     if after_queue:areas(owner,device,['tasks','projects'])
     seen=[]
-    monkeypatch.setattr(worker,'respond',lambda *args:seen.append(args) or '{"action":"answer","text":"Unexpected source history"}')
-    worker.execute(child.json()['id'])
+    monkeypatch.setattr(task_execution,'respond',lambda *args:seen.append(args) or '{"action":"answer","text":"Unexpected source history"}')
+    task_execution.execute(child.json()['id'])
     assert owner.get('/api/tasks/'+child.json()['id']).json()['state']=='failed'
     assert seen==[]
     assert owner.get('/api/tasks/'+first['id']).json()['result']=='Historical project answer'

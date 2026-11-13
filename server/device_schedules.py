@@ -1,13 +1,13 @@
 """Fixed target snapshots and immutable per-run receipts; missed intervals do not pile up."""
 
-from datetime import datetime, timedelta, timezone
-from uuid import UUID, uuid5
+from datetime import datetime, timezone
+from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from psycopg.types.json import Jsonb
 from .auth import current_user
 from .db import connection
-from .device_management import Management, authorized, manage
+from .device_management import Management, authorized
 
 router = APIRouter(prefix="/api/device-schedules")
 
@@ -72,27 +72,3 @@ def remove(identity: UUID, user=Depends(current_user)):
     with connection() as db:
         db.execute("DELETE FROM device_schedules WHERE id=%s AND user_id=%s", (identity, user["id"]))
     return {"ok": True}
-
-
-def tick():
-    # This worker owns the schedule row, while manage owns its normal receipt/ACL locks.
-    with connection() as db:
-        rows = db.execute(
-            "SELECT s.* FROM device_schedules s JOIN users u ON u.id=s.user_id WHERE s.enabled AND u.active AND s.next_run<=now() ORDER BY s.next_run LIMIT 20 FOR UPDATE OF s SKIP LOCKED"
-        ).fetchall()
-        for row in rows:
-            key = uuid5(row["id"], row["next_run"].isoformat())
-            payload = Management.model_validate({**row["request"], "request_id": key})
-            try:
-                manage(payload, dict(id=row["user_id"]))
-            except HTTPException as error:
-                # Permission/full queue failure pauses this schedule; never retry mutations blindly.
-                db.execute(
-                    "UPDATE device_schedules SET enabled=false,last_error=%s,updated=now() WHERE id=%s",
-                    (error.detail, row["id"]),
-                )
-            else:
-                db.execute(
-                    "UPDATE device_schedules SET last_request=%s,last_error=NULL,next_run=%s,updated=now() WHERE id=%s",
-                    (key, datetime.now(timezone.utc) + timedelta(minutes=row["interval_minutes"]), row["id"]),
-                )

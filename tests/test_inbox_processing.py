@@ -7,27 +7,21 @@ from test_rust_api import rust_server as rust_server
 
 
 def test_inbox_job_is_enqueued_transactionally_once(isolated_database):
-    import os
-    import procrastinate
-    from server.inbox_processing import enqueue
+    import native_worker
     from test_auth import account
 
-    app = procrastinate.App(
-        connector=procrastinate.SyncPsycopgConnector(conninfo=os.environ["LUMEN_DATABASE_URL"])
-    )
-    with app.open():
-        app.schema_manager.apply_schema()
-        owner, user = account()
-        prefs = owner.get("/api/inbox/preferences").json()
-        assert owner.put("/api/inbox/preferences", json={**prefs, "notify_followup": True}).status_code == 200
-        with connection() as db:
-            enqueue(db, app)
-            enqueue(db, app)
-        with connection() as db:
-            rows = db.execute(
-                "SELECT task_name,queue_name FROM procrastinate_jobs WHERE task_name='lumen.inbox.process'"
-            ).fetchall()
-            assert len(rows) == 1 and rows[0]["queue_name"] == "inbox"
+    with connection() as db:
+        native_worker.apply_schema(db)
+    owner, user = account()
+    prefs = owner.get("/api/inbox/preferences").json()
+    assert owner.put("/api/inbox/preferences", json={**prefs, "notify_followup": True}).status_code == 200
+    native_worker.housekeeping()
+    native_worker.housekeeping()
+    with connection() as db:
+        rows = db.execute(
+            "SELECT task_name,queue_name FROM procrastinate_jobs WHERE task_name='lumen.inbox.process'"
+        ).fetchall()
+        assert len(rows) == 1 and rows[0]["queue_name"] == "inbox"
 
 
 def test_queued_mail_requires_original_device_grant_and_never_sends_after_revoke(

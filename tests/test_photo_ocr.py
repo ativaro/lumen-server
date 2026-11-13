@@ -6,9 +6,7 @@ import pytest
 from test_auth import account
 from test_photos import upload
 from server.db import connection
-from server.worker import execute
-
-
+from server.task_execution import execute
 def test_real_ocr_and_reviewed_wissen_copy(monkeypatch, tmp_path):
     if not shutil.which("tesseract"):
         pytest.skip("Tesseract with German/English data required")

@@ -4,8 +4,7 @@ import os
 from uuid import uuid4
 import pytest
 from test_engine_live import live_engine  # noqa: F401
-from server import worker
-
+from server import task_execution
 pytestmark = pytest.mark.skipif(
     not os.getenv("LUMEN_LIVE_MODEL_ORIGIN"), reason="Explicit isolated model fixture required"
 )
@@ -32,7 +31,7 @@ def test_model_discovers_and_reads_server_note(live_engine):  # noqa: F811
             idempotency_key=str(uuid4()),
         ),
     ).json()
-    worker.execute(task["id"])
+    task_execution.execute(task["id"])
     result = client.get("/api/tasks/" + task["id"]).json()
     assert result["state"] == "completed", result.get("error")
     assert marker in result["result"], result["result"]
@@ -54,7 +53,7 @@ def test_model_uses_server_metrics_for_english_request(live_engine):  # noqa: F8
             idempotency_key=str(uuid4()),
         ),
     ).json()
-    worker.execute(task["id"])
+    task_execution.execute(task["id"])
     result = client.get("/api/tasks/" + task["id"]).json()
     assert result["state"] == "completed", result.get("error")
     rows = client.get("/api/tasks/" + task["id"] + "/tools").json()

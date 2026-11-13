@@ -3,7 +3,7 @@ import json
 from uuid import uuid4
 import httpx
 import pytest
-from server import engine,worker
+from server import engine,task_execution
 from test_project_chat import setup,start
 
 
@@ -54,7 +54,7 @@ def test_running_prompt_is_clean_but_engine_followup_and_rerun_keep_private_hori
     monkeypatch.setattr(engine.httpx,'Client',lambda **kwargs:client_type(transport=httpx.MockTransport(handle),**kwargs))
     monkeypatch.setattr(engine.httpx,'AsyncClient',lambda **kwargs:async_client_type(transport=httpx.MockTransport(handle),**kwargs))
     def run(value,prompt):
-        current.update(id=value['id'],prompt=prompt);worker.execute(value['id'])
+        current.update(id=value['id'],prompt=prompt);task_execution.execute(value['id'])
         saved=client.get('/api/tasks/'+value['id']).json()
         assert saved['state']=='completed',(saved.get('error'),requests)
         assert saved['prompt']==prompt and saved['project_context']['id']==project['id']

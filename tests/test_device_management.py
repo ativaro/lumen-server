@@ -64,7 +64,7 @@ def test_delegation_is_scoped_and_rechecked_at_execution(isolated_database):
 def test_schedules_have_durable_receipts_and_pause_on_revoked_rights(isolated_database):
     from datetime import datetime, timedelta, timezone
     from server.db import connection
-    from server.device_schedules import tick
+    from native_worker import device_tick as tick
 
     owner, _ = account()
     other, _ = account()

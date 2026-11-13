@@ -62,7 +62,7 @@ mod code_writes; // code-writes
 pub mod compose_pdf;
 pub mod document_export;
 mod document_index;
-pub mod document_jobs;
+mod document_jobs;
 mod document_page;
 mod document_read;
 mod document_source;
@@ -115,7 +115,7 @@ mod inbox_rules;
 mod inbox_search;
 pub mod inbox_send;
 mod inbox_sync;
-pub mod inbox_sync_job;
+mod inbox_sync_job;
 mod inbox_task_tool;
 mod inbox_tasks;
 mod inbox_templates;
@@ -198,7 +198,7 @@ mod photo_media;
 mod photo_note;
 mod photo_organize;
 mod photo_places;
-pub mod photo_producer;
+mod photo_producer;
 pub mod photo_publish;
 mod photo_recipe;
 mod photo_submit;
@@ -220,7 +220,6 @@ mod proposal_api;
 pub mod queue;
 mod reader_marks;
 mod routine_jobs;
-pub mod sync_job;
 mod task_access;
 mod task_api;
 mod task_approvals;
@@ -299,6 +298,7 @@ mod process_group;
 
 mod mobile_push;
 pub mod push_background;
+pub mod worker; // worker: native job owner
 mod push_provider;
 
 // assistant-tools

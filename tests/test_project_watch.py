@@ -8,11 +8,9 @@ from test_auth import account
 from test_projects import save, collection
 from test_rust_api import rust_server as rust_server
 from server.db import connection
-from server.routines import tick
-from server.worker import execute
-from server.worker import recover_expired
-
-
+from native_worker import routine_tick as tick
+from server.task_execution import execute
+from native_worker import recover_expired
 def setup_watch(owner=None):
     client, user = account()
     space = collection(owner or client)["id"]
@@ -91,7 +89,7 @@ def test_watch_notification_hides_revoked_sources_on_every_read(isolated_databas
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     client, user, project_id, _, note, routine = setup_watch()
     task = due(routine)[0]
-    monkeypatch.setattr('server.worker.respond', lambda *args: output(note))
+    monkeypatch.setattr('server.task_execution.respond', lambda *args: output(note))
     execute(task['id'])
     rows = client.get('/api/notifications/feed?view=proactive&limit=5').json()['items']
     assert len(rows) == 1
@@ -117,7 +115,7 @@ def test_watch_notification_hides_revoked_sources_on_every_read(isolated_databas
 def test_today_feedback_reaches_next_observation_and_project(isolated_database,monkeypatch,tmp_path):
     monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
     client,user,project,_,note,routine=setup_watch()
-    monkeypatch.setattr('server.worker.respond',controlled_watch_model(lambda *args:output(note), attention=None))
+    monkeypatch.setattr('server.task_execution.respond',controlled_watch_model(lambda *args:output(note), attention=None))
     execute(due(routine)[0]['id'])
     notice=client.get('/api/notifications/feed?view=proactive').json()['items'][0]
     response=client.post('/api/notifications/'+str(notice['id']),json=dict(revision=notice['state_revision'],resolved=True))
@@ -128,7 +126,7 @@ def test_today_feedback_reaches_next_observation_and_project(isolated_database,m
     def respond(task,context,check,progress):
         state=json.loads(context)['previous_feedback'];seen.extend(state)
         return json.dumps(dict(summary='Keine erneute Vorbereitung nötig.',findings=[]))
-    monkeypatch.setattr('server.worker.respond',controlled_watch_model(respond, attention=None))
+    monkeypatch.setattr('server.task_execution.respond',controlled_watch_model(respond, attention=None))
     execute(due(routine)[0]['id'])
     assert seen[0]['feedback']=='done'
 
@@ -136,7 +134,7 @@ def test_today_feedback_reaches_next_observation_and_project(isolated_database,m
 def test_today_refreshes_existing_finding_and_resolves_disappeared_condition(isolated_database, monkeypatch, tmp_path):
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     client, user, project, _, note, routine = setup_watch()
-    monkeypatch.setattr('server.worker.respond', controlled_watch_model(lambda *args: output(note), attention='Die Lieferung erfordert erneut Abstimmung.'))
+    monkeypatch.setattr('server.task_execution.respond', controlled_watch_model(lambda *args: output(note), attention='Die Lieferung erfordert erneut Abstimmung.'))
     execute(due(routine)[0]['id'])
     first = client.get('/api/notifications/feed?view=proactive').json()['items'][0]
     client.post('/api/notifications/' + str(first['id']), json=dict(revision=first['state_revision'], read=True)).raise_for_status()
@@ -147,7 +145,7 @@ def test_today_refreshes_existing_finding_and_resolves_disappeared_condition(iso
     assert current['evidence'][0]['quote'] == note['body']
     assert current['task_id'] != first['task_id'] and not current['push_pending']
     note = client.patch('/api/documents/' + note['id'], json={**note, 'body':'Die Lieferung ist da. Keine Abstimmung mehr nötig.'}).json()
-    monkeypatch.setattr('server.worker.respond', controlled_watch_model(lambda *args: json.dumps(dict(summary='Alles erledigt.', findings=[])), attention='Die Lieferung erfordert erneut Abstimmung.'))
+    monkeypatch.setattr('server.task_execution.respond', controlled_watch_model(lambda *args: json.dumps(dict(summary='Alles erledigt.', findings=[])), attention='Die Lieferung erfordert erneut Abstimmung.'))
     execute(due(routine)[0]['id'])
     assert client.get('/api/notifications/feed?view=proactive').json()['items'] == []
     assert client.get('/api/notifications/' + str(first['id'])).json()['resolved']
@@ -155,7 +153,7 @@ def test_today_refreshes_existing_finding_and_resolves_disappeared_condition(iso
         finding = db.execute('SELECT active,feedback FROM routine_findings WHERE routine_id=%s', (routine['id'],)).fetchone()
         assert finding == dict(active=False, feedback='open')
     note = client.patch('/api/documents/' + note['id'], json={**note, 'body':'Eine neue Lieferung kommt am 22. Oktober.'}).json()
-    monkeypatch.setattr('server.worker.respond', controlled_watch_model(lambda *args: output(note), attention='Die Lieferung erfordert erneut Abstimmung.'))
+    monkeypatch.setattr('server.task_execution.respond', controlled_watch_model(lambda *args: output(note), attention='Die Lieferung erfordert erneut Abstimmung.'))
     execute(due(routine)[0]['id'])
     reopened = client.get('/api/notifications/feed?view=proactive').json()['items']
     assert len(reopened) == 1 and reopened[0]['id'] == first['id'] and not reopened[0]['read']
@@ -165,7 +163,7 @@ def test_today_refreshes_existing_finding_and_resolves_disappeared_condition(iso
 def test_silent_refresh_preserves_explicit_notification_decisions(isolated_database, monkeypatch, tmp_path, state):
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     client, _, _, _, note, routine = setup_watch()
-    monkeypatch.setattr('server.worker.respond', controlled_watch_model(lambda *args: output(note), attention=None))
+    monkeypatch.setattr('server.task_execution.respond', controlled_watch_model(lambda *args: output(note), attention=None))
     execute(due(routine)[0]['id'])
     notice = client.get('/api/notifications/feed?view=proactive').json()['items'][0]
     value = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat() if state == 'snoozed_until' else True
@@ -192,7 +190,7 @@ def test_model_prepares_watch_for_review_without_activating_it(isolated_database
         dict(action='tool', tool='lumen_project_watch_propose', arguments=dict(project_id=project_id, configuration=config)),
         dict(action='answer', text='Dein Beobachtungsvorschlag ist vorbereitet.'),
     ])
-    monkeypatch.setattr('server.worker.respond', lambda *args: json.dumps(next(decisions)))
+    monkeypatch.setattr('server.task_execution.respond', lambda *args: json.dumps(next(decisions)))
     task = client.post('/api/tasks', json=dict(prompt='Plane Mitdenken für dieses Projekt.', idempotency_key=str(uuid4()))).json()
     execute(task['id'])
     assert client.get('/api/tasks/'+task['id']).json()['state'] == 'completed'
@@ -231,7 +229,7 @@ def test_personal_observation_reuses_watcher_without_creating_a_project(isolated
         check()
         assert body['prompt'] in context and note['body'] in context
         return output(note)
-    monkeypatch.setattr('server.worker.respond', respond)
+    monkeypatch.setattr('server.task_execution.respond', respond)
     execute(task['id'])
     rows = client.get('/api/notifications/feed?view=proactive').json()['items']
     assert len(rows) == 1 and rows[0]['observation_id'] == identity
@@ -266,7 +264,7 @@ def test_selected_project_task_uses_same_watch_worker_and_evidence(isolated_data
         value['findings'][0]['evidence'][0]['kind'] = 'project_task'
         return json.dumps(value)
 
-    monkeypatch.setattr('server.worker.respond', respond)
+    monkeypatch.setattr('server.task_execution.respond', respond)
     task = due(routine)[0]
     execute(task['id'])
     assert client.get('/api/tasks/'+str(task['id'])).json()['state'] == 'completed'
@@ -315,7 +313,7 @@ def test_watch_repairs_invalid_goal_citation_once_without_relaxing_evidence(isol
         assert 'sources' in task['prompt'] and 'evidence' in task['prompt']
         return output(note) if valid_retry else json.dumps(invalid)
 
-    monkeypatch.setattr('server.worker.respond', respond)
+    monkeypatch.setattr('server.task_execution.respond', respond)
     execute(task['id'])
     assert len(calls) == 2
     assert client.get('/api/tasks/'+str(task['id'])).json()['state'] == ('completed' if valid_retry else 'failed')
@@ -335,7 +333,7 @@ def test_watch_does_not_retry_after_source_permission_is_revoked(isolated_databa
         client.patch('/api/documents/'+note['id'], json={**note, 'ai_allowed':False}).raise_for_status()
         return '{}'
 
-    monkeypatch.setattr('server.worker.respond', respond)
+    monkeypatch.setattr('server.task_execution.respond', respond)
     execute(task['id'])
     assert calls == [True]
     assert client.get('/api/tasks/'+str(task['id'])).json()['state'] == 'failed'
@@ -355,7 +353,7 @@ def test_watch_change_to_evidence_and_feedback(isolated_database, monkeypatch, t
         assert task["watch_snapshot"]["notes"][0]["revision"] == note["revision"]
         return output(note)
 
-    monkeypatch.setattr("server.worker.respond", controlled_watch_model(respond, attention='Eine ausgewählte Quelle betrifft die Planung.'))
+    monkeypatch.setattr("server.task_execution.respond", controlled_watch_model(respond, attention='Eine ausgewählte Quelle betrifft die Planung.'))
     execute(tasks[0]["id"])
     assert client.get("/api/tasks/" + str(tasks[0]["id"])).json()["state"] == "completed"
     feed = client.get(f"/api/projects/{space}/suggestions").json()
@@ -453,7 +451,7 @@ def test_watch_rechecks_versions_revocation_and_model_evidence(isolated_database
     client, user, space, project, note, routine = setup_watch()
     tasks = due(routine)
     called = []
-    monkeypatch.setattr("server.worker.respond", lambda *args: called.append(True) or output(note))
+    monkeypatch.setattr("server.task_execution.respond", lambda *args: called.append(True) or output(note))
     note = client.patch(
         "/api/documents/" + note["id"], json={**note, "body": "Aktuelle Lieferung am 23. Oktober."}
     ).json()
@@ -462,7 +460,7 @@ def test_watch_rechecks_versions_revocation_and_model_evidence(isolated_database
     tasks = due(routine)
     invalid = json.loads(output(note))
     invalid["findings"][0]["evidence"][0]["quote"] = "Eine erfundene Quelle."
-    monkeypatch.setattr("server.worker.respond", lambda *args: json.dumps(invalid))
+    monkeypatch.setattr("server.task_execution.respond", lambda *args: json.dumps(invalid))
     execute(tasks[0]["id"])
     assert client.get(f"/api/projects/{space}/suggestions").json() == []
     assert client.get("/api/tasks/" + str(tasks[0]["id"])).json()["state"] == "failed"
@@ -477,7 +475,7 @@ def test_watch_rechecks_versions_revocation_and_model_evidence(isolated_database
         assert response.status_code == 200
         return output(note)
 
-    monkeypatch.setattr("server.worker.respond", revoke)
+    monkeypatch.setattr("server.task_execution.respond", revoke)
     execute(task["id"])
     assert client.get("/api/tasks/" + str(task["id"])).json()["state"] == "failed"
     assert client.get(f"/api/projects/{space}/suggestions").json() == []
@@ -492,7 +490,7 @@ def test_watch_rechecks_versions_revocation_and_model_evidence(isolated_database
 def test_watch_resolves_snoozes_and_survives_worker_restart(isolated_database, monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user, space, project, note, routine = setup_watch()
-    monkeypatch.setattr("server.worker.respond", controlled_watch_model(lambda *args: output(note), attention='Die neue Lieferung erfordert Planung.'))
+    monkeypatch.setattr("server.task_execution.respond", controlled_watch_model(lambda *args: output(note), attention='Die neue Lieferung erfordert Planung.'))
     task = due(routine)[0]
     execute(task["id"])
     suggestion = client.get(f"/api/projects/{space}/suggestions").json()[0]
@@ -531,7 +529,7 @@ def test_watch_resolves_snoozes_and_survives_worker_restart(isolated_database, m
     )
     assert response.status_code == 200
     routine = response.json()
-    monkeypatch.setattr("server.worker.respond", controlled_watch_model(lambda *args: '{"summary":"Erledigt","findings":[]}', attention='Die neue Lieferung erfordert Planung.'))
+    monkeypatch.setattr("server.task_execution.respond", controlled_watch_model(lambda *args: '{"summary":"Erledigt","findings":[]}', attention='Die neue Lieferung erfordert Planung.'))
     execute(due(routine)[0]["id"])
     assert client.get(f"/api/projects/{space}/suggestions").json() == []
 
@@ -552,7 +550,7 @@ def test_watch_respects_quiet_hours_role_revocation_and_archiving(isolated_datab
     with connection() as db:
         db.execute("UPDATE project_collection_members SET role='reader' WHERE project_id=%s AND user_id=%s", (space,user["id"]),)
     called = []
-    monkeypatch.setattr("server.worker.respond", lambda *args: called.append(True) or output(note))
+    monkeypatch.setattr("server.task_execution.respond", lambda *args: called.append(True) or output(note))
     execute(task["id"])
     assert not called
     assert client.get("/api/tasks/" + str(task["id"])).json()["state"] == "failed"
@@ -575,7 +573,7 @@ def test_watch_rechecks_editor_rights_before_publishing_model_result(isolated_da
         with connection() as db:
             assert db.execute("UPDATE project_collection_members SET role='reader' WHERE project_id=%s AND user_id=%s",(space,user['id'])).rowcount==1
         return output(note)
-    monkeypatch.setattr('server.worker.respond',downgrade)
+    monkeypatch.setattr('server.task_execution.respond',downgrade)
     execute(task['id'])
     saved=client.get('/api/tasks/'+str(task['id'])).json()
     assert saved['state']=='failed' and saved['result']=='' and saved['artifact_id'] is None
@@ -620,7 +618,7 @@ def test_other_project_change_does_not_start_a_review(isolated_database, monkeyp
         check()
         contexts.append(context)
         return output(note)
-    monkeypatch.setattr('server.worker.respond', answer)
+    monkeypatch.setattr('server.task_execution.respond', answer)
     initial = due(routine)[0]
     execute(initial['id'])
     meeting = create(client, other, root['id'], 'Termin im anderen Projekt', kind='manual')
@@ -641,7 +639,7 @@ def test_equal_note_titles_cannot_cross_account_boundaries(isolated_database, mo
         check()
         seen.append(json.loads(context)['sources'])
         return output(note)
-    monkeypatch.setattr('server.worker.respond', answer)
+    monkeypatch.setattr('server.task_execution.respond', answer)
     first = due(routine)[0]
     execute(first['id'])
     detail = client.get('/api/tasks/'+str(first['id'])).json()

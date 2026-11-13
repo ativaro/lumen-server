@@ -7,9 +7,7 @@ from test_auth import account
 from server import storage
 from server.db import connection
 from server.engine import cipher
-from server.worker import execute
-
-
+from server.task_execution import execute
 def test_result_is_real_scoped_artifact_and_symlink_cannot_escape(monkeypatch, tmp_path, isolated_database):
     local = Path("/tmp") / ("lumen-artifact-local-" + str(uuid4()))
     monkeypatch.setenv("LUMEN_DATA", str(local))
@@ -40,7 +38,7 @@ def test_result_is_real_scoped_artifact_and_symlink_cannot_escape(monkeypatch, t
         calls.append(task["id"])
         raise AssertionError("A summary must use the existing local note reader, not a model")
 
-    monkeypatch.setattr("server.worker.respond", model)
+    monkeypatch.setattr("server.task_execution.respond", model)
     created = a.post("/api/tasks", json={"prompt": "Report", "kind": "summary",
                                         "context_ids": [source.json()["id"]], "idempotency_key": str(uuid4())})
     assert created.status_code == 200, created.text

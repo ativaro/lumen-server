@@ -21,6 +21,7 @@ from fastapi.responses import JSONResponse
 from starlette.datastructures import UploadFile
 from server import app, files, storage
 from server.data_ownership import DataOwner
+import native_worker
 
 
 class UploadBoundaries(unittest.IsolatedAsyncioTestCase):
@@ -203,7 +204,7 @@ class UploadJournal(unittest.IsolatedAsyncioTestCase):
             yield DB()
 
         with patch.object(storage, 'connection', connection), patch.object(storage, 'target', return_value={}), patch.object(storage, 'Objects') as store:
-            storage.collect_deleted()
+            native_worker.collect_deleted()
         store.return_value.delete.assert_not_called()
 
 

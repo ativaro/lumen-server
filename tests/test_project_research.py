@@ -1,7 +1,7 @@
 from uuid import uuid4
 import pytest
 from fastapi import HTTPException
-from server import assistant_tools as tools, project_chat, worker
+from server import assistant_tools as tools, project_chat, task_execution
 from server.db import connection
 from test_project_chat import setup,raw
 from test_auth import account
@@ -23,7 +23,7 @@ def test_result_retains_purpose_selection_and_becomes_project_source(isolated_da
     for name in ('lumen_files_read','lumen_notes_search','lumen_vault_entries'):
         with pytest.raises(HTTPException):project_chat.guard(task,name)
     monkeypatch.setattr('server.engine.respond',lambda *args:'Comparison of the selected source, version 1.')
-    worker.execute(first['id'])
+    task_execution.execute(first['id'])
     saved=client.get('/api/tasks/'+first['id']).json();assert saved['state']=='completed',saved.get('error')
     detail=client.get(root).json()
     linked=next(r for r in detail['links'] if r['kind']=='conversation')

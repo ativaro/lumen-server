@@ -36,7 +36,7 @@ def test_checkpoint_confirmation_pause_resume_no_duplicate_actions():
 
 
 def test_real_ai_task_retry_input_and_saved_plan_fence(monkeypatch):
-    from server.worker import execute
+    from server.task_execution import execute
     a,user=account();entry=make(a,[('manual',''),('ai','Fasse zusammen.'),('notify','')]);url='/api/code-library/'+entry['id']+'/block-runs'
     run=a.post(url,json=dict(revision=1,input='Nur diese Eingabe',idempotency_key=uuid4().hex)).json()
     def step(action='next'):
@@ -47,7 +47,7 @@ def test_real_ai_task_retry_input_and_saved_plan_fence(monkeypatch):
     with connection() as db:
         db.execute("UPDATE storage_targets SET reserve_bytes=0,reserve_percent=0 WHERE id='local-data'")
         t=db.execute('SELECT * FROM tasks WHERE id=%s',(task,)).fetchone();assert t['kind']=='text_transform' and not t['tools_enabled'] and not t['context_ids'] and not t['attachments']
-    monkeypatch.setattr('server.worker.respond',lambda *args:'Zusammengefasst')
+    monkeypatch.setattr('server.task_execution.respond',lambda *args:'Zusammengefasst')
     monkeypatch.setattr('server.memory_retrieval.notes',lambda *args,**kw:(_ for _ in ()).throw(AssertionError('implicit notes')))
     execute(task);step('resume');step();assert run['value']['text']=='Zusammengefasst';step();assert run['state']=='completed'
     run=a.post(url,json=dict(revision=1,idempotency_key=uuid4().hex)).json()

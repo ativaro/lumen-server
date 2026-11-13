@@ -26,7 +26,7 @@ def note(owner):
 def test_saved_tool_runs_normal_note_tool_and_readback_once_after_ui_expiry(monkeypatch):
     # This fixture scripts worker.respond; keep its test on that worker loop.
     monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")
-    from server.worker import execute
+    from server.task_execution import execute
     from test_desktop_app_scopes import app_client
     owner,user,device,native,code,actor=environment(('code','tasks','memory','notes'))
     item=tool(code);source=note(owner);key=str(uuid4())
@@ -42,7 +42,7 @@ def test_saved_tool_runs_normal_note_tool_and_readback_once_after_ui_expiry(monk
         contexts.append(context)
         assert job['tools_enabled'] and job['_service_schema']['anyOf']
         return json.dumps(next(decisions))
-    monkeypatch.setattr('server.worker.respond',respond)
+    monkeypatch.setattr('server.task_execution.respond',respond)
     execute(UUID(task['id']));execute(UUID(task['id']))
     fresh=app_client(native,user,device,'code');result=fresh.get('/api/tasks/'+task['id'])
     assert result.status_code==200 and result.json()['state']=='completed',result.text
@@ -77,20 +77,20 @@ def test_saved_tool_revision_and_kind_are_not_a_generic_coding_or_app_executor()
 
 @pytest.mark.parametrize('field,value',[('prompt','Changed contract'),('tool_device_id',None),('tools_enabled',False)])
 def test_tampered_tool_task_never_reaches_model_or_catalogue_fallback(monkeypatch,field,value):
-    from server.worker import execute
+    from server.task_execution import execute
     owner,user,device,native,code,actor=environment()
     item=tool(code);response=run(code,item)
     assert response.status_code==200,response.text
     task=response.json()
     with connection(user['id']) as db:
         db.execute(sql.SQL('UPDATE tasks SET {}=%s WHERE id=%s').format(sql.Identifier(field)),(value,task['id']))
-    monkeypatch.setattr('server.worker.respond',lambda *args:pytest.fail('No model for changed tool contract'))
+    monkeypatch.setattr('server.task_execution.respond',lambda *args:pytest.fail('No model for changed tool contract'))
     execute(UUID(task['id']))
     assert code.get('/api/tasks/'+task['id']).status_code==403
 
 
 def test_revoked_regranted_device_and_changed_tool_do_not_revive_queued_work(monkeypatch):
-    from server.worker import execute
+    from server.task_execution import execute
     for mutation in ('device','entry'):
         owner,user,device,native,code,actor=environment()
         item=tool(code);response=run(code,item)
@@ -102,7 +102,7 @@ def test_revoked_regranted_device_and_changed_tool_do_not_revive_queued_work(mon
             assert owner.put(path,json={'areas':['code','tasks','notes'],'revision':removed['revision']}).status_code==200
         else:
             with connection(user['id']) as db:db.execute('UPDATE code_library SET revision=revision+1 WHERE id=%s',(item['id'],))
-        monkeypatch.setattr('server.worker.respond',lambda *args:pytest.fail('No model after original authority changed'))
+        monkeypatch.setattr('server.task_execution.respond',lambda *args:pytest.fail('No model after original authority changed'))
         execute(UUID(task['id']))
         with connection(user['id']) as db:
             current=db.execute('SELECT state,result FROM tasks WHERE id=%s',(task['id'],)).fetchone()
@@ -111,7 +111,7 @@ def test_revoked_regranted_device_and_changed_tool_do_not_revive_queued_work(mon
 
 def test_normal_tool_reads_remain_live_even_when_worker_has_a_code_binding(monkeypatch):
     monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')
-    from server.worker import execute
+    from server.task_execution import execute
     owner,user,device,native,code,actor=environment(('code','tasks','memory','notes'))
     item=tool(code);source=note(owner);response=run(code,item)
     assert response.status_code==200,response.text
@@ -122,7 +122,7 @@ def test_normal_tool_reads_remain_live_even_when_worker_has_a_code_binding(monke
         if len(count)==2:
             with connection(user['id']) as db:db.execute('UPDATE documents SET ai_allowed=false WHERE id=%s',(source['id'],))
         return json.dumps(next(decisions))
-    monkeypatch.setattr('server.worker.respond',respond)
+    monkeypatch.setattr('server.task_execution.respond',respond)
     execute(UUID(task['id']))
     with connection(user['id']) as db:
         current=db.execute('SELECT state,result FROM tasks WHERE id=%s',(task['id'],)).fetchone()
@@ -133,7 +133,7 @@ def test_real_notification_write_and_derived_automation_keep_original_authority(
     # Native OpenCode transport has separate tests; never call a live provider here.
     monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")
     from datetime import datetime,timedelta,timezone
-    from server.worker import execute
+    from server.task_execution import execute
     from server.code_app_access import REVISION
     from test_desktop_code_delegation import stored
     from test_code_block_v3 import plan,node
@@ -144,7 +144,7 @@ def test_real_notification_write_and_derived_automation_keep_original_authority(
     decisions=iter([{'action':'tool','tool':'lumen_notification_remind','arguments':{'title':'Lumen echtes Werkzeug','due':due}},
                     {'action':'tool','tool':'lumen_code_start','arguments':{'entry_id':str(automation['id']),'revision':automation['revision'],'testing':True}},
                     {'action':'answer','text':'Lumen echte Werkzeuge ausgeführt'}])
-    monkeypatch.setattr('server.worker.respond',lambda *args:json.dumps(next(decisions)))
+    monkeypatch.setattr('server.task_execution.respond',lambda *args:json.dumps(next(decisions)))
     execute(UUID(response.json()['id']))
     with connection(user['id']) as db:
         result=db.execute('SELECT state,result,error FROM tasks WHERE id=%s',(response.json()['id'],)).fetchone()
@@ -179,7 +179,7 @@ def test_actual_invocation_holds_original_device_and_tool_revision_until_boundar
 
 
 def test_tool_origin_cannot_be_adopted_from_old_native_task_or_lost_when_entry_is_removed(monkeypatch):
-    from server.worker import execute
+    from server.task_execution import execute
     from psycopg.errors import InsufficientPrivilege
     owner,user,device,native,code,actor=environment()
     item=tool(code)
@@ -197,7 +197,7 @@ def test_tool_origin_cannot_be_adopted_from_old_native_task_or_lost_when_entry_i
                        (native_task['id'],device['id'],revision,item['id'],item['revision']))
     response=run(code,item);assert response.status_code==200,response.text
     with connection() as db:db.execute('DELETE FROM code_library WHERE id=%s',(item['id'],))
-    monkeypatch.setattr('server.worker.respond',lambda *args:pytest.fail('Deleted entry must retain invalid private origin'))
+    monkeypatch.setattr('server.task_execution.respond',lambda *args:pytest.fail('Deleted entry must retain invalid private origin'))
     execute(UUID(response.json()['id']))
     with connection(user['id']) as db:
         task=db.execute('SELECT state,result FROM tasks WHERE id=%s',(response.json()['id'],)).fetchone()

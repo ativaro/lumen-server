@@ -127,13 +127,13 @@ def test_conversation_feedback_reuses_current_finding_state_and_rejects_stale_cl
     from datetime import datetime, timedelta, timezone
     import pytest
     from fastapi import HTTPException
-    from server import assistant_tools, worker
+    from server import assistant_tools, task_execution
     from test_native_tools import running
     from test_observation_preparation import prepared_watch
     from test_project_watch import due, output
     client, user, _, _, note, routine = prepared_watch(monkeypatch, tmp_path)
-    monkeypatch.setattr(worker, 'respond', lambda *args: json.dumps(dict(action='answer', evaluation=json.loads(output(note)))))
-    worker.execute(due(routine)[0]['id'])
+    monkeypatch.setattr(task_execution, 'respond', lambda *args: json.dumps(dict(action='answer', evaluation=json.loads(output(note)))))
+    task_execution.execute(due(routine)[0]['id'])
     notice = client.get('/api/notifications/feed?view=proactive').json()['items'][0]
     chat = running(client, user)
     def change(revision, **fields):

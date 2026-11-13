@@ -174,8 +174,7 @@ def test_native_control_keeps_inbox_analysis_contract(rust_server, monkeypatch, 
 def test_native_cancel_prevents_late_model_publication(rust_server, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
-    from server.worker import execute
-
+    from server.task_execution import execute
     owner, user = account()
     job = create(owner)
     entered, release = Event(), Event()
@@ -186,7 +185,7 @@ def test_native_cancel_prevents_late_model_publication(rust_server, monkeypatch)
         return '{"action":"answer","text":"Must never be published"}'
 
     monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")
-    monkeypatch.setattr("server.worker.respond", delayed)
+    monkeypatch.setattr("server.task_execution.respond", delayed)
     with ThreadPoolExecutor(max_workers=1) as pool:
         running = pool.submit(execute, UUID(job["id"]))
         try:

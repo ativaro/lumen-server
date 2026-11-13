@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 
-from server import assistant_tools, mcp, rust_tools, worker
+from server import assistant_tools, mcp, rust_tools, task_execution
 from server.db import connection
 from server.devices import token_user
 from test_auth import account
@@ -83,8 +83,8 @@ def test_observation_prepares_one_pending_draft(drive_tools, monkeypatch, tmp_pa
     client, _, _, _, _, _, task, args = watched(monkeypatch, tmp_path, imap_server, rust_server)
     choices = iter([dict(action='tool',tool='lumen_inbox_draft',arguments=args),
                     dict(action='answer',evaluation=dict(summary='Vorbereitet',findings=[]))])
-    monkeypatch.setattr(worker, 'respond', lambda *a: json.dumps(next(choices)))
-    worker.execute(task['id'])
+    monkeypatch.setattr(task_execution, 'respond', lambda *a: json.dumps(next(choices)))
+    task_execution.execute(task['id'])
     calls = client.get(f"/api/tasks/{task['id']}/tools").json()
     assert calls[0]['state'] == 'completed', json.dumps(calls)
     drafts = client.get('/api/inbox/drafts').json()
@@ -110,8 +110,8 @@ def test_observed_draft_rejects_changes_after_model_context(drive_tools, monkeyp
                     project_revision=root['revision'],enabled=False,source_ids=routine['source_ids'])).raise_for_status()
         return original(name, proof, mode=mode)
     monkeypatch.setattr(rust_tools, '_run', run)
-    monkeypatch.setattr(worker, 'respond', lambda *a: json.dumps(dict(action='tool',tool='lumen_inbox_draft',arguments=args)))
-    worker.execute(task['id'])
+    monkeypatch.setattr(task_execution, 'respond', lambda *a: json.dumps(dict(action='tool',tool='lumen_inbox_draft',arguments=args)))
+    task_execution.execute(task['id'])
     assert changed and client.get('/api/inbox/drafts').json() == []
 
 

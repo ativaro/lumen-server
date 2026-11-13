@@ -7,7 +7,7 @@ import pytest
 from server import automation_policy as policy
 import automation_policy_oracle as oracle
 from server.db import connection
-from server.worker import execute
+from server.task_execution import execute
 from test_auth import account
 from test_project_watch import setup_watch, due
 
@@ -15,7 +15,7 @@ pytestmark=pytest.mark.usefixtures('isolated_database')
 
 
 def test_shared_model_budget_reserves_due_work_and_leaves_plain_jobs_running():
-    from server.routines import tick
+    from native_worker import routine_tick as tick
     client,user,_,_,_,watch=setup_watch()
     other,_=account()
     settings=client.put('/api/automation-budget',json={'daily_limit':8,'revision':0})
@@ -60,7 +60,7 @@ def test_shared_model_budget_reserves_due_work_and_leaves_plain_jobs_running():
 def test_same_short_term_review_pauses_only_the_stuck_topic(monkeypatch):
     client,_,_,_,_,watch=setup_watch()
     answer=json.dumps(dict(summary='No further action.',findings=[]))
-    monkeypatch.setattr('server.worker.respond',lambda *a:answer)
+    monkeypatch.setattr('server.task_execution.respond',lambda *a:answer)
     execute(due(watch)[0]['id'])
     for i in range(3):
         with connection() as db:
@@ -77,7 +77,7 @@ def test_same_short_term_review_pauses_only_the_stuck_topic(monkeypatch):
 
 def test_causal_feedback_survives_events_and_pauses_one_routine():
     from server.content import event, personal_owner
-    from server.routines import tick
+    from native_worker import routine_tick as tick
     client,user=account()
     def routine(name):
         row=client.post('/api/routines',json=dict(name=name,kind='summary',trigger='document.changed',quiet_start=0,quiet_end=0)).json()
@@ -138,7 +138,7 @@ def test_code_waits_at_model_step_then_continues_once(monkeypatch):
     from test_code_runtime_v3 import entry,start,advance
     from test_code_triggers_v3 import enable, clock_source, due as trigger_due
     client,user=account()
-    monkeypatch.setattr('server.worker.respond', lambda *args,**kw:'{"text":"Checked"}')
+    monkeypatch.setattr('server.task_execution.respond', lambda *args,**kw:'{"text":"Checked"}')
     item=entry(client,plan(clock_source(),node('save_note','Before KI'),node('ai','First'),node('ai','Second'),node('save_note','After KI')))
     url,trial,_=start(client,item,True)
     for i in range(15):

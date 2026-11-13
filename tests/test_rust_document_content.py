@@ -11,6 +11,7 @@ from test_rust_document_read import reader as reader, ready as ready, environmen
 from test_reader_office import documents
 from test_resource_text import pdf
 from server.db import connection
+import native_worker
 from server.files import immutable_file
 from photo_fixtures import private_owner
 
@@ -109,7 +110,7 @@ def test_native_pure_cache_never_grants_access_or_ignores_changed_source(cached_
 
 
 def test_native_prepared_section_needs_no_parser_and_remains_source_bound(cached_reader):
-    from server.document_index import prepare
+    from native_worker import document_prepare as prepare
     rust, owner, worker = cached_reader
     row = stored(owner, 'Prepared.txt', b'Actual durable prepared source', 'text/plain')
     prepare(row['id'])
@@ -123,7 +124,7 @@ def test_native_prepared_section_needs_no_parser_and_remains_source_bound(cached
 
 
 def test_native_prepared_content_is_not_reused_after_a_format_change(cached_reader):
-    from server.document_index import prepare
+    from native_worker import document_prepare as prepare
     rust, owner, _ = cached_reader
     row = stored(owner, 'Interpretation.txt', b'Actual plain text, not a PDF', 'text/plain')
     prepare(row['id'])
@@ -136,7 +137,7 @@ def test_native_prepared_content_is_not_reused_after_a_format_change(cached_read
 
 @pytest.mark.parametrize('change', ['format', 'reader'])
 def test_search_never_returns_an_unqualified_preparation(cached_reader, change):
-    from server.document_index import prepare
+    from native_worker import document_prepare as prepare
     rust, owner, _ = cached_reader
     row = stored(owner, 'Neutral.txt', b'UNIQUE_PREPARED_PASSAGE', 'text/plain')
     prepare(row['id'])
@@ -153,13 +154,13 @@ def test_search_never_returns_an_unqualified_preparation(cached_reader, change):
 
 
 def test_unchanged_format_rename_keeps_prepared_content(cached_reader, monkeypatch):
-    from server import document_index as index, context
+    from server import context
     rust, owner, worker = cached_reader
     row = stored(owner, 'Before.txt', b'Actual preserved preparation', 'text/plain')
-    index.prepare(row['id'])
+    native_worker.document_prepare(row['id'])
     assert owner.patch('/api/files/'+str(row['id']), json={'revision': row['revision'], 'name': 'After.txt'}).status_code == 200
     monkeypatch.setattr(context, 'file_portion', lambda *a, **kw: pytest.fail('Harmless rename reparsed'))
-    index.prepare(row['id'])
+    native_worker.document_prepare(row['id'])
     worker.unlink()
     result = rust.get(path(row), headers=auth(owner), params={'revision': 1})
     assert result.status_code == 200 and result.json()['text'] == 'Actual preserved preparation', result.text

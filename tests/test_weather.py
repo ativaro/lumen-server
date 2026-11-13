@@ -11,7 +11,7 @@ from test_auth import account
 @pytest.fixture(autouse=True)
 def scripted_worker(monkeypatch):
     monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')
-from server import assistant_tools, weather, worker
+from server import assistant_tools, weather, task_execution
 
 
 PLACE = dict(
@@ -136,8 +136,8 @@ def test_weather_unavailable_is_a_failed_receipt(monkeypatch, tmp_path):
         assert '"state": "failed"' in context and "Wetterdienst nicht verfügbar" in context
         return json.dumps(dict(action="answer", text="Aktuelle Wetterdaten sind derzeit nicht verfügbar."))
 
-    monkeypatch.setattr(worker, "respond", respond)
-    worker.execute(task["id"])
+    monkeypatch.setattr(task_execution, "respond", respond)
+    task_execution.execute(task["id"])
     receipts = client.get("/api/tasks/" + task["id"] + "/tools").json()
     assert len(receipts) == 1 and receipts[0]["state"] == "failed"
     assert client.get("/api/tasks/" + task["id"]).json()["state"] == "completed"
@@ -187,8 +187,8 @@ def test_worker_weather_receipts_and_source_reach_answer(monkeypatch, tmp_path):
         contexts.append(context)
         return json.dumps(next(decisions))
 
-    monkeypatch.setattr(worker, "respond", respond)
-    worker.execute(task["id"])
+    monkeypatch.setattr(task_execution, "respond", respond)
+    task_execution.execute(task["id"])
     result = client.get("/api/tasks/" + task["id"]).json()
     assert result["state"] == "completed", result
     calls = client.get("/api/tasks/" + task["id"] + "/tools").json()

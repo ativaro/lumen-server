@@ -5,6 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 from server.app import app
 from server.db import connection
+import native_worker
 from test_auth import account
 from test_memory_learner import submit
 
@@ -55,15 +56,16 @@ def test_intake_consent_idempotency_bounds_and_account_isolation(paired):
 
 
 def test_durable_queue_calls_only_private_learner_then_shared_recall(paired,monkeypatch):
-    from server import worker
+    from server import task_execution as worker
     owner,user,device,client=paired
     settings=enable(owner,automatic=True)
     body=event(settings,previous_answer=dict(id='synthetic-answer',answer='An earlier authorized answer.'))
     response=client.post('/bridge/memory-learning',json=body);response.raise_for_status()
     task_id=response.json()['task_id']
     with connection() as db:
-        db.execute(worker.queue.schema_manager.get_schema())
-        for _ in range(2):worker._enqueue(db,dict(task_id=task_id,generation=1))
+        native_worker.apply_schema(db)
+    for _ in range(2):native_worker.dispatch()
+    with connection() as db:
         jobs=db.execute('SELECT task_name,args,lock FROM procrastinate_jobs').fetchall()
         assert len(jobs)==1 and jobs[0]['task_name']=='lumen.memory.learn'
         task=db.execute('SELECT * FROM tasks WHERE id=%s',(task_id,)).fetchone()
@@ -90,7 +92,7 @@ def test_durable_queue_calls_only_private_learner_then_shared_recall(paired,monk
 
 @pytest.mark.parametrize('change',['consent','capabilities','revoked'])
 def test_waiting_or_running_event_cannot_outlive_authority(paired,monkeypatch,change):
-    from server import worker
+    from server import task_execution as worker
     owner,user,device,client=paired
     settings=enable(owner,automatic=True)
     receipts=[client.post('/bridge/memory-learning',json=event(settings)).json() for _ in range(2)]

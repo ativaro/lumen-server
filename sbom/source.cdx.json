@@ -36,7 +36,7 @@
       },
       {
         "name": "lumen:requirements-sha256",
-        "value": "0538828023e311c7be087401add5f78e2c7560cc25bfb2b13e5455ce65690ab3"
+        "value": "c8d779afbddcd630e03058b343ed28b43e3dc641eab491ec8528bb70939ffe87"
       }
     ]
   },
@@ -5153,20 +5153,6 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:pypi/asgiref@3.12.1",
-      "name": "asgiref",
-      "version": "3.12.1",
-      "purl": "pkg:pypi/asgiref@3.12.1",
-      "licenses": [
-        {
-          "license": {
-            "name": "BSD License"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
       "bom-ref": "pkg:pypi/attrs@26.1.0",
       "name": "attrs",
       "version": "26.1.0",
@@ -5581,34 +5567,6 @@
         {
           "license": {
             "name": "Apache-2.0"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/packaging@26.3",
-      "name": "packaging",
-      "version": "26.3",
-      "purl": "pkg:pypi/packaging@26.3",
-      "licenses": [
-        {
-          "license": {
-            "name": "Apache-2.0 OR BSD-2-Clause"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/procrastinate@3.10.0",
-      "name": "procrastinate",
-      "version": "3.10.0",
-      "purl": "pkg:pypi/procrastinate@3.10.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "MIT License"
           }
         }
       ]
@@ -7734,7 +7692,6 @@
         "pkg:pypi/anyio@4.15.1",
         "pkg:pypi/argon2-cffi@25.1.0",
         "pkg:pypi/argon2-cffi-bindings@26.1.0",
-        "pkg:pypi/asgiref@3.12.1",
         "pkg:pypi/attrs@26.1.0",
         "pkg:pypi/boto3@1.43.108",
         "pkg:pypi/botocore@1.43.108",
@@ -7765,8 +7722,6 @@
         "pkg:pypi/opentelemetry-api@1.45.1",
         "pkg:pypi/opentelemetry-sdk@1.45.1",
         "pkg:pypi/opentelemetry-semantic-conventions@0.66b1",
-        "pkg:pypi/packaging@26.3",
-        "pkg:pypi/procrastinate@3.10.0",
         "pkg:pypi/psycopg@3.3.6",
         "pkg:pypi/psycopg-binary@3.3.6",
         "pkg:pypi/psycopg-pool@3.3.3",

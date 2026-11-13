@@ -2,7 +2,6 @@
 
 
 from fastapi import HTTPException
-from procrastinate.exceptions import AlreadyEnqueued
 from .db import connection
 from .inbox_drafts import dispatch
 
@@ -38,26 +37,3 @@ def process():
                         )
             except HTTPException:
                 pass
-
-
-def enqueue(db, app):
-    if not db.execute("SELECT to_regclass('procrastinate_jobs') found").fetchone()["found"]:
-        return
-    due = db.execute("""SELECT EXISTS(SELECT 1 FROM mail_drafts WHERE state IN ('scheduled','queued') AND scheduled_at<=now())
-        OR EXISTS(SELECT 1 FROM inbox_preferences WHERE (processed_at IS NULL OR processed_at<now()-interval '1 minute')
-          AND (coalesce((payload->>'notify_mail')::boolean,false) OR coalesce((payload->>'notify_calendar')::boolean,false)
-          OR coalesce((payload->>'notify_followup')::boolean,false) OR coalesce((payload->>'auto_analyze')::boolean,false))) AS due""").fetchone()[
-        "due"
-    ]
-    if not due:
-        return
-    if db.execute("""SELECT 1 FROM procrastinate_jobs WHERE task_name='lumen.inbox.process'
-                     AND status IN ('todo','doing')""").fetchone():
-        return
-    try:
-        with db.transaction():
-            app.configure_task(
-                "lumen.inbox.process", connection=db, queue="inbox", queueing_lock="lumen-inbox-process"
-            ).defer()
-    except AlreadyEnqueued:
-        pass

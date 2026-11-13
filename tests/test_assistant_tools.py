@@ -58,8 +58,7 @@ def test_unavailable_files_are_rejected_and_tool_schemas_are_bounded():
 
 def test_worker_reads_real_note_then_creates_reviewable_memory(monkeypatch, tmp_path):
     import json
-    from server import worker
-
+    from server import task_execution
     monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")  # Exercise the structured decision route.
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
@@ -96,8 +95,8 @@ def test_worker_reads_real_note_then_creates_reviewable_memory(monkeypatch, tmp_
         assert t["_service_schema"]["anyOf"]
         return json.dumps(next(decisions))
 
-    monkeypatch.setattr(worker, "respond", respond)
-    worker.execute(task["id"])
+    monkeypatch.setattr(task_execution, "respond", respond)
+    task_execution.execute(task["id"])
     result = client.get("/api/tasks/" + task["id"]).json()
     assert result["state"] == "completed", result
     assert "Take the train" in contexts[-1]
@@ -112,13 +111,13 @@ def test_worker_reads_real_note_then_creates_reviewable_memory(monkeypatch, tmp_
     other, _ = account()
     assert other.get("/api/tasks/" + task["id"] + "/tools").status_code == 404
     # Duplicate worker delivery must not produce another proposal.
-    worker.execute(task["id"])
+    task_execution.execute(task["id"])
     assert len(client.get("/api/tasks/" + task["id"] + "/proposals").json()) == 1
 
 
 def test_revoked_device_right_and_note_consent_stop_tools(monkeypatch, tmp_path):
     import json
-    from server import worker
+    from server import task_execution
     from server.db import connection
 
     monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")  # Exercise the structured decision route.
@@ -161,8 +160,8 @@ def test_revoked_device_right_and_note_consent_stop_tools(monkeypatch, tmp_path)
         return result
 
     monkeypatch.setattr(tools, "execute", revoke_after)
-    monkeypatch.setattr(worker, "respond", respond)
-    worker.execute(job["id"])
+    monkeypatch.setattr(task_execution, "respond", respond)
+    task_execution.execute(job["id"])
     assert client.get("/api/tasks/" + job["id"]).json()["state"] == "failed"
     assert count == 1
 
@@ -193,7 +192,7 @@ def test_drafts_are_paused_and_private_tools_do_not_enter_shared_projects():
 
 def test_duplicate_mutation_and_uncertain_receipt_are_not_replayed(monkeypatch, tmp_path):
     import json
-    from server import worker
+    from server import task_execution
     from server.db import connection
 
     monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")  # Exercise the structured decision route.
@@ -212,8 +211,8 @@ def test_duplicate_mutation_and_uncertain_receipt_are_not_replayed(monkeypatch, 
         tool="lumen_memory_propose",
         arguments={"title": "Preference", "body": "One proposal only"},
     )
-    monkeypatch.setattr(worker, "respond", lambda *args: json.dumps(decision))
-    worker.execute(job["id"])
+    monkeypatch.setattr(task_execution, "respond", lambda *args: json.dumps(decision))
+    task_execution.execute(job["id"])
     assert client.get("/api/tasks/" + job["id"]).json()["state"] == "failed"
     assert len(client.get("/api/tasks/" + job["id"] + "/proposals").json()) == 1
     with connection() as db:
@@ -272,7 +271,7 @@ def test_desktop_mcp_and_server_tools_read_same_note_and_project():
 
 def test_followup_rechecks_tool_sources_before_model(monkeypatch, tmp_path):
     import json
-    from server import worker
+    from server import task_execution
     from server.db import connection
 
     monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")  # Exercise the structured decision route.
@@ -299,8 +298,8 @@ def test_followup_rechecks_tool_sources_before_model(monkeypatch, tmp_path):
             dict(action="answer", text="Private value"),
         ]
     )
-    monkeypatch.setattr(worker, "respond", lambda *args: json.dumps(next(decisions)))
-    worker.execute(first["id"])
+    monkeypatch.setattr(task_execution, "respond", lambda *args: json.dumps(next(decisions)))
+    task_execution.execute(first["id"])
     assert client.get("/api/tasks/" + first["id"]).json()["state"] == "completed"
     followup = client.post(
         "/api/tasks",
@@ -313,8 +312,8 @@ def test_followup_rechecks_tool_sources_before_model(monkeypatch, tmp_path):
     with connection() as db:
         db.execute("UPDATE documents SET ai_allowed=false WHERE id=%s", (note["id"],))
     reached = []
-    monkeypatch.setattr(worker, "respond", lambda *args: reached.append(True))
-    worker.execute(followup["id"])
+    monkeypatch.setattr(task_execution, "respond", lambda *args: reached.append(True))
+    task_execution.execute(followup["id"])
     assert client.get("/api/tasks/" + followup["id"]).json()["state"] == "failed"
     assert not reached
 

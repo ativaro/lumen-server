@@ -129,9 +129,10 @@ services:
       code-runtime: {condition: service_healthy}
       native-backend: {condition: service_healthy}
     mem_limit: ${LUMEN_WORKER_MEMORY:-2g}
-    command: [python, -c, "import asyncio; from server.worker import main; asyncio.run(main())"]
+    # worker: native clock and queue owner; model-task bodies run in its supervised Python child.
+    command: [/usr/local/bin/lumen-backend, worker]
     healthcheck:
-      test: [CMD, python, -c, "from server.db import connection; db=connection(); c=db.__enter__(); r=c.execute(\"SELECT seen>now()-interval '45 seconds' AS ok FROM service_health WHERE name='worker'\").fetchone(); assert r and r['ok']"]
+      test: [CMD, /usr/local/bin/lumen-backend, worker, --health]
       interval: 10s
       timeout: 6s
       retries: 12

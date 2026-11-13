@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 
-from server import assistant_tools as tools, jobs, native_tools, worker
+from server import assistant_tools as tools, jobs, native_tools, task_execution
 from server.db import connection
 from test_auth import account
 
@@ -59,14 +59,14 @@ def test_updated_source_excludes_old_claims_and_preserves_boundary_beyond_ten_tu
     client, _ = account()
     source = note(client)
     first = send(client, attachments=[ref(source)])
-    worker.execute(first['id'])
+    task_execution.execute(first['id'])
     updated = update(client, source)
     current = send(client, first['id'], attachments=[ref(updated, 2)])
-    worker.execute(current['id'])
+    task_execution.execute(current['id'])
     assert client.get('/api/tasks/'+current['id']).json()['state'] == 'completed'
     for _ in range(11):
         current = send(client, current['id'])
-        worker.execute(current['id'])
+        task_execution.execute(current['id'])
         assert client.get('/api/tasks/'+current['id']).json()['state'] == 'completed'
     assert all(OLD not in context and 'Source context refreshed' in context for context in model[1:])
     assert 'ask the user' in model[-1]
@@ -84,13 +84,13 @@ def test_refresh_does_not_bypass_another_revoked_explicit_source(isolated_databa
     client, _ = account()
     source, other = note(client), note(client, 'OTHER_REVOKED_CONTENT')
     first = send(client, attachments=[ref(source), ref(other)])
-    worker.execute(first['id'])
+    task_execution.execute(first['id'])
     updated = update(client, source)
     result = client.patch('/api/documents/'+other['id'], json=dict(revision=1,
         title=other['title'], body=other['body'], ai_allowed=False))
     assert result.status_code == 200, result.text
     current = send(client, first['id'], attachments=[ref(updated, 2)])
-    worker.execute(current['id'])
+    task_execution.execute(current['id'])
     assert client.get('/api/tasks/'+current['id']).json()['state'] == 'failed'
     assert len(model) == 1
 
@@ -99,14 +99,14 @@ def test_unversioned_source_reselection_uses_current_revision_and_keeps_new_sect
     client, _ = account()
     source = note(client)
     first = send(client, context_ids=[source['id']])
-    worker.execute(first['id'])
+    task_execution.execute(first['id'])
     update(client, source)
     current = send(client, first['id'], context_ids=[source['id']])
-    worker.execute(current['id'])
+    task_execution.execute(current['id'])
     assert client.get('/api/tasks/'+current['id']).json()['state'] == 'completed'
     assert CURRENT in model[-1] and OLD not in model[-1]
     following = send(client, current['id'])
-    worker.execute(following['id'])
+    task_execution.execute(following['id'])
     assert client.get('/api/tasks/'+following['id']).json()['state'] == 'completed'
     assert CURRENT in model[-1] and OLD not in model[-1] and 'Source context refreshed' in model[-1]
 
@@ -124,7 +124,7 @@ def test_refresh_after_a_tool_read_keeps_its_old_receipt_unreadable(isolated_dat
         db.execute("UPDATE tasks SET state='completed',result=%s WHERE id=%s", (OLD, first['id']))
     updated = update(client, source)
     current = send(client, first['id'], attachments=[ref(updated, 2)])
-    worker.execute(current['id'])
+    task_execution.execute(current['id'])
     assert client.get('/api/tasks/'+current['id']).json()['state'] == 'completed'
     assert OLD not in model[-1]
     with connection() as db:
@@ -152,10 +152,10 @@ def test_selected_project_refresh_checks_current_inventory_and_preserves_other_s
                                                for item in (ref(source), ref(other))])
     assert response.status_code == 200, response.text
     first = response.json()['task']
-    worker.execute(first['id'])
+    task_execution.execute(first['id'])
     updated = update(client, source)
     current = send(client, first['id'], attachments=[ref(updated, 2)])
-    worker.execute(current['id'])
+    task_execution.execute(current['id'])
     saved = client.get('/api/tasks/'+current['id']).json()
     assert saved['state'] == 'completed' and saved['conversation_id'] == first['conversation_id']
     with connection() as db:
@@ -182,17 +182,17 @@ def test_rerun_snapshot_and_checkpoint_cannot_restore_pre_refresh_content(isolat
     client, _ = account()
     source = note(client)
     first = send(client, attachments=[ref(source)])
-    worker.execute(first['id'])
+    task_execution.execute(first['id'])
     updated = update(client, source)
     current = send(client, first['id'], attachments=[ref(updated, 2)])
     with connection() as db:
         db.execute('UPDATE tasks SET checkpoint=%s WHERE id=%s', (OLD, current['id']))
-    worker.execute(current['id'])
+    task_execution.execute(current['id'])
     saved = client.get('/api/tasks/'+current['id']).json()
     repeated = client.post('/api/tasks/'+current['id']+'/rerun', json=dict(revision=saved['revision'], request_id=str(uuid4())))
     assert repeated.status_code == 200, repeated.text
     rerun = repeated.json()
-    worker.execute(rerun['id'])
+    task_execution.execute(rerun['id'])
     assert client.get('/api/tasks/'+rerun['id']).json()['state'] == 'completed'
     assert OLD not in model[-1] and 'Source context refreshed' in model[-1]
     retained = raw(rerun['id'])
@@ -240,7 +240,7 @@ def test_rerun_revalidates_stored_reader_provenance_in_its_original_conversation
     client, _ = account()
     source = note(client)
     first = send(client, attachments=[ref(source)])
-    worker.execute(first['id'])
+    task_execution.execute(first['id'])
     child = send(client, first['id'])
     with connection() as db:
         db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '60 seconds' WHERE id=%s", (child['id'],))
@@ -254,7 +254,7 @@ def test_rerun_revalidates_stored_reader_provenance_in_its_original_conversation
     assert repeated.status_code == 200, repeated.text
     repeated = repeated.json()
     assert repeated['conversation_id'] != first['conversation_id']
-    worker.execute(repeated['id'])
+    task_execution.execute(repeated['id'])
     assert client.get('/api/tasks/'+repeated['id']).json()['state'] == 'completed'
     assert len(model) == 2 and OLD in model[-1]
     with pytest.raises(HTTPException) as denied:
@@ -264,6 +264,6 @@ def test_rerun_revalidates_stored_reader_provenance_in_its_original_conversation
         title=source['title'], body=source['body'], ai_allowed=False))
     assert revoked.status_code == 200, revoked.text
     following = send(client, repeated['id'])
-    worker.execute(following['id'])
+    task_execution.execute(following['id'])
     assert client.get('/api/tasks/'+following['id']).json()['state'] == 'failed'
     assert len(model) == 2

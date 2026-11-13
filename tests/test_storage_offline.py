@@ -5,7 +5,7 @@ from uuid import uuid4
 import pytest
 
 from server.db import connection
-from server.worker import execute
+from server.task_execution import execute
 from test_auth import account
 from test_storage import configure
 
@@ -20,7 +20,7 @@ def test_offline_storage_keeps_chat_and_settings_available(
         client.put("/api/storage/classes/" + category, json={"target_id": identity}).raise_for_status()
     root = tmp_path / "nas"
     root.rename(tmp_path / "disconnected")
-    monkeypatch.setattr("server.worker.respond", lambda *args: '{"action":"answer","text":"Ich bin weiterhin erreichbar."}')
+    monkeypatch.setattr("server.task_execution.respond", lambda *args: '{"action":"answer","text":"Ich bin weiterhin erreichbar."}')
     monkeypatch.setattr("server.native_tools.enabled", lambda task: False)
 
     with client:  # Run application startup with the configured disk already absent.
@@ -87,7 +87,7 @@ def test_only_optional_chat_files_tolerate_storage_errors(
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "local"))
     client, user = account()
     monkeypatch.setattr("server.native_tools.enabled", lambda task: False)
-    monkeypatch.setattr("server.worker.respond", lambda *args: '{"action":"answer","text":"Antwort"}')
+    monkeypatch.setattr("server.task_execution.respond", lambda *args: '{"action":"answer","text":"Antwort"}')
 
     def unavailable(*args, **kwargs):
         raise HTTPException(status, "synthetic storage error")

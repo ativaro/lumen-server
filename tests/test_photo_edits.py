@@ -5,7 +5,7 @@ import pytest
 
 from test_auth import account
 from test_photos import png, upload
-from server.worker import execute
+from server.task_execution import execute
 from server.db import connection
 
 

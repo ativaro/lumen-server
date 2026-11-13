@@ -3,13 +3,11 @@ from test_rust_api import rust_server as rust_server
 from datetime import datetime, timezone
 from test_auth import account
 from server.db import connection
-from server.routines import tick
-from server.worker import execute
-
-
+from native_worker import routine_tick as tick
+from server.task_execution import execute
 def test_event_burst_coalesces_and_own_results_do_not_loop(isolated_database, monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
-    monkeypatch.setattr("server.worker.respond", lambda *args: '{"summary":"Keine Änderung","findings":[]}')
+    monkeypatch.setattr("server.task_execution.respond", lambda *args: '{"summary":"Keine Änderung","findings":[]}')
     a, user = account()
     b, other = account()
     routine = a.post(

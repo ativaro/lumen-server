@@ -90,7 +90,7 @@ def test_discover_analyzes_stills_without_video_blocking(monkeypatch, tmp_path):
 def test_video_catalog_playback_ranges_live_pair_and_revocation(monkeypatch, tmp_path, video_first):
     from test_auth import account
     from test_photos import configure, start
-    from server.worker import execute
+    from server.task_execution import execute
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path / 'data'))
     client, user = account()
     stranger, _ = account()

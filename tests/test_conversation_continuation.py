@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
 import pytest
-from server import assistant_tools, native_tools, worker
+from server import assistant_tools, native_tools, task_execution
 from server.db import connection
 from test_auth import account
 
@@ -47,8 +47,8 @@ def test_terminal_parent_keeps_history_scope_idempotency_and_single_child(isolat
     def actual_context(task,context,check,progress):
         check();contexts.append(context);return 'A fresh answer'
     monkeypatch.setattr(native_tools,'run',actual_context)
-    monkeypatch.setattr(worker,'respond',lambda task,context,check,progress:'{"action":"answer","text":"'+actual_context(task,context,check,progress)+'"}')
-    worker.execute(child['id'])
+    monkeypatch.setattr(task_execution,'respond',lambda task,context,check,progress:'{"action":"answer","text":"'+actual_context(task,context,check,progress)+'"}')
+    task_execution.execute(child['id'])
     assert client.get('/api/tasks/'+child['id']).json()['state']=='completed'
     assert len(contexts)==1 and parent['prompt'] in contexts[0] and partial in contexts[0]
     saved=client.get('/api/tasks/'+parent['id']).json()
@@ -92,7 +92,7 @@ def test_three_turns_retain_explicit_sources_without_changing_saved_requests(iso
         response=client.post('/api/tasks',json=body)
         assert response.status_code==200,response.text
         parent=response.json()
-        worker.execute(parent['id'])
+        task_execution.execute(parent['id'])
         assert client.get('/api/tasks/'+parent['id']).json()['state']=='completed'
         assert (note['id'] if mode=='reference' else 'Measured amount 137') in contexts[-1]
         if index:
@@ -108,11 +108,11 @@ def test_prior_unread_reference_is_rechecked_before_followup_model(isolated_data
     monkeypatch.setattr(native_tools,'enabled',lambda task:True)
     monkeypatch.setattr(native_tools,'run',lambda *args:called.append(True) or 'Acknowledged without reading')
     parent=client.post('/api/tasks',json=dict(prompt='Keep this source',attachments=[dict(id=note['id'],kind='note',revision=1,mode='reference')],idempotency_key=str(uuid4()))).json()
-    worker.execute(parent['id'])
+    task_execution.execute(parent['id'])
     assert len(called)==1
     client.patch('/api/documents/'+note['id'],json=dict(revision=1,title=note['title'],body=note['body'],ai_allowed=False)).raise_for_status()
     child=client.post('/api/tasks',json=dict(prompt='Read it now',parent_id=parent['id'],idempotency_key=str(uuid4()))).json()
-    worker.execute(child['id'])
+    task_execution.execute(child['id'])
     assert client.get('/api/tasks/'+child['id']).json()['state']=='failed'
     assert len(called)==1
 
@@ -146,13 +146,13 @@ def test_web_mobile_desktop_followups_share_sources_and_mobile_grants_remain_liv
         response=client.post(path,json=body)
         assert response.status_code==200,response.text
         parent=response.json()
-        worker.execute(parent['id'])
+        task_execution.execute(parent['id'])
         assert owner.get('/api/tasks/'+parent['id']).json()['state']=='completed'
         assert note['id'] in seen[-1]
     grants(owner,phone,['tasks'])
     response=mobile.post('/api/tasks',json=dict(prompt='Use the source again',parent_id=parent['id'],idempotency_key=str(uuid4())))
     assert response.status_code==200,response.text
-    worker.execute(response.json()['id'])
+    task_execution.execute(response.json()['id'])
     assert owner.get('/api/tasks/'+response.json()['id']).json()['state']=='failed'
     assert len(seen)==3
 
@@ -169,15 +169,15 @@ def test_explicit_source_refresh_keeps_conversation_without_rewriting_history(is
     monkeypatch.setattr(native_tools,'run',answer)
     ref=dict(id=note['id'],kind='note',revision=1,mode='reference')
     parent=owner.post('/api/tasks',json=dict(prompt='Keep the reference',attachments=[ref],idempotency_key=str(uuid4()))).json()
-    worker.execute(parent['id'])
+    task_execution.execute(parent['id'])
     owner.patch('/api/documents/'+note['id'],json=dict(revision=1,title=note['title'],body='After',ai_allowed=True)).raise_for_status()
     child=owner.post('/api/tasks',json=dict(prompt='Use this updated reference',parent_id=parent['id'],attachments=[{**ref,'revision':2}],idempotency_key=str(uuid4()))).json()
-    worker.execute(child['id'])
+    task_execution.execute(child['id'])
     saved=owner.get('/api/tasks/'+child['id']).json()
     assert saved['state']=='completed' and saved['conversation_id']==parent['conversation_id']
     assert len(seen)==2 and seen[1][0]['revision']==2
     assert owner.get('/api/tasks/'+parent['id']).json()['attachments'][0]['revision']==1
     followup=owner.post('/api/tasks',json=dict(prompt='Continue with that source',parent_id=child['id'],idempotency_key=str(uuid4()))).json()
-    worker.execute(followup['id'])
+    task_execution.execute(followup['id'])
     assert owner.get('/api/tasks/'+followup['id']).json()['state']=='completed'
     assert len(seen)==3 and seen[2][0]['revision']==2

@@ -1,6 +1,5 @@
 """Server-only resident encoder; private Unix IPC without database credentials."""
 
-from contextlib import contextmanager
 from dataclasses import asdict
 import fcntl
 import hashlib
@@ -12,10 +11,8 @@ import socket
 import sqlite3
 import stat
 import struct
-import subprocess
 import sys
 import tempfile
-import threading
 import time
 from uuid import UUID
 
@@ -292,63 +289,3 @@ def run(home, data):
             path.unlink()
         os.close(descriptor)
         # Keep the lifetime lock open until native model teardown and process exit.
-
-
-@contextmanager
-def resident(home):
-    stop = threading.Event()
-    data = Path(os.getenv("LUMEN_DATA", ".runtime/data")).resolve()
-
-    def supervise():
-        process = None
-        try:
-            while not stop.is_set():
-                if (
-                    (process is None or process.poll() is not None)
-                    and availability(home)
-                    and not status(data).get("loaded")
-                ):
-                    env = {
-                        name: os.environ[name] for name in ("PATH", "LANG", "TMPDIR") if name in os.environ
-                    }
-                    env.update(
-                        PYTHONDONTWRITEBYTECODE="1", TOKENIZERS_PARALLELISM="false", OPENBLAS_NUM_THREADS="1"
-                    )
-                    try:
-                        process = subprocess.Popen(
-                            [
-                                str(home / "env/bin/python"),
-                                str(Path(__file__).resolve()),
-                                str(home),
-                                str(data),
-                            ],
-                            env=env,
-                            start_new_session=True,
-                        )
-                    except OSError:
-                        process = None
-                stop.wait(1)
-        finally:
-            if process is not None and process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=5)
-
-    thread = threading.Thread(target=supervise, name="lumen-memory-model", daemon=True)
-    thread.start()
-    try:
-        yield
-    finally:
-        stop.set()
-        thread.join(timeout=12)
-
-
-if __name__ == "__main__":
-    try:
-        run(Path(sys.argv[1]), Path(sys.argv[2]))
-    except Exception as error:
-        print("Lumen search service unavailable: " + type(error).__name__, file=sys.stderr)
-        raise SystemExit(1)

@@ -62,18 +62,6 @@ def portion(db, row, offset):
     return value["payload"] if value else None
 
 
-def prepare(identity, offset=0):
-    from .rust_tools import _run
-
-    return _run("document_index", dict(operation=dict(kind="prepare", file_id=str(identity), offset=offset)), mode="document-index")
-
-
-def enqueue():
-    from .rust_tools import _run
-
-    return _run("document_index", dict(operation=dict(kind="enqueue")), mode="document-index")
-
-
 def mobile_lock(db, user):
     if user.get("device_kind") == "mobile":
         from .mobile_devices import lock

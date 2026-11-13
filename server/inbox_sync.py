@@ -2,7 +2,6 @@
 
 
 from fastapi import HTTPException
-from procrastinate.exceptions import AlreadyEnqueued
 
 
 
@@ -63,37 +62,3 @@ def public(state, db):
         updated=state["discovered"] if state else None,
         requested=state["requested"] if state else False,
     )
-
-
-
-
-
-
-
-
-def native(operation, account=None):
-    import os
-    from .rust_tools import _run
-    return _run('inbox-sync', dict(parent=os.getpid(), operation=operation, account=str(account) if account else None), mode='inbox-sync')
-
-
-def process():
-    native('process')
-
-
-def enqueue(db, app):
-    due = native('enqueue')
-    if (
-        not due
-        or db.execute(
-            "SELECT 1 FROM procrastinate_jobs WHERE task_name='lumen.inbox.sync' AND status IN ('todo','doing')"
-        ).fetchone()
-    ):
-        return
-    try:
-        with db.transaction():
-            app.configure_task(
-                "lumen.inbox.sync", connection=db, queue="inbox-sync", queueing_lock="lumen-inbox-sync"
-            ).defer()
-    except AlreadyEnqueued:
-        pass

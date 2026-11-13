@@ -7,8 +7,7 @@ from test_inbox import setup
 def test_analysis_uses_existing_worker_and_auto_opt_out_cancels_before_model(
     monkeypatch, tmp_path, isolated_database
 ):
-    from server.worker import execute
-
+    from server.task_execution import execute
     owner, user, cfg = setup(monkeypatch, tmp_path)
     monkeypatch.setattr(
         mail_transport,
@@ -33,7 +32,7 @@ def test_analysis_uses_existing_worker_and_auto_opt_out_cancels_before_model(
         calls.append(task["id"])
         return "A verified synthetic model result"
 
-    monkeypatch.setattr("server.worker.respond", respond)
+    monkeypatch.setattr("server.task_execution.respond", respond)
     path = "/api/inbox/messages/" + source["reference_id"] + "/analyses"
     job = inbox_analysis.create(__import__("uuid").UUID(source["reference_id"]),
                                 inbox_analysis.Analysis(operation_id=uuid4(), purpose="reply"), user)

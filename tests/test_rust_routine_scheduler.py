@@ -29,13 +29,12 @@ def source_runtime(monkeypatch):
 
 @pytest.fixture
 def clock(source_runtime, probe):
-    from server.worker import _dispatch_queue
+    from native_worker import apply_schema
 
     with connection() as db:
-        if not db.execute("SELECT to_regclass('procrastinate_jobs') present").fetchone()["present"]:
-            db.execute(_dispatch_queue.schema_manager.get_schema())
+        apply_schema(db)
 
-    from server.routines import tick
+    from native_worker import routine_tick as tick
 
     return tick
 

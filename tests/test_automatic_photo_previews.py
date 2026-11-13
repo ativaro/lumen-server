@@ -4,16 +4,15 @@ from photo_fixtures import shared_library
 import hashlib
 import json
 import os
-from pathlib import Path
 import subprocess
-import sys
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from uuid import uuid4
 
 import pytest
 
-from server import jobs, worker
+from server import jobs, task_execution
+import native_worker
 from server.db import connection
 from test_auth import account
 from test_photos import png, upload
@@ -24,11 +23,12 @@ def private_database(isolated_database, monkeypatch, tmp_path):
     from test_rust_access import rust_test_database_url
     monkeypatch.setenv("LUMEN_DATABASE_URL", rust_test_database_url())
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
-    monkeypatch.setattr("server.photo_analysis.ready", lambda: False)
+    # The native clock reads runtime readiness from the configured files: no analysis runtime here.
+    monkeypatch.setenv("LUMEN_PHOTO_AI_PYTHON", str(tmp_path / "no-photo-ai-python"))
 
 
 def tick():
-    from server.photo_previews import tick
+    from native_worker import photo_tick as tick
     tick()
 
 
@@ -51,7 +51,7 @@ def test_library_prepares_existing_and_new_images_without_open_gallery(monkeypat
     queued = attempts()
     assert len(queued) == 1 and queued[0]["dismissed"] and queued[0]["kind"] == "photo_process"
     for _ in range(2):
-        worker.execute(str(queued[-1]["id"]))
+        task_execution.execute(str(queued[-1]["id"]))
         tick()
         queued = attempts()
     assert len(queued) == 2
@@ -77,10 +77,11 @@ def test_disabled_library_backfills_only_after_activation(monkeypatch):
     assert not attempts()
     with connection() as db:
         db.execute("UPDATE photo_libraries SET enabled=true")
-    monkeypatch.setattr("server.photos.ready", lambda: False)
+    decoder = os.environ["LUMEN_PHOTO_BIN"]
+    monkeypatch.setenv("LUMEN_PHOTO_BIN", decoder + ".missing")
     tick()
     assert not attempts()
-    monkeypatch.setattr("server.photos.ready", lambda: True)
+    monkeypatch.setenv("LUMEN_PHOTO_BIN", decoder)
     tick()
     assert len(attempts(photo)) == 1
 
@@ -102,12 +103,12 @@ def test_failed_image_is_not_retried_and_other_images_continue(monkeypatch):
     good = upload(client, private_owner(user), "Good.png")
     tick()
     assert str(attempts()[0]["media_file"]) == broken["id"]
-    worker.execute(str(attempts()[0]["id"]))
+    task_execution.execute(str(attempts()[0]["id"]))
     assert attempts(broken)[0]["state"] == "failed"
     with connection() as db:
         assert not db.execute("SELECT 1 FROM notifications WHERE task_id=%s", (attempts(broken)[0]["id"],)).fetchone()
     tick()
-    worker.execute(str(attempts(good)[0]["id"]))
+    task_execution.execute(str(attempts(good)[0]["id"]))
     tick()
     assert len(attempts()) == 2 and len(attempts(broken)) == 1
     detail = client.get("/api/photos/" + broken["id"]).json()
@@ -144,15 +145,14 @@ def test_user_tasks_keep_the_existing_request_hash():
 
 
 def test_automatic_and_interactive_queues_do_not_block_each_other(monkeypatch):
-    from test_worker_enqueue_db import dispatch_once
     client, user = account()
     photo = upload(client, private_owner(user))
     tick()
     automatic = attempts(photo)[0]
     ordinary = client.post("/api/tasks", json={"kind": "summary", "prompt": "User task", "idempotency_key": str(uuid4())}).json()
     with connection() as db:
-        db.execute(worker.queue.schema_manager.get_schema())
-    dispatch_once(monkeypatch)
+        native_worker.apply_schema(db)
+    native_worker.dispatch()
     with connection() as db:
         queued = db.execute("SELECT queue_name,args FROM procrastinate_jobs ORDER BY id").fetchall()
         ack = db.execute("SELECT count(*) AS n FROM outbox WHERE queued").fetchone()["n"]
@@ -167,9 +167,9 @@ def test_background_previews_reach_queue_without_another_periodic_dispatch():
     first = upload(client, private_owner(user))
     upload(client, private_owner(user), "Next.png")
     with connection() as db:
-        db.execute(worker.queue.schema_manager.get_schema())
-    worker._dispatch_ready_photos()
-    worker._dispatch_ready_photos()
+        native_worker.apply_schema(db)
+    native_worker.dispatch_ready_photos()
+    native_worker.dispatch_ready_photos()
     initial = attempts()
     assert len(initial) == 1 and str(initial[0]["media_file"]) == first["id"]
     with connection() as db:
@@ -241,10 +241,11 @@ def test_background_queue_receipt_cannot_acknowledge_a_default_queue_job():
     tick()
     task = attempts(photo)[0]
     with connection() as db:
-        db.execute(worker.queue.schema_manager.get_schema())
-        worker._dispatch_queue.configure_task("lumen.execute", connection=db,
-            queue="default", queueing_lock=str(task["id"]) + ":1").defer(task_id=str(task["id"]), generation=1)
-        worker._enqueue(db, {"task_id": task["id"], "generation": 1})
+        native_worker.apply_schema(db)
+        native_worker.defer(db, "lumen.execute", {"task_id": str(task["id"]), "generation": 1},
+                            queue="default", queueing_lock=str(task["id"]) + ":1")
+    native_worker.dispatch()
+    with connection() as db:
         assert not db.execute("SELECT queued FROM outbox WHERE task_id=%s", (task["id"],)).fetchone()["queued"]
 
 
@@ -274,7 +275,7 @@ def test_background_preview_fails_closed_when_library_is_revoked():
     task = attempts(photo)[0]
     with connection() as db:
         db.execute("UPDATE photo_libraries SET enabled=false")
-    worker.execute(str(task["id"]))
+    task_execution.execute(str(task["id"]))
     assert attempts(photo)[0]["state"] == "failed"
     with connection() as db:
         assert not db.execute("SELECT 1 FROM photos WHERE file_id=%s", (photo["id"],)).fetchone()
@@ -286,9 +287,9 @@ def test_real_background_queue_keeps_chat_free_and_stops_gracefully(tmp_path):
     client, user = account()
     photo = upload(client, private_owner(user))
     began, release = tmp_path / "decoder-started", tmp_path / "decoder-release"
-    code = """import asyncio,sys,time
+    code = """import sys,time
 from pathlib import Path
-from server import photo_jobs,worker
+from server import photo_jobs,task_execution as worker
 real_process=photo_jobs.process
 def process(task,check,progress):
  Path(sys.argv[1]).touch()
@@ -298,12 +299,12 @@ def process(task,check,progress):
  return real_process(task,check,progress)
 photo_jobs.process=process
 worker.respond=lambda task,context,check,progress:'{"action":"answer","text":"Synthetic user answer"}'
-asyncio.run(worker.main())
+worker.serve()
 """
-    env = {**os.environ, "LUMEN_NATIVE_MEMORY_TOOLS": "false", "LUMEN_PHOTO_PREVIEWS": "true", "LUMEN_JOB_CONCURRENCY": "1"}
+    env = {"LUMEN_NATIVE_MEMORY_TOOLS": "false", "LUMEN_PHOTO_PREVIEWS": "true", "LUMEN_JOB_CONCURRENCY": "1"}
     with (tmp_path / "worker.log").open("wb") as output:
-        process = subprocess.Popen([sys.executable, "-c", code, str(began), str(release)],
-            cwd=Path(__file__).parents[1], env=env, stdout=output, stderr=subprocess.STDOUT)
+        process = native_worker.spawn_bridge(tmp_path, code, began, release, env=env,
+                                             stdout=output, stderr=subprocess.STDOUT)
         try:
             # No Photos request, /prepare, /process, or browser stays open after upload.
             wait_for(began.exists)

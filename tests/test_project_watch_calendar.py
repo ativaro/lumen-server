@@ -4,7 +4,7 @@ from test_rust_api import rust_server as rust_server
 import json
 from uuid import uuid4
 
-from server.worker import execute
+from server.task_execution import execute
 from server.db import connection
 from test_auth import account
 from test_calendar_sharing import event_body
@@ -29,7 +29,7 @@ def fixture():
 
 def test_calendar_updates_removal_and_archival(isolated_database,monkeypatch):
     client,project,url,event,routine=fixture()
-    monkeypatch.setattr('server.worker.respond',controlled_watch_model(lambda *a:json.dumps(dict(summary='Kein Handlungsbedarf',findings=[])), attention='Der Termin wurde verschoben.'))
+    monkeypatch.setattr('server.task_execution.respond',controlled_watch_model(lambda *a:json.dumps(dict(summary='Kein Handlungsbedarf',findings=[])), attention='Der Termin wurde verschoben.'))
     execute(due(routine)[0]['id'])
     assert len(due(routine))==1
     payload=event_body();payload.update({k:event[k] for k in payload});payload['title']='Termin verschoben'
@@ -41,7 +41,7 @@ def test_calendar_updates_removal_and_archival(isolated_database,monkeypatch):
         return json.dumps(dict(summary='Termin prüfen',findings=[dict(key=source['anchor_id']+':schedule',
             title='Terminänderung',detail='Kalenderstand geändert.',next_step='Plan prüfen.',
             evidence=[dict(id=source['id'],kind='calendar',revision=source['revision'],quote=quote)])]))
-    monkeypatch.setattr('server.worker.respond',controlled_watch_model(answer, attention='Der Termin wurde verschoben.'))
+    monkeypatch.setattr('server.task_execution.respond',controlled_watch_model(answer, attention='Der Termin wurde verschoben.'))
     task=due(routine)[0];execute(task['id'])
     assert client.get('/api/tasks/'+str(task['id'])).json()['state']=='completed'
     assert client.get('/api/projects/'+project+'/suggestions').json()[0]['evidence'][0]['kind']=='calendar'
@@ -73,7 +73,7 @@ def test_archived_calendar_cannot_publish_during_model_run(isolated_database,mon
         client.put(url,json=dict(revision=1,title='Testkalender',archived=True)).raise_for_status()
         check()
         raise AssertionError('Archived calendar remained readable')
-    monkeypatch.setattr('server.worker.respond',answer)
+    monkeypatch.setattr('server.task_execution.respond',answer)
     task=due(routine)[0];execute(task['id'])
     assert client.get('/api/tasks/'+str(task['id'])).json()['state']=='failed'
     assert client.get('/api/projects/'+project+'/suggestions').json()==[]
@@ -94,7 +94,7 @@ def test_temporary_calendar_outage_keeps_the_watch_and_recovers(isolated_databas
         check()
         contexts.append(context)
         return json.dumps({'summary':'Kein Handlungsbedarf', 'findings':[]})
-    monkeypatch.setattr('server.worker.respond', controlled_watch_model(answer, attention=None))
+    monkeypatch.setattr('server.task_execution.respond', controlled_watch_model(answer, attention=None))
     initial = due(routine)[0]
     execute(initial['id'])
     with connection() as db:

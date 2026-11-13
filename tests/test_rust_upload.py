@@ -155,7 +155,7 @@ def test_disconnected_upload_keeps_publication_fence_and_exact_retry(destination
     import time
     from urllib.parse import urlsplit
     from moto.s3.responses import S3Response
-    from server.storage import collect_deleted
+    from native_worker import collect_deleted
 
     owner, user, target = destination
     with connection() as db:
@@ -247,7 +247,7 @@ def test_process_kill_during_upload_never_publishes_half_file(destination, reque
     import threading
     import httpx
     from moto.s3.responses import S3Response
-    from server.storage import collect_deleted
+    from native_worker import collect_deleted
 
     owner, user, target = destination
     with connection() as db:

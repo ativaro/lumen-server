@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi import HTTPException
-from server import audio_app_access, speech, voice, worker
+from server import audio_app_access, speech, voice, task_execution
 from server.db import connection
 from server.engine import cipher
 from test_auth import account
@@ -146,7 +146,7 @@ def test_transcription_and_speech_real_worker_results_survive_window_logout(audi
     monkeypatch.setattr(voice, 'ready', lambda: True)
     monkeypatch.setattr(voice, 'resources', lambda: {'ready': True})
     monkeypatch.setattr(voice, 'render', lambda *args: sample())
-    monkeypatch.setattr(worker, 'respond', lambda *args: pytest.fail('Speech must not invoke an LLM'))
+    monkeypatch.setattr(task_execution, 'respond', lambda *args: pytest.fail('Speech must not invoke an LLM'))
     recording = upload(audio).json()
     job = audio.client.post('/api/media/transcribe', json={'file_id': recording['id'], 'idempotency_key': str(uuid4())})
     assert job.status_code == 200, job.text
@@ -154,7 +154,7 @@ def test_transcription_and_speech_real_worker_results_survive_window_logout(audi
     assert spoken.status_code == 200, spoken.text
     audio.client.post('/api/auth/logout').raise_for_status()
     for task in (job.json(), spoken.json()):
-        worker.execute(UUID(task['id']))
+        task_execution.execute(UUID(task['id']))
         done = audio.owner.get('/api/tasks/' + task['id'])
         assert done.status_code == 200 and done.json()['state'] == 'completed', done.text
     audio.client = connect(audio.native, audio.user, audio.device)

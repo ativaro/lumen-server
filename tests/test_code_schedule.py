@@ -19,7 +19,7 @@ def test_calendar_preview_once_due_and_manual_have_real_scheduler_semantics():
     p={**plan(),'clock':clock};entry=make(a,p);routine=a.get('/api/routines').json()[0]
     assert a.patch('/api/routines/'+routine['id'],json={'revision':routine['revision'],'enabled':True}).status_code==200
     with connection() as db:r=db.execute('SELECT * FROM routines WHERE id=%s',(routine['id'],)).fetchone()
-    from server.routines import tick
+    from native_worker import routine_tick as tick
     tick(r['next_run']+timedelta(seconds=1));tick(r['next_run']+timedelta(seconds=2))
     with connection() as db:
         assert db.execute('SELECT count(*) AS n FROM tasks WHERE routine_id=%s',(r['id'],)).fetchone()['n']==1

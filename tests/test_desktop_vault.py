@@ -5,12 +5,13 @@ from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
-from server import storage, vault_catalogue
+from server import vault_catalogue
 from server.db import connection
 from test_auth import account
 from test_desktop_app_scopes import app_ticket
 from test_desktop_app_session import paired, web, EXCHANGE
 from test_desktop_compose_pause import principal
+import native_worker
 
 BLOB = bytes.fromhex('03d9a29a67fb4bb501000400') + b'synthetic opaque ciphertext'
 ORIGIN = 'https://vault-fixture.example'
@@ -85,7 +86,7 @@ def test_ciphertext_cas_replay_scope_and_gc_preserve_published_version(vault):
     vault.client.post(root + second + '?expected=' + first, content=BLOB + b'2').raise_for_status()
     assert vault.client.delete(root + second).status_code == 409
     assert vault.client.post(root + str(uuid4()), content=BLOB, headers={'X-Lumen-CSRF': 'wrong'}).status_code == 403
-    storage.collect_deleted()
+    native_worker.collect_deleted()
     assert vault.client.get(root + second + '/content').content == BLOB + b'2'
     assert set(vault.client.get('/api/vault/personal/versions').json()[0]) == {'id', 'parent', 'current', 'sha256', 'size', 'created'}
     other, _ = account()
@@ -94,7 +95,7 @@ def test_ciphertext_cas_replay_scope_and_gc_preserve_published_version(vault):
     assert vault.owner.get(root + first + '/content').status_code == 404
     with connection() as db:
         assert db.execute('SELECT count(*) n FROM storage_gc').fetchone()['n'] == 1
-    storage.collect_deleted()
+    native_worker.collect_deleted()
     assert vault.client.get(root + second + '/content').content == BLOB + b'2'
 
 
@@ -112,7 +113,7 @@ def test_shared_reader_cannot_edit_or_manage_members(vault):
     assert reader.delete(root + '/versions/' + version).status_code == 403
     stranger, _ = account()
     assert stranger.get(root + '/versions').status_code == 404
-    storage.collect_deleted()
+    native_worker.collect_deleted()
     assert reader.get(root + '/versions/' + version + '/content').content == BLOB
 
 

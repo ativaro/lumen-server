@@ -4,8 +4,9 @@ from datetime import datetime, timezone
 from fastapi.testclient import TestClient
 from server.app import app
 from server.db import connection
-from server.routines import tick, next_time
-from server.worker import execute
+from server.routines import next_time
+from native_worker import routine_tick as tick
+from server.task_execution import execute
 from test_auth import account
 
 
@@ -56,7 +57,7 @@ def test_routine_durable_deduplicated_quiet(isolated_database, monkeypatch):
     def respond(task, context, check, progress):
         raise AssertionError("A summary must use the local note reader, not a model.")
 
-    monkeypatch.setattr("server.worker.respond", respond)
+    monkeypatch.setattr("server.task_execution.respond", respond)
     a, user = account()
     created = a.post(
         "/api/routines",

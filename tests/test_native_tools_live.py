@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 import pytest
 from test_engine_live import live_engine  # noqa: F401
 from test_native_tools import memory
-from server import engine, worker
+from server import engine, task_execution
 from server.db import connection
 
 pytestmark = pytest.mark.skipif(
@@ -86,7 +86,7 @@ def test_native_skill_correction_and_fresh_recall(live_engine, monkeypatch, tmp_
             "/api/tasks",
             json=dict(prompt=prompt, idempotency_key=str(uuid4())),
         ).json()
-        worker.execute(created["id"])
+        task_execution.execute(created["id"])
         result = client.get("/api/tasks/" + created["id"]).json()
         with connection() as db:
             trace = db.execute("SELECT engine_trace FROM tasks WHERE id=%s", (created["id"],)).fetchone()[

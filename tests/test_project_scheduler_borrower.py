@@ -13,12 +13,12 @@ import psycopg
 from psycopg import sql
 import pytest
 from fastapi import HTTPException
-from server import routines
 from server.db import connection
-from server.worker import capture_watch
+from native_worker import capture_watch
 from test_auth import account
 from test_project_automation import setup, schedule
 from test_projects import collection
+import native_worker
 from rust_tool_fixture import (
     native_routines as native_routines,
     drive_tools as drive_tools,
@@ -62,7 +62,7 @@ def evidence(name, value):
 
 def test_actual_configure_collection_before_project_never_blocks_tick(monkeypatch):
     client, project, item, routine, now = scheduled()
-    routines.tick(now - timedelta(seconds=10))
+    native_worker.routine_tick(now - timedelta(seconds=10))
     ready, release = Event(), Event()
     execute = psycopg.Connection.execute
     query = "SELECT *,lumen_collection_role(id) AS role FROM project_collections WHERE id=%s FOR UPDATE"
@@ -83,7 +83,7 @@ def test_actual_configure_collection_before_project_never_blocks_tick(monkeypatc
         )
         try:
             assert ready.wait(3)
-            assert pool.submit(routines.tick, now).result(timeout=2) == 1
+            assert pool.submit(native_worker.routine_tick, now).result(timeout=2) == 1
         finally:
             release.set()
         assert writer.result(timeout=3).status_code == 200
@@ -96,7 +96,7 @@ def test_actual_configure_collection_before_project_never_blocks_tick(monkeypatc
 def test_failed_project_publication_rolls_back_only_its_own_job(fault):
     client, _, _, first, now = scheduled()
     _, second_project, _, second, later = scheduled(client)
-    assert routines.tick(later + timedelta(seconds=1)) == 2
+    assert native_worker.routine_tick(later + timedelta(seconds=1)) == 2
     assert finish_routine_jobs(first["id"])[0]
     with connection() as db:
         body = sql.SQL(
@@ -134,7 +134,7 @@ def test_failed_project_publication_rolls_back_only_its_own_job(fault):
 
 def test_successful_occurrence_replays_same_task_without_second_outbox():
     _, _, _, routine, now = scheduled()
-    routines.tick(now)
+    native_worker.routine_tick(now)
     with connection() as db:
         args = db.execute(
             "SELECT args FROM procrastinate_jobs WHERE task_name='lumen.watch.capture' AND status='todo'"
@@ -154,10 +154,10 @@ def test_busy_project_does_not_drop_following_due_routine():
     _, _, _, second, later = scheduled(client)
     with connection() as db:
         db.execute("SELECT id FROM project_collections WHERE id=%s FOR UPDATE", (project,))
-        assert routines.tick(later + timedelta(seconds=1)) == 2
+        assert native_worker.routine_tick(later + timedelta(seconds=1)) == 2
         values = finish_routine_jobs()
         assert values[0] is None and values[1]
-    assert routines.tick(later + timedelta(seconds=2)) == 1
+    assert native_worker.routine_tick(later + timedelta(seconds=2)) == 1
     assert finish_routine_jobs(first["id"])[0]
     with connection() as db:
         assert db.execute("SELECT count(*) n FROM tasks").fetchone()["n"] == 2
@@ -175,7 +175,7 @@ def test_collection_prefix_does_not_grant_revoked_or_read_only_actor(role):
             "UPDATE routines SET next_run=%s WHERE id=%s RETURNING *",
             (now - timedelta(seconds=1), original["id"]),
         ).fetchone()
-    assert routines.tick(now) == 1
+    assert native_worker.routine_tick(now) == 1
     with connection() as db:
         if role is None:
             db.execute(

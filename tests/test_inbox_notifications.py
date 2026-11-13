@@ -5,7 +5,7 @@ import json
 import pytest
 from server import inbox_analysis, inbox_notices, mail_transport
 from server.db import connection
-from server.worker import execute
+from server.task_execution import execute
 from test_inbox import setup
 
 
@@ -26,7 +26,7 @@ def test_curated_mail_uses_real_worker_and_does_not_create_extra_files_or_notifi
     def respond(task,context,check,progress):
         check();assert not task['tools_enabled'];assert inbox_analysis.NOTICE_INSTRUCTION in task['prompt']
         return json.dumps(dict(notify=relevant,title='Anna fragt wegen Freitag' if relevant else '',summary='Anna möchte wissen, ob Freitag um 14 Uhr passt.' if relevant else ''))
-    monkeypatch.setattr('server.worker.respond',respond)
+    monkeypatch.setattr('server.task_execution.respond',respond)
     monkeypatch.setattr('server.files.result_artifact',lambda *a,**k:pytest.fail('Background triage must not export a file'))
     execute(job['task_id'])
     with connection(user['id']) as db:
@@ -47,14 +47,14 @@ def test_disabled_relevance_revokes_queued_analysis_before_model(monkeypatch,tmp
     owner,user,cfg=setup(monkeypatch,tmp_path);pref=enable(owner);mail=source(owner,cfg,monkeypatch)
     job=inbox_analysis.create(UUID(mail['reference_id']),inbox_analysis.Analysis(operation_id=uuid4(),purpose='summary'),user,automatic=True)
     owner.put('/api/inbox/preferences',json={**pref,'mail_notice_mode':'all'})
-    monkeypatch.setattr('server.worker.respond',lambda *a,**k:pytest.fail('Consent was revoked'))
+    monkeypatch.setattr('server.task_execution.respond',lambda *a,**k:pytest.fail('Consent was revoked'))
     execute(job['task_id'])
     with connection(user['id']) as db:assert db.execute('SELECT state FROM tasks WHERE id=%s',(job['task_id'],)).fetchone()['state']=='cancelled'
 
 
 def test_invalid_model_results_create_one_account_problem_not_one_alert_per_mail(monkeypatch,tmp_path,isolated_database):
     owner,user,cfg=setup(monkeypatch,tmp_path);pref=enable(owner)
-    monkeypatch.setattr('server.worker.respond',lambda *a,**k:'not valid JSON')
+    monkeypatch.setattr('server.task_execution.respond',lambda *a,**k:'not valid JSON')
     for uid in (8,9):
         mail=source(owner,cfg,monkeypatch,uid)
         job=inbox_analysis.create(UUID(mail['reference_id']),inbox_analysis.Analysis(operation_id=uuid4(),purpose='summary'),user,automatic=True)

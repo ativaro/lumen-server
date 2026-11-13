@@ -4,6 +4,7 @@ import pytest
 from server import storage, mail_transport
 from server.db import connection
 from test_inbox import setup
+import native_worker
 
 
 def test_octet_stream_http_upload_reserves_one_slot_and_preserves_bytes(inbox_target, monkeypatch, tmp_path):
@@ -34,7 +35,7 @@ def test_attachment_removal_cas_and_storage_gc(inbox_target, monkeypatch, tmp_pa
     with connection() as db:
         row = db.execute("SELECT * FROM inbox_draft_attachments WHERE id=%s", (attach,)).fetchone()
         assert db.execute("SELECT 1 FROM storage_gc WHERE key=%s", (row["object_key"],)).fetchone()
-    storage.collect_deleted()
+    native_worker.collect_deleted()
     with pytest.raises(Exception):
         with storage.Objects(storage.target(row["target_id"])).open(row["object_key"]):
             pass

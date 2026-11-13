@@ -15,7 +15,6 @@ roots = [
     "cryptography",
     "python-multipart",
     "mcp",
-    "procrastinate",
     "croniter",
     "pyotp",
     "icalendar",

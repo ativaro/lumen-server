@@ -7,7 +7,6 @@ import json
 
 from dateutil.tz import datetime_exists
 from fastapi import HTTPException
-from procrastinate.exceptions import AlreadyEnqueued
 
 from . import calendar as remote
 from .inbox_oauth import encrypt, decrypt
@@ -106,32 +105,3 @@ def get_rows(db, selected, start, end, zone, user, *, fresh=False, background=Fa
         (user["id"],),
     )
     return rows, now, False
-
-
-def process():
-    from .rust_tools import _run
-    import os
-    return _run("calendar-sync", dict(parent=os.getpid(), operation="process"), mode="calendar-sync")
-
-
-def enqueue(db, app):
-    from .rust_tools import _run
-    import os
-    due = _run("calendar-sync", dict(parent=os.getpid(), operation="enqueue"), mode="calendar-sync")
-    if (
-        not due
-        or db.execute(
-            "SELECT 1 FROM procrastinate_jobs WHERE task_name='lumen.calendar.sync' AND status IN ('todo','doing')"
-        ).fetchone()
-    ):
-        return
-    try:
-        with db.transaction():
-            app.configure_task(
-                "lumen.calendar.sync",
-                connection=db,
-                queue="calendar-sync",
-                queueing_lock="lumen-calendar-sync",
-            ).defer()
-    except AlreadyEnqueued:
-        pass

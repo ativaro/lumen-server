@@ -206,14 +206,6 @@ def preparation_access(user, body):
         require(user, 'inbox')
 
 
-def probe(routine_id, revision, occurrence=None):
-    from .rust_tools import _run
-    value = dict(operation='probe', id=str(routine_id), revision=revision)
-    if occurrence is not None:
-        value['occurrence'] = occurrence
-    return _run('routines', value, mode='routine-jobs')['task_id']
-
-
 class Evidence(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: UUID

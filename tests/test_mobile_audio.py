@@ -8,7 +8,7 @@ from test_desktop_compose_pause import wait_blocked
 from test_account_sync import share
 from test_speech import wav
 from test_rust_audio import native_ready
-from server import speech, voice, worker
+from server import speech, voice, task_execution
 from server.db import connection
 from server.data_ownership import DataOwner
 
@@ -77,8 +77,8 @@ def test_mobile_audio_sources_jobs_idempotency_and_revocation(monkeypatch, tmp_p
     assert mobile.post('/api/voice/setup',json={}).status_code == 403
     from test_voice import sample
     monkeypatch.setattr(voice, 'render', lambda *args: sample())
-    monkeypatch.setattr(worker, 'respond', lambda *args: pytest.fail('TTS invoked a model'))
-    worker.execute(UUID(spoken.json()['id']))
+    monkeypatch.setattr(task_execution, 'respond', lambda *args: pytest.fail('TTS invoked a model'))
+    task_execution.execute(UUID(spoken.json()['id']))
     completed = mobile.get('/api/tasks/'+spoken.json()['id']).json()
     assert completed['state'] == 'completed'
     artifact = completed['artifact_id']
@@ -93,7 +93,7 @@ def test_mobile_audio_sources_jobs_idempotency_and_revocation(monkeypatch, tmp_p
     assert all(r['kind'] not in ('transcription','speech','radio_script','meeting_summary') for r in mobile.get('/api/tasks').json())
     assert mobile.post('/api/tasks',json=dict(kind='radio_script',prompt='Bypass',idempotency_key=str(uuid4()))).status_code == 403
     monkeypatch.setattr(speech,'transcribe',lambda *args: pytest.fail('Revoked job reached transcription'))
-    worker.execute(UUID(task.json()['id']))
+    task_execution.execute(UUID(task.json()['id']))
     with connection() as db:
         assert db.execute('SELECT state FROM tasks WHERE id=%s',(task.json()['id'],)).fetchone()['state']=='failed'
 

@@ -118,7 +118,7 @@ def test_kate_profile_keeps_identity_overrides_and_style_boundaries():
 
 
 def test_worker_uses_own_profile_and_selected_preset_without_new_permissions(monkeypatch, tmp_path):
-    from server import engine, worker
+    from server import engine, task_execution
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
@@ -202,7 +202,7 @@ def test_worker_uses_own_profile_and_selected_preset_without_new_permissions(mon
                 "persona_choice": preset,
             },
         ).json()
-        worker.execute(task["id"])
+        task_execution.execute(task["id"])
         result = client.get("/api/tasks/" + task["id"]).json()
         assert result["state"] == "completed", result.get("error")
         assert result["result"] == "## Synthetic result\n\nFull report." and result["artifact_id"]

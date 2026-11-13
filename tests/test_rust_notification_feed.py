@@ -69,7 +69,7 @@ def test_native_feed_omits_preparation_after_note_withdrawal(rust_server, drive_
         dict(action="tool", tool="lumen_notes_create", arguments=dict(title="Prepared", body="Checked source", collection="Vorbereitungen")),
         dict(action="answer", evaluation=json.loads(watches.output(source))),
     ])
-    monkeypatch.setattr("server.worker.respond", lambda *args: json.dumps(next(choices)))
+    monkeypatch.setattr("server.task_execution.respond", lambda *args: json.dumps(next(choices)))
     preparation.worker.execute(watches.due(routine)[0]["id"])
     notice = client.get("/api/notifications/feed?view=proactive").json()["items"][0]
     note_id = notice["prepared"][0]["id"]
@@ -81,7 +81,7 @@ def test_native_feed_omits_preparation_after_note_withdrawal(rust_server, drive_
 
 def test_native_notification_feedback_updates_the_current_finding(rust_server, drive_tools, monkeypatch, tmp_path):
     client, user, _, _, source, routine = preparation.prepared_watch(monkeypatch, tmp_path)
-    monkeypatch.setattr("server.worker.respond", lambda *args: json.dumps(dict(action="answer", evaluation=json.loads(watches.output(source)))))
+    monkeypatch.setattr("server.task_execution.respond", lambda *args: json.dumps(dict(action="answer", evaluation=json.loads(watches.output(source)))))
     preparation.worker.execute(watches.due(routine)[0]["id"])
     notice = client.get("/api/notifications/feed?view=proactive").json()["items"][0]
     path = "/api/notifications/" + str(notice["id"])

@@ -42,10 +42,10 @@ def test_paused_real_routine_and_binding_fences():
 
 
 def test_real_worker_outputs_once_and_rejects_changed_plan(monkeypatch,tmp_path,drive_tools):
-    from server.worker import execute
+    from server.task_execution import execute
     monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
     a,user=account();entry=make(a);url='/api/code-library/'+entry['id']
-    monkeypatch.setattr('server.worker.respond',lambda *args:'{"summary":"Offener Termin","findings":[]}')
+    monkeypatch.setattr('server.task_execution.respond',lambda *args:'{"summary":"Offener Termin","findings":[]}')
     task=a.post(url+'/runs',json={'idempotency_key':uuid4().hex}).json();execute(task['id']);execute(task['id'])
     with connection(user['id']) as db:
         assert db.execute('SELECT state FROM tasks WHERE id=%s',(task['id'],)).fetchone()['state']=='completed'
