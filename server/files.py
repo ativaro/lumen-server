@@ -137,7 +137,7 @@ def upload_access(db, owner, *, folder=None, replaces=None):
     write_access(db,owner,folder=folder)
 
 
-def upload_destination(user, folder=None, replaces=None, legacy=None):
+def upload_destination(user, folder=None, replaces=None):
     with connection(user["id"]) as db:
         previous=db.execute("SELECT data_owner,folder_id FROM files WHERE id=%s AND purpose='user' AND current AND NOT trashed",(replaces,)).fetchone() if replaces else None
         if replaces and not previous:
@@ -153,12 +153,17 @@ def upload_destination(user, folder=None, replaces=None, legacy=None):
             scope=row["data_owner"]
         scope=scope or personal_owner(user)
         upload_access(db,scope,folder=previous["folder_id"] if previous and folder is None else folder,replaces=replaces)
-    if legacy is not None and legacy!=scope:
-        raise HTTPException(409,"Die alte Übertragung benötigt einen ausdrücklich gewählten Zielordner. Sie wurde nicht umgeleitet.")
     return scope
 
 
-def staged_upload_access(db, stage, user, *, verified_receipt=None):
+def mobile_upload_authority(db, user):
+    try:
+        db.execute('SELECT lumen_lock_mobile_upload(%s,%s)', (user['device_id'], user['csrf']))
+    except InsufficientPrivilege:
+        raise HTTPException(403,'Die Mobile-Sitzung oder Gerätefreigabe hat sich geändert.') from None
+
+
+def staged_upload_access(db, stage, user):
     """Authorize the original destination or this exact transfer's published version."""
     from .drive_sharing import write_access
     meta = stage["metadata"]
@@ -166,8 +171,7 @@ def staged_upload_access(db, stage, user, *, verified_receipt=None):
     folder = UUID(meta["folder"]) if meta.get("folder") else None
     replaces = UUID(meta["replaces"]) if meta.get("replaces") else None
     if user.get("device_kind") == "mobile":
-        from .mobile_upload_migration import authority
-        authority(db, user)
+        mobile_upload_authority(db, user)
     if "device_id" in user and user.get("device_kind") != "mobile":
         current = db.execute("SELECT * FROM lumen_drive_migration_upload(%s,%s)",
             (stage["id"],user["device_id"])).fetchone()
@@ -187,36 +191,23 @@ def staged_upload_access(db, stage, user, *, verified_receipt=None):
     # A replacement makes its parent noncurrent in this transaction. Only the saved
     # transfer ID, original bytes/metadata and exact parent lineage may cross that boundary.
     name = upload_name(meta["name"])
-    fingerprints = {upload_fingerprint(value, name, folder, replaces, meta.get("revision"), meta["sha256"])
-        for value in (owner, meta.get("workspace"), meta.get("workspace_id")) if value is not None}
-    if (verified_receipt is not None and verified_receipt == saved
-            and not (meta.get("workspace") or meta.get("workspace_id"))):
-        # Historical scope-free Mobile receipts are byte checked and their full snapshot
-        # is bound to the explicit approval; their original hash cannot be reconstructed.
-        fingerprints.add(saved["upload_fingerprint"])
+    fingerprint = upload_fingerprint(owner, name, folder, replaces, meta.get("revision"), meta["sha256"])
     mime = staged_upload_mime(db, owner, folder, meta["name"], meta["mime"])
     if (saved["data_owner"] != owner or saved["author_id"] != stage["user_id"]
             or saved["purpose"] != "user" or not saved["current"] or saved["trashed"]
             or any(saved[key] != meta[key] for key in ("size", "sha256")) or saved["name"] != name
             or saved["size"] != stage["size"] or saved["mime"] != mime
-            or saved["upload_fingerprint"] not in fingerprints):
+            or saved["upload_fingerprint"] != fingerprint):
         raise HTTPException(409, "Das ursprüngliche Upload-Receipt wurde verändert.")
-    moved = False
     if saved["folder_id"] != folder:
-        from fastapi.encoders import jsonable_encoder
-        from psycopg.types.json import Jsonb
-        moved = bool(db.execute("""SELECT 1 FROM drive_binding_receipts WHERE user_id=%s
-            AND result->>'applied'='true' AND result->'files' @> %s LIMIT 1""",
-            (user["id"], Jsonb([jsonable_encoder(public_file(saved))]))).fetchone())
-        if not moved:
-            raise HTTPException(409, "Die ursprüngliche Dateizuordnung wurde verändert.")
+        raise HTTPException(409, "Die ursprüngliche Dateizuordnung wurde verändert.")
     if replaces:
         previous = db.execute("SELECT * FROM files WHERE id=%s FOR SHARE", (replaces,)).fetchone()
         if (not previous or previous["data_owner"] != owner or previous["purpose"] != "user"
                 or previous["current"] or previous["trashed"] or previous["family"] != saved["family"]
                 or previous["version"] + 1 != saved["version"] or previous["name"] != name
                 or previous["folder_id"] != saved["folder_id"]
-                or (meta.get("revision") is not None and previous["revision"] != meta["revision"] + int(moved))):
+                or (meta.get("revision") is not None and previous["revision"] != meta["revision"])):
             raise HTTPException(409, "Die ursprüngliche Dateiversion wurde verändert.")
     elif saved["family"] != saved["id"] or saved["version"] != 1:
         raise HTTPException(409, "Das ursprüngliche Upload-Receipt gehört zu einer anderen Version.")
@@ -274,7 +265,7 @@ def cache_usage(user_id, owner):
 
 
 async def accept_upload(file, owner, replaces, user, folder=None, request_id=None,
-                        expected_revision=None, sha256=None, photos=False, *, staged=False, legacy_root=False, authorize=None, transfer_id=None):
+                        expected_revision=None, sha256=None, photos=False, *, staged=False, authorize=None, transfer_id=None):
     if transfer_id is not None:
         if not staged or not isinstance(transfer_id, UUID) or not callable(authorize):
             await file.close()
@@ -299,15 +290,15 @@ async def accept_upload(file, owner, replaces, user, folder=None, request_id=Non
             if not slot.execute('SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0)) ok', (key,)).fetchone()['ok']:
                 await file.close()
                 raise HTTPException(503, 'Diese Übertragung läuft bereits. Bitte erneut versuchen.')
-            return await _accept_upload(file, owner, replaces, user, folder, request_id, expected_revision, sha256, photos, staged=staged, legacy_root=legacy_root, authorize=authorize, transfer_id=transfer_id)
+            return await _accept_upload(file, owner, replaces, user, folder, request_id, expected_revision, sha256, photos, staged=staged, authorize=authorize, transfer_id=transfer_id)
     if isinstance(request_id, UUID):
         identity = transfer_id or uuid5(user.get('device_id',user['id']),str(owner)+':'+str(request_id))
         with connection() as slot:
             if not slot.execute('SELECT pg_try_advisory_xact_lock(hashtextextended(%s,1)) ok',('file-upload:'+str(identity),)).fetchone()['ok']:
                 await file.close()
                 raise HTTPException(409, 'Diese Dateiübertragung wird gerade verarbeitet. Erneut versuchen.')
-            return await _accept_upload(file, owner, replaces, user, folder, request_id, expected_revision, sha256, photos, staged=staged, legacy_root=legacy_root, authorize=authorize, transfer_id=transfer_id)
-    return await _accept_upload(file, owner, replaces, user, folder, request_id, expected_revision, sha256, photos, staged=staged, legacy_root=legacy_root, authorize=authorize, transfer_id=transfer_id)
+            return await _accept_upload(file, owner, replaces, user, folder, request_id, expected_revision, sha256, photos, staged=staged, authorize=authorize, transfer_id=transfer_id)
+    return await _accept_upload(file, owner, replaces, user, folder, request_id, expected_revision, sha256, photos, staged=staged, authorize=authorize, transfer_id=transfer_id)
 
 
 @contextmanager
@@ -330,7 +321,7 @@ def _publication(db, destination, identity):
 
 
 async def _accept_upload(file, owner, replaces, user, folder=None, request_id=None,
-                         expected_revision=None, sha256=None, photos=False, *, staged=False, legacy_root=False, authorize=None, transfer_id=None):
+                         expected_revision=None, sha256=None, photos=False, *, staged=False, authorize=None, transfer_id=None):
     folder = folder if isinstance(folder, UUID) else None
     photos = photos is True
     from .photo_formats import normalize_mime
@@ -393,8 +384,6 @@ async def _accept_upload(file, owner, replaces, user, folder=None, request_id=No
                         authorize(db)
                     if photos:
                         photo_destination(db, owner, folder)
-                    from .drive_binding_migration import validate_upload
-                    validate_upload(db,user,identity,fingerprint)
                     old = db.execute("SELECT * FROM files WHERE id=%s", (identity,)).fetchone()
                     if old:
                         if old["upload_fingerprint"] != fingerprint:
@@ -402,9 +391,6 @@ async def _accept_upload(file, owner, replaces, user, folder=None, request_id=No
                         return old
                     check_quota(db, owner, count)
                     upload_access(db,owner,folder=folder,replaces=replaces)
-                    if legacy_root:
-                        from .drive_binding_migration import validate_legacy_root
-                        validate_legacy_root(db,owner)
                     with _publication(db, destination, identity):
                         store.put(str(identity), source)
                         lock_upload(db, user, 'photos' if photo_area else 'drive')
@@ -414,9 +400,6 @@ async def _accept_upload(file, owner, replaces, user, folder=None, request_id=No
                             photo_destination(db, owner, folder)
                         check_quota(db, owner, count)
                         upload_access(db,owner,folder=folder,replaces=replaces)
-                        if legacy_root:
-                            from .drive_binding_migration import validate_legacy_root
-                            validate_legacy_root(db,owner)
                         check_folder(db,owner,folder,existing=bool(replaces))
                         previous = db.execute(
                             "SELECT id,family,version,revision FROM files WHERE data_owner=%s AND name=%s AND purpose='user' AND current AND NOT trashed AND folder_id IS NOT DISTINCT FROM %s FOR UPDATE",
