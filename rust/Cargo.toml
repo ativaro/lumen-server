@@ -51,6 +51,8 @@ log = { version = "=0.4.35", features = ["max_level_off"] }
 jsonschema = { version = "=0.60.2", default-features = false }
 mail-parser = { version = "=1.0.1", features = ["full_encoding"] }
 html5ever = "=0.39.0"
+# Web reader: declared page charsets. Already locked through mail-parser.
+encoding_rs = "=0.8.44"
 icalendar = { version = "=0.17.17", default-features = false, features = ["parser"] }
 rrule = { version = "=0.14.0", default-features = false }
 argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "password-hash", "zeroize"] }

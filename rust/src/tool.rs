@@ -203,6 +203,21 @@ pub(crate) async fn execute_with(
         .await
         .map(|value| (value, limit));
     }
+    if matches!(
+        call.name.as_str(),
+        "lumen_web_search" | "lumen_web_read" | "lumen_weather_places" | "lumen_weather_forecast"
+    ) {
+        // Public requests carry no user data and hold no task or source lock while they wait.
+        let (name, arguments) = (call.name.clone(), call.arguments.clone());
+        call.finish().await?;
+        let result = match name.as_str() {
+            "lumen_web_search" => crate::web_tools::search(arguments).await,
+            "lumen_web_read" => crate::web_tools::read(arguments).await,
+            "lumen_weather_places" => crate::web_tools::places(arguments).await,
+            _ => crate::web_tools::forecast(arguments).await,
+        };
+        return result.map(|value| (value, limit));
+    }
     if call.name == "lumen_inbox_read" {
         return crate::inbox_task_tool::source(database, call, input)
             .await

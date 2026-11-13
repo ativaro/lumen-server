@@ -322,3 +322,4 @@ mod devices_registry;
 // devices2
 mod device_actions;
 mod device_management;
+mod web_tools; // r24: public web reader, search and weather tools

@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from email import policy
 from email.parser import BytesParser
 from html.parser import HTMLParser
+from urllib.parse import quote, urlsplit, urlunsplit
 import imaplib
 import base64
 import re
@@ -117,6 +118,35 @@ def mail_client(target, username, password, *, deadline=DEADLINE, oauth=None):
             sock.close()
 
 
+def normalize(url):
+    """A public HTTPS image address in canonical form; anything else is refused."""
+    if not isinstance(url, str) or len(url) > 2048 or any(ord(c) < 33 or ord(c) == 127 for c in url):
+        raise ValueError("Invalid public URL")
+    parsed = urlsplit(url)
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.port not in (None, 443)
+    ):
+        raise ValueError("Public HTTPS only")
+    host = parsed.hostname.encode("idna").decode("ascii")
+    netloc = f"[{host}]" if ":" in host else host
+    result = urlunsplit(
+        (
+            "https",
+            netloc,
+            quote(parsed.path or "/", safe="/%:@!$&'()*+,;=-._~"),
+            quote(parsed.query, safe="/%?:@!$&'()*+,;=-._~"),
+            "",
+        )
+    )
+    if len(result) > 2048:
+        raise ValueError("Encoded URL too long")
+    return result
+
+
 class MailText(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -128,8 +158,6 @@ class MailText(HTMLParser):
         if tag == "img" and not self.hidden and len(self.images) < 20:
             values = dict(attrs)
             source = values.get("src") or ""
-            from .web_reader import normalize
-
             try:
                 source = normalize(source)
             except ValueError:

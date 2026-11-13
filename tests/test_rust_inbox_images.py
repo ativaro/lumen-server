@@ -13,7 +13,7 @@ import threading
 
 import pytest
 
-from server import mail_transport, web_reader
+from server import mail_transport
 from test_auth import account
 from test_inbox import setup
 from test_rust_api import auth, rust_server as rust_server
@@ -21,6 +21,7 @@ from test_rust_access import rust_test_database_url
 from test_rust_mail_folders import imap_server as imap_server
 
 PNG = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWQAAAABJRU5ErkJggg==')
+TRANSITION_NETWORKS = tuple(ipaddress.ip_network(value) for value in ("64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "2001::/32"))
 
 
 def message(monkeypatch, tmp_path, image):
@@ -99,7 +100,7 @@ def test_verified_image_transport_and_independent_ip_boundaries(imap_server, mon
         candidates.update(ipaddress.ip_address(ip) for ip in ('fec0::', 'fec0::1', 'feff:ffff:ffff:ffff:ffff:ffff:ffff:ffff'))
         addresses = [{'address': str(ip), 'public': ip.is_global and not ip.is_multicast and not ip.is_reserved
             and not getattr(ip, 'is_site_local', False)
-            and not any(ip.version == net.version and ip in net for net in web_reader.TRANSITION_NETWORKS)} for ip in candidates]
+            and not any(ip.version == net.version and ip in net for net in TRANSITION_NETWORKS)} for ip in candidates]
         fixture = tmp_path / 'image-contract.json'
         fixture.write_text(json.dumps({'host': imap_server['host'], 'port': server.server_port,
                                      'png': list(PNG), 'addresses': addresses,

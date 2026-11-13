@@ -25,7 +25,7 @@ fn unavailable() -> ApiError {
     )
 }
 
-fn public(address: IpAddr) -> bool {
+pub(crate) fn public(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(ip) => {
             let n = u32::from(ip);

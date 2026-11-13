@@ -1832,6 +1832,7 @@ dependencies = [
  "base64 0.22.1",
  "caseless",
  "croner",
+ "encoding_rs",
  "fernet",
  "flate2",
  "form_urlencoded",
