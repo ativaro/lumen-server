@@ -213,13 +213,20 @@ def restrict(root, binary, port, read_only=(), network=True, tool_port=None, rem
     resource.setrlimit(resource.RLIMIT_NOFILE, (1024, 1024))
 
 
+def bound_to_parent(declared, actual):
+    """The engine lives only as long as the process that started it.
+
+    A container's main process is PID 1: it is a valid parent, and its death ends the whole container.
+    Any other declared parent that is no longer the actual parent has already died.
+    """
+    return declared.isdecimal() and int(declared) >= 1 and actual == int(declared)
+
+
 if __name__ == "__main__":
     try:
         parent = os.environ.pop('LUMEN_ENGINE_PARENT_PID', None)
         if parent is not None:
-            if not parent.isdecimal() or int(parent) <= 1:
-                raise ValueError('Invalid engine parent')
-            if C.CDLL(None, use_errno=True).prctl(1, 9, 0, 0, 0) != 0 or os.getppid() != int(parent):
+            if C.CDLL(None, use_errno=True).prctl(1, 9, 0, 0, 0) != 0 or not bound_to_parent(parent, os.getppid()):
                 raise RuntimeError('Engine parent unavailable')
         root, binary, port, *tool_ports = sys.argv[1:]
         if len(tool_ports) > 2 or any(not re.fullmatch(r"[1-9][0-9]{0,4}", p) or int(p) > 65535 for p in [port, *tool_ports[:1]]):
