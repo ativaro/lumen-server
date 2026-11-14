@@ -3,6 +3,7 @@
 pub(crate) mod evidence;
 pub(crate) mod git;
 pub(crate) mod repository;
+pub(crate) mod ssh;
 pub(crate) mod targets;
 pub(crate) mod transfer;
 pub(crate) mod workload;
@@ -93,4 +94,9 @@ pub(crate) fn join(words: &[&str]) -> String {
         .map(|word| quote(word))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// `lumen-backend code-ssh-command <command>`: one project job on the selected SSH target.
+pub async fn ssh_command(command: String) -> i32 {
+    ssh::command(command).await
 }

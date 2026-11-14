@@ -241,7 +241,7 @@ def shell(repo, command, *, cancel=False):
         "LUMEN_CODE_PORTS": '{"PORT":12345}',
     }
     process = subprocess.Popen(
-        [sys.executable, str(Path(code_ssh.__file__)), "-c", command],
+        [os.environ["LUMEN_RUST_TOOL_BINARY"], "code-ssh-command", command],
         cwd=repo.working,
         env=environment,
         stdout=subprocess.PIPE,
