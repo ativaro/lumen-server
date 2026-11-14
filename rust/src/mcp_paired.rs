@@ -1535,7 +1535,9 @@ async fn dispatch(db: &Database, caller: &Caller, name: &str, a: Args) -> Result
 pub async fn call_seam() -> Result<(), Box<dyn std::error::Error>> {
     use std::io::Read;
     let mut input = Vec::new();
-    std::io::stdin().take(4 * 1024 * 1024).read_to_end(&mut input)?;
+    std::io::stdin()
+        .take(4 * 1024 * 1024)
+        .read_to_end(&mut input)?;
     let request: Value = serde_json::from_slice(&input)?;
     let db = Database::connect(
         &std::env::var("LUMEN_DATABASE_URL")?,
@@ -1549,17 +1551,24 @@ pub async fn call_seam() -> Result<(), Box<dyn std::error::Error>> {
     let name = request["name"].as_str().unwrap_or("");
     let reply = match authenticate(&db, &headers).await {
         // The endpoint's own refusal status (401 unknown key, 403 backup-only device).
-        Err(refused) => json!({"status":refused.status().as_u16(),"detail":"Gerät nicht verbunden oder Zugriff beendet."}),
+        Err(refused) => {
+            json!({"status":refused.status().as_u16(),"detail":"Gerät nicht verbunden oder Zugriff beendet."})
+        }
         Ok(caller) => match TOOLS.iter().find(|t| t["name"] == name) {
             None => json!({"status":400,"detail":format!("Unknown tool: {name}")}),
             Some(tool) => {
-                let arguments = request["arguments"].as_object().cloned().unwrap_or_default();
+                let arguments = request["arguments"]
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default();
                 match validate(&tool["inputSchema"], arguments) {
                     Err(field) => json!({"status":422,"detail":field}),
-                    Ok(arguments) => match Box::pin(dispatch(&db, &caller, name, Args(arguments))).await {
-                        Ok(value) => json!({ "result": value }),
-                        Err(error) => json!({"status":error.0.as_u16(),"detail":error.1}),
-                    },
+                    Ok(arguments) => {
+                        match Box::pin(dispatch(&db, &caller, name, Args(arguments))).await {
+                            Ok(value) => json!({ "result": value }),
+                            Err(error) => json!({"status":error.0.as_u16(),"detail":error.1}),
+                        }
+                    }
                 }
             }
         },
