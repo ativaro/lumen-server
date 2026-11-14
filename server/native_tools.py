@@ -141,16 +141,6 @@ def binding(task, check, *, learning=None, provider=None):
                           inputSchema=_tool_schema(row["inputSchema"])) for row in rows]
             validate()
             return {"tools": tools}
-        if operation == "stdio":
-            from .code_stdio import METHODS
-            validate()
-            if not stdio or data["name"] not in stdio["names"] or data["method"] not in METHODS:
-                raise RuntimeError("MCP-Ziel nicht freigegeben.")
-            result = runtime(task, 'POST', 'stdio/'+str(identity)+'/'+data['name'],
-                             dict(fingerprint=stdio['fingerprint'], method=data['method'], params=data['params']))
-            validate()
-            return METHODS[data["method"]][1].model_validate(result).model_dump(
-                mode="json", by_alias=True, exclude_none=True)
         try:
             result = call(data["id"], data["name"], data["arguments"])
             return dict(content=[item.model_dump(mode="json", exclude_none=True)
