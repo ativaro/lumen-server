@@ -56,7 +56,8 @@ async fn area(
     {
         // A paired desktop without the Code workflow holds device capabilities, not app data areas:
         // notes and memories need `memory`, every file `artifacts`. A Code device keeps its exact
-        // data areas below, so a withdrawn `drive` or `notes` grant ends its sources.
+        // data areas below, so a withdrawn `drive` or `notes` grant ends its sources. The exact area
+        // grant (a desktop's `drive`) also covers its sources.
         let capability = match name {
             "memory" | "memory_sync" | "notes" => "memory",
             "artifacts" | "drive" | "photos" => "artifacts",
@@ -66,7 +67,7 @@ async fn area(
             .session
             .capabilities
             .iter()
-            .any(|held| held == capability)
+            .any(|held| held == capability || held == name)
         {
             Ok(())
         } else {
@@ -337,7 +338,18 @@ async fn reads(
         if name.starts_with("lumen_memory_") {
             memory_enabled(tx).await?;
         }
-        area(tx, device, spec["capability"].as_str().ok_or_else(invalid)?).await?;
+        if let (true, Some(phone)) = (matches!(tx.session.device, Device::Mobile(_)), device) {
+            // A phone holds data areas, not device capabilities: the areas the dispatcher let it use.
+            let (_, _, areas) = crate::access::ToolCall::specification(name)?;
+            let areas: &[&str] = if matches!(name, "lumen_wait" | "lumen_tasks_list" | "lumen_conversation_read") {
+                &["tasks"]
+            } else {
+                areas
+            };
+            crate::code_content::device(tx, phone, areas).await?;
+        } else {
+            area(tx, device, spec["capability"].as_str().ok_or_else(invalid)?).await?;
+        }
         crate::project_watch::control_receipt(tx, &row).await?;
         if spec["private"] == true {
             crate::task_read::audience(tx, &Owner(tx.session.id, None).sql(), &destination.sql())

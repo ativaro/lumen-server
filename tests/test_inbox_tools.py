@@ -124,7 +124,7 @@ def test_rule_tool_is_paused_idempotent_and_preserves_source(imap_server, monkey
 
 def test_mobile_inbox_discovery_and_invocation_follow_live_grants(imap_server, monkeypatch, tmp_path):
     from test_mobile_login import phone
-    _, user, cfg, task, row = mailbox(imap_server, monkeypatch, tmp_path)
+    client, user, cfg, task, row = mailbox(imap_server, monkeypatch, tmp_path)
     mobile = phone()
     login = mobile.post('/api/auth/mobile/password', json=dict(email=user['email'], password='a sufficiently long test phrase'))
     login.raise_for_status()
@@ -135,7 +135,14 @@ def test_mobile_inbox_discovery_and_invocation_follow_live_grants(imap_server, m
     assert invoke(task, 'lumen_inbox_thread', dict(message_id=row['reference_id']))['items']
     with connection() as db:
         db.execute("UPDATE devices SET capabilities=array_remove(capabilities,'inbox') WHERE id=%s", (profile['device_id'],))
-    assert 'lumen_inbox_thread' not in {entry['name'] for entry in tools.catalogue(task)}
+    # The run that read the thread ends with the grant; a new phone run neither lists nor calls it.
+    with pytest.raises(HTTPException):
+        tools.catalogue(task)
+    fresh = running(client, user)
+    with connection() as db:
+        fresh = db.execute('UPDATE tasks SET tool_device_id=%s WHERE id=%s RETURNING *', (profile['device_id'], fresh['id'])).fetchone()
+    assert 'lumen_inbox_thread' not in {entry['name'] for entry in tools.catalogue(fresh)}
+    # An unlisted tool is refused and ends the run, as every check of its receipt fails.
     with pytest.raises(HTTPException) as denied:
-        invoke(task, 'lumen_inbox_thread', dict(message_id=row['reference_id']))
-    assert denied.value.status_code == 403
+        invoke(fresh, 'lumen_inbox_thread', dict(message_id=row['reference_id']))
+    assert denied.value.status_code == 503

@@ -1,3 +1,4 @@
+import tempfile
 """File-read HTTP parity with real RLS, bindings and current app/device sessions."""
 
 from uuid import uuid4
@@ -247,7 +248,17 @@ def test_pdf_source_result_contract(ready, rust_server):
     compare(rust_server, ready["owner"], identity, 403)
 
 
-def test_inbox_file_copy_is_not_a_general_drive_grant(inbox_target, rust_server, imap_server, monkeypatch, tmp_path):
+@pytest.fixture
+def service_key(monkeypatch, tmp_path):
+    """One service key for the storage fixture, the native owner and the mail account setup, and the
+    copy scratch the package mounts apart from the data volume."""
+    monkeypatch.setenv("LUMEN_SERVICE_KEY_FILE", str(tmp_path / "key"))
+    with tempfile.TemporaryDirectory(prefix="lumen-copy-scratch-", dir="/dev/shm") as scratch:
+        monkeypatch.setenv("LUMEN_COMPOSE_SCRATCH", scratch)
+        yield
+
+
+def test_inbox_file_copy_is_not_a_general_drive_grant(service_key, imap_server, inbox_target, rust_server, monkeypatch, tmp_path):
     from test_inbox import setup
     from test_inbox_attachments import incoming
     from test_desktop_inbox import connect
@@ -264,7 +275,7 @@ def test_inbox_file_copy_is_not_a_general_drive_grant(inbox_target, rust_server,
         "/api/inbox/messages/" + source["reference_id"] + "/attachments/0/copy",
         json={"operation_id": str(uuid4()), "target": "reader"},
     )
-    copy.raise_for_status()
+    assert copy.status_code == 200, copy.text
     identity = copy.json()["id"]
     compare(rust_server, owner, identity)
     for suffix in SUFFIXES:

@@ -144,6 +144,10 @@ def test_shared_files_feed_only_private_answers_and_recheck_device_rights(monkey
     with connection() as db:
         db.execute("UPDATE devices SET capabilities=ARRAY['tasks','artifacts','drive']::text[] WHERE id=%s", (UUID(device["id"]),))
     assert owner.delete(endpoint("file",file["id"])+"/"+share["id"],params={"revision":1}).status_code == 200
+    # The run that read the shared file is refused; a new run no longer finds it.
+    with pytest.raises(HTTPException):
+        drive_invoke(task,"lumen_drive_search",{})
+    task = drive_task(reader, recipient, device["id"])
     assert drive_invoke(task,"lumen_drive_search",{}) == []
     with pytest.raises(HTTPException):
         document_invoke(task,"lumen_files_read",{"id":str(file["id"])},uuid4())

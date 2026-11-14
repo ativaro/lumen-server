@@ -1,14 +1,11 @@
 import hashlib
 import pytest
-from database import DataOwner
-from uuid import uuid4, uuid5
+from uuid import uuid4
 from pathlib import Path
-from psycopg.types.json import Jsonb
 from fastapi.testclient import TestClient
 from test_auth import account
 from gateway_app import app
-from database import connection, migrate
-from file_fixtures import immutable_file
+from database import connection
 
 
 def test_app_files_stay_in_apps_and_explicit_copies_are_independent(monkeypatch, tmp_path, isolated_database):
@@ -91,39 +88,18 @@ def old_file_schema(monkeypatch,request):
         request.getfixturevalue('isolated_database')
 
 
-def test_migration_uses_provenance_and_preserves_organized_or_ambiguous_files(monkeypatch,tmp_path,old_file_schema):
-    from accounts import create_user
-    from file_fixtures import storage
-    monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
-    workspace=uuid4();automatic,organized,ambiguous=(uuid4() for _ in range(3))
-    checksum=hashlib.sha256(b'asset').hexdigest();asset=uuid5(workspace,'note-asset:'+checksum)
-    contents={automatic:b'content',organized:b'content',ambiguous:b'content',asset:b'asset'}
+def test_native_migration_refuses_an_installation_before_the_ownership_cutover(old_file_schema):
+    """A pre-cutover schema is not migrated natively and keeps its rows; the cutover was Python's."""
+    import os
+    import subprocess
+    from database import database_url
+    from native_worker import binary
+
     with connection() as db:
-        user=create_user(uuid4().hex+'@test.invalid','Legacy owner','synthetic legacy test password',db=db)
-        db.execute("INSERT INTO workspaces(id,owner_id,title,private) VALUES(%s,%s,'Original private data',true)",(workspace,user['id']))
-        db.execute("INSERT INTO memberships VALUES(%s,%s,'manager')",(workspace,user['id']))
-        for identity,name,revision in ((automatic,'Report.md',1),(organized,'User name.md',2),(ambiguous,'Gedächtnis · internal-looking.txt',1),(asset,'Notizanhang-'+checksum,1)):
-            raw=contents[identity]
-            db.execute("INSERT INTO files(id,family,workspace_id,author_id,name,mime,size,sha256,revision) VALUES(%s,%s,%s,%s,%s,'text/plain',%s,%s,%s)",(identity,identity,workspace,user['id'],name,len(raw),hashlib.sha256(raw).hexdigest(),revision))
-        for identity in (automatic,organized):
-            task=uuid4()
-            db.execute("INSERT INTO tasks(id,workspace_id,actor_id,title,prompt,kind,idempotency_key,request_hash,artifact_id,conversation_id) VALUES(%s,%s,%s,'Report','Report','summary',%s,'legacy-proof',%s,%s)",(task,workspace,user['id'],str(task),identity,task))
-        db.execute("INSERT INTO documents(id,workspace_id,author_id,kind,title,note_assets) VALUES(%s,%s,%s,'note','Note',%s)",(uuid4(),workspace,user['id'],Jsonb([{'path':'attachments/'+checksum+'.bin','sha256':checksum}])))
-    for identity,raw in contents.items():(storage()/str(identity)).write_bytes(raw)
-    from database import close_pool
-    close_pool()
-    migrate(ownership_cutover=True)
-    owner=TestClient(app,client=(uuid4().hex,50000))
-    response=owner.post('/api/auth/login',json={'email':user['email'],'password':'synthetic legacy test password'},headers={'Origin':'http://testserver'})
-    assert response.status_code==200,response.text
-    owner.headers.update({'Origin':'http://testserver','X-Lumen-CSRF':response.json()['csrf']})
-    for identity,purpose in ((automatic,'task_result'),(organized,'user'),(ambiguous,'user'),(asset,'note_asset')):
-        response=owner.get('/api/files/'+str(identity))
-        assert response.status_code==200,response.text
-        assert response.json()['purpose']==purpose
-        assert owner.get('/api/files/'+str(identity)+'/content').content==contents[identity]
-    assert {r['id'] for r in owner.get('/api/files').json()}=={str(organized),str(ambiguous)}
-    with connection(user['id']) as db:
-        assert {r['data_owner'] for r in db.execute('SELECT data_owner FROM files')}=={DataOwner(user['id'])}
-
-
+        before = db.execute("SELECT count(*) n FROM schema_migrations").fetchone()["n"]
+    result = subprocess.run([str(binary()), "migrate"], capture_output=True, text=True, timeout=600,
+                            env={**os.environ, "LUMEN_DATABASE_URL": database_url(os.environ["LUMEN_DATABASE_URL"])})
+    assert result.returncode != 0 and "predates the ownership cut-over" in result.stderr
+    with connection() as db:
+        assert db.execute("SELECT count(*) n FROM schema_migrations").fetchone()["n"] == before
+        assert db.execute("SELECT to_regclass('workspaces') IS NOT NULL ok").fetchone()["ok"]

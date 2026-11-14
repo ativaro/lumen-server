@@ -3,9 +3,9 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi import HTTPException
-from pydantic import ValidationError
 from test_auth import account
-from rust_tool_fixture import drive_tools as drive_tools, running as drive_task, invoke as drive_invoke
+from rust_tool_fixture import drive_tools as drive_tools, running as drive_task, invoke as drive_invoke, receipt
+import native_tool
 from test_project_sync import paired
 import tool_dispatch as tools
 from database import connection
@@ -47,12 +47,15 @@ def test_drive_search_shared_by_assistant_and_paired_desktop(monkeypatch, tmp_pa
     assert denied.get("/bridge/drive/search").status_code == 403
     for params in ({"offset": -1}, {"offset": 5001}, {"query": "x" * 201}):
         assert desktop.get("/bridge/drive/search", params=params).status_code == 422
-        with pytest.raises(ValidationError):
+        with pytest.raises(HTTPException) as invalid:
             drive_invoke(task, "lumen_drive_search", params)
+        assert invalid.value.status_code == 422
     # Paginate the same stable order through both public entry points.
     for i in range(51):
         create(f"Page {i:02d}.txt")
-    first = drive_invoke(task, "lumen_drive_search", {"query": "Page"})
+    # The tool body's own page; the dispatcher shortens long answers for the model.
+    page = {"query": "Page"}
+    first = native_tool.execute(task, "lumen_drive_search", page, receipt(task, "lumen_drive_search", page))
     second = desktop.get("/bridge/drive/search", params={"query": "Page", "offset": 50}).json()
     assert len(first) == 50 and len(second) == 1
     assert len({r["id"] for r in first + second}) == 51
@@ -99,7 +102,10 @@ def test_drive_links_open_existing_reader_without_granting_access(monkeypatch, t
     assert owner.get(row["download_url"]).content == b"%PDF-1.7\nSynthetic PDF fixture"
     with connection() as db:
         db.execute("UPDATE files SET trashed=true WHERE id=%s", (pdf["id"],))
-    assert drive_invoke(task, "lumen_drive_search", {"query": "Grize"}) == []
+    # The earlier run named the trashed file, so its next step is refused; a new run finds nothing.
+    with pytest.raises(HTTPException):
+        drive_invoke(task, "lumen_drive_search", {"query": "Grize"})
+    assert drive_invoke(drive_task(owner, user), "lumen_drive_search", {"query": "Grize"}) == []
     # Owners retain the existing ability to download their own trashed versions.
     assert stranger.get(row["download_url"]).status_code == 404
 
