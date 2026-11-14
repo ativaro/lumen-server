@@ -8,7 +8,6 @@ project grants its port.
 from contextlib import contextmanager
 import json
 import os
-import socket
 import subprocess
 import threading
 import time
@@ -18,42 +17,17 @@ from uuid import uuid4
 import httpx
 import pytest
 
+from code_runtime_native import container
+
 IMAGE = os.environ.get("LUMEN_CODE_RUNTIME_IMAGE")
 pytestmark = pytest.mark.skipif(not IMAGE, reason="requires the built project runtime image")
 TOKEN = "synthetic-runtime-image-token-" * 2
 
 
-def free_port():
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
-
-
 @pytest.fixture
 def runtime():
-    port, name = free_port(), "lumen-runtime-test-" + uuid4().hex[:12]
-    subprocess.run(["docker", "run", "-d", "--rm", "--name", name, "--network", "host", "--read-only",
-                    "--tmpfs", "/tmp:rw,exec,mode=1777,size=512m",
-                    "--tmpfs", "/code-projects:rw,exec,uid=10001,gid=10001,mode=0700,size=1g",
-                    "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-                    "-e", "LUMEN_CODE_RUNTIME_TOKEN=" + TOKEN, "-e", f"LUMEN_CODE_RUNTIME_PORT={port}", IMAGE],
-                   check=True, capture_output=True)
-    client = httpx.Client(base_url=f"http://127.0.0.1:{port}", headers={"Authorization": "Bearer " + TOKEN}, timeout=60)
-    client.container = name
-    deadline = time.monotonic() + 30
-    try:
-        while True:
-            try:
-                if client.get("/health").status_code == 200:
-                    break
-            except httpx.TransportError:
-                pass
-            assert time.monotonic() < deadline, subprocess.run(["docker", "logs", name], capture_output=True, text=True).stderr
-            time.sleep(0.2)
+    with container(IMAGE, TOKEN) as client:
         yield client
-    finally:
-        client.close()
-        subprocess.run(["docker", "stop", "-t", "15", name], capture_output=True)
 
 
 def inside(client, command):

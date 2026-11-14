@@ -8,17 +8,45 @@ from test_auth import account
 from fastapi.testclient import TestClient
 from gateway_app import app
 
-pytestmark = pytest.mark.skipif(not os.getenv('LUMEN_CODE_RUNTIME_TOKEN'), reason='requires private test runtime')
+IMAGE = os.environ.get('LUMEN_CODE_RUNTIME_IMAGE')
+pytestmark = pytest.mark.skipif(not IMAGE, reason='requires the built project runtime image')
+
+
+@pytest.fixture(scope='module', autouse=True)
+def project_runtime():
+    """The real runtime container with the capability the API derives from its server key."""
+    import hashlib, hmac
+    from code_runtime_native import container
+    token = hmac.new(os.environ['LUMEN_SECRET_KEY'].encode(), b'lumen-code-runtime/v1', hashlib.sha256).hexdigest()
+    previous = {name: os.environ.get(name) for name in ('LUMEN_CODE_RUNTIME_TOKEN', 'LUMEN_CODE_RUNTIME_URL')}
+    with container(IMAGE, token) as runtime:
+        os.environ.update(LUMEN_CODE_RUNTIME_TOKEN=token, LUMEN_CODE_RUNTIME_URL=str(runtime.base_url).rstrip('/'))
+        try:
+            yield runtime
+        finally:
+            for name, value in previous.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
 
 
 @pytest.fixture(autouse=True)
 def explicit_test_models(monkeypatch):
+    """Every account of these tests has a saved model connection, as the native owner reads it."""
+    import json
+    import test_auth
     from server import engine
-    load=engine.load_config
-    def configured(user):
-        return load(user) or {'provider':'opencode','model':'opencode/fixture'}
-    monkeypatch.setattr(engine,'load_config',configured)
-    monkeypatch.setattr(engine,'models',lambda user: [{'id':configured(user['id'])['model'],'name':'Synthetic test model'}])
+    created = test_auth.account
+
+    def account(*args, **kwargs):
+        client, user = created(*args, **kwargs)
+        config = {'provider': 'synthetic', 'model': 'synthetic/test', 'api_key': 'synthetic-only-key'}
+        with connection() as db:
+            db.execute("INSERT INTO providers(user_id,config_cipher) VALUES(%s,%s) ON CONFLICT(user_id) DO NOTHING",
+                       (user['id'], engine.cipher().encrypt(json.dumps(config).encode()).decode()))
+        return client, user
+    monkeypatch.setitem(globals(), 'account', account)
 
 
 @pytest.fixture(autouse=True)
@@ -135,10 +163,10 @@ def test_native_complete_folder_preview_assets_and_revocation(isolated_database)
 
 
 def test_real_opencode_model_turn_writes_a_file_and_keeps_native_history(isolated_database, monkeypatch, tmp_path):
-    import json, ssl, subprocess, threading
+    import json, ssl, threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from server import engine
-    from server.code_native_turns import process
+    import native_worker
     client, user = account()
     entry = client.post('/api/code-library', json={'kind': 'code', 'title': 'Synthetic model project'}).json()
     base = '/api/code-library/' + entry['id'] + '/runtime'
@@ -168,28 +196,44 @@ def test_real_opencode_model_turn_writes_a_file_and_keeps_native_history(isolate
             raw = ('data: ' + json.dumps(data) + '\n\ndata: ' + json.dumps(finish) + '\n\ndata: [DONE]\n\n').encode()
             self.send_response(200); self.send_header('Content-Type', 'text/event-stream')
             self.send_header('Content-Length', str(len(raw))); self.end_headers(); self.wfile.write(raw)
-    cert, key = tmp_path / 'cert.pem', tmp_path / 'key.pem'
-    subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=localhost',
-                    '-addext', 'subjectAltName=IP:127.0.0.1', '-days', '1', '-keyout', str(key), '-out', str(cert)],
-                   check=True, capture_output=True)
+    # A test CA and a server certificate it issued, as a real provider presents them.
+    import functools, ipaddress
+    from datetime import datetime, timedelta, timezone
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID, ExtendedKeyUsageOID
+    authority, leaf = rsa.generate_private_key(public_exponent=65537, key_size=2048), rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name, now = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'Synthetic provider')]), datetime.now(timezone.utc)
+    issued = lambda key, *extensions: functools.reduce(lambda b, e: b.add_extension(*e), extensions,  # noqa: E731
+        x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+        .serial_number(x509.random_serial_number()).not_valid_before(now - timedelta(minutes=1))
+        .not_valid_after(now + timedelta(days=1))).sign(authority, hashes.SHA256())
+    ca = issued(authority, (x509.BasicConstraints(ca=True, path_length=None), True),
+                (x509.KeyUsage(False, False, False, False, False, True, True, False, False), True))
+    server = issued(leaf, (x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address('127.0.0.1'))]), False),
+                    (x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), False))
+    cert, chain, key = tmp_path / 'ca.pem', tmp_path / 'provider.pem', tmp_path / 'provider.key'
+    cert.write_bytes(ca.public_bytes(serialization.Encoding.PEM))
+    chain.write_bytes(server.public_bytes(serialization.Encoding.PEM))
+    key.write_bytes(leaf.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
     provider = ThreadingHTTPServer(('127.0.0.1', 0), Provider)
-    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); tls.load_cert_chain(cert, key)
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); tls.load_cert_chain(chain, key)
     provider.socket = tls.wrap_socket(provider.socket, server_side=True)
     thread = threading.Thread(target=provider.serve_forever, daemon=True); thread.start()
     monkeypatch.setenv('SSL_CERT_FILE', str(cert))
-    monkeypatch.setattr(engine, 'provider_origin_allowed', lambda url: url == 'https://127.0.0.1:' + str(provider.server_port) + '/v1')
+    monkeypatch.setenv('LUMEN_PROVIDER_ORIGINS', 'https://127.0.0.1:' + str(provider.server_port))
     configuration = {'model': 'fixture/test', 'api_key': 'synthetic-provider-key-stays-in-api',
                      'base_url': 'https://127.0.0.1:' + str(provider.server_port) + '/v1'}
     with connection() as db:
-        db.execute('INSERT INTO providers(user_id,config_cipher) VALUES(%s,%s)',
+        db.execute('INSERT INTO providers(user_id,config_cipher) VALUES(%s,%s) ON CONFLICT(user_id) DO UPDATE SET config_cipher=EXCLUDED.config_cipher',
                    (user['id'], engine.cipher().encrypt(json.dumps(configuration).encode()).decode()))
     task = client.post(base + '/turns', json={'entry_revision': 1, 'prompt': 'Write the application file.',
         'session_id': session, 'idempotency_key': str(uuid4()), 'mode': 'build',
         'attachments':[{'kind':'note','id':note['id'],'revision':1,'mode':'reference'}]}).json()
     try:
-        with connection() as db:
-            task = db.execute("UPDATE tasks SET state='running',lease_until=clock_timestamp()+interval '5 minutes' WHERE id=%s RETURNING *", (task['id'],)).fetchone()
-        process(task, lambda: None, lambda message: None)
+        assert 'id' in task, task
+        native_worker.execute(task['id'])
         assert client.get(base + '/file?path=index.html').content == b'<h1>Actual native tool output</h1>'
         assert client.get('/api/tasks/' + str(task['id'])).json()['state'] == 'completed'
         history = client.get(base + '/engine/session/' + session + '/message').json()

@@ -52,3 +52,39 @@ def runtime(root, *, port=8033, engine=True, env=None):
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
+
+
+@contextmanager
+def container(image, token):
+    """The project runtime image the way the pod runs it: read-only, no capabilities, its own token.
+
+    The host network stands in for the pod network; yields an HTTP client with the container's name.
+    """
+    import socket as net
+    from uuid import uuid4
+    with net.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    name = "lumen-runtime-test-" + uuid4().hex[:12]
+    subprocess.run(["docker", "run", "-d", "--rm", "--name", name, "--network", "host", "--read-only",
+                    "--tmpfs", "/tmp:rw,exec,mode=1777,size=512m",
+                    "--tmpfs", "/code-projects:rw,exec,uid=10001,gid=10001,mode=0700,size=1g",
+                    "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                    "-e", "LUMEN_CODE_RUNTIME_TOKEN=" + token, "-e", f"LUMEN_CODE_RUNTIME_PORT={port}", image],
+                   check=True, capture_output=True)
+    client = httpx.Client(base_url=f"http://127.0.0.1:{port}", headers={"Authorization": "Bearer " + token}, timeout=60)
+    client.container = name
+    deadline = time.monotonic() + 30
+    try:
+        while True:
+            try:
+                if client.get("/health").status_code == 200:
+                    break
+            except httpx.TransportError:
+                pass
+            assert time.monotonic() < deadline, subprocess.run(["docker", "logs", name], capture_output=True, text=True).stderr
+            time.sleep(0.2)
+        yield client
+    finally:
+        client.close()
+        subprocess.run(["docker", "stop", "-t", "15", name], capture_output=True)
