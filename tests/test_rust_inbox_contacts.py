@@ -80,12 +80,6 @@ def test_native_contacts_keep_validation_revision_and_identity(rust_server):
     assert rust_server.get(path, headers=auth(owner), params={"search": "x" * 301}).status_code == 422
 
 
-def test_existing_recipient_privacy(native_contacts, inbox_target, monkeypatch, tmp_path):
-    from test_inbox_inputs import test_recipient_suggestions_merge_contacts_and_senders_privately
-
-    test_recipient_suggestions_merge_contacts_and_senders_privately(inbox_target, monkeypatch, tmp_path)
-
-
 def test_existing_groups_and_ranking(native_contacts, monkeypatch, tmp_path):
     from test_inbox_organization import (
         test_recipient_groups_validate_and_do_not_leak_private_addresses,
@@ -100,5 +94,3 @@ def test_existing_discovered_headers(native_contacts, monkeypatch, tmp_path, iso
     from test_inbox_provider_contacts import test_discovered_mail_correspondents_use_current_private_headers_without_creating_contacts
 
     test_discovered_mail_correspondents_use_current_private_headers_without_creating_contacts(monkeypatch, tmp_path, isolated_database)
-
-

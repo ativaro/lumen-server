@@ -18,10 +18,12 @@ CONTRACT = json.loads((Path(__file__).resolve().parents[1] / "server/tool_contra
 TOOLS = CONTRACT["tools"]
 
 
-def _dispatch(task, operation, **fields):
+def _dispatch(task, operation, *, whole=False, **fields):
     from native_worker import binary
 
     env = {**os.environ, "LUMEN_DATABASE_URL": database_url(os.environ["LUMEN_DATABASE_URL"])}
+    if whole:
+        env["LUMEN_TEST_WHOLE_RESULTS"] = "1"
     env.setdefault("LUMEN_ORIGIN", origin())
     root = Path(__file__).resolve().parents[1]
     env.setdefault("LUMEN_READER_WORKER", str(root / "server/resource_portion_worker.py"))
@@ -44,10 +46,12 @@ def catalogue(task, **fields):
 
 
 def history(task):
+    """The prior calls as the next engine step reads them, after the run's own source check."""
+    catalogue(task)
     return _dispatch(task, "history")
 
 
-def execute(task, name, arguments, call_id=None, *_):
+def execute(task, name, arguments, call_id=None, *_, whole=False):
     """One new call with its own receipt (`call_id`), exactly as the dispatcher records it.
 
     Older tests reserve `call_id` with an empty receipt first; the dispatcher records its own, so the
@@ -64,7 +68,7 @@ def execute(task, name, arguments, call_id=None, *_):
         if done:
             # A finished receipt is the answer the run already gave; repeating it reads it back.
             return done["result"]
-    reply = _dispatch(task, "execute", name=name, arguments=arguments, call=str(call_id or uuid4()))
+    reply = _dispatch(task, "execute", whole=whole, name=name, arguments=arguments, call=str(call_id or uuid4()))
     # The model reads a refused call as its result; tests get it as the refusal it is.
     if isinstance(reply, dict) and set(reply) == {"refused", "result"}:
         code = reply["result"].get("error_code")
@@ -74,9 +78,32 @@ def execute(task, name, arguments, call_id=None, *_):
 
 
 def invoke(task, name, arguments, call_id=None):
-    return execute(task, name, arguments, call_id)
+    """The tool body's whole answer, as the former direct call returned it; `execute` is what the model reads."""
+    return execute(task, name, arguments, call_id, whole=True)
 
 
 def call(task, name, arguments, request_id, **fields):
     """The engine's `tools/call` with its replay rules; `request_id` is the JSON-RPC id."""
     return _dispatch(task, "call", data={"id": request_id, "name": name, "arguments": arguments}, **fields)
+
+
+def recorded(task, name):
+    """The source revisions the dispatcher stored with the task's last `name` call."""
+    from database import connection
+
+    with connection() as db:
+        return db.execute("SELECT source_revisions FROM assistant_tool_calls WHERE task_id=%s AND name=%s "
+                          "ORDER BY created DESC,id DESC LIMIT 1", (task["id"], name)).fetchone()["source_revisions"]
+
+
+def recheck(task, name, sources=(), revisions=None):
+    """A completed receipt of `name` for the running task, rechecked as the run's next engine step does."""
+    from database import connection
+    from psycopg.types.json import Jsonb
+
+    with connection(task["actor_id"]) as db:
+        db.execute("INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,result,sources,"
+                   "source_revisions,state,finished) VALUES(%s,%s,%s,%s,%s,'{}','{}',%s,%s,'completed',now())",
+                   (uuid4(), task["id"], task["data_owner"], task["actor_id"], name,
+                    Jsonb([str(s) for s in sources]), Jsonb(revisions or {})))
+    return history(task)

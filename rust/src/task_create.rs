@@ -1110,7 +1110,7 @@ pub(crate) async fn audio_file(
 
 /// The same file area classification as the Mobile/Desktop grant model (`mobile_devices.file_area`).
 pub(crate) const AUDIO_FILE_AREA: &str = "SELECT CASE WHEN lumen_photo_contains(data_owner,folder_id) OR purpose='photo_locked' THEN 'photos' WHEN purpose='note_asset' THEN 'notes' WHEN purpose='context' THEN 'tasks' WHEN purpose='task_result' THEN 'artifacts' ELSE 'drive' END FROM files WHERE id=ANY($1)";
-const AUDIO_MEDIA_AREA: &str = "SELECT CASE WHEN lumen_photo_contains(data_owner,folder_id) OR purpose='photo_locked' THEN 'photos' WHEN purpose='note_asset' THEN 'notes' WHEN purpose='context' THEN 'tasks' WHEN purpose='task_result' THEN 'artifacts' ELSE 'drive' END FROM files WHERE id=$1 AND NOT trashed";
+pub(crate) const AUDIO_MEDIA_AREA: &str = "SELECT CASE WHEN lumen_photo_contains(data_owner,folder_id) OR purpose='photo_locked' THEN 'photos' WHEN purpose='note_asset' THEN 'notes' WHEN purpose='context' THEN 'tasks' WHEN purpose='task_result' THEN 'artifacts' ELSE 'drive' END FROM files WHERE id=$1 AND NOT trashed";
 
 /// Bind a new Audio Studio task to its original device grant and recheck it as its producer.
 async fn audio_bind(

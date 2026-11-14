@@ -152,8 +152,9 @@ async fn result(db: &Database, call: &mut ToolCall) -> Result<Value, ApiError> {
             StatusCode::FORBIDDEN,
             "Die Aufnahme ist nicht mehr freigegeben.",
         );
-        let area: Option<String> = sqlx::query_scalar(crate::task_create::AUDIO_FILE_AREA)
-            .bind(vec![media])
+        // A trashed recording ends access to its transcript, as before.
+        let area: Option<String> = sqlx::query_scalar(crate::task_create::AUDIO_MEDIA_AREA)
+            .bind(media)
             .fetch_optional(call.request.connection())
             .await?;
         let area = area.ok_or(GONE)?;

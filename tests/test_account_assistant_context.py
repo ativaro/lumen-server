@@ -1,6 +1,6 @@
 """Account-wide retrieval retains RLS, AI consent and the output audience."""
 from uuid import uuid4
-from rust_tool_fixture import document_invoke, drive_tools as drive_tools
+from rust_tool_fixture import document_invoke, drive_tools as drive_tools, persist_document_task
 import pytest
 from fastapi import HTTPException
 from test_auth import account
@@ -58,14 +58,12 @@ def test_current_source_receipts_reject_revoked_ai_consent():
     _,user=account()
     _,owner=account()
     _,note=legacy_content(owner,user)
-    receipt=dict(name="lumen_notes_read",state="completed",sources=[str(note)],source_revisions={str(note):1})
-    with connection(user["id"]) as db:
-        assert assistant_tools.checked_sources(db,receipt,user["data_owner"])
+    task=persist_document_task(task_for(user))
+    assistant_tools.recheck(task,"lumen_notes_read",[note],{str(note):1})
     with connection() as db:
         db.execute("UPDATE documents SET ai_override=false,revision=revision+1 WHERE id=%s",(note,))
-    with connection(user["id"]) as db:
-        with pytest.raises(HTTPException):
-            assistant_tools.checked_sources(db,receipt,user["data_owner"])
+    with pytest.raises(HTTPException):
+        assistant_tools.history(task)
 
 
 def test_public_context_and_tool_catalogue_have_no_workspace_contract():
@@ -154,14 +152,12 @@ def test_metadata_receipts_recheck_resource_visibility():
     task_id=uuid4()
     with connection() as db:
         db.execute("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,idempotency_key,request_hash,conversation_id) VALUES(%s,%s,%s,'Shared','Test',%s,'fixture',%s)",(task_id,storage,owner['id'],str(uuid4()),task_id))
-    refs={'task:'+str(task_id):True}
-    with connection(user['id']) as db:
-        assistant_tools.checked_sources(db,dict(name="lumen_tasks_list",state="completed",sources=[],source_revisions=refs),user['data_owner'])
+    task=persist_document_task(task_for(user))
+    assistant_tools.recheck(task,"lumen_tasks_list",revisions={'task:'+str(task_id):True})
     with connection() as db:
         db.execute('DELETE FROM project_collection_members WHERE project_id=(%s::lumen_data_owner).project_id AND user_id=%s',(storage,user['id']))
-    with connection(user['id']) as db:
-        with pytest.raises(HTTPException):
-            assistant_tools.checked_sources(db,dict(name="lumen_tasks_list",state="completed",sources=[],source_revisions=refs),user['data_owner'])
+    with pytest.raises(HTTPException):
+        assistant_tools.history(task)
 
 
 def test_memory_review_batch_preserves_other_content_on_read_only_target():
@@ -197,15 +193,13 @@ def test_household_receipts_recheck_linked_file_access():
         db.execute("INSERT INTO files(id,family,data_owner,author_id,name,mime,size,sha256) VALUES(%s,%s,%s,%s,'Linked evidence','text/plain',0,%s)", (file_id,file_id,shared,owner['id'],'0'*64))
         db.execute("INSERT INTO household(id,data_owner,kind,title,file_ids) VALUES(%s,%s,'contract','Own entry',%s)", (household_id,user['data_owner'],[file_id]))
     task = task_for(user)
-    result = document_invoke(task, 'lumen_household_list', {})
-    with connection(user['id']) as db:
-        references = assistant_tools.result_sources(db, task, 'lumen_household_list', {}, result)
-        assert set(references) == {'household:' + str(household_id), 'file:' + str(file_id)}
-        receipt = dict(name="lumen_household_list",state="completed",sources=[], source_revisions=references)
-        assistant_tools.checked_sources(db, receipt, task['data_owner'])
+    document_invoke(task, 'lumen_household_list', {})
+    references = assistant_tools.recorded(task, 'lumen_household_list')
+    assert set(references) == {'household:' + str(household_id), 'file:' + str(file_id)}
+    assistant_tools.history(task)
     with connection() as db:
         db.execute('DELETE FROM project_collection_members WHERE project_id=(%s::lumen_data_owner).project_id AND user_id=%s', (shared,user['id']))
     with connection(user['id']) as db:
         assert db.execute('SELECT id FROM household WHERE id=%s', (household_id,)).fetchone()
-        with pytest.raises(HTTPException):
-            assistant_tools.checked_sources(db, receipt, task['data_owner'])
+    with pytest.raises(HTTPException):
+        assistant_tools.history(task)

@@ -38,24 +38,21 @@ def test_completed_transcript_has_bounded_result_and_source_receipt(result_case)
     value = read(caller, result['id'])
     assert value['state'] == 'completed' and value['text'] == 'A completed transcript'
     assert value['id'] == result['id'] and value['next_offset'] is None
-    with connection(user['id']) as db:
-        refs = assistant_tools.result_sources(db, caller, 'lumen_media_result', {'id': result['id']}, value)
-        assistant_tools.checked_sources(db, dict(sources=[], source_revisions=refs), caller['data_owner'], user=user)
-    assert refs == {'media_result:' + result['id']: True}
+    assert assistant_tools.recorded(caller, 'lumen_media_result') == {'media_result:' + result['id']: True}
+    assistant_tools.history(caller)
 
 
 def test_result_rechecks_removed_recording_and_stored_receipt(result_case):
     owner, user, source, result, caller = result_case
-    value = read(caller, result['id'])
-    with connection(user['id']) as db:
-        refs = assistant_tools.result_sources(db, caller, 'lumen_media_result', {'id': result['id']}, value)
+    read(caller, result['id'])
     response = owner.patch('/api/files/' + source['id'], json=dict(
         name=source['name'], revision=source['revision'], folder_id=source['folder_id'], trashed=True))
     response.raise_for_status()
+    # The stored receipt names the removed recording's result, so the run's next step is refused.
     with pytest.raises(HTTPException):
-        read(caller, result['id'])
-    with connection(user['id']) as db, pytest.raises(HTTPException):
-        assistant_tools.checked_sources(db, dict(sources=[], source_revisions=refs), caller['data_owner'], user=user)
+        assistant_tools.history(caller)
+    with pytest.raises(HTTPException):
+        read(running_task(user), result['id'])
 
 
 def test_unfinished_job_does_not_expose_partial_output(result_case):

@@ -4,7 +4,6 @@ from uuid import uuid4
 
 from test_inbox_tasks import inbox_target as inbox_target
 from test_inbox import setup
-from test_auth import account
 from test_desktop_inbox import connect
 from database import connection
 
@@ -23,8 +22,6 @@ def drive_file(owner, user, target, name='Offerte.pdf', data=b'%PDF-1.4\nPrivate
     response=owner.post('/api/files', data={'folder':folder} if folder else {}, files={'file':(name,data,'application/octet-stream')})
     assert response.status_code==200,response.text
     return response.json()
-
-
 
 
 def test_drive_browse_and_private_attachment_preserve_bytes_origin_and_original(inbox_target,monkeypatch,tmp_path):

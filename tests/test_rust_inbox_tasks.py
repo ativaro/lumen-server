@@ -178,14 +178,6 @@ def test_native_concurrent_edits_preserve_single_revision(native_tasks):
     assert owner.get(path + "/content").json()["body"] == winner["title"]
 
 
-def test_native_task_sources_follow_completion_and_current_permissions(native_tasks, inbox_target):
-    contexts.test_live_task_content_reloads_and_preserves_permissions(inbox_target)
-
-
-def test_native_task_due_context_matches_tool_filters(native_tasks, inbox_target, drive_tools):
-    contexts.test_due_and_search_are_server_filters(inbox_target, drive_tools)
-
-
 def test_native_empty_task_context_does_not_start_model_or_notify(native_tasks, inbox_target):
     contexts.test_empty_tasks_never_start_model_or_send_notification(inbox_target)
 

@@ -231,8 +231,6 @@ def test_desktop_explicit_attachment_keeps_artifacts_grant_without_drive():
     result = tools.execute(task, "lumen_files_read", {"id": str(file["id"])}, uuid4(), lambda: None)
     assert "Synthetic Drive evidence 37" in result.get("text", "")
     assert tools.history(task)[0]["state"] == "completed"
-    with connection(user["id"]) as db:
-        tools.validate_reads(db, task, [task["id"]])
 
 
 

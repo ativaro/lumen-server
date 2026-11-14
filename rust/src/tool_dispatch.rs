@@ -930,7 +930,10 @@ impl Tools {
                 16000
             };
             let raw = python_json(result);
-            if raw.chars().count() > limit && self.code.is_none() {
+            // Debug builds: the test seam's `invoke` reads the tool body's whole answer.
+            let whole =
+                cfg!(debug_assertions) && std::env::var_os("LUMEN_TEST_WHOLE_RESULTS").is_some();
+            if raw.chars().count() > limit && self.code.is_none() && !whole {
                 *result = json!({"truncated":true,"text":raw.chars().take(limit).collect::<String>(),
                     "hint":"Use a narrower query or pagination for more detail."});
             }

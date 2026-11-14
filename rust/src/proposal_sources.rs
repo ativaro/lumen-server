@@ -280,8 +280,51 @@ pub(crate) async fn resources(
         }
         if kind == "media_result" {
             let id: Uuid = row.try_get("id")?;
-            crate::task_read::result_area(tx, id, db.origin(), "tasks").await?;
+            let phone = match tx.session.device {
+                Device::Mobile(phone) => Some(phone),
+                _ => None,
+            };
+            if phone.is_none() {
+                crate::task_read::result_area(tx, id, db.origin(), "tasks").await?;
+            }
+            // As the tool read it: the original Audio grant and the recording still in place.
+            sqlx::query("SELECT lumen_audio_task($1,false)")
+                .bind(id)
+                .execute(tx.connection())
+                .await
+                .map_err(|e| {
+                    crate::task_read::policy(
+                        e,
+                        "Eine verwendete Quelle ist nicht mehr freigegeben.",
+                    )
+                })?;
             crate::task_read::audio_sources(tx, id).await?;
+            let media: Option<Uuid> =
+                sqlx::query_scalar("SELECT media_file FROM tasks WHERE id=$1")
+                    .bind(id)
+                    .fetch_one(tx.connection())
+                    .await?;
+            if let Some(media) = media {
+                let area: Option<String> = sqlx::query_scalar(crate::task_create::AUDIO_MEDIA_AREA)
+                    .bind(media)
+                    .fetch_optional(tx.connection())
+                    .await?;
+                let area = area.ok_or_else(denied)?;
+                // A phone keeps the transcript only while it may still read the recording's area.
+                if let Some(phone) = phone {
+                    sqlx::query("SELECT lumen_lock_mobile($1,$2)")
+                        .bind(phone)
+                        .bind(&area)
+                        .execute(tx.connection())
+                        .await
+                        .map_err(|e| {
+                            crate::task_read::policy(
+                                e,
+                                "Eine verwendete Quelle ist nicht mehr freigegeben.",
+                            )
+                        })?;
+                }
+            }
         }
     }
     Ok(())

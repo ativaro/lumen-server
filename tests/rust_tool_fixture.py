@@ -93,7 +93,7 @@ def receipt(task, name, arguments):
 
 
 def invoke(task, name, arguments):
-    return tool_dispatch.execute(task, name, arguments)
+    return tool_dispatch.invoke(task, name, arguments)
 
 
 def persist_document_task(task):
