@@ -212,6 +212,53 @@ def test_ports_execution_and_jobs_without_a_build_target(runtime):
     assert runtime.post("/reconcile", json={"stop": [base.split("/")[2:4]]}).json() == {"ready": True}
 
 
+def folder(runtime, base):
+    return runtime.root / base.split("/")[2] / base.split("/")[3]
+
+
+def test_unconfigured_project_is_editable_without_execution(runtime):
+    base, _ = project(runtime)
+    assert runtime.get(base + "/execution").json() == dict(target="", available=False, mcp=[], items=[])
+    assert runtime.put(base + "/file", params={"path": "index.html"}, content=b"<h1>Real app</h1>").status_code == 200
+    assert runtime.get(base + "/file", params={"path": "index.html"}).content == b"<h1>Real app</h1>"
+    refused = runtime.post(base + "/execution", json={"target": "local"})
+    assert refused.status_code == 403, refused.text
+
+
+@pytest.mark.parametrize("target", ["", "local"])
+def test_missing_and_retired_targets_never_execute(runtime, target):
+    base, _ = project(runtime)
+    (folder(runtime, base) / ".execution.json").write_text(json.dumps(dict(target=target)))
+    assert runtime.get(base + "/execution").json()["target"] == ""
+    assert runtime.post(base + "/jobs", json={"command": "touch forbidden"}).status_code == 409
+    assert not (folder(runtime, base) / "working" / "forbidden").exists()
+
+
+def test_revoked_target_does_not_block_file_access_or_select_a_replacement(runtime):
+    base, _ = project(runtime)
+    (folder(runtime, base) / ".execution.json").write_text(json.dumps(dict(target="revoked")))
+    assert runtime.get(base + "/execution").json() == dict(target="revoked", available=False, mcp=[], items=[])
+    assert runtime.post(base + "/jobs", json={"command": "touch forbidden"}).status_code == 409
+    assert runtime.put(base + "/file", params={"path": "kept.txt"}, content=b"editable").status_code == 200
+    assert runtime.get(base + "/file", params={"path": "kept.txt"}).content == b"editable"
+
+
+def test_slow_engine_metadata_never_blocks_project_operations(runtime):
+    from concurrent.futures import ThreadPoolExecutor
+    base, _ = project(runtime)
+    assert runtime.post(base + "/open", json={"configuration": {}}).status_code == 200
+    slow = runtime.post(base + "/engine/session", json={"title": "slow"}).json()["id"]
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        # After a message the runtime reads the conversation's metadata from the engine, which answers late here.
+        waiting = pool.submit(runtime.post, f"{base}/engine/session/{slow}/message", json={"parts": []})
+        time.sleep(0.5)
+        started = time.monotonic()
+        assert runtime.get(base + "/status").json()["mode"] == "build"
+        assert runtime.put(base + "/file", params={"path": "a.txt"}, content=b"a").status_code == 200
+        assert time.monotonic() - started < 1 and not waiting.done()
+        assert waiting.result(timeout=10).status_code == 200
+
+
 def test_managed_targets_and_browser_sessions_over_http(runtime):
     assert runtime.get("/ssh-targets").json() == {"items": []}
     host = subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(runtime.root / "host")], check=True)
@@ -263,6 +310,8 @@ def test_engine_conversations_stay_inside_their_project_and_profile(runtime):
     assert config["permission"]["external_directory"] == "deny" and config["permission"]["bash"] == "deny"
     assert config["shell"].endswith("lumen-code-shell") and config["plugin"][0].endswith("/plugins/lumen-continuity.mjs")
     assert answer["env"]["LUMEN_CODE_MODE"] == "plan" and answer["env"]["LUMEN_CODE_WORKLOAD_URL"] is None
+    # The engine never inherits the runtime's own capability.
+    assert answer["env"]["LUMEN_CODE_RUNTIME_TOKEN"] is None
     assert "/profiles/" in answer["env"]["HOME"] and answer["argv"][0].endswith(base.split("/")[3])
     for method, path, body, status in (
         ("POST", "/engine/session", {"permission": {}}, 422),
