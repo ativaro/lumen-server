@@ -365,6 +365,8 @@ def test_native_routes_reach_gateway(tmp_path, group):
     with socket.socket() as port:
         port.bind(('127.0.0.1',0));number=port.getsockname()[1]
     cfg=(root/'deploy/Caddyfile').read_text().replace('{$LUMEN_ORIGIN}',f'http://127.0.0.1:{number}').replace(' tls {$LUMEN_TLS:internal}\n','')
+    # R24: no gateway rule reaches the retired Python API any more.
+    assert 'lumen-proxy-api:8000' not in cfg and cfg.count('reverse_proxy')==1
     for server,old in zip(servers,('lumen-proxy-api:8090','lumen-proxy-api:8000')):
         cfg=cfg.replace(old,'127.0.0.1:'+str(server.server_port))
     name='lumen-r12-gateway-'+uuid4().hex[:10]
@@ -383,7 +385,7 @@ def test_native_routes_reach_gateway(tmp_path, group):
                 for method,path in routes:
                     path=re.sub(r'\{[^}]+\}',str(uuid4()),path)
                     assert client.request(method,path).text=='native',(method,path)
-                for method,path,expected in [('GET','/api/services/mcp','native'),('POST','/api/services/mcp','native'),('POST','/api/internal/source-proposal','native'),('POST','/api/services/mcp/'+str(uuid4())+'/oauth','native'),('GET','/api/status','native'),('POST','/api/security','python'),('GET','/api/security/totp/start','python'),('GET','/bridge/apps/session-ticket','python'),('GET','/api/devices','native'),('GET','/bridge/me','native'),('GET','/api/tasks/'+str(uuid4())+'/proposals','native'),('GET','/api/tasks/'+str(uuid4())+'/tools','native'),('POST','/api/inbox/targets','native'),('POST','/api/inbox/chat','native'),('GET','/api/inbox/chat/tools','native'),('GET','/api/inbox/accounts/'+str(uuid4())+'/contacts','native'),('POST','/api/inbox/drafts','native')]:
+                for method,path,expected in [('GET','/api/services/mcp','native'),('POST','/api/services/mcp','native'),('POST','/api/internal/source-proposal','native'),('POST','/api/services/mcp/'+str(uuid4())+'/oauth','native'),('GET','/api/status','native'),('POST','/api/security','native'),('GET','/api/security/totp/start','native'),('GET','/bridge/apps/session-ticket','native'),('GET','/api/devices','native'),('GET','/bridge/me','native'),('GET','/api/tasks/'+str(uuid4())+'/proposals','native'),('GET','/api/tasks/'+str(uuid4())+'/tools','native'),('POST','/api/inbox/targets','native'),('POST','/api/inbox/chat','native'),('GET','/api/inbox/chat/tools','native'),('GET','/api/inbox/accounts/'+str(uuid4())+'/contacts','native'),('POST','/api/inbox/drafts','native')]:
                     assert client.request(method,path).text==expected,(method,path)
                 # code-targets: operator build targets (R20c).
                 for method,path in [('GET','/api/code-build-targets'),('POST','/api/code-build-targets'),
@@ -403,29 +405,29 @@ def test_native_routes_reach_gateway(tmp_path, group):
                 for method,path in [('GET','/api/household'),('PUT','/api/household/'+str(uuid4()))]:
                     assert client.request(method,path).text=='native',(method,path)
                 # end mcp
-                # audio: setup and dictation are native; paths outside the Audio contract are not.
+                # audio: setup and dictation are native; a path outside the Audio contract gets the native owner's refusal.
                 if group=='audio':
                     for method,path in [('POST','/api/speech/setup'),('POST','/api/voice/setup'),('POST','/api/speech/dictate')]:
                         assert client.request(method,path).text=='native',(method,path)
                     for method,path in [('GET','/api/media/recordings'),('GET','/api/media/records/a/b/c'),
                                         ('POST','/api/media/processing'),('GET','/api/media/sources/a/b')]:
-                        assert client.request(method,path).text=='python',(method,path)
+                        assert client.request(method,path).text=='native',(method,path)
                 # audio: end.
                 if group=='devices':  # devices: direct pairing is native too.
                     assert client.request('POST','/api/devices').text=='native'
-                if group=='devices2':  # devices2: neighbouring paths and methods stay outside the native blocks.
+                if group=='devices2':  # devices2: neighbouring paths and methods get the native owner's refusal.
                     for method,path in [('GET','/api/devices/{id}/launch'),('POST','/api/devices/{id}/managers'),
                                         ('GET','/bridge/artifacts/{id}/x'),('PATCH','/api/device-schedules/{id}')]:
                         path=re.sub(r'\{[^}]+\}',str(uuid4()),path)
-                        assert client.request(method,path).text=='python',(method,path)
+                        assert client.request(method,path).text=='native',(method,path)
                 if group=='drive-photos':
-                    # Historical binding and Mobile upload migrations keep their Python owner.
+                    # The retired binding and Mobile upload migrations reach the native owner, which has no such route.
                     for method,path in [('GET','/bridge/drive/migrations/{id}'),('POST','/bridge/drive/migrations/{id}'),
                                         ('DELETE','/bridge/drive/migrations/{id}'),('POST','/bridge/drive/migrations/preview'),
                                         ('POST','/bridge/drive/migrations/uploads/{id}/resume'),('POST','/api/drive/uploads/{id}/review'),
                                         ('POST','/api/drive/uploads/{id}/adopt')]:
                         path=re.sub(r'\{[^}]+\}',str(uuid4()),path)
-                        assert client.request(method,path).text=='python',(method,path)
+                        assert client.request(method,path).text=='native',(method,path)
                 if group=='code-library':
                     # code-runtime: every project runtime route is native.
                     for method,path in [('POST','/api/code-library/{id}/runtime/turns'),('POST','/bridge/code-library/{id}/runtime/turns'),

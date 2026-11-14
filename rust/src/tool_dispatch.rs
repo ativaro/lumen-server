@@ -202,6 +202,24 @@ fn mode(name: &str) -> (&'static str, u64) {
     }
 }
 
+/// A read-only tool for a paired device outside any task, in the tool's own isolated mode.
+pub(crate) async fn device_read(
+    device: Uuid,
+    name: &str,
+    arguments: Value,
+) -> Result<Value, ApiError> {
+    let (mode, seconds) = mode(name);
+    let invocation = json!({"device": device.to_string(), "name": name, "arguments": arguments});
+    match isolated(mode, &invocation, seconds).await {
+        Ok(value) => Ok(value),
+        Err(Fault::Told(error, _)) => Err(error),
+        Err(Fault::Unknown) => Err(ApiError(
+            StatusCode::BAD_GATEWAY,
+            "Werkzeug fehlgeschlagen.",
+        )),
+    }
+}
+
 /// One isolated run of this binary; the reply is `{"result":…}` or `{"status","detail"}`.
 async fn isolated(mode: &str, invocation: &Value, seconds: u64) -> Result<Value, Fault> {
     isolated_with(mode, invocation, seconds, &[]).await

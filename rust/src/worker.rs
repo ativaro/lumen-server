@@ -73,6 +73,10 @@ pub async fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
             Err("worker clock heartbeat is stale".into())
         };
     }
+    if arguments.is_empty() {
+        // r24: a worker that starts before the API still finds its schema.
+        crate::migrate::run(&url).await?;
+    }
     prepare(&url).await?;
     let db = Database::connect(&url, &origin)
         .await

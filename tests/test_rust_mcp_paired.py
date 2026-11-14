@@ -12,6 +12,8 @@ from server.devices import token_user
 from test_auth import account
 from test_inbox_contacts import person
 
+from test_rust_mail_folders import imap_server as imap_server  # noqa: E402,F401
+
 pytestmark = pytest.mark.usefixtures("isolated_database", "drive_tools")
 HEADERS = {'Accept': 'application/json, text/event-stream', 'MCP-Protocol-Version': '2025-06-18'}
 
@@ -183,6 +185,49 @@ def test_native_inbox_reads_match_python_and_recheck_the_grant(request, monkeypa
     assert call(native, other, 'lumen_inbox_thread', {'message_id': identity})['isError']
     owner.put('/api/devices/' + device['id'] + '/permissions', json={'capabilities': ['tasks']}).raise_for_status()
     assert call(native, device, 'lumen_inbox_labels')['isError']
+
+
+def test_native_mail_reads_and_tool_discovery_follow_the_device_grants(imap_server, rust_server, monkeypatch, tmp_path):
+    from test_rust_mail_body import mixed
+    from test_rust_mail_folders import mailbox
+    mixed(imap_server)
+    owner, _, cfg, _ = mailbox(imap_server, monkeypatch, tmp_path)
+    native = rust_server
+    device = pair(owner, ['inbox', 'tasks'])
+    web = '/api/inbox/accounts/' + cfg['id']
+    # The paired tools return what the signed-in Inbox reads.
+    folders = value(call(native, device, 'lumen_inbox_folders', {'account_id': cfg['id']}))
+    assert folders == owner.get(web + '/folders').json() and folders
+    listed = value(call(native, device, 'lumen_inbox_messages', {'account_id': cfg['id']}))
+    assert listed == owner.get(web + '/messages').json() and listed['messages'][0]['subject'] == 'MIME sample'
+    assert call(native, device, 'lumen_inbox_messages', {'account_id': cfg['id'], 'before': 1})['isError']
+    one = value(call(native, device, 'lumen_inbox_message', {'account_id': cfg['id'], 'uid': 1, 'validity': 7}))
+    assert one == owner.get(web + '/messages/1', params={'validity': 7}).json() and 'Grüsse' in json.dumps(one, ensure_ascii=False)
+    assert call(native, device, 'lumen_inbox_message', {'account_id': cfg['id'], 'uid': 1, 'validity': 0})['isError']
+    assert not {b'STORE', b'APPEND', b'EXPUNGE'} & set(imap_server['verbs'])
+    accounts = value(call(native, device, 'lumen_inbox_read', {'area': 'accounts'}))
+    assert cfg['id'] in json.dumps(accounts)
+    assert not call(native, device, 'lumen_inbox_organized', {'view': 'favorites'})['isError']
+    assert not call(native, device, 'lumen_inbox_search', {'account_id': cfg['id'], 'filters': {}})['isError']
+    # Discovery: a compact overview first, full schemas for at most eight exact names.
+    overview = blocks(call(native, device, 'lumen_server_tools'))
+    names = {row['name'] for row in overview}
+    assert 'lumen_inbox_read' in names and all(set(row) == {'name', 'description', 'writes'} for row in overview)
+    assert 'lumen_conversation_read' not in names and 'lumen_notes_read' not in names, 'No memory capability on this device'
+    [detailed] = blocks(call(native, device, 'lumen_server_tools', {'names': ['lumen_inbox_read', 'lumen_notes_read']}))
+    assert detailed['name'] == 'lumen_inbox_read' and detailed['inputSchema']['properties']['area']
+    assert call(native, device, 'lumen_server_tools', {'names': ['x'] * 9})['isError']
+    read = value(call(native, device, 'lumen_server_read', {'name': 'lumen_inbox_read', 'arguments': {'area': 'accounts'}}))
+    assert read == {'result': accounts}
+    writing = next(row['name'] for row in overview if row['writes'])
+    assert call(native, device, 'lumen_server_read', {'name': writing, 'arguments': {}})['isError']
+    assert call(native, device, 'lumen_server_read', {'name': 'lumen_notes_read', 'arguments': {}})['isError']
+    owner.put('/api/devices/' + device['id'] + '/permissions', json={'capabilities': ['tasks']}).raise_for_status()
+    assert call(native, device, 'lumen_inbox_folders', {'account_id': cfg['id']})['isError']
+    assert call(native, device, 'lumen_inbox_read', {'area': 'accounts'})['isError']
+    assert 'lumen_inbox_read' not in {row['name'] for row in blocks(call(native, device, 'lumen_server_tools'))}
+    owner.put('/api/devices/' + device['id'] + '/permissions', json={'capabilities': ['inbox']}).raise_for_status()
+    assert call(native, device, 'lumen_server_tools')['isError']
 
 
 def test_native_change_proposal_matches_python_for_own_and_foreign_tasks(rust_server):

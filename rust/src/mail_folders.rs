@@ -134,6 +134,8 @@ pub(crate) enum Principal<'a> {
     Observation(Uuid, Option<Uuid>),
     /// A task-bound or paired tool call; every transaction proves its receipt and grant again.
     Tool(&'a [u8]),
+    /// A paired device with its bearer token; every transaction proves its `inbox` grant again.
+    Paired(&'a HeaderMap),
 }
 impl Principal<'_> {
     pub(crate) async fn begin(&self, db: &Database) -> Result<RequestTransaction, ApiError> {
@@ -177,6 +179,7 @@ impl Principal<'_> {
                 let tx = crate::project_watch::personal_session(db, headers, &Method::GET).await?;
                 Ok(tx)
             }
+            Self::Paired(headers) => Ok(db.begin_device(headers, "inbox").await?),
             Self::Tool(proof) => {
                 let (mut call, _) = crate::tool::authorize(db, proof).await?;
                 // Boxed: the workflow fence may itself read mail for a saved Code step.

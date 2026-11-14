@@ -3,9 +3,9 @@
 pub mod access;
 pub mod api;
 mod audio;
-mod audio_setup; // audio
 mod audio_media; // audio
-mod audio_records; // audio
+mod audio_records;
+mod audio_setup; // audio // audio
 // backups-admin
 mod automation_policy;
 mod backups_admin;
@@ -328,6 +328,7 @@ mod device_actions;
 mod device_management;
 mod inbox_tools;
 mod media_tools; // r24: Audio Studio tools of the assistant
+pub mod migrate; // r24: native schema migrations and first-start files
 mod ops_tools;
 mod taskexec_audio; // r24: local speech recognition and synthesis of a task
 mod taskexec_device; // r24: phone grants of a running task

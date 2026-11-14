@@ -63,6 +63,21 @@ pub(crate) async fn catalogue(
     Ok(Json(json!(rows(memory))))
 }
 
+/// The tools a paired device may discover: the account catalogue, narrowed to the device's
+/// own capabilities.
+pub(crate) fn device_rows(memory: bool, capabilities: &[String]) -> Vec<Value> {
+    let contracts = crate::tool_contract::all();
+    rows(memory)
+        .into_iter()
+        .filter(|row| {
+            row["name"]
+                .as_str()
+                .and_then(|name| contracts[name]["capability"].as_str())
+                .is_some_and(|needed| capabilities.iter().any(|held| held == needed))
+        })
+        .collect()
+}
+
 fn rows(memory: bool) -> Vec<Value> {
     crate::tool_contract::all()
         .iter()

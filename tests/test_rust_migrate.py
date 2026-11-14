@@ -1,0 +1,111 @@
+"""The native owner migrates a fresh installation to the same schema the Python runner produced."""
+import hashlib
+import hmac
+import os
+import socket
+import subprocess
+from uuid import uuid4
+
+import psycopg
+import pytest
+from psycopg import sql
+
+from native_worker import binary
+
+BINARY = str(binary())
+
+CATALOGUE = [
+    """SELECT c.relname,a.attname,format_type(a.atttypid,a.atttypmod),a.attnotnull,pg_get_expr(d.adbin,d.adrelid)
+       FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+       LEFT JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+       WHERE n.nspname='public' AND a.attnum>0 AND NOT a.attisdropped AND c.relkind IN ('r','v','S')
+       AND c.relname NOT LIKE 'procrastinate%' ORDER BY 1,2""",
+    """SELECT conrelid::regclass::text,conname,pg_get_constraintdef(oid) FROM pg_constraint
+       WHERE connamespace='public'::regnamespace AND conrelid::regclass::text NOT LIKE 'procrastinate%' ORDER BY 1,2""",
+    "SELECT indexname,indexdef FROM pg_indexes WHERE schemaname='public' AND tablename NOT LIKE 'procrastinate%' ORDER BY 1",
+    """SELECT p.proname,pg_get_function_identity_arguments(p.oid),md5(pg_get_functiondef(p.oid)) FROM pg_proc p
+       WHERE p.pronamespace='public'::regnamespace AND p.prokind='f' AND p.proname NOT LIKE 'procrastinate%' ORDER BY 1,2""",
+    "SELECT tablename,policyname,cmd,roles::text,qual,with_check FROM pg_policies WHERE schemaname='public' ORDER BY 1,2",
+    """SELECT tgrelid::regclass::text,tgname,pg_get_triggerdef(oid) FROM pg_trigger
+       WHERE NOT tgisinternal AND tgrelid::regclass::text NOT LIKE 'procrastinate%' ORDER BY 1,2""",
+    """SELECT table_name,grantee,privilege_type FROM information_schema.role_table_grants
+       WHERE table_schema='public' AND table_name NOT LIKE 'procrastinate%' ORDER BY 1,2,3""",
+    "SELECT version FROM schema_migrations ORDER BY 1",
+]
+
+
+@pytest.fixture
+def databases():
+    original = os.environ["LUMEN_DATABASE_URL"]
+    names = ["lumen_case_" + uuid4().hex for _ in range(3)]
+    with psycopg.connect(original, autocommit=True) as db:
+        for name in names:
+            db.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+    try:
+        yield [original.rsplit("/", 1)[0] + "/" + name for name in names]
+    finally:
+        with psycopg.connect(original, autocommit=True) as db:
+            for name in names:
+                db.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name)))
+
+
+def native(url, **extra):
+    return subprocess.run([BINARY, "migrate"], env={**os.environ, "LUMEN_DATABASE_URL": url, **extra},
+                          capture_output=True, text=True, timeout=300)
+
+
+def catalogue(url):
+    with psycopg.connect(url) as db:
+        return [db.execute(query).fetchall() for query in CATALOGUE]
+
+
+def test_native_migration_matches_the_python_schema_and_refuses_older_installations(databases, monkeypatch):
+    fresh, reference, old = databases
+    first = native(fresh)
+    assert first.returncode == 0, first.stderr
+    count = int(first.stdout)
+    assert count > 180
+    assert native(fresh).stdout.strip() == "0"  # A second start applies nothing.
+
+    from server.db import migrate
+    monkeypatch.setenv("LUMEN_DATABASE_URL", reference)
+    migrate()
+    monkeypatch.undo()
+    mine, theirs = catalogue(fresh), catalogue(reference)
+    for index, (left, right) in enumerate(zip(mine, theirs, strict=True)):
+        assert left == right, index
+    assert len(mine[-1]) == count
+
+    # An installation from before the ownership cut-over is never converted here.
+    with psycopg.connect(old, autocommit=True) as db:
+        db.execute("CREATE TABLE schema_migrations (version text PRIMARY KEY)")
+        db.execute("INSERT INTO schema_migrations VALUES ('001_initial.sql')")
+    refused = native(old)
+    assert refused.returncode != 0 and "ownership cut-over" in refused.stderr
+    with psycopg.connect(old) as db:
+        assert db.execute("SELECT count(*) FROM schema_migrations").fetchone()[0] == 1
+
+
+def test_native_start_writes_the_python_runtime_capability(tmp_path, monkeypatch):
+    from server import code_runtime_auth
+    monkeypatch.delenv("LUMEN_CODE_RUNTIME_TOKEN", raising=False)
+    monkeypatch.delenv("LUMEN_CODE_RUNTIME_TOKEN_FILE", raising=False)
+    monkeypatch.setenv("LUMEN_SECRET_KEY", "synthetic-migrate-secret")
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "python"))
+    code_runtime_auth.prepare()
+    expected = (tmp_path / "python/code-runtime/token").read_text()
+    assert expected == hmac.new(b"synthetic-migrate-secret", b"lumen-code-runtime/v1", hashlib.sha256).hexdigest()
+    # The API writes the same file before it serves.
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    environment = {**os.environ, "LUMEN_DATA": str(tmp_path / "native"), "LUMEN_RUST_LISTEN": f"127.0.0.1:{port}"}
+    process = subprocess.Popen([BINARY, "api"], env=environment, stderr=subprocess.PIPE, text=True)
+    try:
+        assert any("lumen-backend ready" in line for line in (process.stderr.readline(), process.stderr.readline()))
+    finally:
+        process.terminate()
+        process.wait(30)
+    token = tmp_path / "native/code-runtime/token"
+    assert token.read_text() == expected and token.stat().st_mode & 0o777 == 0o600
+    assert (tmp_path / "native/code-projects").stat().st_mode & 0o777 == 0o700

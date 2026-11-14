@@ -1389,11 +1389,142 @@ async fn dispatch(db: &Database, caller: &Caller, name: &str, a: Args) -> Result
             reader(db, caller, "tasks", "lumen_paired_media_script", args, None).await
         }
         "lumen_speak" => reader(db, caller, "tasks", name, Value::Object(a.0), None).await,
-        // Not yet native: still served by the Python MCP mount until their owners are ported.
-        _ => Err(ApiError(
-            StatusCode::NOT_IMPLEMENTED,
-            "Dieses Werkzeug ist noch nicht nativ.",
-        )),
+        "lumen_inbox_read"
+        | "lumen_inbox_attachment_read"
+        | "lumen_inbox_organized"
+        | "lumen_inbox_search" => {
+            if name == "lumen_inbox_search" {
+                a.uuid("account_id")?;
+            }
+            db.paired_mcp_require(caller.user, caller.device, "inbox")
+                .await?;
+            crate::tool_dispatch::device_read(caller.device, name, Value::Object(a.0)).await
+        }
+        "lumen_inbox_folders" | "lumen_inbox_messages" | "lumen_inbox_message" => {
+            use crate::mail_folders::{Principal, Read, request_as};
+            let account = a.uuid("account_id")?;
+            let folder = match a.get("folder") {
+                Value::String(folder) => folder,
+                _ => "INBOX".to_owned(),
+            };
+            let operation = match name {
+                "lumen_inbox_folders" => Read::Folders,
+                "lumen_inbox_messages" => {
+                    let before = match a.get("before") {
+                        Value::Null => None,
+                        value => Some(
+                            value
+                                .as_u64()
+                                .filter(|before| (2..=4294967295).contains(before))
+                                .ok_or(ApiError(
+                                    StatusCode::BAD_REQUEST,
+                                    "Invalid message cursor",
+                                ))? as u32,
+                        ),
+                    };
+                    Read::Headers(crate::mail_transport::HeaderPage {
+                        folder,
+                        before,
+                        search: String::new(),
+                        include_folders: false,
+                    })
+                }
+                _ => {
+                    let number = |key: &str, error: &'static str| {
+                        a.get(key)
+                            .as_u64()
+                            .filter(|value| (1..=4294967295).contains(value))
+                            .map(|value| value as u32)
+                            .ok_or(ApiError(StatusCode::BAD_REQUEST, error))
+                    };
+                    Read::Message(crate::mail_transport::MessagePage {
+                        folder,
+                        uid: number("uid", "Invalid message")?,
+                        validity: number("validity", "Invalid mailbox identity")?,
+                    })
+                }
+            };
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                header::AUTHORIZATION,
+                format!("Bearer {}", caller.bearer)
+                    .parse()
+                    .map_err(|_| invalid())?,
+            );
+            let (mut tx, _, mut result) =
+                request_as(db, Principal::Paired(&headers), account, operation).await?;
+            match name {
+                "lumen_inbox_messages" => {
+                    let messages = result["messages"].as_array_mut().ok_or_else(invalid)?;
+                    crate::mail_messages::remember(&mut tx, account, messages).await?;
+                }
+                "lumen_inbox_message" => {
+                    crate::mail_messages::remember(
+                        &mut tx,
+                        account,
+                        std::slice::from_mut(&mut result),
+                    )
+                    .await?;
+                }
+                _ => {}
+            }
+            tx.commit().await?;
+            Ok(result)
+        }
+        "lumen_server_tools" | "lumen_server_read" => {
+            db.paired_mcp_require(caller.user, caller.device, "tasks")
+                .await?;
+            let mut tx = device_tx(db, caller, "tasks").await?;
+            let memory = crate::memory_preferences::load(&mut tx).await?["enabled"] == true;
+            let capabilities = tx.session.capabilities.clone();
+            tx.commit().await?;
+            let rows = crate::assistant_catalogue::device_rows(memory, &capabilities);
+            if name == "lumen_server_tools" {
+                return Ok(match a.get("names") {
+                    Value::Null => json!(
+                        rows.iter()
+                            .map(|row| {
+                                let description = row["description"].as_str().unwrap_or("");
+                                let first = description.split(". ").next().unwrap_or("");
+                                json!({"name":row["name"],"writes":row["writes"],
+                            "description":first.chars().take(220).collect::<String>()})
+                            })
+                            .collect::<Vec<_>>()
+                    ),
+                    Value::Array(names)
+                        if names.len() <= 8
+                            && names.iter().all(|name| {
+                                name.as_str()
+                                    .is_some_and(|name| name.chars().count() <= 100)
+                            }) =>
+                    {
+                        json!(
+                            rows.into_iter()
+                                .filter(|row| names.contains(&row["name"]))
+                                .collect::<Vec<_>>()
+                        )
+                    }
+                    _ => return Err(invalid()),
+                });
+            }
+            let tool = a.str("name");
+            if !rows
+                .iter()
+                .any(|row| row["name"] == tool && row["writes"] == false)
+            {
+                return Err(ApiError(
+                    StatusCode::FORBIDDEN,
+                    "Änderungen benötigen einen Serverauftrag.",
+                ));
+            }
+            let arguments = match a.get("arguments") {
+                Value::Null => json!({}),
+                arguments => arguments,
+            };
+            let result = crate::tool_dispatch::device_read(caller.device, &tool, arguments).await?;
+            Ok(json!({"result": result}))
+        }
+        _ => Err(ApiError(StatusCode::NOT_FOUND, "Unbekanntes Werkzeug.")),
     }
 }
 

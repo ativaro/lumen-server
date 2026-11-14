@@ -8,7 +8,7 @@ use tokio::{
     sync::oneshot,
 };
 
-const USAGE: &str = "Usage: lumen-backend api | worker [--once STEP|--health] | tool | engine-start | engine-response | tool-host | learning-session | memory-learning | task-context | observation-result | paired-tasks | note-create | photo-codec DIR PARENT MODE MIME | photo-publish | photo-import | document-read | pdf-codec DIR PARENT | pdf-export | text-transform | compose-pdf | memory-install DIR\nLUMEN_RUST_LISTEN defaults to 127.0.0.1:8090.\nAPI and internal worker modes require LUMEN_DATABASE_URL and LUMEN_ORIGIN. The worker owns the clock and every queue.";
+const USAGE: &str = "Usage: lumen-backend api | migrate | worker [--once STEP|--health] | tool | engine-start | engine-response | tool-host | learning-session | memory-learning | task-context | observation-result | paired-tasks | note-create | photo-codec DIR PARENT MODE MIME | photo-publish | photo-import | document-read | pdf-codec DIR PARENT | pdf-export | text-transform | compose-pdf | memory-install DIR\nLUMEN_RUST_LISTEN defaults to 127.0.0.1:8090.\nAPI and internal worker modes require LUMEN_DATABASE_URL and LUMEN_ORIGIN. The worker owns the clock and every queue.";
 
 #[tokio::main(worker_threads = 2)]
 async fn main() -> Result<(), Box<dyn Error>> {
@@ -73,6 +73,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 .unwrap_or(0),
         );
     }
+    if arguments == ["migrate"] {
+        let url = env::var("LUMEN_DATABASE_URL").map_err(|_| "LUMEN_DATABASE_URL is required")?;
+        println!("{}", lumen_backend::migrate::run(&url).await?);
+        return Ok(());
+    }
     if arguments.first().is_some_and(|s| s == "worker") {
         return lumen_backend::worker::run(&arguments[1..]).await;
     }
@@ -109,6 +114,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     });
     let url = env::var("LUMEN_DATABASE_URL").map_err(|_| "LUMEN_DATABASE_URL is required")?;
     let origin = env::var("LUMEN_ORIGIN").map_err(|_| "LUMEN_ORIGIN is required")?;
+    // r24: the native owner brings the schema and the runtime capability up to date itself.
+    lumen_backend::migrate::run(&url).await?;
+    lumen_backend::migrate::runtime_files()?;
     let database = Database::connect(&url, &origin)
         .await
         .map_err(|_| "Database initialization failed")?;
