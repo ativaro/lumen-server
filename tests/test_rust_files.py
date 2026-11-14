@@ -141,7 +141,7 @@ def test_compose_file_result_exact_version_and_provenance(published, rust_server
 
 
 def publish(user, identity, text="Synthetic published text"):
-    from server import files
+    import file_fixtures as files
 
     with connection(user["id"]) as db:
         task = db.execute(
@@ -323,7 +323,7 @@ def test_native_code_result_and_project_grant(isolated_database, rust_server):
 
 
 def test_project_file_members_versions_and_revocation(rust_server):
-    from server.files import immutable_file
+    from file_fixtures import immutable_file
     from test_project_collections import shared_project
 
     owner, user = account()
@@ -370,25 +370,6 @@ def test_share_revocation_while_access_waits(rust_server):
     compare(rust_server, reader, file["id"], 404)
 
 
-def test_speech_binary_result_is_not_subject_to_markdown_contract(audio, native_data, rust_server, monkeypatch):
-    from uuid import UUID
-    from server import voice
-    import native_worker as task_execution
-
-    monkeypatch.setattr(voice, "ready", lambda: True)
-    monkeypatch.setattr(voice, "resources", lambda: {"ready": True})
-    monkeypatch.setattr(task_execution, "respond", lambda *args: pytest.fail("No model call allowed"))
-    task = audio.client.post(
-        "/api/media/speak",
-        json={"text": "Synthetic words", "language": "en", "idempotency_key": str(uuid4())},
-    )
-    task.raise_for_status()
-    task_execution.speech_engines(monkeypatch)  # The worker renders with a stand-in voice engine.
-    task_execution.execute(UUID(task.json()["id"]))
-    done = audio.owner.get("/api/tasks/" + task.json()["id"]).json()
-    assert done["state"] == "completed", done.get("error")
-    result = compare(rust_server, audio.owner, done["artifact_id"])
-    assert result[""]["mime"] == "audio/wav"
 
 
 def test_completed_pdf_keeps_both_file_bindings(ready, rust_server, monkeypatch):

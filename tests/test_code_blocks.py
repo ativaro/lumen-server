@@ -35,45 +35,10 @@ def test_checkpoint_confirmation_pause_resume_no_duplicate_actions():
     with connection(user['id']) as db:assert db.execute("SELECT count(*) AS n FROM documents WHERE title='Ergebnis'").fetchone()['n']==1
 
 
-def test_real_ai_task_retry_input_and_saved_plan_fence(monkeypatch):
-    from native_worker import execute
-    a,user=account();entry=make(a,[('manual',''),('ai','Fasse zusammen.'),('notify','')]);url='/api/code-library/'+entry['id']+'/block-runs'
-    run=a.post(url,json=dict(revision=1,input='Nur diese Eingabe',idempotency_key=uuid4().hex)).json()
-    def step(action='next'):
-        nonlocal run
-        r=a.post(url+'/'+run['id'],json=dict(revision=run['revision'],action=action));assert r.status_code==200,r.text;run=r.json();return run
-    step();step();task=run['value']['steps'][1]['task_id'];assert task
-    assert step('pause')['state']=='paused'
-    with connection() as db:
-        db.execute("UPDATE storage_targets SET reserve_bytes=0,reserve_percent=0 WHERE id='local-data'")
-        t=db.execute('SELECT * FROM tasks WHERE id=%s',(task,)).fetchone();assert t['kind']=='text_transform' and not t['tools_enabled'] and not t['context_ids'] and not t['attachments']
-    monkeypatch.setattr('native_worker.respond',lambda *args:'Zusammengefasst')
-    monkeypatch.setattr('server.memory_retrieval.notes',lambda *args,**kw:(_ for _ in ()).throw(AssertionError('implicit notes')))
-    execute(task);step('resume');step();assert run['value']['text']=='Zusammengefasst';step();assert run['state']=='completed'
-    run=a.post(url,json=dict(revision=1,idempotency_key=uuid4().hex)).json()
-    payload={k:entry[k] for k in ('kind','title','description','definition','project_id','revision')};payload['title']='Geändert';assert a.put('/api/code-library/'+entry['id'],json=payload).status_code==200
-    assert a.post(url+'/'+run['id'],json=dict(revision=run['revision'],action='next')).status_code==409
-    step('cancel');assert run['state']=='cancelled'
 
 
-def test_pdf_limits_and_text_layer():
-    import io
-    from pypdf import PdfWriter
-    from server.resource_text import extract as document_extract
-    from fastapi import HTTPException
-    writer=PdfWriter();writer.add_blank_page(width=100,height=100);out=io.BytesIO();writer.write(out)
-    with pytest.raises(HTTPException):document_extract(out.getvalue(),'pdf')
-    with pytest.raises(HTTPException):document_extract(b'not pdf','pdf')
 
 
-def test_new_common_source_kind_has_explicit_legacy_capability_error():
-    from fastapi import HTTPException
-    from server.code_block_runs import source
-    ref=dict(kind='conversation',id=str(uuid4()),revision=1,mode='reference')
-    for operation in (lambda:source(None,ref,None),):
-        with pytest.raises(HTTPException) as failure:operation()
-        assert failure.value.status_code==422
-        assert 'nur Notizen und Dateien' in failure.value.detail
 
 
 @pytest.mark.parametrize('ref',[[],None,1,True,'note'])

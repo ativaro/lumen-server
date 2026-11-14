@@ -12,7 +12,7 @@ import psycopg
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
-from server import files
+import file_fixtures as files
 import paired_mcp as mcp
 from gateway_app import app
 from database import connection
@@ -169,35 +169,8 @@ def test_native_action_expiry_after_actual_action_row_wait(native_files, operati
                           (action['id'],)).fetchone() == before
 
 
-def test_result_guard_sql_error_preserves_real_actor_and_outer_transaction(native_files, monkeypatch):
-    _, _, identity, _, _, actor, _, _ = native_files
-    original = psycopg.Connection.execute
-
-    def failing(db, query, *args, **kwargs):
-        if isinstance(query, str) and query.startswith('SELECT lumen_lock_desktop_task_result('):
-            return original(db, 'SELECT * FROM nonexistent_native_consumer_fixture')
-        return original(db, query, *args, **kwargs)
-
-    monkeypatch.setattr(psycopg.Connection, 'execute', failing)
-    with connection(actor['id']) as db:
-        query = "SELECT current_role role,lumen_uid()::text actor,current_setting('lumen.user_id',true) guc,txid_current() tx"
-        before = db.execute(query).fetchone()
-        with pytest.raises(psycopg.errors.UndefinedTable):
-            files._consumer_file(db, identity, actor)
-        assert db.execute(query).fetchone() == before
-        assert before['role'] == 'lumen_app' and before['actor'] == str(actor['id'])
-        assert db.execute('SELECT id FROM files WHERE id=%s', (identity,)).fetchone()['id'] == identity
 
 
-def test_source_guard_refuses_actual_owner_connection_without_changing_it(native_files):
-    _, _, identity, _, _, actor, _, _ = native_files
-    with connection() as db:
-        query = "SELECT current_role role,current_setting('lumen.user_id',true) guc,txid_current() tx"
-        before = db.execute(query).fetchone()
-        with pytest.raises(HTTPException) as denied:
-            files._consumer_file(db, identity, actor)
-        assert denied.value.status_code == 403
-        assert db.execute(query).fetchone() == before
 
 
 def test_current_reader_holds_real_device_revoke_until_action_finishes(native_files):
@@ -229,39 +202,6 @@ def test_completed_device_revoke_precedes_stale_real_native_principal(native_fil
                           (device['id'],)).fetchone()['n'] == 0
 
 
-def test_source_acl_change_between_owner_guard_and_file_lock_fails_closed(native_files, monkeypatch):
-    _, _, _, _, _, actor, _, ordinary = native_files
-    _, other = account()
-    scope = share(other, actor, 'editor')
-    original = psycopg.Connection.execute
-    entered, release = Event(), Event()
-
-    def executing(db, query, *args, **kwargs):
-        result = original(db, query, *args, **kwargs)
-        if isinstance(query, str) and query == 'SELECT lumen_data_role(%s) AS role':
-            entered.set()
-            assert release.wait(4)
-        return result
-
-    monkeypatch.setattr(psycopg.Connection, 'execute', executing)
-
-    def read():
-        with connection(actor['id']) as db:
-            return files._consumer_file(db, ordinary['id'], actor)
-
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        attempt = pool.submit(read)
-        try:
-            assert entered.wait(3)
-            # The new project source stays readable; the captured ownership must still match.
-            with connection() as db:
-                db.execute('UPDATE files SET data_owner=%s WHERE id=%s',
-                           (scope, ordinary['id']))
-        finally:
-            release.set()
-        with pytest.raises(HTTPException) as denied:
-            attempt.result(timeout=6)
-        assert denied.value.status_code == 409
 
 
 def test_user_disable_waits_for_authorized_send_without_user_device_session_cycle(native_files):

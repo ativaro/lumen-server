@@ -1,10 +1,10 @@
 import json
 from uuid import UUID, uuid4
 from database import connection
-from server import mail_transport
+from server import mail_transport  # MANUAL
 from test_auth import account
 from test_inbox import setup
-from test_code_block_v3 import node, plan
+from code_plans import node, plan
 from test_code_runtime_v3 import start, advance
 from test_rust_mail_folders import imap_server as imap_server
 
@@ -19,73 +19,10 @@ def mailbox(monkeypatch,tmp_path):
     return owner,user,cfg,row,source
 
 
-def test_rule_is_same_code_entry_and_can_only_be_activated_after_test(monkeypatch,tmp_path):
-    owner,user,cfg,row,source=mailbox(monkeypatch,tmp_path)
-    body=dict(id=str(uuid4()),name='Post prüfen',plan=plan(source,node('mail_action',json.dumps({'action':'important'}))))
-    response=owner.post('/api/inbox/rules',json=body)
-    assert response.status_code==200,response.text
-    item=response.json();identity=item['id']
-    assert owner.post('/api/inbox/rules',json=body).json()['id']==identity
-    assert owner.get('/api/inbox/rules').json()['items'][0]['id']==identity
-    assert owner.get('/api/code-library/'+identity).json()['definition']==item['definition']
-    preview=owner.post('/api/code-library/'+identity+'/block-preview',json={'revision':item['revision']})
-    assert preview.status_code==200,preview.text
-    assert 'Wichtig markieren' in preview.json()['labels']
-    trigger=owner.get('/api/code-library/'+identity+'/block-trigger').json()
-    assert not trigger['enabled']
-    denied=owner.patch('/api/code-library/'+identity+'/block-trigger',json=dict(revision=item['revision'],trigger_revision=trigger['revision'],enabled=True))
-    assert denied.status_code==409
-    other,_=account()
-    assert other.get('/api/inbox/rules').json()['items']==[]
-    assert other.get('/api/inbox/rules/'+identity).status_code==404
-    url,run,_=start(owner,item,True)
-    while run['state']=='running':run=advance(owner,url,run)
-    assert run['state']=='completed'
-    assert row['folder']=='INBOX'
-    with connection(user['id']) as db:
-        assert not db.execute('SELECT 1 FROM inbox_mail_operations').fetchone()
-    trigger=owner.get('/api/code-library/'+identity+'/block-trigger').json()
-    assert owner.patch('/api/code-library/'+identity+'/block-trigger',json=dict(revision=item['revision'],trigger_revision=trigger['revision'],enabled=True)).status_code==200
 
 
-def test_mail_label_then_move_keeps_same_source_and_does_not_replay(monkeypatch,tmp_path):
-    owner,user,cfg,row,source=mailbox(monkeypatch,tmp_path)
-    value=plan(source,node('mail_action',json.dumps({'action':'label','label':'Prüfen'})),node('mail_action',json.dumps({'action':'move','folder':'QXJjaGl2ZQ'})),node('notify'))
-    created=owner.post('/api/inbox/rules',json=dict(id=str(uuid4()),name='Sortieren',plan=value));assert created.status_code==200,created.text
-    item=created.json();calls=[]
-    def move(*args):
-        calls.append(args);row.update(folder='QXJjaGl2ZQ',uid=11,validity='12')
-        return dict(folder=row['folder'],validity=12,uids={10:11})
-    monkeypatch.setattr(mail_transport,'change',move)
-    url,run,_=start(owner,item)
-    for _ in value['nodes']:run=advance(owner,url,run)
-    assert run['state']=='completed',run
-    assert len(calls)==1 and row['folder']=='QXJjaGl2ZQ'
-    assert advance(owner,url,run)['state']=='completed' and len(calls)==1
-    with connection(user['id']) as db:
-        mail=db.execute('SELECT id,metadata FROM inbox_message_states WHERE account_id=%s',(UUID(cfg['id']),)).fetchone()
-        assert mail['metadata']['labels']==['Prüfen']
 
 
-def test_rule_mobile_and_desktop_keep_original_code_grants(monkeypatch,tmp_path):
-    from test_desktop_inbox import connect
-    owner,user,cfg,row,source=mailbox(monkeypatch,tmp_path)
-    body=dict(id=str(uuid4()),name='Private rule',plan=plan(source,node('mail_action',{'action':'important'})))
-    _,limited=connect(owner,user,['inbox'])
-    assert limited.get('/api/inbox/rules').status_code==403
-    assert limited.post('/api/inbox/rules',json=body).status_code==403
-    device,client=connect(owner,user,['inbox','code','tasks'])
-    created=client.post('/api/inbox/rules',json=body)
-    assert created.status_code==200,created.text
-    identity=created.json()['id']
-    assert client.get('/api/inbox/rules').json()['items'][0]['id']==identity
-    assert client.get('/api/inbox/rules/'+identity).status_code==200
-    assert client.get('/api/code-library/'+identity).status_code==200
-    assert client.get('/api/code-library/capabilities').status_code==200
-    assert client.get('/api/context/sources').status_code==200
-    assert client.post('/api/code-library/'+identity+'/runs',json={}).status_code==403
-    with connection() as db:db.execute('UPDATE devices SET permissions_revision=permissions_revision+1 WHERE id=%s',(device['id'],))
-    assert client.get('/api/code-library/'+identity).status_code==403
 
 
 def test_empty_legacy_store_retirement_refuses_existing_rules(isolated_database):
@@ -103,20 +40,6 @@ def test_empty_legacy_store_retirement_refuses_existing_rules(isolated_database)
         assert db.execute("SELECT to_regclass('inbox_rules') AS table").fetchone()['table'] is None
 
 
-def test_mail_reply_remains_a_pending_draft_and_changed_source_stops_effects(monkeypatch,tmp_path):
-    owner,user,cfg,row,source=mailbox(monkeypatch,tmp_path)
-    item=owner.post('/api/inbox/rules',json=dict(id=str(uuid4()),name='Reply draft',plan=plan(source,node('mail_action',{'action':'reply'})))).json()
-    url,run,_=start(owner,item)
-    for _ in range(2):run=advance(owner,url,run)
-    assert run['state']=='completed',run
-    with connection(user['id']) as db:
-        drafts=db.execute('SELECT state FROM mail_drafts').fetchall()
-        assert drafts and all(r['state']=='pending' for r in drafts)
-    url,run,_=start(owner,item)
-    row['body']='Changed externally after this run started'
-    run=advance(owner,url,run)
-    assert run['state']=='failed'
-    with connection(user['id']) as db:assert len(db.execute('SELECT id FROM mail_drafts').fetchall())==len(drafts)
 
 
 def test_common_scheduler_labels_only_new_mail_once(imap_server,monkeypatch,tmp_path,isolated_database):

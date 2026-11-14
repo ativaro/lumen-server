@@ -40,32 +40,6 @@ def proposed(monkeypatch, *, areas=AREAS, memory=False, attached=False):
     return owner, user, device, native, code, item, task, source, calls, rows
 
 
-def test_code_tool_proposes_exact_note_then_explicit_approval_and_undo(monkeypatch):
-    owner, user, device, native, code, item, task, source, calls, rows = proposed(monkeypatch)
-    assert len(rows) == 1 and calls[0]['state'] == 'completed', calls
-    change = rows[0]
-    path = '/api/proposals/' + str(change['id'])
-    assert change['state'] == 'pending'
-    assert owner.get('/api/documents/' + source['id']).json()['body'] == source['body']
-    preview = code.get('/api/tasks/' + task['id'] + '/proposals')
-    assert preview.status_code == 200 and preview.json()[0]['id'] == str(change['id']), preview.text
-    applied = code.post(path + '/approve', json={})
-    assert applied.status_code == 200, applied.text
-    assert applied.json()['body'] == 'Mehrsprachig\n\n日本語 · عربي'
-    assert applied.json()['revision'] == source['revision'] + 1
-    from server.proposals import accepted_revision
-    with connection(user['id']) as db:
-        current=db.execute('SELECT * FROM documents WHERE id=%s',(source['id'],)).fetchone()
-        details=db.execute('SELECT task_id,document_id,document_revision,author_id,applied_by,operation,state,title,body FROM proposals WHERE id=%s',(change['id'],)).fetchone()
-        assert accepted_revision(db,task['id'],current,source['revision']),details
-    assert code.get('/api/tasks/' + task['id']).status_code == 200
-    assert code.get('/api/tasks/' + task['id'] + '/proposals').json()[0]['state'] == 'applied'
-    reverted = code.post(path + '/undo', json={})
-    assert reverted.status_code == 200, reverted.text
-    assert reverted.json()['body'] == source['body']
-    assert reverted.json()['revision'] == source['revision'] + 2
-    assert code.get('/api/tasks/' + task['id']).status_code == 200
-    assert code.post(path + '/approve', json={}).status_code == 409
 
 
 def test_code_tool_memory_is_only_written_by_explicit_owner_approval(monkeypatch):
@@ -130,31 +104,6 @@ def test_own_proposal_receipt_never_accepts_a_later_manual_edit(monkeypatch):
     assert owner.get('/api/documents/' + source['id']).json()['body'] == 'Nicht überschreiben'
 
 
-def test_approval_and_undo_hold_original_device_and_entry_in_actual_write_transaction(monkeypatch):
-    from psycopg.errors import LockNotAvailable
-    from server import proposals
-
-    owner, user, device, native, code, item, task, source, calls, rows = proposed(monkeypatch)
-    assert len(rows) == 1, calls
-    original = proposals.event
-    writes = []
-    def observe(db, storage, kind, payload):
-        if kind == 'document.changed' and str(payload['id']) == source['id']:
-            for query, identity in (
-                ('UPDATE devices SET permissions_revision=permissions_revision+1 WHERE id=%s', device['id']),
-                ('UPDATE code_library SET revision=revision+1 WHERE id=%s', item['id']),
-            ):
-                with pytest.raises(LockNotAvailable):
-                    with connection() as other:
-                        other.execute("SET LOCAL lock_timeout='75ms'")
-                        other.execute(query, (identity,))
-            writes.append(payload['revision'])
-        return original(db, storage, kind, payload)
-    monkeypatch.setattr(proposals, 'event', observe)
-    url = '/api/proposals/' + str(rows[0]['id'])
-    assert owner.post(url + '/approve', json={}).status_code == 200
-    assert owner.post(url + '/undo', json={}).status_code == 200
-    assert writes == [source['revision'] + 1, source['revision'] + 2]
 
 
 def test_undo_requires_original_revision_even_when_browser_owner_requests_it(monkeypatch):

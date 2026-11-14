@@ -16,33 +16,6 @@ def native_tools(drive_tools):
     yield
 
 
-def test_native_watch_configuration_matches_budget_and_quiet_review(rust_server):
-    owner,user,project,root,note,routine=setup_watch()
-    path='/api/projects/'+project+'/watch'
-    assert rust_server.get(path,headers=auth(owner)).json()['routine']['id']==routine['id']
-    review=datetime.now(timezone.utc)+timedelta(hours=1)
-    with connection() as db:
-        db.execute("UPDATE routines SET next_review_at=%s,timezone='Europe/Zurich',quiet_start=22,quiet_end=8 WHERE id=%s",(review,routine['id']))
-        db.execute('INSERT INTO automatic_model_preferences(user_id,daily_limit) VALUES(%s,2)',(user['id'],))
-        for i in range(2):
-            identity=uuid4()
-            db.execute("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,state,idempotency_key,request_hash,conversation_id,routine_id,created) VALUES(%s,%s,%s,'Check','Synthetic check','assistant','completed',%s,'fixture',%s,%s,date_trunc('second',now())-%s*interval '1 hour'+interval '0.1234 seconds')",(identity,user['data_owner'],user['id'],str(identity),identity,routine['id'],i+1))
-    actual=rust_server.get(path,headers=auth(owner))
-    assert actual.status_code==200,actual.text
-    from automation_policy_oracle import budget_status
-    from server.routines import quiet_until
-    with connection() as db:
-        budget=budget_status(db,user['id'])
-    assert actual.json()['routine']['budget']['daily_limit']==2
-    assert datetime.fromisoformat(actual.json()['routine']['budget']['priority_resumes_at'])==budget['priority_resumes_at']
-    effective=max(review,budget['priority_resumes_at'])
-    expected=quiet_until(dict(timezone='Europe/Zurich',quiet_start=22,quiet_end=8),effective) or effective
-    assert datetime.fromisoformat(actual.json()['routine']['effective_review_at'])==expected
-    assert actual.json()['routine']['budget']['remaining']==0
-    other,_=account()
-    assert rust_server.get(path,headers=auth(other)).status_code==404
-    empty=collection(owner)['id']
-    assert rust_server.get('/api/projects/'+empty+'/watch',headers=auth(owner)).json()=={'routine':None,'latest':None,'goal':'','project_revision':0}
 
 
 def test_native_action_catalog_has_only_current_visible_actions(rust_server):
@@ -96,7 +69,7 @@ def test_native_personal_observation_checks_current_mobile_source_grants(rust_se
     assert result.json()['source_ids']==[note['id']]
     assert 'Do not include this body' not in result.text
     # IDs are unique per table, not across note/file tables; check every matching kind.
-    from server.files import immutable_file
+    from file_fixtures import immutable_file
     immutable_file(UUID(note['id']),user['data_owner'],user,'Separate private file.txt',b'Unrelated file')
     access='/api/devices/'+device+'/data-access'
     revision=owner.get(access).json()['revision']

@@ -3,7 +3,7 @@ from uuid import uuid4
 from database import connection
 from test_auth import account
 from test_inbox_tasks import inbox_target, create, draft
-from test_code_block_v3 import node, plan
+from code_plans import node, plan
 from test_code_triggers_v3 import clock_source, test_saved, enable, due
 
 

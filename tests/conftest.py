@@ -310,7 +310,7 @@ def vault_storage(monkeypatch, tmp_path):
     from uuid import uuid4
     from database import migrate, connection
     from service_keys import cipher
-    from server import storage
+    import object_store as storage
 
     migrate()
     root = tmp_path / "vault-storage"

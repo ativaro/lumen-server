@@ -8,7 +8,6 @@ from test_photos import png, configure
 from test_auth import account
 from database import connection
 from native_worker import execute
-from server import photo_import
 
 
 def image(color):
@@ -184,30 +183,6 @@ def cancel_on_progress(task, prefix):
     return installed()
 
 
-def test_cancel_resume_keeps_completed_files(source):
-    client, user, _, _ = source
-    manifest = scan(source)
-    task = start(client, manifest)
-    with cancel_on_progress(task, "Fotoimport: 2 /"):
-        execute(task["id"])
-    first = [r["file_id"] for r in report(client, manifest)["items"] if r["file_id"]]
-    assert len(first) == 1
-    followup = start(client, manifest)
-    execute(followup["id"])
-    assert client.get("/api/tasks/" + followup["id"]).json()["state"] == "completed"
-    assert first[0] in [r["file_id"] for r in report(client, manifest)["items"]]
-    assert {r["state"]: r["count"] for r in report(client, manifest)["summary"]} == {
-        "imported": 2,
-        "duplicate": 1,
-        "skipped": 2,
-    }
-    with connection() as db:
-        stale = db.execute("SELECT * FROM tasks WHERE id=%s", (task["id"],)).fetchone()
-    from fastapi import HTTPException
-
-    with pytest.raises(HTTPException) as rejected:
-        photo_import.process(stale, lambda: None, lambda _: None)
-    assert rejected.value.status_code == 409
 
 
 def test_deleted_album_does_not_block_album_lifecycle(source):

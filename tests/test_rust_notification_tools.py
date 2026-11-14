@@ -6,7 +6,7 @@ from fastapi import HTTPException
 from paired_mcp import token_user
 
 from rust_tool_fixture import drive_tools as drive_tools, running, receipt
-from server import assistant_tools
+import tool_dispatch as assistant_tools
 import paired_mcp as mcp
 from database import connection
 from test_auth import account
@@ -136,7 +136,7 @@ def test_native_mcp_reminder_and_snooze_need_only_notification_permission():
 
 
 def test_native_tool_page_is_ascending_bounded_and_private():
-    from server import notifications
+    import notification_fixtures as notifications
     owner, user = account()
     _, other = account()
     with connection(user["id"]) as db:
@@ -157,7 +157,7 @@ def test_native_tool_page_is_ascending_bounded_and_private():
 
 
 def test_native_state_does_not_accept_an_empty_change_or_approve_a_decision():
-    from server import notifications
+    import notification_fixtures as notifications
     owner, user = account()
     task = running(owner, user)
     with connection(user["id"]) as db:

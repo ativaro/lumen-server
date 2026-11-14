@@ -84,8 +84,8 @@ def test_native_confirmation_reconnect_duplicate_and_secret_binding(request, pro
     assert native.post(path+'/confirm',headers=auth(owner),json=confirm).json() == row
     assert 'synthetic-access' not in saved.text and 'synthetic-refresh' not in saved.text
     with connection(user['id']) as db:
-        from server.inbox import credentials
-        from server.inbox_oauth import decrypt
+        from service_keys import service_config as credentials
+        from service_keys import oauth_decrypt as decrypt
         bound = db.execute('SELECT * FROM mail_accounts WHERE id=%s',(row['id'],)).fetchone()
         assert credentials(bound)['username'] == 'alex@example.test'
         token = db.execute('SELECT config_cipher FROM inbox_oauth_tokens WHERE account_id=%s',(row['id'],)).fetchone()
@@ -112,7 +112,7 @@ def test_native_calendar_confirmation_keeps_separate_envelope(request, provider,
     assert result.status_code == 200, result.text
     assert native.post(path+'/confirm',headers=auth(owner),json={'title':'Ignored','store_credentials':True}).json() == result.json()
     with connection(user['id']) as db:
-        from server.inbox_oauth import decrypt
+        from service_keys import oauth_decrypt as decrypt
         assert db.execute('SELECT count(*) n FROM mail_accounts').fetchone()['n'] == 0
         row = db.execute('SELECT config_cipher FROM calendar_oauth_tokens WHERE account_id=%s',(result.json()['id'],)).fetchone()
         cfg = decrypt(row['config_cipher'])
@@ -136,7 +136,7 @@ def test_native_contact_confirmation_never_replaces_mail_token(request, provider
     saved = native.post(contact+'/confirm',headers=auth(owner),json={'title':'Contacts','store_credentials':True})
     assert saved.status_code == 200, saved.text
     with connection(user['id']) as db:
-        from server.inbox_oauth import decrypt
+        from service_keys import oauth_decrypt as decrypt
         assert db.execute('SELECT config_cipher FROM inbox_oauth_tokens WHERE account_id=%s',(identity,)).fetchone()['config_cipher'] == original
         row = db.execute('SELECT config_cipher FROM inbox_contact_sources WHERE account_id=%s',(identity,)).fetchone()
         assert decrypt(row['config_cipher'])['purpose'] == 'contacts'

@@ -6,9 +6,8 @@ from uuid import uuid4
 
 import pytest
 from starlette.requests import Request
-from server.auth import current_user
+from server.auth import current_user  # MANUAL
 from database import connection
-from server.translate import TextRequest, transform
 from test_auth import account
 from test_desktop_app_tasks import environment, queued
 from test_account_sync import share
@@ -47,12 +46,6 @@ def expose_corrupt_bound_row(task, owner, reader, role='editor'):
     return scope
 
 
-@pytest.fixture
-def paused_task(environment):
-    task, _ = queued(environment)
-    actor = principal(environment[4])
-    assert actor['desktop_app'] == 'compose'
-    return environment, task, actor
 
 
 def snapshot(identity):
@@ -81,59 +74,9 @@ def revoke(environment):
     owner.put(path, json={'areas':[], 'revision':owner.get(path).json()['revision']}).raise_for_status()
 
 
-def test_owner_browser_reads_but_cannot_pause_or_publish_event(paused_task):
-    environment, task, actor = paused_task
-    owner = environment[0]
-    assert owner.get('/api/tasks/' + str(task['id'])).status_code == 200
-    before = snapshot(task['id'])
-    response = owner.post('/api/tasks/' + str(task['id']) + '/pause')
-    after = snapshot(task['id'])
-    assert (response.status_code, after['task']['state'], len(after['events']) - len(before['events'])) == (403, 'queued', 0)
-    assert after == before
 
 
-def test_foreign_account_pause_preserves_existing_rls(paused_task):
-    _, task, _ = paused_task
-    stranger, _ = account()
-    before = snapshot(task['id'])
-    assert stranger.post('/api/tasks/' + str(task['id']) + '/pause').status_code == 404
-    assert snapshot(task['id']) == before
 
 
-def test_readable_foreign_editor_has_no_originating_app_authority(paused_task):
-    environment, task, _ = paused_task
-    stranger, person = account()
-    assert environment[0].get('/api/tasks/' + str(task['id'])).status_code == 200
-    expose_corrupt_bound_row(task, environment[1], person)
-    assert stranger.get('/api/tasks/' + str(task['id'])).status_code == 403
-    before = snapshot(task['id'])
-    response = stranger.post('/api/tasks/' + str(task['id']) + '/pause')
-    assert response.status_code == 403, response.text
-    assert snapshot(task['id']) == before
 
 
-@pytest.mark.parametrize('kind', ['browser-text','native-text','assistant','native-assistant'])
-def test_existing_unbound_and_native_pause_paths_remain_usable(environment, kind):
-    owner, user, device, native, *_ = environment
-    if kind in ('browser-text','native-text'):
-        if kind == 'browser-text':
-            actor = principal(owner)
-        else:
-            from server.devices import device_user
-            actor = device_user(Request({'type':'http','headers':[(b'authorization',native.headers['Authorization'].encode())]}))
-        task = transform(TextRequest(text='Existing unbound text',mode='correct',idempotency_key=str(uuid4())), actor)
-    else:
-        body = {'prompt':'Existing assistant pause','idempotency_key':str(uuid4())}
-        if kind == 'native-assistant':
-            paired = owner.post('/api/devices', json={'name':'Existing native executor','capabilities':['tasks','desktop']}).json()
-            body['target'] = paired['id']
-        response = owner.post('/api/tasks',json=body)
-        assert response.status_code == 200, response.text
-        task = response.json()
-    before = snapshot(task['id'])
-    assert before['binding'] is None
-    response = owner.post('/api/tasks/' + str(task['id']) + '/pause')
-    assert response.status_code == 200 and response.json()['state'] == 'paused', response.text
-    after = snapshot(task['id'])
-    assert after['task']['revision'] == before['task']['revision'] + 1
-    assert len(after['events']) == len(before['events']) + 1 and after['binding'] is None

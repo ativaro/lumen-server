@@ -89,7 +89,7 @@ def test_native_watch_selects_a_real_inbox_task_and_rejects_withdrawal(inbox_tar
 
 @pytest.mark.parametrize('external',[False,True])
 def test_native_watch_proposal_stays_inactive_and_reopens_in_existing_ui(inbox_target,rust_server,external):
-    from server import assistant_tools
+    import tool_dispatch as assistant_tools
     owner,user,project,root,note,task=setup()
     active=running(owner,user)
     sources=[note['id'],task['id']]
@@ -123,7 +123,7 @@ def test_native_watch_proposal_stays_inactive_and_reopens_in_existing_ui(inbox_t
 def test_native_project_app_proposal_reader_rechecks_its_source_grants(rust_server):
     from test_desktop_project_chat import environment
     from test_project_chat import start, raw
-    from server import assistant_tools
+    import tool_dispatch as assistant_tools
     owner,user,device,native,app,project,note=environment(('projects','tasks','notes'))
     root=owner.get('/api/projects/'+project['id']).json()['project']
     root=save(owner,project['id'],root,goal='Review the selected note.').json()

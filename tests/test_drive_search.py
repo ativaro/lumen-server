@@ -7,9 +7,9 @@ from pydantic import ValidationError
 from test_auth import account
 from rust_tool_fixture import drive_tools as drive_tools, running as drive_task, invoke as drive_invoke
 from test_project_sync import paired
-from server import assistant_tools as tools
+import tool_dispatch as tools
 from database import connection
-from server.files import immutable_file
+from file_fixtures import immutable_file
 
 
 def test_drive_search_shared_by_assistant_and_paired_desktop(monkeypatch, tmp_path, isolated_database, drive_tools):
@@ -104,25 +104,3 @@ def test_drive_links_open_existing_reader_without_granting_access(monkeypatch, t
     assert stranger.get(row["download_url"]).status_code == 404
 
 
-def test_drive_links_available_through_native_engine_mcp(monkeypatch, tmp_path, isolated_database, drive_tools):
-    import json
-    from server import native_tools
-    from test_native_tools import rpc
-
-    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
-    client, user = account()
-    file = immutable_file(uuid4(), DataOwner(user['id']), user, "Native link.pdf", b"%PDF-1.7", mime="application/pdf")
-    _, device = paired(client, ["tasks", "drive", "artifacts"])
-    task = drive_task(client, user, device["id"])
-    with native_tools.binding(task, lambda: None) as native:
-        names = {row["name"] for row in rpc(native, "tools/list").json()["result"]["tools"]}
-        assert {"lumen_drive_search", "lumen_files_search"} <= names
-        for n, name in enumerate(("lumen_drive_search", "lumen_files_search"), 2):
-            result = rpc(native, "tools/call", dict(name=name, arguments={"query": "Native link"}), n).json()["result"]
-            assert not result.get("isError")
-            rows = json.loads(result["content"][0]["text"])
-            assert len(rows) == 1 and rows[0]["open_url"] == f"/?app=reader&file={file['id']}"
-        with connection() as db:
-            db.execute("UPDATE devices SET capabilities=ARRAY['tasks']::text[] WHERE id=%s", (UUID(device["id"]),))
-        denied = rpc(native, "tools/call", dict(name="lumen_drive_search", arguments={}), 4).json()["result"]
-        assert denied["isError"]

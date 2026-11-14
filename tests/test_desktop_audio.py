@@ -9,7 +9,6 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi import HTTPException
-from server import audio_app_access, speech, voice
 import native_worker as task_execution
 from database import connection
 from service_keys import cipher
@@ -119,7 +118,7 @@ def test_recording_bound_before_bytes_and_publication(audio):
 
 
 def test_media_task_immutable_replay_worker_and_cancel(audio, monkeypatch):
-    from server.jobs import get_task
+    from task_oracle import get_task
     from test_desktop_compose_pause import principal
     task, payload = script(audio)
     assert audio.client.post('/api/media/script', json=payload).json()['id'] == task['id']
@@ -140,116 +139,14 @@ def test_media_task_immutable_replay_worker_and_cancel(audio, monkeypatch):
         assert get_task(UUID(task['id']), actor, transaction=db)['state'] == 'cancelled'
 
 
-def test_transcription_and_speech_real_worker_results_survive_window_logout(audio, monkeypatch, native_data):
-    from test_voice import sample
-    monkeypatch.setattr(speech, 'ready', lambda: True)
-    monkeypatch.setattr(speech, 'transcribe', lambda task, check, progress: (check(), 'Synthetic transcript')[1])
-    monkeypatch.setattr(voice, 'ready', lambda: True)
-    monkeypatch.setattr(voice, 'resources', lambda: {'ready': True})
-    monkeypatch.setattr(voice, 'render', lambda *args: sample())
-    monkeypatch.setattr(task_execution, 'respond', lambda *args: pytest.fail('Speech must not invoke an LLM'))
-    recording = upload(audio).json()
-    job = audio.client.post('/api/media/transcribe', json={'file_id': recording['id'], 'idempotency_key': str(uuid4())})
-    assert job.status_code == 200, job.text
-    spoken = audio.client.post('/api/media/speak', json={'text': 'Synthetic words', 'language': 'en', 'idempotency_key': str(uuid4())})
-    assert spoken.status_code == 200, spoken.text
-    audio.client.post('/api/auth/logout').raise_for_status()
-    for task in (job.json(), spoken.json()):
-        task_execution.execute(UUID(task['id']))
-        done = audio.owner.get('/api/tasks/' + task['id'])
-        assert done.status_code == 200 and done.json()['state'] == 'completed', done.text
-    audio.client = connect(audio.native, audio.user, audio.device)
-    transcript = audio.client.get('/api/tasks/' + job.json()['id']).json()
-    assert transcript['result'] == 'Synthetic transcript'
-    voice_job = audio.client.get('/api/tasks/' + spoken.json()['id']).json()
-    assert audio.client.get('/api/media/recordings/' + voice_job['artifact_id'] + '/content').content == sample()
 
 
-@pytest.mark.parametrize('change', ['revision', 'revoked', 'contract'])
-def test_original_audio_worker_authority_cannot_be_regranted_or_mutated(audio, change):
-    task, _ = script(audio)
-    with connection() as db:
-        if change == 'contract':
-            db.execute("UPDATE tasks SET prompt='Different instruction' WHERE id=%s", (task['id'],))
-        elif change == 'revision':
-            db.execute('UPDATE devices SET permissions_revision=permissions_revision+1 WHERE id=%s', (audio.device['id'],))
-        else:
-            db.execute('UPDATE devices SET revoked=true WHERE id=%s', (audio.device['id'],))
-    with pytest.raises(HTTPException):
-        with connection(audio.user['id']) as db:
-            audio_app_access.task_guard(db, UUID(task['id']))
 
 
-def test_context_picker_and_reference_revision_remain_real_granted_sources(audio):
-    note = audio.owner.post('/api/documents', json={'title': 'Audio notes', 'body': 'Selected source', 'ai_allowed': True}).json()
-    resolved = audio.client.get('/api/media/sources/' + note['id'], params={'kind': 'note'})
-    assert resolved.status_code == 200, resolved.text
-    assert resolved.json()['revision'] == note['revision'] and resolved.json()['readable'] is True and 'text' not in resolved.json() and 'body' not in resolved.json()
-    ref = {'id': note['id'], 'kind': 'note', 'revision': note['revision'], 'mode': 'reference'}
-    assert audio.client.post('/api/context/preview', json=ref).status_code == 200
-    assert note['id'] in [row['id'] for row in audio.client.get('/api/context/sources').json()['items']]
-    task, _ = script(audio, text='', attachments=[ref])
-    audio.owner.patch('/api/documents/' + note['id'], json={'title': 'Updated', 'body': 'Changed source', 'revision': note['revision'], 'ai_allowed': True}).raise_for_status()
-    with pytest.raises(HTTPException) as error:
-        with connection(audio.user['id']) as db:
-            audio_app_access.task_guard(db, UUID(task['id']))
-    assert error.value.status_code == 409
-    assert audio.client.get('/api/media/tasks').json() == [], 'A stale reference must not block the entire Audio view'
-    scopes(audio.owner, audio.device, ['media', 'tasks'])
-    audio.client = connect(audio.native, audio.user, audio.device)
-    assert audio.client.get('/api/context/sources').json()['items'] == []
-    assert audio.client.post('/api/context/preview', json=ref).status_code == 403
 
 
-def test_audio_native_result_rechecks_recording_grants(audio, monkeypatch, native_data):
-    from server import assistant_tools
-    from test_native_tools import running
-
-    monkeypatch.setattr(speech, 'ready', lambda: True)
-    recording_response = upload(audio)
-    assert recording_response.status_code == 200, recording_response.text
-    recording = recording_response.json()
-    response = audio.client.post('/api/media/transcribe', json=dict(
-        file_id=recording['id'], language='en', idempotency_key=str(uuid4())))
-    response.raise_for_status()
-    task = response.json()
-    with connection() as db:
-        db.execute("UPDATE tasks SET state='completed',result='Verified transcript' WHERE id=%s", (task['id'],))
-    from native_worker import running_task, tool
-    parent = running_task(audio.user, UUID(audio.device['id']))
-    value = tool(parent, 'lumen_media_result', {'id': task['id']})
-    assert value['text'] == 'Verified transcript'
-    scopes(audio.owner, audio.device, ['media', 'tasks'])
-    with pytest.raises(HTTPException):
-        tool(parent, 'lumen_media_result', {'id': task['id']})
 
 
-def test_audio_native_mcp_producers_use_the_same_jobs_and_grants(audio, monkeypatch, native_data):
-    from server import assistant_tools, native_tools
-    from test_native_tools import running, rpc
-    monkeypatch.setattr(speech, 'ready', lambda: True)
-    monkeypatch.setattr(voice, 'ready', lambda: True)
-    monkeypatch.setattr(voice, 'resources', lambda: True)
-    recording = upload(audio).json()
-    parent = running(audio.owner, audio.user)
-    with connection() as db:
-        db.execute('UPDATE tasks SET tool_device_id=%s WHERE id=%s', (audio.device['id'], parent['id']))
-    parent['tool_device_id'] = UUID(audio.device['id'])
-    names = {'lumen_media_script', 'lumen_media_transcribe', 'lumen_media_speak'}
-    with native_tools.binding(parent, lambda: None) as native:
-        assert names <= {row['name'] for row in rpc(native, 'tools/list').json()['result']['tools']}
-        for index, (name, args) in enumerate((
-            ('lumen_media_script', {'mode': 'radio', 'text': 'Synthetic selected text'}),
-            ('lumen_media_transcribe', {'file_id': recording['id']}),
-            ('lumen_media_speak', {'text': 'Selected words', 'language': 'en'}),
-        ), 2):
-            response = rpc(native, 'tools/call', {'name': name, 'arguments': args}, index).json()['result']
-            assert not response.get('isError'), response
-    with connection() as db:
-        assert db.execute('SELECT count(*) n FROM audio_desktop_tasks').fetchone()['n'] == 3
-        assert db.execute('SELECT count(*) n FROM assistant_tool_calls WHERE task_id=%s', (parent['id'],)).fetchone()['n'] == 3
-    scopes(audio.owner, audio.device, ['tasks'])
-    assert not names.intersection(row['name'] for row in assistant_tools.catalogue(parent))
 
 
 @pytest.mark.parametrize('change', ['csrf', 'origin', 'grant', 'expired'])

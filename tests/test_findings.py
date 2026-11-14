@@ -5,57 +5,8 @@ import pytest
 from rust_tool_fixture import native_routines as native_routines, drive_tools as drive_tools
 from test_auth import account
 from database import connection
-from server.findings import parse, record
 
 
-def test_semantic_findings_survive_rephrasing_clock_and_missing_sources(isolated_database):
-    client, user = account()
-    owner = user["data_owner"]
-    note = client.post(
-        "/api/documents", json=dict(title="期限", body="日本語", ai_allowed=True)
-    ).json()
-    body = dict(name="Review", kind="assistant", source_ids=[note["id"]])
-    routine = client.post("/api/routines", json=body).json()
-    task = dict(routine_id=routine["id"], data_owner=owner)
-    now = datetime(2026, 10, 6, 12, tzinfo=timezone.utc)
-
-    def result(title="期限", detail="明日", due=now + timedelta(days=1)):
-        return parse(
-            json.dumps(
-                dict(
-                    summary="Summary",
-                    findings=[
-                        dict(key=note["id"] + ":deadline", title=title, detail=detail, due=due.isoformat())
-                    ],
-                )
-            )
-        )
-
-    with connection(user["id"]) as db:
-        assert record(db, task, result(), now) == ["期限"]
-    with connection(user["id"]) as db:
-        assert record(db, task, result("Deadline", "Tomorrow"), now) == []
-        assert record(db, task, result(), now + timedelta(days=1)) == ["期限"]
-        assert record(db, task, result(), now + timedelta(days=2)) == []
-        assert record(db, task, parse('{"summary":"clear","findings":[]}'), now) == []
-        assert record(db, task, result(), now) == ["期限"]
-    for invalid in (
-        "null",
-        '{"summary":"bad","findings":[{"key":"a","title":"x","detail":"y","due":"2026-01-01"}]}',
-        '{"summary":"x","findings":[],"command":"run"}',
-    ):
-        with pytest.raises(RuntimeError):
-            parse(invalid)
-    other, person = account()
-    assert (
-        other.post(
-            "/api/routines/preview", json=body
-        ).status_code
-        == 403
-    )
-    assert other.get("/api/routines/" + routine["id"] + "/findings").json() == []
-    client.delete("/api/documents/" + note["id"], params={"revision": 1})
-    assert client.post("/api/routines/preview", json=body).status_code == 403
 
 
 def test_quiet_notifications_do_not_skip_cursor(isolated_database):

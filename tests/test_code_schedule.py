@@ -31,9 +31,3 @@ def test_calendar_preview_once_due_and_manual_have_real_scheduler_semantics():
     assert a.post('/api/code-library/clock-preview',json={'clock':clock,'timezone':'Not/AZone'}).status_code==422
 
 
-def test_calendar_dst_and_short_months():
-    from server.code_clock import starts
-    clock=dict(kind='daily',time='02:30',date='2030-01-01',days=[0],month_day=31,minutes=60)
-    now=datetime(2027,3,27,12,tzinfo=timezone.utc).timestamp()
-    dates=starts(clock,now,zone='Europe/Zurich');assert datetime.fromtimestamp(dates[0],timezone.utc).day==29
-    clock['kind']='monthly';assert [datetime.fromtimestamp(v,timezone.utc).month for v in starts(clock,now)]==[3,5,7]

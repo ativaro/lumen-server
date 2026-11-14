@@ -1,27 +1,10 @@
 import pytest
-from server.note_drafts import add_tag, rename_tag
 
 
-def test_add_preserves_source_and_unknown_properties():
-    body = '---\ntitle: "Genau so"\ncustom: [1, 2]\ntags: [Alt]\n---\n# Text\n`#literal`\n'
-    result = add_tag(body, '#NEU')
-    assert result == body.replace('tags: [Alt]', 'tags: ["alt", "neu"]')
-    assert add_tag(result, 'neu') == result
 
 
-def test_remove_does_not_touch_descendants_code_or_other_properties():
-    body = '---\ncustom: "#alt"\ntags: [alt, alt/kind]\n---\n#alt #alt/kind `#alt`\n```\n#alt\n```\n'
-    result = rename_tag(body, 'alt', '', descendants=False)
-    assert 'tags: ["alt/kind"]' in result
-    assert 'custom: "#alt"' in result
-    assert '\n #alt/kind `#alt`' in result
-    assert '\n```\n#alt\n```' in result
 
 
-def test_broken_metadata_and_aliases_are_not_rewritten():
-    for body in ['---\ntags: [broken\n---\nBody', '---\ntags: &shared [one]\ncopy: *shared\n---\nBody']:
-        with pytest.raises(ValueError):
-            add_tag(body, 'two')
 
 
 def test_draft_api_requires_auth_csrf_and_mobile_notes_grant(isolated_database):

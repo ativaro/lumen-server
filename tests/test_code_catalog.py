@@ -5,28 +5,11 @@ import pytest
 from psycopg.types.json import Jsonb
 from database import connection
 from test_auth import account
-from test_code_block_v3 import node, plan
+from code_plans import node, plan
 
 pytestmark = pytest.mark.usefixtures('isolated_database')
 
 
-def test_ui_catalogue_is_the_same_declarative_contract_as_model_tools():
-    from server.code_blocks import capabilities
-    from code_proposal_oracle import prompt
-    client, _ = account()
-    value = client.get('/api/code-library/capabilities')
-    assert value.status_code == 200, value.text
-    catalog = value.json()
-    assert catalog == capabilities()
-    assert catalog['triggers']['file'] == {'kind': 'file'}
-    assert catalog['source_config_examples']['file'] == {'kind': 'file', 'ref': None}
-    assert catalog['source_config_examples']['project']['revision'] == 0
-    for kind in ('read_file', 'filter_text', 'ai', 'ai_check', 'choose', 'for_each',
-                 'delay', 'approval', 'save_file', 'save_note', 'create_task', 'project_note', 'notify'):
-        assert catalog['kinds'][kind]['description']
-        assert kind in catalog['config_examples']
-    assert json.dumps(catalog['kinds'], ensure_ascii=False, separators=(',', ':')) in prompt('A user-chosen goal')
-    assert client.get('/api/code-library').json()['items'] == []
 
 
 def routine():

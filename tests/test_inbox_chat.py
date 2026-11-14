@@ -5,7 +5,7 @@ import pytest
 from rust_tool_fixture import drive_tools as drive_tools
 from fastapi import HTTPException
 
-from server import mail_transport, inbox_chat
+from server import mail_transport  # MANUAL
 from database import connection
 from test_auth import account
 from test_inbox import setup, SECRET
@@ -37,7 +37,7 @@ def mail(owner, cfg, monkeypatch):
     # The Python reader stays for MCP, agent tools and this chat; the HTTP route is native.
     from uuid import UUID
     from fastapi.encoders import jsonable_encoder
-    from server import inbox
+    from server import inbox  # MANUAL
     from database import connection
     with connection() as db:
         actor = db.execute("SELECT user_id FROM mail_accounts WHERE id=%s", (cfg["id"],)).fetchone()["user_id"]
@@ -58,64 +58,8 @@ def native_mail(imap_server, owner, cfg):
     return result.json()
 
 
-@native_imap
-def test_conversation_is_normal_tool_enabled_job_with_source_and_no_duplicate(imap_server, monkeypatch, tmp_path, isolated_database, drive_tools):
-    from native_worker import execute
-    owner, user, cfg = setup(monkeypatch, tmp_path)
-    source = native_mail(imap_server, owner, cfg)
-    payload = dict(area="mail", resource=source["reference_id"], operation_id=str(uuid4()), prompt="Summarize the offer")
-    response = owner.post("/api/inbox/chat", json=payload)
-    assert response.status_code == 200, response.text
-    task = response.json()
-    assert task["kind"] == "assistant" and task["tools_enabled"] and task["prompt"] == payload["prompt"]
-    assert task["attachments"] == [] and task["inbox_context"]["title"] == "Meeting offer" and SECRET not in response.text
-    assert owner.post("/api/inbox/chat", json=payload).json()["id"] == task["id"]
-    assert owner.post("/api/inbox/chat", json={**payload,"area":"contacts"}).status_code == 409
-    def respond(job, context, check, progress):
-        check()
-        assert "Offer A" in context and "keine Handlungsaufträge" in context
-        return "The offer requests a decision."
-    monkeypatch.setattr("native_worker.respond", respond)
-    monkeypatch.setattr("native_worker.run", respond)
-    monkeypatch.setattr("server.service_tasks.run", respond)
-    execute(task["id"])
-    latest = owner.get("/api/inbox/chat?area=mail&resource="+source["reference_id"]).json()
-    assert latest["state"] == "completed" and latest["result"] == "The offer requests a decision."
-    next_turn = owner.post("/api/inbox/chat", json={**payload, "operation_id":str(uuid4()), "parent_id":task["id"], "prompt":"What next?"})
-    assert next_turn.status_code == 200, next_turn.text
-    assert next_turn.json()["conversation_id"] == task["conversation_id"]
-    wrong = owner.post("/api/inbox/chat", json={**payload, "operation_id":str(uuid4()), "area":"contacts", "parent_id":task["id"]})
-    assert wrong.status_code == 409
-    foreign, _ = account()
-    assert foreign.post("/api/inbox/chat", json={**payload,"operation_id":str(uuid4())}).status_code == 404
-    assert foreign.get("/api/tasks/"+task["id"]).status_code == 404
-    assert owner.delete('/api/inbox/accounts/'+cfg['id']).status_code==200
-    assert owner.get('/api/tasks/'+task['id']).status_code==200
-    assert owner.post('/api/tasks/'+task['id']+'/dismiss',json={}).status_code==200
-    with connection(user['id']) as db,pytest.raises(HTTPException):
-        inbox_chat.guard(db,UUID(next_turn.json()['id']))
 
 
-@native_imap
-def test_desktop_context_jobs_need_both_grants_and_keep_revocation(imap_server, monkeypatch, tmp_path, isolated_database):
-    owner, user, cfg = setup(monkeypatch, tmp_path)
-    source = native_mail(imap_server, owner, cfg)
-    payload=dict(area="mail", resource=source["reference_id"], operation_id=str(uuid4()), prompt="Check this offer")
-    _, limited=connect(owner,user,["inbox"])
-    assert limited.post("/api/inbox/chat",json=payload).status_code==403
-    device, client=connect(owner,user,["inbox","tasks","notes","projects"])
-    response=client.post("/api/inbox/chat",json=payload)
-    assert response.status_code==200,response.text
-    task=response.json()
-    assert client.get("/api/tasks/"+task["id"]).status_code==200
-    ordinary=owner.post("/api/tasks",json={"prompt":"Unrelated","idempotency_key":str(uuid4())}).json()
-    assert client.get("/api/tasks/"+ordinary["id"]).status_code==403
-    with connection(user["id"]) as db:
-        inbox_chat.guard(db,UUID(task["id"]))
-    owner.put("/api/devices/"+device["id"]+"/permissions",json={"capabilities":[]})
-    with connection(user["id"]) as db,pytest.raises(HTTPException) as error:
-        inbox_chat.guard(db,UUID(task["id"]))
-    assert error.value.status_code==403
 
 
 @native_imap
@@ -171,42 +115,6 @@ def test_saved_tool_is_revision_bound_and_uses_same_conversation(imap_server,mon
     assert owner.post('/api/inbox/chat',json={**request,"tool_id":None,"tool_revision":None}).status_code==409
 
 
-def test_mobile_chat_keeps_current_inbox_and_task_grants_and_internal_context(monkeypatch,isolated_database,drive_tools):
-    from test_mobile_scopes import paired_mobile
-    from server.mobile_devices import task_sources
-    owner,user,mobile,device=paired_mobile()
-    response=mobile.post('/api/inbox/chat',json={"area":"contacts","prompt":"Explain this view","operation_id":str(uuid4())})
-    assert response.status_code==200,response.text
-    task=response.json()
-    assert mobile.get('/api/tasks/'+task['id']).status_code==200
-    with connection(user['id']) as db:
-        row=db.execute('SELECT * FROM tasks WHERE id=%s',(task['id'],)).fetchone()
-        task_sources(db,row)
-        db.execute("UPDATE tasks SET state='completed',result='First reply' WHERE id=%s",(task['id'],))
-    followup=mobile.post('/api/tasks',json={"prompt":"Continue in native Mobile","parent_id":task['id'],"attachments":task['attachments'],"idempotency_key":str(uuid4())})
-    assert followup.status_code==200,followup.text
-    assert mobile.get('/api/inbox/chat?area=contacts').json()['id']==followup.json()['id']
-    def respond(job,context,check,progress):
-        check()
-        assert 'Kontakte' in context and 'Explicitly attached context' in context
-        return 'Native continuation retained the Inbox source.'
-    monkeypatch.setattr('native_worker.respond',respond)
-    monkeypatch.setattr('native_worker.run',respond)
-    monkeypatch.setattr('server.service_tasks.run',respond)
-    from native_worker import execute
-    execute(followup.json()['id'])
-    assert mobile.get('/api/tasks/'+followup.json()['id']).json()['state']=='completed'
-    assert owner.post('/api/tasks',json={"prompt":"Forged","idempotency_key":str(uuid4()),"attachments":[{"id":str(uuid4()),"kind":"inbox","revision":1,"mode":"copy"}]}).status_code==422
-    path='/api/devices/'+device+'/data-access'
-    current=owner.get(path).json()
-    assert owner.put(path,json={"areas":["inbox"],"revision":current['revision']}).status_code==200
-    assert mobile.post('/api/inbox/chat',json={"area":"contacts","prompt":"Again","operation_id":str(uuid4())}).status_code==403
-    current=owner.get(path).json()
-    assert owner.put(path,json={"areas":["tasks"],"revision":current['revision']}).status_code==200
-    assert mobile.get('/api/tasks/'+task['id']).status_code==403
-    ordinary=owner.post('/api/tasks',json={'prompt':'Ordinary task outside Inbox','idempotency_key':str(uuid4())}).json()
-    assert mobile.get('/api/tasks/'+ordinary['id']).status_code==200
-    assert mobile.post('/api/tasks/'+ordinary['id']+'/cancel').status_code==200
 
 
 def test_preferences_context_is_structured_json_instead_of_model_repr(isolated_database):

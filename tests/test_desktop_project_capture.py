@@ -35,7 +35,7 @@ def test_capture_rejects_revoked_grants_and_non_drive_reference_without_writes()
 
 
 def test_capture_links_the_exact_drive_version_without_copying_file_content():
-    from server.files import immutable_file
+    from file_fixtures import immutable_file
     owner,user,device,native,app,project,note=environment(('projects','drive'))
     source=immutable_file(uuid4(),DataOwner(user['id']),user,'Lumen Original.txt',b'Original file stays untouched','text/plain')
     request=body(project);request['files']=[dict(kind='file',id=str(source['id']),revision=source['version'])]

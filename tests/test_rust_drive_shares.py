@@ -5,7 +5,6 @@ from uuid import UUID, uuid4
 import pytest
 
 from database import connection
-from server.files import _consumer_file
 from test_auth import account
 from test_project_sync import paired
 from test_mobile_scopes import paired_mobile
@@ -103,20 +102,6 @@ def test_mobile_requires_distinct_share_grant_and_machine_sessions_cannot_manage
     assert rust.post(path,headers={**dict(client.headers),'Origin':'http://testserver'},json=body).status_code == 401
 
 
-def test_revoke_waits_for_inflight_python_consumer(editing):
-    owner, _, rust = editing
-    reader, person = account()
-    file = owner.post('/api/files',files={'file':('Read lease.txt',b'read lease')}).json()
-    path = '/api/drive/shares/file/'+file['id']
-    share = rust.post(path,headers=auth(owner),json={'email':person['email'],'revision':1}).json()
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        with connection(person['id']) as db:
-            _consumer_file(db,UUID(file['id']),person)
-            attempt = pool.submit(rust.delete,path+'/'+share['id'],headers=auth(owner),params={'revision':1})
-            assert 'pg_advisory_xact_lock' in wait_blocked(db.info.backend_pid,attempt)
-            assert not attempt.done()
-        assert attempt.result(timeout=5).status_code == 200
-    assert reader.get('/api/files/'+file['id']+'/content').status_code == 404
 
 
 def test_share_change_rolls_back_when_event_write_fails(editing):

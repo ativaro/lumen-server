@@ -4,7 +4,6 @@ from uuid import UUID, uuid4
 import pytest
 from rust_tool_fixture import drive_tools as drive_tools
 from fastapi import HTTPException
-from server import code_app_access
 import native_worker as task_execution
 from database import connection
 from code_fixtures import case, grant_native
@@ -17,26 +16,6 @@ def tool(phone):
     return response.json()
 
 
-def test_mobile_tool_keeps_mobile_origin_and_executes_with_saved_grants(case, monkeypatch, drive_tools):
-    phone, user, _ = credential(case, 'mobile', ['code','tasks'])
-    with connection(user['id']) as db:
-        db.execute('SELECT lumen_lock_code_workflow_device(%s,NULL)', (user['device_id'],))
-    entry = tool(phone)
-    response = phone.post('/api/code-library/'+entry['id']+'/runs', json={
-        'revision':entry['revision'],'input':'Testeingabe','idempotency_key':str(uuid4()),'target':'server'})
-    assert response.status_code == 200, response.text
-    task = response.json()
-    with connection(user['id']) as db:
-        principal = code_app_access.device(db, user)
-        assert 'desktop_app' not in principal and 'device_kind' not in principal
-    with connection() as db:
-        assert db.execute('SELECT kind FROM devices WHERE id=%s',(user['device_id'],)).fetchone()['kind']=='mobile'
-    monkeypatch.setattr(task_execution, 'respond', lambda *args: '{"action":"answer","text":"Mobile Ergebnis"}')
-    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS','false')
-    task_execution.execute(UUID(task['id']))
-    response=phone.get('/api/tasks/'+task['id'])
-    assert response.status_code==200,response.text
-    assert response.json()['state']=='completed' and response.json()['result']=='Mobile Ergebnis'
 
 
 def test_mobile_code_revocation_and_regrant_never_revives_old_task(case, monkeypatch):

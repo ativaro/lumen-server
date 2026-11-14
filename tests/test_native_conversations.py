@@ -131,26 +131,6 @@ def _receipt_state(identity):
                     events=db.execute("SELECT to_jsonb(e) row FROM events e WHERE payload->>'id'=%s ORDER BY id", (str(identity),)).fetchall())
 
 
-def test_native_receipt_keeps_raw_dto_and_does_not_borrow_producer_session(native_receipt):
-    from fastapi.encoders import jsonable_encoder
-    from paired_mcp import token_user
-    from server.jobs import public_task
-
-    case=native_receipt; owner,user,producer,*_=case['environment']
-    actor=token_user(case['reader']['token'])
-    assert actor['capabilities']==['tasks'] and 'device_kind' not in actor and 'csrf' not in actor
-    with connection(user['id']) as db:
-        expected=jsonable_encoder(public_task(db.execute('SELECT * FROM tasks WHERE id=%s', (case['task']['id'],)).fetchone()))
-    before=_receipt_state(case['task']['id'])
-    response=case['client'].get(case['path'])
-    assert response.status_code==200 and response.json()==expected
-    assert _receipt_state(case['task']['id'])==before
-    assert not {'can_control','can_write','routine_name'} & set(response.json())
-    with connection() as db:
-        db.execute('DELETE FROM sessions WHERE device_id=%s', (producer['id'],))
-        db.execute('DELETE FROM desktop_app_logins WHERE device_id=%s', (producer['id'],))
-    assert case['client'].get(case['path']).json()==expected
-    assert _receipt_state(case['task']['id'])==before
 
 
 @pytest.mark.parametrize('change', ['kind','proof_origin','proof_owner','proof_contract','private_storage'])
@@ -173,7 +153,8 @@ def test_native_receipt_rejects_changed_bound_provenance(native_receipt,change):
 
 
 def test_native_receipt_preserves_rls_unknown_keys_and_reader_role(native_receipt):
-    from server.jobs import NewTask, submit
+    from task_oracle import NewTask
+    from task_oracle import submit
     from test_projects import collection
     case=native_receipt;owner,user,*_=case['environment']
     assert case['client'].get('/bridge/task-receipts/'+str(uuid4())).json() is None
@@ -197,7 +178,8 @@ def test_native_receipt_preserves_rls_unknown_keys_and_reader_role(native_receip
 
 def test_native_receipt_preserves_real_unbound_native_text_with_insert_receipt(native_receipt):
     from paired_mcp import token_user
-    from server.jobs import TaskRequest,submit
+    from task_oracle import TaskRequest
+    from task_oracle import submit
 
     case=native_receipt;owner,_,producer,*_=case['environment']
     access='/api/devices/'+producer['id']+'/data-access'

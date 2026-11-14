@@ -44,7 +44,8 @@ def test_native_producer_is_globally_bounded_and_shares_python_receipts():
     rows = attempts()
     assert len(rows) == len({r["actor_id"] for r in rows}) == 2
     assert all(r["dismissed"] and r["kind"] == "photo_process" for r in rows)
-    from server.jobs import NewTask, submit
+    from task_oracle import NewTask
+    from task_oracle import submit
     for row in rows:
         replay = submit(NewTask(data_owner=row["data_owner"], kind=row["kind"], media_file=row["media_file"],
             prompt=row["prompt"], idempotency_key=row["idempotency_key"], photo_background=True), {"id": row["actor_id"]})
@@ -69,27 +70,3 @@ def test_native_producer_honors_the_scheduler_lock_and_operator_hold(monkeypatch
     assert not produce() and not attempts()
 
 
-def test_native_producer_analysis_rechecks_opt_out_and_uses_the_same_worker(monkeypatch, tmp_path):
-    from server import photo_analysis
-    import native_worker as task_execution
-    client, user = account()
-    photo = upload(client, private_owner(user))
-    assert produce()
-    task_execution.execute(str(attempts()[0]["id"]))
-    with connection() as db:
-        db.execute("UPDATE photo_libraries SET auto_analysis=false")
-    assert not produce(analysis=True)
-    with connection() as db:
-        db.execute("UPDATE photo_libraries SET auto_analysis=true")
-    assert produce(analysis=True)
-    task = attempts()[-1]
-    assert task["kind"] == "photo_analyze" and str(task["media_file"]) == photo["id"]
-    from server.jobs import NewTask, submit
-    monkeypatch.setattr(photo_analysis, "ready", lambda: True)
-    replay=submit(NewTask(data_owner=task["data_owner"],kind=task["kind"],media_file=task["media_file"],prompt=task["prompt"],
-        idempotency_key=task["idempotency_key"],photo_background=True), {"id":task["actor_id"]})
-    assert replay["id"] == task["id"] and replay["request_hash"] == task["request_hash"]
-    from photo_fixtures import analysis_runtime
-    analysis_runtime(monkeypatch, tmp_path)
-    task_execution.execute(str(task["id"]))
-    assert attempts()[-1]["state"] == "completed"

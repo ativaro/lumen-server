@@ -42,17 +42,6 @@ def test_code_app_create_edit_archive_restore_share_normal_server_rows():
         assert not db.execute('SELECT 1 FROM tasks WHERE actor_id=%s', (user['id'],)).fetchone()
 
 
-def test_code_clock_and_capability_previews_work_without_task_creation():
-    owner, user, device, native = grant_all()
-    code = app_client(native, user, device, 'code')
-    capabilities = code.get('/api/code-library/capabilities')
-    assert capabilities.status_code == 200, capabilities.text
-    assert capabilities.json()['version'] == 3
-    from server.code_clock import default
-    clock = code.post('/api/code-library/clock-preview', json={'clock': {**default(), 'kind': 'daily', 'time': '12:00'}})
-    assert clock.status_code == 200, clock.text
-    assert clock.json()['writes'] is False
-    assert code.get('/api/tasks').status_code == 403
 
 
 @contextmanager

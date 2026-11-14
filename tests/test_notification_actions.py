@@ -1,7 +1,7 @@
 from uuid import uuid4
 import pytest
 from rust_tool_fixture import drive_tools as drive_tools
-from server import notifications
+import notification_fixtures as notifications
 from database import connection
 from test_auth import account
 from test_mobile_push_reconnect import connect

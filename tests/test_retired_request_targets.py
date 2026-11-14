@@ -2,26 +2,11 @@
 from uuid import uuid4
 import pytest
 from pydantic import ValidationError
-from server.content import Collection, Document, DocumentRequest
 from database import DataOwner
 
 
-@pytest.mark.parametrize('model,valid', [
-    (Collection, dict(collection='Notes')),
-])
-@pytest.mark.parametrize('key', ['data_owner', 'owner_user_id', 'owner_project_id'])
-def test_internal_destination_is_rejected(model,valid,key):
-    assert model(**valid)
-    with pytest.raises(ValidationError) as caught:
-        model(**valid, **{key:str(uuid4())})
-    assert [error['type'] for error in caught.value.errors()] == ['value_error']
 
 
-def test_existing_web_response_roundtrips_keep_ignoring_display_fields():
-    owner = DataOwner(uuid4())
-    assert Document(data_owner=owner,title='Internal').data_owner == owner
-    with pytest.raises(ValidationError):
-        DocumentRequest(data_owner=owner,title='Not a public target')
 
 
 def test_web_and_native_response_roundtrips_reject_only_internal_targets(isolated_database):

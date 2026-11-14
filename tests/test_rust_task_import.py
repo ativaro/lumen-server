@@ -1,5 +1,5 @@
 """Generic import admission retains the native manifest and unchanged source files."""
-from server import jobs
+import task_oracle as jobs
 from database import DataOwner
 from native_worker import execute
 from test_auth import account

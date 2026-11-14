@@ -3,10 +3,10 @@ from uuid import uuid4
 
 import pytest
 
-from server import assistant_tools
+import tool_dispatch as assistant_tools
 from database import DataOwner
 from database import connection
-from server.files import immutable_file
+from file_fixtures import immutable_file
 from test_project_chat import setup, start, raw
 from test_auth import account
 

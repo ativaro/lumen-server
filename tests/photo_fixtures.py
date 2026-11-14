@@ -63,7 +63,7 @@ def seed_previews(db, task, processed):
     import hashlib
     import io
     from psycopg.types.json import Jsonb
-    from server.storage import Objects,target
+    from object_store import Objects,target
     destination=target(category='photos');ids=[]
     for kind in ('thumbnail','preview'):
         identity=uuid4();payload=processed['images'][kind]

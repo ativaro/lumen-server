@@ -9,7 +9,7 @@ import time
 
 import pytest
 
-from server.engine_transport import NativeResponseError, response
+from engine_transport import NativeResponseError, response
 
 
 @pytest.fixture
@@ -175,7 +175,7 @@ def peer():
             elif self.path == "/mcp":
                 self.reply(state.mcp)
             elif self.path == "/skill":
-                from server.engine import NATIVE_SKILLS
+                from media_models import NATIVE_SKILLS
 
                 self.reply(state.skills if state.skills is not None else [{"name": name} for name in NATIVE_SKILLS])
             elif self.path == "/api/session/turn_1":
@@ -287,100 +287,10 @@ def test_native_response_refuses_path_segments(peer, session):
     assert state.prompts == 0 and state.streams == 0
 
 
-def test_worker_response_runs_the_native_streaming_transport(peer, monkeypatch):
-    from unittest.mock import MagicMock
-    from server import engine
-
-    state, url = peer
-    monkeypatch.setattr(engine, "engine", lambda *args, **kwargs: (url, "test-only"))
-    monkeypatch.setattr(engine, "load_config", lambda *args: {"model": "fixture/model"})
-    monkeypatch.setattr(engine, "connection", MagicMock())
-    traces = []
-    monkeypatch.setattr(engine, "record_native_trace", lambda task, messages, model: traces.append(messages))
-    progress = []
-    value = engine.respond(
-        {
-            "id": "test-task",
-            "actor_id": "test-actor",
-            "title": "Test",
-            "prompt": "Synthetic request",
-            "generation": 1,
-            "_native": {"id": "test"},
-        },
-        "Only synthetic context",
-        lambda: None,
-        progress.append,
-    )
-    assert value == "Verified final"
-    assert "Live text" in progress and traces and state.prompts == 1
 
 
-def test_worker_rejects_provider_change_before_final_result(peer, monkeypatch):
-    from unittest.mock import MagicMock
-    from server import engine
-
-    state, url = peer
-    config = {"model": "fixture/model"}
-    monkeypatch.setattr(engine, "engine", lambda *args, **kwargs: (url, "test-only"))
-    monkeypatch.setattr(engine, "load_config", lambda *args: dict(config))
-    monkeypatch.setattr(engine, "connection", MagicMock())
-    monkeypatch.setattr(engine, "record_native_trace", lambda *args: None)
-
-    def progress(_):
-        config["model"] = "fixture/changed"
-
-    with pytest.raises(RuntimeError, match="KI-Anbindung wurde inzwischen geändert"):
-        engine.respond(
-            {
-                "id": "test-task",
-                "actor_id": "test-actor",
-                "title": "Test",
-                "prompt": "Synthetic",
-                "generation": 1,
-                "_native": {"id": "test"},
-            },
-            "",
-            lambda: None,
-            progress,
-        )
-    assert state.prompts == 1
 
 
-def test_worker_batches_token_bursts_and_authority_checks(peer, monkeypatch):
-    from unittest.mock import MagicMock
-    from server import engine
-
-    state, url = peer
-    state.burst = True
-    queries = []
-
-    def load(*args):
-        queries.append(time.monotonic())
-        return {"model": "fixture/model"}
-
-    monkeypatch.setattr(engine, "engine", lambda *args, **kwargs: (url, "test-only"))
-    monkeypatch.setattr(engine, "load_config", load)
-    monkeypatch.setattr(engine, "connection", MagicMock())
-    monkeypatch.setattr(engine, "record_native_trace", lambda *args: None)
-    updates = []
-    started = time.monotonic()
-    answer = engine.respond(
-        {
-            "id": "burst",
-            "actor_id": "test",
-            "title": "Burst",
-            "prompt": "Synthetic",
-            "generation": 1,
-            "_native": {"id": "test"},
-        },
-        "",
-        lambda: None,
-        updates.append,
-    )
-    elapsed = time.monotonic() - started
-    assert answer == "Verified final" and state.prompts == 1
-    assert len(queries) <= 4 * elapsed + 4
-    assert len(updates) < 25, len(updates)
 
 
 @pytest.mark.parametrize("bad", ["mcp", "skill"])

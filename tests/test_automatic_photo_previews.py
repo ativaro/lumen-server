@@ -11,7 +11,6 @@ from uuid import uuid4
 
 import pytest
 
-from server import jobs
 
 import native_worker as task_execution
 import native_worker
@@ -42,32 +41,6 @@ def attempts(photo=None):
         ).fetchall()
 
 
-def test_library_prepares_existing_and_new_images_without_open_gallery(monkeypatch):
-    client, user = account()
-    first = upload(client, private_owner(user))
-    second = upload(client, private_owner(user), "Next.png")
-    learned = []
-    monkeypatch.setattr("server.memory_learner.learn", lambda task: learned.append(task["id"]))
-    monkeypatch.setattr("server.proposals.finish", lambda task: learned.append(task["id"]))
-    tick()
-    queued = attempts()
-    assert len(queued) == 1 and queued[0]["dismissed"] and queued[0]["kind"] == "photo_process"
-    for _ in range(2):
-        task_execution.execute(str(queued[-1]["id"]))
-        tick()
-        queued = attempts()
-    assert len(queued) == 2
-    assert not learned
-    for photo in (first, second):
-        response = client.get("/api/photos/" + photo["id"])
-        assert response.status_code == 200 and response.json()["ready"] and response.json()["processed_at"]
-        assert client.get("/api/photos/" + photo["id"] + "/thumbnail").content.startswith(b"RIFF")
-        assert client.get("/api/files/" + photo["id"] + "/content").content == png()
-    assert all(t["artifact_id"] is None and t["state"] == "completed" for t in attempts())
-    assert client.get("/api/tasks", params={"include_dismissed": True}).json() == []
-    later = upload(client, private_owner(user), "Later.png")
-    tick()
-    assert len(attempts(later)) == 1
 
 
 def test_disabled_library_backfills_only_after_activation(monkeypatch):
@@ -133,17 +106,6 @@ def test_background_jobs_do_not_spend_interactive_budgets(monkeypatch):
     assert client.post("/api/tasks", json={**body, "photo_background": True}).status_code == 422
 
 
-def test_user_tasks_keep_the_existing_request_hash():
-    client, user = account()
-    body = jobs.NewTask(data_owner=private_owner(user), prompt="Question", idempotency_key=str(uuid4()))
-    request = body.model_dump(mode="json", exclude_none=True, exclude={"photo_background"})
-    for field in ("speech_language", "service_ids", "attachments"):
-        request.pop(field)
-    expected = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
-    assert jobs._request(body, user)[1] == expected
-    created = client.post("/api/tasks", json={"prompt": body.prompt, "idempotency_key": body.idempotency_key})
-    assert created.status_code == 200 and "photo_background" not in created.json()
-    assert client.post("/api/tasks", json={"prompt": body.prompt, "idempotency_key": body.idempotency_key}).json()["id"] == created.json()["id"]
 
 
 def test_automatic_and_interactive_queues_do_not_block_each_other(monkeypatch):
@@ -283,76 +245,3 @@ def test_background_preview_fails_closed_when_library_is_revoked():
         assert not db.execute("SELECT 1 FROM photos WHERE file_id=%s", (photo["id"],)).fetchone()
 
 
-def test_real_background_queue_keeps_chat_free_and_stops_gracefully(tmp_path, monkeypatch, request):
-    import os
-    import shlex
-    from pathlib import Path
-    from test_queue_process import wait_for
-
-    client, user = account()
-    photo = upload(client, private_owner(user))
-    # The real decoder, held in its own job folder until the test removes its marker. The decoder's
-    # sandbox allows no child process, so the wait uses shell builtins only.
-    jobs = Path(os.environ["LUMEN_DATA"]) / "photo-jobs"
-    held = tmp_path / "held-decoder"
-    held.write_text('#!/bin/sh\necho $$ > "$2/held.pid"\nwhile [ -e "$2/held.pid" ]; do :; done\nexec '
-                    + shlex.quote(os.environ["LUMEN_PHOTO_BIN"]) + ' "$@"\n')
-    held.chmod(0o700)
-
-    def began():
-        return any(path.read_text().strip() for path in jobs.glob("*/held.pid"))
-
-    def release():
-        for path in jobs.glob("*/held.pid"):
-            path.unlink(missing_ok=True)
-
-    monkeypatch.setattr(native_worker, "respond",
-                        lambda task, context, check, progress: '{"action":"answer","text":"Synthetic user answer"}')
-    request.getfixturevalue("rust_server")
-    scripted = native_worker.scripted()
-    engine = scripted.__enter__()
-    request.addfinalizer(lambda: scripted.__exit__(None, None, None))
-    env = {"LUMEN_NATIVE_MEMORY_TOOLS": "false", "LUMEN_PHOTO_PREVIEWS": "true", "LUMEN_JOB_CONCURRENCY": "1",
-           "LUMEN_PHOTO_BIN": str(held), **engine}
-    with (tmp_path / "worker.log").open("wb") as output:
-        process = native_worker.spawn(env, stdout=output, stderr=subprocess.STDOUT)
-        try:
-            # No Photos request, /prepare, /process, or browser stays open after upload.
-            wait_for(began)
-            background = attempts(photo)[0]
-            assert background["state"] == "running"
-            ordinary = client.post("/api/tasks", json={"prompt": "Synthetic user question", "idempotency_key": str(uuid4())})
-            assert ordinary.status_code == 200, ordinary.text
-            ordinary_id = ordinary.json()["id"]
-
-            def user_finished():
-                with connection() as db:
-                    task = db.execute("SELECT state,error FROM tasks WHERE id=%s", (ordinary_id,)).fetchone()
-                assert task["state"] not in ("failed", "interrupted", "cancelled"), task
-                return task["state"] == "completed"
-
-            wait_for(user_finished)
-            assert attempts(photo)[0]["state"] == "running"
-            with connection() as db:
-                routed = db.execute("SELECT queue_name,args FROM procrastinate_jobs ORDER BY id").fetchall()
-                assert {(r["queue_name"], r["args"]["task_id"]) for r in routed} == {
-                    ("default", ordinary_id), ("photo-previews", str(background["id"])),
-                }
-            process.terminate()
-            release()
-            assert process.wait(timeout=20) == 0
-            with connection() as db:
-                ready = db.execute("SELECT * FROM photos WHERE file_id=%s", (photo["id"],)).fetchone()
-                assert ready and ready["thumbnail_id"] and ready["preview_id"] and ready["processed_at"]
-                assert db.execute("SELECT state FROM tasks WHERE id=%s", (background["id"],)).fetchone()["state"] == "completed"
-                assert {r["status"] for r in db.execute("SELECT status FROM procrastinate_jobs").fetchall()} == {"succeeded"}
-            assert client.get("/api/photos/" + photo["id"] + "/thumbnail").content.startswith(b"RIFF")
-        finally:
-            release()
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=20)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=5)

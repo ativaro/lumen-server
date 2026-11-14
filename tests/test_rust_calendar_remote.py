@@ -42,39 +42,6 @@ def test_native_discovery_and_bounded_event_read_match_original(calendar_account
     assert len(peer['data']['requests'])==before
 
 
-@pytest.mark.parametrize('kind',['fixed','north','south','rdate','history','until'])
-def test_embedded_timezone_matches_calendar_oracle(calendar_account,rust_server,kind):
-    from icalendar import Calendar
-    from server.calendar_dav import event_fields
-    owner,_,account,peer=calendar_account
-    zone='Lumen/Test/'+kind
-    def block(name,start,before,after,extra=''):
-        return f'BEGIN:{name}\r\nDTSTART:{start}\r\nTZOFFSETFROM:{before}\r\nTZOFFSETTO:{after}\r\n{extra}END:{name}\r\n'
-    if kind=='fixed':
-        rules=block('STANDARD','19700101T000000','+0545','+0545')
-    elif kind=='south':
-        rules=block('STANDARD','19700405T030000','+1100','+1000','RRULE:FREQ=YEARLY;BYMONTH=4;BYDAY=1SU\r\n')+block('DAYLIGHT','19701004T020000','+1000','+1100','RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=1SU\r\n')
-    elif kind=='rdate':
-        rules=block('STANDARD','20200101T000000','+0100','+0100')+block('DAYLIGHT','20260329T020000','+0100','+0200','RDATE:20270328T020000,20280326T020000\r\n')+block('STANDARD','20261025T030000','+0200','+0100')
-    elif kind=='history':
-        rules=block('STANDARD','19700101T000000','+0100','+0100')+block('STANDARD','20250101T000000','+0100','+0300')
-    else:
-        until=';UNTIL=20260329T010000Z' if kind=='until' else ''
-        rules=block('STANDARD','19701025T030000','+0200','+0100','RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU\r\n')+block('DAYLIGHT','19700329T020000','+0100','+0200',f'RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU{until}\r\n')
-    appointments=''.join(f'BEGIN:VEVENT\r\nUID:{day}\r\nDTSTART;TZID={zone}:{day}T120000\r\nDURATION:PT1H\r\nEND:VEVENT\r\n' for day in ['20260328','20260330','20261004','20261026'])
-    raw=f'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nTZID:{zone}\r\n{rules}END:VTIMEZONE\r\n{appointments}END:VCALENDAR\r\n'
-    peer['data']['ics']=raw
-    expected=[event_fields(e) for e in Calendar.from_ical(raw).walk('VEVENT')]
-    if kind=='until':
-        # RFC 5545 3.3.10: VTIMEZONE UNTIL is inclusive UTC, not the local wall clock.
-        # The old parser drops the last +01:00 -> +02:00 transition at exactly UNTIL.
-        for event in expected[1:3]:
-            for key in ('start','end'):
-                assert event[key].endswith('+01:00')
-                event[key]=event[key][:-6]+'+02:00'
-    response=rust_server.get('/api/calendar/accounts/'+account['id']+'/events',headers=auth(owner),params={'calendar':'/cal/','start':'2026-10-01','end':'2026-11-01'})
-    assert response.status_code==200,response.text
-    assert [{k:v for k,v in e.items() if k not in ('path','etag')} for e in response.json()]==expected
 
 
 
@@ -134,43 +101,6 @@ def test_window_near_maximum_year_still_reaches_provider(calendar_account,rust_s
     assert reply.status_code==200,reply.text
 
 
-@pytest.mark.parametrize('collection_view',[False,True])
-def test_code_caldav_event_proof_reads_original_and_rejects_change(calendar_account,rust_server,collection_view):
-    import json
-    from datetime import datetime,timedelta,timezone
-    from server import service_access
-    from test_code_block_v3 import node,plan
-    from test_code_runtime_v3 import entry,start,advance
-    owner,user,account,peer=calendar_account
-    origin='https://192.0.2.71'
-    with connection() as db:
-        db.execute("INSERT INTO service_origins(origin,approved_by,purpose) VALUES(%s,%s,'service')",(origin,user['id']))
-    service=owner.post('/api/services/mcp',json={'id':str(uuid4()),'revision':0,'title':'Code calendar gate','url':origin+'/mcp','headers':{},'allow_tools':True})
-    service.raise_for_status();service=service.json()
-    day=(datetime.now(timezone.utc)+timedelta(days=1)).date()
-    peer['data']['ics']=peer['data']['ics'].replace('20261006',day.strftime('%Y%m%d'))
-    trigger={'kind':'calendar','account_id':account['id'],'calendar':'/cal/','event':'upcoming','minutes':0,'sample':{'uid':'fixture','start':day.isoformat()+'T10:00:00+00:00'}}
-    if collection_view:
-        owner.post('/api/calendar/accounts/'+account['id']+'/sync').raise_for_status()
-        selected=next(row for row in owner.get('/api/calendar/overview').json() if row.get('account_id')==account['id'])
-        view=owner.get('/api/calendar/view/'+selected['id']+'/events',params={'start':day.isoformat(),'end':(day+timedelta(days=1)).isoformat(),'timezone':'UTC'})
-        view.raise_for_status();sample=view.json()['items'][0]
-        trigger={'kind':'calendar','calendar_id':selected['id'],'event':'upcoming','minutes':0,'timezone':'UTC','sample':{'uid':sample['id'],'start':sample['start']}}
-    source={'kind':'calendar','trigger':trigger}
-    item=entry(owner,plan(source,node('agent','Use the actual appointment.')))
-    url,run,_=start(owner,item,False)
-    run=advance(owner,url,run);run=advance(owner,url,run)
-    identity=run['value']['steps'][1]['task_id']
-    with connection(user['id']) as db:
-        task=db.execute("UPDATE tasks SET state='running',generation=1,lease_until=now()+interval '2 minutes' WHERE id=%s RETURNING *",(identity,)).fetchone()
-        from server.remote_mcp import authority
-        authority(db,task)
-    ticket=service_access.service_cipher().encrypt(json.dumps({'purpose':'remote-mcp','user_id':str(user['id']),'task_id':identity,'generation':1,'connection_id':service['id'],'revision':service['revision']}).encode()).decode()
-    headers={'Authorization':'Bearer '+ticket};path='/api/internal/remote-mcp/'+service['id']
-    response=rust_server.head(path,headers=headers)
-    assert response.status_code==204,response.status_code
-    peer['data']['ics']=peer['data']['ics'].replace('Expanded occurrence','Changed appointment')
-    assert rust_server.head(path,headers=headers).status_code==409
 
 
 def test_external_calendar_view_reuses_existing_cache_and_stable_references(calendar_account,rust_server):

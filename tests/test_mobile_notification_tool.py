@@ -4,7 +4,7 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 
-from server import assistant_tools as tools
+import tool_dispatch as tools
 from database import connection
 from test_auth import account
 from test_mobile_scopes import paired_mobile
@@ -88,7 +88,7 @@ def test_notification_tool_cannot_use_another_task_or_a_forged_generation():
         args = dict(kind='result', title='Denied', body='No stale task')
         tools.invoke({**task, 'generation': task['generation']+1}, 'lumen_notification_send', args, receipt(task, 'lumen_notification_send', args))
     # HTTP result readers still require the real Mobile cookie proof.
-    from server.jobs import get_task
+    from task_oracle import get_task
     with pytest.raises(HTTPException) as denied:
         get_task(task['id'], principal)
     assert denied.value.status_code == 403
@@ -108,21 +108,3 @@ def test_existing_browser_and_desktop_task_producers_still_send(kind):
     assert len(owner.get('/api/notifications').json()['items']) == 1
 
 
-def test_mobile_notification_works_through_real_native_mcp_transport():
-    import json
-    from server import native_tools
-    from test_native_tools import rpc
-
-    owner, user, mobile, _ = paired_mobile()
-    task = running_task(mobile, user)
-    with native_tools.binding(task, lambda: None) as native:
-        names = {item['name'] for item in rpc(native, 'tools/list').json()['result']['tools']}
-        assert 'lumen_notification_send' in names
-        response = rpc(native, 'tools/call', {'name': 'lumen_notification_send', 'arguments': {
-            'kind': 'result', 'title': 'Lumen test', 'body': 'Through native MCP',
-        }}, 2).json()['result']
-        assert not response.get('isError'), response
-        result = json.loads(response['content'][0]['text'])
-    assert result['eligible_mobile_devices'] == 0
-    assert not result['push_pending'] and result['delivery_mode'] == 'inbox'
-    assert [item['id'] for item in owner.get('/api/notifications').json()['items']] == [result['id']]

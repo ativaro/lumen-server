@@ -65,7 +65,7 @@ def test_mobile_events_current_objects_never_emit_payloads(rust_server):
 
 
 def test_mobile_events_file_areas_and_current_task_sources(rust_server):
-    from server.files import immutable_file
+    from file_fixtures import immutable_file
 
     owner, user, mobile, device = paired_mobile()
     ids = {}
@@ -102,7 +102,7 @@ def test_mobile_events_gap_future_and_initial_reset(rust_server):
     _, user, mobile, _ = paired_mobile()
     start = event(user, "irrelevant", {})
     with connection(user["id"]) as db:
-        from server.content import event as publish
+        from file_fixtures import event as publish
 
         for _ in range(202):
             publish(db, DataOwner(user["id"]), "ignored", {"large": "Never send"})

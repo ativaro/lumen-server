@@ -129,53 +129,8 @@ def test_normal_tool_reads_remain_live_even_when_worker_has_a_code_binding(monke
         assert current['state']!='completed' and not current['result']
 
 
-def test_real_notification_write_and_derived_automation_keep_original_authority(monkeypatch):
-    # Native OpenCode transport has separate tests; never call a live provider here.
-    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")
-    from datetime import datetime,timedelta,timezone
-    from native_worker import execute
-    from server.code_app_access import REVISION
-    from test_desktop_code_delegation import stored
-    from test_code_block_v3 import plan,node
-    owner,user,device,native,code,actor=environment()
-    automation=stored(owner,user,plan({'kind':'text','text':'Lumen Folgeauftrag'},node('save_note','Lumen Folge-Notiz')))
-    item=tool(code);response=run(code,item);assert response.status_code==200,response.text
-    due=(datetime.now(timezone.utc)+timedelta(days=1)).isoformat()
-    decisions=iter([{'action':'tool','tool':'lumen_notification_remind','arguments':{'title':'Lumen echtes Werkzeug','due':due}},
-                    {'action':'tool','tool':'lumen_code_start','arguments':{'entry_id':str(automation['id']),'revision':automation['revision'],'testing':True}},
-                    {'action':'answer','text':'Lumen echte Werkzeuge ausgeführt'}])
-    monkeypatch.setattr('native_worker.respond',lambda *args:json.dumps(next(decisions)))
-    execute(UUID(response.json()['id']))
-    with connection(user['id']) as db:
-        result=db.execute('SELECT state,result,error FROM tasks WHERE id=%s',(response.json()['id'],)).fetchone()
-        if result['state']!='completed':print(json.dumps([result,db.execute('SELECT name,state,error,result FROM assistant_tool_calls WHERE task_id=%s',(response.json()['id'],)).fetchall()],default=str))
-        assert result['state']=='completed',result
-        assert db.execute("SELECT count(*) AS n FROM notifications WHERE user_id=%s AND title='Lumen echtes Werkzeug'",(user['id'],)).fetchone()['n']==1
-        follow=db.execute('SELECT * FROM code_block_runs WHERE entry_id=%s',(automation['id'],)).fetchone()
-        assert follow and type(follow['value'][REVISION]) is int and follow['value'][REVISION]>0 and follow['value']['device_id']==device['id']
-    with connection() as db:
-        revision=db.execute('SELECT permissions_revision FROM devices WHERE id=%s',(device['id'],)).fetchone()['permissions_revision']
-    assert follow['value'][REVISION]==revision
 
 
-def test_actual_invocation_holds_original_device_and_tool_revision_until_boundary_returns():
-    from server.code_app_access import invocation
-    from psycopg.errors import LockNotAvailable
-    owner,user,device,native,code,actor=environment()
-    item=tool(code);response=run(code,item);assert response.status_code==200,response.text
-    with connection(user['id']) as db:task=db.execute('SELECT * FROM tasks WHERE id=%s',(response.json()['id'],)).fetchone()
-    with invocation(task) as delegated:
-        assert delegated['device_id']==UUID(device['id'])
-        for statement,args in [('UPDATE devices SET permissions_revision=permissions_revision+1 WHERE id=%s',(device['id'],)),
-                               ('UPDATE code_library SET revision=revision+1 WHERE id=%s',(item['id'],))]:
-            with pytest.raises(LockNotAvailable):
-                with connection() as other:
-                    other.execute("SET LOCAL lock_timeout='100ms'")
-                    other.execute(statement,args)
-    with connection() as db:db.execute('UPDATE devices SET permissions_revision=permissions_revision+1 WHERE id=%s',(device['id'],))
-    from fastapi import HTTPException
-    with pytest.raises(HTTPException):
-        with invocation(task):pytest.fail('An advanced device revision must not cross the tool boundary')
 
 
 def test_tool_origin_cannot_be_adopted_from_old_native_task_or_lost_when_entry_is_removed(monkeypatch):

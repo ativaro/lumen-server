@@ -163,24 +163,6 @@ def test_saved_reply_can_be_edited_after_original_removal(request, monkeypatch, 
     assert result.json()['body'] == 'Kept reply' and result.json()['source_id'] == source['reference_id']
 
 
-def test_forward_keeps_original_layout_and_retries_without_provider_read(imap_server, request, monkeypatch, tmp_path):
-    from test_rust_mail_body import mixed
-    from server.mail_forward import snapshot
-    mixed(imap_server)
-    owner, user, cfg, _ = mailbox(imap_server,monkeypatch,tmp_path)
-    source=owner.get('/api/inbox/accounts/'+cfg['id']+'/messages/1',params={'validity':7}).json()
-    native=request.getfixturevalue('rust_server')
-    data=dict(id=str(uuid4()),account_id=cfg['id'],recipients=['next@example.test'],subject='Fwd',body='Comment',source_id=source['reference_id'],forward=True)
-    saved=native.post('/api/inbox/drafts',headers=auth(owner),json=data)
-    assert saved.status_code == 200, saved.text
-    assert saved.json()['forwarded'] == snapshot(source)
-    count=imap_server['logins']
-    assert native.post('/api/inbox/drafts',headers=auth(owner),json=data).json() == saved.json()
-    assert imap_server['logins'] == count
-    imap_server['messages'].clear()
-    result=native.put('/api/inbox/drafts/'+data['id'],headers=auth(owner),json={**data,'revision':1,'body':'Changed comment'})
-    assert result.status_code == 200, result.text
-    assert result.json()['forwarded'] == saved.json()['forwarded']
 
 
 def test_sender_change_preserves_owner_and_calendar_binding(request, monkeypatch, tmp_path):

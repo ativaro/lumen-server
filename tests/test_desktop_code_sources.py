@@ -149,7 +149,7 @@ def test_drive_and_photos_names_need_their_own_grants_in_addition_to_artifacts(m
 def test_selected_file_is_read_by_tool_and_automation_and_revocation_blocks_the_worker(monkeypatch,tmp_path):
     from native_worker import execute
     from test_desktop_code_http import create,run_to_completion
-    from test_code_block_v3 import node,plan
+    from code_plans import node,plan
     owner,user,device,native,code,actor=environment(('code','tasks','artifacts','drive','notes'))
     configure_files(owner,user,monkeypatch,tmp_path)
     file=upload(owner,'Lumen selected.txt',b'LUMEN-SOURCE-739');chosen=ref(file,'file')

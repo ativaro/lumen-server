@@ -6,10 +6,10 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import pytest
+import service_keys
 from test_auth import account
 from test_rust_api import rust_server as rust_server, auth
 from test_rust_mcp_watch import peer as peer
-from server import service_access
 from database import connection
 
 
@@ -71,7 +71,7 @@ def test_native_pkce_callback_persistence_and_current_session(peer, rust_server)
     assert peer["code_exchanges"] == 1 and peer["registrations"] == 1
     with connection(user["id"]) as db:
         row = db.execute("SELECT * FROM service_access WHERE id=%s", (identity,)).fetchone()
-    cfg = service_access.config(row)
+    cfg = service_keys.service_config(row)
     assert cfg["oauth_data"]["client"]["issuer"] == peer["origin"]
     assert cfg["oauth_data"]["tokens"]["access_token"] == "synthetic-mcp-secret"
     assert cfg["oauth_data"]["tokens"]["refresh_token"] == "synthetic-refresh"

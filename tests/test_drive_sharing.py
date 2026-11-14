@@ -8,7 +8,7 @@ from test_auth import account
 from rust_tool_fixture import drive_tools as drive_tools, running as drive_task, invoke as drive_invoke
 from test_project_sync import paired
 from database import connection
-from server.files import immutable_file, _consumer_file
+from file_fixtures import immutable_file
 
 
 def endpoint(kind, identity):
@@ -25,38 +25,6 @@ def create(user, name="Shared.txt", purpose="user"):
     return immutable_file(uuid4(), DataOwner(user['id']), user, name, b"Shared content", purpose=purpose, mime="text/plain")
 
 
-def test_single_file_share_is_scoped_read_only_and_revocable(monkeypatch, tmp_path, isolated_database):
-    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
-    owner, who = account(); reader, recipient = account(); stranger, other = account()
-    file = create(who); private = create(who, "Private.txt"); internal = create(who, "Internal.txt", "context")
-    with connection() as db:
-        db.execute("INSERT INTO documents(id,data_owner,author_id,kind,title,body) VALUES(%s,%s,%s,'note','Private note','Never shared')", (uuid4(),DataOwner(who['id']),who["id"]))
-    with connection() as db:
-        db.execute("UPDATE users SET admin=true WHERE id=%s", (other["id"],))
-    before = reader.get("/api/drive/inventory").json()
-    assert reader.get(f"/api/files/{file['id']}/content").status_code == 404
-    share = grant(owner, file, recipient)
-    assert share["recipient"]["id"] == str(recipient["id"])
-    assert reader.get(f"/api/files/{file['id']}/content").content == b"Shared content"
-    assert reader.get(f"/api/files/{private['id']}").status_code == 404
-    assert reader.get(f"/api/files/{internal['id']}").status_code == 404
-    assert stranger.get(f"/api/files/{file['id']}").status_code == 404
-    inventory = reader.get("/api/drive/inventory").json()
-    assert [f["id"] for f in inventory["items"]] == [str(file["id"])]
-    assert inventory["items"][0]["shared_with_me"] and not inventory["items"][0]["can_write"]
-    assert inventory["cursor"] != before["cursor"]
-    assert reader.patch(f"/api/files/{file['id']}", json={"name":"Changed.txt","revision":1}).status_code == 403
-    assert reader.post(endpoint("file", file["id"]), json={"email":other["email"],"revision":1}).status_code == 403
-    assert reader.put(f"/api/files/{file['id']}/favorite", json={"favorite":True}).status_code == 200
-    assert {p["id"] for p in reader.get(f"/api/files/{file['id']}/access").json()} == {str(who["id"]),str(recipient["id"])}
-    with connection(recipient["id"]) as db:
-        assert _consumer_file(db, file["id"], recipient)["id"] == file["id"]
-        assert not db.execute("SELECT 1 FROM documents WHERE data_owner=%s", (DataOwner(who['id']),)).fetchone()
-        assert db.execute('SELECT lumen_data_role(%s) role',(DataOwner(who['id']),)).fetchone()['role'] is None
-    assert owner.delete(endpoint("file", file["id"])+"/"+share["id"], params={"revision":1}).status_code == 200
-    assert reader.get(f"/api/files/{file['id']}/content").status_code == 404
-    assert reader.get("/api/drive/inventory").json()["items"] == []
-    assert owner.get(f"/api/files/{file['id']}/content").content == b"Shared content"
 
 
 def test_folder_share_inherits_without_exposing_ancestors_or_siblings(monkeypatch, tmp_path, isolated_database):
@@ -271,25 +239,6 @@ def test_editor_resumable_upload_rechecks_downgrade(monkeypatch,tmp_path,isolate
     assert not any(f["name"]=="Not published.txt" for f in owner.get("/api/drive/inventory").json()["items"])
 
 
-@pytest.mark.parametrize('role',['reader','editor'])
-def test_revocation_stops_an_already_streaming_download(monkeypatch,tmp_path,isolated_database,role):
-    import asyncio,io
-    from server import files
-    monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
-    owner,who=account();_,recipient=account()
-    data=b'current grant '*30000
-    file=immutable_file(uuid4(),DataOwner(who['id']),who,'Large.txt',data,mime='text/plain')
-    share=grant(owner,file,recipient,role=role)
-    source=io.BytesIO(data);monkeypatch.setattr(files,'open_content',lambda _:source)
-    response=files._download(file['id'],False,recipient,None)
-    async def consume():
-        assert len(await anext(response.body_iterator))==128*1024
-        assert owner.delete(endpoint('file',file['id'])+'/'+share['id'],params={'revision':1}).status_code==200
-        with pytest.raises(HTTPException) as denied:
-            await anext(response.body_iterator)
-        assert denied.value.status_code==404
-    asyncio.run(consume())
-    assert source.closed
 
 
 def test_editor_upload_counts_hidden_owner_files_towards_quota(monkeypatch,tmp_path,isolated_database):

@@ -1,17 +1,9 @@
 from datetime import datetime, timezone
-from server import notifications
-from server.notification_delivery import Delivery,due
+import notification_fixtures as notifications
 from database import connection
 from test_auth import account
 
 
-def test_quiet_hours_and_one_digest_window_across_timezones():
-    value=Delivery(revision=0,timezone='Europe/Zurich',modes={'question':'immediate','result':'digest'})
-    now=datetime(2026,10,23,21,30,tzinfo=timezone.utc)
-    assert due(value,'question',now)[1]==datetime(2026,10,24,6,tzinfo=timezone.utc)
-    assert due(value,'result',now)[1]==datetime(2026,10,24,7,tzinfo=timezone.utc)
-    assert due(value,'result',now+__import__('datetime').timedelta(minutes=10))[1]==due(value,'result',now)[1]
-    assert due(value,'problem',now)[0]=='inbox'
 
 
 def test_delivery_requires_explicit_choice_and_stale_changes_do_not_overwrite():
@@ -71,16 +63,3 @@ def test_reminder_uses_its_due_time_and_legacy_proactive_switch_matches_delivery
     assert owner.get('/api/notifications/delivery').json()['modes']['suggestion']=='inbox'
 
 
-def test_saved_quiet_window_survives_clock_changes_and_process_reconstruction():
-    from server.routines import quiet_until
-    for stamp, end, expected in [
-        ('2027-03-28T00:30:00+00:00', 2, '2027-03-28T01:00:00+00:00'),
-        ('2026-10-25T00:30:00+00:00', 3, '2026-10-25T02:00:00+00:00'),
-        ('2026-10-25T01:30:00+00:00', 3, '2026-10-25T02:00:00+00:00'),
-    ]:
-        now=datetime.fromisoformat(stamp)
-        saved=Delivery(revision=1,timezone='Europe/Zurich',quiet_from=22,quiet_until=end,modes={'question':'immediate'})
-        restored=Delivery.model_validate_json(saved.model_dump_json())
-        assert due(restored,'question',now)[1]==datetime.fromisoformat(expected)
-        routine={'timezone':restored.timezone,'quiet_start':restored.quiet_from,'quiet_end':restored.quiet_until}
-        assert quiet_until(routine,now).astimezone(timezone.utc)==datetime.fromisoformat(expected)

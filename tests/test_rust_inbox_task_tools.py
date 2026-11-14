@@ -8,7 +8,7 @@ import pytest
 from fastapi import HTTPException
 
 from rust_tool_fixture import drive_tools as drive_tools, running, receipt
-from server import assistant_tools
+import tool_dispatch as assistant_tools
 from database import connection
 from native_tool import _run
 from test_auth import account
@@ -68,7 +68,7 @@ def test_native_task_tools_enforce_private_audience_and_saved_receipt(task_tools
 
 
 def test_task_source_reads_native_objects_and_preserves_text_pages(task_tools, monkeypatch):
-    from server import storage
+    import object_store as storage
     import paired_mcp as mcp
     from paired_mcp import token_user
     owner, user = account()

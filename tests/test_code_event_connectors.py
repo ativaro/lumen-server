@@ -9,9 +9,8 @@ from fastapi.testclient import TestClient
 from gateway_app import app
 from database import connection
 from database import DataOwner
-from server import calendar_dav,inbox
 from test_auth import account
-from test_code_block_v3 import node,plan
+from code_plans import node,plan
 from test_code_runtime_v3 import entry,start,advance
 from code_fixtures import credential
 from test_inbox import allowed_target
@@ -19,20 +18,6 @@ from test_inbox import allowed_target
 pytestmark=pytest.mark.usefixtures('isolated_database')
 
 
-def calendar_case(monkeypatch,tmp_path):
-    monkeypatch.setenv('LUMEN_SERVICE_KEY_FILE',str(tmp_path/'calendar-key'))
-    client,user=account()
-    with connection() as db:db.execute('UPDATE users SET admin=true WHERE id=%s',(user['id'],))
-    target=allowed_target(dict(host=uuid4().hex+'.test',port=443,protocol='caldav')).json()
-    identity=str(uuid4())
-    created=client.post('/api/calendar/accounts',json=dict(id=identity,title='Selected calendar',target_id=target['id'],path='/dav',username='fixture',password='synthetic-calendar-only',store_credentials=True))
-    assert created.status_code==200,created.text
-    now=datetime.now(timezone.utc)
-    rows=[dict(uid='meeting',title='Original calendar title',description='Selected private event body',start=(now+timedelta(minutes=1)).isoformat(),end=(now+timedelta(hours=1)).isoformat(),path='/cal/meeting.ics',etag='"revision-one"')]
-    monkeypatch.setattr(calendar_dav,'events',lambda *args:copy.deepcopy(rows))
-    monkeypatch.setattr(calendar_dav,'collections',lambda *args:[dict(path='/cal/',name='Selected')])
-    source=dict(kind='calendar',text='',trigger=dict(kind='calendar',account_id=identity,calendar='/cal/',event='upcoming',minutes=0,sample=dict(uid='meeting',start=rows[0]['start'])))
-    return client,user,source,rows,now
 
 
 def local_calendar(client):
@@ -191,36 +176,6 @@ def test_catalog_and_folder_picker_never_reveal_photos_without_current_source_gr
     assert result.status_code==403 and regular['id'] not in result.text
 
 
-def test_notes_created_uses_project_scope_and_late_link_but_never_grants_private_source():
-    from code_clock import tick
-    from test_code_triggers_v3 import test_saved,enable,due
-    from test_projects import collection
-    from fastapi import HTTPException
-    owner,user=account();project=collection(owner)
-    sample=owner.post('/api/documents',json=dict(title='Selected example',body='Allowed',ai_allowed=True)).json()
-    linked=owner.post('/api/project-collections/'+project['id']+'/links',json=dict(revision=1,kind='note',resource_id=sample['id']))
-    assert linked.status_code==200,linked.text
-    source=dict(kind='file',ref=dict(kind='note',id=sample['id'],revision=1,mode='reference'),trigger=dict(kind='note',event='created',project_id=project['id']))
-    item=entry(owner,plan(source,node('notify')));test_saved(owner,item);assert enable(owner,item).status_code==200
-    def live():
-        with connection(user['id']) as db:
-            return db.execute("SELECT value FROM code_block_runs WHERE entry_id=%s AND NOT testing ORDER BY created",(item['id'],)).fetchall()
-    now=datetime.now(timezone.utc)
-    note=owner.post('/api/documents',json=dict(title='Created before linking',body='Real new note',ai_allowed=True)).json()
-    due(item,now);tick(now);assert not live()
-    linked=owner.post('/api/project-collections/'+project['id']+'/links',json=dict(revision=2,kind='note',resource_id=note['id']))
-    assert linked.status_code==200,linked.text
-    due(item,now);tick(now);runs=live()
-    assert len(runs)==1 and runs[0]['value']['event']['observed']['ref']['id']==note['id']
-    assert runs[0]['value']['event']['observed']['key'].endswith(':created')
-    for offset in (1,2,3):due(item,now);tick(now+timedelta(seconds=offset))
-    assert len(live())==1
-    reader,person=account()
-    with connection() as db:db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'reader')",(project['id'],person['id']))
-    with connection(person['id']) as db:
-        with pytest.raises(HTTPException):
-            from server.code_block_sources import check
-            check(db,plan(source,node('notify')),person)
 
 
 def test_mobile_note_source_uses_notes_grant_without_unrelated_memory_permission():

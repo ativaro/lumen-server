@@ -1,7 +1,7 @@
 """Account task contracts with direct owners and real project collaboration."""
 from uuid import uuid4
 import pytest
-from server import jobs
+import task_oracle as jobs
 from database import connection
 from database import DataOwner
 from test_auth import account
@@ -157,19 +157,3 @@ def test_public_routes_are_account_or_resource_scoped():
     assert not remnants, remnants
 
 
-def test_media_library_filters_shared_result_audience_before_limit():
-    from server import media
-    owner, user = account()
-    _, reader = account()
-    target = project_conversation(user, reader)['data_owner']
-    shared = uuid4()
-    with connection() as db:
-        db.execute("""INSERT INTO files(id,family,data_owner,author_id,name,mime,size,sha256)
-            SELECT id,id,%s,%s,'Private recording ' || id::text,'audio/wav',0,%s
-            FROM (SELECT gen_random_uuid() id FROM generate_series(1,200)) fixture""", (DataOwner(user['id']),user['id'],'0'*64))
-        db.execute("""INSERT INTO files(id,family,data_owner,author_id,name,mime,size,sha256,created)
-            VALUES(%s,%s,%s,%s,'Shared recording','audio/wav',0,%s,now()-interval '1 day')""", (shared,shared,target,user['id'],'0'*64))
-    assert len(owner.get('/api/media/library').json()) == 200
-    rows = media.list_library(user, destination=target)
-    assert [row['id'] for row in rows] == [shared]
-    assert 'workspace_id' not in rows[0]

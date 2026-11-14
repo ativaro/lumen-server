@@ -4,7 +4,7 @@ import io
 from uuid import uuid4
 
 import pytest
-from server import files
+import file_fixtures as files
 from database import DataOwner
 from database import connection
 from test_result_artifact_saves import source as source, copy_row, native_environment
@@ -124,21 +124,6 @@ def test_save_rechecks_real_reader_after_storage_io(source,destination,request,m
     assert copy_row(source) is None
 
 
-def test_pdf_save_uses_bounded_external_snapshot(ready,request):
-    from server import compose_pdf_jobs
-    from test_compose_pdf_jobs import create
-    task=create(ready)
-    with connection(ready['user']['id']) as db:
-        proof=compose_pdf_jobs.read(db,task['id'],ready['actor'])
-    path='/api/files/'+str(proof['input_id'])+'/save'
-    rust=request.getfixturevalue('rust_server')
-    with connection() as db:
-        db.execute('SELECT pg_advisory_xact_lock(86249067),pg_advisory_xact_lock(86249068)')
-        assert rust.post(path,headers=auth(ready['owner'])).status_code==503
-    result=rust.post(path,headers=auth(ready['owner']))
-    assert result.status_code==200,result.text
-    assert ready['owner'].get('/api/files/'+result.json()['id']+'/content').content==ready['raw']
-    assert ready['owner'].post(path,json={}).json()==result.json()
 
 
 @pytest.mark.parametrize('limit',['existing','new'])

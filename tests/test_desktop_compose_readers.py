@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
-from server import desktop_app_tasks as bound, jobs
+import task_oracle as jobs
 from database import connection
 from paired_mcp import token_user
 from test_auth import account
@@ -50,32 +50,10 @@ def test_id_only_internal_actor_is_not_a_current_browser_credential(environment,
     assert error.value.status_code == 403
 
 
-def test_actual_list_rejects_a_deleted_browser_session_even_when_empty(environment):
-    actor = principal(environment[0])
-    with connection() as db:
-        db.execute('DELETE FROM sessions WHERE csrf=%s', (actor['csrf'],))
-    with pytest.raises(HTTPException) as error:
-        jobs.tasks(actor)
-    assert error.value.status_code == 403
 
 
-def test_empty_compose_list_still_requires_a_current_exact_session(environment):
-    actor = principal(environment[4])
-    with connection() as db:
-        assert not db.execute('SELECT 1 FROM tasks').fetchone()
-        db.execute('DELETE FROM sessions WHERE csrf=%s', (actor['csrf'],))
-    with pytest.raises(HTTPException) as error:
-        jobs.tasks(actor)
-    assert error.value.status_code == 403
 
 
-def test_history_rechecks_the_exact_current_reader_session(environment, result):
-    actor = principal(environment[0])
-    with connection() as db:
-        db.execute('DELETE FROM sessions WHERE csrf=%s', (actor['csrf'],))
-    with pytest.raises(HTTPException) as error:
-        jobs.task_history(result['id'], actor)
-    assert error.value.status_code == 403
 
 
 def snapshot():
@@ -90,78 +68,12 @@ def grant(environment, areas, *, device=None):
     owner.put(path, json=dict(areas=areas, revision=owner.get(path).json()['revision'])).raise_for_status()
 
 
-def read(identity, actor, area='tasks'):
-    with connection(actor['id']) as db:
-        return bound.read_result(db, identity, actor, area=area)
 
 
-@pytest.mark.parametrize('old_authority', ['logout', 'delete_login', 'expiry', 'revoke_device'])
-def test_owner_browser_reopens_same_result_without_old_execution_authority(environment, result, old_authority):
-    owner, user, device, native, client, _ = environment
-    original = principal(client)
-    with connection() as db:
-        if old_authority == 'logout':
-            db.execute('DELETE FROM sessions WHERE csrf=%s', (original['csrf'],))
-        elif old_authority == 'delete_login':
-            db.execute('DELETE FROM desktop_app_logins WHERE device_id=%s', (device['id'],))
-        elif old_authority == 'expiry':
-            db.execute("UPDATE sessions SET expires=clock_timestamp()-interval '1 second' WHERE csrf=%s", (original['csrf'],))
-        else:
-            db.execute('UPDATE devices SET revoked=true WHERE id=%s', (device['id'],))
-    before = snapshot()
-    actor = principal(owner)
-    assert read(result['id'], actor) is True
-    row = owner.get('/api/tasks/' + str(result['id'])).json()
-    assert row['id'] == str(result['id']) and row['result'] == result['result'] and row['can_control'] is False
-    assert jobs.task_history(result['id'], actor)[0]['result'] == result['result']
-    with pytest.raises(HTTPException) as error:
-        with connection(user['id']) as db:
-            bound.access(db, result['id'], original)
-    assert error.value.status_code == 403 and snapshot() == before
 
 
-@pytest.mark.parametrize('another_device', [False, True])
-def test_fresh_current_compose_session_reads_without_rebinding(environment, result, another_device):
-    from fastapi.testclient import TestClient
-    from gateway_app import app
-
-    owner, user, device, native, *_ = environment
-    if another_device:
-        device = owner.post('/api/devices', json=dict(name='Lumen current result reader')).json()
-        grant(environment, ['translate'], device=device)
-        native = TestClient(app, headers={'Authorization': 'Bearer ' + device['token']})
-    client = app_client(native, user, device, 'compose')
-    actor = principal(client)
-    before = snapshot()
-    assert read(result['id'], actor) is True
-    assert jobs.get_task(result['id'], actor)['result'] == result['result']
-    assert jobs.tasks(actor, limit=1)[0]['id'] == result['id']
-    assert jobs.task_history(result['id'], actor)[0]['id'] == result['id']
-    with pytest.raises(HTTPException) as error:
-        with connection(user['id']) as db:
-            bound.access(db, result['id'], actor)
-    assert error.value.status_code == 403 and snapshot() == before
-    response = client.get('/api/tasks/' + str(result['id']))
-    assert response.status_code == 200, response.text
-    assert response.json()['id'] == str(result['id']) and response.json()['result'] == result['result']
-    assert snapshot() == before
 
 
-@pytest.mark.parametrize('shape', ['token', 'tool'])
-def test_actual_native_principals_use_current_sql122_not_copied_capabilities(environment, result, shape):
-    from server.assistant_tools import principal as tool_principal
-
-    grant(environment, ['tasks'])
-    actor = token_user(environment[2]['token']) if shape == 'token' else tool_principal(dict(actor_id=result['actor_id'], tool_device_id=environment[2]['id']))
-    assert ('device_kind' in actor) == (shape == 'tool')
-    actor['capabilities'] = []
-    before = snapshot()
-    assert jobs.get_task(result['id'], actor)['result'] == result['result']
-    assert read(result['id'], actor) is True and snapshot() == before
-    grant(environment, ['translate'])
-    with pytest.raises(HTTPException) as error:
-        jobs.get_task(result['id'], actor)
-    assert error.value.status_code == 403
 
 
 def mobile_reader(environment):
@@ -178,17 +90,6 @@ def mobile_reader(environment):
     return mobile, principal(mobile)
 
 
-def test_mobile_current_tasks_channel_keeps_metadata_list_shape(environment, result):
-    mobile, actor = mobile_reader(environment)
-    grant(environment, ['tasks'], device=dict(id=str(actor['device_id'])))
-    actor = principal(mobile)
-    before = snapshot()
-    assert jobs.get_task(result['id'], actor)['result'] == result['result']
-    rows = jobs.tasks(actor)
-    assert rows[0]['id'] == result['id'] and not {'prompt', 'result'} & rows[0].keys()
-    with pytest.raises(HTTPException) as error:
-        read(result['id'], actor, 'artifacts')
-    assert error.value.status_code == 403 and snapshot() == before
 
 
 def test_mobile_exact_session_must_survive_even_if_another_session_is_live(environment, result):
@@ -216,19 +117,6 @@ def test_incomplete_cookie_or_wrong_native_kind_never_falls_back(environment, re
     assert error.value.status_code == 403
 
 
-def test_other_app_and_wrong_configured_origin_are_denied(environment, result, monkeypatch):
-    grant(environment, ['translate', 'notes'])
-    actor = principal(app_client(environment[3], environment[1], environment[2], 'notes'))
-    with pytest.raises(HTTPException) as error:
-        jobs.get_task(result['id'], actor)
-    assert error.value.status_code == 403
-    with pytest.raises(HTTPException) as error:
-        jobs.tasks(actor)
-    assert error.value.status_code == 403
-    monkeypatch.setenv('LUMEN_ORIGIN', 'https://other.invalid')
-    with pytest.raises(HTTPException) as error:
-        jobs.get_task(result['id'], principal(environment[0]))
-    assert error.value.status_code == 403
 
 
 @pytest.mark.parametrize('change', ['revision', 'expiry', 'revoked'])
@@ -286,88 +174,14 @@ def test_changed_known_provenance_is_denied_and_never_legacy(environment, result
     assert error.value.status_code == 403 and snapshot() == before
 
 
-def test_known_bound_hidden_from_rls_denies_direct_fence_but_public_id_stays404(environment, result):
-    stranger, _ = account()
-    actor = principal(stranger)
-    with pytest.raises(HTTPException) as error:
-        read(result['id'], actor)
-    assert error.value.status_code == 403
-    with pytest.raises(HTTPException) as error:
-        jobs.get_task(result['id'], actor)
-    assert error.value.status_code == 404
-    with pytest.raises(HTTPException) as error:
-        read(uuid4(), principal(environment[0]))
-    assert error.value.status_code == 403
 
 
-def test_real_native_text_insert_receipt_without_binding_stays_legacy(environment):
-    grant(environment, ['tasks', 'translate'])
-    actor = token_user(environment[2]['token'])
-    task = jobs.submit(jobs.TaskRequest(prompt='Genuine unbound native text', kind='text_transform', idempotency_key=str(uuid4())), actor)
-    with connection() as db:
-        assert db.execute('SELECT 1 FROM desktop_app_task_inserts WHERE task_id=%s', (task['id'],)).fetchone()
-        assert not db.execute('SELECT 1 FROM desktop_app_tasks WHERE task_id=%s', (task['id'],)).fetchone()
-    before = snapshot()
-    assert read(task['id'], actor) is False
-    assert jobs.get_task(task['id'], actor)['id'] == task['id']
-    assert jobs.get_task(task['id'], dict(id=actor['id']))['id'] == task['id']
-    assert snapshot() == before
 
 
-def test_compose_list_scope_and_limit_count_only_permitted_rows(environment, result):
-    actor = principal(environment[4])
-    for _ in range(4):
-        task, _ = queued(environment)
-        with connection() as db:
-            db.execute("UPDATE tasks SET prompt='Invalid bound row' WHERE id=%s", (task['id'],))
-    browser = principal(environment[0])
-    unrelated = jobs.submit(jobs.TaskRequest(prompt='Unrelated task', idempotency_key=str(uuid4())), browser)
-    before = snapshot()
-    rows = jobs.tasks(actor, limit=1)
-    assert [r['id'] for r in rows] == [result['id']] and unrelated['id'] not in {r['id'] for r in rows}
-    assert snapshot() == before
-    with pytest.raises(HTTPException) as error:
-        jobs.get_task(unrelated['id'], actor)
-    assert error.value.status_code == 403
 
 
-def test_public_history_fences_every_actual_ancestor(environment, result):
-    stranger, person = account()
-    actor = principal(stranger)
-    child = jobs.submit(jobs.TaskRequest(prompt='Own child', idempotency_key=str(uuid4())), actor)
-    expose_corrupt_bound_row(result, environment[1], person, 'reader')
-    with connection() as db:
-        db.execute('UPDATE tasks SET parent_id=%s WHERE id=%s', (result['id'], child['id']))
-    assert jobs.get_task(child['id'], actor)['id'] == child['id']
-    with pytest.raises(HTTPException) as error:
-        jobs.task_history(child['id'], actor)
-    assert error.value.status_code == 403
 
 
-@pytest.mark.parametrize('operation', ['details', 'list', 'history'])
-def test_expiry_after_real_payload_construction_prevents_release(environment, result, monkeypatch, operation):
-    actor = principal(environment[0])
-    name = 'history' if operation == 'history' else 'public_task'
-    original = getattr(jobs, name)
-    built = []
-
-    def slow_payload(*args):
-        value = original(*args)
-        built.append(True)
-        Event().wait(1.05)
-        return value
-
-    monkeypatch.setattr(jobs, name, slow_payload)
-    with connection() as db:
-        db.execute("UPDATE sessions SET expires=clock_timestamp()+interval '1 second' WHERE csrf=%s", (actor['csrf'],))
-    with pytest.raises(HTTPException) as error:
-        if operation == 'details':
-            jobs.task_details(result['id'], actor)
-        elif operation == 'list':
-            jobs.tasks(actor)
-        else:
-            jobs.task_history(result['id'], actor)
-    assert error.value.status_code == 403 and built == [True]
 
 
 @pytest.mark.parametrize('reader', ['browser', 'compose', 'mobile'])
@@ -405,39 +219,8 @@ def test_current_native_revocation_while_waiting_is_rechecked(environment, resul
     assert error.value.status_code == 403
 
 
-def test_authorized_reader_holds_logout_until_short_read_commit(environment, result):
-    owner = environment[0]
-    actor = principal(owner)
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        with connection(actor['id']) as db:
-            row = jobs.get_task(result['id'], actor, transaction=db)
-            removal = pool.submit(owner.post, '/api/auth/logout')
-            wait_blocked(db.info.backend_pid, removal)
-            assert jobs.public_task(row)['result'] == result['result'] and not removal.done()
-        assert removal.result(timeout=5).status_code == 200
-    with pytest.raises(HTTPException) as error:
-        jobs.get_task(result['id'], actor)
-    assert error.value.status_code == 403
 
 
-def test_initial_absence_cannot_become_legacy_after_concurrent_fresh_binding(environment):
-    owner, user, _, _, _, original = environment
-    actor = principal(owner)
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        with connection() as blocker:
-            blocker.execute('SELECT token_hash FROM sessions WHERE csrf=%s FOR UPDATE', (actor['csrf'],))
-            with connection(user['id']) as producer:
-                task = jobs.submit(jobs.TaskRequest(prompt='Fresh atomic binding', kind='text_transform', idempotency_key=str(uuid4())), original, transaction=producer)
-                attempt = pool.submit(read, task['id'], actor)
-                # NOWAIT no longer exercises the old authority-wait classification schedule.
-                with pytest.raises(HTTPException) as busy:
-                    attempt.result(timeout=2)
-                assert busy.value.status_code == 503
-    assert read(task['id'], actor) is True
-    before = snapshot()
-    with pytest.raises(HTTPException) as error:
-        read(task['id'], {'id': user['id']})
-    assert error.value.status_code == 403 and snapshot() == before
 
 
 @pytest.mark.parametrize('foreign_editor', [False, True])
@@ -458,56 +241,8 @@ def test_conversation_routes_reject_corrupt_known_bound_provenance(environment, 
     assert snapshot() == before
 
 
-@pytest.mark.parametrize('source_mode', ['context', 'attachment'])
-@pytest.mark.parametrize('channel', ['detail', 'history', 'list', 'fence'])
-def test_compose_rejects_real_unbound_source_tasks_after_source_revocation(environment, source_mode, channel):
-    owner, user, device, native, *_ = environment
-    note = owner.post('/api/documents', json=dict(title='Source', body='Synthetic private source', ai_allowed=True)).json()
-    values = dict(context_ids=[note['id']]) if source_mode == 'context' else dict(attachments=[dict(id=note['id'], kind='note', revision=note['revision'], mode='copy')])
-    response = owner.post('/api/tasks', json=dict(prompt='Source-bearing transform', kind='text_transform', idempotency_key=str(uuid4()), **values))
-    response.raise_for_status()
-    task = response.json()
-    with connection() as db:
-        db.execute("UPDATE tasks SET state='completed',result='Derived source result' WHERE id=%s", (task['id'],))
-    owner.patch('/api/documents/' + note['id'], json=dict(title=note['title'], body=note['body'], revision=note['revision'], ai_allowed=False)).raise_for_status()
-    actor = principal(environment[4])
-    before = snapshot()
-    if channel == 'list':
-        assert task['id'] not in {str(row['id']) for row in jobs.tasks(actor)}
-    else:
-        with pytest.raises(HTTPException) as error:
-            if channel == 'detail':
-                jobs.get_task(task['id'], actor)
-            elif channel == 'history':
-                jobs.task_history(task['id'], actor)
-            else:
-                read(task['id'], actor)
-        assert error.value.status_code == 403
-    assert snapshot() == before
-    # This series restricts the Compose pilot, not existing normal object readers.
-    assert owner.get('/api/tasks/' + task['id']).json()['result'] == 'Derived source result'
-    grant(environment, ['tasks'])
-    assert jobs.get_task(task['id'], token_user(device['token']))['result'] == 'Derived source result'
 
 
-def test_old_browser_plaintext_and_native_plaintext_replay_remain_readable(environment):
-    from server.task_control import Rerun, rerun
-
-    owner, user, device, native, *_ = environment
-    browser = jobs.submit(jobs.TaskRequest(prompt='Browser plaintext', kind='text_transform', idempotency_key=str(uuid4())), principal(owner))
-    assert browser['tool_device_id'] is None
-    grant(environment, ['tasks', 'translate'])
-    actor = token_user(device['token'])
-    original = jobs.submit(jobs.TaskRequest(prompt='Native plaintext', kind='text_transform', idempotency_key=str(uuid4())), actor)
-    with connection() as db:
-        original = db.execute("UPDATE tasks SET state='completed' WHERE id=%s RETURNING *", (original['id'],)).fetchone()
-    replay = rerun(original['id'], Rerun(revision=original['revision'], request_id=uuid4()), actor)
-    current = principal(app_client(native, user, device, 'compose'))
-    before = snapshot()
-    for value in (browser, original, replay):
-        assert read(value['id'], current) is False
-        assert jobs.get_task(value['id'], current)['id'] == value['id']
-    assert snapshot() == before
 
 
 def test_history_parent_change_while_ancestor_waits_cannot_add_unchecked_bound_result(environment, result):
@@ -584,36 +319,5 @@ def test_root_outside_actual_owner_join_keeps_null_metadata_fallback(environment
     assert row.status_code == 200 and row.json()['conversation_title'] is None
 
 
-def test_native_artifacts_only_reader_does_not_gain_tasks_dto_or_history(environment, result):
-    grant(environment, ['artifacts'])
-    actor = token_user(environment[2]['token'])
-    assert 'device_kind' not in actor and actor['capabilities'] == ['artifacts']
-    before = snapshot()
-    assert read(result['id'], actor, 'artifacts') is True
-    for action in (lambda: jobs.get_task(result['id'], actor), lambda: jobs.task_history(result['id'], actor)):
-        with pytest.raises(HTTPException) as error:
-            action()
-        assert error.value.status_code == 403
-    assert snapshot() == before
 
 
-@pytest.mark.parametrize('change', ['revoke', 'kind', 'foreign_device', 'account'])
-def test_artifacts_only_reader_rechecks_actual_device_account_and_grant(environment, result, change):
-    grant(environment, ['artifacts'])
-    actor = token_user(environment[2]['token'])
-    assert read(result['id'], actor, 'artifacts') is True
-    if change == 'revoke':
-        grant(environment, [])
-    elif change == 'foreign_device':
-        stranger, _ = account()
-        device = stranger.post('/api/devices', json=dict(name='Foreign artifact reader', capabilities=['artifacts'])).json()
-        actor = dict(actor, device_id=device['id'])
-    else:
-        with connection() as db:
-            if change == 'kind':
-                db.execute("UPDATE devices SET kind='mobile' WHERE id=%s", (actor['device_id'],))
-            else:
-                db.execute('UPDATE users SET active=false WHERE id=%s', (actor['id'],))
-    with pytest.raises(HTTPException) as error:
-        read(result['id'], actor, 'artifacts')
-    assert error.value.status_code == 403

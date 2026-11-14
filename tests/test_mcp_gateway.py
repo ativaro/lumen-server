@@ -9,7 +9,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from server.native_tool_host import start
+from native_tool_host import start
 
 
 @pytest.mark.parametrize("when", ["headers", "stream"])

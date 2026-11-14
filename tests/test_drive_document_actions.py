@@ -4,7 +4,7 @@ from uuid import uuid4
 
 from server import compose_pdf_process
 from database import connection
-from server.files import immutable_file
+from file_fixtures import immutable_file
 from test_auth import account
 from test_compose_pdf_jobs import ready as ready_fixture
 from test_desktop_app_tasks import environment as environment_fixture

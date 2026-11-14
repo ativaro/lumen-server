@@ -4,7 +4,7 @@ import pytest
 from fastapi import HTTPException
 
 from rust_tool_fixture import drive_tools as drive_tools, running, receipt
-from server import assistant_tools
+import tool_dispatch as assistant_tools
 import paired_mcp as mcp
 from database import connection
 from paired_mcp import token_user

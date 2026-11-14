@@ -11,7 +11,6 @@ import pytest
 from fastapi import HTTPException
 from test_auth import account
 from test_native_tools import running, rpc
-from server import native_tools
 from database import connection
 
 
@@ -127,30 +126,10 @@ def test_desktop_grant_change_during_call_is_reported(isolated_database,fake_run
     assert list(syncs[0])==[target['id']] and len(syncs[0][target['id']])==64 and syncs[-1]=={}
 
 
-def test_model_uses_current_context_and_actions_can_repeat_intentionally(isolated_database,fake_runtime):
-    client,user=account();task=running(client,user);session=str(uuid4())
-    fake_runtime.answer=lambda method,path,body:(200,{'content':[{'type':'text','text':'done'}]})
-    with native_tools.binding(task,lambda:None) as native:
-        for identity in range(2,16):
-            result=rpc(native,'tools/call',{'name':'lumen_browser_call','arguments':{'session_id':session,'name':'browser_press_key','arguments':{'key':'ArrowDown'}}},identity).json()['result']
-            assert not result.get('isError'),result
-    calls=fake_runtime.browser_calls()
-    assert len(calls)==14
-    assert len({row[1] for row in calls})==1
-    assert len({row[2]['call_id'] for row in calls})==14
-    assert all(not row[2].get('human') for row in calls)
 
 
-def test_model_cannot_use_background_or_plan_browser():
-    from server.code_native_tools import scope
-    with pytest.raises(HTTPException):scope({'_code_project':True,'_code_mode':'plan'},'lumen_browser_call')
-    scope({'_code_project':True,'_code_mode':'build'},'lumen_browser_call')
 
 
-def test_browser_images_are_mcp_image_parts_not_base64_text():
-    result=native_tools.source_content('lumen_browser_call',{'content':[{'type':'image','mimeType':'image/png','data':'YWJj'},{'type':'text','text':'Viewed'}],'panel_url':'/browser'})
-    assert [part.type for part in result]==['text','image','text']
-    assert 'YWJj' not in result[0].text and result[1].data=='YWJj'
 
 
 def test_native_browser_route_requires_current_services_grant(isolated_database,fake_runtime):
@@ -176,13 +155,6 @@ def test_desktop_app_sessions_only_open_code_browsers(isolated_database,fake_run
     assert not fake_runtime.browser_calls()
 
 
-def test_large_browser_inventory_is_not_cut_into_invalid_json(isolated_database,fake_runtime):
-    client,user=account();task=running(client,user)
-    inventory={'tools':[{'name':'tool-'+str(i),'description':'x'*1000,'inputSchema':{'type':'object'}} for i in range(31)]}
-    fake_runtime.answer=lambda method,path,body:(200,inventory)
-    with native_tools.binding(task,lambda:None) as native:
-        result=rpc(native,'tools/call',{'name':'lumen_browser_tools','arguments':{'session_id':str(uuid4())}},3).json()['result']
-    assert len(json.loads(result['content'][0]['text'])['tools'])==31
 
 
 def test_code_task_uses_its_durable_grant_not_a_cookie_session(isolated_database,fake_runtime,monkeypatch):

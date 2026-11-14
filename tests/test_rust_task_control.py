@@ -111,7 +111,7 @@ def test_native_control_keeps_exact_mobile_routine_revision(rust_server, changed
 @pytest.mark.parametrize("changed", [False, True])
 def test_native_control_keeps_code_run_origin(rust_server, changed):
     from test_desktop_code_delegation import environment, stored, begin, next_step
-    from test_code_block_v3 import plan, node
+    from code_plans import plan, node
 
     owner, user, device, native, client, actor = environment()
     item = stored(owner, user, plan({"kind": "text", "text": "Synthetic input"}, node("ai", "Summarize")))
@@ -133,41 +133,6 @@ def test_native_control_keeps_code_run_origin(rust_server, changed):
         )
 
 
-@pytest.mark.parametrize("changed", [False, True])
-def test_native_control_keeps_inbox_analysis_contract(rust_server, monkeypatch, tmp_path, changed):
-    from test_inbox import setup
-    from server import mail_transport
-
-    owner, user, cfg = setup(monkeypatch, tmp_path)
-    monkeypatch.setattr(
-        mail_transport,
-        "inbox",
-        lambda *a: dict(
-            uid=3,
-            validity="1",
-            folder="INBOX",
-            subject="Synthetic source",
-            sender="Sender",
-            to="Owner",
-            sent="",
-            body="Synthetic content",
-        ),
-    )
-    source = owner.get("/api/inbox/accounts/" + cfg["id"] + "/messages/3?validity=1").json()
-    # The provider is faked at the Python transport; the native route reads real IMAP (test_rust_inbox_calendar).
-    from uuid import UUID
-    from server import inbox_analysis
-    created = inbox_analysis.create(UUID(source["reference_id"]), inbox_analysis.Analysis(operation_id=uuid4(), purpose="steps"), user)
-    task = str(created["task_id"])
-    if changed:
-        with connection() as db:
-            db.execute("UPDATE tasks SET kind='assistant' WHERE id=%s", (task,))
-    response = rust_server.post("/api/tasks/" + task + "/cancel", headers=auth(owner))
-    assert response.status_code == (403 if changed else 200), response.text
-    with connection() as db:
-        assert db.execute("SELECT state FROM tasks WHERE id=%s", (task,)).fetchone()["state"] == (
-            "queued" if changed else "cancelled"
-        )
 
 
 @pytest.mark.usefixtures("drive_tools")

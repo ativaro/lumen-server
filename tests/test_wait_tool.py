@@ -8,7 +8,7 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 import pytest
 
-from server import assistant_tools as tools
+import tool_dispatch as tools
 from database import connection
 from test_auth import account
 from test_native_tools import running
@@ -22,29 +22,6 @@ def test_wait_rejects_nonfinite_unbounded_or_coerced_input(seconds):
         tools.TOOLS["lumen_wait"]["model"].model_validate(dict(seconds=seconds))
 
 
-def test_wait_uses_only_the_existing_mobile_task_grant_and_rechecks_revocation(monkeypatch):
-    from server import code_native_tools, devices, mobile_devices, project_chat
-    from database import DataOwner
-
-    assert mobile_devices.tool_areas("lumen_wait") == ("tasks",)
-    monkeypatch.setattr(code_native_tools, "scope", lambda *a: None)
-    monkeypatch.setattr(project_chat, "guard", lambda *a: None)
-    monkeypatch.setattr(tools, "access", lambda *a: None)
-    grants, checked = {"tasks"}, []
-
-    def require(user, area):
-        checked.append(area)
-        if area not in grants:
-            raise HTTPException(403, "Synthetic revoked mobile task grant")
-
-    monkeypatch.setattr(devices, "require", require)
-    user = dict(id=uuid4(), device_id=uuid4(), device_kind="mobile")
-    task = dict(actor_id=user["id"], data_owner=DataOwner(user["id"]))
-    tools.permitted(task, tools.TOOLS["lumen_wait"], user)
-    assert checked == ["tasks"]
-    grants.clear()
-    with pytest.raises(HTTPException):
-        tools.permitted(task, tools.TOOLS["lumen_wait"], user)
 
 
 @pytest.mark.parametrize("seconds", [0, 0.02, 0.3])

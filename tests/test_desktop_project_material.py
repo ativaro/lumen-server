@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 import pytest
 from database import connection
 from database import DataOwner
-from server.files import immutable_file
+from file_fixtures import immutable_file
 from test_auth import account
 from test_desktop_app_session import paired
 from test_desktop_app_scopes import app_client

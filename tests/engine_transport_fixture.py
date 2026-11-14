@@ -8,7 +8,8 @@ from threading import Event, Thread
 
 import pytest
 
-from server import engine, engine_transport
+from server import engine
+import engine_transport
 
 
 @pytest.fixture(autouse=True)

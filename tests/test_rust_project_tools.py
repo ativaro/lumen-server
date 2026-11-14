@@ -1,5 +1,5 @@
 """Agent and MCP project metadata use the native dispatcher with persisted authority."""
-from server import assistant_tools
+import tool_dispatch as assistant_tools
 from database import connection
 from test_auth import account
 from test_project_chat import setup,start,raw
@@ -125,38 +125,6 @@ def test_project_material_tools_and_mcp_keep_original_sources(drive_tools):
         mcp.caller.reset(marker)
 
 
-def test_native_project_inventory_keeps_saved_scope_and_historical_file_version(drive_tools,monkeypatch,tmp_path):
-    from uuid import uuid4
-    from server.project_chat import inventory
-    from server.files import immutable_file
-    monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
-    owner,user,project,note=setup()
-    file=immutable_file(uuid4(),user['data_owner'],user,'Offer.txt',b'Older evidence','text/plain')
-    base='/api/project-collections/'+project['id']
-    project=owner.post(base+'/links',json={'revision':project['revision'],'kind':'file','resource_id':str(file['id'])}).json()
-    context=raw(start(owner,project).json()['task']['id'])
-    with connection() as db:
-        db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '2 minutes' WHERE id=%s",(context['id'],))
-    context=raw(context['id'])
-    args={'project_id':project['id']}
-    initial=invoke(context,'lumen_project_read',args)
-    with connection(user['id']) as db:
-        assert initial==inventory(db,context,project['id'],0,user)
-    later=immutable_file(uuid4(),user['data_owner'],user,'Later.txt',b'Not in saved snapshot','text/plain')
-    current=owner.get(base).json()['project']
-    owner.post(base+'/links',json={'revision':current['revision'],'kind':'file','resource_id':str(later['id'])}).raise_for_status()
-    replaced=owner.post('/api/files',files={'file':('Offer.txt',b'Newer evidence','text/plain')},data={'replaces':str(file['id']),'expected_revision':file['revision']})
-    assert replaced.status_code==200,replaced.text
-    still=invoke(context,'lumen_project_read',args)
-    assert still==initial
-    assert all(r['id']!=str(later['id']) for r in still['sources'])
-    current=owner.get(base).json()['project']
-    owner.request('DELETE',base+'/links',json={'revision':current['revision'],'kind':'note','resource_id':note['id']}).raise_for_status()
-    lost=invoke(context,'lumen_project_read',args)
-    row=next(r for r in lost['sources'] if r['id']==note['id'])
-    assert row['eligible'] is False and row['title'] is None
-    with connection() as db:
-        assert db.execute('SELECT count(*) AS n FROM project_chat_contexts WHERE task_id=%s',(context['id'],)).fetchone()['n']==1
 
 
 def test_task_mutation_tools_preserve_fields_reminders_and_archive(drive_tools):

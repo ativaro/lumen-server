@@ -9,7 +9,8 @@ import subprocess
 import sys
 import pytest
 from fastapi import HTTPException
-from server import files, storage
+import file_fixtures as files
+import object_store as storage
 from database import connection
 from database import DataOwner, register_owner
 from test_auth import account
@@ -129,26 +130,6 @@ def test_result_retry_retains_reserved_header_and_budget_after_target_setting_ch
         assert source.read() == env.raw
 
 
-@pytest.mark.parametrize("encrypted", [False, True])
-@pytest.mark.parametrize("failure", ["python", "sql", "final_guard"])
-def test_result_outer_rollback_keeps_collectable_publication(result_env, encrypted, failure):
-    from psycopg.errors import DivisionByZero
-    from server.desktop_app_tasks import Denied
-
-    env = result_env
-    encrypted_result(env, encrypted)
-    expected = {"python": RuntimeError, "sql": DivisionByZero, "final_guard": Denied}[failure]
-    with pytest.raises(expected):
-        with connection(env.user["id"]) as db:
-            before = actor_state(db)
-            assert files.result_artifact(db, env.task, env.raw.decode()) == env.identity
-            assert actor_state(db) == before
-            if failure == "sql":
-                db.execute("SELECT 1/0")
-            if failure == "final_guard":
-                raise Denied()  # Caller boundary injection, not a real revoke proof.
-            raise RuntimeError("synthetic outer caller rollback")
-    assert_orphan(env, encrypted)
 
 
 @pytest.mark.parametrize("caller", ["actor", "owner", "owner_unset"])
@@ -466,7 +447,8 @@ def test_result_sigkill_leaves_collectable_journal(result_env, encrypted, point)
     encrypted_result(env, encrypted)
     task = {key: str(value) if key != "generation" else value for key, value in env.task.items()}
     script = """import json,os,signal,sys
-from server import files,storage
+from server import files
+import object_store as storage
 from database import connection
 from database import parse_owner
 task=json.loads(sys.argv[1]);task['data_owner']=parse_owner(task['data_owner']);point=sys.argv[2]

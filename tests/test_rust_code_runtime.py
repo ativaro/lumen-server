@@ -4,7 +4,6 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
-from server import engine
 from gateway_app import app
 from database import connection
 from test_auth import account

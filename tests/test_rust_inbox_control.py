@@ -100,7 +100,7 @@ def test_native_inbox_cancelled_local_occurrence_is_not_current(rust_server):
 @pytest.mark.parametrize('removed',[False,True])
 def test_native_inbox_rule_reference_keeps_its_source_kind(rust_server,monkeypatch,tmp_path,removed):
     from test_inbox_rule_flows import mailbox
-    from test_code_block_v3 import plan,node
+    from code_plans import plan,node
     owner,_,_,_,source=mailbox(monkeypatch,tmp_path)
     entry=owner.post('/api/inbox/rules',json={'id':str(uuid4()),'name':'Selected rule','plan':plan(source,node('notify'))})
     entry.raise_for_status()

@@ -4,7 +4,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from test_auth import account
-from server import storage
+import object_store as storage
 from database import connection
 from service_keys import cipher
 from native_worker import execute

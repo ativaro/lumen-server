@@ -9,10 +9,10 @@ pytestmark = pytest.mark.usefixtures('isolated_database')
 
 
 def event(user, kind, payload, *, project=None):
-    from server.content import event as publish
+    from file_fixtures import event as publish
     with connection(user['id']) as db:
         if project:
-            from server.project_collections import changed
+            from server.project_collections import changed  # MANUAL
             changed(db, project, payload)
         else:
             publish(db, DataOwner(user['id']), kind, payload)

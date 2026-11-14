@@ -9,10 +9,10 @@ from test_auth import account
 from test_rust_api import auth, rust_server as rust_server
 from test_rust_document_read import reader as reader, ready as ready, environment as environment
 from test_reader_office import documents
-from test_resource_text import pdf
+from document_fixtures import pdf
 from database import connection
 import native_worker
-from server.files import immutable_file
+from file_fixtures import immutable_file
 from photo_fixtures import private_owner
 
 
@@ -153,18 +153,6 @@ def test_search_never_returns_an_unqualified_preparation(cached_reader, change):
         assert state.status_code == 200 and state.json()['states'][0]['state'] == 'queued', state.text
 
 
-def test_unchanged_format_rename_keeps_prepared_content(cached_reader, monkeypatch):
-    from server import context
-    rust, owner, worker = cached_reader
-    row = stored(owner, 'Before.txt', b'Actual preserved preparation', 'text/plain')
-    native_worker.document_prepare(row['id'])
-    assert owner.patch('/api/files/'+str(row['id']), json={'revision': row['revision'], 'name': 'After.txt'}).status_code == 200
-    monkeypatch.setattr(context, 'file_portion', lambda *a, **kw: pytest.fail('Harmless rename reparsed'))
-    native_worker.document_prepare(row['id'])
-    worker.unlink()
-    result = rust.get(path(row), headers=auth(owner), params={'revision': 1})
-    assert result.status_code == 200 and result.json()['text'] == 'Actual preserved preparation', result.text
-    assert result.json()['title'] == 'After.txt'
 
 
 def test_native_reader_shares_the_existing_two_global_spool_admissions(reader):

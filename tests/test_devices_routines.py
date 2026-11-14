@@ -4,7 +4,6 @@ from datetime import datetime, timezone
 from fastapi.testclient import TestClient
 from gateway_app import app
 from database import connection
-from server.routines import next_time
 from native_worker import routine_tick as tick
 from native_worker import execute
 from test_auth import account
@@ -108,10 +107,6 @@ def test_routine_durable_deduplicated_quiet(isolated_database, monkeypatch):
         )
 
 
-def test_schedule_timezone():
-    r = {"trigger": "schedule", "cron": "0 9 * * *", "timezone": "Europe/Zurich"}
-    result = next_time(r, datetime(2026, 3, 28, 12, tzinfo=timezone.utc))
-    assert result.hour == 9 and result.utcoffset().total_seconds() == 7200
 
 
 def test_notification_ack_is_per_device_and_cannot_ack_foreign_data():

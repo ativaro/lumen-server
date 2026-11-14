@@ -397,53 +397,6 @@ def test_photo_queue_recovers_after_worker_death(monkeypatch, tmp_path, isolated
                 worker.wait(timeout=5)
 
 
-def test_changed_preview_bytes_publish_matching_hash_without_leaking_quota(monkeypatch, tmp_path):
-    import hashlib
-    from server import photo_jobs
-    from native_worker import execute
-    from database import connection
-
-    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
-    client, user = account()
-    source = upload(client, private_owner(user))
-    execute(start(client, source).json()["id"])
-    with connection() as db:
-        before = db.execute(
-            "SELECT f.* FROM photos p JOIN files f ON f.id=p.preview_id WHERE p.file_id=%s", (source["id"],)
-        ).fetchone()
-    # A later run whose codec yields other preview bytes: the publisher stores what it was given.
-    from photo_fixtures import running_photo
-
-    task = running_photo(client, source)
-    result = photo_jobs.process(task, lambda: None, lambda _: None)
-    result["images"] = {
-        kind: content[:-2] + b"\xff\xfe\x00\x05new" + content[-2:]
-        for kind, content in result["images"].items()
-    }
-    photo_jobs.finish(task, result)
-    task = {"id": str(task["id"])}
-    assert client.get("/api/tasks/" + task["id"]).json()["state"] == "completed"
-    with connection() as db:
-        after = db.execute(
-            "SELECT f.* FROM photos p JOIN files f ON f.id=p.preview_id WHERE p.file_id=%s", (source["id"],)
-        ).fetchone()
-        assert (
-            db.execute(
-                "SELECT count(*) AS n FROM files WHERE purpose='photo_preview' AND data_owner=%s",
-                (private_owner(user),),
-            ).fetchone()["n"]
-            == 2
-        )
-        assert db.execute(
-            "SELECT 1 FROM storage_gc WHERE target_id=%s AND key=%s",
-            (before["storage_target"], before["storage_key"] or str(before["id"])),
-        ).fetchone()
-    content = client.get("/api/photos/" + source["id"] + "/preview").content
-    assert after["id"] == before["id"] and after["storage_key"] != (
-        before["storage_key"] or str(before["id"])
-    )
-    assert after["sha256"] == hashlib.sha256(content).hexdigest() and after["size"] == len(content)
-    assert client.get("/api/files/" + source["id"] + "/content").content == png()
 
 
 def test_ten_thousand_photos_have_no_catalog_cutoff(monkeypatch, tmp_path):

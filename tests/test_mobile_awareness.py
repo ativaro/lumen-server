@@ -1,7 +1,7 @@
 """The assistant sees mobile sign-ins without gaining remote-device privileges."""
 from uuid import uuid4
 
-from server import assistant_tools as tools
+import tool_dispatch as tools
 from database import connection
 from test_assistant_tools import task_for
 from native_worker import tool

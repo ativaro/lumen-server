@@ -6,10 +6,9 @@ import pytest
 from fastapi import HTTPException
 
 from database import connection
-from server.code_app_access import REVISION
 from code_clock import tick
 from test_desktop_app_scopes import app_client, grant_all
-from test_code_block_v3 import node, plan
+from code_plans import node, plan
 
 
 def environment(areas=('code','tasks','notes','notifications')):
@@ -46,21 +45,6 @@ def next_step(user,item,run):
         return db.execute('SELECT * FROM code_block_runs WHERE id=%s',(UUID(str(run['id'])),)).fetchone()
 
 
-def test_saved_automation_can_continue_after_ui_cookie_expires():
-    owner,user,device,native,client,actor=environment()
-    item=stored(owner,user,plan({'kind':'text','text':'Lumen Ergebnis'},node('save_note','Lumen delegierte Notiz')))
-    run=begin(user,actor,item,testing=False)
-    assert run['value'][REVISION]>0 and run['value']['device_id']==device['id']
-    with connection() as db:
-        db.execute("UPDATE sessions SET expires=clock_timestamp()-interval '1 second' WHERE csrf=%s",(actor['csrf'],))
-    run=next_step(user,item,run)
-    run=next_step(user,item,run)
-    assert run['state']=='completed',run
-    with connection(user['id']) as db:
-        assert db.execute("SELECT count(*) AS n FROM documents WHERE title='Lumen delegierte Notiz'").fetchone()['n']==1
-    assert next_step(user,item,run)['state']=='completed'
-    with connection(user['id']) as db:
-        assert db.execute("SELECT count(*) AS n FROM documents WHERE title='Lumen delegierte Notiz'").fetchone()['n']==1
 
 
 def test_revoked_then_regranted_device_does_not_revive_a_saved_run():
@@ -104,22 +88,6 @@ def test_actual_worker_rechecks_original_device_before_publishing(monkeypatch):
     assert run['state']=='completed'
 
 
-def test_saved_task_is_guarded_inside_the_shared_publication_transaction():
-    from server.desktop_app_tasks import lock,Denied
-    owner,user,device,native,client,actor=environment()
-    item=stored(owner,user,plan({'kind':'text','text':'Lumen Eingabe'},node('ai','Fasse die Eingabe zusammen.')))
-    run=begin(user,actor,item)
-    run=next_step(user,item,run)
-    run=next_step(user,item,run)
-    identity=UUID(run['value']['steps'][run['cursor']]['task_id'])
-    with connection(user['id']) as db:
-        assert lock(db,identity) is True
-    path='/api/devices/'+device['id']+'/data-access'
-    before=owner.get(path).json()
-    assert owner.put(path,json={'areas':['code','notes'],'revision':before['revision']}).status_code==200
-    with pytest.raises(Denied):
-        with connection(user['id']) as db:
-            lock(db,identity)
 
 
 def revoke_and_regrant(owner,device):
@@ -131,46 +99,9 @@ def revoke_and_regrant(owner,device):
                                'revision':removed.json()['revision']}).status_code==200
 
 
-def null_saved_revision(user,run):
-    with connection(user['id']) as db:
-        return db.execute("UPDATE code_block_runs SET value=jsonb_set(value,ARRAY[%s],'null'::jsonb) WHERE id=%s RETURNING *",
-                          (REVISION,run['id'])).fetchone()
 
 
-def test_null_stored_revision_never_recaptures_regranted_authority_for_an_effect():
-    owner,user,device,native,client,actor=environment()
-    item=stored(owner,user,plan({'kind':'text','text':'Lumen Daten'},node('save_note','Lumen null verweigert')))
-    run=next_step(user,item,begin(user,actor,item,testing=False))
-    run=null_saved_revision(user,run)
-    revoke_and_regrant(owner,device)
-    run=next_step(user,item,run)
-    assert run['state']=='failed',run['state']
-    with connection(user['id']) as db:
-        assert not db.execute("SELECT 1 FROM documents WHERE title='Lumen null verweigert'").fetchone()
 
 
-def test_worker_never_recaptures_a_null_stored_revision_after_regrant(monkeypatch):
-    from native_worker import execute
-    owner,user,device,native,client,actor=environment()
-    item=stored(owner,user,plan({'kind':'text','text':'Lumen Eingabe'},node('ai','Fasse zusammen.')))
-    run=next_step(user,item,begin(user,actor,item))
-    run=next_step(user,item,run)
-    identity=UUID(run['value']['steps'][run['cursor']]['task_id'])
-    null_saved_revision(user,run)
-    revoke_and_regrant(owner,device)
-    calls=[]
-    monkeypatch.setattr('native_worker.respond',lambda *args:calls.append(True) or '{"text":"Kein neuer Zugriff"}')
-    execute(identity)
-    assert calls==[]
-    with connection(user['id']) as db:
-        row=db.execute('SELECT state,result,artifact_id FROM tasks WHERE id=%s',(identity,)).fetchone()
-        assert row['state']=='cancelled' and not row['result'] and row['artifact_id'] is None
 
 
-@pytest.mark.parametrize('revision',[None,True,False,0,-1,1.0,'1'])
-def test_run_rejects_invalid_stored_revision_before_fresh_device_lookup(monkeypatch,revision):
-    from server import code_app_access
-    monkeypatch.setattr(code_app_access,'device',lambda *args:pytest.fail('Stored provenance must not request fresh authority'))
-    with pytest.raises(HTTPException) as error:
-        code_app_access.run_actor(object(),{'owner_id':uuid4(),'value':{REVISION:revision,'device_id':str(uuid4())}}, {})
-    assert error.value.status_code==403

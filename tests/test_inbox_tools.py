@@ -2,7 +2,7 @@ import json
 from uuid import uuid4
 import pytest
 from fastapi import HTTPException
-from server import assistant_tools as tools
+import tool_dispatch as tools
 import paired_mcp as mcp
 from database import connection
 from test_assistant_tools import task_for
@@ -108,7 +108,7 @@ def test_mail_view_and_attachment_text_come_from_the_selected_message(imap_serve
 def test_rule_tool_is_paused_idempotent_and_preserves_source(imap_server, monkeypatch, tmp_path):
     client, _, cfg, task, row = mailbox(imap_server, monkeypatch, tmp_path)
     request = uuid4()
-    from test_code_block_v3 import node, plan
+    from code_plans import node, plan
     source=dict(kind='message',text='',trigger=dict(kind='message',account_id=cfg['id'],mailbox='INBOX',sample=dict(uid=row['uid'],validity=str(row['validity']))))
     values=dict(name='Angebot',plan=plan(source,node('mail_action',json.dumps(dict(action='label',label='Angebot')))))
     request=receipt(task,'lumen_inbox_rule_prepare',values)
@@ -120,16 +120,6 @@ def test_rule_tool_is_paused_idempotent_and_preserves_source(imap_server, monkey
 
 
 
-def test_inbox_tool_schema_and_mobile_grants_are_complete():
-    from server.mobile_devices import tool_areas
-    for name, spec in tools.TOOLS.items():
-        if name.startswith('lumen_inbox_'):
-            assert tool_areas(name) == ('inbox',)
-            assert spec['private'] and spec['capability'] == 'inbox'
-    values = tools.TOOLS['lumen_inbox_read']['model'].model_validate(dict(area='mail', resource=uuid4(), offset=24000))
-    assert values.offset == 24000
-    with pytest.raises(Exception):
-        tools.TOOLS['lumen_inbox_search']['model'].model_validate(dict(account_id=uuid4(), filters={'query':'x\nINJECT'}))
 
 
 def test_mobile_inbox_discovery_and_invocation_follow_live_grants(imap_server, monkeypatch, tmp_path):

@@ -9,7 +9,6 @@ from test_desktop_compose_pause import wait_blocked
 from test_account_sync import share
 from test_speech import wav
 from test_rust_audio import native_ready
-from server import speech, voice
 import native_worker as task_execution
 from database import connection
 from database import DataOwner
@@ -35,70 +34,6 @@ def test_audio_catalog_distinguishes_support_from_grants():
     assert mobile.post('/api/media/script', json=dict(mode='radio',text='Text',idempotency_key='absent')).status_code == 403
 
 
-def test_mobile_audio_sources_jobs_idempotency_and_revocation(monkeypatch, tmp_path):
-    monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
-    monkeypatch.setattr(speech, 'ready', lambda: True)
-    monkeypatch.setattr(voice, 'ready', lambda: True)
-    native_ready(monkeypatch)
-    owner, user, mobile, identity = paired_mobile()
-    other, _ = account()
-    file = owner.post('/api/files', files={'file':('Meeting.wav',wav(),'audio/wav')}).json()
-    foreign = other.post('/api/files', files={'file':('Foreign.wav',wav(),'audio/wav')}).json()
-    scopes(owner, identity, ['media','tasks','drive','artifacts'])
-    listing = mobile.get('/api/media/library')
-    assert listing.status_code == 200 and [r['id'] for r in listing.json()] == [file['id']]
-    from test_native_tools import running, rpc
-    from server import assistant_tools, native_tools
-    probe = running(owner, user)
-    probe['tool_device_id'] = identity
-    with native_tools.binding(probe, lambda: None) as native:
-        assert 'lumen_media_list' in {x['name'] for x in rpc(native, 'tools/list').json()['result']['tools']}
-        response = rpc(native, 'tools/call', dict(name='lumen_media_list', arguments={}), 2).json()['result']
-        assert not response.get('isError')
-    from native_worker import running_task, tool
-    result = tool(running_task(user, identity), 'lumen_media_list', {})
-    assert [r['id'] for r in result] == [file['id']]
-    assert mobile.get('/api/files/'+file['id']).status_code == 200
-    assert mobile.get('/api/files/'+foreign['id']).status_code == 404
-    assert mobile.get('/api/files/'+file['id']+'/content').content == wav()
-    payload = dict(file_id=file['id'],language='auto',idempotency_key=str(uuid4()))
-    task = mobile.post('/api/media/transcribe',json=payload)
-    assert task.status_code == 200,task.text
-    assert mobile.post('/api/media/transcribe',json=payload).json()['id'] == task.json()['id']
-    assert other.get('/api/tasks/'+task.json()['id']).status_code == 404
-    assert mobile.post('/api/media/transcribe',json=dict(payload,file_id=foreign['id'],idempotency_key=str(uuid4()))).status_code == 404
-    with connection() as db:
-        db.execute("UPDATE tasks SET result=repeat('x',3000000) WHERE id=%s",(task.json()['id'],))
-    rows = mobile.get('/api/media/tasks')
-    assert rows.status_code == 200 and len(rows.content)<4000
-    assert 'result' not in rows.json()[0] and 'prompt' not in rows.json()[0]
-    for mode in ('meeting','radio'):
-        made = mobile.post('/api/media/script',json=dict(mode=mode,text='Explicit selected text',idempotency_key=str(uuid4())))
-        assert made.status_code == 200, made.text
-    spoken = mobile.post('/api/media/speak',json=dict(text='Read this',language='de',idempotency_key=str(uuid4())))
-    assert spoken.status_code == 200,spoken.text
-    assert mobile.post('/api/voice/setup',json={}).status_code == 403
-    native_worker.speech_engines(monkeypatch)  # The worker renders with a stand-in voice engine.
-    monkeypatch.setattr(task_execution, 'respond', lambda *args: pytest.fail('TTS invoked a model'))
-    task_execution.execute(UUID(spoken.json()['id']))
-    completed = mobile.get('/api/tasks/'+spoken.json()['id']).json()
-    assert completed['state'] == 'completed'
-    artifact = completed['artifact_id']
-    assert mobile.get('/api/files/'+artifact+'/content').content.startswith(b'RIFF')
-    scopes(owner, identity, ['media','tasks','drive'])
-    assert mobile.get('/api/files/'+artifact).status_code == 403
-    scopes(owner, identity, ['media','tasks','artifacts'])
-    assert mobile.get('/api/tasks/'+task.json()['id']).status_code == 403
-    scopes(owner, identity, ['tasks','drive','artifacts'])
-    assert mobile.get('/api/tasks/'+task.json()['id']).status_code == 403
-    assert mobile.get('/api/media/library').status_code == 403
-    assert all(r['kind'] not in ('transcription','speech','radio_script','meeting_summary') for r in mobile.get('/api/tasks').json())
-    assert mobile.post('/api/tasks',json=dict(kind='radio_script',prompt='Bypass',idempotency_key=str(uuid4()))).status_code == 403
-    task_execution.execute(UUID(task.json()['id']))
-    with connection() as db:
-        revoked=db.execute('SELECT state,result FROM tasks WHERE id=%s',(task.json()['id'],)).fetchone()
-        # The stand-in recognizer would have answered "Hallo Welt"; a revoked job never reaches it.
-        assert revoked['state']=='failed' and 'Hallo' not in (revoked['result'] or '')
 
 
 def test_audio_area_does_not_grant_other_file_areas(monkeypatch, tmp_path):
@@ -142,24 +77,6 @@ def audio_rows(reader, count=1, kind='radio_script', data_owner=None):
     return identities
 
 
-@pytest.mark.parametrize('kind', ['transcription', 'speech', 'radio_script', 'meeting_summary'])
-def test_audio_reader_keeps_ordinary_rows_and_exact_dto(audio_reader, kind):
-    from server.jobs import public_task
-
-    identity = audio_rows(audio_reader, kind=kind)[0]
-    with connection() as db:
-        db.execute("UPDATE tasks SET result=repeat('x',3000000),state='completed' WHERE id=%s", (identity,))
-        original = db.execute('SELECT * FROM tasks WHERE id=%s', (identity,)).fetchone()
-    response = audio_reader.client.get('/api/media/tasks')
-    assert response.status_code == 200, response.text
-    row, = response.json()
-    assert row['id'] == str(identity) and row['kind'] == kind and row['can_write'] is True
-    if audio_reader.device:
-        assert set(row) == {'id', 'title', 'state', 'kind', 'revision', 'conversation_id', 'can_write'}
-        assert len(response.content) < 4000
-    else:
-        assert set(row) == set(public_task(original)) | {'can_write'}
-        assert len(row['result']) == 3000000
 
 
 def test_audio_reader_task_wait_rechecks_exact_cookie_expiry(audio_reader):

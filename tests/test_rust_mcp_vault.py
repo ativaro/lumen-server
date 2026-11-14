@@ -4,8 +4,9 @@ import socket
 from uuid import uuid4
 
 import pytest
+import service_keys
 
-from server import service_access
+import service_keys as service_access
 from database import connection
 from test_auth import account
 from test_rust_api import rust_server as rust_server, auth
@@ -56,7 +57,7 @@ def test_native_consent_stores_no_secret_and_replay_cannot_renew(vault, rust_ser
     assert SECRET not in result.text + found.text
     with connection(user['id']) as db:
         row = db.execute('SELECT * FROM service_access WHERE id=%s', (identity,)).fetchone()
-        cfg = service_access.config(row)
+        cfg = service_keys.service_config(row)
         saved = db.execute('SELECT action,result FROM vault_use_requests WHERE id=%s', (p['id'],)).fetchone()
     assert cfg['vault_ref']['entry_id'] == entry['id']
     assert cfg['url'] == '' and cfg['headers'] == {} and cfg['revision'] == 1

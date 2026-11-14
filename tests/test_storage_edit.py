@@ -3,7 +3,7 @@ import json
 from uuid import uuid4
 
 import pytest
-from server import storage
+import object_store as storage
 from database import connection
 from service_keys import cipher
 from test_auth import account

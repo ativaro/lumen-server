@@ -1,6 +1,5 @@
 from uuid import uuid4
 import pytest
-from server import jobs
 from database import connection
 from test_auth import account
 

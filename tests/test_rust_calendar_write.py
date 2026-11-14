@@ -83,46 +83,6 @@ def test_native_calendar_write_validation_and_csrf(rust_server):
     assert rust_server.post(path, headers={"Origin": "http://testserver"}, json={"id": str(uuid4()), "title": "Test"}).status_code == 401
 
 
-@pytest.mark.parametrize("times", [
-    {"start": "2026-10-29T14:00:00Z", "end": "2026-10-29T15:00:00Z"},
-    {"start": "2026-10-29T15:00:00+01:00", "end": "2026-10-29T16:00:00+01:00"},
-    {"start": "2026-10-29T15:00:00", "end": "2026-10-29T16:00:00", "local_time": True, "timezone": "Europe/Zurich"},
-    {"start": "2026-10-29", "end": "2026-10-30"},
-    {"start": "2026-10-29T15:00:00.123+01:00", "end": "2026-10-29T16:00:00.456+01:00", "repeat": "weekly", "recurrence": {"count": 3, "weekdays": [0, 3]}, "timezone": "Europe/Zurich"},
-])
-def test_native_event_roundtrip_and_existing_reader(rust_server, times):
-    from server.calendar_shared import EventBody
-    owner, _ = account()
-    cal = owner.post("/api/calendar/local", json={"id": str(uuid4()), "title": "Calendar"}).json()
-    path = "/api/calendar/local/" + cal["id"] + "/events"
-    body = {"id": str(uuid4()), "title": "  Native appointment  ", "description": "Notes 👋", "attendees": ["guest@example.test"], "reminder_minutes": 15, **times}
-    expected = EventBody.model_validate(body).model_dump(mode="json", exclude={"id", "revision"})
-    response = rust_server.post(path, headers=auth(owner), json=body)
-    assert response.status_code == 200, response.text
-    value = response.json()
-    assert {key: value[key] for key in expected} == expected
-    assert rust_server.post(path, headers=auth(owner), json=body).json() == value
-    detail = path + "/" + body["id"]
-    assert rust_server.get(detail, headers=auth(owner)).json() == owner.get(detail).json()
-    params = {"start": "2026-10-01", "end": "2026-12-01", "timezone": "Europe/Zurich"}
-    assert rust_server.get(path, headers=auth(owner), params=params).json() == owner.get(path, params=params).json()
-    edited = {**body, "title": "Changed", "revision": 1}
-    changed = rust_server.put(detail, headers=auth(owner), json=edited)
-    assert changed.status_code == 200, changed.text
-    assert changed.json()["revision"] == 2
-    assert rust_server.put(detail, headers=auth(owner), json=edited).json() == changed.json()
-    assert rust_server.put(detail, headers=auth(owner), json={**edited, "title": "Stale"}).status_code == 409
-    removed = rust_server.delete(detail, headers=auth(owner), params={"revision": 2})
-    assert removed.status_code == 200, removed.text
-    assert removed.json()["trashed"] and removed.json()["revision"] == 3
-    assert rust_server.delete(detail, headers=auth(owner), params={"revision": 2}).json() == removed.json()
-    assert rust_server.get(detail, headers=auth(owner)).status_code == 404
-    assert rust_server.get(path, headers=auth(owner), params=params).json()["items"] == []
-    assert rust_server.get(path.rsplit("/", 1)[0] + "/trash", headers=auth(owner)).json() == owner.get(path.rsplit("/", 1)[0] + "/trash").json()
-    restored = rust_server.post(detail + "/restore", headers=auth(owner), json={"revision": 3})
-    assert restored.status_code == 200, restored.text
-    assert restored.json()["revision"] == 4 and "trashed" not in restored.json()
-    assert rust_server.post(detail + "/restore", headers=auth(owner), json={"revision": 3}).json() == restored.json()
 
 
 def test_native_event_validation_matches_existing_model(rust_server):

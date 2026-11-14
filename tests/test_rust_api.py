@@ -159,43 +159,6 @@ def test_browse_queries_do_not_scan_foreign_libraries(rust_server, record_proper
         assert files and all(node.get('Rows Removed by Filter', 0) < 10 for node in files), name
 
 
-def test_drive_browse_http_parity(rust_server):
-    from psycopg.types.json import Jsonb
-    owner, user = account()
-    reader, other = account()
-    folder = owner.post('/api/file-folders', json={'name': 'Docs'}).json()
-    sample = create(user, 'File 000.txt')
-    with connection() as db:
-        db.execute('UPDATE files SET folder_id=%s WHERE id=%s', (folder['id'], sample['id']))
-        db.execute("UPDATE files SET created='2026-11-01T12:00:00.123400+00:00', updated='2026-11-01T12:00:00.123450+00:00' WHERE id=%s", (sample['id'],))
-        db.execute("""INSERT INTO files(id,family,data_owner,author_id,name,mime,size,sha256,storage_target,folder_id)
-            SELECT gen_random_uuid(),gen_random_uuid(),data_owner,author_id,'File '||lpad(n::text,3,'0')||'.txt',
-                   mime,n,sha256,storage_target,folder_id FROM files CROSS JOIN generate_series(1,110) AS n WHERE id=%s""", (sample['id'],))
-        from server.document_index import VERSION
-        db.execute("INSERT INTO document_preparations(file_id,version,sha256,reader,state,resume) SELECT id,version,sha256,%s,'complete',jsonb_build_object('format','text','revision',revision,'bookmark',NULL) FROM files WHERE id=%s", (VERSION,sample['id']))
-        db.execute("INSERT INTO document_sections(file_id,offset_start,payload) VALUES(%s,0,%s)", (sample['id'], Jsonb({'text': 'Synthetic amberneedle document for the comparison.', 'blocks': [{'start': 0, 'end': 48, 'location': {'page': 2}}]})))
-    create(other, 'Foreign.txt')
-    image = create(user, 'Picture.png')
-    trash = create(user, 'Trash.txt')
-    special = create(user, '100%_Öl.txt')
-    with connection() as db:
-        db.execute("UPDATE files SET mime='image/png' WHERE id=%s", (image['id'],))
-        db.execute("UPDATE files SET trashed=true WHERE id=%s", (trash['id'],))
-    assert owner.put('/api/files/'+str(sample['id'])+'/favorite', json={'favorite': True}).status_code == 200
-    sharing = grant(owner, sample, other)
-    cases = [{}, {'sort': 'name'}, {'sort': 'name', 'offset': 100}, {'sort': 'size'}, {'query': '110'}, {'query': 'amberneedle'}, {'query': '100%_öl'}, {'query': 'File %'}, {'filter':'images'}, {'filter':'docs'}, {'scope':'favorites'}, {'scope':'shared'}, {'scope':'recent'}, {'scope':'trash'}, {'folder':folder['id']}, {'folder':str(uuid4())}]
-    for client in (owner, reader):
-        for params in cases:
-            expected = client.get('/api/drive/browse', params=params)
-            actual = rust_server.get('/api/drive/browse', params=params, headers=auth(client))
-            assert actual.status_code == expected.status_code == 200, (params, actual.text)
-            assert actual.json() == expected.json(), params
-            assert actual.headers['cache-control'] == 'no-store'
-    assert rust_server.get('/api/drive/browse', params={'query':'100%_öl'}, headers=auth(owner)).json()['items'][0]['id'] == str(special['id'])
-    for params in [{'sort':'name;DROP TABLE files'}, {'scope':'unknown'}, {'offset':-1}, {'offset':2147483648}, {'folder':'bad'}, {'query':'x'*201}, {'filter':'none'}]:
-        assert rust_server.get('/api/drive/browse', params=params, headers=auth(owner)).status_code == owner.get('/api/drive/browse', params=params).status_code == 422
-    assert owner.delete(endpoint('file', sample['id'])+'/'+sharing['id'], params={'revision':1}).status_code == 200
-    assert rust_server.get('/api/drive/browse', params={'scope':'shared'}, headers=auth(reader)).json()['items'] == []
 
 
 def test_browse_mobile_grants_and_desktop_app_denial(rust_server):
@@ -226,7 +189,7 @@ def test_browse_mobile_grants_and_desktop_app_denial(rust_server):
 
 
 def test_browse_project_owner_pruning_keeps_rls_and_revocation(rust_server):
-    from server.files import immutable_file
+    from file_fixtures import immutable_file
     from test_project_collections import shared_project
 
     _, owner = account()

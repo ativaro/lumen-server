@@ -70,28 +70,6 @@ def test_incomplete_recipient_is_saved_but_cannot_be_sent(monkeypatch, tmp_path)
     assert owner.post(path + '/approve', json={'revision': 2}).status_code == 200
 
 
-def test_draft_context_is_private_current_and_has_return_link(monkeypatch, tmp_path):
-    from database import connection
-    from server import inbox_chat
-    from fastapi import HTTPException
-    import pytest
-    owner, user, cfg = setup(monkeypatch, tmp_path)
-    body = dict(id=str(uuid4()), account_id=cfg['id'], recipients=['lea@example.test'],
-                bcc=['private@example.test'], subject='My draft', body='Current writing')
-    assert owner.post('/api/inbox/drafts', json=body).status_code == 200
-    scope = inbox_chat.Scope(area='drafts', resource=body['id'])
-    with connection(user['id']) as db:
-        title, value = inbox_chat.source(db, scope, user)
-    assert title == body['subject'] and value['body'] == body['body']
-    assert 'bcc' not in value and 'private@example.test' not in str(value)
-    response = owner.post('/api/inbox/chat', json=dict(area='drafts',resource=body['id'],operation_id=str(uuid4()),prompt='Make this shorter'))
-    assert response.status_code == 200, response.text
-    assert '?app=inbox&draft=' in response.json()['inbox_context']['url']
-    assert owner.get('/api/inbox/drafts/'+body['id']).json()['state'] == 'pending'
-    foreign, other = account()
-    with connection(other['id']) as db, pytest.raises(HTTPException) as error:
-        inbox_chat.source(db, scope, other)
-    assert error.value.status_code == 404
 
 
 def test_trash_retains_attachments_and_restore_makes_them_usable(inbox_target, monkeypatch, tmp_path):
@@ -128,8 +106,3 @@ def test_autosave_lost_response_retry_and_sender_change_are_revision_bound(monke
     assert foreign.get(path).status_code==404
 
 
-def test_extended_editor_keeps_lists_links_quotes_in_html_and_plain_alternative():
-    from server.mail_document import document
-    html='<p><u>Einleitung</u></p><ul><li><p>Punkt A</p></li><li><p>Punkt B</p></li></ul><ol><li><p>Erster</p></li></ol><blockquote><p>Ein Zitat</p></blockquote><p><a href="https://example.test/?a=1&amp;b=2">Quelle</a></p>'
-    clean,text=document(html)
-    assert clean==html and 'Punkt A\nPunkt B' in text and 'Ein Zitat' in text and 'Quelle' in text

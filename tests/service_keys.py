@@ -56,3 +56,24 @@ def store_provider(user_id, cfg):
         encrypted = cipher().encrypt(json.dumps(cfg).encode()).decode()
         db.execute("INSERT INTO providers(user_id,config_cipher) VALUES (%s,%s) ON CONFLICT(user_id) "
                    "DO UPDATE SET config_cipher=excluded.config_cipher,updated=now()", (user_id, encrypted))
+
+
+def oauth_encrypt(value):
+    """Stored provider OAuth tokens (inbox, calendar and contacts connections)."""
+    return service_cipher().encrypt(json.dumps(value).encode()).decode()
+
+
+def oauth_decrypt(value):
+    return json.loads(service_cipher().decrypt(value.encode()))
+
+
+def service_config(row):
+    """The decrypted configuration of a stored service connection (`config_cipher`)."""
+    return json.loads(service_cipher().decrypt(row["config_cipher"].encode()))
+
+
+def ticket(task, ref, kind='vault-mcp'):
+    """The internal MCP connector ticket a run presents for one service connection."""
+    value = dict(purpose=kind, user_id=str(task['actor_id']), task_id=str(task['id']),
+                 generation=task['generation'], connection_id=str(ref['id']), revision=ref['revision'])
+    return service_cipher().encrypt(json.dumps(value).encode()).decode()

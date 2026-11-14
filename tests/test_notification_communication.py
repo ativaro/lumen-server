@@ -4,7 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 from gateway_app import app
 from database import connection
-from server import notifications
+import notification_fixtures as notifications
 from test_auth import account
 from rust_tool_fixture import native_routines as native_routines, drive_tools as drive_tools, receipt
 
@@ -127,7 +127,7 @@ def test_conversation_feedback_reuses_current_finding_state_and_rejects_stale_cl
     from datetime import datetime, timedelta, timezone
     import pytest
     from fastapi import HTTPException
-    from server import assistant_tools
+    import tool_dispatch as assistant_tools
     import native_worker as task_execution
     from test_native_tools import running
     from test_observation_preparation import prepared_watch

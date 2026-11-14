@@ -3,7 +3,7 @@ from uuid import uuid4
 
 from database import connection
 from database import DataOwner
-from server.files import immutable_file
+from file_fixtures import immutable_file
 from test_desktop_project_chat import environment
 from test_desktop_project_capture import body
 from test_rust_api import rust_server as rust_server, auth

@@ -3,9 +3,8 @@ import pytest
 from uuid import uuid4
 
 from gateway_app import app
-from server.mobile_app_routes import ROUTES
 from database import DataOwner
-from server.files import immutable_file
+from file_fixtures import immutable_file
 from test_auth import account
 from test_mobile_scopes import paired_mobile, mobile_storage
 
@@ -17,19 +16,6 @@ def grants(owner, identity, areas):
     assert changed.status_code == 200, changed.text
 
 
-def test_reviewed_mobile_routes_are_real_and_unknown_routes_are_not_granted():
-    from fastapi.routing import APIRoute
-    def routes(router, prefix=''):
-        for route in router.routes:
-            if hasattr(route, 'original_router'):
-                yield from routes(route.original_router, prefix + getattr(route.include_context, 'prefix', ''))
-            elif isinstance(route, APIRoute):
-                for method in route.methods:
-                    yield method, prefix + route.path
-            elif hasattr(route, 'routes'):
-                yield from routes(route, prefix + getattr(route, 'path', ''))
-    assert set(ROUTES) <= set(routes(app))
-    assert ('POST', '/api/unknown') not in ROUTES
 
 
 @pytest.mark.usefixtures("isolated_database")  # /api/household is served natively.

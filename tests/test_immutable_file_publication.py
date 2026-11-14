@@ -17,12 +17,13 @@ from psycopg.pq import TransactionStatus
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
-from server import files, storage
+import file_fixtures as files
+import object_store as storage
 from gateway_app import app
 from database import connection
 from database import DataOwner
 from service_keys import cipher
-from server.storage_crypto import encoded_size
+from object_crypto import encoded_size
 from test_auth import account
 import native_worker
 
@@ -108,21 +109,6 @@ def collect_orphan(env, encrypted):
     assert error.value.status_code == 404
 
 
-@pytest.mark.parametrize('encrypted', [False, True])
-def test_legacy_contract_event_failure_keeps_collectable_journal(env, monkeypatch, encrypted):
-    encrypt_target(env, encrypted)
-    original = files.event
-
-    def fail(*args):
-        original(*args)
-        raise RuntimeError('after actual file.created insert')
-
-    monkeypatch.setattr(files, 'event', fail)
-    with pytest.raises(RuntimeError, match='after actual file.created insert'):
-        publish(env)
-    with connection() as db:
-        assert not db.execute("SELECT id FROM events WHERE kind='file.created'").fetchone()
-    collect_orphan(env, encrypted)
 
 
 @pytest.mark.parametrize('encrypted', [False, True])
@@ -352,20 +338,6 @@ def test_valid_replay_keeps_saved_target_key_header_despite_new_class(env, monke
     assert state(env, alternate) == before
 
 
-@pytest.mark.parametrize('encrypted', [False, True])
-def test_borrowed_sql_event_failure_preserves_outer_transaction_and_collectable_reservation(env, monkeypatch, encrypted):
-    encrypt_target(env, encrypted)
-
-    def sql_failure(db, *args):
-        db.execute('SELECT 1/0')
-
-    monkeypatch.setattr(files, 'event', sql_failure)
-    with connection(env.user['id']) as db:
-        before = principal(db)
-        with pytest.raises(DivisionByZero):
-            publish(env, transaction=db)
-        assert principal(db) == before and db.execute('SELECT 1 healthy').fetchone()['healthy'] == 1
-    collect_orphan(env, encrypted)
 
 
 def wait_blocked(blocker, future):

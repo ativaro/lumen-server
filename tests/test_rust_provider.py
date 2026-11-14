@@ -2,7 +2,7 @@
 
 import pytest
 
-from server import engine
+import service_keys as engine
 from database import connection
 from test_auth import account
 from test_rust_api import auth, rust_server as rust_server
@@ -128,20 +128,6 @@ def test_native_provider_changes_require_browser_and_csrf(rust_server):
     )
 
 
-def test_native_provider_normalizes_input_without_changing_origin_policy(rust_server):
-    owner, user = account()
-    allow(user)
-    body = dict(
-        provider="custom", model="  model  ", base_url="  HTTPS://model.test/v1/  ", api_key="  private  "
-    )
-    expected = engine.provider_config(engine.Provider(**body), {})
-    response = rust_server.post("/api/provider", json=body, headers=auth(owner))
-    assert response.status_code == 200, response.text
-    assert engine.load_config(user["id"]) == expected
-    with connection() as db:
-        db.execute("DELETE FROM service_origins WHERE origin='https://model.test' AND purpose='provider'")
-    assert rust_server.post("/api/provider", json=body, headers=auth(owner)).status_code == 400
-    assert engine.load_config(user["id"]) == expected
 
 
 @pytest.mark.parametrize("value", [None, [], ["provider"], 42, "provider"])

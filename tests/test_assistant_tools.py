@@ -3,7 +3,7 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 from test_auth import account
-from server import assistant_tools as tools
+import tool_dispatch as tools
 
 
 def task_for(user, device=None):

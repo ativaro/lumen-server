@@ -12,7 +12,7 @@ import pytest
 import native_worker as task_execution
 from database import connection
 from test_auth import account
-from test_code_block_v3 import node, plan
+from code_plans import node, plan
 from test_code_content_api import project_tasks
 from code_fixtures import credential
 from code_fixtures import case, native_device
@@ -305,38 +305,6 @@ def test_shared_code_cancel_keeps_the_real_request_channel(mobile_case, version,
         assert not db.execute("SELECT 1 FROM documents WHERE title='Shared cancelled effect'").fetchone()
 
 
-@pytest.mark.parametrize('kind', ['tool', 'automation'])
-def test_mobile_project_code_action_keeps_its_original_code_proof(mobile_case, kind):
-    from server.code_app_access import REVISION
-    from test_code_blocks import make
-    from test_projects import collection
-    from test_project_checklist import task, edit
-    owner, user, mobile, identity = mobile_case
-    project = collection(owner)['id']
-    if kind == 'automation':
-        item = make(owner, [('manual', ''), ('approval', '')])
-    else:
-        response = owner.post('/api/code-library', json=dict(kind='tool', title='Project action', definition=dict(prompt='Explicit')))
-        assert response.status_code == 200, response.text
-        item = response.json()
-    todo = task(mobile, project)
-    response = edit(mobile, project, todo, code_entry_id=item['id'], code_revision=item['revision'])
-    assert response.status_code == 200, response.text
-    todo = response.json()
-    url = f'/api/project-collections/{project}/tasks/{todo["id"]}/action'
-    response = mobile.post(url, json=dict(revision=todo['revision'], request_id=str(uuid4())))
-    assert response.status_code == 200, response.text
-    run = response.json()['run']
-    reopened_result = reopened(mobile).get(url)
-    assert reopened_result.status_code == 200, reopened_result.text
-    assert reopened_result.json()['run']['id'] == run['id']
-    with connection() as db:
-        if kind == 'tool':
-            proof = db.execute('SELECT device_id,permissions_revision FROM code_tool_tasks WHERE task_id=%s', (run['id'],)).fetchone()
-            assert proof and str(proof['device_id']) == identity
-        else:
-            assert type(run['value'].get(REVISION)) is int and run['value'][REVISION] > 0
-            assert run['value']['device_id'] == identity
 
 
 @pytest.mark.parametrize('loss', ['code', 'projects', 'source'])

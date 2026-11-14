@@ -64,7 +64,7 @@ def test_native_catalogue_rechecks_current_task_and_service_authority(peer, rust
         elif fault == "revoked":
             db.execute("UPDATE service_access SET revoked=true WHERE id=%s", (cfg["id"],))
         elif fault == "always_off":
-            from server.service_access import config
+            from service_keys import service_config as config
             row = db.execute("SELECT * FROM service_access WHERE id=%s", (cfg["id"],)).fetchone()
             value = config(row)
             value["always_on"] = False

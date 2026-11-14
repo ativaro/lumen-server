@@ -76,7 +76,7 @@ def test_native_changed_calendar_binding_requires_new_secret(calendar_account, r
     assert response.json()["revision"] == 2
     assert response.json()["path"] == "/other"
     with connection(user["id"]) as db:
-        from server.calendar import credentials
+        from service_keys import service_config as credentials
         row = db.execute("SELECT * FROM calendar_accounts WHERE id=%s", (saved["id"],)).fetchone()
         assert credentials(row)["password"] == "replacement"
 

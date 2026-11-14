@@ -6,10 +6,9 @@ from test_calendar import dav_server as dav_server
 from test_rust_calendar_remote import calendar_account as calendar_account
 
 from test_calendar_search import fixture
-from server import assistant_tools as tools
+import tool_dispatch as tools
 import paired_mcp as mcp
 from database import connection
-from server.inbox_chat import Scope, source
 
 
 @pytest.fixture(autouse=True)
@@ -22,42 +21,6 @@ def device_user(client):
     return token_user(device["token"])
 
 
-def test_unified_calendar_tools_search_availability_and_scope():
-    client, identity, event = fixture()
-    user = client.get("/api/me").json()["user"]
-    # Normal task/device gates remain on the common tool dispatcher.
-    names = ("lumen_inbox_calendar_search", "lumen_inbox_calendar_availability")
-    for name in names:
-        assert tools.TOOLS[name]["private"]
-    token = mcp.caller.set(device_user(client))
-    try:
-        calendars = mcp.lumen_inbox_calendars()
-        assert any(str(c["id"]) == identity for c in calendars)
-        read = mcp.lumen_inbox_calendar_events(identity, "2026-11-01", "2026-11-10", timezone="Europe/Zurich")
-        assert len(read["items"]) == 2
-        found = mcp.lumen_inbox_calendar_search(
-            dict(calendars=[identity], start="2026-11-01", end="2026-11-10", query="Remote")
-        )
-        assert len(found["items"]) == 2
-        free = mcp.lumen_inbox_calendar_availability(
-            dict(calendars=[identity], start="2026-11-02", end="2026-11-03")
-        )
-        assert free["complete"] and free["free"][0]["start"].endswith("09:00:00+00:00")
-    finally:
-        mcp.caller.reset(token)
-    selected = Scope(
-        area="calendar", calendar=identity, resource=event["id"], occurrence="2026-11-09T09:00:00+01:00"
-    )
-    with connection(user["id"]) as db:
-        title, value = source(db, selected, user)
-    assert value["occurrence_key"] == "2026-11-09T08:00:00+00:00"
-    assert value["start"] == "2026-11-09T08:00:00+00:00"
-    assert "occurrence" not in Scope(area="calendar").model_dump()
-    result = client.get(
-        "/api/calendar/view/" + identity + "/events/" + event["id"],
-        params=dict(occurrence="2026-11-10T09:00:00+01:00"),
-    )
-    assert result.status_code == 404
 
 
 def test_calendar_chat_links_to_exact_source_and_never_grants_project_access(isolated_database):
@@ -160,7 +123,7 @@ def test_native_edit_proposal_rechecks_revision_before_approval():
 
 
 def test_regular_tool_dispatch_preserves_validated_calendar_parameters():
-    from server.content import personal_owner
+    from file_fixtures import personal_owner
     from uuid import UUID
 
     client, identity, event = fixture()

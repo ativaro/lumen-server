@@ -1,6 +1,6 @@
 """Native account catalogue keeps the names, schemas and grants of the in-task catalogue."""
-from server import assistant_tools
-from server.content import personal_owner
+import tool_dispatch as assistant_tools
+from file_fixtures import personal_owner
 from database import connection
 from test_auth import account
 

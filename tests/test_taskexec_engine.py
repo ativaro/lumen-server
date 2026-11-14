@@ -51,83 +51,14 @@ CASES = [
 ]
 
 
-def contract():
-    from server import findings, memory_agent, project_watch, service_tasks
-    return dict(
-        decision_schema=service_tasks.Decision.model_json_schema(),
-        findings_schema=findings.Evaluation.model_json_schema(),
-        watch_schema=project_watch.Evaluation.model_json_schema(),
-        watch_instruction=project_watch.instruction(),
-        watch_instruction_preparing=project_watch.instruction(preparing=True),
-        watch_review_schema=project_watch.ChangeReview.model_json_schema(),
-        learning_prompt=memory_agent.PROMPT,
-        learning_tools=memory_agent.TOOLS,
-    )
 
 
-def payload(monkeypatch, case):
-    from server import engine, engine_transport, findings
-    sent = []
-
-    class Rows:
-        def __init__(self, row):
-            self.row = row
-
-        def fetchone(self):
-            return self.row
-
-    class Db:
-        def execute(self, *_):
-            return Rows({"profile": case["profile"]} if "profile" in case else None)
-
-    @contextmanager
-    def connection(*_):
-        yield Db()
-
-    class Clock(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return NOW
-
-    def response(url, password, body, check, **options):
-        sent.append(json.loads(json.dumps(body)))
-        return {"info": {"role": "assistant", "structured": {}}, "parts": [{"type": "text", "text": "ok"}]}
-
-    monkeypatch.setattr(engine, "connection", connection)
-    monkeypatch.setattr(engine, "load_config", lambda user: {"provider": "fixture", "model": "fixture/one", "api_key": "k"})
-    monkeypatch.setattr(engine, "engine", lambda user, **_: ("http://engine", "secret"))
-    monkeypatch.setattr(engine_transport, "response", response)
-    monkeypatch.setattr(findings, "datetime", Clock)
-    task = dict(id=UUID(int=1), actor_id=UUID(int=2), title="Fixture", **case["task"])
-    if case.get("native"):
-        task["_native"] = dict(case["native"], id="fixture")
-    engine._respond(task, case["context"], lambda: None, None, lambda phase: None)
-    return sent[0]
 
 
-def test_engine_contract_file_is_the_python_contract():
-    value = contract()
-    if os.getenv("LUMEN_TASKEXEC_CAPTURE") == "1":
-        CONTRACT.write_text(json.dumps(value, ensure_ascii=False, indent=1) + "\n")
-    assert json.loads(CONTRACT.read_text()) == value
 
 
-def test_captured_payloads_are_the_python_payloads(monkeypatch):
-    rows = []
-    for case in CASES:
-        with monkeypatch.context() as patch:
-            rows.append(dict(case, now=NOW.isoformat(), payload=payload(patch, case)))
-    if os.getenv("LUMEN_TASKEXEC_CAPTURE") == "1":
-        PAYLOADS.write_text(json.dumps(rows, ensure_ascii=False, indent=1) + "\n")
-    assert json.loads(PAYLOADS.read_text()) == rows
 
 
-def test_captured_activity_is_the_python_projection():
-    from server import engine
-    value = dict(messages=MESSAGES, activity=engine.native_activity(MESSAGES))
-    if os.getenv("LUMEN_TASKEXEC_CAPTURE") == "1":
-        ACTIVITY.write_text(json.dumps(value, ensure_ascii=False, indent=1) + "\n")
-    assert json.loads(ACTIVITY.read_text()) == value and len(value["activity"]) == 3
 
 
 @pytest.mark.parametrize("name", ["plain", "native", "learning", "service", "routine", "watch"])

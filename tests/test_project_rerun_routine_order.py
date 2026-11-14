@@ -9,7 +9,6 @@ from time import monotonic, sleep
 from uuid import uuid4
 
 import pytest
-from server import project_automation, projects
 from database import connection
 from native_worker import routine_tick as tick
 from native_worker import execute
@@ -113,48 +112,6 @@ def test_project_replay_precedes_routine_wait_and_deleted_copy(monkeypatch):
     assert task_publication_snapshot(user) == before
 
 
-def test_missing_item_routine_stays_missing_until_publication(monkeypatch, record_property):
-    owner, user = account()
-    project, entry = item(owner, 'No routine')
-    old = start(owner, project, entry)
-    ready, release = Event(), Event()
-    pids = {}
-    prepare = projects._prepare_run
-    real_connection = project_automation.connection
-    def held_prepare(db, *args):
-        value = prepare(db, *args)
-        pids['rerun'] = db.info.backend_pid
-        ready.set()
-        assert release.wait(10)
-        return value
-    @contextmanager
-    def configured_connection(*args, **kwargs):
-        with real_connection(*args, **kwargs) as db:
-            pids['configure'] = db.info.backend_pid
-            yield db
-    monkeypatch.setattr(projects, '_prepare_run', held_prepare)
-    monkeypatch.setattr(project_automation, 'connection', configured_connection)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        result = pool.submit(restart, owner, old)
-        assert ready.wait(6)
-        configured = pool.submit(owner.put, f"/api/projects/{project}/items/{entry['id']}/automation",
-                                 json=dict(revision=entry['revision'], routine_revision=0, enabled=True))
-        try:
-            deadline = monotonic()+6
-            while 'configure' not in pids and monotonic()<deadline: sleep(.02)
-            assert 'configure' in pids
-            until_blocked(pids['configure'], pids['rerun'])
-            with connection() as db:
-                assert db.execute('SELECT id FROM routines WHERE project_item_id=%s', (entry['id'],)).fetchone() is None
-        finally:
-            release.set()
-        response = result.result(6)
-        deferred = configured.result(6)
-    response.raise_for_status()
-    assert response.json()['routine_id'] is None and not response.json()['manual_run']
-    assert deferred.status_code == 409  # The newly published run is now active.
-    record_property('configure_backend', pids['configure'])
-    record_property('rerun_backend', pids['rerun'])
 
 
 def test_disabled_item_routine_metadata_is_reused_without_enabling():

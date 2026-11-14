@@ -4,7 +4,7 @@ from uuid import uuid4
 import pytest
 
 from database import connection
-from server import assistant_tools
+import tool_dispatch as assistant_tools
 from test_project_chat import setup, raw
 from test_auth import account
 from test_rust_api import auth, rust_server as rust_server

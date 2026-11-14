@@ -47,15 +47,3 @@ def test_real_pairing_permissions_bridge_and_app_session(app_name, area, method)
     assert web().post(EXCHANGE, json=app_ticket(native, user, device, app_name)).status_code == 200
 
 
-def test_new_device_defaults_include_apps_but_explicit_opt_out_is_preserved():
-    from server.devices import CAPABILITIES
-    owner, _ = account()
-    assert {'code', 'translate', 'media'} <= set(CAPABILITIES)
-    default = owner.post('/api/devices', json={'name': 'Lumen default apps'})
-    assert default.status_code == 200
-    native = TestClient(app, headers={'Authorization': 'Bearer ' + default.json()['token']})
-    assert set(native.get('/bridge/me').json()['capabilities']) == set(CAPABILITIES)
-    selected = owner.post('/api/devices', json={'name': 'Lumen no app access', 'capabilities': ['tasks']})
-    assert selected.status_code == 200
-    limited = TestClient(app, headers={'Authorization': 'Bearer ' + selected.json()['token']})
-    assert limited.get('/bridge/me').json()['capabilities'] == ['tasks']

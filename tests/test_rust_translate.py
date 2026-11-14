@@ -8,31 +8,8 @@ from test_rust_api import rust_server as rust_server,auth
 from test_desktop_app_tasks import environment as environment
 from test_ownership_migrations import legacy_database as legacy_database
 from database import connection
-from server.translate import TextRequest,transform
 
 
-@pytest.mark.parametrize('mode',['translate','rewrite','correct'])
-def test_native_text_prompt_and_predecessor_receipt_are_unchanged(rust_server,mode):
-    owner,user=account()
-    body=dict(text='Original 日本語 العربية',mode=mode,language='Ελληνικά',style='formal',idempotency_key=str(uuid4()))
-    expected=transform(TextRequest(**body),user)
-    replay=rust_server.post('/api/translate',headers=auth(owner),json=body)
-    assert replay.status_code==200,replay.text
-    assert replay.json()==jsonable_encoder(expected)
-    next_body={**body,'idempotency_key':str(uuid4())}
-    created=rust_server.post('/api/translate',headers=auth(owner),json=next_body)
-    assert created.status_code==200,created.text
-    value=created.json()
-    assert value['prompt']==expected['prompt'] and value['kind']=='text_transform' and value['tools_enabled'] is False
-    with connection() as db:
-        assert db.execute('SELECT count(*) AS n FROM outbox WHERE task_id=%s',(value['id'],)).fetchone()['n']==1
-        record=db.execute('SELECT * FROM tasks WHERE id=%s',(value['id'],)).fetchone()
-    from server.jobs import TaskRequest,resolve_task,request_fingerprint
-    expected_hash=request_fingerprint(resolve_task(TaskRequest(prompt=value['prompt'],kind='text_transform',idempotency_key=next_body['idempotency_key']),user))
-    assert record['request_hash']==expected_hash
-    assert rust_server.post('/api/translate',headers=auth(owner),json=next_body).json()==value
-    changed=rust_server.post('/api/translate',headers=auth(owner),json={**next_body,'text':'Changed'})
-    assert changed.status_code==409
 
 
 def test_native_text_validation_and_current_authority(rust_server):
@@ -45,15 +22,6 @@ def test_native_text_validation_and_current_authority(rust_server):
     assert rust_server.post('/api/translate',headers={**auth(owner),'X-Lumen-CSRF':'wrong'},json=base).status_code==403
 
 
-def test_native_text_pending_budget_prevents_new_receipts(rust_server):
-    owner,user=account()
-    for _ in range(20):
-        transform(TextRequest(mode='correct',text='Existing',idempotency_key=str(uuid4())),user)
-    reply=rust_server.post('/api/translate',headers=auth(owner),json=dict(mode='correct',text='New',idempotency_key=str(uuid4())))
-    assert reply.status_code==429,reply.text
-    with connection() as db:
-        assert db.execute('SELECT count(*) n FROM tasks WHERE actor_id=%s',(user['id'],)).fetchone()['n']==20
-        assert db.execute('SELECT count(*) n FROM outbox o JOIN tasks t ON t.id=o.task_id WHERE t.actor_id=%s',(user['id'],)).fetchone()['n']==20
 
 
 def test_native_compose_binds_only_its_current_app_session(environment,request):

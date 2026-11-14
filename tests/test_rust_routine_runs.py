@@ -131,7 +131,7 @@ def test_native_manual_legacy_worker_stops_changed_routine(case, rust_server, mo
 
 def test_native_manual_mcp_keeps_exact_device_grant(peer, rust_server):
     from test_rust_mcp_watch import configured
-    from server import mcp_gateway
+    import service_keys as mcp_gateway
     owner, user, _, service = configured(peer)
     client, profile, _ = credential((owner, user), "mobile", ["code", "tasks", "services"])
     row = owner.post("/api/routines", json={"name": "MCP read", "kind": "assistant", "prompt": "Read selected state"}).json()

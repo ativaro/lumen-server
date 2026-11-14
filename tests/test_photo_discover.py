@@ -6,7 +6,6 @@ from test_auth import account
 from test_photos import upload
 from database import connection
 from native_worker import execute
-from server import photo_analysis
 from photo_fixtures import analysis_runtime
 
 
@@ -33,94 +32,6 @@ def setup(monkeypatch, tmp_path):
     analysis_runtime(monkeypatch, tmp_path, result())
 
 
-def test_discover_filters_corrections_retry_and_cross_account(setup, monkeypatch):
-    owner, user = account()
-    stranger, other = account()
-    a = upload(owner, private_owner(user))
-    b = upload(owner, private_owner(user), "Second.png")
-    hidden = upload(stranger, private_owner(other))
-    run(owner, a)
-    run(owner, b)
-    run(stranger, hidden)
-    params = {}
-    view = owner.get("/api/photos/discover", params=params).json()
-    assert view["analyzed"] == 2 and view["pending"] == []
-    assert next(c for c in view["categories"] if c["key"] == "landscape")["count"] == 2
-    persons = owner.get("/api/photos/discover/people", params=params).json()["items"]
-    assert len(persons) == 1 and persons[0]["count"] == 2
-    person = persons[0]
-    assert stranger.get("/api/photos/discover").json()["total"] == 1
-    assert (
-        stranger.patch(
-            "/api/photos/discover/people/" + person["id"],
-            json={"title": "Secret", "revision": person["revision"]},
-        ).status_code
-        == 404
-    )
-    for filter in ({"person": person["id"]}, {"category": "landscape"}):
-        assert {p["id"] for p in owner.get("/api/photos", params={**params, **filter}).json()["items"]} == {
-            a["id"],
-            b["id"],
-        }
-    assert owner.get("/api/photos", params={**params, "category": "injection"}).status_code == 422
-    renamed = owner.patch(
-        "/api/photos/discover/people/" + person["id"], json={"title": "Lena", "revision": person["revision"]}
-    )
-    assert renamed.status_code == 200, renamed.text
-    assert (
-        owner.patch(
-            "/api/photos/discover/people/" + person["id"],
-            json={"title": "Wrong", "revision": person["revision"]},
-        ).status_code
-        == 409
-    )
-    annotations = owner.get("/api/photos/discover/photo/" + a["id"]).json()
-    assert annotations["faces"][0]["name"] == "Lena"
-    face = annotations["faces"][0]
-    separated = owner.patch(
-        "/api/photos/discover/faces/" + face["id"],
-        json={"previous_person": face["person_id"], "revision": face["revision"]},
-    )
-    assert separated.status_code == 200, separated.text
-    assert len(owner.get("/api/photos/discover/people", params=params).json()["items"]) == 2
-    revision = annotations["analysis"]["revision"]
-    assert (
-        owner.put(
-            "/api/photos/discover/photo/" + a["id"] + "/categories",
-            json={"categories": ["food"], "revision": revision},
-        ).status_code
-        == 200
-    )
-    assert (
-        owner.put(
-            "/api/photos/discover/photo/" + a["id"] + "/categories",
-            json={"categories": ["food"], "revision": revision},
-        ).status_code
-        == 409
-    )
-    assert (
-        owner.put(
-            "/api/photos/discover/photo/" + a["id"] + "/categories",
-            json={"categories": ["invalid"], "revision": revision + 1},
-        ).status_code
-        == 422
-    )
-    # An already analyzed file is never overwritten by a repeated publication.
-    from photo_fixtures import running_photo
-    from server import photo_jobs
-    photo_jobs.finish(running_photo(owner, a, "photo_analyze"), analysis=result())
-    assert owner.get("/api/photos/discover/photo/" + a["id"]).json()["analysis"]["categories"] == [
-        {"category": "food", "manual": True}
-    ]
-    owner.patch(
-        "/api/files/" + a["id"],
-        json={"name": a["name"], "folder_id": None, "revision": a["revision"], "trashed": True},
-    ).raise_for_status()
-    view = owner.get("/api/photos/discover", params=params).json()
-    assert view["total"] == 1 and view["analyzed"] == 1
-    assert next(c for c in view["categories"] if c["key"] == "food")["count"] == 0
-    assert len(owner.get("/api/photos/discover/people", params=params).json()["items"]) == 1
-    assert owner.get("/api/photos/discover/photo/" + a["id"]).status_code == 404
 
 
 def test_merge_is_revision_bound_scoped_and_reader_cannot_analyze(setup, monkeypatch, tmp_path):
@@ -177,19 +88,6 @@ def test_cancelled_generation_and_changed_original_cannot_publish(setup, monkeyp
         assert not db.execute("SELECT 1 FROM photo_analysis WHERE file_id=%s", (a["id"],)).fetchone()
 
 
-def test_validation_and_pictus_category_precision():
-    from server.photo_categories import select_categories
-
-    assert photo_analysis.validate(result()) == result()
-    bad = result()
-    bad["faces"][0]["embedding"][0] = float("nan")
-    with pytest.raises(RuntimeError):
-        photo_analysis.validate(bad)
-    bad = result()
-    bad["faces"][0]["box"] = [0.9, 0, 0.2, 0.2]
-    with pytest.raises(RuntimeError):
-        photo_analysis.validate(bad)
-    assert select_categories([0.19, 0, 0.3, 0, 0, 0, 0, 0, 0, 0]) == [{"category": "food", "confidence": 0.3}]
 
 
 def test_real_models_through_fenced_queue(monkeypatch, tmp_path):

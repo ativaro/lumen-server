@@ -7,7 +7,6 @@ import pytest
 from fastapi import HTTPException
 from starlette.requests import Request
 
-from server import mobile_devices
 from database import connection
 from test_mobile_login import phone
 from test_mobile_panorama import grants
@@ -88,12 +87,3 @@ def test_revoked_drive_blocks_every_upload_operation(upload_mobile, operation):
         assert rows == [{"received": 0, "completed": False}]
 
 
-@pytest.mark.parametrize("path", ["/bridge/drive/uploads/value", "/api/other/uploads/value", "/api/drive/uploadstuff/value"])
-def test_local_upload_template_is_not_a_global_mobile_grant(monkeypatch, path):
-    def forbidden(*args):
-        raise AssertionError("Unrelated mounts must not enter the Drive grant")
-    monkeypatch.setattr(mobile_devices, "area", forbidden)
-    request = Request(dict(type="http", method="POST", path=path, headers=[], route=SimpleNamespace(path="/uploads/{request_id}")))
-    with pytest.raises(HTTPException) as denied:
-        mobile_devices.authorize(request, {})
-    assert denied.value.status_code == 403

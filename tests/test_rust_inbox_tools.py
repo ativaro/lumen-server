@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 
-from server import assistant_tools
+import tool_dispatch as assistant_tools
 import paired_mcp as mcp
 import native_tool as rust_tools
 

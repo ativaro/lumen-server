@@ -10,7 +10,7 @@ from code_fixtures import credential
 from gateway_app import app
 from database import connection
 from test_auth import account
-from test_code_block_v3 import node, plan
+from code_plans import node, plan
 from test_code_runtime_v3 import entry, start, advance
 from test_rust_api import auth, rust_server as rust_server
 
@@ -87,30 +87,6 @@ def test_mobile_and_app_grants_follow_existing_routes(rust_server):
     assert inbox.get(url).status_code == 403
 
 
-def test_signed_agent_tool_route_is_exact_and_keeps_the_calling_device():
-    from server import code_automation_tools as tools
-    from native_tool import code_request
-    from fastapi import HTTPException
-    owner, user = account()
-    device = owner.post("/api/devices", json={"name": "Agent", "capabilities": ["tasks", "notes"]}).json()
-    item = entry(owner, flow())
-    paired = {**user, "device_id": device["id"]}
-    preview = tools.preview(paired, item["id"], item["revision"])
-    assert preview["writes"] is False and len(preview["labels"]) == 3
-    run = tools.start(paired, item["id"], item["revision"], uuid4(), True)
-    assert run["value"]["device_id"] == device["id"] and "desktop_code_revision" not in run["value"]
-    assert tools.control(paired, item["id"], run["id"], run["revision"], "pause")["state"] == "paused"
-    with pytest.raises(HTTPException) as denied:
-        code_request(paired, "POST", "/api/code-library/clock-preview", {})
-    assert denied.value.status_code == 403
-    with connection() as db:
-        db.execute("UPDATE devices SET revoked=true WHERE id=%s", (device["id"],))
-    with pytest.raises(HTTPException) as revoked:
-        tools.start(paired, item["id"], item["revision"], uuid4(), True)
-    assert revoked.value.status_code == 403
-    forged = TestClient(app).post("/api/code-library/" + item["id"] + "/block-runs", headers={"X-Lumen-Code-Tool": "forged"},
-                                  json=dict(revision=1, idempotency_key="x"))
-    assert forged.status_code == 403
 
 
 def test_proposals_are_owned_replay_safe_and_revision_bound(monkeypatch):

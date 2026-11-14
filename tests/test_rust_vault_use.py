@@ -18,7 +18,7 @@ from fastapi import HTTPException
 import pytest
 
 from rust_tool_fixture import drive_tools as drive_tools, receipt, running
-from server import assistant_tools
+import tool_dispatch as assistant_tools
 from database import connection
 from test_auth import account
 
@@ -469,20 +469,3 @@ def test_only_new_committed_intents_emit_notification(monkeypatch):
         assert list(listener.notifies(timeout=0.2)) == []
 
 
-def test_native_mcp_binding_proposes_plans_but_cannot_approve(monkeypatch):
-    from server import native_tools
-    from test_native_tools import rpc
-    client, user, _, entry = setup(monkeypatch, "http://vault-fixture.example:8123", kind="login")
-    task = running(client, user)
-    with native_tools.binding(task, lambda: None) as native:
-        listing = rpc(native, "tools/list").json()["result"]["tools"]
-        item = next(t for t in listing if t["name"] == "lumen_vault_http_request")
-        assert item["inputSchema"]["properties"]["requests"]["items"]["properties"]["expect"]
-        assert not any("approve" in t["name"] for t in listing)
-        steps = [dict(method="POST", path="/rpc", body={"args": [{"$vault": "username"}, {"$vault": "password"}]},
-                      capture_token="/result/token"), dict(method="GET", path="/status")]
-        result = rpc(native, "tools/call", dict(name="lumen_vault_http_request", arguments=dict(
-            scope="personal", entry_id=entry["id"], requests=steps, reason="Synthetic native proof")), 2).json()["result"]
-        assert not result.get("isError"), result
-        value = json.loads(result["content"][0]["text"])
-        assert value["state"] == "pending" and value["action"]["kind"] == "http" and len(value["action"]["requests"]) == 2

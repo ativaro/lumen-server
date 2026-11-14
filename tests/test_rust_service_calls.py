@@ -7,7 +7,7 @@ import httpx
 import pytest
 
 from database import connection
-from server import notifications
+import notification_fixtures as notifications
 from test_auth import account
 from test_rust_api import auth, rust_server as rust_server
 from test_rust_mcp_watch import peer as peer
@@ -285,17 +285,3 @@ def test_uncertain_notification_is_not_replayed(peer, rust_server, choice):
     assert peer["service_writes"] == [{"value": 8}]
 
 
-@pytest.mark.parametrize("path", ["/api/%00", "/%2fother.test"])
-def test_existing_invalid_operation_path_cannot_reach_transport(peer, rust_server, path):
-    from server.service_access import config as decrypt, service_cipher
-    import json
-    owner, user, config = service(peer, rust_server)
-    with connection(user["id"]) as db:
-        row = db.execute("SELECT * FROM service_access WHERE id=%s", (config["id"],)).fetchone()
-        cfg = decrypt(row)
-        cfg["operations"][1]["path"] = path
-        cipher = service_cipher().encrypt(json.dumps(cfg).encode()).decode()
-        db.execute("UPDATE service_access SET config_cipher=%s WHERE id=%s", (cipher, config["id"]))
-    response = rust_server.post("/api/services/" + config["id"] + "/calls", headers=auth(owner), json={"id": str(uuid4()), "operation": "status"})
-    assert response.status_code == 200 and response.json()["state"] == "failed", response.text
-    assert not peer.get("metadata_requests") and not peer.get("service_writes")

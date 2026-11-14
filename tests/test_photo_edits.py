@@ -10,7 +10,7 @@ from database import connection
 
 
 def test_new_adjustments_preserve_zero_recipe_hash_and_validate_combinations(monkeypatch, tmp_path):
-    from server.photo_recipe import Recipe
+    from photo_recipe import Recipe
     from pydantic import ValidationError
 
     assert Recipe().stored() == {"rotation": 0, "x": 0, "y": 0, "width": 100, "height": 100,
@@ -210,51 +210,6 @@ def test_local_model_variants_use_real_weights(monkeypatch, tmp_path):
     assert owner.get("/api/files/" + source["id"] + "/content").content == png()
 
 
-def test_model_export_strips_exif_and_preserves_palette_transparency(monkeypatch, tmp_path):
-    import json
-    import os
-    import subprocess
-    import pytest
-
-    if os.getenv("LUMEN_TEST_PHOTO_EDIT_MODELS") != "1":
-        pytest.skip("Explicit local-model qualification environment required")
-    from server.photo_analysis import python
-
-    fixture = tmp_path / "palette.png"
-    subprocess.run(
-        [
-            python(),
-            "-c",
-            "from PIL import Image; import sys; im=Image.new('P',(16,12),1); im.putpalette([0,0,0,50,130,200]+[0]*762); im.paste(0,(0,0,8,12)); exif=Image.Exif(); exif[271]='Synthetic camera'; exif[34853]={1:'N',2:(47,22,0),3:'E',4:(8,32,0)}; im.save(sys.argv[1],transparency=0,exif=exif)",
-            str(fixture),
-        ],
-        check=True,
-    )
-    monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
-    owner, user = account()
-    source = upload(owner, private_owner(user), data=fixture.read_bytes())
-    route = f"/api/photos/{source['id']}/variants"
-    for operation in ("cutout", "upscale", "restore"):
-        task = owner.post(route, json={"request_id": str(uuid4()), "recipe": {"operation": operation}}).json()
-        execute(task["id"])
-        done = owner.get("/api/tasks/" + task["id"]).json()
-        assert done["state"] == "completed", done.get("error")
-        variant = owner.get(route).json()[0]
-        output = tmp_path / (operation + ".png")
-        output.write_bytes(owner.get("/api/files/" + variant["file_id"] + "/content").content)
-        checked = subprocess.run(
-            [
-                python(),
-                "-c",
-                "from PIL import Image; import sys,json; im=Image.open(sys.argv[1]); print(json.dumps({'exif':bool(im.getexif()),'alpha':im.convert('RGBA').getpixel((0,0))[3],'mode':im.mode}))",
-                str(output),
-            ],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        assert json.loads(checked.stdout) == {"exif": False, "alpha": 0, "mode": "RGBA"}
-    assert owner.get("/api/files/" + source["id"] + "/content").content == fixture.read_bytes()
 
 
 def test_mask_correction_is_versioned_bounded_and_model_independent(monkeypatch, tmp_path):

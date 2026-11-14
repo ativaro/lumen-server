@@ -111,9 +111,6 @@ def test_native_engine_child_exits_when_host_is_killed(runtime, monkeypatch):
         time.sleep(0.02)
 
 
-def test_packaged_learning_skill_matches_shared_desktop_contract():
-    from server.memory_agent import SKILL
-    assert (Path(__file__).parents[1]/'server/skills/lumen-memory-learning/SKILL.md').read_text()==SKILL
 
 
 def test_native_engine_rejects_linked_account_before_writing(runtime,monkeypatch,tmp_path):
@@ -130,24 +127,6 @@ def test_native_engine_rejects_linked_account_before_writing(runtime,monkeypatch
     assert list(outside.iterdir())==[]
 
 
-def test_worker_uses_native_start_and_response_transport(runtime,monkeypatch):
-    from server import engine
-    from test_auth import account
-    _,root=runtime
-    _,user=account()
-    monkeypatch.setattr(engine,'_processes',{})
-    monkeypatch.setattr(engine,'_pending',{})
-    engine.store_provider(user['id'],dict(provider='worker',model='worker/one',api_key='private-worker-test'))
-    task=dict(id=uuid4(),actor_id=user['id'],title='Worker test',prompt='Native worker acceptance',_ephemeral=True)
-    try:
-        assert engine.respond(task,'',lambda:None)=='OK'
-        assert len(engine._processes)==1
-        host=next(iter(engine._processes.values()))[0]
-        assert Path(host.args[0]).name=='lumen-backend' and host.args[1]=='engine-start'
-        assert list(root.rglob('environment.json'))
-    finally:
-        engine._retire(lambda _:True)
-    assert not list(root.rglob('environment.json'))
 
 
 def test_native_host_preserves_isolation_failure_and_cleans_profile(runtime,monkeypatch,tmp_path):
@@ -160,13 +139,3 @@ def test_native_host_preserves_isolation_failure_and_cleans_profile(runtime,monk
     assert not list(root.rglob('pid'))
 
 
-def test_worker_reaps_failed_sdk_start(runtime,monkeypatch,engine_sdk):
-    from server import engine
-    _,root=runtime
-    monkeypatch.setattr(engine,'_processes',{})
-    monkeypatch.setattr(engine,'_pending',{})
-    (engine_sdk/'package.json').write_text('null')
-    with pytest.raises(RuntimeError):
-        engine.engine(uuid4(),candidate=dict(provider='fixture',model='fixture/one'))
-    assert not engine._processes and not engine._pending
-    assert not list(root.rglob('environment.json'))

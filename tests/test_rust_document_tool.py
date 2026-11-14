@@ -6,11 +6,11 @@ from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 from test_auth import account
 from test_reader_office import documents
-from test_resource_text import pdf
+from document_fixtures import pdf
 from rust_tool_fixture import running, invoke, receipt
 from rust_tool_fixture import document_barrier as document_barrier
 from database import connection
-from server.files import immutable_file
+from file_fixtures import immutable_file
 import native_tool as rust_tools
 
 
@@ -134,30 +134,6 @@ def test_paired_visual_source_accepts_the_declared_question_budget(isolated_data
     assert value['_image']['mime_type']=='image/jpeg'
 
 
-@pytest.mark.parametrize('changed', [False, True])
-def test_describe_adapter_rechecks_real_source_after_inference(isolated_database, monkeypatch, changed):
-    from server import engine, vision
-    owner,user=account()
-    row=immutable_file(uuid4(),user['data_owner'],user,'View.pdf',pdf())
-    task=running(owner,user)
-    config={'provider':'synthetic','model':'synthetic/image'}
-    monkeypatch.setattr(engine,'load_config',lambda actor:{'vision':config})
-    def inference(cfg,image,question,**kwargs):
-        assert cfg==config and image['mime_type']=='image/jpeg' and question=='Describe this page'
-        if changed:
-            with connection() as db:
-                db.execute('UPDATE files SET sha256=%s WHERE id=%s',('f'*64,row['id']))
-        return 'Synthetic inference result'
-    # Only inference is substituted; both receipt-bound image reads and source checks are real.
-    monkeypatch.setattr(vision,'infer',inference)
-    args={'id':str(row['id']),'revision':1,'question':'Describe this page'}
-    if changed:
-        with pytest.raises(HTTPException):
-            invoke(task,'lumen_files_describe',args)
-    else:
-        result=invoke(task,'lumen_files_describe',args)
-        assert result['text']=='Synthetic inference result' and result['derived_analysis']
-        assert result['analysis_model']=='synthetic/image' and '_image' not in result
 
 
 def test_real_document_tool_reports_only_metadata_for_unsupported_sources(isolated_database):

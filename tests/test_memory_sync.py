@@ -84,7 +84,7 @@ def test_retry_conflicts_and_tombstones_preserve_current_revision(isolated_datab
 
 
 def test_cursor_pagination_does_not_skip_changed_entries(isolated_database):
-    from server.content import event
+    from file_fixtures import event
     from database import connection
 
     owner, user = account()

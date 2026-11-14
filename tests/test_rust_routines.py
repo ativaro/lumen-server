@@ -5,7 +5,7 @@ import pytest
 from fastapi import HTTPException
 
 from rust_tool_fixture import drive_tools as drive_tools, invoke, running
-from server import assistant_tools
+import tool_dispatch as assistant_tools
 import paired_mcp as mcp
 import native_tool as rust_tools
 from database import connection

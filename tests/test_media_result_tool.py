@@ -4,7 +4,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 import pytest
 
-from server import assistant_tools
+import tool_dispatch as assistant_tools
 from database import connection
 from test_auth import account
 from test_speech import wav

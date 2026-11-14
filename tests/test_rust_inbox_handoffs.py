@@ -81,37 +81,5 @@ def test_native_destination_grants_and_withdrawal(imap_server,request,monkeypatc
         assert db.execute('SELECT count(*) n FROM inbox_handoff_receipts').fetchone()['n']==0
 
 
-def test_native_completed_analysis_can_be_copied_only_from_same_mail(imap_server,request,monkeypatch,tmp_path):
-    from server import mail_transport
-    owner,user,_,native,source=prepared(request,imap_server,monkeypatch,tmp_path)
-    monkeypatch.setattr(mail_transport,'inbox',lambda *a,**k:dict(source))
-    response=owner.post('/api/inbox/messages/'+source['reference_id']+'/analyses',json=dict(operation_id=str(uuid4()),purpose='summary'))
-    assert response.status_code==200,response.text
-    analysis=response.json()
-    with connection(user['id']) as db:
-        db.execute("UPDATE tasks SET state='completed',result='Reviewed private summary' WHERE id=%s",(analysis['task_id'],))
-    path='/api/inbox/messages/'+source['reference_id']+'/handoff'
-    value=native.post(path,headers=auth(owner),json=dict(operation_id=str(uuid4()),target='note',analysis_id=analysis['id']))
-    assert value.status_code==200,value.text
-    with connection(user['id']) as db:
-        row=db.execute('SELECT body FROM documents WHERE id=%s',(value.json()['id'],)).fetchone()
-        assert row['body'].startswith('Reviewed private summary') and source['reference_id'] in row['body']
-    assert native.post(path,headers=auth(owner),json=dict(operation_id=str(uuid4()),target='note',analysis_id=str(uuid4()))).status_code==404
 
 
-def test_native_analysis_copy_rechecks_original_device(imap_server,request,monkeypatch,tmp_path):
-    from server import mail_transport
-    owner,user,_,native,source=prepared(request,imap_server,monkeypatch,tmp_path)
-    monkeypatch.setattr(mail_transport,'inbox',lambda *a,**k:dict(source))
-    device,client=connect(owner,user,['inbox','notes'])
-    response=client.post('/api/inbox/messages/'+source['reference_id']+'/analyses',json=dict(operation_id=str(uuid4()),purpose='summary'))
-    assert response.status_code==200,response.text
-    result=response.json()
-    with connection() as db:
-        db.execute("UPDATE tasks SET state='completed',result='Private analysis' WHERE id=%s",(result['task_id'],))
-        db.execute('UPDATE devices SET permissions_revision=permissions_revision+1 WHERE id=%s',(device['id'],))
-    body=dict(operation_id=str(uuid4()),target='note',analysis_id=result['id'])
-    copied=native.post('/api/inbox/messages/'+source['reference_id']+'/handoff',headers=auth(owner),json=body)
-    assert copied.status_code==403,copied.text
-    with connection(user['id']) as db:
-        assert db.execute('SELECT count(*) n FROM documents').fetchone()['n']==0

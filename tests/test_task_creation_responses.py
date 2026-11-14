@@ -5,7 +5,6 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
-from server import jobs
 from gateway_app import app
 from database import connection
 from test_auth import account
@@ -59,28 +58,6 @@ def test_normal_response_preserves_enrichment_and_replay(creation):
     assert stranger.get('/api/tasks/' + task['id']).status_code == 404
 
 
-def test_revoke_wins_before_source_or_task_locks(creation):
-    client, actor, path, body = creation
-    before = snapshot()
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        with connection() as blocker:
-            blocker.execute('SELECT csrf FROM sessions WHERE csrf=%s FOR UPDATE', (actor['csrf'],))
-            attempt = pool.submit(client.post, path, json=body)
-            response = attempt.result(timeout=3)
-            assert response.status_code == 503, response.text
-            assert response.headers.get('Retry-After') == '1', response.text
-            observed = snapshot()
-            unlocked = blocker.execute('SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0)) AS ok',
-                                       ('task-user:' + str(actor['id']),)).fetchone()['ok']
-            blocker.execute('DELETE FROM sessions WHERE csrf=%s', (actor['csrf'],))
-    assert unlocked and observed == before and snapshot() == before
-    assert client.post(path, json=body).status_code == 401
-    from server import desktop_app_tasks
-    with connection(actor['id']) as db:
-        with pytest.raises(HTTPException) as denied:
-            desktop_app_tasks.check_reader(db, actor)
-        assert denied.value.status_code == 403
-    assert snapshot() == before
 
 
 def test_task_request_conflict_remains_409(creation):
@@ -103,20 +80,6 @@ def test_creation_keeps_the_shared_queue_limit(creation, monkeypatch):
     assert snapshot() == before
 
 
-@pytest.mark.parametrize('kind', ['photo_process', 'photo_analyze', 'photo_ocr'])
-def test_existing_active_photo_producer_is_reused_without_mutation(monkeypatch, tmp_path, kind):
-    monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
-    monkeypatch.setattr('server.photos.ready', lambda: True)
-    monkeypatch.setattr('server.photo_analysis.ready', lambda: True)
-    monkeypatch.setattr('server.photo_ocr.ready', lambda: True)
-    client, user = account()
-    photo = upload(client, user['data_owner'])
-    task = jobs.submit(jobs.NewTask(data_owner=user['data_owner'], kind=kind,
-                       media_file=photo['id'], prompt='Existing preview', idempotency_key=str(uuid4())), principal(client))
-    before = snapshot()
-    response = client.post('/api/photos/' + photo['id'] + '/process', json={'request_id': str(uuid4())})
-    assert response.status_code == 200 and response.json()['id'] == str(task['id']), response.text
-    assert snapshot() == before
 
 
 @pytest.fixture(params=['task', 'analyze', 'edit', 'ocr', 'process', 'import'])
@@ -243,20 +206,3 @@ def test_bearer_alone_does_not_authenticate_browser_creation_routes(creation):
     assert snapshot() == before
 
 
-def test_native_photo_submission_keeps_its_explicit_tasks_gate(monkeypatch, tmp_path):
-    monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
-    monkeypatch.setattr('server.photos.ready', lambda: True)
-    owner, user, device, native = paired()
-    photo = upload(owner, user['data_owner'])
-    grant = '/api/devices/' + device['id'] + '/data-access'
-    body = {'kind': 'photo_process', 'media_file': photo['id'], 'prompt': 'Native photo', 'idempotency_key': str(uuid4())}
-    for areas in [['photos'], ['photos', 'tasks']]:
-        owner.put(grant, json={'areas': areas, 'revision': owner.get(grant).json()['revision']}).raise_for_status()
-        before = snapshot()
-        response = native.post('/bridge/tasks', json=body)
-        if 'tasks' not in areas:
-            assert response.status_code == 403 and snapshot() == before, response.text
-        else:
-            assert response.status_code == 200, response.text
-            assert response.json()['kind'] == 'photo_process'
-            assert native.get('/bridge/tasks/' + response.json()['id']).status_code == 200

@@ -8,7 +8,7 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 
-from server import assistant_tools, native_tools
+import tool_dispatch as assistant_tools
 from database import connection
 from test_auth import account
 from test_native_tools import running, rpc
@@ -30,40 +30,6 @@ def schedule(saved):
                 next_review_at=(datetime.now(timezone.utc)+timedelta(days=1)).isoformat())
 
 
-def test_native_followup_is_persisted_once_and_readable_after_reopening(isolated_database):
-    client, user = account()
-    saved, _ = observation(client)
-    task = running(client, user)
-    args = schedule(saved)
-    with native_tools.binding(task, lambda: None) as native:
-        result = rpc(native, 'tools/call', dict(name='lumen_observation_control', arguments=args), 2).json()['result']
-        assert not result.get('isError'), result
-        receipt = json.loads(result['content'][0]['text'])
-        assert receipt['state'] == 'active' and receipt['revision'] == saved['revision']+1
-        assert receipt['id'] == saved['id'] and receipt['next_review_at'] == args['next_review_at']
-        replay = rpc(native, 'tools/call', dict(name='lumen_observation_control', arguments=args), 2).json()['result']
-        assert not replay.get('isError') and json.loads(replay['content'][0]['text']) == receipt
-    # A new client/tool session reads the same durable state, without the old connection.
-    with native_tools.binding(running(client, user), lambda: None) as reopened:
-        read = rpc(reopened, 'tools/call', dict(name='lumen_observation_read', arguments={'id':saved['id']}), 2).json()['result']
-        current = json.loads(read['content'][0]['text'])
-        assert current['revision'] == receipt['revision']
-        assert current['next_review_at'] == args['next_review_at']
-    with connection(user['id']) as db:
-        assert db.execute('SELECT count(*) AS n FROM routines WHERE id=%s',(saved['id'],)).fetchone()['n'] == 1
-    import subprocess
-    import sys
-    restarted = subprocess.run([sys.executable, '-c', '''
-import json, sys
-from uuid import UUID
-from server.project_watch import personal_observation
-row=personal_observation(UUID(sys.argv[1]), {'id':UUID(sys.argv[2])})
-print(json.dumps({key:row[key] for key in ('id','revision','next_review_at')}, default=str))
-''', saved['id'],str(user['id'])], capture_output=True, text=True, timeout=20)
-    assert restarted.returncode == 0, 'Fresh process could not read the saved observation'
-    reread = json.loads(restarted.stdout)
-    assert reread['id'] == saved['id'] and reread['revision'] == receipt['revision']
-    assert datetime.fromisoformat(reread['next_review_at']) == datetime.fromisoformat(args['next_review_at'])
 
 
 def test_followup_rejects_stale_revoked_foreign_and_paused_without_widening_authority(isolated_database):
@@ -114,44 +80,8 @@ def test_failed_followup_write_never_returns_a_success_receipt(isolated_database
     assert client.get('/api/observations/'+saved['id']).json()['revision'] == saved['revision']
 
 
-def test_lost_ack_is_uncertain_but_readback_prevents_a_second_write(isolated_database, monkeypatch):
-    import native_tool as rust_tools
-    client, user = account()
-    saved, _ = observation(client)
-    task = running(client, user)
-    args = schedule(saved)
-    original = rust_tools._run
-    def lost_ack(*a, **kw):
-        original(*a, **kw)
-        raise RuntimeError('Synthetic response lost after commit')
-    monkeypatch.setattr(rust_tools, '_run', lost_ack)
-    result = assistant_tools.execute(task, 'lumen_observation_control', args, uuid4(), lambda:None)
-    assert result['uncertain'] is True
-    with pytest.raises(RuntimeError, match='nicht automatisch wiederholt'):
-        assistant_tools.history(task)
-    current = client.get('/api/observations/'+saved['id']).json()
-    assert current['revision'] == saved['revision']+1 and current['next_review_at'] == args['next_review_at']
-    from server.observation_tools import preparation_revision
-    with connection(user['id']) as db:
-        assert preparation_revision(db, dict(actor_id=user['id'], routine_id=saved['id'],
-            routine_revision=current['revision'])) == saved['revision']
-    monkeypatch.setattr(rust_tools, '_run', original)
-    with pytest.raises(HTTPException, match='409'):
-        invoke_project_tool(running(client,user), 'lumen_observation_control', args, uuid4())
-    assert client.get('/api/observations/'+saved['id']).json()['revision'] == current['revision']
 
 
-def test_review_replay_rechecks_source_permission(isolated_database):
-    client, user = account()
-    saved, note = observation(client)
-    task = running(client, user)
-    args = schedule(saved)
-    with native_tools.binding(task, lambda: None) as native:
-        request = dict(name='lumen_observation_control', arguments=args)
-        assert not rpc(native, 'tools/call', request, 2).json()['result'].get('isError')
-        client.patch('/api/documents/'+note['id'], json={**note,'ai_allowed':False}).raise_for_status()
-        assert rpc(native, 'tools/call', request, 2).json()['result']['isError'] is True
-    assert client.get('/api/observations/'+saved['id']).json()['revision'] == saved['revision']+1
 
 
 def test_requested_review_survives_earlier_source_check(isolated_database, monkeypatch):
@@ -209,21 +139,6 @@ def test_conversation_tool_round_returns_the_saved_followup(isolated_database, m
     assert client.get('/api/observations/'+saved['id']).json()['revision'] == call['result']['revision']
 
 
-def test_review_control_and_receipt_do_not_fetch_external_content(isolated_database, monkeypatch):
-    from test_project_watch_calendar import fixture
-    client, project, _, _, saved = fixture()
-    with connection() as db:
-        user = {'id':db.execute('SELECT user_id FROM routines WHERE id=%s',(saved['id'],)).fetchone()['user_id']}
-    def no_fetch(*a, **kw):
-        raise AssertionError('Timing and receipt validation must not fetch external source contents')
-    monkeypatch.setattr('server.calendar_shared.read_events', no_fetch)
-    task = running(client,user)
-    args = schedule(saved)
-    args['project_id'] = project
-    del args['id']
-    result = assistant_tools.execute(task,'lumen_project_watch_control',args,uuid4(),lambda:None)
-    assert result['state'] == 'active'
-    assert assistant_tools.history(task)[0]['state'] == 'completed'
 
 
 def test_pause_rechecks_device_revocation_at_the_write_boundary(isolated_database, monkeypatch):

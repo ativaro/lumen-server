@@ -4,7 +4,7 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 
-from server import storage
+import object_store as storage
 from database import connection
 from test_auth import account
 from test_photos import configure as photos_folder, png

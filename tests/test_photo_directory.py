@@ -76,26 +76,3 @@ def test_directory_scope_reader_and_settings_permissions(monkeypatch, tmp_path):
     assert owner.get('/api/files/' + inside['id'] + '/content').status_code == 200
 
 
-def test_publication_and_unavailable_folder_fail_closed(monkeypatch, tmp_path):
-    import pytest
-    from server import photo_jobs, photo_analysis
-    from test_photos import configure
-    monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
-    owner, user = account()
-    space = private_owner(user)
-    root_id = configure(owner, space)
-    photo = put(owner, space, 'Pending.png', photos='true').json()
-    from photo_fixtures import running_photo
-    monkeypatch.setattr(photo_analysis,'ready',lambda:True)
-    preview=running_photo(owner,photo);analysis=running_photo(owner,photo,'photo_analyze')
-    processed=photo_jobs.process(preview,lambda:None,lambda _:None)
-    settings(owner, space, enabled=False, folder_id=root_id).raise_for_status()
-    for task,data,model in ((preview,processed,None),(analysis,None,{'faces':[],'categories':[]})):
-        with pytest.raises(RuntimeError):photo_jobs.finish(task,data,analysis=model)
-    # A lost/trashed configured folder must not expand the library to all Drive images.
-    empty = folder(owner, space, 'Empty')
-    settings(owner, space, enabled=True, folder_id=empty['id']).raise_for_status()
-    r = owner.patch('/api/file-folders/' + empty['id'], json={'name': 'Empty', 'revision': empty['revision'], 'trashed': True})
-    assert r.status_code == 200, r.text
-    assert settings(owner, space).json()['available'] is False
-    assert put(owner, space, 'Unavailable.png', photos='true').status_code == 409

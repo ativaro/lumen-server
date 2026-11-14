@@ -338,7 +338,7 @@ def test_native_media_tools_keep_request_ids_and_grants(rust_server):
 
 
 def test_native_code_tools_share_discovery_drafts_test_and_control(rust_server):
-    from test_code_block_v3 import node, plan
+    from code_plans import node, plan
     from database import connection
 
     owner, user = account()

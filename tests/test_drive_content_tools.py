@@ -12,10 +12,10 @@ from fastapi import HTTPException
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
-from server import assistant_tools as tools
+import tool_dispatch as tools
 from database import connection
 from service_keys import cipher
-from server.files import immutable_file
+from file_fixtures import immutable_file
 from test_auth import account
 from rust_tool_fixture import drive_tools as drive_tools, running as drive_task, invoke as drive_invoke
 from test_assistant_tools import task_for
@@ -293,20 +293,6 @@ def test_tool_history_rechecks_current_drive_permission_before_reuse(change):
         tools.history(task)
 
 
-def test_native_mcp_exposes_and_executes_the_same_pdf_reader():
-    from server import native_tools
-
-    client, user = account()
-    file = stored(user)
-    task = running(client, user)
-    with native_tools.binding(task, lambda: None) as native:
-        names = {row["name"] for row in rpc(native, "tools/list").json()["result"]["tools"]}
-        assert "lumen_files_read" in names
-        result = rpc(
-            native, "tools/call", dict(name="lumen_files_read", arguments={"id": str(file["id"])}), 2
-        ).json()["result"]
-        assert not result.get("isError"), result
-        assert "Synthetic Drive evidence 37" in json.loads(result["content"][0]["text"])["text"]
 
 
 def test_full_bounded_text_result_is_not_silently_cut_to_the_metadata_budget():

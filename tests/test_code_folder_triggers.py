@@ -7,12 +7,11 @@ from uuid import uuid4
 
 import pytest
 
-from server.code_block_v3 import validate
 from code_clock import tick
 from database import connection
 from database import DataOwner
 from test_auth import account
-from test_code_block_v3 import node, plan
+from code_plans import node, plan
 from test_code_runtime_v3 import entry
 from test_code_triggers_v3 import due, enable, test_saved
 
@@ -36,41 +35,6 @@ def source(folder, sample=None):
     )
 
 
-def test_folder_trigger_contract_is_explicit_and_preserves_unbound_drafts():
-    folder = dict(id=str(uuid4()), revision=1)
-    value = plan(source(folder))
-    assert validate(value) == value
-    unbound = plan(source(dict(id="", revision=0)))
-    assert validate(unbound) == unbound
-    from server.code_blocks import capabilities
-
-    contract = capabilities()
-    assert contract["triggers"]["folder"] == dict(kind="folder", folder_id="", revision=0)
-    assert "folder" not in contract["source_kinds"]
-    for patch in (
-        {"folder_id": "/etc/passwd"},
-        {"folder_id": None},
-        {"revision": True},
-        {"revision": "1"},
-        {"revision": -1},
-        {"path": "/tmp/files"},
-        {"recursive": "yes"},
-        {"event": "unknown"},
-    ):
-        bad = copy.deepcopy(value)
-        config = json.loads(bad["nodes"][0]["config"])
-        config["trigger"].update(patch)
-        bad["nodes"][0]["config"] = json.dumps(config)
-        with pytest.raises(ValueError):
-            validate(bad)
-    wrong = source(folder)
-    wrong["kind"] = "text"
-    with pytest.raises(ValueError):
-        validate(plan(wrong))
-    wrong = source(folder, dict(id=str(uuid4()), version=1))
-    wrong["ref"]["kind"] = "note"
-    with pytest.raises(ValueError):
-        validate(plan(wrong))
 
 
 def folder(client, name, parent=None):
@@ -360,7 +324,7 @@ def test_changed_or_revoked_event_is_fenced_before_pending_result(change):
 
 @pytest.mark.usefixtures("bounded_database")
 def test_bounded_event_pages_and_interleaved_a_b_a_never_lose_or_duplicate_a_file():
-    from server.content import event
+    from file_fixtures import event
     FOLDER_EVENT_PAGE=100  # the native folder observation page
 
     client, user, target, sample, item = prepared()

@@ -32,23 +32,6 @@ def edit(sql, params):
         db.execute(sql, params)
 
 
-def test_capture_and_task_match_existing_sources(probe):
-    from server.project_watch import capture
-    client, user, project, _, note, row = setup_watch()
-    with connection(user["id"]) as db:
-        snapshot, _, _ = capture(db, project, [note["id"]], content=False)
-    identity = probe(row)
-    created = task(identity)
-    assert created["watch_snapshot"] == snapshot
-    assert created["context_ids"] == [note["id"]]
-    assert str(created["routine_id"]) == row["id"] and created["routine_revision"] == row["revision"]
-    assert created["data_owner"] == user["data_owner"]
-    assert created["conversation_id"] == created["id"]
-    assert not created["tools_enabled"] and not created["manual_run"]
-    assert len(created["engine_trace"]["automation_origin"]) == 1
-    assert client.get("/api/tasks/" + identity).status_code == 200
-    with connection() as db:
-        assert db.execute("SELECT count(*) n FROM outbox WHERE task_id=%s", (identity,)).fetchone()["n"] == 1
 
 
 def test_duplicate_and_parallel_probes_queue_once(probe):

@@ -38,7 +38,7 @@ def test_settings_edit_is_revision_bound_and_preserves_secret(request, monkeypat
     assert native.patch(path, headers=auth(owner), json=body).status_code == 409
     assert native.patch(path, headers=auth(owner), json={**body, 'revision': 2, 'username': 'different'}).status_code == 422
     with connection(user['id']) as db:
-        from server.inbox import credentials
+        from service_keys import service_config as credentials
         assert credentials(db.execute('SELECT * FROM mail_accounts WHERE id=%s', (config['id'],)).fetchone())['password'] == SECRET
 
 

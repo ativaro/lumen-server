@@ -20,7 +20,7 @@ def test_shared_skill_catalogue_is_public_fixed_and_matches_native_bytes():
         assert row['version'] == sha256(response.content).hexdigest()
         assert response.headers['content-type'].startswith('text/markdown')
     assert 'lumen-memory-learning' not in str(rows)
-    from server.engine import NATIVE_SKILLS
+    from media_models import NATIVE_SKILLS
     assert set(NATIVE_SKILLS) == {row['name'] for row in rows}
 
 
@@ -34,7 +34,7 @@ def test_skill_route_cannot_read_unpublished_files_or_write():
 
 def test_shared_app_and_code_skill_operations_exist_in_the_current_contracts():
     import re
-    from server import assistant_tools
+    import tool_dispatch as assistant_tools
     import paired_mcp as mcp
     names = ('lumen-memory', 'lumen-audio', 'lumen-project-tasks', 'lumen-documents', 'lumen-inbox', 'lumen-code', 'lumen-browser')
     for name in names:

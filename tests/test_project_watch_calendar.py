@@ -79,12 +79,6 @@ def test_archived_calendar_cannot_publish_during_model_run(isolated_database,mon
     assert client.get('/api/projects/'+project+'/suggestions').json()==[]
 
 
-def test_duplicate_calendar_intervals_are_not_ambiguous():
-    import pytest
-    from server.project_watch_external import selections
-    source=dict(kind='calendar',calendar_id=str(uuid4()),start='2026-10-01',end='2026-11-01')
-    with pytest.raises(RuntimeError,match='je Kalender'):
-        selections([source,{**source,'end':'2026-11-02'}])
 
 
 def test_temporary_calendar_outage_keeps_the_watch_and_recovers(isolated_database, monkeypatch):

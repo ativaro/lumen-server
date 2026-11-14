@@ -3,7 +3,7 @@ from uuid import uuid4
 from test_auth import account
 from test_project_sync import paired
 from database import connection
-from server.files import immutable_file
+from file_fixtures import immutable_file
 
 
 def shared_project(owner, reader, role='reader'):
@@ -95,7 +95,7 @@ def test_collection_device_grants_and_input_bounds(monkeypatch, tmp_path):
 
 def test_project_tools_have_explicit_project_ids_and_safe_links(monkeypatch, tmp_path):
     from rust_tool_fixture import running, invoke
-    from server import assistant_tools as tools
+    import tool_dispatch as tools
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
     task = running(owner, user)

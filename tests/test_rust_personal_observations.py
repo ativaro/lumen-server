@@ -3,7 +3,7 @@ from uuid import uuid4
 
 import pytest
 
-from server import assistant_tools
+import tool_dispatch as assistant_tools
 from database import connection
 from test_auth import account
 from test_rust_api import rust_server as rust_server, auth
@@ -88,7 +88,7 @@ def test_native_personal_goal_cannot_replace_another_users_goal(rust_server):
 
 
 def test_native_personal_file_selection_keeps_its_real_version(reader):
-    from server.files import immutable_file
+    from file_fixtures import immutable_file
     native,_,_,context=reader
     owner,user=context['owner'],context['user']
     file=immutable_file(uuid4(),user['data_owner'],user,'Source.txt',b'Actual evidence','text/plain')

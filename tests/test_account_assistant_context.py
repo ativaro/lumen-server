@@ -6,7 +6,7 @@ from fastapi import HTTPException
 from test_auth import account
 from database import connection
 from database import DataOwner
-from server import assistant_tools, context, memory_retrieval
+import tool_dispatch as assistant_tools
 
 pytestmark = pytest.mark.usefixtures("isolated_database")
 
@@ -50,39 +50,8 @@ def test_shared_note_found_and_read_without_global_context_then_revocation():
         document_invoke(task,"lumen_notes_read",dict(id=str(note)),uuid4())
 
 
-def test_output_audience_cannot_gain_access_from_account_wide_read():
-    _, owner = account()
-    _, reader = account()
-    shared, shared_note = legacy_content(owner,reader)
-    private, private_note = legacy_content(owner)
-    with connection(owner["id"]) as db:
-        assert context.sources(db,[str(shared_note)],destination=owner["data_owner"])
-        assert context.sources(db,[str(shared_note)],destination=shared)
-        with pytest.raises(HTTPException) as error:
-            context.sources(db,[str(private_note)],destination=shared)
-        assert error.value.status_code == 403
-        with pytest.raises(HTTPException):
-            context.prepare(db,[context.ContextRef(id=private_note,kind="note",revision=1,mode="copy")],destination=shared)
-    with pytest.raises(HTTPException):
-        document_invoke(task_for(owner,shared),"lumen_notes_read",dict(id=str(private_note)),uuid4())
 
 
-def test_memory_retrieval_sees_all_allowed_sources_not_other_accounts(monkeypatch,tmp_path):
-    monkeypatch.setenv("LUMEN_DATA",str(tmp_path))
-    client,user=account()
-    _,owner=account()
-    _,stranger=account()
-    storage, memory=legacy_content(owner,user,kind="memory")
-    legacy_content(stranger,kind="memory")
-    with connection(user["id"]) as db:
-        rows=memory_retrieval.memories(db,"",browse=True)
-        assert [row["id"] for row in rows] == [memory]
-    prefs=client.get("/api/memory/preferences").json()
-    client.put("/api/memory/preferences",json={**prefs,"enabled":False}).raise_for_status()
-    with connection(user["id"]) as db:
-        assert memory_retrieval.memories(db,"",browse=True)==[]
-        with pytest.raises(HTTPException):
-            context.sources(db,[str(memory)])
 
 
 def test_current_source_receipts_reject_revoked_ai_consent():
@@ -212,97 +181,10 @@ def test_memory_review_batch_preserves_other_content_on_read_only_target():
     assert result.status_code==200,result.text
 
 
-@pytest.mark.parametrize("share_after_proposal", [False, True])
-def test_shared_note_edit_needs_current_publication_preview(share_after_proposal):
-    from server.proposals import finish
-
-    client, user = account()
-    _, reader = account()
-    storage, note = legacy_content(user, None if share_after_proposal else reader)
-    with connection() as db:
-        db.execute("INSERT INTO knowledge_permissions(data_owner,collection,allowed,edit_notes,updated_by) VALUES(%s,'Work',true,true,%s)", (storage, user['id']))
-    with connection() as db:
-        db.execute("UPDATE documents SET note_path='Work/Shared.md' WHERE id=%s", (note,))
-    response = client.post('/api/tasks', json=dict(prompt='Private source for an edit', idempotency_key=str(uuid4())))
-    response.raise_for_status()
-    task_id = response.json()['id']
-    path = '/api/tasks/' + task_id + '/proposals'
-    body = dict(document_id=str(note), document_revision=1, title='Shared note', body='Private conversation content')
-    response = client.post(path, json=body)
-    response.raise_for_status()
-    proposal = response.json()
-    if share_after_proposal:
-        assert not proposal['before'].get('review', {}).get('audience_expanded')
-        with connection() as db:
-            db.execute("INSERT INTO project_collection_members VALUES((%s::lumen_data_owner).project_id,%s,'reader')", (storage, reader['id']))
-    else:
-        assert proposal['before']['review']['manual']
-        assert proposal['before']['review']['audience_expanded']
-    with connection() as db:
-        task = db.execute("UPDATE tasks SET state='completed' WHERE id=%s RETURNING *", (task_id,)).fetchone()
-    finish(task)
-    assert client.get('/api/documents/' + str(note)).json()['body'] == 'Bounded source text'
-    assert client.get(path).json()[0]['state'] == 'pending'
-    response = client.post('/api/proposals/' + proposal['id'] + '/approve')
-    if share_after_proposal:
-        assert response.status_code == 409, response.text
-        response = client.post(path, json=body)
-        response.raise_for_status()
-        assert response.json()['before']['review']['audience_expanded']
-        response = client.post('/api/proposals/' + response.json()['id'] + '/approve')
-    assert response.status_code == 200, response.text
-    assert response.json()['body'] == body['body']
 
 
-def test_automatic_learning_never_publishes_private_correction(monkeypatch):
-    from server.memory_learner import learn
-    from test_memory_learner import completed, submit
-
-    client, user = account()
-    _, reader = account()
-    _, memory = legacy_content(user, reader, kind='memory')
-    with connection() as db:
-        db.execute("UPDATE documents SET memory_meta='{\"automatic\":true}' WHERE id=%s", (memory,))
-    settings = client.get('/api/memory/preferences').json()
-    client.put('/api/memory/preferences', json=dict(settings, enabled=True, learn=True, automatic=True)).raise_for_status()
-    item = dict(path=str(memory), title='Shared preference', text='My private preference', evidence='private preference', kind='preference', scope='global', correction=True)
-    monkeypatch.setattr('server.engine.respond', lambda task, *args: submit(task, [item]))
-    task = completed(client, user, 'Remember my private preference')
-    learn(task)
-    assert client.get('/api/documents/' + str(memory)).json()['body'] == 'Bounded source text'
-    pending = client.get('/api/tasks/' + str(task['id']) + '/proposals').json()
-    assert len(pending) == 1 and pending[0]['state'] == 'pending'
-    assert pending[0]['before']['review']['audience_expanded']
-    assert client.get('/api/memory/learning-status').json()['state'] == 'completed'
 
 
-@pytest.mark.usefixtures("drive_tools")
-def test_shared_search_filters_private_candidates_before_pagination():
-    _, user = account()
-    _, reader = account()
-    shared, first = legacy_content(user, reader)
-    private, _ = legacy_content(user)
-    second, shared_task, shared_routine = uuid4(), uuid4(), uuid4()
-    shared_memory = uuid4()
-    with connection() as db:
-        db.execute("INSERT INTO documents(id,data_owner,author_id,kind,title,body,ai_override,confirmed) VALUES(%s,%s,%s,'note','Second','Bounded source text',true,true),(%s,%s,%s,'memory','Shared memory','Bounded source text',true,true)", (second, shared, user['id'], shared_memory, shared, user['id']))
-        db.execute("INSERT INTO documents(id,data_owner,author_id,kind,title,body,confirmed) VALUES(%s,%s,%s,'memory','Private memory','Bounded source text',true)", (uuid4(), private, user['id']))
-        for storage, count in ((shared, 1), (private, 55)):
-            for _ in range(count):
-                identity = shared_task if storage == shared else uuid4()
-                db.execute("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,idempotency_key,request_hash,conversation_id) VALUES(%s,%s,%s,'Candidate','Test',%s,'fixture',%s)", (identity, storage, user['id'], str(identity), identity))
-        for storage in (shared, private):
-            identity = shared_routine if storage == shared else uuid4()
-            db.execute("INSERT INTO routines(id,data_owner,name,kind,user_id,prompt,trigger,interval_minutes,cron,timezone) VALUES(%s,%s,'Candidate','assistant',%s,'','schedule',60,'0 9 * * *','Europe/Zurich')", (identity, storage, user['id']))
-    with connection(user['id']) as db:
-        first_page = memory_retrieval.notes(db, '', browse=True, limit=1, destination=shared)
-        second_page = memory_retrieval.notes(db, '', browse=True, limit=1, offset=1, destination=shared)
-        assert {row['id'] for row in first_page + second_page} == {first, second}
-        assert memory_retrieval.notes(db, '', browse=True, offset=2, destination=shared) == []
-        assert [row['id'] for row in memory_retrieval.memories(db, '', browse=True, destination=shared)] == [shared_memory]
-    task = task_for(user, shared)
-    assert [row['id'] for row in document_invoke(task, 'lumen_routines_list', {}, uuid4())] == [str(shared_routine)]
-    assert [row['id'] for row in assistant_tools.invoke(task, 'lumen_tasks_list', {}, uuid4()) if row['id'] != str(task['id'])] == [str(shared_task)]
 
 
 @pytest.mark.usefixtures("isolated_database", "drive_tools")

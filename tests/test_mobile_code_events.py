@@ -3,27 +3,13 @@ from uuid import uuid4
 
 import pytest
 
-from server.code_block_v3 import validate
 from database import connection
 from test_auth import account
-from test_code_block_v3 import node,plan
+from code_plans import node,plan
 from test_code_runtime_v3 import entry,start,advance
 from test_code_triggers_v3 import enable,tick
 
 
-def test_additive_trigger_shapes_and_explicit_recursive_selection():
-    identity=str(uuid4())
-    for source in (
-        dict(kind='message',trigger=dict(kind='message',account_id=identity,mailbox='INBOX',sender='',sample=dict(uid=1,validity='1'))),
-        dict(kind='calendar',trigger=dict(kind='calendar',account_id=identity,calendar='/private/',event='upcoming',minutes=30,sample=dict(uid='meeting',start='2026-10-24T09:00:00+00:00'))),
-        dict(kind='file',ref=dict(kind='note',id=identity,revision=1),trigger=dict(kind='note',event='created',project_id=identity)),
-        dict(kind='text',text='',trigger=dict(kind='service',service_id=identity,revision=1,event='ready',sample_id=identity)),
-        dict(kind='file',ref=dict(kind='file',id=identity,revision=1),trigger=dict(kind='folder',folder_id=identity,revision=1,event='created',recursive=True)),
-        dict(kind='project',project_id=identity,revision=1,trigger=dict(kind='project',event='task_status')),
-    ):
-        value=plan(source,node('notify'));assert validate(value)==value
-    bad=plan(dict(kind='message',trigger=dict(kind='message',account_id=identity,sender=42)),node('notify'))
-    with pytest.raises(ValueError):validate(bad)
 
 
 @pytest.mark.usefixtures('isolated_database')
@@ -155,11 +141,6 @@ def test_folder_explanation_observes_event_filter_and_is_honest_when_unknown(mon
     assert unknown['matched'] is None and unknown['requires_full_test']
 
 
-def test_capabilities_describe_real_connectors_and_optional_subfolders():
-    from server.code_blocks import capabilities
-    value=capabilities();text=str(value)
-    assert 'pasted data, not inbox/calendar connectors' not in text and 'No subfolders' not in text
-    assert 'recursive:true' in text and 'event-catalog/event-sources' in text
 
 
 @pytest.mark.usefixtures('isolated_database')

@@ -120,7 +120,7 @@ def test_native_code_decision_rechecks_original_sources(rust_server, attached):
     from test_desktop_code_delegation import environment
     from test_desktop_code_tools import tool
     from test_desktop_code_tool_runs import run, note
-    from server import assistant_tools
+    import tool_dispatch as assistant_tools
 
     owner, user, original, native, code, actor = environment(("code", "tasks", "memory", "notes"))
     source = note(owner)
@@ -241,7 +241,7 @@ def test_native_code_decision_preserves_read_conversation_provenance(rust_server
     from test_desktop_code_delegation import environment
     from test_desktop_code_tools import tool
     from test_desktop_code_tool_runs import run, note
-    from server import assistant_tools
+    import tool_dispatch as assistant_tools
     from psycopg.types.json import Jsonb
 
     owner, user, original, native, code, actor = environment(("code", "tasks", "memory", "notes"))
@@ -387,7 +387,7 @@ def test_native_code_approval_rechecks_real_remote_receipt(peer, rust_server, re
     from test_desktop_code_delegation import environment
     from test_desktop_code_tools import tool
     from test_desktop_code_tool_runs import run, note
-    from server.mcp_gateway import ticket
+    from service_keys import ticket
 
     owner, user, original, native, code, actor = environment(("code", "tasks", "memory", "notes", "services"))
     service = owner.post(

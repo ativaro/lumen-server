@@ -6,7 +6,7 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 import pytest
 
-from server.native_tool_host import start
+from native_tool_host import start
 
 TOKEN = "synthetic-tool-host-capability-0123456789"
 

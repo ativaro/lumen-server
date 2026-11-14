@@ -191,7 +191,7 @@ def test_system_snapshot_is_explicit_bounded_and_device_scoped(isolated_database
 
 
 import pytest
-from server import devices
+import paired_mcp as devices
 from test_desktop_compose_pause import wait_blocked
 from test_result_artifact_consumers import native_files as native_files, wait_expired
 from test_desktop_compose_artifact_reads import published as published

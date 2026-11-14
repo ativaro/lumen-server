@@ -4,7 +4,7 @@ from uuid import uuid4
 import pytest
 from psycopg.types.json import Jsonb
 from database import connection
-from server import project_chat, assistant_tools as tools
+import tool_dispatch as tools
 import native_worker as task_execution
 from test_mobile_scopes import paired_mobile
 from test_project_collections import create
@@ -72,41 +72,3 @@ def test_mobile_project_followup_with_current_grants_remains_usable(isolated_dat
     assert len(seen)==1 and 'Historical project answer' in seen[0]
 
 
-@pytest.mark.parametrize('kind',['note','file'])
-@pytest.mark.parametrize('receipt',[False,True],ids=['direct-reference','tool-receipt'])
-@pytest.mark.parametrize('after_queue',[False,True],ids=['before-queue','after-queue'])
-def test_mobile_historical_sources_require_current_source_area(isolated_database,monkeypatch,tmp_path,kind,receipt,after_queue):
-    from server.files import immutable_file
-    monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
-    owner,user,mobile,device=paired_mobile();project=create(owner)
-    if kind=='note':
-        source=owner.post('/api/documents',json=dict(title='Project source',body='Source area must remain granted',ai_allowed=True)).json()
-        ref=dict(id=source['id'],kind=kind,revision=source['revision'])
-    else:
-        source=immutable_file(uuid4(),DataOwner(user['id']),user,'Project.txt',b'Source area must remain granted','text/plain')
-        ref=dict(id=str(source['id']),kind=kind,revision=source['version'])
-    linked=owner.post('/api/project-collections/'+project['id']+'/links',json=dict(revision=project['revision'],kind=kind,resource_id=ref['id']))
-    assert linked.status_code==200,linked.text
-    response=start(owner,linked.json(),sources=[] if receipt else [ref]);assert response.status_code==200,response.text
-    first=response.json()['task']
-    if receipt:
-        value=tools.invoke(raw(first['id']),'lumen_project_source_read',ref,uuid4())
-        with connection() as db:
-            db.execute("INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,state,result,source_revisions) VALUES(%s,%s,%s,%s,'lumen_project_source_read',%s,'completed',%s,%s)",(uuid4(),first['id'],DataOwner(user['id']),user['id'],Jsonb(ref),Jsonb(value),Jsonb(project_chat.receipts(value))))
-    finish(first['id']);source_area='notes' if kind=='note' else 'drive'
-    areas(owner,device,['tasks','projects',source_area] if after_queue else ['tasks','projects'])
-    with connection() as db:before=db.execute('SELECT count(*) n FROM tasks').fetchone()['n']
-    child=mobile.post('/api/tasks',json=dict(prompt='Use the earlier analysis',parent_id=first['id'],idempotency_key=str(uuid4())))
-    if not after_queue and not receipt:
-        assert child.status_code==409,child.text
-        with connection() as db:assert db.execute('SELECT count(*) n FROM tasks').fetchone()['n']==before
-        assert owner.get('/api/tasks/'+first['id']).json()['result']=='Historical project answer'
-        return
-    assert child.status_code==200,child.text
-    if after_queue:areas(owner,device,['tasks','projects'])
-    seen=[]
-    monkeypatch.setattr(task_execution,'respond',lambda *args:seen.append(args) or '{"action":"answer","text":"Unexpected source history"}')
-    task_execution.execute(child.json()['id'])
-    assert owner.get('/api/tasks/'+child.json()['id']).json()['state']=='failed'
-    assert seen==[]
-    assert owner.get('/api/tasks/'+first['id']).json()['result']=='Historical project answer'

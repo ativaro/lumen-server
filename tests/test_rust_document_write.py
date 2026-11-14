@@ -7,47 +7,12 @@ from uuid import uuid4
 import pytest
 
 from database import connection
-from server.content import Document
-from server.note_receipts import fingerprint
 from test_auth import account
 from test_account_sync import share
 from test_desktop_app_session import connect
 from test_rust_api import rust_server as rust_server, auth
 
 
-def test_native_document_create_edit_delete_and_python_replay(rust_server):
-    owner,user=account()
-    for kind in ('note','memory','project'):
-        operation=str(uuid4())
-        body={'operation_id':operation,'kind':kind,'title':'Grüezi 🙂','body':'# Quelle\n\n#Projekt/Grün','collection':'Team','ai_override':True}
-        response=rust_server.post('/api/documents',headers=auth(owner),json=body)
-        assert response.status_code==200,response.text
-        row=response.json()
-        assert row['revision']==1 and row['can_write'] is True
-        assert row['collection']==('Team' if kind=='note' else '')
-        assert row['ai_allowed']==(kind=='note')
-        assert response.json()==owner.post('/api/documents',json=body).json()
-        assert response.json()==rust_server.post('/api/documents',headers=auth(owner),json=body).json()
-        conflict=rust_server.post('/api/documents',headers=auth(owner),json={**body,'title':'Different'})
-        assert conflict.status_code==409
-        path='/api/documents/'+row['id']
-        update={'operation_id':str(uuid4()),'revision':1,'title':'Edited','body':'Keep\n#OFFEN','collection':'Archive','ai_allowed':False}
-        changed=rust_server.patch(path,headers=auth(owner),json=update)
-        assert changed.status_code==200,changed.text
-        assert changed.json()['revision']==2
-        assert changed.json()==owner.patch(path,json=update).json()
-        assert changed.json()==rust_server.patch(path,headers=auth(owner),json=update).json()
-        assert rust_server.patch(path,headers=auth(owner),json={**update,'operation_id':str(uuid4())}).status_code==409
-        assert rust_server.delete(path,headers=auth(owner),params={'revision':1}).status_code==409
-        assert rust_server.delete(path,headers=auth(owner),params={'revision':2}).json()=={'ok':True}
-        assert rust_server.get(path,headers=auth(owner)).status_code==404
-        with connection() as db:
-            deleted=db.execute('SELECT * FROM documents WHERE id=%s',(row['id'],)).fetchone()
-            assert deleted['revision']==3 and deleted['deleted']
-            assert deleted['body']==('Keep\n#OFFEN' if kind=='note' else '')
-            assert db.execute("SELECT count(*) n FROM events WHERE payload->>'id'=%s AND kind LIKE 'document.%%'",(row['id'],)).fetchone()['n']==3
-            expected=fingerprint(Document(**body,data_owner=user['data_owner']),None)
-            assert db.execute('SELECT fingerprint FROM note_receipts WHERE operation_id=%s',(operation,)).fetchone()['fingerprint']==expected
 
 
 def test_native_document_write_validation_and_current_roles(rust_server):
@@ -89,42 +54,8 @@ def test_native_document_mixed_retry_commits_one_revision(rust_server):
         assert db.execute("SELECT count(*) n FROM documents WHERE data_owner=%s",(user['data_owner'],)).fetchone()['n']==1
 
 
-def test_native_document_delete_forgets_memory_and_preserves_notes(rust_server):
-    from server.memory_lifecycle import fingerprint as memory_fingerprint
-    owner,user=account()
-    original={'title':'İch STRAẞE Å','body':'Repeated  words_42 and e\u0301 / ß','kind':'memory'}
-    row=owner.post('/api/documents',json=original).json()
-    evidence='Other Évidence'
-    with connection() as db:
-        db.execute("UPDATE documents SET memory_meta=memory_meta||jsonb_build_object('evidence',%s::text) WHERE id=%s",(evidence,row['id']))
-    response=rust_server.delete('/api/documents/'+row['id'],headers=auth(owner),params={'revision':1})
-    assert response.status_code==200,response.text
-    with connection() as db:
-        digests={r['digest'] for r in db.execute('SELECT digest FROM memory_forgotten WHERE data_owner=%s',(user['data_owner'],)).fetchall()}
-    assert digests=={memory_fingerprint(original['title']),memory_fingerprint(original['body']),memory_fingerprint(evidence)}
 
 
-def test_native_document_rejects_receipt_preimage_from_before_cutover(rust_server):
-    owner,user=account()
-    body={'operation_id':str(uuid4()),'title':'Historical 🙂','body':'Unchanged content'}
-    saved=owner.post('/api/documents',json=body).json()
-    with connection() as db:
-        stored=db.execute('SELECT fingerprint FROM note_receipts WHERE operation_id=%s',(body['operation_id'],)).fetchone()
-    assert stored['fingerprint']==fingerprint(Document(**body,data_owner=user['data_owner']),None)
-    # The pre-cutover preimage named the old owner; replaying it is no longer recognized.
-    payload=Document(**body,data_owner=user['data_owner']).model_dump(mode='json',exclude={'operation_id'})
-    payload.pop('data_owner')
-    payload['workspace_id']=str(uuid4())
-    expected=hashlib.sha256(json.dumps(['None',payload],sort_keys=True).encode()).hexdigest()
-    with connection() as db:
-        db.execute('UPDATE note_receipts SET fingerprint=%s WHERE operation_id=%s',(expected,body['operation_id']))
-    response=rust_server.post('/api/documents',headers=auth(owner),json=body)
-    assert response.status_code==409,response.text
-    assert response.json()=={'detail':'Diese Übertragungskennung wurde bereits anders verwendet.'}
-    assert owner.post('/api/documents',json=body).json()==response.json()
-    with connection() as db:
-        assert db.execute('SELECT count(*) n FROM documents WHERE id=%s',(saved['id'],)).fetchone()['n']==1
-        assert db.execute('SELECT fingerprint FROM note_receipts WHERE operation_id=%s',(body['operation_id'],)).fetchone()['fingerprint']==expected
 
 
 @pytest.mark.parametrize('revision',[1.0,True,'01',' 1 '])

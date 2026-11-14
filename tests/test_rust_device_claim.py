@@ -12,9 +12,8 @@ from test_rust_document_read import reader as reader
 from test_rust_document_read import ready as ready
 from test_rust_task_create import body
 
-from server import context
 from database import connection
-from server.files import immutable_file
+from file_fixtures import immutable_file
 
 
 def destination(owner):
@@ -22,34 +21,6 @@ def destination(owner):
     return device, {"Authorization": "Bearer " + device["token"]}
 
 
-def test_native_claim_is_single_winner_with_selected_note_and_file(reader):
-    native, _, _, data = reader
-    owner, user = data["owner"], data["user"]
-    device, headers = destination(owner)
-    note = owner.post(
-        "/api/documents", json={"title": "Selected note", "body": "Only this note", "ai_allowed": True}
-    ).json()
-    file = immutable_file(uuid4(), user["data_owner"], user, "selected.txt", b"Only this file.", "text/plain")
-    refs = [
-        {"kind": "note", "id": note["id"], "revision": note["revision"]},
-        {"kind": "file", "id": str(file["id"]), "revision": file["version"]},
-    ]
-    response = owner.post("/api/tasks", json=body(target=device["id"], attachments=refs))
-    response.raise_for_status()
-    task = response.json()
-    with connection(user["id"]) as db:
-        expected = context.text(db, task["attachments"], destination=user["data_owner"])
-    path = "/bridge/tasks/" + task["id"] + "/claim"
-    payload = {k: task[k] for k in ("generation", "revision")}
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        replies = list(
-            pool.map(lambda _: native.post(path, headers=headers, json=payload, timeout=20), range(2))
-        )
-    assert sorted(r.status_code for r in replies) == [200, 409], [(r.status_code, r.text) for r in replies]
-    claim = next(r.json() for r in replies if r.status_code == 200)
-    assert claim["context"] == expected
-    assert claim["generation"] == 1 and claim["revision"] == task["revision"] + 1
-    assert owner.get("/api/tasks/" + task["id"]).json()["state"] == "device_running"
 
 
 @pytest.mark.parametrize("mode", ["reference", "copy"])

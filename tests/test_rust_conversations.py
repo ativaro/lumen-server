@@ -265,7 +265,7 @@ def test_native_inbox_app_keeps_private_context_out_of_public_response(rust_serv
 
 
 def test_native_mobile_keeps_changed_source_conflict(rust_server):
-    from server.files import immutable_file
+    from file_fixtures import immutable_file
     from database import DataOwner
     from test_mobile_scopes import paired_mobile
 

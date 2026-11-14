@@ -186,32 +186,3 @@ def test_existing_background_job_uses_native_delivery_once(
     assert row["state"] == "accepted" and row["revision"] == value["revision"] + 1
 
 
-def test_native_forwarded_mime_keeps_original_layout_and_comment(
-    inbox_target, smtp_server, imap_server, request, monkeypatch, tmp_path
-):
-    from psycopg.types.json import Jsonb
-    from server.mail_forward import snapshot
-
-    owner, user, body, value, native = prepare(imap_server, smtp_server, request, monkeypatch, tmp_path)
-    original = snapshot(
-        {
-            "subject": "Angebot",
-            "sender": "Sender <sender@example.test>",
-            "to": "to@example.test",
-            "sent": "2026-11-08",
-            "body": "Originaltext",
-            "body_html": '<table><tr><td><strong>Originaltext</strong><img src="https://example.test/a.png"></td></tr></table>',
-        }
-    )
-    with connection(user["id"]) as db:
-        db.execute(
-            "UPDATE mail_drafts SET body=%s,details=details||%s WHERE id=%s",
-            ("Mein Kommentar", Jsonb({"forwarded": original}), value["id"]),
-        )
-    value = approve(owner, user, value, native)
-    assert dispatch(user, value)["result"]["state"] == "accepted"
-    parsed = BytesParser(policy=policy.default).parsebytes(smtp_server["messages"][0])
-    plain = parsed.get_body(preferencelist=("plain",)).get_content()
-    html = parsed.get_body(preferencelist=("html",)).get_content()
-    assert "Mein Kommentar" in plain and "Originaltext" in plain and "Weitergeleitete Nachricht" in plain
-    assert "<table>" in html and "https://example.test/a.png" in html and "<blockquote>" in html

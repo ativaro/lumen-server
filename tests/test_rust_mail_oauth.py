@@ -38,7 +38,7 @@ def test_original_oauth_envelope_and_target_binding(provider, monkeypatch, tmp_p
             assert secret not in output
         assert result.returncode == 0, output
         assert '1 passed' in output and '0 ignored' in output
-        from server.inbox_oauth import decrypt
+        from service_keys import oauth_decrypt as decrypt
         with connection() as db:
             cipher = db.execute('SELECT config_cipher FROM inbox_oauth_tokens WHERE account_id=%s', (account_id,)).fetchone()['config_cipher']
         assert 'native-refreshed' not in cipher and 'native-rotated' not in cipher

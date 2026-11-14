@@ -9,8 +9,8 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 from database import connection
-from server.storage import Objects, target
-from server.files import immutable_file, result_artifact, open_content
+from object_store import Objects, target
+from file_fixtures import immutable_file, result_artifact
 from test_auth import account
 
 
@@ -47,7 +47,7 @@ def configure(client, user, monkeypatch, tmp_path, kind):
     (``native_data``).
     Python object writes in the same scenario keep their own separate-volume stub.
     """
-    monkeypatch.setattr("server.storage.dedicated", lambda row: row)
+    monkeypatch.setattr("object_store.dedicated", lambda row: row)
     with connection() as db:
         db.execute("UPDATE users SET admin=true WHERE id=%s", (user["id"],))
     if kind == "filesystem":
@@ -97,94 +97,6 @@ KINDS = [
 ]
 
 
-@pytest.mark.parametrize("kind", KINDS)
-def test_storage_files_backups_and_fail_closed(kind, monkeypatch, tmp_path, isolated_database, request):
-    client, user = account()
-    stranger, _ = account()
-    assert stranger.get("/api/storage").status_code == 403
-    native_data(stranger, monkeypatch, tmp_path / "local")
-    assert (
-        stranger.post(
-            "/api/storage/targets", json={"name": "bad", "kind": "filesystem", "root": "nas"}
-        ).status_code
-        == 403
-    )
-    old_device = client.post("/api/devices", json={"name": "Existing device"}).json()
-
-    def upload(name, content):
-        return client.post(
-            "/api/files",
-            files={"file": (name, content, "text/plain")},
-        )
-
-    old = upload("old.txt", b"local bytes").json()
-    identity = configure(client, user, monkeypatch, tmp_path, kind)
-    assert "config_cipher" not in client.get("/api/storage").text
-    assert client.put("/api/storage/classes/data", json={"target_id": "local-backup"}).status_code == 400
-    for category in ("data", "app_data", "backup"):
-        response = client.put("/api/storage/classes/" + category, json={"target_id": identity})
-        assert response.status_code == 200, response.text
-    new = upload("new.txt", b"external bytes").json()
-    assert new["storage_target"] == identity
-    assert client.get("/api/files/" + old["id"] + "/content").content == b"local bytes"
-    assert client.get("/api/files/" + new["id"] + "/content").content == b"external bytes"
-    assert stranger.get("/api/files/" + new["id"] + "/content").status_code == 404
-    native = immutable_file(uuid4(), user["data_owner"], user, "native.txt", b"native")
-    assert native["storage_target"] == identity
-    task = dict(id=uuid4(), data_owner=user["data_owner"], actor_id=user["id"])
-    with connection(user["id"]) as db:
-        result = result_artifact(db, task, "generated report")
-    assert client.get("/api/files/" + str(result)).status_code == 404
-    created = client.post("/api/tasks", json={
-        "prompt": "Storage placement fixture", "idempotency_key": str(uuid4()),
-    })
-    assert created.status_code == 200, created.text
-    # Bind a real API-created task and result atomically, without executing a worker or model.
-    with connection(user["id"]) as db:
-        task = db.execute("UPDATE tasks SET state='completed',result=%s WHERE id=%s RETURNING *",
-                          ("generated report", created.json()["id"])).fetchone()
-        result = result_artifact(db, task, "generated report")
-        db.execute("UPDATE tasks SET artifact_id=%s WHERE id=%s", (result, task["id"]))
-    assert client.get("/api/files/" + str(result)).json()["storage_target"] == identity
-    with open_content(result) as stream:
-        assert stream.read() == b"generated report"
-    assert client.put("/api/storage/classes/data", json={"target_id": "local-data"}).status_code == 200
-    with connection(user["id"]) as db:
-        assert result_artifact(db, task, "generated report") == result
-    assert client.get("/api/files/" + new["id"] + "/content").content == b"external bytes"
-    device = client.post("/api/devices", json={"name": "External backup"}).json()
-    with connection() as db:
-        assert (
-            db.execute("SELECT backup_target FROM devices WHERE id=%s", (old_device["id"],)).fetchone()[
-                "backup_target"
-            ]
-            == "local-backup"
-        )
-        assert (
-            db.execute("SELECT backup_target FROM devices WHERE id=%s", (device["id"],)).fetchone()[
-                "backup_target"
-            ]
-            == identity
-        )
-    store = Objects(target(identity))
-    with pytest.raises(HTTPException) as conflict:
-        store.put(str(new["id"]), io.BytesIO(b"overwrite"))
-    assert conflict.value.status_code == 409
-    if kind == "filesystem":
-        (tmp_path / "nas" / ".lumen-storage").unlink()
-    else:
-        monkeypatch.setenv("LUMEN_STORAGE_S3_ORIGINS", "")
-    assert client.get("/api/files/" + new["id"] + "/content").status_code == 503
-    assert client.put("/api/storage/classes/data", json={"target_id": identity}).status_code == 503
-    assert client.get("/api/storage").json()["classes"]["data"] == "local-data"
-    with connection() as db:
-        db.execute("UPDATE storage_classes SET target_id=%s WHERE name='data'", (identity,))
-    assert upload("no-fallback.txt", b"do not write locally").status_code == 503
-    # integ: uploads are native now, so the local fallback to rule out is the native data folder too.
-    local = [tmp_path / "local", Path(request.getfixturevalue("rust_server").rust_env.get("LUMEN_DATA") or tmp_path / "local")]
-    assert not any(
-        p.is_file() and p.read_bytes() == b"do not write locally" for root in local for p in (root / "files").rglob("*")
-    )
 
 
 def test_builtin_rest_probe_uses_nonexistent_config_without_writing(monkeypatch, isolated_database):

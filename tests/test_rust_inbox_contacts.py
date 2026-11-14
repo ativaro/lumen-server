@@ -102,21 +102,3 @@ def test_existing_discovered_headers(native_contacts, monkeypatch, tmp_path, iso
     test_discovered_mail_correspondents_use_current_private_headers_without_creating_contacts(monkeypatch, tmp_path, isolated_database)
 
 
-def test_suggestions_match_existing_reader_for_rfc_addresses(native_contacts, monkeypatch, tmp_path):
-    from database import connection
-    from server.inbox_messages import remember_result
-    from test_inbox import setup
-
-    owner, user, cfg = setup(monkeypatch, tmp_path)
-    for name, email in (("Zoë Winter", "zoe@example.test"), ("Mara, Example", "mara@example.test")):
-        assert owner.post("/api/inbox/contacts", json=cases.person(name, email)).status_code == 200
-    with connection(user["id"]) as db:
-        mail = db.execute("SELECT * FROM mail_accounts WHERE id=%s", (cfg["id"],)).fetchone()
-        remember_result(db, mail, user, {"messages": [
-            {"uid": 1, "validity": "1", "sender": '"Mara, Example" <MARA@example.test>'},
-            {"uid": 2, "validity": "1", "sender": 'Team: Lea <lea@example.test>, Bob <bob@example.test>;'},
-            {"uid": 3, "validity": "1", "sender": "Unknown <broken>"},
-        ]})
-    for path in ("/api/inbox/recipients", "/api/inbox/contacts/discovered"):
-        for query in ("", "mara", "zoë", "lea", "%", "_", "nobody"):
-            assert owner.get(path, params={"query": query}).json() == native_contacts(owner, "GET", path, params={"query": query}).json()

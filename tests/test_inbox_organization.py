@@ -51,61 +51,6 @@ def test_preferences_do_not_enable_background_actions_implicitly():
     )
 
 
-def test_mail_reference_survives_refresh_and_remains_private(monkeypatch, tmp_path):
-    from server import mail_transport
-
-    monkeypatch.setenv("LUMEN_SERVICE_KEY_FILE", str(tmp_path / "service-key"))
-    owner, user = account()
-    other, _ = account()
-    with connection() as db:
-        db.execute("UPDATE users SET admin=true WHERE id=%s", (user["id"],))
-    targets = []
-    for protocol, port in (("imap", 993), ("smtp", 465)):
-        target = allowed_target(dict(host=uuid4().hex + ".invalid", port=port, protocol=protocol, tls="ssl"),
-        )
-        assert target.status_code == 200, target.text
-        targets.append(target.json()["id"])
-    config = dict(
-        id=str(uuid4()),
-        title="Private test",
-        address="alex@example.invalid",
-        username="alex",
-        password="test-password",
-        store_credentials=True,
-        imap_target=targets[0],
-        smtp_target=targets[1],
-    )
-    assert owner.post("/api/inbox/accounts", json=config).status_code == 200
-    item = dict(
-        uid=1,
-        validity="10",
-        folder="INBOX",
-        subject="Angebot",
-        sender="Mara",
-        sent="",
-        to="Alex",
-        body="Privat",
-    )
-
-    def transport(*args, **kwargs):
-        return dict(messages=[dict(item)], validity="10", before=None)
-
-    monkeypatch.setattr(mail_transport, "inbox", transport)
-    result = owner.get("/api/inbox/accounts/" + config["id"] + "/messages").json()["messages"][0]
-    ref = result["reference_id"]
-    assert (
-        owner.patch(
-            "/api/inbox/messages/" + ref, json=dict(revision=result["reference_revision"], favorite=True)
-        ).status_code
-        == 200
-    )
-    refreshed = owner.get("/api/inbox/accounts/" + config["id"] + "/messages").json()["messages"][0]
-    assert refreshed["reference_id"] == ref and refreshed["favorite"] is True
-    assert owner.get("/api/inbox/organized?view=favorites").json()["items"][0]["reference_id"] == ref
-    assert other.get("/api/inbox/organized?view=favorites").json()["items"] == []
-    assert other.patch("/api/inbox/messages/" + ref, json=dict(revision=1, favorite=False)).status_code == 404
-    assert other.get("/api/inbox/messages/" + ref).status_code == 404
-    assert owner.patch("/api/inbox/messages/" + ref, json=dict(revision=1, favorite=False)).status_code == 409
 
 
 def test_templates_are_private_revisioned_bounded_and_do_not_enable_ai():

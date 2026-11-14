@@ -26,7 +26,7 @@ def binary():
 
 
 def environment(extra=None):
-    from server.desktop_app_session import origin
+    from database import origin
     from native_tool import database_url
 
     value = {**os.environ, **(extra or {})}
@@ -197,7 +197,7 @@ def tool(task, name, arguments):
     """One task-bound tool call through its durable receipt. A refusal raises, as a direct call did."""
     from uuid import uuid4
     from fastapi import HTTPException
-    from server import assistant_tools
+    import tool_dispatch as assistant_tools
 
     result = assistant_tools.execute(task, name, arguments, uuid4(), lambda: None)
     if isinstance(result, dict) and isinstance(result.get("error"), str) and set(result) <= {"error", "uncertain", "inputSchema", "error_code"}:

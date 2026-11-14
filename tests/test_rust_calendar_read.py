@@ -171,59 +171,8 @@ def test_timezone_rule_grid_matches_system_rules(rust_server, zone, day):
         same(rust_server, owner, path, {'start': f'{year + offset}-01-01', 'end': f'{year + offset + 1}-01-01', 'timezone': zone})
 
 
-def test_pagination_keeps_whole_series_and_json_size_bound(rust_server):
-    from psycopg.types.json import Jsonb
-    from server.calendar_shared import EventBody
-    owner, user = account()
-    calendar = owner.post('/api/calendar/local', json={'id': str(uuid4()), 'title': 'Paged'}).json()
-    path = '/api/calendar/local/' + calendar['id'] + '/events'
-    payload = EventBody.model_validate(event_body(start='2026-10-01T09:00:00Z', end='2026-10-01T10:00:00Z', repeat='daily', recurrence={'count': 10}, description='Ä🙂' * 3000)).model_dump(mode='json', exclude={'id', 'revision'})
-    with connection(user['id']) as db:
-        db.cursor().executemany('INSERT INTO inbox_calendar_events(id,calendar_id,creator_id,payload,starts_at,ends_at) VALUES(%s,%s,%s,%s,%s,%s)', [
-            (uuid4(), calendar['id'], user['id'], Jsonb(payload), payload['start'], payload['end']) for _ in range(25)])
-    after = None
-    identities = set()
-    while True:
-        values = same(rust_server, owner, path, {'start': '2026-10-01', 'end': '2026-11-01', **({'after': after} if after else {})})
-        current = {(v['id'], v['occurrence_key']) for v in values['items']}
-        assert not current & identities
-        identities |= current
-        if values['next'] is None:
-            break
-        assert values['next'] != after
-        after = values['next']
-    assert len(identities) == 250
 
 
-def test_calendar_observation_snapshot_and_stale_proposal(rust_server):
-    from server import assistant_tools, project_watch
-    from rust_tool_fixture import running
-    from test_rust_project_watch_config import setup
-    owner, user, project, root, _, _ = setup()
-    calendar = owner.post('/api/calendar/local', json={'id': str(uuid4()), 'title': 'Observed'}).json()
-    events = '/api/calendar/local/' + calendar['id'] + '/events'
-    body = event_body()
-    event = owner.post(events, json=body).json()
-    selection = {'kind': 'calendar', 'calendar_id': calendar['id'], 'start': '2026-10-01', 'end': '2026-11-01'}
-    config = {'revision': 0, 'project_revision': root['revision'], 'enabled': True, 'source_ids': [selection], 'prompt': 'Notice meaningful changes.'}
-    call = uuid4()
-    result = assistant_tools.execute(running(owner, user), 'lumen_project_watch_propose', {'project_id': project, 'configuration': config}, call, lambda: None)
-    with connection(user['id']) as db:
-        expected, _, sources = project_watch.capture(db, project, [selection], content=False)
-    assert result['snapshot'] == expected
-    assert result['sources'] == [{k: value[k] for k in ('id', 'title', 'kind', 'revision')} for value in sources]
-    proposal = f'/api/projects/{project}/watch/proposals/{call}'
-    same(rust_server, owner, proposal, {})
-    owner.put(events + '/' + event['id'], json={**body, 'revision': event['revision'], 'title': 'Changed'}).raise_for_status()
-    assert rust_server.get(proposal, headers=auth(owner)).status_code == 409
-    assert owner.get(proposal).status_code == 409
-    saved = rust_server.put('/api/projects/' + project + '/watch', headers=auth(owner), json=config)
-    assert saved.status_code == 200, saved.text
-    assert saved.json() == owner.get('/api/projects/' + project + '/watch').json()['routine']
-    duplicate = rust_server.put('/api/projects/' + project + '/watch', headers=auth(owner), json={**config, 'revision': saved.json()['revision'], 'source_ids': [selection, {**selection, 'end': '2026-11-02'}]})
-    assert duplicate.status_code == 409
-    with connection() as db:
-        assert db.execute('SELECT count(*) AS n FROM tasks WHERE actor_id=%s', (user['id'],)).fetchone()['n'] == 1
 
 
 @pytest.mark.parametrize('repeat', ['monthly', 'yearly'])

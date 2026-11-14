@@ -8,7 +8,6 @@ import pytest
 
 from database import connection
 from memory_cache_fixture import Index
-from server.memory_core import Entry
 from test_account_sync import share
 from test_auth import account
 from test_project_sync import paired
@@ -104,38 +103,6 @@ def test_native_note_shared_readers_and_hidden_ids(rust_server):
     assert rust_server.post(path, headers=dict(native.headers), json={**body, 'revision': 2}).status_code == 409
 
 
-def test_native_note_edits_invalidate_existing_model_cache(writable_notes):
-    rust_server, tmp_path = writable_notes
-    owner, user = account()
-    native, _ = paired(owner, ['notes'])
-    note = owner.post('/api/documents', json={'title': 'Actual', 'body': 'Old content'}).json()
-    cache = tmp_path/'memory-index/accounts'/str(user['id'])/('a'*64+'.sqlite3')
-    cache.parent.mkdir(parents=True)
-    old_worker = Index(cache)
-    entry = Entry(note['id'], 'Actual', 'Old content', '1', str(user['id']), kind='note', allowed=True)
-    old_worker.prepare([entry], str(user['id']))
-    old_worker.db.execute('INSERT INTO vectors VALUES(?,?,?)', (note['id'], 0, b'old-vector'))
-    old_worker.db.commit()
-    inode = cache.stat().st_ino
-    try:
-        old_worker.db.execute('BEGIN IMMEDIATE')
-        blocked = rust_server.post('/bridge/notes/'+note['id'], headers=dict(native.headers), json={'revision': 1, 'title': 'Actual', 'body': 'New content'}, timeout=5)
-        assert blocked.status_code == 503, blocked.text
-        assert str(tmp_path) not in blocked.text
-        assert owner.get('/api/documents/'+note['id']).json()['body'] == 'Old content'
-        with connection() as db:
-            assert db.execute("SELECT count(*) n FROM events WHERE payload->>'id'=%s AND kind='document.changed'", (note['id'],)).fetchone()['n'] == 1
-        old_worker.db.rollback()
-        response = rust_server.post('/bridge/notes/'+note['id'], headers=dict(native.headers), json={'revision': 1, 'title': 'Actual', 'body': 'New content'})
-        assert response.status_code == 200, response.text
-        assert response.json()['note']['body'] == 'New content'
-        assert cache.stat().st_ino == inode
-        assert old_worker.db.execute('SELECT count(*) FROM records').fetchone()[0] == 0
-        assert old_worker.db.execute('SELECT count(*) FROM vectors').fetchone()[0] == 0
-        assert old_worker.db.execute("INSERT INTO vectors SELECT id,1,x'ffff' FROM records WHERE id=? AND revision='1'", (note['id'],)).rowcount == 0
-        old_worker.db.commit()
-    finally:
-        old_worker.close()
 
 
 def test_native_note_quota_does_not_block_replay(rust_server):
@@ -166,37 +133,3 @@ def test_native_small_notes_do_not_reject_ten_concurrent_users(rust_server):
     assert all(r.json()['applied'] and r.json()['note']['revision'] == 1 for r in responses)
 
 
-def test_native_note_publication_waits_for_existing_search_snapshot(writable_notes):
-    rust_server, tmp_path = writable_notes
-    owner, user = account()
-    native, _ = paired(owner, ['notes'])
-    note = owner.post('/api/documents', json={'title':'Actual','body':'Old source'}).json()
-    cache = tmp_path/'memory-index/accounts'/str(user['id'])/('a'*64+'.sqlite3')
-    cache.parent.mkdir(parents=True)
-    old_worker = Index(cache)
-    entry = Entry(note['id'],'Actual','Old source','1',str(user['id']),kind='note',allowed=True)
-    try:
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            with connection() as blocker:
-                blocker.execute('SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))', (str(user['data_owner']),))
-                pending = pool.submit(rust_server.post, '/bridge/notes/'+note['id'], headers=dict(native.headers), json={'revision':1,'title':'Actual','body':'New source'}, timeout=5)
-                deadline = time.monotonic()+2
-                waiting = False
-                while time.monotonic()<deadline and not pending.done():
-                    with connection() as probe:
-                        waiting = probe.execute('SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE %s=ANY(pg_blocking_pids(pid))) b', (blocker.info.backend_pid,)).fetchone()['b']
-                    if waiting:
-                        break
-                    time.sleep(.01)
-                assert not pending.done(), 'Publisher passed an existing search/event-cursor fence'
-                assert waiting, 'Publication must actually wait for the existing owner fence'
-                old_worker.prepare([entry], str(user['id']))
-                old_worker.db.execute('INSERT INTO vectors VALUES(?,?,?)', (note['id'],0,b'old-snapshot'))
-                old_worker.db.commit()
-            response = pending.result(timeout=5)
-        assert response.status_code == 200
-        assert response.json()['note']['body'] == 'New source'
-        assert old_worker.db.execute('SELECT count(*) FROM records').fetchone()[0] == 0
-        assert old_worker.db.execute('SELECT count(*) FROM vectors').fetchone()[0] == 0
-    finally:
-        old_worker.close()

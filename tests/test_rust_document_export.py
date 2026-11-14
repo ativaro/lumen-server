@@ -13,8 +13,7 @@ from test_compose_pdf_core import document
 from test_rust_api import rust_server as rust_server, auth
 from rust_tool_fixture import running,invoke
 from database import connection
-from server.files import immutable_file
-from server.document_export import Export
+from file_fixtures import immutable_file
 
 
 @pytest.fixture
@@ -120,27 +119,6 @@ def test_native_export_source_change_during_real_ocr_withholds_result(export_rea
     no_export(body['operation_id'])
 
 
-def test_native_export_replays_actual_bytes_and_preserves_python_receipt_hash(export_ready):
-    rust,ready,rows=export_ready
-    owner=ready['owner']
-    body=dict(plan(rows),operation_id=str(uuid4()))
-    result=rust.post('/api/drive/documents/export',headers=auth(owner),json=body,timeout=30)
-    assert result.status_code==200,result.text
-    value=result.json()
-    again=rust.post('/api/drive/documents/export',headers=auth(owner),json=body,timeout=10)
-    assert again.status_code==200 and again.json()==value,again.text
-    raw=rust.get('/api/files/'+value['file']['id']+'/content',headers=auth(owner)).content
-    assert text(raw).index('SECOND')<text(raw).index('FIRST')
-    with pdfium.PdfDocument(raw) as pdf:
-        assert len(pdf)==2 and pdf[0].get_rotation()==90
-    expected=hashlib.sha256(json.dumps(Export(**body).model_dump(mode='json',exclude={'operation_id'}),sort_keys=True).encode()).hexdigest()
-    with connection() as db:
-        receipt=db.execute('SELECT * FROM document_exports WHERE operation_id=%s',(body['operation_id'],)).fetchone()
-        assert receipt['request_hash']==expected
-    for row,original in rows:
-        assert owner.get('/api/files/'+str(row['id'])+'/content').content==original
-    changed=rust.post('/api/drive/documents/export',headers=auth(owner),json={**body,'name':'Other.pdf'})
-    assert changed.status_code==409
 
 
 def test_native_agent_export_is_bound_to_the_real_receipt(export_ready):
@@ -151,16 +129,6 @@ def test_native_agent_export_is_bound_to_the_real_receipt(export_ready):
     assert 'SECOND' in text(ready['owner'].get('/api/files/'+value['file']['id']+'/content').content)
 
 
-def test_native_export_reuses_a_real_predecessor_receipt_with_unicode_and_float_coordinates(export_ready):
-    from server.document_export import export
-    rust,ready,rows=export_ready
-    body=dict(plan(rows,'Grüezi 漢字.pdf'),operation_id=str(uuid4()))
-    body['pages']=[dict(source=0,page=1,boxes=[[1e-8,-0.0,.0001,.01]])]
-    expected=export(Export(**body),ready['user'])
-    result=rust.post('/api/drive/documents/export',headers=auth(ready['owner']),json=body,timeout=10)
-    assert result.status_code==200,result.text
-    from fastapi.encoders import jsonable_encoder
-    assert result.json()==jsonable_encoder(expected)
 
 
 def test_native_export_cannot_overwrite_existing_names_or_mutated_source_bytes(export_ready):

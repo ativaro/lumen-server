@@ -6,27 +6,13 @@ from uuid import uuid4
 
 import pytest
 
-from server import context
 from database import connection
-from server.files import immutable_file
+from file_fixtures import immutable_file
 from test_rust_api import auth, rust_server as rust_server
 from test_rust_document_read import reader as reader, ready as ready, environment as environment
 from test_rust_task_create import body
 
 
-@pytest.mark.parametrize("mode", ["reference", "copy"])
-def test_native_file_context_matches_current_source_contract(reader, mode):
-    native,_,_,data=reader
-    owner,user=data["owner"],data["user"]
-    file=immutable_file(uuid4(),user["data_owner"],user,"context.txt",b"Verified original bytes.","text/plain")
-    ref={"id":str(file["id"]),"kind":"file","revision":file["version"],"mode":mode}
-    with connection(user["id"]) as db:
-        expected=context.prepare(db,[context.ContextRef(**ref)],destination=user["data_owner"])
-    response=native.post("/api/tasks",headers=auth(owner),json=body(attachments=[ref]),timeout=20)
-    assert response.status_code==200,response.text
-    assert response.json()["attachments"]==expected
-    again=native.post("/api/tasks",headers=auth(owner),json=body(attachments=[ref]),timeout=20)
-    assert again.status_code==200 and again.json()["attachments"]==expected
 
 
 def test_native_unknown_file_copy_is_explicitly_metadata_only(reader):
@@ -90,24 +76,6 @@ def test_native_personal_context_can_use_explicit_file_share(reader):
     assert response.json()["attachments"][0]["title"]=="Shared source.txt"
 
 
-def test_native_pdf_copy_and_encrypted_error_use_common_reader(reader):
-    from test_resource_text import pdf
-    native,_,_,data=reader
-    owner,user=data["owner"],data["user"]
-    for locked in (False,True):
-        raw=pdf(password="test-only") if locked else pdf()
-        file=immutable_file(uuid4(),user["data_owner"],user,"Locked.pdf" if locked else "Source.pdf",raw,"application/pdf")
-        ref={"id":str(file["id"]),"kind":"file","revision":file["version"],"mode":"copy"}
-        response=native.post("/api/tasks",headers=auth(owner),json=body(attachments=[ref]),timeout=25)
-        if locked:
-            assert response.status_code==422,response.text
-            assert response.headers["x-lumen-document-error"]=="password_required"
-            assert "test-only" not in response.text
-        else:
-            with connection(user["id"]) as db:
-                expected=context.prepare(db,[context.ContextRef(**ref)],destination=user["data_owner"])
-            assert response.status_code==200,response.text
-            assert response.json()["attachments"]==expected
 
 
 def test_native_copy_retry_retains_original_snapshot_after_source_removal(reader):

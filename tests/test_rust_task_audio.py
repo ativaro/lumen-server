@@ -3,11 +3,13 @@ from uuid import uuid4
 
 import pytest
 
-from server import jobs, speech, voice
+import task_oracle as jobs
+import media_models as speech
+import media_models as voice
 from database import DataOwner
 from database import connection
-from server.speech_model import MODEL_SIZE
-from server.voice_model import MODELS
+from media_models import MODEL_SIZE
+from media_models import MODELS
 from test_auth import account
 from test_rust_api import auth, rust_server as rust_server
 from test_rust_task_create import body

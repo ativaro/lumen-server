@@ -6,7 +6,6 @@ from test_inbox_tasks import inbox_target as inbox_target
 from test_inbox import setup
 from test_auth import account
 from test_desktop_inbox import connect
-from server import inbox_messages
 from database import connection
 
 
@@ -26,28 +25,6 @@ def drive_file(owner, user, target, name='Offerte.pdf', data=b'%PDF-1.4\nPrivate
     return response.json()
 
 
-def test_recipient_suggestions_merge_contacts_and_senders_privately(inbox_target,monkeypatch,tmp_path):
-    owner,user,cfg=setup(monkeypatch,tmp_path)
-    contact=dict(id=str(uuid4()),name='Lea Muster',email='lea@example.test',favorite=True)
-    assert owner.post('/api/inbox/contacts',json=contact).status_code==200
-    with connection(user['id']) as db:
-        mail=db.execute('SELECT * FROM mail_accounts WHERE id=%s',(cfg['id'],)).fetchone()
-        inbox_messages.remember_result(db,mail,user,{'messages':[
-            dict(uid=1,validity='1',sender='Lea S. <LEA@example.test>'),
-            dict(uid=2,validity='1',sender='Bruno Baum <bruno@example.test>'),
-            dict(uid=3,validity='1',sender='Unknown <broken>'),
-            dict(uid=4,validity='1',sender=cfg['address'])]})
-    result=owner.get('/api/inbox/recipients?query=Lea').json()
-    assert result==[dict(name='Lea Muster',email='lea@example.test',source='contact')]
-    assert owner.get('/api/inbox/recipients?query=Bruno').json()==[dict(name='Bruno Baum',email='bruno@example.test',source='mail')]
-    assert owner.get('/api/inbox/recipients',params={'query':'%'}).json()==[]
-    foreign,_=account()
-    assert foreign.get('/api/inbox/recipients?query=Lea').json()==[]
-    assert all(set(r)=={'name','email','source'} for r in owner.get('/api/inbox/recipients').json())
-    with connection(user['id']) as db:
-        db.execute('UPDATE mail_accounts SET revoked=true WHERE id=%s',(cfg['id'],))
-    assert owner.get('/api/inbox/recipients?query=Bruno').json()==[]
-    assert owner.get('/api/inbox/recipients?query=Lea').json()==result
 
 
 def test_drive_browse_and_private_attachment_preserve_bytes_origin_and_original(inbox_target,monkeypatch,tmp_path):

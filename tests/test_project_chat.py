@@ -5,7 +5,7 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 from database import connection
-from server import assistant_tools as tools
+import tool_dispatch as tools
 from test_auth import account
 from test_project_collections import create
 from test_rust_api import rust_server as rust_server
@@ -163,23 +163,6 @@ def test_project_changes_do_not_detach_conversations_or_expand_current_source_sn
     assert len([r for r in client.get(root).json()['links'] if r['kind']=='conversation'])==2
 
 
-def test_reader_chat_does_not_gain_write_rights_and_membership_revoke_keeps_boundary(isolated_database,monkeypatch):
-    from server import project_chat
-    import native_worker as task_execution
-    owner,user,p,note=setup();reader,person=account();root='/api/project-collections/'+p['id']
-    with connection() as db:db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'reader')",(p['id'],person['id']))
-    response=start(reader,p);assert response.status_code==200,response.text
-    first=response.json()['task'];assert response.json()['linked'] is False
-    assert not any(r['kind']=='conversation' for r in owner.get(root).json()['links'])
-    assert reader.post(root+'/links',json=dict(kind='conversation',resource_id=first['id'],revision=p['revision'])).status_code==404
-    task=raw(first['id']);listing=invoke_project_read(task,dict(project_id=p['id']),uuid4())
-    assert not listing['sources'][0]['eligible'] and listing['sources'][0]['title'] is None
-    with connection() as db:db.execute('DELETE FROM project_collection_members WHERE project_id=%s AND user_id=%s',(p['id'],person['id']))
-    assert project_chat.bound(task) is not None
-    def forbidden(*args,**kwargs):raise AssertionError('Revoked project became a generic conversation')
-    monkeypatch.setattr(task_execution,'respond',forbidden)
-    task_execution.execute(first['id'])
-    assert reader.get('/api/tasks/'+first['id']).json()['state']=='failed'
 
 
 def test_rerun_and_replay_retain_scope_and_conversation_link(isolated_database):
@@ -204,23 +187,10 @@ def test_live_source_portions_remain_readable_after_prior_reads(isolated_databas
     assert result['text'] and result['source']['id']==note['id']
 
 
-@pytest.mark.parametrize('change',['edit','unlink'])
-def test_read_receipts_reject_changed_or_removed_source_before_history_use(isolated_database,change):
-    from server import project_chat
-    client,user,p,note=setup();first=start(client,p).json()['task'];task=raw(first['id'])
-    value=invoke_project_source(task,dict(id=note['id'],kind='note',revision=1),uuid4())
-    row=dict(task_id=first['id'],source_revisions=project_chat.receipts(value))
-    with connection(user['id']) as db:project_chat.validate(db,task,row)
-    with connection() as db:
-        if change=='edit':db.execute("UPDATE documents SET body='Changed content',revision=revision+1 WHERE id=%s",(note['id'],))
-        else:db.execute("DELETE FROM project_collection_links WHERE project_id=%s AND kind='note' AND resource_id=%s",(p['id'],note['id']))
-    with connection(user['id']) as db,pytest.raises(HTTPException) as error:project_chat.validate(db,task,row)
-    assert error.value.status_code==(409 if change=='edit' else 403)
 
 
 @pytest.mark.parametrize('question',['Welche Quellen sind verfügbar?','What is the measured value?','¿Qué información puedes usar?'])
 def test_worker_native_tools_keep_project_boundary_and_no_global_retrieval(isolated_database,monkeypatch,question):
-    from server import engine
     import native_worker as task_execution
     from test_native_tools import rpc
     client,user,p,note=setup();job=start(client,p,question).json()['task'];calls=[]

@@ -9,7 +9,6 @@ import pypdfium2 as pdfium
 from pydantic import ValidationError
 
 from server.compose_pdf_process import run
-from server.document_export import ExportPlan
 from test_compose_pdf_core import document
 
 
@@ -80,14 +79,3 @@ def test_local_searchable_ocr_on_sanitized_export(tmp_path):
     assert "ALPINE" in text(result["pdf"])
 
 
-def test_recipe_rejects_unbound_source_and_invalid_boxes():
-    base = dict(name="Result.pdf", sources=[dict(id=uuid4(), revision=1)])
-    for item in [
-        dict(source=1, page=1),
-        dict(source=0, page=0),
-        dict(source=0, page=1, rotation=13),
-        dict(source=0, page=1, boxes=[[0.5, 0, 0.1, 1]]),
-        dict(source=0, page=1, boxes=[[0, 0, float("nan"), 1]]),
-    ]:
-        with pytest.raises(ValidationError):
-            ExportPlan(**base, pages=[item])

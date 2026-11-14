@@ -123,25 +123,6 @@ def test_upload_retry_after_new_mobile_login_is_same_file(mobile_storage):
     assert retry.json()['id'] == first.json()['id']
 
 
-def test_mobile_ai_catalogue_and_expired_session_fail_closed():
-    import pytest
-    from fastapi import HTTPException
-    from server import assistant_tools, mobile_devices
-    owner, user, mobile, identity = paired_mobile()
-    path = '/api/devices/'+identity+'/data-access'
-    owner.put(path,json={'areas':['notes','tasks'], 'revision':owner.get(path).json()['revision']})
-    task = dict(actor_id=user['id'], data_owner=DataOwner(user['id']),tool_device_id=identity)
-    names = {tool['name'] for tool in assistant_tools.catalogue(task)}
-    assert 'lumen_notes_read' in names and 'lumen_weather_forecast' in names
-    assert not names & {'lumen_memory_read','lumen_vault_entries','lumen_files_search','lumen_devices_list','lumen_projects_list'}
-    with connection() as db:
-        db.execute("UPDATE sessions SET expires=now()-interval '1 minute' WHERE device_id=%s", (identity,))
-    with pytest.raises(RuntimeError):
-        mobile_devices.task_scope(task)
-    with pytest.raises(HTTPException):
-        with connection(user['id']) as db:
-            mobile_devices.lock(db, dict(id=user['id'],device_id=identity,device_kind='mobile'), 'notes')
-    assert next(d for d in owner.get('/api/devices').json() if d['id']==identity)['revoked']
 
 
 def test_drive_does_not_leak_photo_area_or_foreign_account(mobile_storage):
@@ -190,28 +171,3 @@ def test_legacy_qr_session_migration_preserves_identity_and_expires_safely():
     assert owner.get('/api/devices').status_code == 403
 
 
-def test_mobile_learning_respects_memory_grant_and_live_withdrawal(monkeypatch):
-    from server.memory_learner import learn
-    from test_memory_learner import completed, submit
-    owner, user, mobile, identity = paired_mobile()
-    prefs = owner.get('/api/memory/preferences').json()
-    owner.put('/api/memory/preferences',json=dict(prefs,enabled=True,learn=True))
-    calls=[]
-    def respond(task,context,check):
-        check();calls.append(True)
-        return submit(task,[])
-    monkeypatch.setattr('server.engine.respond',respond)
-    task=completed(mobile,user,'A synthetic observation')
-    learn(task)
-    assert len(calls)==1
-    path='/api/devices/'+identity+'/data-access'
-    def withdraw(task,context,check):
-        owner.put(path,json={'areas':['tasks','notes'],'revision':owner.get(path).json()['revision']})
-        check()
-    monkeypatch.setattr('server.engine.respond',withdraw)
-    task=completed(mobile,user,'Synthetic withdrawal')
-    learn(task)
-    with connection() as db:
-        assert db.execute('SELECT memory_learning FROM tasks WHERE id=%s',(task['id'],)).fetchone()['memory_learning']=='failed'
-    learn(completed(mobile,user,'No memory grant'))
-    assert len(calls)==1

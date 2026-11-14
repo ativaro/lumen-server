@@ -4,7 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 from gateway_app import app
 from database import connection
-from server.storage import Objects, target
+from object_store import Objects, target
 from native_worker import collect_deleted
 from test_auth import account
 from test_backup_recovery import paired

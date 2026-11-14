@@ -93,7 +93,7 @@ def test_native_migration_matches_the_python_schema_and_refuses_older_installati
 
 
 def test_native_start_writes_the_python_runtime_capability(tmp_path, monkeypatch):
-    from server import code_runtime_auth
+    import code_runtime_auth
     monkeypatch.delenv("LUMEN_CODE_RUNTIME_TOKEN", raising=False)
     monkeypatch.delenv("LUMEN_CODE_RUNTIME_TOKEN_FILE", raising=False)
     monkeypatch.setenv("LUMEN_SECRET_KEY", "synthetic-migrate-secret")

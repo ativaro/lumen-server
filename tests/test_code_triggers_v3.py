@@ -2,7 +2,7 @@ from datetime import datetime,timedelta,timezone
 from uuid import uuid4
 import pytest
 from test_auth import account
-from test_code_block_v3 import node,plan
+from code_plans import node,plan
 from test_code_runtime_v3 import entry,start,advance
 from database import connection
 from database import DataOwner
@@ -252,33 +252,6 @@ def test_collection_metadata_distinguishes_active_trigger_from_completed_test():
     assert client.get('/api/code-library/'+scheduled['id']).json()['block_trigger_enabled'] is False
 
 
-@pytest.mark.parametrize('scheduled',[True,False])
-def test_worker_completion_without_project_event_changes_snapshot_and_fences_effect(monkeypatch,scheduled,drive_tools):
-    import json
-    from test_projects import collection,create,save
-    from server.code_block_sources import project_event
-    from native_worker import execute
-    client,user=account();project=collection(client);parent=create(client,project['id'],project['id'],'Goal');analysis=create(client,project['id'],parent['id'],'Analyze','analysis')
-    response=save(client,project['id'],analysis,goal='Describe the provided project basis');assert response.status_code==200,response.text;analysis=response.json()
-    response=client.post('/api/projects/'+project['id']+'/items/'+analysis['id']+'/runs',json={'revision':analysis['revision'],'request_id':str(uuid4())});assert response.status_code==200,response.text;task=response.json()
-    current=client.get('/api/project-collections/'+project['id']).json()['project'];source=dict(kind='project',project_id=project['id'],revision=current['revision'])
-    if scheduled:source['trigger']={'kind':'project'}
-    item=entry(client,plan(source,node('save_note','Project status body')))
-    if scheduled:test_saved(client,item);assert enable(client,item).status_code==200
-    else:url,run,_=start(client,item);run=advance(client,url,run)
-    with connection(user['id']) as db:before=project_event(db,project['id'])
-    respond=lambda task,*args,**kwargs:json.dumps({'action':'answer','text':'Completed project result'}) if task.get('_service_schema') else 'Completed project result'
-    monkeypatch.setattr('native_worker.respond',respond)
-    monkeypatch.setattr('server.engine.respond',respond)
-    execute(task['id']);assert client.get('/api/tasks/'+task['id']).json()['state']=='completed'
-    with connection(user['id']) as db:assert project_event(db,project['id'])==before
-    if scheduled:
-        now=datetime.now(timezone.utc);due(item,now);tick(now);tick(now+timedelta(seconds=1))
-        live=next(row for row in client.get('/api/code-library/'+item['id']+'/block-runs').json() if not row['testing'])
-        assert live['state']=='completed' and live['value']['context']['project_status']=='completed'
-    else:
-        run=advance(client,url,run);assert run['state']=='failed'
-        with connection(user['id']) as db:assert not db.execute("SELECT 1 FROM documents WHERE title='Project status body'").fetchone()
 
 
 def test_own_project_task_updates_only_its_expected_metadata_and_never_self_triggers():

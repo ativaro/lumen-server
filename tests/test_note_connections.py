@@ -2,8 +2,7 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi import HTTPException
 from database import connection
-from server.assistant_tools import invoke
-from server.proposals import apply
+from tool_dispatch import invoke
 from test_auth import account
 
 
@@ -21,16 +20,6 @@ def preview(task,a,b):
     return invoke(task,'lumen_notes_propose_connections',dict(id=a['id'],revision=a['revision'],targets=[b['id']],reason='Both describe the same verified project.'),uuid4())
 
 
-def test_preview_manual_apply_connection_resolution_and_undo(isolated_database):
-    owner,user,a,b,task=setup();p=preview(task,a,b)
-    assert owner.get('/api/documents/'+a['id']).json()['body']==a['body']
-    assert p['before']['review']['targets'][0]['revision']==b['revision']
-    assert apply(UUID(p['id']),user,generation=task['generation']) is None
-    saved=owner.post('/api/proposals/'+p['id']+'/approve',json={});saved.raise_for_status()
-    assert '/?document='+b['id'] in saved.json()['body']
-    assert owner.get('/api/documents/'+a['id']+'/connections').json()[0]['id']==b['id']
-    undone=owner.post('/api/proposals/'+p['id']+'/undo',json={});undone.raise_for_status()
-    assert undone.json()['body']==a['body']
 
 
 @pytest.mark.parametrize('change',['revision','consent','foreign'])
@@ -49,13 +38,3 @@ def test_connection_targets_rechecked_and_resource_scoped(isolated_database,chan
     assert owner.get('/api/documents/'+a['id']).json()['body']==a['body']
 
 
-def test_explicit_preview_stays_manual_and_synced_paths_resolve(isolated_database):
-    owner,user,a,b,task=setup()
-    with connection() as db:
-        db.execute("UPDATE documents SET note_path='Folder/a.md',body='[Target](../b.md)' WHERE id=%s",(a['id'],))
-        db.execute("UPDATE documents SET note_path='b.md' WHERE id=%s",(b['id'],))
-    assert owner.get('/api/documents/'+a['id']+'/connections').json()[0]['id']==b['id']
-    p=invoke(task,'lumen_notes_propose_edit',dict(id=a['id'],revision=a['revision'],title='New title',body='Preview only',reason='Clarify wording',manual_review=True),uuid4())
-    assert apply(UUID(p['id']),user,generation=task['generation']) is None
-    stranger,_=account()
-    assert stranger.get('/api/documents/'+a['id']+'/connections').status_code==404

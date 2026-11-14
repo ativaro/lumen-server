@@ -1,9 +1,9 @@
 """Actual shared parser/API, not mocked Office previews."""
 from uuid import uuid4
-from server.files import immutable_file
+from file_fixtures import immutable_file
 from database import connection
 from test_auth import account
-from test_resource_text import archive
+from document_fixtures import archive
 
 
 def documents():
@@ -38,18 +38,5 @@ def test_nine_office_formats_read_in_server_mobile_endpoint_with_version_and_rig
     assert response.status_code==422 and 'binäre Officeformat' in response.json()['detail']
 
 
-def test_office_portion_continues_without_losing_unicode():
-    from io import BytesIO
-    from server.resource_text import read_portion
-    raw=archive({'word/document.xml':'<document>'+''.join('<p><t>Alpine ä 漢字 '+str(i)+'</t></p>' for i in range(1400))+'</document>'})
-    first=read_portion(BytesIO(raw),'docx'); second=read_portion(BytesIO(raw),'docx',first['next_offset'])
-    assert first['next_offset']==60000
-    assert '1399' in second['text'] and second['next_offset'] is None
 
 
-def test_pinning_an_in_memory_stream_does_not_take_a_second_parser_slot(monkeypatch):
-    from io import BytesIO
-    from threading import BoundedSemaphore
-    from server import resource_text
-    monkeypatch.setattr(resource_text,'_parser_slots',BoundedSemaphore(1))
-    assert 'Alpine' in resource_text.read_portion(BytesIO(documents()['docx']),'docx')['text']

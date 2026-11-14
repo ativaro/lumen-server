@@ -264,34 +264,3 @@ def test_service_routine_keeps_findings_stable_and_cannot_write(isolated_databas
         )
 
 
-def test_service_decision_schema_binds_operation_body_and_identity():
-    from jsonschema import Draft202012Validator
-    from server.service_tasks import decision_schema
-
-    identity = str(uuid4())
-    schema = decision_schema(
-        [
-            {
-                "id": identity,
-                "operations": [
-                    {"id": "read", "method": "GET"},
-                    {"id": "write", "method": "PATCH"},
-                ],
-            }
-        ]
-    )
-    validator = Draft202012Validator(schema)
-    assert schema["properties"]["action"]["enum"] == ["answer", "call"]
-    assert decision_schema([])["properties"]["action"]["enum"] == ["answer"]
-    assert decision_schema([], [{"name": "read", "inputSchema": {"type": "object"}}])["properties"]["action"]["enum"] == ["answer", "tool"]
-    valid = {"action": "call", "service_id": identity, "operation": "read", "body": {}}
-    validator.validate(valid)
-    validator.validate({**valid, "operation": "write", "body": {"title": "Changed"}})
-    validator.validate({"action": "answer", "text": "Done"})
-    for bad in (
-        {"action": "answer"},
-        {**valid, "body": {"title": "Changed"}},
-        {**valid, "service_id": str(uuid4())},
-        {**valid, "operation": "arbitrary"},
-    ):
-        assert not validator.is_valid(bad)

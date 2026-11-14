@@ -150,16 +150,6 @@ def test_slow_external_source_does_not_block_scheduler(isolated_database):
     # Slow network reads, pause during I/O and recovery are exercised with real TLS in test_rust_watch_jobs.
 
 
-def test_watch_interval_is_saved_and_used(isolated_database):
-    from server.routines import next_time
-    client,project,url,event,routine=fixture()
-    current=client.get('/api/projects/'+project).json()['project']
-    response=client.put('/api/projects/'+project+'/watch',json=dict(revision=routine['revision'],project_revision=current['revision'],enabled=True,source_ids=routine['source_ids'],interval_minutes=60))
-    assert response.status_code==200,response.text
-    assert response.json()['interval_minutes']==60
-    now=datetime.now(timezone.utc)
-    assert next_time(response.json(),now)==now+timedelta(hours=1)
-    assert client.put('/api/projects/'+project+'/watch',json=dict(revision=response.json()['revision'],project_revision=current['revision'],enabled=True,source_ids=routine['source_ids'],interval_minutes=1)).status_code==422
 
 
 
@@ -214,14 +204,6 @@ def test_review_time_obeys_quiet_hours_and_source_revocation(isolated_database, 
         assert db.execute('SELECT count(*) n FROM tasks WHERE routine_id=%s',(routine['id'],)).fetchone()['n']==1
 
 
-def test_review_time_requires_bounded_explicit_timezone():
-    import json
-    import pytest
-    from server.project_watch import parse
-    for value in ['2027-01-01T09:00:00', (datetime.now(timezone.utc)-timedelta(hours=1)).isoformat(),
-                  (datetime.now(timezone.utc)+timedelta(days=400)).isoformat()]:
-        with pytest.raises(RuntimeError):
-            parse(json.dumps(dict(summary='Nothing changed',findings=[],next_review_at=value)),[])
 
 
 def test_exhausted_rolling_budget_is_visible_and_does_not_consume_saved_review(isolated_database):

@@ -3,7 +3,7 @@ from database import DataOwner
 from uuid import uuid4
 
 from database import connection
-from server.files import immutable_file
+from file_fixtures import immutable_file
 from test_project_collections import account,create
 from test_project_sync import paired
 

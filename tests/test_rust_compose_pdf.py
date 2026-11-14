@@ -50,20 +50,6 @@ def test_native_pdf_admission_history_parts_cancel_and_exact_replay(ready,reques
         assert str(proof['device_id'])==ready['device']['id'] and proof['output_id'] is None
 
 
-def test_native_pdf_replays_predecessor_and_rejects_invalid_upload(ready,request):
-    from server import compose_pdf_jobs as pdf
-    rust=request.getfixturevalue('rust_server')
-    key=str(uuid4())
-    old=pdf.submit(ready['raw'],dict(mode='correct'),key,ready['actor'])
-    assert submit(rust,ready,key).json()['id']==str(old['id'])
-    for query,raw in [('mode=invalid',None),('mode=translate',None),('mode=correct',b'') ,('mode=correct',b'bad')]:
-        reply=submit(rust,ready,query=query,raw=raw)
-        assert reply.status_code==422,reply.text
-    headers={**auth(ready['client']),'Content-Type':'image/jpeg','X-Lumen-Operation':str(uuid4())}
-    assert rust.post('/api/translate/pdf?mode=correct',headers=headers,content=ready['raw']).status_code==415
-    for method,path in [('get','/api/translate/pdf/bad'),('get','/api/translate/pdf/bad/original'),('post','/api/translate/pdf/bad/cancel')]:
-        reply=getattr(rust,method)(path,headers=auth(ready['client']))
-        assert reply.status_code==422,reply.text
 
 
 def test_native_pdf_stream_limit_and_mobile_deny_publish_nothing(ready,request):

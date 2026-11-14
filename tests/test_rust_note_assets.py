@@ -54,7 +54,7 @@ def test_native_assets_keep_existing_ids_and_note_scope(notes_assets):
     native, _ = paired(member, ['notes'])
     raw = b'Existing bytes with a retained identity'
     checksum = hashlib.sha256(raw).hexdigest()
-    from server.files import immutable_file
+    from file_fixtures import immutable_file
     identity = uuid4()
     immutable_file(identity, shared, person, 'Notizanhang-'+checksum, raw, purpose='note_asset')
     path = '/bridge/notes/assets/'+checksum

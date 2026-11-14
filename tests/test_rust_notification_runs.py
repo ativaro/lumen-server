@@ -5,14 +5,14 @@ from uuid import uuid4
 import pytest
 from psycopg.types.json import Jsonb
 
-from server import notifications
+import notification_fixtures as notifications
 from database import connection
 from test_auth import account
 from test_code_blocks import make
 from test_desktop_code_tool_runs import note
 from test_rust_api import auth, rust_server as rust_server
 from test_code_runtime_v3 import entry
-from test_code_block_v3 import node, plan
+from code_plans import node, plan
 from test_rust_code_events import event_account as event_account
 
 pytestmark = pytest.mark.usefixtures("isolated_database")

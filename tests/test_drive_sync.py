@@ -126,7 +126,7 @@ def test_drive_folders_inventory_replay_and_conflicts(isolated_database, monkeyp
 
 def test_inventory_exceeds_legacy_limit_and_catches_concurrent_insert(isolated_database):
     from database import connection
-    from server.content import event
+    from file_fixtures import event
 
     owner, user = account()
     client, _ = paired(owner, ["drive"])

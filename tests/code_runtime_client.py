@@ -1,6 +1,6 @@
 """Only trusted API/worker callers receive the private runtime capability."""
 import os
-from .code_runtime_auth import token as runtime_token
+from code_runtime_auth import token as runtime_token
 from contextlib import contextmanager
 from urllib.parse import quote
 import httpx
@@ -25,7 +25,7 @@ def request(owner, identity, method, path, value=None):
         with client() as http:
             headers = {}
             if path not in ('create','cancel-git','execution','execution-check'):
-                from .db import connection
+                from database import connection
                 with connection(owner) as db:
                     project = db.execute('SELECT head FROM code_native_projects WHERE entry_id=%s', (identity,)).fetchone()
                 if not project:

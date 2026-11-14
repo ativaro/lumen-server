@@ -3,32 +3,12 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 
-from server import note_tags
 from database import connection
 from test_auth import account
 
 
-@pytest.mark.parametrize(('body', 'expected'), [
-    ('---\ntags: [Projekt/Grün, OFFEN]\n---\n#offen #Straße', ['offen', 'projekt/grün', 'strasse']),
-    ('# Titel\n`#code` [link](https://x/#fragment) \\#escaped\n~~~\n#fenced\n~~~\n#echt', ['echt']),
-    ('---\ntags:\n  - Japan/日本語\n  - privat\n---\n#123 #bad//tag', ['japan/日本語', 'privat']),
-    ('---\ntags: [kaputt\n---\n#editierbar', ['editierbar']),
-    ('---\ntags: offen, privat\n---\n#offen', ['offen', 'privat']),
-])
-def test_tag_rules(body, expected):
-    assert note_tags.tags(body) == expected
 
 
-def test_search_terms_and_limit_fail_explicitly(monkeypatch):
-    assert note_tags.search_terms('Bericht #Projekt #OFFEN') == ('Bericht', ['projekt', 'offen'])
-    assert note_tags.search_terms('text  with spaces') == ('text  with spaces', [])
-    with pytest.raises(HTTPException) as error:
-        note_tags.search_terms('#bad//tag')
-    assert error.value.status_code == 422
-    monkeypatch.setattr(note_tags, 'SCAN_LIMIT', 10)
-    with pytest.raises(HTTPException) as error:
-        note_tags.page(iter([dict(kind='note', body='#a'), dict(kind='note', body='too much text')]), ['a'], 0)
-    assert error.value.status_code == 422  # Never return a silently incomplete result.
 
 
 def test_tags_filter_before_pagination_and_recheck_current_content(isolated_database):

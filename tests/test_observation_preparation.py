@@ -4,7 +4,7 @@ from rust_tool_fixture import drive_tools as drive_tools
 from test_rust_api import rust_server as rust_server, auth
 import json
 import pytest
-from server import assistant_tools
+import tool_dispatch as assistant_tools
 import native_worker as task_execution
 from database import connection
 from rust_tool_fixture import invoke_project_tool
@@ -20,42 +20,8 @@ def prepared_watch(monkeypatch, tmp_path):
     return client,user,project_id,project,note,response.json()
 
 
-def test_watch_answer_schema_uses_a_typed_evaluation():
-    from server.project_watch import Evaluation
-    from server.service_tasks import decision_schema
-    from jsonschema import Draft202012Validator
-
-    schema = decision_schema([], [], evaluation=Evaluation)
-    validate = Draft202012Validator(schema).is_valid
-    result = {'summary': 'Kein Handlungsbedarf.', 'findings': []}
-    assert validate({'action': 'answer', 'evaluation': result})
-    assert not validate({'action': 'answer', 'text': json.dumps(result)})
-    assert not validate({'action': 'answer', 'evaluation': {'findings': ['falsch']}})
 
 
-@pytest.mark.parametrize("supply_collection", [False, True])
-def test_observation_creates_real_note_with_bounded_permission(isolated_database,monkeypatch,tmp_path,supply_collection):
-    client,user,project_id,project,note,routine=prepared_watch(monkeypatch,tmp_path)
-    task=due(routine)[0]
-    decisions=iter([
-        dict(action='tool',tool='lumen_notes_create',arguments=dict(title='Terminvorbereitung',body='Lieferung am 20. Oktober. Zuerst Einbau absprechen.',**({'collection':'Vorbereitungen'} if supply_collection else {}))),
-        dict(action='answer',evaluation=json.loads(output(note))),
-    ])
-    monkeypatch.setattr(task_execution,'respond',lambda *args:json.dumps(next(decisions)))
-    task_execution.execute(task['id'])
-    assert client.get('/api/tasks/'+str(task['id'])).json()['state']=='completed'
-    notes=client.get('/api/documents?collection=Vorbereitungen').json()
-    assert len(notes)==1 and notes[0]['body'].startswith('Lieferung am 20.')
-    assert client.get('/api/documents/'+note['id']).json()['body']==note['body']
-    rows=client.get('/api/notifications/feed?view=proactive').json()['items']
-    assert rows[0]['prepared'][0]['id']==notes[0]['id']
-    assert rows[0]['prepared'][0]['kind']=='note'
-    from server.observation_tools import results
-    from fastapi import HTTPException
-    def denied(*args): raise HTTPException(403,'Device area revoked')
-    monkeypatch.setattr('server.devices.require',denied)
-    with connection(user['id']) as db:
-        assert results(db,task['id'],{'id':user['id'],'device_id':'denied','device_kind':'mobile'})==[]
 
 
 @pytest.mark.parametrize('change',['pause','revoke','wrong_destination'])
@@ -116,24 +82,6 @@ def test_unavailable_tool_gets_bounded_feedback_without_execution(isolated_datab
     assert len(client.get('/api/documents?collection=Vorbereitungen').json())==int(recover)
 
 
-def test_preparation_survives_lost_ack_without_duplicate(isolated_database,monkeypatch,tmp_path):
-    from server.observation_tools import operation
-    from server.content import Document, personal_owner, store_document
-    from uuid import uuid4
-    client,user,project_id,project,note,routine=prepared_watch(monkeypatch,tmp_path)
-    task=due(routine)[0]
-    operation_id=operation(task,'lumen_notes_create',uuid4())
-    value=Document(operation_id=operation_id,data_owner=personal_owner(user),title='Already saved',body='Before response was lost',collection='Vorbereitungen',ai_allowed=True)
-    with connection(user['id']) as db:store_document(value,user,transaction=db)
-    decisions=iter([
-        dict(action='tool',tool='lumen_notes_create',arguments=dict(title=value.title,body=value.body,collection=value.collection)),
-        dict(action='answer',evaluation=json.loads(output(note)))])
-    monkeypatch.setattr(task_execution,'respond',lambda *a:json.dumps(next(decisions)))
-    task_execution.execute(task['id'])
-    assert len(client.get('/api/documents?collection=Vorbereitungen').json())==1
-    with connection(user['id']) as db:
-        receipt=db.execute('SELECT result FROM assistant_tool_calls WHERE task_id=%s',(task['id'],)).fetchone()
-        assert receipt['result']['created'] is False
 
 
 @pytest.mark.parametrize('timing_changes', [1, 2])

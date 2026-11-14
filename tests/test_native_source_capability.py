@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from gateway_app import app
 from database import connection
 from database import DataOwner
-from server.files import immutable_file
+from file_fixtures import immutable_file
 from test_auth import account
 
 PATH = '/bridge/context/capability'

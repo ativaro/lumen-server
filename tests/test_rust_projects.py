@@ -88,7 +88,7 @@ def test_project_create_replay_collision_and_validation(rust_server):
 
 
 def test_project_sources_are_batched_metadata_and_keep_independent_access(rust_server, monkeypatch, tmp_path):
-    from server.files import immutable_file
+    from file_fixtures import immutable_file
     from test_account_sync import share
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     owner, user = account()
@@ -169,7 +169,7 @@ def test_project_source_kinds_and_device_caps(rust_server):
 
 def test_project_mobile_sources_follow_photos_and_drive_grants(rust_server, monkeypatch, tmp_path):
     from test_mobile_scopes import paired_mobile
-    from server.files import immutable_file
+    from file_fixtures import immutable_file
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     owner, user, mobile, device = paired_mobile()
     project = owner.post('/api/project-collections', json={'id':str(uuid4()),'title':'Mobile sources'}).json()
@@ -216,7 +216,7 @@ def test_project_create_competing_first_requests_stress(rust_server):
 
 
 def test_project_link_cas_does_not_copy_or_grant_sources(rust_server, monkeypatch, tmp_path):
-    from server.files import immutable_file
+    from file_fixtures import immutable_file
     monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
     owner, user = account()
     reader, person = account()
@@ -384,7 +384,7 @@ def test_project_resource_picker_keeps_literal_search_and_grants(rust_server):
 
 
 def test_project_question_source_picker_folders_and_ai_permission(rust_server,monkeypatch,tmp_path):
-    from server.files import immutable_file
+    from file_fixtures import immutable_file
     monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
     owner,user=account()
     reader,person=account()

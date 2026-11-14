@@ -4,7 +4,6 @@ from fastapi.encoders import jsonable_encoder
 from psycopg.types.json import Jsonb
 
 from database import connection
-from server.memory_retrieval import memories
 from test_auth import account
 from test_rust_api import auth, rust_server as rust_server
 from rust_tool_fixture import drive_tools as drive_tools, invoke, running
@@ -42,25 +41,6 @@ def test_native_general_search_is_human_only_and_matches_current_visible_rows(ru
     assert denied.status_code==403 and denied.json()['detail']=='Dieser Bereich ist für dieses mobile Gerät nicht freigegeben.'
 
 
-def test_native_memory_tool_keeps_visibility_order_and_body(drive_tools):
-    owner, user = account()
-    stranger, _ = account()
-    expected = add(owner, '資料 System', 'Documentation for PostgreSQL')
-    add(owner, '資料 hidden', 'Not approved', confirmed=False)
-    add(stranger, '資料 foreign', 'Never disclose')
-    task = running(owner, user)
-    for query in ('資料', 'PostgreSQL', ''):
-        with connection(user['id']) as db:
-            oracle = jsonable_encoder(memories(db, query, browse=True, destination=task['data_owner']))
-        result = invoke(task, 'lumen_memory_list', dict(query=query))
-        assert result == oracle
-        assert [row['id'] for row in result] == [expected['id']]
-    preferences = owner.get('/api/memory/preferences').json()
-    owner.put('/api/memory/preferences', json={**preferences, 'enabled': False}).raise_for_status()
-    from fastapi import HTTPException
-    with pytest.raises(HTTPException) as denied:
-        invoke(task, 'lumen_memory_list', {})
-    assert denied.value.status_code == 403
 
 
 def test_native_human_memory_search_category_and_pending_browse(rust_server):

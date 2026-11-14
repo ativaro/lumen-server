@@ -1,4 +1,8 @@
-"""Pinned storage placement. External locations are deployment-allowlisted; never fall back."""
+"""Test-side object storage: the targets, catalogue rows and LUMOBJ01 objects the native writer uses.
+
+An independent implementation of the on-disk format, so tests can seed objects and check what the
+backend wrote; it never serves data. Moved from the retired server/storage.py.
+"""
 
 import errno
 import hashlib
@@ -16,8 +20,8 @@ from uuid import uuid4
 from psycopg import sql
 from psycopg.pq import TransactionStatus
 from fastapi import HTTPException
-from .db import connection
-from .engine import cipher
+from database import connection
+from service_keys import cipher
 
 def prepare_clients():
     """Pay SDK/model initialization before readiness, without reading user objects."""
@@ -126,7 +130,7 @@ class RawObjects:
         return key if self.row["kind"] == "local" else hashlib.sha256(key.encode()).hexdigest()
 
     def s3(self):
-        from .storage_clients import client
+        from object_clients import client
 
         if self.config["endpoint"] not in origins():
             raise HTTPException(503, "S3-Adresse ist nicht mehr freigegeben.")
@@ -136,7 +140,7 @@ class RawObjects:
         with storage_errors():
             name = self.key(key)
             if self.row["kind"] == "s3":
-                from .storage_crypto import S3Stream
+                from object_crypto import S3Stream
                 from botocore.exceptions import ClientError
 
                 client = self.s3()
@@ -185,7 +189,7 @@ class RawObjects:
 
                 with closing(self.s3()) as client:
                     try:
-                        from .storage_multipart import put
+                        from object_multipart import put
                         put(client, self.config["bucket"], name, source)
                         return
                     except ClientError as error:
@@ -310,7 +314,7 @@ class Objects(RawObjects):
         self._headers.update((item['key'], item['header']) for item in items)
 
     def open(self, key, *, max_bytes=None):
-        from .storage_crypto import ObjectStream, encoded_size
+        from object_crypto import ObjectStream, encoded_size
 
         missing = object()
         header = getattr(self, '_headers', {}).pop(key, missing)
@@ -334,7 +338,7 @@ class Objects(RawObjects):
         return (self.row["id"] + "/" + key).encode()
 
     def put(self, key, source, *, encrypt=False):
-        from .storage_crypto import header, encoded_size, ObjectStream
+        from object_crypto import header, encoded_size, ObjectStream
 
         source.seek(0, 2)
         size = source.tell()

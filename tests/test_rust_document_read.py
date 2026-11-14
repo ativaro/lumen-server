@@ -13,7 +13,7 @@ from database import connection
 from test_auth import account
 from test_project_sync import paired
 from test_reader_office import documents
-from test_resource_text import pdf
+from document_fixtures import pdf
 from test_rust_api import rust_server as rust_server, auth
 from test_compose_pdf_jobs import ready as ready
 from test_desktop_app_tasks import environment as environment

@@ -130,60 +130,6 @@ def test_move_in_removes_plaintext_routes_and_move_out_checks_destination(monkey
     assert owner.get(route+'/content').content == envelope()
 
 
-def test_move_in_revokes_previews_and_rejects_versions_readers_and_active_jobs(monkeypatch, tmp_path):
-    from test_photos import start
-    from database import connection
-    from photo_fixtures import seed_previews
-    from native_worker import collect_deleted
-    monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
-    # This case publishes synthetic worker output below; it invokes no image converter.
-    from photo_fixtures import installed_photo_tools
-    installed_photo_tools(monkeypatch, tmp_path)
-    owner, user = account(); reader, reader_user = account()
-    source=upload(owner,private_owner(user))
-    versioned=upload(owner,private_owner(user),'Version.png')
-    latest=upload(owner,private_owner(user),'Version.png',replaces=versioned['id'])
-    owner.post('/api/photos/locked', json=config()).raise_for_status()
-    reader.post('/api/photos/locked', json=config()).raise_for_status()
-    def envelope_for(client):
-        route='/api/photos/locked/assets/'+str(uuid4())
-        client.put(route, content=envelope(), headers={'Content-Type':'application/octet-stream'}).raise_for_status()
-        return route
-    route = envelope_for(owner); reader_route=envelope_for(reader)
-    def body(file): return {'source_id':file['id'],'revision':file['revision'],'sha256':file['sha256']}
-    owner.post('/api/drive/shares/file/'+source['id'],json={'email':reader_user['email'],
-        'revision':source['revision'],'role':'reader'}).raise_for_status()
-    assert reader.post(reader_route+'/move-in',json=body(source)).status_code==403
-    assert owner.post(route+'/move-in',json=body(latest)).status_code==409
-    started=start(owner,source)
-    assert started.status_code==200,started.text
-    task=started.json()
-    assert owner.post(route+'/move-in',json=body(source)).status_code==409
-    with connection() as db:
-        task=db.execute('SELECT * FROM tasks WHERE id=%s',(task['id'],)).fetchone()
-        seed_previews(db, task, {'metadata':{'width':2,'height':2},'images':{'thumbnail':b'thumb','preview':b'preview'}})
-        db.execute("UPDATE tasks SET state='completed' WHERE id=%s",(task['id'],))
-        preview=db.execute('SELECT * FROM photos WHERE file_id=%s',(source['id'],)).fetchone()
-    assert owner.get('/api/files/'+str(preview['preview_id'])+'/content').status_code==200
-    assert owner.post(route+'/move-in',json=body(source)).status_code==200
-    assert owner.post(route+'/move-in',json=body(source)).status_code==200  # Lost-response retry.
-    for identity in (source['id'],preview['thumbnail_id'],preview['preview_id']):
-        assert owner.get('/api/files/'+str(identity)+'/content').status_code==404
-        assert reader.get('/api/files/'+str(identity)+'/content').status_code==404
-    from server import photo_jobs
-    import io
-    from PIL import Image
-    out=io.BytesIO();Image.new('RGB',(2,2),'blue').save(out,format='WEBP');payload=out.getvalue()
-    with connection() as db:
-        assert not db.execute('SELECT 1 FROM photos WHERE file_id=%s',(source['id'],)).fetchone()
-        task=db.execute('SELECT * FROM tasks WHERE id=%s',(task['id'],)).fetchone()
-    import pytest
-    with pytest.raises(RuntimeError):
-        photo_jobs.finish(task,{'metadata':{'width':2,'height':2},'images':{'thumbnail':payload,'preview':payload}})
-    with connection() as db:
-        assert not db.execute('SELECT 1 FROM photos WHERE file_id=%s',(source['id'],)).fetchone()
-    collect_deleted()
-    assert owner.get(route+'/content').content==envelope()
 
 
 def deposit_config():

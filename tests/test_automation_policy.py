@@ -4,7 +4,6 @@ from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 import json
 import pytest
-from server import automation_policy as policy
 import automation_policy_oracle as oracle
 from database import connection
 from native_worker import execute
@@ -75,34 +74,12 @@ def test_same_short_term_review_pauses_only_the_stuck_topic(monkeypatch):
     assert not status['enabled'] and status['project_error'].startswith('Mehrere kurzfristige Wiedervorlagen ohne Fortschritt.')
 
 
-def test_causal_feedback_survives_events_and_pauses_one_routine():
-    from server.content import event, personal_owner
-    from native_worker import routine_tick as tick
-    client,user=account()
-    def routine(name):
-        row=client.post('/api/routines',json=dict(name=name,kind='summary',trigger='document.changed',quiet_start=0,quiet_end=0)).json()
-        client.patch('/api/routines/'+row['id'],json=dict(revision=row['revision'],enabled=True)).raise_for_status()
-        return row
-    first,second=routine('First'),routine('Healthy')
-    chain=oracle.next_origin([],user['id'],first['id'])
-    chain=oracle.next_origin(chain,user['id'],uuid4())
-    with connection(user['id']) as db, policy.originating(chain):
-        event(db,personal_owner(user),'document.changed',{'kind':'note','id':str(uuid4())})
-    with connection() as db:
-        db.execute("UPDATE routines SET next_run=now() WHERE id IN (%s,%s)",(first['id'],second['id']))
-    tick()
-    with connection() as db:
-        bad=db.execute('SELECT enabled,project_error FROM routines WHERE id=%s',(first['id'],)).fetchone()
-        assert not bad['enabled'] and bad['project_error']==oracle.LOOP_REASON
-        assert not db.execute('SELECT id FROM tasks WHERE routine_id=%s',(first['id'],)).fetchone()
-        row=db.execute('SELECT engine_trace FROM tasks WHERE routine_id=%s',(second['id'],)).fetchone()
-        assert row['engine_trace']['automation_origin']==oracle.next_origin(chain,user['id'],second['id'])
 
 
 def test_two_project_automations_stop_at_first_return_to_origin():
     from test_projects import collection, create
     from test_code_triggers_v3 import test_saved, enable
-    from test_code_block_v3 import node,plan
+    from code_plans import node,plan
     from test_code_runtime_v3 import entry
     from code_clock import tick
     client,user=account()
@@ -134,7 +111,7 @@ def test_two_project_automations_stop_at_first_return_to_origin():
 
 def test_code_waits_at_model_step_then_continues_once(monkeypatch):
     from code_clock import tick
-    from test_code_block_v3 import node,plan
+    from code_plans import node,plan
     from test_code_runtime_v3 import entry,start,advance
     from test_code_triggers_v3 import enable, clock_source, due as trigger_due
     client,user=account()

@@ -2,14 +2,14 @@ import io
 import os
 import pytest
 from cryptography.exceptions import InvalidTag
-from server.storage_crypto import ObjectStream, header, CHUNK
+from object_crypto import ObjectStream, header, CHUNK
 import native_worker
 
 
 @pytest.mark.parametrize('encrypted',[False,True])
 def test_bounded_s3_read_uses_one_get_and_checks_length_and_encryption(monkeypatch,tmp_path,isolated_database,encrypted):
     from fastapi import HTTPException
-    from server import storage
+    import object_store as storage
     monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
     row=storage.target('local-data');plain=b'bounded image bytes'
     local=storage.Objects(row);local.put('small',io.BytesIO(plain),encrypt=encrypted)
@@ -41,7 +41,7 @@ def test_bounded_s3_read_uses_one_get_and_checks_length_and_encryption(monkeypat
 def test_prefetched_headers_keep_encryption_and_are_consumed_once(monkeypatch, tmp_path, isolated_database):
     from contextlib import contextmanager
     from fastapi import HTTPException
-    from server import storage
+    import object_store as storage
     from database import connection
     from test_file_binding_roundtrips import CountQueries
 
@@ -100,7 +100,7 @@ def test_object_encryption_roundtrip_seek_binding_and_tamper(monkeypatch):
 
 def test_storage_policy_reserve_encryption_and_serialization(monkeypatch, tmp_path, isolated_database):
     from fastapi import HTTPException
-    from server import storage
+    import object_store as storage
     from database import connection
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "local"))
@@ -142,7 +142,7 @@ def test_storage_policy_reserve_encryption_and_serialization(monkeypatch, tmp_pa
 
 def test_writer_session_lock_releases_after_success_and_object_failure(monkeypatch, tmp_path, isolated_database):
     from fastapi import HTTPException
-    from server import storage
+    import object_store as storage
     from database import connection
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     store = storage.Objects(storage.target('local-data'))
@@ -226,7 +226,7 @@ def test_existing_file_encryption_is_verified_before_replacing(monkeypatch, tmp_
     from uuid import uuid4
     import hashlib
     from database import connection
-    from server import storage
+    import object_store as storage
     from test_auth import account
 
     client, user = account()
@@ -266,7 +266,7 @@ def test_existing_file_encryption_is_verified_before_replacing(monkeypatch, tmp_
 def test_upload_slot_rejects_concurrency_and_low_temp(monkeypatch, isolated_database):
     from types import SimpleNamespace
     from fastapi import HTTPException
-    from server import storage
+    import object_store as storage
     from database import connection
 
     with connection() as db:
@@ -282,7 +282,7 @@ def test_upload_slot_rejects_concurrency_and_low_temp(monkeypatch, isolated_data
 
 def test_encryption_opt_in_preserves_old_objects_and_retry_encoding(monkeypatch, tmp_path, isolated_database):
     from test_auth import account
-    from server import storage
+    import object_store as storage
     from database import connection
 
     client, user = account()

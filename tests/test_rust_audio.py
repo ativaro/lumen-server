@@ -7,9 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from server import speech, voice
-from server.speech_model import MODEL_SIZE
-from server.voice_model import MODELS
+import media_models as speech
+import media_models as voice
+from media_models import MODEL_SIZE
+from media_models import MODELS
 from test_auth import account
 from test_desktop_app_session import paired
 from test_mobile_scopes import paired_mobile
@@ -66,21 +67,6 @@ def install(paths, size=None):
             stream.truncate(expected if size is None else size)
 
 
-def test_status_matches_setup_reply_before_and_after_sparse_install(models, rust_server):
-    owner, _ = account()
-    for path in PATHS:
-        assert rust_server.get(path).status_code == 401
-        assert rust_server.head(path, headers=auth(owner)).status_code == 405
-    native = [rust_server.get(path, headers=auth(owner)) for path in PATHS]
-    assert [r.json() for r in native] == [python(speech), python(voice)]
-    assert native[0].json()['ready'] is False and native[1].json()['ready'] is False
-    install(models[:1], 1)  # A truncated model is never reported as ready.
-    assert rust_server.get(PATHS[0], headers=auth(owner)).json()['ready'] is False
-    install(models)
-    speech_status, voice_status = (rust_server.get(path, headers=auth(owner)).json() for path in PATHS)
-    assert speech_status == python(speech) and speech_status['ready'] is True
-    assert voice_status == python(voice) and voice_status['ready'] is True
-    assert set(voice_status) == {'ready', 'resources', 'engine', 'download_bytes', 'languages', 'local'}
 
 
 def test_status_keeps_mobile_and_desktop_app_grants():

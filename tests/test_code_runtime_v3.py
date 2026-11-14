@@ -3,7 +3,7 @@ import json
 from uuid import uuid4
 import pytest
 from test_auth import account
-from test_code_block_v3 import node,plan
+from code_plans import node,plan
 from database import connection
 
 pytestmark=pytest.mark.usefixtures('isolated_database')
@@ -68,38 +68,6 @@ def test_v3_unbound_source_fails_before_run_or_task_insert():
         assert db.execute('SELECT count(*) AS n FROM tasks').fetchone()['n']==0
 
 
-def test_nested_paths_loops_effect_identity_history_and_archive_fence(monkeypatch):
-    from server.code_block_v3 import flatten
-    from native_worker import execute
-    from test_code_management import payload
-    client,user=account();repeat=node('for_each');ai=node('ai','Return the current line')
-    repeat.update(steps=[ai,node('save_note','Per line')],end=node('end_each',repeat['id']))
-    choice=node('choose');choice.update(cases=[dict(when={'all':[{'field':'sender','op':'contains','value':'example'},{'not':{'field':'has_attachment','op':'equals','value':True}}]},steps=[repeat])],otherwise=[node('save_note','Wrong path')])
-    value=flatten([node('manual',{'kind':'message','sender':'sender@example.invalid','has_attachment':False,'text':'Line A\nLine B'}),choice,node('notify')])
-    item=entry(client,value);url,run,_=start(client,item)
-    monkeypatch.setattr('native_worker.respond',lambda task,*args,**kwargs:json.dumps({'text':json.loads(task['prompt'].split('\n',1)[1])['input']['text']}))
-    tasks=[]
-    for _ in range(30):
-        run=advance(client,url,run)
-        step=run['value']['steps'][run['cursor']] if run['state']!='completed' else None
-        if step and step.get('task_id') and step['task_id'] not in tasks:tasks.append(step['task_id']);execute(step['task_id'])
-        if run['state']=='completed':break
-        assert run['state']=='running',run
-    assert run['state']=='completed' and len(tasks)==2
-    assert run['value']['text']=='Line A\nLine B'
-    history=run['value']['loops'][repeat['id']]['history'];assert [h['steps'][0]['task_id'] for h in history]==tasks
-    with connection(user['id']) as db:
-        notes=db.execute("SELECT id,body FROM documents WHERE title='Per line' ORDER BY body").fetchall()
-        assert len(notes)==2 and notes[0]['id']!=notes[1]['id']
-        assert [n['body'] for n in notes]==['Line A','Line B']
-        assert not db.execute("SELECT 1 FROM documents WHERE title='Wrong path'").fetchone()
-    # The first loop child's reference was reset, but its entire namespace remains owned.
-    first=client.get('/api/tasks/'+tasks[0]).json()
-    response=client.post('/api/tasks/'+tasks[0]+'/rerun',json={'revision':first['revision'],'request_id':str(uuid4())});assert response.status_code==200,response.text
-    assert client.put('/api/code-library/'+item['id'],json=payload(item,archived=True)).status_code==409
-    assert client.post('/api/tasks/'+response.json()['id']+'/cancel',json={}).status_code==200
-    assert client.put('/api/code-library/'+item['id'],json=payload(item,archived=True)).status_code==200
-    assert client.post('/api/tasks/'+tasks[0]+'/rerun',json={'revision':first['revision'],'request_id':str(uuid4())}).status_code==409
 
 
 def test_ai_check_typed_result_and_invalid_retry_preserves_execution_budget(monkeypatch):
@@ -209,22 +177,6 @@ def test_confirmation_is_explicit_and_wrong_control_never_changes_the_run():
     with connection(user['id']) as db:assert db.execute("SELECT body FROM documents WHERE title='Approval'").fetchone()['body']=='Approved body'
 
 
-def test_actual_execution_budget_allows_more_than_twenty_ai_steps(monkeypatch):
-    from server.code_block_v3 import flatten
-    from native_worker import execute
-    client,user=account();repeat=node('for_each');repeat.update(steps=[node('ai','Echo')],end=node('end_each',repeat['id']))
-    value=flatten([node('manual',{'kind':'text','text':'\n'.join(str(i) for i in range(20))}),repeat,*[node('ai','Echo') for _ in range(4)]])
-    item=entry(client,value);url,run,_=start(client,item)
-    monkeypatch.setattr('native_worker.respond',lambda task,*args,**kwargs:json.dumps({'text':json.loads(task['prompt'].split('\n',1)[1])['input']['text']}))
-    children=set()
-    for _ in range(150):
-        run=advance(client,url,run)
-        if run['state']=='completed':break
-        assert run['state']=='running',run
-        step=run['value']['steps'][run['cursor']]
-        if step.get('task_id') and step['task_id'] not in children:children.add(step['task_id']);execute(step['task_id'])
-    assert run['state']=='completed' and len(children)==24
-    assert run['value']['executions']==46
 
 
 @pytest.mark.parametrize('revoked',[True,False])

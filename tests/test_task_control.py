@@ -188,7 +188,8 @@ def test_reader_cannot_control_shared_tasks():
     owner, user = account()
     reader, person = account()
     from test_project_collections import shared_project
-    from server.jobs import NewTask,submit
+    from task_oracle import NewTask
+    from task_oracle import submit
     # Retained ACL data exercises reader controls without a public storage selector.
     destination=shared_project(user,person)['data_owner']
     row=submit(NewTask(data_owner=destination,prompt='Shared synthetic task',idempotency_key=str(uuid4())),user)

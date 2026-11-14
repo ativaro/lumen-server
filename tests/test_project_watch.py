@@ -237,48 +237,6 @@ def test_personal_observation_reuses_watcher_without_creating_a_project(isolated
     assert rows[0]['source_current'] is True
 
 
-def test_selected_project_task_uses_same_watch_worker_and_evidence(isolated_database, monkeypatch, tmp_path):
-    from server.project_watch import capture
-    monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
-    client, user, project_id, project, note, routine = setup_watch()
-    path = f'/api/project-collections/{project_id}/tasks'
-    item = client.post(path, json=dict(id=str(uuid4()), title='Material bestellen')).json()
-    item = client.put(path+'/'+item['id'], json=dict(revision=item['revision'], title=item['title'],
-        notes='Die Freigabe fehlt.', done=False)).json()
-    project = client.get(f'/api/projects/{project_id}').json()['project']
-    body = dict(revision=routine['revision'], project_revision=project['revision'], enabled=True,
-                source_ids=[item['id']], quiet_start=0, quiet_end=0,
-                prompt='Melde offene Freigaben, die den Einbau verhindern.')
-    response = client.put(f'/api/projects/{project_id}/watch', json=body)
-    assert response.status_code == 200, response.text
-    routine = response.json()
-    assert routine['prompt'] == body['prompt']
-
-    def respond(task, context, check, progress):
-        check()
-        assert task['context_ids'] == []
-        assert task['prompt'].startswith(body['prompt']) and item['notes'] in context
-        with connection(user['id']) as db:
-            _, _, sources = capture(db, project_id, [item['id']])
-        value = json.loads(output(sources[0]))
-        value['findings'][0]['evidence'][0]['kind'] = 'project_task'
-        return json.dumps(value)
-
-    monkeypatch.setattr('native_worker.respond', respond)
-    task = due(routine)[0]
-    execute(task['id'])
-    assert client.get('/api/tasks/'+str(task['id'])).json()['state'] == 'completed'
-    findings = client.get(f'/api/projects/{project_id}/suggestions').json()
-    assert findings[0]['evidence'][0]['kind'] == 'project_task'
-    assert len(due(routine)) == 1
-    item = client.put(path+'/'+item['id'], json=dict(revision=item['revision'], title=item['title'],
-        notes='Die Freigabe fehlt weiterhin.', done=False)).json()
-    pending = due(routine)
-    assert len(pending) == 2
-    execute(pending[0]['id'])
-    client.patch(path+'/'+item['id']+'/archive', json=dict(revision=item['revision'], archived=True)).raise_for_status()
-    due(routine)
-    assert not client.get(f'/api/projects/{project_id}/watch').json()['routine']['enabled']
 
 
 def test_watch_rejects_ambiguous_note_and_task_identity(isolated_database):

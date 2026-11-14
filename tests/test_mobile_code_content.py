@@ -7,7 +7,7 @@ from database import connection
 from code_fixtures import case
 from code_fixtures import credential
 from test_code_content_api import project_tasks
-from test_code_block_v3 import node, plan
+from code_plans import node, plan
 from test_code_runtime_v3 import entry, start, advance
 
 

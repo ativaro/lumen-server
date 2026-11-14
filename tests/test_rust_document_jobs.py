@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 from test_auth import account
 from database import connection
-from server.files import immutable_file
+from file_fixtures import immutable_file
 
 
 def native(kind, file_id=None, offset=0):

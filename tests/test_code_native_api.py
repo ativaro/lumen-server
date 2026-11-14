@@ -52,7 +52,7 @@ def explicit_test_models(monkeypatch):
 @pytest.fixture(autouse=True)
 def stop_disposable_project_processes(isolated_database):
     yield
-    from server.code_runtime_client import client
+    from code_runtime_client import client
     with connection() as db:
         projects=db.execute('SELECT owner_id,entry_id FROM code_native_projects').fetchall()
     if projects:
@@ -305,29 +305,6 @@ def test_whole_app_is_saved_separately_and_rejects_changed_review(isolated_datab
     assert client.put('/api/code-library/' + app_id + '/runtime/file?path=main.js', content=b'overwrite').status_code == 409
 
 
-def test_history_survives_grant_revision_but_execution_and_current_read_stay_fenced(isolated_database):
-    from server.desktop_app_tasks import worker_lock, Denied
-    client, user = account()
-    paired, native = device(client)
-    entry = client.post('/api/code-library', json={'kind': 'code', 'title': 'Durable history'}).json()
-    base = '/bridge/code-library/' + entry['id'] + '/runtime'
-    assert native.post(base + '/create', json={'entry_revision': 1}).status_code == 200
-    assert native.post(base + '/open', json={}).status_code == 200
-    session = native.post(base + '/engine/session', json={}).json()['id']
-    response = native.post(base + '/turns', json={'entry_revision': 1, 'prompt': 'Explain',
-        'session_id': session, 'idempotency_key': str(uuid4()), 'mode': 'plan'})
-    assert response.status_code == 200, response.text
-    task = response.json()
-    grant = '/api/devices/' + paired['id'] + '/data-access'
-    assert client.put(grant, json={'areas': ['code','tasks','artifacts','notes'],
-        'revision': client.get(grant).json()['revision']}).status_code == 200
-    assert native.get(base + '/engine/session/' + session + '/message').status_code == 200
-    with connection(user['id']) as db:
-        with pytest.raises(Denied):
-            with db.transaction():worker_lock(db, task['id'])
-    assert client.put(grant, json={'areas': ['tasks','artifacts'],
-        'revision': client.get(grant).json()['revision']}).status_code == 200
-    assert native.get(base + '/engine/session/' + session + '/message').status_code == 403
 
 
 def test_different_code_projects_dispatch_in_parallel_with_normal_chat(isolated_database):

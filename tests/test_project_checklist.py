@@ -166,7 +166,7 @@ def test_projects_desktop_window_uses_both_grants_for_code_and_preserves_plain_t
 
 
 def test_llm_task_patch_preserves_link_and_newline_text(drive_tools):
-    from server import assistant_tools
+    import tool_dispatch as assistant_tools
     from rust_tool_fixture import running, invoke
     owner,user=account()
     project=collection(owner)['id']

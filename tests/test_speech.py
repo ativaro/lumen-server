@@ -5,7 +5,7 @@ import shutil
 from uuid import uuid4
 import wave
 import pytest
-from server import speech
+import media_models as speech
 import native_worker as task_execution
 from test_auth import account
 

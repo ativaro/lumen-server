@@ -13,7 +13,7 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 from psycopg.types.json import Jsonb
 
-from server import assistant_tools as tools, jobs, native_tools
+import tool_dispatch as tools
 
 import native_worker as task_execution
 from database import connection
@@ -34,32 +34,6 @@ def read(task, **arguments):
     return tools.invoke(task, 'lumen_conversation_read', arguments, uuid4())
 
 
-def test_recovery_pages_beyond_ten_turns_and_reads_tail_corrections(isolated_database):
-    client, _ = account()
-    assert 'lumen_conversation_read' not in {row['name'] for row in client.get('/api/assistant/tools').json()}
-    turns = []
-    for index in range(14):
-        turns.append(turn(client, f'Original request {index}', turns[-1]['id'] if turns else None,
-                          result=('x' * 18000 + '\nCorrection: status remains uncertain') if not index else 'Done'))
-    latest = turns[-1]
-    with connection(latest['actor_id']) as db:
-        assert len(jobs.history(db, latest['id'])) == 10
-    first = read(latest)
-    second = read(latest, before=first['next'])
-    assert [row['id'] for row in first['items'] + second['items']] == [str(t['id']) for t in reversed(turns)]
-    assert second['next'] is None
-    original = read(latest, view='turn', id=str(turns[0]['id']))
-    assert original['next_offset'] and original['evidence']['turns'][0]['id'] == str(turns[0]['id'])
-    tail = read(latest, view='turn', id=str(turns[0]['id']), offset=original['next_offset'])
-    assert 'Correction: status remains uncertain' in tail['text']
-    assert tail['next_offset'] is None
-    other = turn(client, 'Different conversation')
-    for args in (dict(before=str(other['id'])), dict(view='turn', id=str(other['id']))):
-        with pytest.raises(HTTPException) as denied:
-            read(latest, **args)
-        assert denied.value.status_code == 404
-    with pytest.raises(ValidationError):
-        read(latest, conversation_id=str(other['id']))
 
 
 def test_receipts_are_discoverable_and_uncertain_outcome_never_replayed(isolated_database):
@@ -116,27 +90,6 @@ def test_recovered_content_remains_bound_to_current_source_permission(isolated_d
             tools.validate_reads(db, current, [current['id']])
 
 
-def test_start_projection_keeps_original_ids_latest_corrections_and_partial_status(isolated_database, monkeypatch):
-    client, _ = account()
-    original = turn(client, 'Original objective')
-    parent = original
-    for index in range(12):
-        parent = turn(client, f'Follow-up {index}', parent['id'], result='x' * 10000)
-    with connection() as db:
-        db.execute("UPDATE tasks SET state='interrupted',result=%s WHERE id=%s",
-                   ('x' * 10000 + '\nCorrection: still uncertain, nothing saved', parent['id']))
-    pending = client.post('/api/tasks', json=dict(prompt='Continue accurately', parent_id=str(parent['id']),
-                          idempotency_key=str(uuid4()))).json()
-    captured = []
-    monkeypatch.setattr(native_worker,'run', lambda task, context, check, progress: captured.append(context) or 'Done')
-    monkeypatch.setattr('server.memory_learner.learn', lambda task: None)
-    task_execution.execute(pending['id'])
-    assert len(captured) == 1
-    context = captured[0]
-    assert 'Original objective' in context and str(original['id']) in context
-    assert 'Correction: still uncertain, nothing saved' in context
-    assert 'interrupted' in context and 'lumen_conversation_read' in context
-    assert len(context) < 15000
 
 
 def test_mobile_recovery_uses_current_grants_without_request_cookies(isolated_database):
@@ -206,46 +159,3 @@ def test_revoked_ancestor_cannot_return_through_later_answers_beyond_ten_turns(i
         read(parent, view='turn', id=str(parent['id']))
 
 
-def test_hundred_turn_reader_has_bounded_output_and_bulk_ancestor_validation(isolated_database, monkeypatch):
-    client, _ = account()
-    original = turn(client, 'Keep the original objective')
-    with connection() as db:
-        db.execute("""WITH ids AS MATERIALIZED (
-            SELECT n,gen_random_uuid() AS id FROM generate_series(1,99) n
-        ) INSERT INTO tasks(id,parent_id,conversation_id,data_owner,actor_id,title,prompt,result,kind,target,state,
-                            idempotency_key,request_hash,created)
-          SELECT id,coalesce(lag(id) OVER(ORDER BY n),%s),%s,%s,%s,'Continuity fixture',
-                 'Follow-up '||n,'Uncertain; inspect actual receipts','assistant','server','completed',
-                 id::text,id::text,%s::timestamptz+n*interval '1 microsecond' FROM ids""",
-            (original['id'], original['conversation_id'], original['data_owner'], original['actor_id'], original['created']))
-        current = db.execute('SELECT * FROM tasks WHERE conversation_id=%s ORDER BY created DESC,id DESC LIMIT 1',
-                             (original['conversation_id'],)).fetchone()
-        early = db.execute('SELECT * FROM tasks WHERE conversation_id=%s ORDER BY created,id OFFSET 11 LIMIT 1',
-                           (original['conversation_id'],)).fetchone()
-    execute = psycopg.Connection.execute
-    queries = [0]
-    def counted(db, *args, **kwargs):
-        queries[0] += 1
-        return execute(db, *args, **kwargs)
-    monkeypatch.setattr(psycopg.Connection, 'execute', counted)
-    started = perf_counter()
-    early_page = read(early)
-    early_ms, early_queries = (perf_counter()-started)*1000, queries[0]
-    assert len(early_page['items']) == 10
-    elapsed, query_counts, lengths = [], [], []
-    for _ in range(5):
-        count = queries[0]
-        started = perf_counter()
-        page = read(current)
-        elapsed.append((perf_counter()-started)*1000)
-        query_counts.append(queries[0]-count)
-        lengths.append(len(json.dumps(page)))
-        assert len(page['items']) == 10 and page['next']
-    with connection(current['actor_id']) as db:
-        assert len(jobs.conversation_ancestors(db, current, [current['id']])) == 100
-        projection = jobs.conversation_projection(jobs.history(db, current['id'])[:-1], original)
-    assert len(projection) < 15000 and max(lengths) < 15000
-    print('continuity-runtime '+json.dumps(dict(turns=100, samples=len(elapsed),
-        p50_ms=round(median(elapsed),2), p95_ms=round(sorted(elapsed)[ceil(.95*len(elapsed))-1],2),
-        queries=query_counts, twelve_turn_ms=round(early_ms,2), twelve_turn_queries=early_queries,
-        page_characters=max(lengths), projection_characters=len(projection))))

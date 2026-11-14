@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from test_auth import account
 from gateway_app import app
 from database import connection, migrate
-from server.files import immutable_file
+from file_fixtures import immutable_file
 
 
 def test_app_files_stay_in_apps_and_explicit_copies_are_independent(monkeypatch, tmp_path, isolated_database):
@@ -93,7 +93,7 @@ def old_file_schema(monkeypatch,request):
 
 def test_migration_uses_provenance_and_preserves_organized_or_ambiguous_files(monkeypatch,tmp_path,old_file_schema):
     from accounts import create_user
-    from server.files import storage
+    from file_fixtures import storage
     monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
     workspace=uuid4();automatic,organized,ambiguous=(uuid4() for _ in range(3))
     checksum=hashlib.sha256(b'asset').hexdigest();asset=uuid5(workspace,'note-asset:'+checksum)
@@ -127,17 +127,3 @@ def test_migration_uses_provenance_and_preserves_organized_or_ambiguous_files(mo
         assert {r['data_owner'] for r in db.execute('SELECT data_owner FROM files')}=={DataOwner(user['id'])}
 
 
-def test_cache_measurement_does_not_follow_links(monkeypatch, tmp_path):
-    from server.files import cache_usage
-
-    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
-    user, owner = uuid4(), uuid4()
-    root = tmp_path / "engines" / str(user) / str(owner) / "cache"
-    root.mkdir(parents=True)
-    (root / "cached").write_bytes(b"abc")
-    external = tmp_path / "external"
-    external.mkdir()
-    (external / "secret").write_bytes(b"do not count")
-    (root / "outside").symlink_to(external, target_is_directory=True)
-    assert cache_usage(user, owner) == 3
-    assert cache_usage(uuid4(), owner) == 0

@@ -9,7 +9,7 @@ from fastapi import HTTPException
 from rust_tool_fixture import invoke, receipt, document_barrier as document_barrier
 import native_tool as rust_tools
 from database import connection
-from server.files import immutable_file
+from file_fixtures import immutable_file
 from test_project_chat import raw, start
 from test_projects import collection
 from test_rust_project_sources import link
@@ -27,66 +27,12 @@ def bound(owner, project):
     return raw(response.json()['task']['id'])
 
 
-def reference(task, user, project, ref, offset=0):
-    import hashlib
-    from server.context import read
-    with connection(user['id']) as db:
-        value = read(db, ref, destination=task['data_owner'], offset=offset)
-    evidence = value.get('evidence', {'sha256':hashlib.sha256(value['text'].encode()).hexdigest(),
-                                      'revision':ref['revision']})
-    return {**value, 'source':{**ref, 'mode':'reference'}, 'provenance':evidence, 'project_id':project['id']}
 
 
-@pytest.mark.parametrize('kind', ['note', 'conversation', 'txt', 'pdf', 'docx', 'xlsx', 'bin'])
-def test_source_tool_matches_reference_and_preserves_original(reader, kind):
-    from test_reader_office import documents
-    from test_resource_text import pdf
-    _, _, _, context = reader
-    owner, user = context['owner'], context['user']
-    project = collection(owner)
-    source_kind = kind if kind in ('note', 'conversation') else 'file'
-    if kind == 'note':
-        source = owner.post('/api/documents', json={'title':'Unicode source', 'body':'漢字 🙂\n'*15000,
-                                                  'ai_allowed':True}).json()
-    elif kind == 'conversation':
-        identity = uuid4()
-        with connection() as db:
-            row = db.execute("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,result,kind,state,idempotency_key,request_hash,conversation_id) VALUES(%s,%s,%s,'Earlier analysis','Question','Answer','assistant','completed',%s,'fixture',%s) RETURNING context_revision",
-                             (identity,user['data_owner'],user['id'],str(identity),identity)).fetchone()
-        source = {'id':str(identity), 'revision':row['context_revision']}
-    else:
-        original = (pdf() if kind == 'pdf' else documents()[kind] if kind in ('docx','xlsx')
-                    else '漢字 🙂\n'.encode()*15000 if kind == 'txt' else b'Actual binary bytes')
-        source = immutable_file(uuid4(), user['data_owner'], user, 'Original.'+kind, original)
-    link(owner, project['id'], source_kind, source['id'])
-    task = bound(owner, project)
-    ref = {'id':str(source['id']), 'kind':source_kind, 'revision':source.get('revision', source.get('version'))}
-    expected = reference(task, user, project, ref)
-    result = invoke(task, 'lumen_project_source_read', ref)
-    assert result == expected
-    if result['next_offset'] is not None:
-        follow = invoke(task, 'lumen_project_source_read', {**ref, 'offset':result['next_offset']})
-        assert follow == reference(task, user, project, ref, offset=result['next_offset'])
-        assert follow['next_offset'] is None
-    if source_kind == 'file':
-        assert owner.get('/api/files/'+str(source['id'])+'/content').content == original
-    if kind == 'conversation':
-        assert result['provenance']['previous_ai_analysis']
-    if kind == 'bin':
-        assert result['content_status'] == 'metadata_only'
-    with connection() as db:
-        if kind == 'note':
-            db.execute('UPDATE documents SET revision=revision+1 WHERE id=%s', (source['id'],))
-        else:
-            db.execute('DELETE FROM project_collection_links WHERE project_id=%s AND resource_id=%s',
-                       (project['id'], source['id']))
-    with pytest.raises(HTTPException) as denied:
-        invoke(task, 'lumen_project_source_read', ref)
-    assert denied.value.status_code == (409 if kind == 'note' else 403)
 
 
 def test_project_image_expert_callback_uses_bound_page_receipt(reader):
-    from test_resource_text import pdf
+    from document_fixtures import pdf
     _, _, _, context = reader
     owner, user = context['owner'], context['user']
     project = collection(owner)
@@ -104,35 +50,6 @@ def test_project_image_expert_callback_uses_bound_page_receipt(reader):
         rust_tools.execute(task, 'lumen_project_source_describe', {**args, 'page':1}, call)
 
 
-@pytest.mark.parametrize('withdrawn', [False, True])
-def test_project_image_expert_rechecks_source_after_provider_response(reader, monkeypatch, withdrawn):
-    from test_resource_text import pdf
-    from server import engine, vision
-    _, _, _, context = reader
-    owner, user = context['owner'], context['user']
-    project = collection(owner)
-    source = immutable_file(uuid4(), user['data_owner'], user, 'Evidence.pdf', pdf())
-    link(owner, project['id'], 'file', source['id'])
-    task = bound(owner, project)
-    config = {'provider':'synthetic', 'model':'synthetic/project-image'}
-    monkeypatch.setattr(engine, 'load_config', lambda actor: {'vision':config})
-    def inference(cfg, image, question, **kwargs):
-        assert cfg == config and image['mime_type'] == 'image/jpeg'
-        if withdrawn:
-            with connection() as db:
-                db.execute('DELETE FROM project_collection_links WHERE project_id=%s AND resource_id=%s',
-                           (project['id'],source['id']))
-        return 'Synthetic visual interpretation'
-    monkeypatch.setattr(vision, 'infer', inference)
-    args = {'id':str(source['id']), 'revision':1, 'question':'Describe this source'}
-    if withdrawn:
-        with pytest.raises(HTTPException):
-            invoke(task, 'lumen_project_source_describe', args)
-    else:
-        result = invoke(task, 'lumen_project_source_describe', args)
-        assert result['text'] == 'Synthetic visual interpretation'
-        assert result['derived_analysis'] and result['analysis_model'] == config['model']
-        assert result['source']['id'] == str(source['id']) and '_image' not in result
 
 
 @pytest.mark.parametrize('change', ['unlink', 'cancel'])

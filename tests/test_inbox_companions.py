@@ -4,8 +4,7 @@ from uuid import UUID,uuid4
 import pytest
 from fastapi import HTTPException
 from database import connection
-from server.code_blocks import parse
-from server import assistant_tools
+import tool_dispatch as assistant_tools
 from test_auth import account
 from test_inbox_tasks import inbox_target as inbox_target
 from test_code_runtime_v3 import start,advance
@@ -13,17 +12,6 @@ from rust_tool_fixture import drive_tools as drive_tools, receipt
 from test_rust_mail_folders import imap_server as imap_server
 
 
-def test_editable_templates_keep_tools_and_scoped_permissions():
-    client,_=account()
-    catalog=client.get('/api/inbox/rule-templates').json()
-    assert {v['id'] for v in catalog}=={'mail_tasks','meeting_brief'}
-    for identity,mode in [('mail_tasks','suggest'),('mail_tasks','tasks'),('meeting_brief','suggest')]:
-        response=client.get('/api/inbox/rule-templates',params={'identity':identity,'mode':mode})
-        assert response.status_code==200,response.text
-        value=response.json();assert parse(value['plan'])==value['plan']
-        assert any(n['kind']=='agent' for n in value['plan']['nodes'])
-        assert value['policy']==('inbox_tasks' if mode=='tasks' else 'read')
-    assert client.get('/api/inbox/rule-templates?identity=meeting_brief&mode=tasks').status_code==422
 
 
 def test_native_calendar_source_and_rule_use_shared_reader():
@@ -132,7 +120,3 @@ def test_scoped_plan_rejects_direct_write_nodes():
         assert response.status_code==422,response.text
 
 
-def test_direct_code_tool_listing_keeps_empty_filter_default():
-    from server.code_automation_tools import list_entries
-    _,user=account()
-    assert list_entries(user)['items']==[]

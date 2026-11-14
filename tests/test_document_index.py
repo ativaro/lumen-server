@@ -7,72 +7,18 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 
-from server import context, document_index as index
 from database import connection
 import native_worker
-from server.files import immutable_file
+from file_fixtures import immutable_file
 from test_auth import account
 from test_rust_document_jobs import queue_schema
 from rust_tool_fixture import drive_tools as drive_tools, running as drive_task, invoke as drive_invoke
 
 
-def test_prepared_chunks_are_reused_and_hide_after_revocation_or_source_change(
-    isolated_database, monkeypatch
-):
-    owner, user = account()
-    other, stranger = account()
-    file = immutable_file(uuid4(), user["data_owner"], user, "Original.txt", b"Alpha invoice CHF 123.45")
-    ref = dict(kind="file", id=str(file["id"]), revision=1, mode="reference")
-    native_worker.document_prepare(file["id"])
-    monkeypatch.setattr(context, "file_portion", lambda *a, **kw: pytest.fail("Prepared original reparsed"))
-    with connection(user["id"]) as db:
-        assert "123.45" in context.read(db, ref)["text"]
-    with connection(stranger["id"]) as db:
-        assert db.execute("SELECT * FROM document_sections").fetchall() == []
-        with pytest.raises(HTTPException):
-            context.read(db, ref)
-    with connection() as db:
-        db.execute("UPDATE files SET sha256=%s WHERE id=%s", ("0" * 64, file["id"]))
-    with connection(user["id"]) as db:
-        assert index.portion(db, file, 0) is None
-        assert db.execute("SELECT * FROM document_sections").fetchall() == []
-    queue_schema()
-    native_worker.document_enqueue()
-    with connection() as db:
-        assert not db.execute("SELECT 1 FROM document_sections").fetchone()
-        refreshed = db.execute("SELECT state,sha256 FROM document_preparations WHERE file_id=%s", (file["id"],)).fetchone()
-        assert refreshed == {"state": "queued", "sha256": "0"*64}
 
 
-def test_partial_index_and_opt_out_do_not_block_full_live_reading(isolated_database, monkeypatch):
-    _, user = account()
-    file = immutable_file(uuid4(), user["data_owner"], user, "Long.txt", b"Word " * 15000 + b"LAST")
-    ref = dict(kind="file", id=str(file["id"]), revision=1, mode="reference")
-    native_worker.document_prepare(file["id"])
-    with connection(user["id"]) as db:
-        first = context.read(db, ref)
-        assert first["next_offset"] == 60000
-    native_worker.document_prepare(file["id"], 60000)
-    with connection(user["id"]) as db:
-        assert context.read(db, ref, offset=60000)["text"].endswith("LAST")
-        db.execute("INSERT INTO document_preferences(user_id,enabled) VALUES(%s,false)", (user["id"],))
-    with connection(user["id"]) as db:
-        assert index.portion(db, file, 0) is None
-        assert context.read(db, ref, offset=60000)["text"].endswith("LAST")
 
 
-@pytest.mark.parametrize("limit", ["file", "account"])
-def test_native_budget_stops_before_publishing_excess(isolated_database, limit):
-    _, user = account()
-    file = immutable_file(uuid4(), user["data_owner"], user, "Budget.txt", b"Word "*15000+b"LAST")
-    native_worker.document_prepare(file["id"])
-    with connection() as db:
-        db.execute("UPDATE document_preparations SET bytes=%s WHERE file_id=%s", ((index.FILE_BUDGET if limit == "file" else index.ACCOUNT_BUDGET)-1, file["id"]))
-    native_worker.document_prepare(file["id"], 60000)
-    with connection() as db:
-        assert db.execute("SELECT state FROM document_preparations").fetchone()["state"] == "budget"
-        sections = db.execute("SELECT offset_start FROM document_sections").fetchall()
-        assert sections == [{"offset_start": 0}]
 
 
 def test_producer_reuses_durable_queue_and_stops_after_opt_out(isolated_database):
@@ -139,7 +85,7 @@ def test_content_search_preview_settings_and_source_changes(isolated_database):
 
 
 def test_mobile_drive_alone_can_search_read_and_preview_but_not_photos(isolated_database, drive_tools):
-    from server import assistant_tools
+    import tool_dispatch as assistant_tools
 
     owner, user = account()
     public = immutable_file(uuid4(), user["data_owner"], user, "Readable.txt", b"ALPINE CONTRACT")

@@ -3,9 +3,9 @@ import pytest
 from uuid import UUID, uuid4
 from fastapi import HTTPException
 from database import connection
-from server import assistant_tools
+import tool_dispatch as assistant_tools
 from test_auth import account
-from test_code_block_v3 import node,plan
+from code_plans import node,plan
 from test_code_runtime_v3 import entry,start,advance
 from rust_tool_fixture import drive_tools as drive_tools, invoke
 
@@ -52,23 +52,3 @@ def test_saved_tool_is_bound_to_exact_revision():
     assert response.status_code==409
 
 
-def test_agent_policy_limits_catalog_and_direct_calls(monkeypatch,drive_tools):
-    owner,user=account()
-    note=owner.post('/api/documents',json={'title':'Meeting preparation','body':'Use variant B.','ai_override':True}).json()
-    for policy in ('read','inbox_tasks'):
-        value=plan({'kind':'text','text':'Only this scope'},node('agent','Prepare my day.'))
-        response=owner.post('/api/code-library',json=dict(kind='automation',title='Scoped agent',definition={'flow':json.dumps(value),'assistant_policy':policy}))
-        assert response.status_code==200,response.text
-        item=response.json();url,run,_=start(owner,item);run=advance(owner,url,run);run=advance(owner,url,run)
-        with connection(user['id']) as db:task=db.execute("UPDATE tasks SET state='running',generation=1,lease_until=now()+interval '2 minutes' WHERE id=%s RETURNING *",(UUID(run['value']['steps'][1]['task_id']),)).fetchone()
-        names={v['name'] for v in assistant_tools.catalogue(task)}
-        assert 'lumen_inbox_contacts' in names
-        assert {'lumen_notes_search','lumen_notes_read'} <= names
-        assert assistant_tools.execute(task,'lumen_notes_read',{'id':note['id']},uuid4(),lambda:None)['body']=='Use variant B.'
-        assert note['id'] in [str(v['id']) for v in assistant_tools.execute(task,'lumen_notes_search',{'query':'Meeting preparation'},uuid4(),lambda:None)]
-        assert 'lumen_web_read' not in names and 'lumen_notes_propose_edit' not in names
-        assert ('lumen_inbox_task_create' in names)==(policy=='inbox_tasks')
-        with pytest.raises(HTTPException):assistant_tools.invoke(task,'lumen_web_read',{'url':'https://example.com'},UUID(int=6))
-        with pytest.raises(HTTPException):assistant_tools.invoke(task,'lumen_inbox_contact_save',{},UUID(int=7))
-        from server.remote_mcp import authority
-        with connection(user['id']) as db,pytest.raises(HTTPException):authority(db,task)

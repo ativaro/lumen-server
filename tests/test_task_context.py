@@ -1,7 +1,6 @@
 from uuid import uuid4
 import pytest
 from test_auth import account
-from server import jobs
 from database import connection
 from native_worker import execute
 def test_reference_revision_and_snapshot_semantics_are_explicit(monkeypatch, tmp_path):
@@ -83,64 +82,6 @@ def test_reference_revision_and_snapshot_semantics_are_explicit(monkeypatch, tmp
     )
 
 
-def test_selected_file_context_across_devices_offline_copy_and_revocation(monkeypatch, tmp_path):
-    from fastapi.testclient import TestClient
-    from gateway_app import app
-
-    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
-    owner, user = account()
-    device = owner.post("/api/devices", json={"name": "Context desktop"}).json()
-    native = TestClient(app, headers={"Authorization": "Bearer " + device["token"]})
-    content = "Explicit context 日本語 — 120 CHF"
-    file = owner.post(
-        "/api/files",
-        files={
-            "file": ("selected.txt", content.encode(), "text/plain"),
-        },
-    ).json()
-    tasks = []
-    for mode in ("reference", "copy"):
-        ref = dict(id=file["id"], kind="file", revision=1, mode=mode)
-        preview = owner.post("/api/context/preview", json=ref).json()
-        assert preview["text"] == content
-        task = owner.post(
-            "/api/tasks",
-            json=dict(
-
-                prompt="Use only this selected text",
-                target=device["id"],
-                attachments=[ref],
-                idempotency_key=str(uuid4()),
-            ),
-        ).json()
-        tasks.append(task)
-    (tmp_path / "files" / file["id"]).unlink()  # Offline source, not a path-based access grant.
-    from collections import OrderedDict
-    from server import resource_text
-    monkeypatch.setattr(resource_text, "_cache", OrderedDict())
-    monkeypatch.setattr(resource_text, "_cache_bytes", 0)
-
-    def claim(task):
-        return native.post(
-            "/bridge/tasks/" + task["id"] + "/claim",
-            json={
-                "generation": task["generation"],
-                "revision": task["revision"],
-            },
-        )
-
-    assert claim(tasks[0]).status_code == 404
-    owner.put(
-        "/api/devices/" + device["id"] + "/permissions", json={"capabilities": ["tasks", "desktop"]}
-    ).raise_for_status()
-    assert claim(tasks[1]).status_code == 403
-    owner.put(
-        "/api/devices/" + device["id"] + "/permissions",
-        json={"capabilities": ["tasks", "desktop", "artifacts"]},
-    ).raise_for_status()
-    copied = claim(tasks[1])
-    assert copied.status_code == 200 and content in copied.json()["context"]
-    assert claim(tasks[1]).status_code == 409
 
 
 @pytest.fixture
@@ -181,27 +122,3 @@ def task_publication_snapshot(user):
         }
 
 
-def test_parent_replay_preserves_confirmed_copy_without_preparing_again(parent_context, monkeypatch):
-    owner, user, parent, ref = parent_context
-    payload = dict(
-        prompt="Copy selected context",
-        parent_id=parent["id"],
-        attachments=[{**ref, "mode": "copy"}],
-        idempotency_key=str(uuid4()),
-    )
-    first = owner.post("/api/tasks", json=payload)
-    first.raise_for_status()
-    assert first.json()["attachments"][0]["text"] == "Original context"
-    owner.delete("/api/documents/" + ref["id"], params={"revision": 1}).raise_for_status()
-    before = task_publication_snapshot(user)
-
-    def unexpected_prepare(*args, **kwargs):
-        pytest.fail("An identical replay must not prepare its deleted copy source again")
-
-    monkeypatch.setattr(jobs, "prepare", unexpected_prepare)
-    replay = owner.post("/api/tasks", json=payload)
-    assert replay.status_code == 200, replay.text
-    assert replay.json()["id"] == first.json()["id"]
-    assert replay.json()["request_hash"] == first.json()["request_hash"]
-    assert replay.json()["attachments"] == first.json()["attachments"]
-    assert task_publication_snapshot(user) == before

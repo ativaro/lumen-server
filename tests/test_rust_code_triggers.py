@@ -9,7 +9,7 @@ import pytest
 from code_clock import tick
 from database import connection
 from test_auth import account
-from test_code_block_v3 import node, plan
+from code_plans import node, plan
 from test_code_runtime_v3 import entry
 from test_code_triggers_v3 import clock_source, due, enable, test_saved
 from test_rust_mail_folders import imap_server as imap_server

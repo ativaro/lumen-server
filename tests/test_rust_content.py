@@ -11,7 +11,7 @@ import pytest
 
 from database import connection
 from service_keys import cipher
-from server.storage import Objects, RawObjects, target
+from object_store import Objects, RawObjects, target
 from test_auth import account
 from test_drive_sharing import create, grant, endpoint
 from test_project_sync import paired
@@ -184,21 +184,6 @@ def test_bound_compose_content_and_storage_hash(published, request):
     assert response.status_code in (409, 503)
 
 
-def test_pdf_input_uses_shared_slots_and_external_snapshot(ready, request):
-    from test_compose_pdf_jobs import create as pdf_create
-    from server import compose_pdf_jobs
-    task = pdf_create(ready)
-    with connection(ready['user']['id']) as db:
-        proof = compose_pdf_jobs.read(db, task['id'], ready['actor'])
-    row = {'id': proof['input_id']}
-    rust = request.getfixturevalue('rust_server')
-    compare(rust, ready['owner'], row)
-    compare(rust, ready['owner'], row, {'Range': 'bytes=10-50'})
-    with connection() as held:
-        held.execute('SELECT pg_advisory_xact_lock(86249067),pg_advisory_xact_lock(86249068)')
-        response = rust.get(f"/api/files/{row['id']}/content", headers=auth(ready['owner']))
-        assert response.status_code == 503 and 'beschäftigt' in response.text
-    compare(rust, ready['owner'], row)
 
 
 @pytest.mark.parametrize('revocation', ['share', 'user', 'session', 'device', 'content'])

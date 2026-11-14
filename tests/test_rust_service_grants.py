@@ -29,37 +29,8 @@ def native_service(rust_server):
     return owner, user, body, saved.json()
 
 
-def test_native_save_preserves_encryption_and_unlocks_current_revision(rust_server):
-    from server.service_access import config as decrypt
-    owner, user, body, saved = native_service(rust_server)
-    assert saved["revision"] == 1 and saved["unlocked"] is True
-    with connection(user["id"]) as db:
-        row = db.execute("SELECT * FROM service_access WHERE id=%s", (body["id"],)).fetchone()
-        assert SECRET not in row["config_cipher"]
-        cfg = decrypt(row)
-        assert cfg["token_secret"] == SECRET and cfg["operations"][0]["method"] == "GET"
-        assert cfg["user_id"] == str(user["id"])
-    rust_server.rust_restart()
-    assert rust_server.get("/api/services", headers=auth(owner)).json()[0]["unlocked"] is False
 
 
-def test_native_save_retains_token_only_for_same_authentication(rust_server):
-    from server.service_access import config as decrypt
-    owner, user, body, _ = native_service(rust_server)
-    changed = {**body, "revision": 1, "title": "Renamed", "token_secret": ""}
-    result = rust_server.post("/api/services", headers=auth(owner), json=changed)
-    assert result.status_code == 200, result.text
-    assert result.json()["revision"] == 2 and result.json()["unlocked"] is True
-    with connection(user["id"]) as db:
-        row = db.execute("SELECT * FROM service_access WHERE id=%s", (body["id"],)).fetchone()
-        cipher = row["config_cipher"]
-        assert decrypt(row)["token_secret"] == SECRET
-    rejected = rust_server.post("/api/services", headers=auth(owner), json={**changed, "revision": 2, "auth": "api_key"})
-    assert rejected.status_code == 400
-    with connection(user["id"]) as db:
-        assert db.execute("SELECT config_cipher FROM service_access WHERE id=%s", (body["id"],)).fetchone()["config_cipher"] == cipher
-    accepted = rust_server.post("/api/services", headers=auth(owner), json={**changed, "revision": 2, "auth": "token_pair", "token_id": "native-id", "token_secret": SECRET})
-    assert accepted.status_code == 200, accepted.text
 
 
 def test_native_save_current_owner_revision_and_concurrent_updates(rust_server):

@@ -4,7 +4,7 @@ from uuid import uuid4
 import pytest
 
 from database import connection
-from server.files import immutable_file
+from file_fixtures import immutable_file
 from test_auth import account
 from test_projects import collection
 from test_rust_api import auth, rust_server as rust_server
@@ -108,7 +108,7 @@ def test_source_revoked_during_decode_is_not_published(ready,monkeypatch,request
 @pytest.mark.parametrize('kind',['pdf','docx','xlsx'])
 def test_project_actual_document_formats_use_the_common_reader(reader,kind):
     from test_reader_office import documents
-    from test_resource_text import pdf
+    from document_fixtures import pdf
     rust,_,_,context=reader
     owner,user=context['owner'],context['user']
     project=collection(owner)['id']
@@ -126,7 +126,7 @@ def test_project_actual_document_formats_use_the_common_reader(reader,kind):
 
 
 def test_project_encrypted_pdf_reports_reader_error_without_source_data(reader):
-    from test_resource_text import pdf
+    from document_fixtures import pdf
     rust,_,_,context=reader
     owner,user=context['owner'],context['user']
     project=collection(owner)['id']

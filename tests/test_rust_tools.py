@@ -11,7 +11,7 @@ import pytest
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 
-from server import assistant_tools as tools
+import tool_dispatch as tools
 from database import connection
 from test_auth import account
 from test_drive_sharing import create, grant
@@ -36,7 +36,7 @@ def test_packaged_api_worker_uses_fixed_native_binary():
 from pathlib import Path
 from uuid import UUID
 from database import connection
-from server import assistant_tools as tools
+import tool_dispatch as tools
 assert os.getuid() == 10001 and not os.getenv('LUMEN_RUST_TOOL_BINARY')
 identity, call = map(UUID, sys.argv[1:3])
 with connection() as db:
@@ -82,35 +82,12 @@ def direct(binary, job, call, **changes):
     return json.loads(result.stdout)
 
 
-@pytest.mark.parametrize("name", ["lumen_files_search", "lumen_drive_search"])
-def test_search_parity_and_receipt_dispatch(native, monkeypatch, name):
-    client, user = account()
-    other, foreign = account()
-    own = create(user, "100%_plan.txt")
-    shared = create(foreign, "Granted.txt")
-    create(foreign, "Private.txt")
-    grant(other, shared, user)
-    task = running(client, user)
-    for arguments in ({}, {"query": "%_"}, {"query": "missing"}, {"offset": 50}):
-        call = receipt(task, name, arguments)
-        from fastapi.encoders import jsonable_encoder
-        from server.files import search
-        expected = jsonable_encoder(search(user=user, destination=task["data_owner"], query=arguments.get("query", ""), offset=arguments.get("offset", 0)))
-        before = time.monotonic()
-        result = direct(native, task, call)
-        assert time.monotonic() - before < 2, "Local tool boundary exceeds the page interaction budget"
-        assert result == {"result": expected}
-        assert tools.invoke(task, name, arguments, call) == expected
-    assert {row["id"] for row in direct(native, task, receipt(task, name, {}))["result"]} == {
-        str(own["id"]),
-        str(shared["id"]),
-    }
 
 
 def test_shared_conversation_cannot_disclose_private_files(native):
     from test_account_sync import share
     from database import DataOwner
-    from server.files import immutable_file
+    from file_fixtures import immutable_file
 
     client, user = account()
     _, other = account()

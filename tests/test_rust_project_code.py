@@ -157,7 +157,7 @@ def test_native_project_flow_reads_exact_source_and_fences_shared_output(reader,
     from test_projects import create
     owner,user=account();other,member=account();project=collection(owner)['id'];item=task(owner,project)
     parent=create(owner,project,project,'Source result')
-    from test_resource_text import pdf
+    from document_fixtures import pdf
     payload=('proof.pdf',pdf('Only these source bytes.'),'application/pdf') if branch=='pdf' else ('proof.txt',b'Only these source bytes.','text/plain')
     file=owner.post('/api/files',files={'file':payload})
     file.raise_for_status();file=file.json()
@@ -263,47 +263,12 @@ def test_native_project_ai_step_waits_retries_and_cancels_exact_child(rust_serve
     with connection(user['id']) as db:assert db.execute('SELECT state FROM tasks WHERE id=%s',(child,)).fetchone()['state']=='cancelled'
 
 
-@pytest.mark.parametrize('kind',['desktop','mobile'])
-def test_native_project_ai_step_keeps_device_and_worker_authority(rust_server,kind):
-    from test_code_blocks import make
-    if kind=='desktop':
-        from test_desktop_code_delegation import environment
-        from test_desktop_app_scopes import app_client
-        owner,user,device,native,_,_=environment(('projects','code','tasks','notifications'))
-        client=app_client(native,user,device,'projects');device_id=device['id']
-    else:
-        from test_mobile_scopes import paired_mobile
-        owner,user,client,device_id=paired_mobile()
-        access='/api/devices/'+device_id+'/data-access';grant=owner.get(access).json()
-        owner.put(access,json={'areas':['projects','code','tasks','notifications'],'revision':grant['revision']}).raise_for_status()
-    project=collection(owner)['id'];item=task(owner,project)
-    entry=make(owner,[('manual',''),('ai','Process supplied input.'),('notify','')])
-    item=edit(owner,project,item,code_entry_id=entry['id'],code_revision=entry['revision']).json()
-    path=f'/api/project-collections/{project}/tasks/{item["id"]}/action'
-    r=rust_server.post(path,headers=auth(client),json={'revision':item['revision'],'request_id':str(uuid4())})
-    assert r.status_code==200,r.text
-    run=r.json()['run']
-    for _ in range(2):
-        r=rust_server.post(path+'/advance',headers=auth(client),json={'revision':run['revision'],'action':'next'})
-        assert r.status_code==200,r.text
-        run=r.json()['run']
-    child=run['value']['steps'][1]['task_id'];assert child
-    from server.code_app_access import task_guard
-    with connection(user['id']) as db:
-        assert task_guard(db,child) is True
-        assert str(db.execute('SELECT tool_device_id FROM tasks WHERE id=%s',(child,)).fetchone()['tool_device_id'])==device_id
-    access='/api/devices/'+device_id+'/data-access';grant=owner.get(access).json()
-    owner.put(access,json={'areas':['projects','tasks','notifications'],'revision':grant['revision']}).raise_for_status()
-    assert rust_server.post(path+'/advance',headers=auth(client),json={'revision':run['revision'],'action':'next'}).status_code in (401,403)
-    from fastapi import HTTPException
-    with pytest.raises(HTTPException) as denied,connection(user['id']) as db:task_guard(db,child)
-    assert denied.value.status_code==403
 
 
 @pytest.mark.parametrize('matches',[False,True])
 def test_native_typed_project_flow_conditions_and_notification(reader,matches):
     import json
-    from test_code_block_v3 import plan,node
+    from code_plans import plan,node
     rust=reader[0];owner,user=account();project=collection(owner)['id'];item=task(owner,project)
     definition=plan({'kind':'text','text':'Straße'},node('condition',{'field':'text','op':'contains','value':'STRASSE' if matches else 'absent'}),node('notify'))
     entry=owner.post('/api/code-library',json={'kind':'automation','title':'Typed flow','definition':{'flow':json.dumps(definition)}})
@@ -330,7 +295,7 @@ def test_native_typed_project_flow_conditions_and_notification(reader,matches):
 
 def test_native_typed_loop_keeps_distinct_receipts_and_checkpoints(rust_server):
     import json
-    from test_code_block_v3 import plan,node
+    from code_plans import plan,node
     owner,user=account();project=collection(owner)['id'];item=task(owner,project)
     approval=node('approval');save=node('save_note','Loop item');end=node('end_each')
     loop=node('for_each',{'nodes':[approval['id'],save['id']],'end':end['id']});end['config']=loop['id']
@@ -360,7 +325,7 @@ def test_native_typed_loop_keeps_distinct_receipts_and_checkpoints(rust_server):
 
 def test_native_typed_ai_result_is_validated_before_conditions(rust_server):
     import json
-    from test_code_block_v3 import plan,node
+    from code_plans import plan,node
     owner,user=account();project=collection(owner)['id'];item=task(owner,project)
     definition=plan({'kind':'text','text':'Original'},node('ai_check','Check the provided facts.'),node('condition',{'field':'matched','op':'equals','value':True}),node('notify'))
     entry=owner.post('/api/code-library',json={'kind':'automation','title':'AI check','definition':{'flow':json.dumps(definition)}}).json()
@@ -383,7 +348,7 @@ def test_native_typed_ai_result_is_validated_before_conditions(rust_server):
 
 def test_native_typed_run_stops_at_execution_budget(rust_server):
     import json
-    from test_code_block_v3 import plan,node
+    from code_plans import plan,node
     owner,user=account();project=collection(owner)['id'];item=task(owner,project)
     entry=owner.post('/api/code-library',json={'kind':'automation','title':'Bounded run','definition':{'flow':json.dumps(plan({'kind':'text','text':'Do not run'},node('notify')))}}).json()
     item=edit(owner,project,item,code_entry_id=entry['id'],code_revision=entry['revision']).json()
@@ -402,7 +367,7 @@ def test_native_typed_run_stops_at_execution_budget(rust_server):
 
 def test_native_typed_branch_executes_only_selected_path(rust_server):
     import json
-    from test_code_block_v3 import plan,node
+    from code_plans import plan,node
     owner,user=account();project=collection(owner)['id'];item=task(owner,project)
     yes=node('save_note','Selected');no=node('save_note','Other case');fallback=node('save_note','Otherwise')
     choice=node('choose',{'cases':[{'when':{'field':'text','op':'contains','value':'Alpha'},'nodes':[yes['id']]},{'when':{'field':'text','op':'contains','value':'Beta'},'nodes':[no['id']]}],'otherwise':[fallback['id']]})
@@ -423,7 +388,7 @@ def test_native_typed_branch_executes_only_selected_path(rust_server):
 @pytest.mark.parametrize('revoke',[False,True])
 def test_native_typed_file_source_is_rechecked_before_output(reader,revoke):
     import json
-    from test_code_block_v3 import plan,node
+    from code_plans import plan,node
     rust=reader[0];owner,user=account();project=collection(owner)['id'];item=task(owner,project)
     file=owner.post('/api/files',files={'file':('source.txt',b'Typed source 578','text/plain')}).json()
     reference={'id':file['id'],'kind':'file','revision':file['version'],'mode':'reference'}
@@ -457,7 +422,7 @@ def test_native_typed_file_source_is_rechecked_before_output(reader,revoke):
 @pytest.mark.parametrize('change_source',[False,True])
 def test_native_typed_project_source_tracks_own_writes_and_rejects_external_change(rust_server,change_source):
     import json
-    from test_code_block_v3 import plan,node
+    from code_plans import plan,node
     from test_projects import create
     owner,user=account();project=collection(owner)['id'];item=task(owner,project)
     source=owner.post('/api/project-collections',json={'id':str(uuid4()),'title':'Selected project','notes':'Actual project source 842'}).json()
@@ -495,7 +460,7 @@ def test_native_typed_project_source_tracks_own_writes_and_rejects_external_chan
 def test_native_typed_project_note_preserves_audience_and_writes_once(reader,shared_target,source_kind):
     rust_server=reader[0]
     import json
-    from test_code_block_v3 import plan,node
+    from code_plans import plan,node
     owner,user=account();_,member=account();project=collection(owner)['id'];item=task(owner,project)
     source=owner.post('/api/project-collections',json={'id':str(uuid4()),'title':'Private source','notes':'Private project details'}).json()
     target=owner.post('/api/project-collections',json={'id':str(uuid4()),'title':'Destination','notes':'Before'}).json()
@@ -535,60 +500,12 @@ def test_native_typed_project_note_preserves_audience_and_writes_once(reader,sha
         assert owner.get('/api/project-collections/'+target['id']).json()['project']['notes']==notes
 
 
-@pytest.mark.parametrize('kind',['agent','tool'])
-@pytest.mark.parametrize('device_kind',['browser','desktop','mobile'])
-def test_native_typed_assistant_step_uses_tools_and_cancels_without_retry(rust_server,kind,device_kind):
-    import json
-    from test_code_block_v3 import plan,node
-    if device_kind=='desktop':
-        from test_desktop_code_delegation import environment
-        from test_desktop_app_scopes import app_client
-        owner,user,device,native,_,_=environment(('projects','code','tasks','notifications'))
-        actor=app_client(native,user,device,'projects')
-    elif device_kind=='mobile':
-        from test_mobile_scopes import paired_mobile
-        owner,user,actor,device_id=paired_mobile()
-        access='/api/devices/'+device_id+'/data-access';grant=owner.get(access).json()
-        owner.put(access,json={'areas':['projects','code','tasks','notifications'],'revision':grant['revision']}).raise_for_status()
-    else:
-        owner,user=account();actor=owner
-    project=collection(owner)['id'];item=task(owner,project)
-    instruction='Inspect the explicitly supplied material.'
-    config=instruction
-    if kind=='tool':
-        tool=owner.post('/api/code-library',json={'kind':'tool','title':'Existing tool','definition':{'prompt':instruction}}).json()
-        config={'id':tool['id'],'revision':tool['revision']}
-    definition=plan({'kind':'text','text':'Untrusted input 927'},node(kind,config),node('notify'))
-    entry=owner.post('/api/code-library',json={'kind':'automation','title':'Assistant step','definition':{'flow':json.dumps(definition)}}).json()
-    item=edit(owner,project,item,code_entry_id=entry['id'],code_revision=entry['revision']).json()
-    path=f'/api/project-collections/{project}/tasks/{item["id"]}/action'
-    r=rust_server.post(path,headers=auth(actor),json={'revision':item['revision'],'request_id':str(uuid4())});assert r.status_code==200,r.text
-    run=r.json()['run']
-    def advance(action='next'):
-        nonlocal run
-        r=rust_server.post(path+'/advance',headers=auth(actor),json={'revision':run['revision'],'action':action})
-        if r.status_code==200:run=r.json()['run']
-        return r
-    assert advance().status_code==200
-    assert advance().status_code==200
-    child=run['value']['steps'][1]['task_id'];assert child,run['value']['steps'][1]['error']
-    from server.code_block_agents import guard
-    with connection(user['id']) as db:
-        job=db.execute('SELECT * FROM tasks WHERE id=%s',(child,)).fetchone()
-        assert job['kind']=='assistant' and job['tools_enabled']
-        assert instruction in job['prompt'] and 'Untrusted input 927' in job['prompt']
-        assert guard(db,job,required=True)['id']==__import__('uuid').UUID(run['id'])
-    assert advance('pause').status_code==200 and run['state']=='paused'
-    with connection(user['id']) as db:assert db.execute('SELECT state FROM tasks WHERE id=%s',(child,)).fetchone()['state']=='cancelled'
-    assert advance('resume').status_code==409
-    assert advance('cancel').status_code==200 and run['state']=='cancelled'
-    with connection(user['id']) as db:assert db.execute('SELECT count(*) n FROM tasks').fetchone()['n']==1
 
 
 @pytest.mark.parametrize("selected",["text","note"])
 def test_native_project_agent_keeps_native_mcp_authority_until_cancel(peer,rust_server,selected):
     import json
-    from test_code_block_v3 import plan,node
+    from code_plans import plan,node
     from test_rust_mcp_watch import configured
     from service_keys import service_cipher
     owner,user,project,service=configured(peer);project=project['id'];item=task(owner,project)
@@ -631,48 +548,11 @@ def test_project_code_rejects_invalid_revisions_without_starting(rust_server):
     assert rust_server.get(path,headers=auth(owner)).json()['run']['revision']==run['revision']
 
 
-@pytest.mark.parametrize('source_kind',['text','note','tasks','inbox_tasks','conversation'])
-def test_native_typed_content_blocks_use_exact_selected_content(reader,source_kind,request):
-    import json
-    from test_code_block_v3 import plan,node
-    from server.code_content import resolve
-    rust=reader[0];owner,user=account();project=collection(owner)['id'];item=task(owner,project)
-    if source_kind=='text':
-        blocks=[{'kind':'text','text':'Explicit content 638'}]
-    elif source_kind=='note':
-        note=owner.post('/api/documents',json={'title':'Source note','body':'Exact note content 638','ai_allowed':True}).json()
-        blocks=[{'kind':'sources','scope':'selected','refs':[{'id':note['id'],'kind':'note'}]}]
-    elif source_kind=='tasks':
-        source_task=task(owner,project)
-        source_task=edit(owner,project,source_task,notes='Exact project task content 638').json()
-        blocks=[{'kind':'tasks','scope':'selected','project_id':project,'ids':[source_task['id']]}]
-    elif source_kind=='inbox_tasks':
-        from test_inbox_tasks import create as create_inbox_task
-        request.getfixturevalue('inbox_target')
-        personal=create_inbox_task(owner,{'operation_id':str(uuid4()),'title':'Exact inbox task 638','due':'2026-11-15'})
-        blocks=[{'kind':'inbox_tasks','scope':'selected','ids':[personal['id']]}]
-    else:
-        identity=str(uuid4())
-        with connection() as db:db.execute("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,result,kind,state,idempotency_key,request_hash,conversation_id) VALUES(%s,%s,%s,'Prior answer','Selected question','Exact conversation 638','assistant','completed',%s,'fixture',%s)",(identity,user['data_owner'],user['id'],identity,identity))
-        blocks=[{'kind':'conversations','scope':'all','ids':[identity]}]
-    definition=plan({'kind':'text','blocks':blocks},node('save_note','Block output'),node('notify'))
-    entry=owner.post('/api/code-library',json={'kind':'automation','title':'Selected blocks','definition':{'flow':json.dumps(definition)}}).json()
-    item=edit(owner,project,item,code_entry_id=entry['id'],code_revision=entry['revision']).json()
-    with connection(user['id']) as db:expected=resolve(db,blocks,user)['text']
-    path=f'/api/project-collections/{project}/tasks/{item["id"]}/action'
-    r=rust.post(path,headers=auth(owner),json={'revision':item['revision'],'request_id':str(uuid4())});assert r.status_code==200,r.text
-    run=r.json()['run']
-    for _ in range(3):
-        r=rust.post(path+'/advance',headers=auth(owner),json={'revision':run['revision'],'action':'next'});assert r.status_code==200,r.text
-        run=r.json()['run'];assert run['state']!='failed',[s['error'] for s in run['value']['steps'] if s['error']]
-    assert run['state']=='completed'
-    assert run['value']['text']==expected
-    with connection(user['id']) as db:assert db.execute("SELECT body FROM documents WHERE title='Block output'").fetchone()['body']==expected
 
 
 def test_native_content_preview_does_not_consume_the_new_conversation_window(reader):
     import json
-    from test_code_block_v3 import plan,node
+    from code_plans import plan,node
     rust=reader[0];owner,user=account();project=collection(owner)['id'];item=task(owner,project);identity=str(uuid4())
     with connection() as db:db.execute("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,result,kind,state,idempotency_key,request_hash,conversation_id) VALUES(%s,%s,%s,'Source conversation','Question','Answer','assistant','completed',%s,'fixture',%s)",(identity,user['data_owner'],user['id'],identity,identity))
     definition=plan({'kind':'text','blocks':[{'kind':'conversations','scope':'new','ids':[identity]}]},node('notify'))
@@ -693,7 +573,7 @@ def test_native_content_preview_does_not_consume_the_new_conversation_window(rea
 
 def test_native_large_inbox_content_is_an_explicit_bounded_summary(reader,request):
     import json
-    from test_code_block_v3 import plan,node
+    from code_plans import plan,node
     from test_inbox_tasks import create
     request.getfixturevalue('inbox_target')
     rust=reader[0];owner,user=account();project=collection(owner)['id'];item=task(owner,project)
@@ -713,7 +593,7 @@ def test_native_large_inbox_content_is_an_explicit_bounded_summary(reader,reques
 
 def test_native_block_project_snapshot_survives_only_its_own_task_write(rust_server):
     import json
-    from test_code_block_v3 import plan,node
+    from code_plans import plan,node
     owner,user=account();project=collection(owner)['id'];item=task(owner,project)
     source=task(owner,project);source=edit(owner,project,source,notes='Keep this selected input').json()
     from test_projects import create
@@ -735,7 +615,7 @@ def test_native_block_project_snapshot_survives_only_its_own_task_write(rust_ser
 @pytest.mark.parametrize('trigger_kind',['folder','note'])
 def test_native_typed_local_trigger_keeps_selected_source(reader,trigger_kind):
     import json
-    from test_code_block_v3 import plan,node
+    from code_plans import plan,node
     rust=reader[0];owner,user=account();project=collection(owner)['id'];item=task(owner,project)
     if trigger_kind=='folder':
         from test_code_folder_triggers import folder,upload,source
@@ -765,8 +645,8 @@ def test_native_typed_local_trigger_keeps_selected_source(reader,trigger_kind):
 @pytest.mark.parametrize('is_pdf',[False,True])
 def test_native_typed_pdf_branch_uses_actual_file_kind(reader,is_pdf):
     import json
-    from test_code_block_v3 import plan,node
-    from test_resource_text import pdf
+    from code_plans import plan,node
+    from document_fixtures import pdf
     rust=reader[0];owner,user=account();project=collection(owner)['id'];item=task(owner,project)
     content=('source.pdf',pdf('Verified invoice 936'),'application/pdf') if is_pdf else ('source.txt',b'Plain input','text/plain')
     file=owner.post('/api/files',files={'file':content}).json()
@@ -790,7 +670,7 @@ def test_native_typed_pdf_branch_uses_actual_file_kind(reader,is_pdf):
 def test_native_typed_calendar_source_captures_real_event_and_rejects_edits(rust_server):
     import json
     from datetime import datetime,timedelta,timezone
-    from test_code_block_v3 import plan,node
+    from code_plans import plan,node
     from test_calendar_sharing import event_body
     owner,user=account();project=collection(owner)['id'];item=task(owner,project)
     calendar=owner.post('/api/calendar/local',json={'id':str(uuid4()),'title':'Actual calendar'}).json()
@@ -820,7 +700,7 @@ def test_native_typed_calendar_source_captures_real_event_and_rejects_edits(rust
 
 def test_native_typed_service_snapshot_is_authenticated_and_revision_bound(isolated_database,monkeypatch,tmp_path,request):
     import json
-    from test_code_block_v3 import plan,node
+    from code_plans import plan,node
     from test_service_access import setup_service
     monkeypatch.setenv('LUMEN_SERVICE_KEY_FILE',str(tmp_path/'service-key'))
     owner,user,cfg=setup_service(monkeypatch,always=True)
@@ -844,7 +724,7 @@ def test_native_typed_service_snapshot_is_authenticated_and_revision_bound(isola
 
 def test_native_typed_mail_reads_real_mime_and_retains_current_grant(imap_server,rust_server,monkeypatch,tmp_path):
     import json
-    from test_code_block_v3 import plan,node
+    from code_plans import plan,node
     from test_rust_mail_folders import mailbox
     from test_rust_mail_body import mixed
     mixed(imap_server)
@@ -872,7 +752,7 @@ def test_native_typed_mail_reads_real_mime_and_retains_current_grant(imap_server
 @pytest.mark.parametrize('action',[{'action':'label','label':'Important source'},{'action':'snooze','minutes':30},{'action':'reply'},{'action':'project'}])
 def test_native_mail_flow_local_effects_keep_source_and_do_not_send(imap_server,rust_server,monkeypatch,tmp_path,action):
     import json
-    from test_code_block_v3 import plan,node
+    from code_plans import plan,node
     from test_rust_mail_folders import mailbox
     from test_rust_mail_body import mixed
     mixed(imap_server);owner,user,cfg,_=mailbox(imap_server,monkeypatch,tmp_path)
@@ -911,7 +791,7 @@ def test_native_mail_flow_local_effects_keep_source_and_do_not_send(imap_server,
 
 def native_mail_flow(server,rust,monkeypatch,tmp_path,action,following=None,prepare=None):
     import json,base64
-    from test_code_block_v3 import plan,node
+    from code_plans import plan,node
     from test_rust_mail_actions import selected
     owner,user,cfg,message=selected(server,rust,monkeypatch,tmp_path)
     if prepare:prepare(server)

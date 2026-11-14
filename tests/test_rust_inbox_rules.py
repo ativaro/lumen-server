@@ -7,7 +7,7 @@ import pytest
 from psycopg.types.json import Jsonb
 from database import connection
 from test_auth import account
-from test_code_block_v3 import node, plan
+from code_plans import node, plan
 from test_desktop_inbox import connect
 from test_rust_api import rust_server as rust_server, auth
 from rust_tool_fixture import drive_tools as drive_tools, running, receipt
@@ -145,7 +145,7 @@ def content(template):
 
 
 def test_native_templates_share_content_with_existing_editor(drive_tools, rust_server):
-    from server import assistant_tools
+    import tool_dispatch as assistant_tools
     owner, user = account()
     for area in ['rules','tasks']:
         path='/api/inbox/'+('rule-templates' if area=='rules' else 'task-templates')
@@ -174,7 +174,7 @@ def test_native_templates_share_content_with_existing_editor(drive_tools, rust_s
 
 
 def test_native_task_plan_and_rule_tools_keep_one_paused_entry(drive_tools,rust_server):
-    from server import assistant_tools
+    import tool_dispatch as assistant_tools
     import paired_mcp as mcp
     from paired_mcp import token_user
     from test_project_sync import paired

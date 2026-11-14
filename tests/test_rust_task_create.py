@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import pytest
 
-from server import jobs
+import task_oracle as jobs
 from database import DataOwner
 from database import connection
 from test_auth import account

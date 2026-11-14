@@ -4,7 +4,7 @@ from uuid import UUID,uuid4
 import pytest
 from fastapi import HTTPException
 from database import connection
-from server import assistant_tools as tools
+import tool_dispatch as tools
 from test_auth import account
 from test_desktop_app_scopes import grant_all,app_client
 from test_project_chat import start,raw

@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from server import engine
+import service_keys as engine
 from test_auth import account
 from test_rust_api import auth, rust_server as rust_server
 
@@ -83,7 +83,7 @@ HTTPServer(("127.0.0.1", int(sys.argv[sys.argv.index("--port") + 1])), Handler).
     monkeypatch.setenv("LUMEN_OPENCODE_BIN", str(binary))
     monkeypatch.setenv("LUMEN_ENGINE_SDK", str(engine_sdk))
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
-    monkeypatch.setenv("LUMEN_ENGINE_SANDBOX", str(Path(engine.__file__).with_name("sandbox.py")))
+    monkeypatch.setenv("LUMEN_ENGINE_SANDBOX", str(Path(__file__).resolve().parents[1] / "server/sandbox.py"))
     monkeypatch.setenv("LUMEN_ENGINE_PYTHON", os.sys.executable)
     client = request.getfixturevalue("rust_server")
     yield client, tmp_path / "data"

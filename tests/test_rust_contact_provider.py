@@ -122,7 +122,7 @@ def test_native_contact_provider_tls_contract(provider, dav_server, monkeypatch,
 
 
 def test_native_contact_binding_and_paired_revocation(provider, request, monkeypatch, tmp_path):
-    from server import inbox_oauth
+    import oauth_tokens as inbox_oauth
     from test_desktop_inbox import connect
 
     # One service key for the Python OAuth seam and the native owner.

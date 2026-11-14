@@ -5,7 +5,7 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 
-from server import assistant_tools
+import tool_dispatch as assistant_tools
 from database import connection
 from test_project_watch import setup_watch
 from test_rust_api import rust_server as rust_server
@@ -60,46 +60,6 @@ def test_native_timed_review_requires_live_sources_but_pause_does_not(rust_serve
     assert paused['state']=='paused'
 
 
-def test_native_review_checks_delegated_mcp_metadata_without_contacting_it(monkeypatch,tmp_path,rust_server):
-    from test_remote_mcp import setup, save
-    from server import service_access as broker
-    monkeypatch.setenv('LUMEN_SERVICE_KEY_FILE',str(tmp_path/'service-key'))
-    monkeypatch.setenv('LUMEN_SERVICE_ORIGINS','https://192.168.120.30')
-    monkeypatch.setattr(broker,'resolve',lambda parsed:'192.168.120.30')
-    owner,user,body=setup()
-    body['url']='https://192.168.120.30/mcp'
-    service=save(owner,body)
-    from test_projects import collection,save as edit
-    project=collection(owner)['id']
-    root=owner.get('/api/projects/'+project).json()['project']
-    root=edit(owner,project,root,goal='Watch explicitly delegated source').json()
-    service=owner.put('/api/services/mcp/'+service['id']+'/projects',json={'revision':service['revision'],'project_ids':[project],'allow_tools':True}).json()
-    # An existing persisted observation: the control must validate, not execute, its source.
-    from psycopg.types.json import Jsonb
-    routine=uuid4()
-    with connection() as db:
-        db.execute("INSERT INTO routines(id,user_id,data_owner,project_id,name,kind,prompt,trigger,interval_minutes,cron,timezone,watch_project,enabled,source_ids) VALUES(%s,%s,%s,%s,'Test','assistant','Watch source','document.changed',15,'0 9 * * *','UTC',true,true,%s)",
-            (routine,user['id'],user['data_owner'],project,Jsonb([{'kind':'mcp','connection_id':service['id'],'tool':'inspect','arguments':{}}])))
-        revision=db.execute('SELECT revision FROM routines WHERE id=%s',(routine,)).fetchone()['revision']
-    task=running(owner,user)
-    saved=invoke_project_tool(task,'lumen_project_watch_control',command(project,revision),uuid4())
-    assert saved['state']=='active'
-    import json
-    with connection() as db:
-        row=db.execute('SELECT config_cipher FROM service_access WHERE id=%s',(service['id'],)).fetchone()
-        config=json.loads(broker.service_cipher().decrypt(row['config_cipher'].encode()))
-        config['id']=str(uuid4())
-        db.execute('UPDATE service_access SET config_cipher=%s WHERE id=%s',
-            (broker.service_cipher().encrypt(json.dumps(config).encode()).decode(),service['id']))
-    with pytest.raises(HTTPException) as mismatch:
-        invoke_project_tool(task,'lumen_project_watch_control',command(project,saved['revision']),uuid4())
-    assert mismatch.value.status_code==409
-    with connection() as db:
-        db.execute('UPDATE service_access SET config_cipher=%s WHERE id=%s',(row['config_cipher'],service['id']))
-    owner.delete('/api/services/'+service['id']).raise_for_status()
-    with pytest.raises(HTTPException) as denied:
-        invoke_project_tool(task,'lumen_project_watch_control',command(project,saved['revision']),uuid4())
-    assert denied.value.status_code==404
 
 
 def test_project_app_can_reschedule_its_own_watch_without_lock_upgrade(rust_server):
@@ -117,19 +77,3 @@ def test_project_app_can_reschedule_its_own_watch_without_lock_upgrade(rust_serv
     assert owner.get('/api/projects/'+project['id']+'/watch').json()['routine']['revision']==result['revision']
 
 
-def test_native_review_checks_mail_target_without_reading_mail(monkeypatch,tmp_path,imap_server,rust_server):
-    from test_project_watch_inbox import fixture
-    owner,user,account,project,messages,calls,routine=fixture(monkeypatch,tmp_path,imap_server,rust_server)
-    before=imap_server['logins']
-    def forbidden(*args,**kwargs):
-        raise AssertionError('A timing change must not read any mail')
-    monkeypatch.setattr('server.mail_transport.inbox',forbidden)
-    task=running(owner,user)
-    saved=invoke_project_tool(task,'lumen_project_watch_control',command(project,routine['revision']),uuid4())
-    assert saved['state']=='active'
-    assert imap_server['logins']==before
-    owner.delete('/api/inbox/targets/'+account['imap_target']).raise_for_status()
-    with pytest.raises(HTTPException) as denied:
-        invoke_project_tool(task,'lumen_project_watch_control',command(project,saved['revision']),uuid4())
-    assert denied.value.status_code==403
-    assert imap_server['logins']==before

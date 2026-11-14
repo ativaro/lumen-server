@@ -1,12 +1,12 @@
 from database import DataOwner
 from concurrent.futures import ThreadPoolExecutor
 from test_auth import account
-from server.files import storage
+from file_fixtures import storage
 import native_worker
 
 
 def test_explicit_versions_preserve_bytes_and_reject_stale_replacements(isolated_database, monkeypatch, tmp_path):
-    from server import storage as objects
+    import object_store as objects
     from database import connection
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
@@ -74,27 +74,3 @@ def test_explicit_versions_preserve_bytes_and_reject_stale_replacements(isolated
     assert len(list(storage().iterdir())) == 3
 
 
-def test_cancelled_upload_leaves_previous_file_intact(isolated_database, monkeypatch, tmp_path):
-    import asyncio
-    import io
-    from unittest.mock import AsyncMock
-    from fastapi import UploadFile
-    from server.files import accept_upload as save
-
-    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
-    a, user = account()
-    first = a.post(
-        "/api/files",
-        data={},
-        files={"file": ("saved.txt", b"keep", "text/plain")},
-    ).json()
-    incoming = UploadFile(filename="partial.txt", file=io.BytesIO())
-    incoming.read = AsyncMock(side_effect=[b"partial", asyncio.CancelledError()])
-    try:
-        asyncio.run(save(incoming, DataOwner(user['id']), None, user))
-    except asyncio.CancelledError:
-        pass
-    else:
-        raise AssertionError("Expected cancellation")
-    assert a.get("/api/files/" + first["id"] + "/content").content == b"keep"
-    assert len(list(storage().iterdir())) == 1

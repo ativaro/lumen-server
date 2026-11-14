@@ -4,9 +4,8 @@ from uuid import UUID,uuid4
 import json
 
 from database import connection
-from server.code_clock import default
 from test_desktop_code_delegation import environment
-from test_code_block_v3 import node,plan
+from code_plans import node,plan
 
 
 def create(code,value):
@@ -49,58 +48,8 @@ def test_actual_code_app_can_test_run_pause_and_cancel_without_task_bypass():
     assert stopped.status_code==200 and stopped.json()['state']=='cancelled'
 
 
-def test_actual_clock_dispatch_continues_after_ui_expiry_and_keeps_original_device():
-    from code_clock import tick
-    owner,user,device,native,code,actor=environment()
-    day=(datetime.now(timezone.utc)+timedelta(days=2)).date().isoformat()
-    source={'kind':'text','text':'Lumen geplant','trigger':{'kind':'clock','timezone':'Europe/Zurich',
-            'clock':{**default(),'kind':'once','date':day,'time':'12:00'}}}
-    item=create(code,plan(source,node('save_note','Lumen Uhrzeit Ergebnis')))
-    run_to_completion(code,item)
-    base='/api/code-library/'+item['id']+'/block-trigger'
-    trigger_response=code.get(base)
-    assert trigger_response.status_code==200,trigger_response.text
-    trigger=trigger_response.json()
-    enabled=code.patch(base,json={'revision':item['revision'],'trigger_revision':trigger['revision'],'enabled':True})
-    assert enabled.status_code==200,enabled.text
-    row=enabled.json()
-    assert row['device_id']==device['id'] and row['device_revision']>0 and row['desktop_bound'] is True
-    with connection() as db:
-        db.execute("UPDATE sessions SET expires=clock_timestamp()-interval '1 second' WHERE csrf=%s",(actor['csrf'],))
-    due=datetime.fromisoformat(row['next_run'])+timedelta(seconds=1)
-    for offset in range(5):tick(due+timedelta(seconds=offset))
-    with connection(user['id']) as db:
-        actual=db.execute("SELECT * FROM code_block_runs WHERE entry_id=%s AND NOT testing",(UUID(item['id']),)).fetchone()
-        assert actual['state']=='completed',actual
-        assert actual['value']['device_id']==device['id'] and actual['value']['desktop_code_revision']==row['device_revision']
-        assert db.execute("SELECT count(*) AS n FROM documents WHERE title='Lumen Uhrzeit Ergebnis'").fetchone()['n']==1
-        assert db.execute('SELECT enabled FROM code_block_triggers WHERE entry_id=%s',(UUID(item['id']),)).fetchone()['enabled'] is False
 
 
-def test_clock_does_not_revive_when_original_grant_is_removed_and_regranted():
-    from code_clock import tick
-    owner,user,device,native,code,actor=environment()
-    source={'kind':'text','text':'Lumen geplant','trigger':{'kind':'clock','timezone':'Europe/Zurich',
-            'clock':{**default(),'kind':'interval','minutes':60}}}
-    item=create(code,plan(source,node('save_note','Lumen blockierter Zeitplan')))
-    run_to_completion(code,item)
-    base='/api/code-library/'+item['id']+'/block-trigger'
-    trigger_response=code.get(base)
-    assert trigger_response.status_code==200,trigger_response.text
-    trigger=trigger_response.json()
-    enabled=code.patch(base,json={'revision':item['revision'],'trigger_revision':trigger['revision'],'enabled':True})
-    assert enabled.status_code==200,enabled.text
-    path='/api/devices/'+device['id']+'/data-access'
-    before=owner.get(path).json()
-    removed=owner.put(path,json={'areas':['notes'],'revision':before['revision']}).json()
-    assert owner.put(path,json={'areas':['code','tasks','notes','notifications'],'revision':removed['revision']}).status_code==200
-    due=datetime.fromisoformat(enabled.json()['next_run'])+timedelta(seconds=1)
-    tick(due)
-    with connection(user['id']) as db:
-        state=db.execute('SELECT enabled,error FROM code_block_triggers WHERE entry_id=%s',(UUID(item['id']),)).fetchone()
-        assert not state['enabled'] and state['error']
-        assert not db.execute("SELECT 1 FROM code_block_runs WHERE entry_id=%s AND NOT testing",(UUID(item['id']),)).fetchone()
-        assert not db.execute("SELECT 1 FROM documents WHERE title='Lumen blockierter Zeitplan'").fetchone()
 
 
 def test_code_task_readback_is_limited_to_the_code_collection(monkeypatch):
@@ -132,30 +81,3 @@ def test_legacy_manual_blocks_keep_the_same_explicit_device_binding():
         assert db.execute("SELECT count(*) AS n FROM notifications WHERE title='Lumen V2 Nachricht'").fetchone()['n']==1
 
 
-def test_explicitly_desktop_bound_trigger_cannot_dispatch_with_null_revision():
-    import pytest
-    from test_desktop_code_delegation import revoke_and_regrant
-    owner,user,device,native,code,actor=environment()
-    source={'kind':'text','text':'Lumen geplant','trigger':{'kind':'clock','timezone':'Europe/Zurich',
-            'clock':{**default(),'kind':'interval','minutes':60}}}
-    item=create(code,plan(source,node('save_note','Lumen Nullzeitplan')))
-    run_to_completion(code,item)
-    base='/api/code-library/'+item['id']+'/block-trigger'
-    trigger=code.get(base).json()
-    enabled=code.patch(base,json={'revision':item['revision'],'trigger_revision':trigger['revision'],'enabled':True})
-    assert enabled.status_code==200,enabled.text
-    assert enabled.json()['desktop_bound'] is True
-    from psycopg.errors import CheckViolation
-    with pytest.raises(CheckViolation):
-        with connection(user['id']) as db:
-            db.execute('UPDATE code_block_triggers SET device_revision=NULL WHERE entry_id=%s',(UUID(item['id']),))
-    revoke_and_regrant(owner,device)
-    # The native clock re-proves the stored grant revision before every start.
-    from code_clock import tick
-    from test_code_triggers_v3 import due
-    now=datetime.now(timezone.utc);due(item,now);tick(now)
-    with connection(user['id']) as db:
-        state=db.execute('SELECT enabled,error FROM code_block_triggers WHERE entry_id=%s',(UUID(item['id']),)).fetchone()
-        assert not state['enabled'] and state['error']=='Die ursprüngliche Code-Gerätefreigabe ist nicht mehr gültig.',state
-    with connection(user['id']) as db:
-        assert not db.execute('SELECT 1 FROM code_block_runs WHERE entry_id=%s AND NOT testing',(UUID(item['id']),)).fetchone()

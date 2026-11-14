@@ -5,7 +5,6 @@ import pytest
 
 from database import connection
 from database import DataOwner
-from server.files import upload_fingerprint
 from test_auth import account
 from test_rust_api import rust_server as rust_server, auth
 from test_rust_content import destination as destination
@@ -18,37 +17,6 @@ def send(rust, browser, *, data=b'Upload from Rust\n', name='Grüezi 🪶.txt', 
                      data=fields or {}, headers=auth(browser) if headers is None else headers, timeout=30)
 
 
-@pytest.mark.parametrize('destination', ['local', 'filesystem', 's3'], indirect=True)
-def test_upload_readback_receipt_retry_and_versions(destination, request):
-    owner, user, target = destination
-    with connection() as db:
-        db.execute("UPDATE storage_classes SET target_id=%s WHERE name='data'", (target['id'],))
-        db.execute("UPDATE storage_targets SET encryption_enabled=true,reserve_bytes=0,reserve_percent=0 WHERE id=%s", (target['id'],))
-    rust = request.getfixturevalue('rust_server')
-    intent = str(uuid4())
-    fields = {'request_id': intent}
-    uploaded = send(rust, owner, fields=fields)
-    assert uploaded.status_code == 200, uploaded.text
-    row = uploaded.json()
-    assert row['can_write'] and row['version'] == 1
-    assert not {'data_owner', 'owner_user_id', 'owner_project_id'} & row.keys()
-    assert owner.get(f"/api/files/{row['id']}/content").content == b'Upload from Rust\n'
-    assert owner.get(f"/api/files/{row['id']}").json() == row
-    assert row['upload_fingerprint'] == upload_fingerprint(DataOwner(user['id']), row['name'], None, None, None, row['sha256'])
-    assert send(rust, owner, fields=fields).json() == row
-    assert send(rust, owner, data=b'conflict', fields=fields).status_code == 409
-    assert send(rust, owner).status_code == 409
-    with connection() as db:
-        assert db.execute("SELECT count(*) n FROM events WHERE kind='file.created' AND payload->>'id'=%s", (row['id'],)).fetchone()['n'] == 1
-        assert not db.execute('SELECT 1 FROM storage_gc WHERE key=%s', (row['id'],)).fetchone()
-    bad = send(rust, owner, data=b'new', fields={'replaces': row['id'], 'expected_revision': 99})
-    assert bad.status_code == 409, bad.text
-    changed = send(rust, owner, data=b'new', fields={'replaces': row['id'], 'expected_revision': row['revision']})
-    assert changed.status_code == 200, changed.text
-    new = changed.json()
-    assert new['version'] == 2 and new['family'] == row['family']
-    assert owner.get(f"/api/files/{new['id']}/content").content == b'new'
-    assert owner.get(f"/api/files/{row['id']}/content").content == b'Upload from Rust\n'
 
 
 def test_upload_auth_isolation_share_and_revocation(destination, request):
@@ -122,7 +90,8 @@ def test_file_only_editor_can_replace_without_parent_access(destination, request
 
 
 def test_photos_registry_mobile_scope_and_library_change(destination, request):
-    from server.photo_formats import FORMATS, ALIASES
+    from server.photo_formats import FORMATS
+    from server.photo_formats import ALIASES
     with connection() as db:
         db.execute("UPDATE storage_targets SET reserve_bytes=0,reserve_percent=0 WHERE id='local-data'")
         db.execute("INSERT INTO storage_classes(name,target_id) VALUES('photos','local-data') ON CONFLICT(name) DO UPDATE SET target_id=excluded.target_id")

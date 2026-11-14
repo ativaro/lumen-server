@@ -3,7 +3,7 @@ from uuid import UUID,uuid4
 import pytest
 from fastapi import HTTPException
 from test_auth import account
-from test_code_block_v3 import node,plan
+from code_plans import node,plan
 from database import connection
 
 pytestmark=pytest.mark.usefixtures('isolated_database')

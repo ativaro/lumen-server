@@ -3,7 +3,7 @@ import json
 
 import pytest
 from fastapi import HTTPException
-from server import assistant_tools
+import tool_dispatch as assistant_tools
 import native_tool as rust_tools
 import native_worker as task_execution
 from database import connection

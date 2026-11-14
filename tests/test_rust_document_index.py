@@ -4,7 +4,7 @@ from test_auth import account
 from test_rust_api import rust_server as rust_server, auth
 from database import connection
 import native_worker
-from server.files import immutable_file
+from file_fixtures import immutable_file
 
 
 def test_native_document_search_status_folder_and_consent(rust_server):

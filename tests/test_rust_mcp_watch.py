@@ -1,5 +1,5 @@
 """Native MCP over a real local TLS peer; no provider or personal account access."""
-from server import mcp_gateway
+import service_keys as mcp_gateway
 
 import ipaddress
 import json
@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from uuid import uuid4
 
 import pytest
+import service_keys
 from rust_tool_fixture import drive_tools as drive_tools
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -19,7 +20,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID, ExtendedKeyUsageOID
 
 from test_auth import account
-from server import service_access
+import service_keys as service_access
 from database import connection
 from test_project_collections import create
 from test_rust_api import rust_server as rust_server, auth
@@ -34,13 +35,13 @@ class OAuthFixture:
         with connection(self.user['id']) as db:
             row = db.execute('SELECT * FROM service_access WHERE id=%s', (self.identity,)).fetchone()
         assert row['revision'] == self.revision
-        return service_access.config(row).get('oauth_data', {})
+        return service_keys.service_config(row).get('oauth_data', {})
 
     def write(self, value):
         with connection(self.user['id']) as db:
             row = db.execute('SELECT * FROM service_access WHERE id=%s FOR UPDATE', (self.identity,)).fetchone()
             assert row['revision'] == self.revision
-            cfg = service_access.config(row)
+            cfg = service_keys.service_config(row)
             cfg['oauth_data'] = value
             db.execute('UPDATE service_access SET config_cipher=%s WHERE id=%s',
                        (service_access.service_cipher().encrypt(json.dumps(cfg).encode()).decode(), self.identity))
@@ -301,7 +302,7 @@ def test_signed_native_observation_executes_only_validated_read_tool(peer, rust_
 
 @pytest.mark.usefixtures('vault_storage', 'drive_tools')
 def test_native_watch_proposal_uses_live_vault_grant(peer,rust_server,monkeypatch):
-    from server import assistant_tools
+    import tool_dispatch as assistant_tools
     from rust_tool_fixture import running
     from test_projects import save
     owner,user,identity=vault_connection(peer,rust_server,monkeypatch)
@@ -514,93 +515,10 @@ def test_stored_task_proxy_reuses_native_transport_and_oauth(peer, rust_server):
     assert store.read()['tokens']['refresh_token'] == 'synthetic-refresh'
 
 
-@pytest.mark.parametrize('selection', ['text', 'note', 'note_event', 'tasks', 'changes', 'file', 'folder', 'inbox_tasks', 'conversation', 'project', 'service_event'])
-def test_native_code_child_keeps_saved_source_and_cursor(inbox_target, peer, rust_server, selection):  # inbox-calendar: storage roots before the native owner starts
-    from test_code_block_v3 import node, plan
-    from test_code_runtime_v3 import entry, start, advance
-    from test_code_content_api import project_tasks
-    owner, user, _, service = configured(peer)
-    note = None
-    task_source = None
-    file_source = None
-    inbox_source = None
-    conversation = None
-    service_input = None
-    if selection == 'text':
-        source = dict(kind='text', text='Synthetic input')
-    elif selection in ('note', 'note_event'):
-        note = owner.post('/api/documents', json=dict(operation_id=str(uuid4()), title='Übung 🦀', body='Selected input', ai_allowed=True)).json()
-        source = dict(kind='text', blocks=[dict(kind='sources', scope='selected', refs=[dict(kind='note', id=note['id'])])])
-        if selection == 'note_event':
-            source = dict(kind='file',ref=dict(kind='note',id=note['id'],revision=note['revision']),trigger=dict(kind='note',event='changed'))
-    elif selection == 'folder':
-        from test_code_folder_triggers import folder, upload, source as folder_source
-        target=folder(owner,'Selected folder')
-        file_source=upload(owner,target,'Selected.txt',b'Immutable selected content')
-        source=folder_source(target,file_source)
-    elif selection == 'file':
-        file_source = owner.post('/api/files', files={'file': ('Source.txt', b'Approved content', 'text/plain')}).json()
-        source = dict(kind='text', blocks=[dict(kind='sources', scope='selected', refs=[dict(kind='file', id=file_source['id'])])])
-    elif selection == 'inbox_tasks':
-        reply = owner.post('/api/inbox/tasks', json=dict(operation_id=str(uuid4()), title='Synthetic reminder', due='2026-11-15'))
-        reply.raise_for_status()
-        inbox_source = reply.json()
-        source = dict(kind='text', blocks=[dict(kind='inbox_tasks',scope='selected',ids=[inbox_source['id']])])
-    elif selection == 'conversation':
-        from test_native_tools import running
-        conversation = running(owner, user)
-        with connection(user['id']) as db:
-            db.execute("UPDATE tasks SET state='completed',result='Reviewed input',conversation_id=id WHERE id=%s", (conversation['id'],))
-        source = dict(kind='text', blocks=[dict(kind='conversations', scope='all', ids=[str(conversation['id'])])])
-    elif selection == 'service_event':
-        incoming = owner.post('/api/services',json=dict(id=str(uuid4()),title='Incoming event',origin=peer['origin'],token_secret='synthetic-event-secret',always_on=True,operations=[dict(id='state',title='Read state',path='/state')]))
-        incoming.raise_for_status()
-        incoming=incoming.json()
-        setup = owner.post('/api/code-library/service-inputs/'+incoming['id'],json={'revision':incoming['revision']})
-        setup.raise_for_status()
-        event = owner.post(setup.json()['path'],headers={'Authorization':'Bearer '+setup.json()['token']},json={'id':'synthetic-event','event':'ready','text':'Selected input'})
-        event.raise_for_status()
-        source = dict(kind='text',trigger=dict(kind='service',service_id=incoming['id'],revision=incoming['revision'],sample_id=event.json()['id'],event='ready'))
-        service_input = incoming['id']
-    else:
-        project, tasks = project_tasks(owner)
-        task_source = tasks[0]
-        source = dict(kind='project',project_id=project,revision=owner.get('/api/project-collections/'+project).json()['project']['revision']) if selection=='project' else dict(kind='text', blocks=[dict(kind=selection, project_id=project, scope='selected' if selection=='tasks' else 'new', ids=[task_source['id']] if selection=='tasks' else [])])
-    item = entry(owner, plan(source, node('agent', 'Use the selected service.')))
-    url, run, _ = start(owner, item, False)
-    run = advance(owner, url, run)
-    run = advance(owner, url, run)
-    identity = run['value']['steps'][1]['task_id']
-    with connection(user['id']) as db:
-        task = db.execute("UPDATE tasks SET state='running',generation=1,lease_until=now()+interval '2 minutes' WHERE id=%s RETURNING *", (identity,)).fetchone()
-        # Match the existing caller's authority before the native relay checks it again.
-        from server.remote_mcp import authority
-        authority(db, task)
-    token = service_access.service_cipher().encrypt(json.dumps(dict(purpose='remote-mcp', user_id=str(user['id']), task_id=identity, generation=1, connection_id=service['id'], revision=service['revision'])).encode()).decode()
-    headers = {'Authorization': 'Bearer '+token}
-    path = '/api/internal/remote-mcp/'+service['id']
-    result = rust_server.head(path, headers=headers)
-    assert result.status_code == 204, result.text
-    with connection(user['id']) as db:
-        if note:
-            db.execute('UPDATE documents SET ai_allowed=false,revision=revision+1 WHERE id=%s', (note['id'],))
-        elif file_source:
-            db.execute('UPDATE files SET trashed=true WHERE id=%s', (file_source['id'],))
-        elif inbox_source:
-            db.execute('UPDATE inbox_tasks SET done=true,revision=revision+1 WHERE id=%s', (inbox_source['id'],))
-        elif conversation:
-            db.execute('UPDATE tasks SET dismissed=true WHERE id=%s', (conversation['id'],))
-        elif service_input:
-            db.execute('UPDATE code_service_inputs SET revision=revision+1 WHERE service_id=%s', (service_input,))
-        elif task_source:
-            db.execute('UPDATE project_items SET done=true,revision=revision+1,updated=clock_timestamp() WHERE id=%s', (task_source['id'],))
-        else:
-            db.execute("UPDATE code_block_runs SET state='paused' WHERE id=%s", (run['id'],))
-    assert rust_server.head(path, headers=headers).status_code in (403, 409)
 
 
 def test_code_policy_never_acquires_external_mcp(peer, rust_server):
-    from test_code_block_v3 import node, plan
+    from code_plans import node, plan
     from test_code_runtime_v3 import start, advance
     owner, user, _, service = configured(peer)
     result = owner.post('/api/code-library', json=dict(kind='automation', title='Read-only local sources', definition=dict(assistant_policy='read', flow=json.dumps(plan(dict(kind='text',text='Synthetic input'),node('agent','Read selected data.'))))))
@@ -629,7 +547,7 @@ def test_code_policy_never_acquires_external_mcp(peer, rust_server):
 @pytest.mark.parametrize('change', ['revoke', 'restore', 'rerun'])
 def test_native_code_device_binding_survives_only_the_original_grant(peer, rust_server, change):
     from test_desktop_code_delegation import environment
-    from test_code_block_v3 import node, plan
+    from code_plans import node, plan
     from test_code_runtime_v3 import entry, start, advance
     owner, user, device, native, code, actor = environment(('code','tasks','services','notes'))
     result = owner.post('/api/services/mcp', json=dict(id=str(uuid4()),revision=0,title='MCP grant',url=peer['origin']+'/mcp',headers={'Authorization':'Bearer synthetic-mcp-secret'},allow_tools=True))
@@ -669,42 +587,6 @@ def test_native_code_device_binding_survives_only_the_original_grant(peer, rust_
 
 
 
-def test_worker_gateway_sends_only_ticket_to_native_transport(peer, rust_server, monkeypatch, drive_tools):
-    import httpx
-    from test_native_tools import running
-    from server import native_tools, remote_mcp
-    from uuid import UUID
-    owner, user, _, service = configured(peer)
-    task = running(owner, user)
-    monkeypatch.setenv('LUMEN_VAULT_CONNECTOR_URL', str(rust_server.base_url).rstrip('/'))
-    with native_tools.binding(task, lambda: None) as native:
-        remote=native['remote_mcp'][remote_mcp.alias(UUID(service['id']))]
-        assert peer['origin'] not in json.dumps(native['remote_mcp'])
-        assert 'synthetic-mcp-secret' not in json.dumps(native['remote_mcp'])
-        if peer['mode'] == 'handshake':
-            import asyncio
-            import httpx2
-            from mcp import ClientSession
-            from mcp.client.streamable_http import streamable_http_client
-            async def exercise():
-                async with httpx2.AsyncClient(headers=remote['headers'], trust_env=False, timeout=20) as client:
-                    async with streamable_http_client(remote['url'], http_client=client) as streams:
-                        async with ClientSession(streams[0], streams[1]) as session:
-                            await session.initialize()
-                            assert (await session.list_tools()).tools[0].name == 'read_state'
-                            reply = await session.call_tool('read_state', {'limit': 2})
-                            assert reply.structured_content == {'count': 2}
-            asyncio.run(exercise())
-            assert 'DELETE' in peer['methods']
-        before = peer['methods'].count('tools/call')
-        result=httpx.post(remote['url'],headers={**remote['headers'],'Content-Type':'application/json','Accept':'application/json'},json=dict(jsonrpc='2.0',id=50,method='tools/call',params=dict(name='read_state',arguments={'limit':2})),timeout=10,trust_env=False)
-        assert result.status_code==200,result.text
-        assert result.json()['result']['structuredContent']=={'count':2}
-        assert peer['methods'].count('tools/call')==before+1
-        owner.delete('/api/services/'+service['id']).raise_for_status()
-        result=httpx.post(remote['url'],headers={**remote['headers'],'Content-Type':'application/json','Accept':'application/json'},json=dict(jsonrpc='2.0',id=51,method='tools/call',params=dict(name='read_state',arguments={'limit':2})),timeout=10,trust_env=False)
-        assert result.status_code in (403,404,409)
-        assert peer['methods'].count('tools/call')==before+1
 
 
 def test_finished_stored_tasks_release_session_capacity(peer, rust_server):

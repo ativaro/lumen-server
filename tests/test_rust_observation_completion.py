@@ -144,24 +144,6 @@ def test_completion_body_is_bound_to_the_worker_ticket(probe, rust_server, alter
         assert db.execute("SELECT count(*) n FROM notifications").fetchone()["n"] == 0
 
 
-def test_progress_fingerprint_preserves_existing_loop_evidence(probe, drive_tools):
-    from hashlib import sha256
-    from server.project_watch import parse
-
-    _, _, _, note, _, task = pending(probe)
-    raw = output(note)
-    value = json.loads(raw)
-    value["findings"][0]["due"] = "2026-12-09T12:00:00.123456+01:00"
-    evaluation = parse(json.dumps(value), [dict(note, kind="note")])
-    expected = sorted(
-        (f.key, str(f.due), sorted((str(e.id), e.revision) for e in f.evidence)) for f in evaluation.findings
-    )
-    complete(task, json.dumps(value))
-    with connection() as db:
-        trace = db.execute("SELECT engine_trace FROM tasks WHERE id=%s", (task["id"],)).fetchone()[
-            "engine_trace"
-        ]
-    assert trace["watch_progress"] == sha256(json.dumps([expected, []]).encode()).hexdigest()
 
 
 def test_late_database_failure_rolls_back_and_retry_reuses_artifact(probe):

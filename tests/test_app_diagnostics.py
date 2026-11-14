@@ -4,7 +4,8 @@ import json
 
 from test_auth import account
 from test_native_tools import running
-from server import assistant_tools as tools, engine
+import service_keys as engine
+import tool_dispatch as tools
 from database import connection
 
 
@@ -91,29 +92,3 @@ def test_storage_assignment_never_claims_connectivity_or_reads_secrets(isolated_
     assert storage['state'] == 'unavailable' and storage['setup_url'] == 'http://testserver/?app=settings&section=storage'
 
 
-def test_mcp_discovery_uses_same_scoped_tool_and_own_provider_only(isolated_database):
-    import pytest
-    from fastapi import HTTPException
-    import paired_mcp as mcp
-    from paired_mcp import token_user
-    client, user = account()
-    _, other = account()
-    engine.store_provider(other['id'], dict(provider='fixture', model='fixture/foreign-model', api_key='foreign-secret'))
-    device = client.post('/api/devices', json=dict(name='MCP diagnostic', capabilities=['tasks', 'notes'])).json()
-    mark = mcp.caller.set(token_user(device['token']))
-    try:
-        spec = next(t for t in mcp.lumen_server_tools() if t['name'] == 'lumen_app_diagnose')
-        assert not spec['writes']
-        result = mcp.lumen_server_read('lumen_app_diagnose', dict(app='notes'))['result']
-        assert checks(result)['text_engine']['state'] == 'not_configured'
-        assert checks(result)['text_engine']['setup_url'] == 'http://testserver/?app=settings&section=provider'
-        assert checks(result)['text_engine']['message']
-        assert 'foreign-' not in json.dumps(result)
-        with pytest.raises(HTTPException):
-            mcp.lumen_server_read('lumen_app_diagnose', dict(app='audio'))
-    finally:
-        mcp.caller.reset(mark)
-    with pytest.raises(HTTPException):
-        paired(other, device['id'], 'notes')
-    from server.mobile_devices import tool_areas
-    assert tool_areas('lumen_app_diagnose') == ('tasks',)

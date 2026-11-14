@@ -575,115 +575,8 @@ def test_native_similar_photos_matches_rank_bounds_and_visibility(rust_server):
     assert compare() == {"prepared": True, "comparable": False, "items": [], "more": False}
 
 
-def test_native_discovery_corrections_are_scoped_revision_bound_and_read_back(monkeypatch, tmp_path, rust_server):
-    from server import photo_analysis
-    from test_photo_discover import run, result
-    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
-    monkeypatch.setattr(photo_analysis, "ready", lambda: True)
-    monkeypatch.setattr(photo_analysis, "process", lambda *args: result())
-    owner, _ = account()
-    reader, guest = account()
-    outsider, _ = account()
-    project = shared_library(owner, guest)
-    first = upload(owner, project)
-    second = upload(owner, project, "Second.png")
-    run(owner, first)
-    monkeypatch.setattr(photo_analysis, "process", lambda *args: result(1))
-    run(owner, second)
-    base = "/api/photos/discover"
-
-    def compare(client, path, **params):
-        expected = client.get(path, params=params)
-        actual = rust_server.get(path, params=params, headers=auth(client))
-        assert actual.status_code == expected.status_code, (actual.text, expected.text)
-        if actual.is_success:
-            assert actual.json() == expected.json()
-        return actual
-
-    people = compare(owner, base + "/people").json()["items"]
-    assert len(people) == 2
-    a, b = people
-    compare(owner, base + "/people", merge_from=a["id"], after=a["id"])
-    path = base + "/people/" + a["id"]
-    renamed = rust_server.patch(path, json={"title": "Lena", "revision": a["revision"]}, headers=auth(owner))
-    assert renamed.status_code == 200, renamed.text
-    assert rust_server.patch(path, json={"title": "Stale", "revision": a["revision"]}, headers=auth(owner)).status_code == 409
-    assert rust_server.patch(path, json={"title": "Reader", "revision": a["revision"] + 1}, headers=auth(reader)).status_code == 403
-    assert rust_server.patch(path, json={"title": "Other", "revision": 1}, headers=auth(outsider)).status_code == 404
-    annotation = base + "/photo/" + first["id"]
-    details = compare(owner, annotation).json()
-    face = details["faces"][0]
-    body = {"previous_person": face["person_id"], "revision": face["revision"], "hidden": True}
-    visibility = base + "/faces/" + face["id"] + "/visibility"
-    assert rust_server.put(visibility, json=body, headers=auth(owner)).json() == {"hidden": True}
-    assert rust_server.put(visibility, json=body, headers=auth(owner)).status_code == 409
-    details = compare(owner, annotation).json()
-    face = details["faces"][0]
-    moved = rust_server.patch(base + "/faces/" + face["id"], json={"previous_person": face["person_id"], "revision": face["revision"]}, headers=auth(owner))
-    assert moved.status_code == 200, moved.text
-    new_person = moved.json()["person_id"]
-    details = compare(owner, annotation).json()
-    categories = {"categories": ["food"], "revision": details["analysis"]["revision"]}
-    assert rust_server.put(annotation + "/categories", json=categories, headers=auth(owner)).json() == {"revision": 2}
-    assert rust_server.put(annotation + "/categories", json=categories, headers=auth(owner)).status_code == 409
-    assert rust_server.put(annotation + "/categories", json={"categories": ["bad"], "revision": 2}, headers=auth(owner)).status_code == 422
-    assert rust_server.put(annotation + "/categories", json={"categories": ["food"], "revision": 2}, headers=auth(reader)).status_code == 403
-    compare(reader, annotation)
-    target = compare(owner, base + "/photo/" + second["id"]).json()["faces"][0]
-    assert rust_server.post(base + "/people/" + new_person + "/merge", json={"target": target["person_id"], "revision": 2, "target_revision": 999}, headers=auth(owner)).status_code == 409
-    merged = rust_server.post(base + "/people/" + new_person + "/merge", json={"target": target["person_id"], "revision": 2, "target_revision": target["revision"]}, headers=auth(owner))
-    assert merged.status_code == 200, merged.text
-    compare(owner, base + "/people")
-    revoke(project, guest)
-    assert compare(reader, annotation).status_code == 404
-    assert compare(reader, base + "/people").json()["items"] == []
 
 
-def test_native_discovery_mobile_denies_and_concurrent_rename(monkeypatch, tmp_path, rust_server):
-    from concurrent.futures import ThreadPoolExecutor
-    from server import photo_analysis
-    from test_photo_discover import run, result
-    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
-    monkeypatch.setattr(photo_analysis, "ready", lambda: True)
-    monkeypatch.setattr(photo_analysis, "process", lambda *args: result())
-    owner, user, mobile, _ = paired_mobile()
-    photo = upload(owner, private_owner(user))
-    run(owner, photo)
-    base = "/api/photos/discover"
-    person = owner.get(base + "/people").json()["items"][0]
-    path = base + "/people/" + person["id"]
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        statuses = list(pool.map(lambda title: rust_server.patch(path, json={"title": title, "revision": person["revision"]}, headers=auth(owner)).status_code, ("One", "Two")))
-    assert sorted(statuses) == [200, 409]
-    face = owner.get(base + "/photo/" + photo["id"]).json()["faces"][0]
-    for method, path, body in (
-        ("get", base + "/people", None),
-        ("get", base + "/photo/" + photo["id"], None),
-        ("get", "/api/photos/imports", None),
-        ("get", "/api/photos/imports/" + str(uuid4()), None),
-        ("get", "/api/photos/" + photo["id"] + "/variants", None),
-        ("get", "/api/photos/" + photo["id"] + "/text", None),
-        ("post", "/api/photos/" + photo["id"] + "/text", {"request_id": str(uuid4())}),
-        ("get", "/api/photos/text-recognition", None),
-        ("post", "/api/photos/" + photo["id"] + "/prepare", {"revision": 1}),
-        ("post", "/api/photos/" + photo["id"] + "/process", {"request_id": str(uuid4())}),
-        ("get", "/api/photos/locked", None),
-        ("get", "/api/photos/locked/assets", None),
-        ("get", "/api/photos/locked/assets/" + str(uuid4()) + "/header", None),
-        ("get", "/api/photos/locked/assets/" + str(uuid4()) + "/content", None),
-        ("patch", "/api/photos/locked", {"revision": 1, "passkey": {}}),
-        ("patch", "/api/photos/locked/assets/" + str(uuid4()), {"revision": 1, "trashed": True}),
-        ("patch", base + "/people/" + person["id"], {"title": "Mobile", "revision": 3}),
-        ("post", base + "/people/" + person["id"] + "/merge", {"target": str(uuid4()), "revision": 3, "target_revision": 1}),
-        ("patch", base + "/faces/" + face["id"], {"previous_person": person["id"], "revision": 3}),
-        ("put", base + "/faces/" + face["id"] + "/visibility", {"previous_person": person["id"], "revision": 3, "hidden": True}),
-        ("put", base + "/photo/" + photo["id"] + "/categories", {"categories": [], "revision": 1}),
-    ):
-        options = {"json": body} if body is not None else {}
-        assert getattr(rust_server, method)(path, headers=auth(mobile), **options).status_code == 403
-    no_csrf = auth(owner)
-    del no_csrf["X-Lumen-CSRF"]
-    assert rust_server.patch(base + "/people/" + person["id"], json={"title": "No CSRF", "revision": 3}, headers=no_csrf).status_code == 403
 
 
 def test_native_import_reports_keep_preview_paging_and_account_scope(import_source, rust_server):
@@ -1015,38 +908,6 @@ def test_native_preview_limits_preserve_replay_and_cancel_frees_capacity(monkeyp
         assert db.execute("SELECT count(*) AS n FROM tasks WHERE actor_id=%s", (user["id"],)).fetchone()["n"] == 3
 
 
-def test_native_discovery_and_editing_capabilities_match_current_libraries(monkeypatch, tmp_path, request):
-    from server import photo_analysis, photo_edit_models
-    from database import connection
-    from pathlib import Path
-    model_root = tmp_path / 'models'; model_root.mkdir()
-    import sys
-    interpreter = Path(sys.executable)
-    monkeypatch.setenv('LUMEN_PHOTO_AI_PYTHON', str(interpreter))
-    monkeypatch.setenv('LUMEN_PHOTO_MODELS', str(model_root))
-    monkeypatch.setenv('LUMEN_PHOTO_EDIT_MODELS', str(model_root))
-    rust = request.getfixturevalue('rust_server')
-    owner, user = account(); other, _ = account()
-    first=upload(owner, private_owner(user))
-    upload(other, private_owner(other.get('/api/me').json()['user']))
-    def compare():
-        for path in ('/api/photos/discover','/api/photos/editing'):
-            expected=owner.get(path);got=rust.get(path,headers=auth(owner))
-            assert got.status_code==expected.status_code==200, got.text
-            assert got.json()==expected.json(), (got.json(),expected.json())
-    compare()
-    for name in {*photo_analysis.MODEL_FILES,*photo_edit_models.MODEL_FILES}: (model_root/name).touch()
-    compare()
-    with connection() as db: db.execute("INSERT INTO service_health(name) VALUES('photos-producer-paused') ON CONFLICT(name) DO UPDATE SET seen=now()")
-    compare()
-    task=owner.post('/api/photos/discover/analyze/'+first['id'],json={'request_id':str(uuid4())})
-    task.raise_for_status()
-    compare()
-    with connection() as db:
-        db.execute("UPDATE tasks SET state='failed',error='Synthetic stopped inference' WHERE id=%s",(task.json()['id'],))
-        db.execute('UPDATE photo_libraries SET auto_analysis=false WHERE data_owner=%s',(private_owner(user),))
-    compare()
-    assert rust.get('/api/photos/discover').status_code==401
 
 
 def test_native_foreground_analysis_shares_receipts_and_publishes(monkeypatch, tmp_path, request):

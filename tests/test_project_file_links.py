@@ -3,7 +3,7 @@ from uuid import uuid4
 
 import pytest
 from database import connection
-from server.files import immutable_file
+from file_fixtures import immutable_file
 from test_auth import account
 from test_project_collections import create
 
