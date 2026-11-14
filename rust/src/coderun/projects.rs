@@ -1,0 +1,1198 @@
+//! The state of the project runtime: ports, execution targets, brokers and the sandboxed engines.
+use super::{
+    Failure, Outcome,
+    broker::Broker,
+    browsers, evidence,
+    git::{self, Git},
+    repository::Repository,
+    ssh, stdio,
+    targets::Registry,
+    transfer,
+};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use ring::rand::{SecureRandom, SystemRandom};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    io::{Read, Seek},
+    os::unix::{fs::DirBuilderExt, process::CommandExt},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant, SystemTime},
+};
+use uuid::Uuid;
+
+pub(crate) const REFUSED: &str = "Die Projektlaufzeit hat die Anfrage abgewiesen.";
+pub(crate) const CONNECTING: &str = "Die OpenCode-Verbindung wird gerade aufgebaut oder ist unterbrochen. Prüfe den aktuellen Auftragsstand.";
+
+fn http(status: u16, detail: &str) -> Failure {
+    Failure::http(status, detail)
+}
+
+fn random(bytes: usize) -> Outcome<Vec<u8>> {
+    let mut value = vec![0u8; bytes];
+    SystemRandom::new()
+        .fill(&mut value)
+        .map_err(|_| Failure::value("random source unavailable"))?;
+    Ok(value)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn secret() -> Outcome<String> {
+    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(random(32)?))
+}
+
+fn digest(value: &Value) -> String {
+    hex(&Sha256::digest(super::python(value)))
+}
+
+/// Replace a small project file in one step.
+fn replace(root: &Path, name: &str, prefix: &str, content: &str) -> Outcome<()> {
+    let temporary = root.join(format!("{prefix}{}", hex(&random(16)?)));
+    std::fs::write(&temporary, content)?;
+    Ok(std::fs::rename(temporary, root.join(name))?)
+}
+
+fn saved(path: &Path) -> Outcome<Option<Value>> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    serde_json::from_slice(&std::fs::read(path)?)
+        .map(Some)
+        .map_err(|_| Failure::value("Invalid project record"))
+}
+
+/// What a broker's job layer refused, in the runtime's own words.
+pub(crate) fn job_failure(failure: Failure) -> Failure {
+    match failure {
+        Failure::Http(410, _) => http(410, "Diese Prozessausgabe wird nicht mehr aufbewahrt."),
+        Failure::Http(status, _) => http(status, REFUSED),
+        Failure::Value(_) => http(422, REFUSED),
+        other => other,
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Scope {
+    pub(crate) preview_port: u16,
+    pub(crate) mode: String,
+    pub(crate) ports: BTreeMap<String, u16>,
+    pub(crate) connect_ports: Vec<u16>,
+}
+
+pub(crate) struct Engine {
+    child: Mutex<Child>,
+    pub(crate) port: u16,
+    pub(crate) preview_port: u16,
+    pub(crate) password: String,
+    fingerprint: String,
+    pub(crate) profile: PathBuf,
+    pub(crate) session_id: Mutex<Option<String>>,
+    pub(crate) busy: AtomicBool,
+}
+
+impl Engine {
+    fn running(&self) -> bool {
+        matches!(self.child.lock().expect("engine").try_wait(), Ok(None))
+    }
+    fn stop(&self) {
+        git::stop(&mut self.child.lock().expect("engine"));
+    }
+    pub(crate) fn authorization(&self) -> String {
+        format!(
+            "Basic {}",
+            STANDARD.encode(format!("opencode:{}", self.password))
+        )
+    }
+    pub(crate) fn url(&self, path: &str) -> String {
+        format!("http://127.0.0.1:{}{path}", self.port)
+    }
+    fn profile_name(&self) -> String {
+        self.profile
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+}
+
+#[derive(Default)]
+struct State {
+    engines: HashMap<PathBuf, Arc<Engine>>,
+    scopes: HashMap<PathBuf, Scope>,
+    allocated: HashSet<u16>,
+    connect: HashSet<u16>,
+    /// (project, mode) -> its execution broker.
+    brokers: HashMap<(PathBuf, String), Arc<Broker>>,
+}
+
+/// How an engine is opened; the fields of the `open` request.
+#[derive(Default)]
+pub(crate) struct Opening {
+    pub(crate) configuration: Value,
+    /// `None` keeps the project's current mode.
+    pub(crate) mode: Option<String>,
+    pub(crate) broker_port: u16,
+    pub(crate) model_port: u16,
+    pub(crate) passive: bool,
+    pub(crate) session_id: Option<String>,
+    pub(crate) new_profile: bool,
+}
+
+pub(crate) struct Projects {
+    pub(crate) root: PathBuf,
+    pub(crate) git: Arc<Git>,
+    pub(crate) registry: Arc<Registry>,
+    pub(crate) stdio: Arc<stdio::Sessions>,
+    pub(crate) browsers: Arc<browsers::Sessions>,
+    pub(crate) client: reqwest::Client,
+    runtime: tokio::runtime::Handle,
+    state: Mutex<State>,
+    publications: Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
+    cleaned: Mutex<Option<Instant>>,
+}
+
+impl Projects {
+    pub(crate) fn new(root: &Path, token: &str, runtime: tokio::runtime::Handle) -> Arc<Self> {
+        let registry = Arc::new(Registry::new(Some(root), token));
+        let mut state = State::default();
+        for owner in std::fs::read_dir(root).into_iter().flatten().flatten() {
+            for project in std::fs::read_dir(owner.path())
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                if let Ok(Some(ports)) = saved(&project.path().join(".connect-ports.json")) {
+                    state.connect.extend(
+                        ports
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|port| Some(port.as_u64()? as u16)),
+                    );
+                }
+            }
+        }
+        Arc::new(Self {
+            root: root.into(),
+            git: Git::new(root),
+            stdio: stdio::Sessions::new(registry.clone()),
+            browsers: browsers::Sessions::new(registry.clone()),
+            registry,
+            client: reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap_or_default(),
+            runtime,
+            state: Mutex::new(state),
+            publications: Mutex::default(),
+            cleaned: Mutex::new(None),
+        })
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().expect("project state")
+    }
+
+    pub(crate) fn project(
+        &self,
+        actor: &str,
+        identity: &str,
+        saved_head: Option<&str>,
+    ) -> Outcome<Repository> {
+        let canonical = |text: &str| {
+            Uuid::parse_str(text)
+                .map(|id| id.to_string())
+                .map_err(|_| Failure::value("Invalid project identity"))
+        };
+        let owner = self.root.join(canonical(actor)?);
+        let folder = owner.join(canonical(identity)?);
+        let link =
+            |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|info| info.is_symlink());
+        if link(&folder) || link(&owner) {
+            return Err(http(409, "Das Projektverzeichnis wurde ersetzt."));
+        }
+        if saved_head.is_some_and(|head| {
+            !(40..=64).contains(&head.len())
+                || !head.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        }) {
+            return Err(http(422, "Ungültige gespeicherte Fassung."));
+        }
+        Ok(Repository::new(
+            &folder,
+            self.git.clone(),
+            saved_head.map(str::to_owned),
+        ))
+    }
+
+    fn allocate(state: &mut State) -> Outcome<u16> {
+        loop {
+            let port = std::net::TcpListener::bind(("127.0.0.1", 0))?
+                .local_addr()?
+                .port();
+            if !state.allocated.contains(&port) && !state.connect.contains(&port) {
+                state.allocated.insert(port);
+                return Ok(port);
+            }
+        }
+    }
+
+    fn scope_in(&self, state: &mut State, repo: &Repository) -> Outcome<Scope> {
+        if !state.scopes.contains_key(&repo.root) {
+            let port = Self::allocate(state)?;
+            let connect_ports = saved(&repo.root.join(".connect-ports.json"))?
+                .and_then(|ports| ports.as_array().cloned())
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|port| Some(port.as_u64()? as u16))
+                .collect();
+            let mode =
+                std::fs::read_to_string(repo.root.join(".mode")).unwrap_or_else(|_| "build".into());
+            state.scopes.insert(
+                repo.root.clone(),
+                Scope {
+                    preview_port: port,
+                    mode,
+                    ports: BTreeMap::from([("PORT".to_owned(), port)]),
+                    connect_ports,
+                },
+            );
+            if let Some(names) = saved(&repo.root.join(".ports.json"))? {
+                self.ports_in(state, repo, &names, None)?;
+            }
+        }
+        Ok(state.scopes[&repo.root].clone())
+    }
+
+    pub(crate) fn scope(&self, repo: &Repository) -> Outcome<Scope> {
+        self.scope_in(&mut self.state(), repo)
+    }
+
+    fn ports_in(
+        &self,
+        state: &mut State,
+        repo: &Repository,
+        names: &Value,
+        connect: Option<&Value>,
+    ) -> Outcome<Value> {
+        let named = |name: &str| {
+            name == "PORT"
+                || name.strip_suffix("_PORT").is_some_and(|stem| {
+                    stem.starts_with(|c: char| c.is_ascii_uppercase())
+                        && stem
+                            .chars()
+                            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+                })
+        };
+        let names = names
+            .as_array()
+            .filter(|names| names.iter().all(|name| name.as_str().is_some_and(named)))
+            .ok_or_else(|| http(422, "Portnamen wie API_PORT oder DATABASE_PORT verwenden."))?;
+        self.scope_in(state, repo)?;
+        if let Some(connect) = connect {
+            let ports = connect
+                .as_array()
+                .and_then(|ports| {
+                    ports
+                        .iter()
+                        .map(|port| {
+                            port.as_u64()
+                                .filter(|port| (1..=65535).contains(port))
+                                .map(|port| port as u16)
+                        })
+                        .collect::<Option<Vec<_>>>()
+                })
+                .ok_or_else(|| http(422, "Ungültige Verbindungsports."))?;
+            if ports
+                .iter()
+                .any(|port| matches!(port, 8033 | 8090) || state.allocated.contains(port))
+            {
+                return Err(http(
+                    409,
+                    "Dieser Port ist für eine interne Lumen-Verbindung oder ein privates Projekt reserviert.",
+                ));
+            }
+            let scope = state.scopes.get_mut(&repo.root).expect("scope");
+            let mut selected = scope
+                .connect_ports
+                .iter()
+                .copied()
+                .chain(ports)
+                .collect::<Vec<_>>();
+            selected.sort_unstable();
+            selected.dedup();
+            replace(
+                &repo.root,
+                ".connect-ports.json",
+                ".connect-",
+                &super::python(&json!(selected)),
+            )?;
+            scope.connect_ports = selected.clone();
+            state.connect.extend(selected);
+        }
+        let mut changed = false;
+        for name in names.iter().filter_map(Value::as_str) {
+            if !state.scopes[&repo.root].ports.contains_key(name) {
+                let port = Self::allocate(state)?;
+                state
+                    .scopes
+                    .get_mut(&repo.root)
+                    .expect("scope")
+                    .ports
+                    .insert(name.to_owned(), port);
+                changed = true;
+            }
+        }
+        let scope = &state.scopes[&repo.root];
+        if changed {
+            let names = scope.ports.keys().collect::<Vec<_>>();
+            replace(
+                &repo.root,
+                ".ports.json",
+                ".ports-",
+                &super::python(&json!(names)),
+            )?;
+        }
+        for ((root, _), broker) in &state.brokers {
+            if *root == repo.root {
+                broker
+                    .jobs
+                    .policy(json!({"ports":scope.ports,"connect":scope.connect_ports}));
+            }
+        }
+        Ok(json!(scope.ports))
+    }
+
+    /// Grant named ports (and outbound connection ports) to a project.
+    pub(crate) fn ports(
+        &self,
+        repo: &Repository,
+        names: &Value,
+        connect: Option<&Value>,
+    ) -> Outcome<Value> {
+        self.ports_in(&mut self.state(), repo, names, connect)
+    }
+
+    fn owner(repo: &Repository) -> String {
+        repo.root
+            .parent()
+            .and_then(Path::file_name)
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
+    /// The project's execution target; with `target` given, select it (an empty one selects none).
+    pub(crate) fn execution(
+        &self,
+        repo: &Repository,
+        target: Option<&str>,
+        mcp: Option<&Value>,
+    ) -> Outcome<Value> {
+        let mut state = self.state();
+        let allowed = self.registry.targets(&Self::owner(repo))?;
+        if let Some(target) = target {
+            if !repo.root.join(".ready").is_file() {
+                return Err(http(
+                    409,
+                    "Bitte zuerst einen Projektordner anlegen oder importieren.",
+                ));
+            }
+            if !target.is_empty() && !allowed.contains_key(target) {
+                return Err(http(403, "Dieses Ausführungsziel ist nicht freigegeben."));
+            }
+            let empty = json!([]);
+            let names = mcp
+                .filter(|mcp| !mcp.is_null())
+                .unwrap_or(&empty)
+                .as_array()
+                .and_then(|names| names.iter().map(Value::as_str).collect::<Option<Vec<_>>>());
+            let programs = allowed
+                .get(target)
+                .and_then(|target| target["mcp"].as_object());
+            let granted = names.as_ref().is_some_and(|names| {
+                names.iter().collect::<HashSet<_>>().len() == names.len()
+                    && names
+                        .iter()
+                        .all(|name| programs.is_some_and(|programs| programs.contains_key(*name)))
+            });
+            if !granted {
+                return Err(http(
+                    403,
+                    "Dieses MCP-Programm ist auf dem Ziel nicht freigegeben.",
+                ));
+            }
+            if state
+                .brokers
+                .iter()
+                .any(|((root, _), broker)| *root == repo.root && broker.jobs.active())
+            {
+                return Err(http(409, "Bitte laufende Projektprozesse zuerst beenden."));
+            }
+            if state
+                .engines
+                .get(&repo.root)
+                .is_some_and(|engine| engine.busy.load(Ordering::SeqCst))
+            {
+                return Err(http(
+                    409,
+                    "Bitte den laufenden Code-Auftrag zuerst beenden.",
+                ));
+            }
+            if let Some(engine) = state.engines.remove(&repo.root) {
+                engine.stop();
+            }
+            self.stdio.close(&repo.root, None);
+            let stale = state
+                .brokers
+                .keys()
+                .filter(|(root, _)| *root == repo.root)
+                .cloned()
+                .collect::<Vec<_>>();
+            for key in stale {
+                if let Some(broker) = state.brokers.remove(&key) {
+                    broker.terminate();
+                }
+            }
+            replace(
+                &repo.root,
+                ".execution.json",
+                ".execution-",
+                &super::python(&json!({"target":target,"mcp":names.unwrap_or_default()})),
+            )?;
+        }
+        let record = saved(&repo.root.join(".execution.json"))?;
+        let current = record
+            .as_ref()
+            .and_then(|record| record["target"].as_str())
+            .filter(|target| *target != "local")
+            .unwrap_or_default();
+        Ok(json!({
+            "target":current,
+            "available":!current.is_empty() && allowed.contains_key(current),
+            "mcp":record.as_ref().and_then(|record| record.get("mcp")).cloned().unwrap_or_else(|| json!([])),
+            "items":allowed.iter().map(|(key, target)| json!({
+                "id":key,"title":target["title"],"kind":"ssh",
+                "mcp":target["mcp"].as_object().into_iter().flatten()
+                    .map(|(name, command)| json!({"id":name,"title":command["title"]})).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
+        }))
+    }
+
+    fn workload_in(
+        &self,
+        state: &mut State,
+        repo: &Repository,
+        mode: &str,
+    ) -> Outcome<Arc<Broker>> {
+        let (target, settings) = self
+            .registry
+            .selected(&repo.root)
+            .map_err(|_| http(409, "Das gewählte Ausführungsziel ist nicht mehr freigegeben."))?
+            .ok_or_else(|| {
+                http(409, "Kein Build- und Testziel eingerichtet. Code und Dateien können weiter bearbeitet werden; zum Ausführen ein SSH-Ziel einrichten.")
+            })?;
+        let key = (repo.root.clone(), mode.to_owned());
+        let fingerprint = digest(&settings);
+        if let Some(broker) = state.brokers.get(&key) {
+            if broker.target == target && broker.settings == fingerprint && !broker.stopped() {
+                return Ok(broker.clone());
+            }
+            broker.terminate();
+        }
+        let scope = self.scope_in(state, repo)?;
+        let broker = Broker::serve(
+            &self.runtime,
+            self.registry.clone(),
+            &repo.root,
+            &repo.working,
+            json!({"ports":scope.ports,"connect":scope.connect_ports}),
+            mode,
+            secret()?,
+            fingerprint,
+        )
+        .map_err(|_| {
+            http(
+                409,
+                "Das gewählte Ausführungsziel ist nicht mehr freigegeben.",
+            )
+        })?;
+        state.brokers.insert(key, broker.clone());
+        Ok(broker)
+    }
+
+    /// The execution broker of a project in build mode.
+    pub(crate) fn workload(&self, repo: &Repository) -> Outcome<Arc<Broker>> {
+        self.workload_in(&mut self.state(), repo, "build")
+    }
+
+    /// Start a project command on the target, unless the same command is already running.
+    pub(crate) fn run(
+        &self,
+        repo: &Repository,
+        command: &str,
+        title: Option<&str>,
+    ) -> Outcome<String> {
+        let broker = {
+            let mut state = self.state();
+            if self.scope_in(&mut state, repo)?.mode != "build" {
+                return Err(http(
+                    403,
+                    "Zum Ausführen von Projektbefehlen bitte Bauen wählen.",
+                ));
+            }
+            self.workload_in(&mut state, repo, "build")?
+        };
+        let listing = broker.jobs.listing();
+        for current in listing["items"].as_array().into_iter().flatten() {
+            if current["command"] == command && current["exit_code"].is_null() {
+                return Ok(current["id"].as_str().unwrap_or_default().to_owned());
+            }
+        }
+        broker
+            .jobs
+            .start(command, &repo.working, title)
+            .map_err(job_failure)
+    }
+
+    /// The broker that holds a job of this project.
+    pub(crate) fn job(&self, repo: &Repository, identity: &str) -> Outcome<Arc<Broker>> {
+        let broker = self.workload(repo)?;
+        if !broker.jobs.known(identity) {
+            return Err(http(404, "Projektprozess nicht gefunden."));
+        }
+        Ok(broker)
+    }
+
+    pub(crate) fn sessions(&self, repo: &Repository) -> Outcome<Map<String, Value>> {
+        Ok(saved(&repo.root.join(".sessions.json"))?
+            .and_then(|index| index.as_object().cloned())
+            .unwrap_or_default())
+    }
+
+    pub(crate) fn session(&self, repo: &Repository, identity: &str) -> Outcome<Value> {
+        self.sessions(repo)?
+            .remove(identity)
+            .ok_or_else(|| http(404, "OpenCode-Gespräch nicht gefunden."))
+    }
+
+    /// A small JSON call to an engine from a blocking thread.
+    pub(crate) fn engine_json(
+        &self,
+        engine: &Engine,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<Vec<u8>>,
+        limit: Duration,
+    ) -> Outcome<Value> {
+        let mut request = self
+            .client
+            .request(method, engine.url(path))
+            .header("authorization", engine.authorization())
+            .header("content-type", "application/json")
+            .timeout(limit);
+        if let Some(body) = body {
+            request = request.body(body);
+        }
+        self.runtime.block_on(async {
+            let response = request.send().await.map_err(|_| http(503, CONNECTING))?;
+            if !response.status().is_success() {
+                return Err(job_failure(http(response.status().as_u16(), "")));
+            }
+            let text = response.bytes().await.map_err(|_| http(503, CONNECTING))?;
+            serde_json::from_slice(&text).map_err(|_| http(503, CONNECTING))
+        })
+    }
+
+    /// Record the engine's conversation in the project's session index.
+    pub(crate) fn remember(
+        &self,
+        repo: &Repository,
+        engine: &Engine,
+        created: Option<&Value>,
+    ) -> Outcome<()> {
+        if let Some(created) = created.and_then(|created| created["id"].as_str()) {
+            *engine.session_id.lock().expect("engine session") = Some(created.to_owned());
+        }
+        let Some(identity) = engine.session_id.lock().expect("engine session").clone() else {
+            return Ok(());
+        };
+        let session = self.engine_json(
+            engine,
+            reqwest::Method::GET,
+            &format!("/session/{identity}"),
+            None,
+            Duration::from_secs(10),
+        )?;
+        let _state = self.state();
+        let mut index = self.sessions(repo)?;
+        index.insert(
+            identity,
+            json!({"info":session,"profile":engine.profile_name()}),
+        );
+        replace(
+            &repo.root,
+            ".sessions.json",
+            ".sessions-",
+            &super::python(&Value::Object(index)),
+        )
+    }
+
+    /// Start, or reuse, the sandboxed engine of a project and wait until it answers.
+    pub(crate) fn start(&self, repo: &Repository, opening: Opening) -> Outcome<Arc<Engine>> {
+        let engine = {
+            let mut state = self.state();
+            let previous = state.engines.get(&repo.root).cloned();
+            let mut scope = self.scope_in(&mut state, repo)?;
+            let mode = opening.mode.clone().unwrap_or_else(|| scope.mode.clone());
+            if !matches!(mode.as_str(), "plan" | "build") {
+                return Err(http(422, "Unbekannter Projektmodus."));
+            }
+            let name = match &opening.session_id {
+                Some(session) => self.session(repo, session)?["profile"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                None if opening.new_profile => Uuid::new_v4().simple().to_string(),
+                None => "metadata".to_owned(),
+            };
+            let profile = repo.root.join("profiles").join(name);
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(profile.join("tmp"))?;
+            let fingerprint = digest(&json!([
+                opening.configuration,
+                mode,
+                scope.ports,
+                scope.connect_ports
+            ]));
+            if let Some(previous) = &previous {
+                if previous.profile == profile
+                    && previous.running()
+                    && (opening.passive || previous.fingerprint == fingerprint)
+                {
+                    return Ok(previous.clone());
+                }
+                previous.stop();
+                state.allocated.remove(&previous.port);
+            }
+            let port = Self::allocate(&mut state)?;
+            scope.mode = mode.clone();
+            state.scopes.insert(repo.root.clone(), scope.clone());
+            replace(&repo.root, ".mode", ".mode-", &mode)?;
+            let password = secret()?;
+            let mut configuration = opening
+                .configuration
+                .as_object()
+                .cloned()
+                .unwrap_or_default();
+            let mut permission = configuration
+                .get("permission")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            permission.insert("external_directory".into(), json!("deny"));
+            drop(state);
+            let execution = self.execution(repo, None, None)?;
+            let external = execution["available"] == true && mode == "build";
+            if !external {
+                permission.insert("bash".into(), json!("deny"));
+            }
+            let shell = std::env::var("LUMEN_CODE_SHELL")
+                .unwrap_or_else(|_| "/usr/local/bin/lumen-code-shell".into());
+            let runner = std::env::var("LUMEN_CODE_RUNNER").unwrap_or_else(|_| "/runner".into());
+            configuration.insert("permission".into(), Value::Object(permission));
+            configuration.insert("shell".into(), json!(shell));
+            configuration.insert(
+                "plugin".into(),
+                json!([format!("file://{runner}/plugins/lumen-continuity.mjs")]),
+            );
+            let path = |name: &str| profile.join(name).display().to_string();
+            let mut environment = vec![
+                (
+                    "OPENCODE_CONFIG_CONTENT",
+                    super::python(&Value::Object(configuration)),
+                ),
+                ("OPENCODE_DISABLE_PROJECT_CONFIG", "true".into()),
+                ("OPENCODE_DISABLE_AUTOUPDATE", "true".into()),
+                ("OPENCODE_SERVER_PASSWORD", password.clone()),
+                ("PORT", scope.preview_port.to_string()),
+                ("LUMEN_CODE_DIRECTORY", repo.working.display().to_string()),
+                ("LUMEN_CODE_MODE", mode.clone()),
+                ("LUMEN_CODE_PORTS", super::python(&json!(scope.ports))),
+                ("SHELL", shell),
+                ("HOME", profile.display().to_string()),
+                ("TMPDIR", path("tmp")),
+                ("LUMEN_CODE_PROFILE", profile.display().to_string()),
+                ("XDG_CONFIG_HOME", path("config")),
+                ("XDG_DATA_HOME", path("data")),
+                ("XDG_STATE_HOME", path("state")),
+                ("XDG_CACHE_HOME", path("cache")),
+                ("PATH", "/usr/local/bin:/usr/bin:/bin".into()),
+                ("LANG", "C.UTF-8".into()),
+            ];
+            let mut state = self.state();
+            if external {
+                let broker = self.workload_in(&mut state, repo, &mode)?;
+                environment.push((
+                    "LUMEN_CODE_WORKLOAD_URL",
+                    format!("http://127.0.0.1:{}", broker.port),
+                ));
+                environment.push(("LUMEN_CODE_WORKLOAD_TOKEN", broker.token.clone()));
+            }
+            let optional = |port: u16| {
+                if port == 0 {
+                    String::new()
+                } else {
+                    port.to_string()
+                }
+            };
+            let child = Command::new(std::env::current_exe()?)
+                .args([
+                    "code-engine",
+                    &repo.root.display().to_string(),
+                    &port.to_string(),
+                ])
+                .args([optional(opening.broker_port), optional(opening.model_port)])
+                .current_dir(&repo.working)
+                .env_clear()
+                .envs(environment)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .process_group(0)
+                .spawn()?;
+            let engine = Arc::new(Engine {
+                child: Mutex::new(child),
+                port,
+                preview_port: scope.preview_port,
+                password,
+                fingerprint,
+                profile,
+                session_id: Mutex::new(opening.session_id.clone()),
+                busy: AtomicBool::new(false),
+            });
+            state.engines.insert(repo.root.clone(), engine.clone());
+            engine
+        };
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while engine.running() && Instant::now() < deadline {
+            let health = self.engine_json(
+                &engine,
+                reqwest::Method::GET,
+                "/global/health",
+                None,
+                Duration::from_secs(1),
+            );
+            if !matches!(health, Err(Failure::Http(503, _))) {
+                return Ok(engine);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        engine.stop();
+        Err(http(
+            503,
+            "OpenCode konnte in der Projektlaufzeit nicht starten.",
+        ))
+    }
+
+    /// The running engine of a project, if any.
+    pub(crate) fn active(&self, repo: &Repository) -> Option<Arc<Engine>> {
+        self.state().engines.get(&repo.root).cloned()
+    }
+
+    /// A snapshot of a project folder as an archive, rewound for reading.
+    pub(crate) fn archive(
+        &self,
+        repo: &Repository,
+        path: &str,
+        include_git: bool,
+    ) -> Outcome<std::fs::File> {
+        let folder = if path == "." {
+            repo.working.clone()
+        } else {
+            let (parent, leaf) = repo.parent(path, false)?;
+            rustix::fs::openat(
+                &parent,
+                leaf,
+                rustix::fs::OFlags::DIRECTORY
+                    | rustix::fs::OFlags::NOFOLLOW
+                    | rustix::fs::OFlags::CLOEXEC,
+                rustix::fs::Mode::empty(),
+            )?;
+            repo.working.join(path)
+        };
+        let mut output = tempfile::tempfile()?;
+        transfer::snapshot(&folder, &mut output, include_git, None, false)?;
+        output.rewind()?;
+        Ok(output)
+    }
+
+    /// Save an app folder of one project as its own project, once, for the reviewed content.
+    pub(crate) fn publish(
+        &self,
+        repo: &Repository,
+        target: &Repository,
+        payload: &Value,
+    ) -> Outcome<Value> {
+        let lock = self
+            .publications
+            .lock()
+            .expect("publications")
+            .entry(target.root.clone())
+            .or_default()
+            .clone();
+        let _publishing = lock.lock().expect("publication");
+        let receipt = target.root.join(".published.json");
+        let (Some(path), Some(sha256)) = (payload["path"].as_str(), payload["sha256"].as_str())
+        else {
+            return Err(Failure::value("Invalid publication"));
+        };
+        let source = repo
+            .root
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
+        let signature = json!({"source":source,"path":path,"sha256":sha256});
+        if let Some(stored) = saved(&receipt)? {
+            if stored != signature {
+                return Err(http(
+                    409,
+                    "Dieser Speichervorgang wurde bereits anders verwendet.",
+                ));
+            }
+            return Ok(json!({"head":target.head()?}));
+        }
+        if target.root.join(".ready").exists() {
+            return Err(http(
+                409,
+                "Dieser App-Speichervorgang wurde nicht bestätigt. Bitte die App erneut prüfen.",
+            ));
+        }
+        let created = !target.root.exists();
+        let published = (|| {
+            let mut archive = self.archive(repo, path, false)?;
+            let mut hash = Sha256::new();
+            super::hash_from(&mut archive, &mut hash)?;
+            archive.rewind()?;
+            let head = target.create(None, Some(&mut archive))?;
+            if hex(&hash.finalize()) != sha256 {
+                return Err(http(
+                    409,
+                    "Der App-Ordner wurde seit der Prüfung geändert. Bitte erneut prüfen.",
+                ));
+            }
+            std::fs::write(&receipt, super::python(&signature))?;
+            Ok(json!({"head":head}))
+        })();
+        if published.is_err() && created && target.root.exists() {
+            let _ = std::fs::remove_dir_all(&target.root);
+        }
+        published
+    }
+
+    /// End everything that runs for the given projects.
+    pub(crate) fn reconcile(&self, stop: &[(String, String)]) -> Outcome<()> {
+        let mut stopped = HashSet::new();
+        for (actor, identity) in stop {
+            stopped.insert(self.project(actor, identity, None)?.root);
+        }
+        let mut state = self.state();
+        for root in stopped {
+            self.git.cancel(&root);
+            self.stdio.close(&root, None);
+            if let Some(engine) = state.engines.remove(&root) {
+                engine.stop();
+                state.allocated.remove(&engine.port);
+            }
+            let stale = state
+                .brokers
+                .keys()
+                .filter(|(project, _)| *project == root)
+                .cloned()
+                .collect::<Vec<_>>();
+            for key in stale {
+                if let Some(broker) = state.brokers.remove(&key) {
+                    broker.terminate();
+                }
+            }
+            if let Some(scope) = state.scopes.remove(&root) {
+                for port in scope.ports.values() {
+                    state.allocated.remove(port);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Hourly: drop process output older than the retention.
+    pub(crate) fn retention(&self) {
+        let mut cleaned = self.cleaned.lock().expect("retention");
+        if cleaned.is_some_and(|last| last.elapsed() <= Duration::from_secs(3600)) {
+            return;
+        }
+        *cleaned = Some(Instant::now());
+        let days = std::env::var("LUMEN_CODE_LOG_RETENTION_DAYS")
+            .ok()
+            .and_then(|days| days.parse::<f64>().ok())
+            .unwrap_or(7.0);
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0.0, |time| time.as_secs_f64());
+        let cutoff = now - days * 86400.0;
+        let state = self.state();
+        let live = state
+            .brokers
+            .iter()
+            .filter(|(_, broker)| !broker.stopped())
+            .map(|((root, mode), broker)| {
+                broker.jobs.prune(cutoff);
+                root.join("jobs").join(mode)
+            })
+            .collect::<HashSet<_>>();
+        let folders = |path: &Path| {
+            std::fs::read_dir(path)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|entry| entry.path())
+        };
+        for owner in folders(&self.root) {
+            for project in folders(&owner) {
+                for jobs in folders(&project.join("jobs")).filter(|jobs| !live.contains(jobs)) {
+                    for log in folders(&jobs)
+                        .filter(|path| path.extension().is_some_and(|kind| kind == "log"))
+                    {
+                        let old = std::fs::metadata(&log)
+                            .and_then(|info| info.modified())
+                            .ok()
+                            .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
+                            .is_some_and(|time| time.as_secs_f64() < cutoff);
+                        if old {
+                            let _ = std::fs::remove_file(log);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The brokers of a project, in any mode.
+    fn brokers(&self, root: &Path) -> Vec<Arc<Broker>> {
+        self.state()
+            .brokers
+            .iter()
+            .filter(|((project, _), _)| project == root)
+            .map(|(_, broker)| broker.clone())
+            .collect()
+    }
+
+    fn git_action(&self, repo: &Repository, payload: &Value) -> Outcome<Value> {
+        let failed = || {
+            http(
+                409,
+                "Der unabhängige Git-Arbeitsbranch konnte nicht vorbereitet werden.",
+            )
+        };
+        let identity = self.run(
+            repo,
+            &ssh::git_action(payload)?,
+            Some("Git · Parallelen Arbeitsbranch vorbereiten"),
+        )?;
+        let broker = self.job(repo, &identity)?;
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let status = broker
+                .jobs
+                .status(&identity, 0, false)
+                .map_err(job_failure)?;
+            if status["more"] == false
+                && let Some(code) = status["exit_code"].as_i64()
+            {
+                if code != 0 {
+                    return Err(failed());
+                }
+                let output = STANDARD
+                    .decode(status["output"].as_str().unwrap_or_default())
+                    .map_err(|_| failed())?;
+                return serde_json::from_slice(&output).map_err(|_| failed());
+            }
+            if Instant::now() > deadline {
+                return Err(failed());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// An independent work copy of `source` on its own Git branch.
+    pub(crate) fn fork(
+        &self,
+        source: &Repository,
+        target: &Repository,
+        branch: &str,
+    ) -> Outcome<Value> {
+        let receipt = target.root.join(".fork.json");
+        let name = source
+            .root
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
+        let signature = json!({"source":name,"branch":branch});
+        let done = |target: &Repository| -> Outcome<Value> {
+            Ok(json!({"head":target.head()?,"source":name}))
+        };
+        let mut proof = match saved(&receipt)? {
+            Some(proof) => {
+                if proof["request"] != signature {
+                    return Err(http(409, "Diese Kopie wurde bereits anders angelegt."));
+                }
+                if proof["ready"] == true {
+                    return done(target);
+                }
+                proof
+            }
+            None => {
+                if target.root.exists() {
+                    return Err(http(409, "Diese Zielkopie enthält bereits Dateien."));
+                }
+                let settings = self.execution(source, None, None)?;
+                if settings["available"] != true {
+                    return Err(http(
+                        409,
+                        "Bitte zuerst ein Build- und Testziel für getrennte Git-Arbeitsbranches einrichten.",
+                    ));
+                }
+                let mut archive = tempfile::tempfile_in(&source.root)?;
+                let before = transfer::snapshot(&source.working, &mut archive, true, None, false)?;
+                if before != transfer::snapshot(&source.working, std::io::sink(), true, None, true)?
+                {
+                    return Err(http(
+                        409,
+                        "Dateien wurden beim Kopieren verändert. Bitte erneut versuchen.",
+                    ));
+                }
+                archive.rewind()?;
+                target.create(None, Some(&mut archive as &mut dyn Read))?;
+                let proof = json!({"request":signature,"base":before,"ready":false});
+                std::fs::write(&receipt, super::python(&proof))?;
+                self.execution(target, settings["target"].as_str(), settings.get("mcp"))?;
+                proof
+            }
+        };
+        let current = self.git_action(target, &json!({"operation":"inspect"}))?;
+        if current["branch"] != branch {
+            self.git_action(
+                target,
+                &json!({"operation":"branch","branch":branch,"expected_head":current["head"].as_str().unwrap_or_default()}),
+            )?;
+        }
+        proof["ready"] = json!(true);
+        std::fs::write(&receipt, super::python(&proof))?;
+        done(target)
+    }
+
+    /// Take the changes of a work copy back into its source; every conflict is reported first.
+    pub(crate) fn merge(&self, source: &Repository, target: &Repository) -> Outcome<Value> {
+        let proof = saved(&target.root.join(".fork.json"))?
+            .ok_or_else(|| http(409, "Diese Kopie hat keine gemeinsame Ausgangsfassung."))?;
+        let name = source
+            .root
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
+        if proof["request"]["source"] != json!(name) || proof["ready"] != true {
+            return Err(http(
+                409,
+                "Diese Kopie gehört zu einem anderen Ausgangsprojekt.",
+            ));
+        }
+        for repo in [source, target] {
+            if self
+                .brokers(&repo.root)
+                .iter()
+                .any(|broker| broker.jobs.active())
+            {
+                return Err(http(
+                    409,
+                    "Bitte laufende Prozesse in beiden Kopien vor der Übernahme beenden.",
+                ));
+            }
+        }
+        let include = |manifest: transfer::Manifest| -> transfer::Manifest {
+            manifest
+                .into_iter()
+                .filter(|(name, _)| name != ".git" && !name.starts_with(".git/"))
+                .collect()
+        };
+        let current_of = |repo: &Repository| {
+            transfer::snapshot(&repo.working, std::io::sink(), true, None, true)
+        };
+        let (_source_lock, _target_lock) = (source.locked(false)?, target.locked(false)?);
+        let before = include(
+            proof["base"]
+                .as_object()
+                .map(|base| {
+                    base.iter()
+                        .map(|(name, entry)| (name.clone(), entry.clone()))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        );
+        let (after, current) = (include(current_of(target)?), include(current_of(source)?));
+        let mut changed = before
+            .keys()
+            .chain(after.keys())
+            .filter(|name| before.get(*name) != after.get(*name))
+            .cloned()
+            .collect::<Vec<_>>();
+        changed.sort();
+        changed.dedup();
+        let conflicts = changed
+            .iter()
+            .filter(|name| {
+                let mine = current.get(*name);
+                (mine != before.get(*name) && mine != after.get(*name))
+                    || before
+                        .get(*name)
+                        .is_some_and(|entry| entry["directory"] == true)
+                        && !after.contains_key(*name)
+                        && current.keys().any(|child| {
+                            child.starts_with(&format!("{name}/")) && !before.contains_key(child)
+                        })
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        if !conflicts.is_empty() {
+            return Ok(json!({"merged":false,"conflicts":conflicts}));
+        }
+        let conflicts = transfer::receive(
+            &source.working,
+            &target.working,
+            &before,
+            &after,
+            "parallel",
+        )?;
+        Ok(json!({"merged":conflicts.is_empty(),"conflicts":conflicts,"files":changed.len()}))
+    }
+
+    /// End every child process when the service stops.
+    pub(crate) fn shutdown(&self) {
+        let state = self.state();
+        for engine in state.engines.values() {
+            engine.stop();
+        }
+        for broker in state.brokers.values() {
+            broker.terminate();
+        }
+    }
+
+    /// The current evidence digest of a project's working folder.
+    pub(crate) fn evidence(&self, repo: &Repository) -> Outcome<String> {
+        evidence::current(&repo.working)
+    }
+}

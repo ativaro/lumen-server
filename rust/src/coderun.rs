@@ -4,6 +4,7 @@ pub(crate) mod broker;
 pub(crate) mod browsers;
 pub(crate) mod evidence;
 pub(crate) mod git;
+pub(crate) mod projects;
 pub(crate) mod repository;
 pub(crate) mod shell;
 pub(crate) mod ssh;
