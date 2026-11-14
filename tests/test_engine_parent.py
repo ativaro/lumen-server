@@ -1,5 +1,4 @@
 """The engine launcher binds the engine to the process that started it, also when that is a container's PID 1."""
-import os
 import shutil
 import subprocess
 import sys
