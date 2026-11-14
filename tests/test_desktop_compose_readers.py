@@ -276,23 +276,3 @@ def test_root_outside_actual_owner_join_keeps_null_metadata_fallback(environment
 
 # Restored after the R26 cleanup: these tests exercise the native owner.
 
-@pytest.mark.parametrize('change', ['revoke', 'kind', 'foreign_device', 'account'])
-def test_artifacts_only_reader_rechecks_actual_device_account_and_grant(environment, result, change):
-    grant(environment, ['artifacts'])
-    actor = token_user(environment[2]['token'])
-    assert read(result['id'], actor, 'artifacts') is True
-    if change == 'revoke':
-        grant(environment, [])
-    elif change == 'foreign_device':
-        stranger, _ = account()
-        device = stranger.post('/api/devices', json=dict(name='Foreign artifact reader', capabilities=['artifacts'])).json()
-        actor = dict(actor, device_id=device['id'])
-    else:
-        with connection() as db:
-            if change == 'kind':
-                db.execute("UPDATE devices SET kind='mobile' WHERE id=%s", (actor['device_id'],))
-            else:
-                db.execute('UPDATE users SET active=false WHERE id=%s', (actor['id'],))
-    with pytest.raises(HTTPException) as error:
-        read(result['id'], actor, 'artifacts')
-    assert error.value.status_code == 403

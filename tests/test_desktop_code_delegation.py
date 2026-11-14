@@ -101,6 +101,17 @@ def revoke_and_regrant(owner,device):
 
 # Restored after the R26 cleanup: these tests exercise the native owner.
 
+REVISION = 'desktop_code_revision'
+
+
+def null_saved_revision(user, run):
+    with connection(user['id']) as db:
+        return db.execute("UPDATE code_block_runs SET value=jsonb_set(value,ARRAY[%s],'null'::jsonb) WHERE id=%s RETURNING *",
+                          (REVISION, run['id'])).fetchone()
+
+
+
+
 def test_null_stored_revision_never_recaptures_regranted_authority_for_an_effect():
     owner,user,device,native,client,actor=environment()
     item=stored(owner,user,plan({'kind':'text','text':'Lumen Daten'},node('save_note','Lumen null verweigert')))

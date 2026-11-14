@@ -61,6 +61,13 @@ def create(ready, key=None):
 
 # Restored after the R26 cleanup: these tests exercise the native owner.
 
+def upload(ready, **kwargs):
+    return ready['client'].post('/api/translate/pdf?mode=correct', content=ready['raw'],
+                                headers={'Content-Type': 'application/pdf', 'X-Lumen-Operation': uuid4().hex}, **kwargs)
+
+
+
+
 def test_generic_pdf_rerun_returns_guidance_instead_of_untyped_task(ready):
     reply=ready['owner'].post('/api/translate/pdf?mode=correct',content=ready['raw'],
         headers={'Content-Type':'application/pdf','X-Lumen-Operation':uuid4().hex})

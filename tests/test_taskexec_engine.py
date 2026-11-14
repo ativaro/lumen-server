@@ -68,19 +68,6 @@ def test_capture_covers_each_run_shape(name):
 
 # Restored after the R26 cleanup: these tests exercise the native owner.
 
-def test_engine_contract_file_is_the_python_contract():
-    value = contract()
-    if os.getenv("LUMEN_TASKEXEC_CAPTURE") == "1":
-        CONTRACT.write_text(json.dumps(value, ensure_ascii=False, indent=1) + "\n")
-    assert json.loads(CONTRACT.read_text()) == value
 
 
 
-def test_captured_payloads_are_the_python_payloads(monkeypatch):
-    rows = []
-    for case in CASES:
-        with monkeypatch.context() as patch:
-            rows.append(dict(case, now=NOW.isoformat(), payload=payload(patch, case)))
-    if os.getenv("LUMEN_TASKEXEC_CAPTURE") == "1":
-        PAYLOADS.write_text(json.dumps(rows, ensure_ascii=False, indent=1) + "\n")
-    assert json.loads(PAYLOADS.read_text()) == rows

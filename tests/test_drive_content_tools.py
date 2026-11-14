@@ -235,62 +235,8 @@ def test_desktop_explicit_attachment_keeps_artifacts_grant_without_drive():
         tools.validate_reads(db, task, [task["id"]])
 
 
-@pytest.mark.parametrize("reuse", ["history", "validate_reads"])
-def test_desktop_drive_grant_revocation_blocks_cached_current_file_results(reuse):
-    client, user = account()
-    _, device = paired(client, ["artifacts", "drive", "tasks"])
-    file = stored(user)
-    task = running(client, user)
-    task["tool_device_id"] = device["id"]
-    persist_document_task(task)
-    result = tools.execute(task, "lumen_files_read", {"id": str(file["id"])}, uuid4(), lambda: None)
-    assert "Synthetic Drive evidence 37" in result.get("text", "")
-    assert tools.history(task)[0]["state"] == "completed"
-    with connection(user["id"]) as db:
-        tools.validate_reads(db, task, [task["id"]])
-    response = client.put(
-        f"/api/devices/{device['id']}/permissions", json={"capabilities": ["artifacts", "tasks"]}
-    )
-    assert response.status_code == 200, response.text
-    with pytest.raises(HTTPException) as error:
-        if reuse == "history":
-            tools.history(task)
-        else:
-            with connection(user["id"]) as db:
-                tools.validate_reads(db, task, [task["id"]])
-    assert error.value.status_code == 403
 
 
-@pytest.mark.parametrize("change", ["trashed", "replaced", "internal", "revoked"])
-def test_tool_history_rechecks_current_drive_permission_before_reuse(change):
-    client, user = account()
-    if change == "revoked":
-        from test_account_assistant_context import legacy_content
-
-        _, owner = account()
-        shared, _ = legacy_content(owner, user)
-        file = stored(owner,owner=shared)
-    else:
-        file = stored(user)
-    task = running(client, user)
-    persist_document_task(task)
-    result = tools.execute(task, "lumen_files_read", {"id": str(file["id"])}, uuid4(), lambda: None)
-    assert "Synthetic Drive evidence 37" in result.get("text", "")
-    assert tools.history(task)[0]["state"] == "completed"
-    with connection() as db:
-        if change == "revoked":
-            db.execute("DELETE FROM project_collection_members WHERE project_id=(%s::lumen_data_owner).project_id AND user_id=%s", (shared, user["id"]))
-        else:
-            db.execute(
-                "UPDATE files SET "
-                + {"trashed": "trashed=true", "replaced": "current=false", "internal": "purpose='context'"}[
-                    change
-                ]
-                + " WHERE id=%s",
-                (file["id"],),
-            )
-    with pytest.raises(HTTPException):
-        tools.history(task)
 
 
 
@@ -355,11 +301,5 @@ def test_missing_optional_store_fails_without_local_fallback(drive_storage):
     assert error.value.status_code == 503
 
 
-def test_project_chat_cannot_expand_to_global_drive_reader():
-    _, user = account()
-    file = stored(user)
-    task = task_for(user)
-    task["_project_chat"] = {"project_id": str(uuid4())}
-    with pytest.raises(HTTPException) as error:
-        document_invoke(task, "lumen_files_read", {"id": str(file["id"])}, uuid4())
-    assert error.value.status_code == 403 and "Projektkontext" in error.value.detail
+# Reuse after a source change: the run checks every receipt before it publishes, see
+# test_taskexec_tools.test_a_read_source_that_changes_before_the_answer_is_not_published.

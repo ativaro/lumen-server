@@ -20,6 +20,8 @@ from fastapi import HTTPException
 from database import connection, database_url, digest, origin, DataOwner
 
 caller = ContextVar("paired_device")
+# Older tests set the bearer separately; the caller already carries the same key.
+_bearer = ContextVar("paired_bearer")
 CATALOGUE = {tool["name"]: tool for tool in json.loads(
     (Path(__file__).resolve().parents[1] / "rust/src/mcp_paired_catalogue.json").read_text())}
 

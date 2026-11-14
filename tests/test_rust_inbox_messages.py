@@ -26,6 +26,8 @@ def seed(request, monkeypatch, tmp_path):
             db.execute("""INSERT INTO inbox_message_states(id,owner_id,account_id,folder,validity,uid,metadata,favorite)
                 VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",(identity,user['id'],row['id'],item['folder'],int(item['validity']),
                 item['uid'],Jsonb({'subject':item['subject'],'sender':item['sender']}),item['favorite']))
+            # The read answer names each message by this state row.
+            item.update(reference_id=identity, reference_revision=1)
     return owner,user,cfg,native,messages
 
 

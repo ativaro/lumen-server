@@ -1,10 +1,11 @@
 """The native paired MCP endpoint keeps the catalogue, wire format, grants and results."""
 import json
+import os
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from mcp.server.transport_security import TransportSecuritySettings
 
 from rust_tool_fixture import drive_tools as drive_tools
 import paired_mcp as mcp
@@ -45,14 +46,7 @@ def value(result):
     return item
 
 
-def python(device):
-    transport = mcp.server.streamable_http_app(streamable_http_path='/', stateless_http=True, json_response=True,
-        transport_security=TransportSecuritySettings(allowed_hosts=['testserver'], allowed_origins=[]))
-    mcp.caller.set(token_user(device['token']))
-    return TestClient(transport)
-
-
-def test_catalogue_and_protocol_match_the_python_server(rust_server):
+def test_catalogue_and_protocol_keep_the_recorded_wire_answers(rust_server):
     owner, _ = account()
     device = pair(owner, ['tasks'])
     messages = [
@@ -72,14 +66,13 @@ def test_catalogue_and_protocol_match_the_python_server(rust_server):
         {'jsonrpc': '2.0', 'id': 11, 'method': 'tools/call', 'params': {'name': 'lumen_server_projects',
             'arguments': {'query': 'x' * 201}}},
     ]
-    with python(device) as legacy:
-        for message in messages:
-            expected = legacy.post('/', json=message, headers=HEADERS)
-            actual = post(rust_server, device, message)
-            assert (actual.status_code, actual.json()) == (expected.status_code, expected.json()), message
-        notice = {'jsonrpc': '2.0', 'method': 'notifications/initialized'}
-        assert legacy.post('/', json=notice, headers=HEADERS).status_code == 202
-        assert post(rust_server, device, notice).status_code == 202
+    # The wire answers equalled the retired Python server's at a7b0ce21; they are kept as recorded.
+    golden = Path(__file__).with_name('fixtures') / 'mcp_paired_protocol.json'
+    actual = [[reply.status_code, reply.json()] for reply in (post(rust_server, device, m) for m in messages)]
+    if os.getenv('LUMEN_RECORD_GOLDEN') == '1':
+        golden.write_text(json.dumps(actual, indent=1, ensure_ascii=False, sort_keys=True) + '\n')
+    assert actual == json.loads(golden.read_text())
+    assert post(rust_server, device, {'jsonrpc': '2.0', 'method': 'notifications/initialized'}).status_code == 202
     assert len(post(rust_server, device, messages[3]).json()['result']['tools']) == 84
 
 

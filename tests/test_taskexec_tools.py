@@ -270,3 +270,28 @@ def test_project_conversation_keeps_its_boundary_and_records_what_it_read(monkey
     rows = {row["name"]: row for row in receipts(job["id"])}
     assert rows["lumen_project_source_read"]["source_revisions"]["project-source:note:" + source["id"]] == 1
     assert "lumen_notes_search" not in rows
+
+
+@pytest.mark.parametrize("change", ["withdrawn", "deleted", "edited"])
+def test_a_read_source_that_changes_before_the_answer_is_not_published(monkeypatch, isolated_database, rust_server, change):
+    # The answer quotes what the tools read; it may only be published while those sources still hold.
+    client, user = account()
+    source = note(client, "Plan", "Synthetic source body", ai_allowed=True)
+
+    def respond(task, context, check, progress):
+        value(call(task["_native"], "lumen_notes_read", {"id": source["id"]}, 2))
+        with connection() as db:
+            if change == "withdrawn":
+                db.execute("UPDATE documents SET ai_allowed=false WHERE id=%s", (source["id"],))
+            elif change == "deleted":
+                db.execute("UPDATE documents SET deleted=true WHERE id=%s", (source["id"],))
+            else:
+                db.execute("UPDATE documents SET revision=revision+1 WHERE id=%s", (source["id"],))
+        return "Synthetic answer quoting the plan"
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    identity = submit(client, tools=True)
+    _, task = run(identity)
+    assert task["state"] == "failed" and task["result"] in (None, "")
+    # A source a tool receipt names counts as a failed check, not as a reselectable context.
+    assert task["error"] == "Verarbeitung fehlgeschlagen. Bitte erneut versuchen."
