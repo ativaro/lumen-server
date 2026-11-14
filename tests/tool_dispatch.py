@@ -26,11 +26,13 @@ def _dispatch(task, operation, **fields):
     root = Path(__file__).resolve().parents[1]
     env.setdefault("LUMEN_READER_WORKER", str(root / "server/resource_portion_worker.py"))
     request = dict(task=str(task["id"]), operation=operation, **fields)
-    output = subprocess.run([str(binary()), "tool-dispatch"], input=json.dumps(request, default=str).encode(),
-                            capture_output=True, env=env, check=True, timeout=600).stdout
-    reply = json.loads(output)
+    done = subprocess.run([str(binary()), "tool-dispatch"], input=json.dumps(request, default=str).encode(),
+                          capture_output=True, env=env, check=True, timeout=600)
+    reply = json.loads(done.stdout)
     if set(reply) == {"result"}:
         return reply["result"]
+    if reply["status"] >= 500:
+        print(done.stderr.decode(errors="replace")[-4000:])
     raise HTTPException(reply["status"], reply["detail"])
 
 
@@ -44,8 +46,27 @@ def history(task):
 
 
 def execute(task, name, arguments, call_id=None, *_):
-    """One new call with its own receipt (`call_id`), exactly as the dispatcher records it."""
-    return _dispatch(task, "execute", name=name, arguments=arguments, call=str(call_id or uuid4()))
+    """One new call with its own receipt (`call_id`), exactly as the dispatcher records it.
+
+    Older tests reserve `call_id` with an empty receipt first; the dispatcher records its own, so the
+    unanswered reservation goes before the call.
+    """
+    if call_id:
+        from database import connection
+
+        with connection() as db:
+            db.execute("DELETE FROM assistant_tool_calls WHERE id=%s AND task_id=%s AND result IS NULL",
+                       (call_id, task["id"]))
+            done = db.execute("SELECT result FROM assistant_tool_calls WHERE id=%s AND task_id=%s",
+                              (call_id, task["id"])).fetchone()
+        if done:
+            # A finished receipt is the answer the run already gave; repeating it reads it back.
+            return done["result"]
+    reply = _dispatch(task, "execute", name=name, arguments=arguments, call=str(call_id or uuid4()))
+    # The model reads a refused call as its result; tests get it as the refusal it is.
+    if isinstance(reply, dict) and set(reply) == {"refused", "result"}:
+        raise HTTPException(reply["refused"], reply["result"]["error"])
+    return reply
 
 
 def invoke(task, name, arguments, call_id=None):

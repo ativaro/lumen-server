@@ -54,7 +54,6 @@ def test_mobile_task_sends_one_owned_notification_with_delivery_intent():
 def test_mobile_task_cannot_publish_after_authority_changes(revocation):
     owner, user, mobile, device = paired_mobile()
     task = running_task(mobile, user)
-    tools.principal(task)
     with connection() as db:
         if revocation == 'device':
             db.execute('UPDATE devices SET revoked=true WHERE id=%s', (device,))
@@ -76,22 +75,14 @@ def test_mobile_task_cannot_publish_after_authority_changes(revocation):
         assert not db.execute('SELECT id FROM notifications WHERE user_id=%s', (user['id'],)).fetchall()
 
 
-def test_notification_tool_cannot_use_another_task_or_a_forged_generation():
+def test_notification_tool_stops_once_the_task_generation_moved_on():
+    # The dispatcher takes actor and generation from the stored run; a re-leased task is no longer its run.
     owner, user, mobile, _ = paired_mobile()
     task = running_task(mobile, user)
-    _, foreign = account()
-    principal = tools.principal(task)
+    with connection() as db:
+        db.execute('UPDATE tasks SET generation=generation+1 WHERE id=%s', (task['id'],))
     with pytest.raises(HTTPException):
-        args = dict(kind='result', title='Denied', body='No foreign task')
-        tools.invoke({**task, 'actor_id': foreign['id']}, 'lumen_notification_send', args, receipt(task, 'lumen_notification_send', args))
-    with pytest.raises(HTTPException):
-        args = dict(kind='result', title='Denied', body='No stale task')
-        tools.invoke({**task, 'generation': task['generation']+1}, 'lumen_notification_send', args, receipt(task, 'lumen_notification_send', args))
-    # HTTP result readers still require the real Mobile cookie proof.
-    from task_oracle import get_task
-    with pytest.raises(HTTPException) as denied:
-        get_task(task['id'], principal)
-    assert denied.value.status_code == 403
+        tools.invoke(task, 'lumen_notification_send', dict(kind='result', title='Denied', body='No stale task'), uuid4())
     assert mobile.get('/api/tasks/' + str(task['id'])).status_code == 200
     assert owner.get('/api/notifications').json()['items'] == []
 

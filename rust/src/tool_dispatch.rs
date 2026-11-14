@@ -53,6 +53,10 @@ const CONTEXT_TOOLS: [&str; 9] = [
 pub(crate) type Check =
     Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<(), Failure>> + Send>> + Send + Sync>;
 
+/// The status of the last refused call, for the one-shot debug dispatch seam of the tests.
+#[cfg(debug_assertions)]
+pub(crate) static TOLD: std::sync::Mutex<Option<u16>> = std::sync::Mutex::new(None);
+
 pub(crate) struct Tools {
     pub db: Database,
     pub task: Uuid,
@@ -925,6 +929,10 @@ impl Tools {
         let (result, error) = match outcome {
             Ok(result) => (result, None),
             Err(Fault::Told(error, code)) => {
+                #[cfg(debug_assertions)]
+                if let Ok(mut told) = TOLD.lock() {
+                    *told = Some(error.0.as_u16());
+                }
                 let mut result = json!({ "error": error.1 });
                 match code.as_deref() {
                     Some("schema") => {

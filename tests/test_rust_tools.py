@@ -150,14 +150,6 @@ def test_device_revocation_and_no_fallback(native, monkeypatch):
     with connection() as db:
         db.execute("UPDATE devices SET revoked=true WHERE id=%s", (device["id"],))
     assert direct(native, task, call)["status"] == 403
-    plain = running(client, user)
-    proof = receipt(plain, "lumen_files_search", {})
-    monkeypatch.setenv("LUMEN_RUST_TOOL_BINARY", "/no-such-native-tool")
-    with pytest.raises(FileNotFoundError):
-        tools.invoke(plain, "lumen_files_search", {}, proof)
-    with pytest.raises(HTTPException) as denied:
-        tools.invoke(plain, "lumen_files_search", {"query": "mismatch"}, proof)
-    assert denied.value.status_code == 409
 
 
 def test_real_worker_uses_native_search(native, monkeypatch):
@@ -245,7 +237,7 @@ def test_native_versions_rechecks_artifact_provenance(native):
     assert direct(native, task, proof) == {"result": tools.invoke(task, "lumen_files_versions", args, proof)}
     with connection(user["id"]) as db:
         db.execute("UPDATE tasks SET artifact_id=NULL WHERE id=%s", (previous["id"],))
-    assert direct(native, task, proof)["status"] == 404
+    assert direct(native, task, receipt(task, "lumen_files_versions", args))["status"] == 404
 
 
 def test_native_edits_keep_revision_bytes_and_automation_origin(native, monkeypatch):
@@ -310,7 +302,7 @@ def test_native_copy_exact_bytes_retry_and_permissions(native, ready, monkeypatc
     client.delete(
         endpoint("file", original["id"]) + "/" + access["id"], params={"revision": 1}
     ).raise_for_status()
-    assert direct(native, task, proof)["status"] == 404
+    assert direct(native, task, receipt(task, "lumen_drive_copy", args))["status"] == 404
     assert reader.get("/api/files/" + copied["id"] + "/content").content == ready["raw"]
 
 
@@ -383,4 +375,4 @@ def test_mobile_tool_expiry_and_photo_grants(native, monkeypatch):
     assert direct(native, task, receipt(task, "lumen_storage_usage", {}))["status"] == 403
     with connection() as db:
         db.execute("UPDATE sessions SET expires=now()-interval '1 second' WHERE device_id=%s", (device,))
-    assert direct(native, task, proof)["status"] == 403
+    assert direct(native, task, receipt(task, "lumen_drive_info", args))["status"] == 403

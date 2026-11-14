@@ -87,3 +87,96 @@ def test_reader_checks_sibling_turn_ancestors_instead_of_the_current_path(isolat
         tools.invoke(raw(current['id']), 'lumen_conversation_read', dict(view='turn', id=derived['id']), uuid4())
 
 
+# Restored after the R26 cleanup: these tests exercise the native owner.
+
+def test_refresh_does_not_bypass_another_revoked_explicit_source(isolated_database, model):
+    client, _ = account()
+    source, other = note(client), note(client, 'OTHER_REVOKED_CONTENT')
+    first = send(client, attachments=[ref(source), ref(other)])
+    task_execution.execute(first['id'])
+    updated = update(client, source)
+    result = client.patch('/api/documents/'+other['id'], json=dict(revision=1,
+        title=other['title'], body=other['body'], ai_allowed=False))
+    assert result.status_code == 200, result.text
+    current = send(client, first['id'], attachments=[ref(updated, 2)])
+    task_execution.execute(current['id'])
+    assert client.get('/api/tasks/'+current['id']).json()['state'] == 'failed'
+    assert len(model) == 1
+
+
+
+def test_unversioned_source_reselection_uses_current_revision_and_keeps_new_section(isolated_database, model):
+    client, _ = account()
+    source = note(client)
+    first = send(client, context_ids=[source['id']])
+    task_execution.execute(first['id'])
+    update(client, source)
+    current = send(client, first['id'], context_ids=[source['id']])
+    task_execution.execute(current['id'])
+    assert client.get('/api/tasks/'+current['id']).json()['state'] == 'completed'
+    assert CURRENT in model[-1] and OLD not in model[-1]
+    following = send(client, current['id'])
+    task_execution.execute(following['id'])
+    assert client.get('/api/tasks/'+following['id']).json()['state'] == 'completed'
+    assert CURRENT in model[-1] and OLD not in model[-1] and 'Source context refreshed' in model[-1]
+
+
+
+def test_selected_project_refresh_checks_current_inventory_and_preserves_other_selected_sources(isolated_database, model):
+    from test_project_chat import setup, start
+    client, _, project, source = setup()
+    other = note(client, 'OTHER_STILL_AUTHORIZED_SOURCE')
+    linked = client.post('/api/project-collections/'+project['id']+'/links', json=dict(
+        revision=project['revision'], kind='note', resource_id=other['id']))
+    assert linked.status_code == 200, linked.text
+    project = linked.json()
+    response = start(client, project, sources=[{key: item[key] for key in ('id', 'kind', 'revision')}
+                                               for item in (ref(source), ref(other))])
+    assert response.status_code == 200, response.text
+    first = response.json()['task']
+    task_execution.execute(first['id'])
+    updated = update(client, source)
+    current = send(client, first['id'], attachments=[ref(updated, 2)])
+    task_execution.execute(current['id'])
+    saved = client.get('/api/tasks/'+current['id']).json()
+    assert saved['state'] == 'completed' and saved['conversation_id'] == first['conversation_id']
+    with connection() as db:
+        old_scope = db.execute('SELECT sources FROM project_chat_contexts WHERE task_id=%s', (first['id'],)).fetchone()
+        new_scope = db.execute('SELECT sources FROM project_chat_contexts WHERE task_id=%s', (current['id'],)).fetchone()
+    assert {item['id']: item['revision'] for item in old_scope['sources']} == {source['id']: 1, other['id']: 1}
+    assert {item['id']: item['revision'] for item in new_scope['sources']} == {source['id']: 2, other['id']: 1}
+    assert OLD not in model[-1]
+    outside = note(client, 'OUTSIDE_PROJECT')
+    denied = client.post('/api/tasks', json=dict(prompt='Try to expand', parent_id=current['id'],
+        attachments=[ref(outside)], idempotency_key=str(uuid4())))
+    assert denied.status_code == 403
+    revoked = client.patch('/api/documents/'+other['id'], json=dict(revision=1,
+        title=other['title'], body=other['body'], ai_allowed=False))
+    assert revoked.status_code == 200, revoked.text
+    updated = update(client, updated)
+    denied = client.post('/api/tasks', json=dict(prompt='Refresh only the first source', parent_id=current['id'],
+        attachments=[ref(updated, 3)], idempotency_key=str(uuid4())))
+    assert denied.status_code == 409
+    assert len(model) == 2
+
+
+
+def test_rerun_snapshot_and_checkpoint_cannot_restore_pre_refresh_content(isolated_database, model):
+    client, _ = account()
+    source = note(client)
+    first = send(client, attachments=[ref(source)])
+    task_execution.execute(first['id'])
+    updated = update(client, source)
+    current = send(client, first['id'], attachments=[ref(updated, 2)])
+    with connection() as db:
+        db.execute('UPDATE tasks SET checkpoint=%s WHERE id=%s', (OLD, current['id']))
+    task_execution.execute(current['id'])
+    saved = client.get('/api/tasks/'+current['id']).json()
+    repeated = client.post('/api/tasks/'+current['id']+'/rerun', json=dict(revision=saved['revision'], request_id=str(uuid4())))
+    assert repeated.status_code == 200, repeated.text
+    rerun = repeated.json()
+    task_execution.execute(rerun['id'])
+    assert client.get('/api/tasks/'+rerun['id']).json()['state'] == 'completed'
+    assert OLD not in model[-1] and 'Source context refreshed' in model[-1]
+    retained = raw(rerun['id'])
+    assert retained['checkpoint'] == OLD and OLD in json.dumps(retained['history_snapshot'])

@@ -106,5 +106,14 @@ def test_independent_note_write_remains_available_after_read_only_result(writer)
         assert db.execute('SELECT count(*) n FROM tasks').fetchone()['n'] == count
 
 
+# Restored after the R26 cleanup: these tests exercise the native owner.
 
-
+def test_rerun_early_replay_still_requires_original_control(writer):
+    task = completed(writer)
+    request_id = uuid4()
+    first = control(task, 'rerun', writer[-1], request_id)
+    assert control(task, 'rerun', writer[-1], request_id)['id'] == first['id']
+    before = snapshot()
+    with pytest.raises(HTTPException) as error:
+        control(task, 'rerun', principal(writer[0]), request_id)
+    assert error.value.status_code == 403 and snapshot() == before

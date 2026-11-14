@@ -102,13 +102,101 @@ def hits():
     return row['last_value'] if row['is_called'] else 0
 
 
+# Restored after the R26 cleanup: these tests exercise the native owner.
+
+def test_worker_cannot_publish_after_real_grant_revocation(pipeline, monkeypatch):
+    task = seeded(pipeline)
+    original = binding(task['id'])
+    reached, release = Event(), Event()
+
+    def model(row, context, check, progress):
+        check()
+        reached.set()
+        assert release.wait(5)
+        progress('REVOKED-PROGRESS-MARKER')
+        return 'REVOKED-FINAL-MARKER'
+
+    monkeypatch.setattr(worker, 'respond', model)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        execution = pool.submit(worker.execute, str(task['id']))
+        try:
+            assert reached.wait(5)
+            revoke(pipeline)
+        finally:
+            release.set()
+        execution.result(timeout=5)
+    with connection() as db:
+        row = db.execute('SELECT state,result,artifact_id FROM tasks WHERE id=%s', (task['id'],)).fetchone()
+        assert 'REVOKED' not in row['result'], 'Revoked app progress must never commit'
+        assert row['state'] in ('cancelled', 'failed') and row['artifact_id'] is None
+        assert db.execute('SELECT count(*) n FROM procrastinate_jobs').fetchone()['n'] == 0
+        assert not db.execute("SELECT id FROM files WHERE purpose='task_result'").fetchone()
+    assert binding(task['id']) == original
 
 
 
+def test_concurrent_deliveries_claim_once_without_locks_across_model(pipeline, monkeypatch):
+    task = seeded(pipeline)
+    reached, release = Event(), Event()
+    calls = []
+
+    def model(row, context, check, progress):
+        check()
+        calls.append(row['id'])
+        reached.set()
+        assert release.wait(5)
+        return 'One execution'
+
+    monkeypatch.setattr(worker, 'respond', model)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        runs = [pool.submit(worker.execute, str(task['id'])) for _ in range(2)]
+        try:
+            assert reached.wait(5)
+            deadline = monotonic() + 3
+            while not any(run.done() for run in runs) and monotonic() < deadline:
+                Event().wait(0.01)
+            assert sum(run.done() for run in runs) == 1
+            with connection() as db:
+                db.execute('SELECT id FROM devices WHERE id=%s FOR UPDATE NOWAIT', (pipeline[2]['id'],))
+                db.execute('SELECT id FROM tasks WHERE id=%s FOR UPDATE NOWAIT', (task['id'],))
+        finally:
+            release.set()
+        for run in runs:
+            run.result(timeout=5)
+    assert len(calls) == 1
+    with connection() as db:
+        assert db.execute('SELECT state FROM tasks WHERE id=%s', (task['id'],)).fetchone()['state'] == 'completed'
 
 
 
+@pytest.mark.parametrize('stage', ['progress', 'final'])
+def test_revoke_between_check_and_writing_transaction_prevents_publication(pipeline, monkeypatch, stage):
+    task = seeded(pipeline)
+
+    def model(row, context, check, progress):
+        check()
+        revoke(pipeline)
+        if stage == 'progress':
+            progress('REVOKED-PROGRESS')
+        return 'REVOKED-FINAL'
+
+    monkeypatch.setattr(worker, 'respond', model)
+    worker.execute(str(task['id']))
+    with connection() as db:
+        result = db.execute('SELECT state,result,artifact_id FROM tasks WHERE id=%s', (task['id'],)).fetchone()
+        assert result['state'] == 'cancelled' and result['result'] == '' and result['artifact_id'] is None
 
 
 
-
+def test_expired_app_session_cancels_at_claim_without_model_or_artifact(pipeline, monkeypatch):
+    task = seeded(pipeline)
+    with connection() as db:
+        db.execute("UPDATE sessions SET expires=clock_timestamp()-interval '1 second' WHERE csrf=%s", (pipeline[-1]['csrf'],))
+    native_worker.dispatch()
+    monkeypatch.setattr(worker, 'respond', lambda *args: pytest.fail('An expired app session reached the model'))
+    worker.execute(str(task['id']))
+    worker.execute(str(task['id']))
+    with connection() as db:
+        row = db.execute('SELECT state,artifact_id FROM tasks WHERE id=%s', (task['id'],)).fetchone()
+        assert row == {'state': 'cancelled', 'artifact_id': None}
+        assert db.execute("SELECT count(*) n FROM events WHERE kind='task.changed'").fetchone()['n'] == 1

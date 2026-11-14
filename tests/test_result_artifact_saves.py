@@ -58,6 +58,8 @@ def source(environment, monkeypatch, tmp_path, rust_server):
         return task, identity
 
     task, identity = publish()
+    with connection(user['id']) as db:
+        row = db.execute('SELECT * FROM files WHERE id=%s', (identity,)).fetchone()
     copy = uuid5(NAMESPACE_URL, 'lumen-file-copy:' + str(user['id']) + ':' + str(identity))
     return SimpleNamespace(owner=owner, user=user, actor=actor, env=env, task=task, identity=identity,
                            row=row, data=data, copy=copy, path='/api/files/' + str(identity) + '/save',
@@ -104,15 +106,37 @@ def flip_last_byte(store, key):
             os.close(fd)
 
 
+# Restored after the R26 cleanup: these tests exercise the native owner.
+
+def test_bound_save_creates_one_independent_exact_copy(source):
+    saved = source.owner.post(source.path, json={})
+    assert saved.status_code == 200, saved.text
+    row = saved.json()
+    assert row['id'] == str(source.copy) and row['purpose'] == 'user'
+    assert row['saved_from'] == str(source.identity) and row['author_id'] == str(source.user['id'])
+    assert row['sha256'] == hashlib.sha256(source.data).hexdigest() and row['size'] == len(source.data)
+    assert source.owner.get('/api/files/' + row['id'] + '/content').content == source.data
+    assert source.owner.post(source.path, json={}).json()['id'] == row['id']
+    with connection() as db:
+        assert db.execute("SELECT count(*) n FROM events WHERE kind='file.created' AND payload->>'id'=%s",
+                          (str(source.copy),)).fetchone()['n'] == 1
 
 
 
+def test_saved_copy_get_is_independent_but_source_post_remains_source_first(source):
+    saved = source.owner.post(source.path, json={}).json()
+    with connection() as db:
+        db.execute("UPDATE tasks SET kind='assistant' WHERE id=%s", (source.task['id'],))
+    assert source.owner.post(source.path, json={}).status_code == 403
+    own = source.owner.get('/api/files/' + saved['id'] + '/content')
+    assert own.status_code == 200 and own.content == source.data
+    assert copy_row(source)['id'] == source.copy
 
 
 
-
-
-
-
-
-
+def test_exact_two_mib_bound_result_uses_the_existing_contract_boundary(source):
+    data = b'B' * (2 * 1024**2)
+    _, identity = source.publish(data)
+    response = source.owner.post('/api/files/' + str(identity) + '/save', json={})
+    assert response.status_code == 200, response.text
+    assert response.json()['size'] == len(data) and response.json()['sha256'] == hashlib.sha256(data).hexdigest()

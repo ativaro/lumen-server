@@ -104,7 +104,7 @@ def submit(body, user, *, transaction=None, **_):
              Jsonb([str(x) for x in body.context_ids]), body.idempotency_key, request_fingerprint(body), body.parent_id,
              conversation, Jsonb([ref.model_dump(mode="json") for ref in body.attachments]),
              Jsonb([{"id": str(x)} for x in body.service_ids]), body.media_file, body.speech_language, body.model,
-             body.persona_choice or None, body.kind == "assistant" and body.target == "server", user.get("device_id"),
+             body.persona_choice or "", body.kind == "assistant" and body.target == "server", user.get("device_id"),
              body.photo_import_id, Jsonb(body.photo_recipe.stored()) if body.photo_recipe else None,
              body.photo_background)).fetchone()
     return {key: value for key, value in row.items() if key not in ("data_owner", "owner_user_id", "owner_project_id")}

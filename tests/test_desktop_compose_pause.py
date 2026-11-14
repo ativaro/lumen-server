@@ -69,9 +69,36 @@ def revoke(environment):
     owner.put(path, json={'areas':[], 'revision':owner.get(path).json()['revision']}).raise_for_status()
 
 
+# Restored after the R26 cleanup: these tests exercise the native owner.
+
+def test_owner_browser_reads_but_cannot_pause_or_publish_event(paused_task):
+    environment, task, actor = paused_task
+    owner = environment[0]
+    assert owner.get('/api/tasks/' + str(task['id'])).status_code == 200
+    before = snapshot(task['id'])
+    response = owner.post('/api/tasks/' + str(task['id']) + '/pause')
+    after = snapshot(task['id'])
+    assert (response.status_code, after['task']['state'], len(after['events']) - len(before['events'])) == (403, 'queued', 0)
+    assert after == before
 
 
 
+def test_foreign_account_pause_preserves_existing_rls(paused_task):
+    _, task, _ = paused_task
+    stranger, _ = account()
+    before = snapshot(task['id'])
+    assert stranger.post('/api/tasks/' + str(task['id']) + '/pause').status_code == 404
+    assert snapshot(task['id']) == before
 
 
 
+def test_readable_foreign_editor_has_no_originating_app_authority(paused_task):
+    environment, task, _ = paused_task
+    stranger, person = account()
+    assert environment[0].get('/api/tasks/' + str(task['id'])).status_code == 200
+    expose_corrupt_bound_row(task, environment[1], person)
+    assert stranger.get('/api/tasks/' + str(task['id'])).status_code == 403
+    before = snapshot(task['id'])
+    response = stranger.post('/api/tasks/' + str(task['id']) + '/pause')
+    assert response.status_code == 403, response.text
+    assert snapshot(task['id']) == before

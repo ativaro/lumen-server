@@ -53,8 +53,12 @@ def connection(user_id=None, **_):
         yield db
 
 
-def migrate():
-    """Bring the test database to the current schema with the backend's own migration run."""
+def migrate(**_):
+    """Bring the test database to the current schema with the backend's own migration run.
+
+    The native run applies the historical cutover like any other pending migration; the former
+    `ownership_cutover` switch of the Python runner has no counterpart and is accepted for old callers.
+    """
     from native_worker import binary
 
     subprocess.run([str(binary()), "migrate"], check=True, stdout=subprocess.DEVNULL, timeout=600,

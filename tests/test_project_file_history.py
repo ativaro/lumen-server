@@ -89,7 +89,34 @@ def test_project_reader_does_not_gain_private_file_or_family_metadata(file_proje
     assert reader.get('/api/files/' + second['id'] + '/content').status_code == 404
 
 
+# Restored after the R26 cleanup: these tests exercise the native owner.
 
-
-
-
+@pytest.mark.parametrize('after_queue', [False, True], ids=['before-followup', 'after-followup'])
+def test_selected_historical_followup_requires_current_device_drive_grant(isolated_database, monkeypatch, tmp_path, after_queue):
+    monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
+    owner, user, mobile, device = paired_mobile()
+    areas(owner, device, ['tasks', 'projects', 'drive'])
+    project = create(owner)
+    first = upload(owner, user, b'Historical device source')
+    change_link(owner, project, first['id'])
+    task, citation = completed_source_turn(owner, user, project, first)
+    upload(owner, user, b'Current device source', first['id'])
+    if not after_queue:
+        areas(owner, device, ['tasks', 'projects'])
+    with connection() as db:
+        before = db.execute('SELECT count(*) AS n FROM tasks').fetchone()['n']
+    response = mobile.post('/api/tasks', json={'prompt': 'Continue with the selected evidence', 'parent_id': task['id'],
+                                             'idempotency_key': str(uuid4())})
+    if not after_queue:
+        assert response.status_code in (403, 409), response.text
+        with connection() as db:
+            assert db.execute('SELECT count(*) AS n FROM tasks').fetchone()['n'] == before
+    else:
+        assert response.status_code == 200, response.text
+        areas(owner, device, ['tasks', 'projects'])
+        seen = []
+        monkeypatch.setattr(task_execution, 'respond', lambda *args: seen.append(args) or '{"action":"answer","text":"Must not run"}')
+        task_execution.execute(response.json()['id'])
+        assert owner.get('/api/tasks/' + response.json()['id']).json()['state'] == 'failed'
+        assert seen == []
+    assert raw(task['id'])['result'] == citation

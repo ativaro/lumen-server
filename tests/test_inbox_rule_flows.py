@@ -71,3 +71,73 @@ def test_generated_mail_plan_cannot_bind_guessed_accounts():
     result=generated(json.dumps(plan(source,node('mail_action',{'action':'important'}))))
     trigger=json.loads(result['nodes'][0]['config'])['trigger']
     assert trigger['account_id']=='' and 'sample' not in trigger
+
+
+# Restored after the R26 cleanup: these tests exercise the native owner.
+
+def test_rule_is_same_code_entry_and_can_only_be_activated_after_test(monkeypatch,tmp_path):
+    owner,user,cfg,row,source=mailbox(monkeypatch,tmp_path)
+    body=dict(id=str(uuid4()),name='Post prüfen',plan=plan(source,node('mail_action',json.dumps({'action':'important'}))))
+    response=owner.post('/api/inbox/rules',json=body)
+    assert response.status_code==200,response.text
+    item=response.json();identity=item['id']
+    assert owner.post('/api/inbox/rules',json=body).json()['id']==identity
+    assert owner.get('/api/inbox/rules').json()['items'][0]['id']==identity
+    assert owner.get('/api/code-library/'+identity).json()['definition']==item['definition']
+    preview=owner.post('/api/code-library/'+identity+'/block-preview',json={'revision':item['revision']})
+    assert preview.status_code==200,preview.text
+    assert 'Wichtig markieren' in preview.json()['labels']
+    trigger=owner.get('/api/code-library/'+identity+'/block-trigger').json()
+    assert not trigger['enabled']
+    denied=owner.patch('/api/code-library/'+identity+'/block-trigger',json=dict(revision=item['revision'],trigger_revision=trigger['revision'],enabled=True))
+    assert denied.status_code==409
+    other,_=account()
+    assert other.get('/api/inbox/rules').json()['items']==[]
+    assert other.get('/api/inbox/rules/'+identity).status_code==404
+    url,run,_=start(owner,item,True)
+    while run['state']=='running':run=advance(owner,url,run)
+    assert run['state']=='completed'
+    assert row['folder']=='INBOX'
+    with connection(user['id']) as db:
+        assert not db.execute('SELECT 1 FROM inbox_mail_operations').fetchone()
+    trigger=owner.get('/api/code-library/'+identity+'/block-trigger').json()
+    assert owner.patch('/api/code-library/'+identity+'/block-trigger',json=dict(revision=item['revision'],trigger_revision=trigger['revision'],enabled=True)).status_code==200
+
+
+
+def test_rule_mobile_and_desktop_keep_original_code_grants(monkeypatch,tmp_path):
+    from test_desktop_inbox import connect
+    owner,user,cfg,row,source=mailbox(monkeypatch,tmp_path)
+    body=dict(id=str(uuid4()),name='Private rule',plan=plan(source,node('mail_action',{'action':'important'})))
+    _,limited=connect(owner,user,['inbox'])
+    assert limited.get('/api/inbox/rules').status_code==403
+    assert limited.post('/api/inbox/rules',json=body).status_code==403
+    device,client=connect(owner,user,['inbox','code','tasks'])
+    created=client.post('/api/inbox/rules',json=body)
+    assert created.status_code==200,created.text
+    identity=created.json()['id']
+    assert client.get('/api/inbox/rules').json()['items'][0]['id']==identity
+    assert client.get('/api/inbox/rules/'+identity).status_code==200
+    assert client.get('/api/code-library/'+identity).status_code==200
+    assert client.get('/api/code-library/capabilities').status_code==200
+    assert client.get('/api/context/sources').status_code==200
+    assert client.post('/api/code-library/'+identity+'/runs',json={}).status_code==403
+    with connection() as db:db.execute('UPDATE devices SET permissions_revision=permissions_revision+1 WHERE id=%s',(device['id'],))
+    assert client.get('/api/code-library/'+identity).status_code==403
+
+
+
+def test_mail_reply_remains_a_pending_draft_and_changed_source_stops_effects(monkeypatch,tmp_path):
+    owner,user,cfg,row,source=mailbox(monkeypatch,tmp_path)
+    item=owner.post('/api/inbox/rules',json=dict(id=str(uuid4()),name='Reply draft',plan=plan(source,node('mail_action',{'action':'reply'})))).json()
+    url,run,_=start(owner,item)
+    for _ in range(2):run=advance(owner,url,run)
+    assert run['state']=='completed',run
+    with connection(user['id']) as db:
+        drafts=db.execute('SELECT state FROM mail_drafts').fetchall()
+        assert drafts and all(r['state']=='pending' for r in drafts)
+    url,run,_=start(owner,item)
+    row['body']='Changed externally after this run started'
+    run=advance(owner,url,run)
+    assert run['state']=='failed'
+    with connection(user['id']) as db:assert len(db.execute('SELECT id FROM mail_drafts').fetchall())==len(drafts)

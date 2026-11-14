@@ -43,13 +43,7 @@ def native_files(published):
 
 
 def open_on_self(actor, identity):
-    marker = mcp.caller.set(actor)
-    credential = mcp._bearer.set(actor['_test_bearer'])
-    try:
-        return mcp.lumen_server_open_artifact(str(identity))
-    finally:
-        mcp._bearer.reset(credential)
-        mcp.caller.reset(marker)
+    return mcp.call('lumen_server_open_artifact', {'file_id': str(identity)}, bearer=actor['_test_bearer'])
 
 
 @pytest.mark.parametrize('kind', ['user', 'result'])
@@ -196,7 +190,8 @@ def test_completed_device_revoke_precedes_stale_real_native_principal(native_fil
     env[0].delete('/api/devices/' + device['id']).raise_for_status()
     with pytest.raises(HTTPException) as denied:
         open_on_self(actor, identity)
-    assert denied.value.status_code == 403
+    # A removed device's key no longer authenticates at all.
+    assert denied.value.status_code == 401
     with connection() as db:
         assert db.execute('SELECT count(*) n FROM desktop_actions WHERE device_id=%s',
                           (device['id'],)).fetchone()['n'] == 0

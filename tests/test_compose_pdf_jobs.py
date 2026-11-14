@@ -59,25 +59,104 @@ def create(ready, key=None):
     return response.json()
 
 
+# Restored after the R26 cleanup: these tests exercise the native owner.
+
+def test_generic_pdf_rerun_returns_guidance_instead_of_untyped_task(ready):
+    reply=ready['owner'].post('/api/translate/pdf?mode=correct',content=ready['raw'],
+        headers={'Content-Type':'application/pdf','X-Lumen-Operation':uuid4().hex})
+    assert reply.status_code==200,reply.text
+    task=reply.json()
+    with connection() as db:
+        task=db.execute("UPDATE tasks SET state='failed',revision=revision+1 WHERE id=%s RETURNING *",
+                        (task['id'],)).fetchone()
+        before=db.execute('SELECT count(*) n FROM tasks').fetchone()['n']
+    response=ready['owner'].post('/api/tasks/'+str(task['id'])+'/rerun',
+        json={'revision':task['revision'],'request_id':str(uuid4())})
+    assert response.status_code==409,response.text
+    assert 'Lumen Compose' in response.json()['detail']
+    with connection() as db:assert db.execute('SELECT count(*) n FROM tasks').fetchone()['n']==before
 
 
 
+def test_cancel_during_model_never_publishes_output(ready, monkeypatch):
+    task = create(ready)
+    entered=[]
+    def model(*args):
+        entered.append(True)
+        with connection() as db:
+            db.execute("UPDATE tasks SET state='cancelled' WHERE id=%s", (task['id'],))
+        return '{}'
+    monkeypatch.setattr(task_execution, 'respond', model)
+    task_execution.execute(task['id'])
+    assert entered
+    with connection() as db:
+        assert db.execute('SELECT state FROM tasks WHERE id=%s',(task['id'],)).fetchone()['state']=='cancelled'
+        assert db.execute('SELECT output_id FROM compose_pdf_jobs WHERE task_id=%s', (task['id'],)).fetchone()['output_id'] is None
+        assert db.execute('SELECT count(*) n FROM files').fetchone()['n'] == 1
 
 
 
+def test_real_http_upload_read_range_cancel_and_no_unrelated_scope(ready):
+    response = upload(ready)
+    assert response.status_code == 200, response.text
+    identity = response.json()['id']
+    url = '/api/translate/pdf/' + identity
+    assert ready['client'].get(url).status_code == 200
+    assert [row['id'] for row in ready['client'].get('/api/translate/pdf').json()] == [identity]
+    assert ready['client'].get(url + '/original').content == ready['raw']
+    partial = ready['client'].get(url + '/original', headers={'Range': 'bytes=0-15'})
+    assert partial.status_code == 206 and partial.content == ready['raw'][:16]
+    assert ready['client'].get(url + '/result').status_code == 409
+    assert ready['client'].get('/api/files').status_code == 403
+    assert ready['client'].post(url + '/cancel').json()['state'] == 'cancelled'
+    assert ready['client'].post(url + '/cancel').json()['state'] == 'cancelled'
+    from test_auth import account
+    foreign, _ = account()
+    assert foreign.get('/api/translate/pdf').json() == []
+    assert foreign.get(url).status_code == 404
+    assert foreign.get(url + '/original').status_code == 403
 
 
 
+def test_new_cookie_reads_pdf_without_replaying_or_borrowing_producer_authority(ready):
+    task = create(ready)
+    from test_desktop_app_scopes import app_client
+    fresh = app_client(ready['native'], ready['user'], ready['device'], 'compose')
+    assert fresh.get('/api/translate/pdf/' + str(task['id'])).status_code == 200
+    assert fresh.get('/api/translate/pdf').json()[0]['id'] == str(task['id'])
+    assert fresh.get('/api/translate/pdf/' + str(task['id']) + '/original').content == ready['raw']
+    with pytest.raises(HTTPException):
+        create(ready, task['idempotency_key'])
+    with connection() as db:
+        assert db.execute('SELECT count(*) n FROM tasks').fetchone()['n'] == 1
 
 
 
+@pytest.mark.parametrize('mode', ['bad_csrf', 'bad_origin', 'wrong_type', 'missing_key', 'missing_language'])
+def test_pdf_http_request_boundaries_fail_before_publication(ready, mode):
+    headers = {'Content-Type': 'application/pdf', 'X-Lumen-Operation': uuid4().hex}
+    path = '/api/translate/pdf?mode=correct'
+    if mode == 'bad_csrf': headers['X-Lumen-CSRF'] = 'wrong'
+    elif mode == 'bad_origin': headers['Origin'] = 'https://wrong.invalid'
+    elif mode == 'wrong_type': headers['Content-Type'] = 'text/plain'
+    elif mode == 'missing_key': headers.pop('X-Lumen-Operation')
+    else: path = '/api/translate/pdf'
+    result = ready['client'].post(path, headers=headers, content=ready['raw'])
+    assert result.status_code in (403, 415, 422), result.text
+    with connection() as db:
+        assert db.execute('SELECT count(*) n FROM tasks').fetchone()['n'] == 0
+        assert db.execute('SELECT count(*) n FROM files').fetchone()['n'] == 0
 
 
 
-
-
-
-
-
-
-
+def test_existing_global_upload_admission_rejects_before_body_read_and_releases(ready):
+    consumed = []
+    def body():
+        consumed.append(True)
+        yield ready['raw']
+    with connection() as blocker:
+        blocker.execute('SELECT pg_advisory_xact_lock(86249062)')
+        result = ready['client'].post('/api/translate/pdf?mode=correct', content=body(),
+                 headers={'Content-Type': 'application/pdf', 'X-Lumen-Operation': uuid4().hex})
+        assert result.status_code == 503 and not consumed
+    assert upload(ready).status_code == 200

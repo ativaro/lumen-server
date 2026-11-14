@@ -74,3 +74,14 @@ def test_explicit_wall_time_resolution_and_display_window_do_not_lose_midnight_e
     assert owner.post(path, json={**body, "local_time": False, "id": str(uuid4())}).status_code == 422
 
 
+# Restored after the R26 cleanup: these tests exercise the native owner.
+
+def test_daily_count_skips_missing_wall_time_without_spending_an_occurrence():
+    values = expand(recurrence=dict(count=3))
+    assert [item["start"] for item in values] == [
+        "2026-03-28T02:30:00+01:00",
+        "2026-03-30T02:30:00+02:00",
+        "2026-03-31T02:30:00+02:00",
+    ]
+    assert [item["series_remaining"] for item in values] == [3, 2, 1]
+    assert len({item["occurrence_key"] for item in values}) == 3

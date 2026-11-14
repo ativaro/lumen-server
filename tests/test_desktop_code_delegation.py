@@ -99,9 +99,34 @@ def revoke_and_regrant(owner,device):
                                'revision':removed.json()['revision']}).status_code==200
 
 
+# Restored after the R26 cleanup: these tests exercise the native owner.
+
+def test_null_stored_revision_never_recaptures_regranted_authority_for_an_effect():
+    owner,user,device,native,client,actor=environment()
+    item=stored(owner,user,plan({'kind':'text','text':'Lumen Daten'},node('save_note','Lumen null verweigert')))
+    run=next_step(user,item,begin(user,actor,item,testing=False))
+    run=null_saved_revision(user,run)
+    revoke_and_regrant(owner,device)
+    run=next_step(user,item,run)
+    assert run['state']=='failed',run['state']
+    with connection(user['id']) as db:
+        assert not db.execute("SELECT 1 FROM documents WHERE title='Lumen null verweigert'").fetchone()
 
 
 
-
-
-
+def test_worker_never_recaptures_a_null_stored_revision_after_regrant(monkeypatch):
+    from native_worker import execute
+    owner,user,device,native,client,actor=environment()
+    item=stored(owner,user,plan({'kind':'text','text':'Lumen Eingabe'},node('ai','Fasse zusammen.')))
+    run=next_step(user,item,begin(user,actor,item))
+    run=next_step(user,item,run)
+    identity=UUID(run['value']['steps'][run['cursor']]['task_id'])
+    null_saved_revision(user,run)
+    revoke_and_regrant(owner,device)
+    calls=[]
+    monkeypatch.setattr('native_worker.respond',lambda *args:calls.append(True) or '{"text":"Kein neuer Zugriff"}')
+    execute(identity)
+    assert calls==[]
+    with connection(user['id']) as db:
+        row=db.execute('SELECT state,result,artifact_id FROM tasks WHERE id=%s',(identity,)).fetchone()
+        assert row['state']=='cancelled' and not row['result'] and row['artifact_id'] is None

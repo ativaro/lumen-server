@@ -1406,7 +1406,12 @@ async fn seam(db: &Database, request: &Value) -> Result<Value, ApiError> {
         "execute" => {
             let call = uuid(&request["call"])?;
             let name = request["name"].as_str().ok_or(BAD)?;
-            tools.execute(name, &request["arguments"], call).await
+            let result = tools.execute(name, &request["arguments"], call).await?;
+            // The model reads a refused call as its result; the seam answers with its status as well.
+            match crate::tool_dispatch::TOLD.lock().ok().and_then(|mut told| told.take()) {
+                Some(status) => Ok(json!({"refused": status, "result": result})),
+                None => Ok(result),
+            }
         }
         operation => tools.dispatch(operation, request["data"].clone()).await,
     }

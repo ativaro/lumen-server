@@ -21,9 +21,17 @@ def prepared(user,actor):
         return task
 
 
+# Restored after the R26 cleanup: these tests exercise the native owner.
 
-
-
-
-
-
+def test_plan_worker_does_not_publish_after_original_device_grant_changes(monkeypatch):
+    from native_worker import execute
+    owner,user,device,native,code,actor=environment()
+    task=prepared(user,actor)
+    path='/api/devices/'+device['id']+'/data-access'
+    before=owner.get(path).json()
+    assert owner.put(path,json={'areas':['code','notes'],'revision':before['revision']}).status_code==200
+    monkeypatch.setattr('native_worker.respond',lambda *args:pytest.fail('No model call after revocation'))
+    execute(task['id'])
+    with connection(user['id']) as db:
+        row=db.execute('SELECT state,result FROM tasks WHERE id=%s',(task['id'],)).fetchone()
+        assert row['state']=='cancelled' and not row['result']
