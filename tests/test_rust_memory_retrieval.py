@@ -104,6 +104,10 @@ def test_native_memory_reader_uses_current_revision_and_solution_consent(drive_t
     changed = owner.patch('/api/documents/' + current['id'],
                           json=dict(revision=1, title='Changed', body='New source', confirmed=True))
     changed.raise_for_status()
+    # The run that read revision 1 is refused; a new run reads the current revision.
+    with pytest.raises(HTTPException):
+        invoke(task, 'lumen_memory_read', {'id': current['id']})
+    task = running(owner, user)
     assert invoke(task, 'lumen_memory_read', {'id': current['id']})['revision'] == 2
     preferences = owner.get('/api/memory/preferences').json()
     owner.put('/api/memory/preferences', json={**preferences, 'solutions': False}).raise_for_status()
@@ -113,7 +117,7 @@ def test_native_memory_reader_uses_current_revision_and_solution_consent(drive_t
         assert denied.value.status_code == 404
     owner.delete('/api/documents/' + current['id'], params={'revision': 2}).raise_for_status()
     with pytest.raises(HTTPException) as denied:
-        invoke(task, 'lumen_memory_read', {'id': current['id']})
+        invoke(running(owner, user), 'lumen_memory_read', {'id': current['id']})
     assert denied.value.status_code == 404
 
 
