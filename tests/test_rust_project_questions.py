@@ -28,12 +28,12 @@ def test_native_question_preserves_replay_and_model_source_boundary(rust_server,
     with connection() as db:
         assert db.execute('SELECT count(*) AS n FROM outbox WHERE task_id=%s',(task['id'],)).fetchone()['n']==1
     if project_chat:
-        names={row['name'] for row in assistant_tools.catalogue(task)}
-        assert 'lumen_project_source_read' in names and 'lumen_notes_read' not in names
         from rust_tool_fixture import receipt, invoke_project_source
-        with connection() as db:
+        with connection() as db:  # The catalogue belongs to a running turn.
             db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '2 minutes' WHERE id=%s",(task['id'],))
         task=raw(task['id'])
+        names={row['name'] for row in assistant_tools.catalogue(task)}
+        assert 'lumen_project_source_read' in names and 'lumen_notes_read' not in names
         arguments={'project_id':project['id']}
         source=assistant_tools.invoke(task,'lumen_project_read',arguments,receipt(task,'lumen_project_read',arguments))['sources'][0]
         assert source['id']==note['id'] and source['revision']==1

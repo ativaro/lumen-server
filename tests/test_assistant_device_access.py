@@ -48,8 +48,11 @@ def test_mobile_explicit_device_control_can_request_and_read_fresh_diagnostics()
     access='/api/devices/'+str(task['tool_device_id'])+'/data-access'
     rights=owner.get(access).json()
     owner.put(access,json=dict(areas=[a for a in rights['areas'] if a!='device_control'],revision=rights['revision'])).raise_for_status()
-    assert 'lumen_devices_list' not in {r['name'] for r in tools.catalogue(task)}
-    with pytest.raises(HTTPException):tool(task,'lumen_desktop_diagnostic_result',{'id':request['id']})
+    # The run that used device control ends with the grant; a new phone run is not offered it.
+    with pytest.raises(HTTPException):tools.catalogue(task)
+    fresh=mobile_task(phone,person)
+    assert 'lumen_devices_list' not in {r['name'] for r in tools.catalogue(fresh)}
+    with pytest.raises(HTTPException):tool(fresh,'lumen_desktop_diagnostic_result',{'id':request['id']})
 
 
 def test_offline_target_and_foreign_device_never_create_requests():
