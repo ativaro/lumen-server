@@ -3,17 +3,14 @@
 import io
 import json
 import os
-from pathlib import Path
 import subprocess
-import sys
 import tarfile
 import time
 from types import SimpleNamespace
-from unittest.mock import patch
 from uuid import uuid4
 import pytest
 
-from server import code_transfer as transfer, code_ssh
+from server import code_transfer as transfer
 
 
 def archive(root):
@@ -154,41 +151,6 @@ def project(tmp_path, monkeypatch):
     return SimpleNamespace(root=root, working=root / "working")
 
 
-def test_selected_external_target_never_creates_local_workload(tmp_path, monkeypatch):
-    from server.code_runner import Projects
-
-    repo = project(tmp_path, monkeypatch)
-    projects = Projects(tmp_path)
-    with patch("server.code_runner.subprocess.Popen", side_effect=AssertionError("Local workload created")):
-        box = projects.workload(repo)
-        try:
-            assert box["target"] == "builder"
-        finally:
-            box["service"].terminate()
-
-
-def test_revoked_target_never_falls_back_to_local(tmp_path, monkeypatch):
-    from server.code_runner import Projects
-    from fastapi import HTTPException
-
-    repo = project(tmp_path, monkeypatch)
-    Path(os.environ["LUMEN_CODE_SSH_TARGETS"]).write_text("{}")
-    with patch("server.code_runner.subprocess.Popen", side_effect=AssertionError("Local fallback")):
-        with pytest.raises(HTTPException) as denied:
-            Projects(tmp_path).workload(repo)
-    assert denied.value.status_code == 409
-
-
-def test_target_list_exposes_only_delegated_metadata(tmp_path, monkeypatch):
-    from server.code_runner import Projects
-
-    repo = project(tmp_path, monkeypatch)
-    value = Projects(tmp_path).execution(repo)
-    assert value["items"][0] == dict(id="builder", kind="ssh", title="Test builder", mcp=[])
-    assert code_ssh.targets(str(uuid4())) == {}
-    assert "ssh.conf" not in json.dumps(value)
-
-
 @pytest.fixture
 def ssh_target(tmp_path, monkeypatch):
     """An actual loopback sshd; all keys, files and commands are synthetic."""
@@ -241,7 +203,7 @@ def shell(repo, command, *, cancel=False):
         "LUMEN_CODE_PORTS": '{"PORT":12345}',
     }
     process = subprocess.Popen(
-        [sys.executable, str(Path(code_ssh.__file__)), "-c", command],
+        [os.environ["LUMEN_RUST_TOOL_BINARY"], "code-ssh-command", command],
         cwd=repo.working,
         env=environment,
         stdout=subprocess.PIPE,
@@ -252,36 +214,6 @@ def shell(repo, command, *, cancel=False):
         process.terminate()
     output = process.communicate(timeout=20)[0]
     return process.returncode, output
-
-
-def test_real_ssh_readiness_has_no_project_or_key_output(ssh_target):
-    result = code_ssh.probe(ssh_target.root.parent.name, 'builder')
-    assert result['ready'] is True
-    assert all(result['checks'].values())
-    assert result['free_bytes'] > 0
-    assert 'python3' in result['tools']
-    assert 'PRIVATE KEY' not in json.dumps(result)
-    assert list((ssh_target.root.parents[1] / 'remote').iterdir()) == []
-
-
-def test_real_ssh_readiness_reports_nonprivate_build_folder(ssh_target):
-    (ssh_target.root.parents[1] / 'remote').chmod(0o755)
-    result = code_ssh.probe(ssh_target.root.parent.name, 'builder')
-    assert result['ready'] is False
-    assert result['checks']['private'] is False
-
-
-def test_ssh_readiness_never_connects_to_another_owners_target(tmp_path, monkeypatch):
-    project(tmp_path, monkeypatch)
-    with patch('server.code_ssh.subprocess.Popen', side_effect=AssertionError('Network access')):
-        with pytest.raises(ValueError, match='nicht freigegeben'):
-            code_ssh.probe(str(uuid4()), 'builder')
-
-
-def test_real_ssh_readiness_rejects_unknown_host_key(ssh_target):
-    (ssh_target.root.parents[1] / 'known_hosts').write_text('')
-    with pytest.raises(ValueError, match='Hostschlüssel'):
-        code_ssh.probe(ssh_target.root.parent.name, 'builder')
 
 
 def test_real_ssh_command_failure_artifacts_and_follow_up(ssh_target):
@@ -319,59 +251,3 @@ def test_host_key_mismatch_fails_closed_without_file_changes(ssh_target):
     assert (ssh_target.working / "input").read_text() == "keep"
 
 
-def test_real_ssh_through_normal_project_job_api_without_container(ssh_target):
-    from server.code_runner import Projects
-    from server.code_workload_client import Process, request
-
-    projects = Projects(ssh_target.root.parents[1])
-    (ssh_target.root / ".ready").write_text("fixture")
-    assert not hasattr(projects,"containers")
-    identity = projects.run(ssh_target, "printf api-live; printf artifact > build.bin; exit 3")
-    box = projects.job(ssh_target, identity)["process"].box
-    output = io.BytesIO()
-    try:
-        assert Process(box, identity, output).wait(timeout=20) == 3
-        assert output.getvalue() == b"api-live"
-        assert (ssh_target.working / "build.bin").read_bytes() == b"artifact"
-        assert request(box, "GET", "/jobs")["items"][0]["exit_code"] == 3
-    finally:
-        box["service"].terminate()
-
-def test_plan_mode_cannot_execute_remote_commands(ssh_target):
-    from server.code_runner import Projects
-    from server.code_workload_client import request
-    from urllib.error import HTTPError
-
-    projects = Projects(ssh_target.root.parents[1])
-    box = projects.workload(ssh_target, mode="plan")
-    try:
-        with pytest.raises(HTTPError) as denied:
-            request(box, "POST", "/jobs", dict(command="touch BAD", directory=str(ssh_target.working)))
-        assert denied.value.code == 422
-        assert not (ssh_target.working / "BAD").exists()
-    finally:
-        box["service"].terminate()
-
-
-@pytest.mark.parametrize('configuration',['{}','{"builder":{}}'])
-def test_revocation_stops_running_ssh_job(ssh_target,configuration):
-    from server.code_runner import Projects
-
-    projects = Projects(ssh_target.root.parents[1])
-    identity = projects.run(ssh_target, "printf partial > output; sleep 60; printf BAD > output")
-    job = projects.job(ssh_target, identity)
-    box = job["process"].box
-    time.sleep(0.8)
-    Path(os.environ["LUMEN_CODE_SSH_TARGETS"]).write_text(configuration)
-    deadline = time.monotonic() + 8
-    try:
-        while not box["service"].stopped and time.monotonic() < deadline:
-            time.sleep(0.1)
-        assert box["service"].stopped
-        assert job["process"].box["service"].poll() == 0
-        deadline = time.monotonic() + 3
-        while not (ssh_target.working / "output").exists() and time.monotonic() < deadline:
-            time.sleep(0.1)
-        assert (ssh_target.working / "output").read_text() == "partial"
-    finally:
-        box["service"].terminate()

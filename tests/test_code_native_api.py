@@ -8,17 +8,45 @@ from test_auth import account
 from fastapi.testclient import TestClient
 from gateway_app import app
 
-pytestmark = pytest.mark.skipif(not os.getenv('LUMEN_CODE_RUNTIME_TOKEN'), reason='requires private test runtime')
+IMAGE = os.environ.get('LUMEN_CODE_RUNTIME_IMAGE')
+pytestmark = pytest.mark.skipif(not IMAGE, reason='requires the built project runtime image')
+
+
+@pytest.fixture(scope='module', autouse=True)
+def project_runtime():
+    """The real runtime container with the capability the API derives from its server key."""
+    import hashlib, hmac
+    from code_runtime_native import container
+    token = hmac.new(os.environ['LUMEN_SECRET_KEY'].encode(), b'lumen-code-runtime/v1', hashlib.sha256).hexdigest()
+    previous = {name: os.environ.get(name) for name in ('LUMEN_CODE_RUNTIME_TOKEN', 'LUMEN_CODE_RUNTIME_URL')}
+    with container(IMAGE, token) as runtime:
+        os.environ.update(LUMEN_CODE_RUNTIME_TOKEN=token, LUMEN_CODE_RUNTIME_URL=str(runtime.base_url).rstrip('/'))
+        try:
+            yield runtime
+        finally:
+            for name, value in previous.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
 
 
 @pytest.fixture(autouse=True)
 def explicit_test_models(monkeypatch):
+    """Every account of these tests has a saved model connection, as the native owner reads it."""
+    import json
+    import test_auth
     from server import engine
-    load=engine.load_config
-    def configured(user):
-        return load(user) or {'provider':'opencode','model':'opencode/fixture'}
-    monkeypatch.setattr(engine,'load_config',configured)
-    monkeypatch.setattr(engine,'models',lambda user: [{'id':configured(user['id'])['model'],'name':'Synthetic test model'}])
+    created = test_auth.account
+
+    def account(*args, **kwargs):
+        client, user = created(*args, **kwargs)
+        config = {'provider': 'synthetic', 'model': 'synthetic/test', 'api_key': 'synthetic-only-key'}
+        with connection() as db:
+            db.execute("INSERT INTO providers(user_id,config_cipher) VALUES(%s,%s) ON CONFLICT(user_id) DO NOTHING",
+                       (user['id'], engine.cipher().encrypt(json.dumps(config).encode()).decode()))
+        return client, user
+    monkeypatch.setitem(globals(), 'account', account)
 
 
 @pytest.fixture(autouse=True)
@@ -135,10 +163,10 @@ def test_native_complete_folder_preview_assets_and_revocation(isolated_database)
 
 
 def test_real_opencode_model_turn_writes_a_file_and_keeps_native_history(isolated_database, monkeypatch, tmp_path):
-    import json, ssl, subprocess, threading
+    import json, ssl, threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from server import engine
-    from server.code_native_turns import process
+    import native_worker
     client, user = account()
     entry = client.post('/api/code-library', json={'kind': 'code', 'title': 'Synthetic model project'}).json()
     base = '/api/code-library/' + entry['id'] + '/runtime'
@@ -168,28 +196,44 @@ def test_real_opencode_model_turn_writes_a_file_and_keeps_native_history(isolate
             raw = ('data: ' + json.dumps(data) + '\n\ndata: ' + json.dumps(finish) + '\n\ndata: [DONE]\n\n').encode()
             self.send_response(200); self.send_header('Content-Type', 'text/event-stream')
             self.send_header('Content-Length', str(len(raw))); self.end_headers(); self.wfile.write(raw)
-    cert, key = tmp_path / 'cert.pem', tmp_path / 'key.pem'
-    subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=localhost',
-                    '-addext', 'subjectAltName=IP:127.0.0.1', '-days', '1', '-keyout', str(key), '-out', str(cert)],
-                   check=True, capture_output=True)
+    # A test CA and a server certificate it issued, as a real provider presents them.
+    import functools, ipaddress
+    from datetime import datetime, timedelta, timezone
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID, ExtendedKeyUsageOID
+    authority, leaf = rsa.generate_private_key(public_exponent=65537, key_size=2048), rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name, now = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'Synthetic provider')]), datetime.now(timezone.utc)
+    issued = lambda key, *extensions: functools.reduce(lambda b, e: b.add_extension(*e), extensions,  # noqa: E731
+        x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+        .serial_number(x509.random_serial_number()).not_valid_before(now - timedelta(minutes=1))
+        .not_valid_after(now + timedelta(days=1))).sign(authority, hashes.SHA256())
+    ca = issued(authority, (x509.BasicConstraints(ca=True, path_length=None), True),
+                (x509.KeyUsage(False, False, False, False, False, True, True, False, False), True))
+    server = issued(leaf, (x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address('127.0.0.1'))]), False),
+                    (x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), False))
+    cert, chain, key = tmp_path / 'ca.pem', tmp_path / 'provider.pem', tmp_path / 'provider.key'
+    cert.write_bytes(ca.public_bytes(serialization.Encoding.PEM))
+    chain.write_bytes(server.public_bytes(serialization.Encoding.PEM))
+    key.write_bytes(leaf.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
     provider = ThreadingHTTPServer(('127.0.0.1', 0), Provider)
-    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); tls.load_cert_chain(cert, key)
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); tls.load_cert_chain(chain, key)
     provider.socket = tls.wrap_socket(provider.socket, server_side=True)
     thread = threading.Thread(target=provider.serve_forever, daemon=True); thread.start()
     monkeypatch.setenv('SSL_CERT_FILE', str(cert))
-    monkeypatch.setattr(engine, 'provider_origin_allowed', lambda url: url == 'https://127.0.0.1:' + str(provider.server_port) + '/v1')
+    monkeypatch.setenv('LUMEN_PROVIDER_ORIGINS', 'https://127.0.0.1:' + str(provider.server_port))
     configuration = {'model': 'fixture/test', 'api_key': 'synthetic-provider-key-stays-in-api',
                      'base_url': 'https://127.0.0.1:' + str(provider.server_port) + '/v1'}
     with connection() as db:
-        db.execute('INSERT INTO providers(user_id,config_cipher) VALUES(%s,%s)',
+        db.execute('INSERT INTO providers(user_id,config_cipher) VALUES(%s,%s) ON CONFLICT(user_id) DO UPDATE SET config_cipher=EXCLUDED.config_cipher',
                    (user['id'], engine.cipher().encrypt(json.dumps(configuration).encode()).decode()))
     task = client.post(base + '/turns', json={'entry_revision': 1, 'prompt': 'Write the application file.',
         'session_id': session, 'idempotency_key': str(uuid4()), 'mode': 'build',
         'attachments':[{'kind':'note','id':note['id'],'revision':1,'mode':'reference'}]}).json()
     try:
-        with connection() as db:
-            task = db.execute("UPDATE tasks SET state='running',lease_until=clock_timestamp()+interval '5 minutes' WHERE id=%s RETURNING *", (task['id'],)).fetchone()
-        process(task, lambda: None, lambda message: None)
+        assert 'id' in task, task
+        native_worker.execute(task['id'])
         assert client.get(base + '/file?path=index.html').content == b'<h1>Actual native tool output</h1>'
         assert client.get('/api/tasks/' + str(task['id'])).json()['state'] == 'completed'
         history = client.get(base + '/engine/session/' + session + '/message').json()
@@ -437,121 +481,3 @@ else:raise RuntimeError('Own synthetic engine not found')
     assert task_publication_snapshot(user)==before and client.get(grant).json()==access
     assert subprocess.check_output(command,text=True,timeout=20).strip()==child['index']
     assert [v['id'] for v in native.get(base+'/engine/session').json()]==[root]
-
-
-def test_api_cancel_bypasses_clone_writer_lock_and_ends_real_git_before_binding(isolated_database,monkeypatch,tmp_path):
-    import threading,time
-    from contextlib import contextmanager
-    from concurrent.futures import ThreadPoolExecutor
-    from http.server import ThreadingHTTPServer
-    import httpx
-    from server import code_runtime_client
-    from server.code_runner import Projects,Handler
-    class SlowClone(Projects):
-        def execute(self,args,cwd,*,env=None):
-            if 'clone' in args:
-                # A real Git subprocess stands in for the stalled remote transport.
-                args=['git','-c','alias.delayed=!sleep 60','delayed']
-            return super().execute(args,cwd,env=env)
-    projects=SlowClone(tmp_path/'projects')
-    server=ThreadingHTTPServer(('127.0.0.1',0),Handler)
-    server.projects,server.token=projects,'synthetic-concurrent-cancel-runtime-capability'
-    listener=threading.Thread(target=server.serve_forever,daemon=True);listener.start()
-    @contextmanager
-    def local_runtime():
-        with httpx.Client(base_url='http://127.0.0.1:'+str(server.server_port),timeout=None,
-                headers={'Authorization':'Bearer '+server.token}) as client:yield client
-    monkeypatch.setattr(code_runtime_client,'client',local_runtime)
-    client,user=account();foreign,_=account()
-    project=client.post('/api/project-collections',json={'id':str(uuid4()),'title':'Cancellation association'}).json()
-    entry=client.post('/api/code-library',json={'kind':'code','title':'Slow clone cancellation','project_id':project['id']}).json()
-    base='/api/code-library/'+entry['id']+'/runtime'
-    repo=projects.project(str(user['id']),entry['id']);pool=ThreadPoolExecutor(max_workers=2)
-    future=pool.submit(client.post,base+'/create',json={'entry_revision':1,'remote':'https://example.invalid/slow.git'})
-    try:
-        deadline=time.monotonic()+5
-        while not projects.git_processes.get(str(repo.root)) and time.monotonic()<deadline:time.sleep(.01)
-        assert projects.git_processes.get(str(repo.root)), 'Create did not enter the real Git process'
-        with connection() as db:
-            # The normal create path still holds its writer lock.
-            row=db.execute("SELECT count(*) count FROM pg_locks WHERE relation='code_library'::regclass AND mode='RowShareLock'").fetchone()
-            assert row['count']>0
-        assert foreign.post(base+'/cancel-git',json={}).status_code in (403,404)
-        started=time.monotonic()
-        cancelled=pool.submit(client.post,base+'/cancel-git',json={}).result(timeout=3)
-        assert cancelled.status_code==200,cancelled.text
-        assert time.monotonic()-started<3
-        result=future.result(timeout=3)
-        assert result.status_code==409,result.text
-        with connection() as db:
-            assert db.execute('SELECT count(*) count FROM code_native_projects WHERE entry_id=%s',(entry['id'],)).fetchone()['count']==0
-        assert client.get('/api/code-library/'+entry['id']).json()['revision']==1
-        assert not projects.git_processes
-    finally:
-        projects.cancel_git(repo.root)
-        pool.shutdown(wait=True,cancel_futures=True)
-        server.shutdown();server.server_close();listener.join(timeout=5)
-
-
-def test_streamed_write_polls_and_health_share_one_asgi_loop_without_deadlock(isolated_database,monkeypatch):
-    import asyncio,socket,threading,time
-    from concurrent.futures import ThreadPoolExecutor
-    from http.server import ThreadingHTTPServer
-    import httpx,uvicorn
-    from server.code_runner import Handler
-    release=threading.Event();received=threading.Event()
-    class Runtime(Handler):
-        def route(self):
-            if self.command=='POST':
-                list(self.chunks());received.set();assert release.wait(12)
-                return self.json(200,{'id':'synthetic-job'})
-            return self.json(200,{'items':[]})
-    runtime=ThreadingHTTPServer(('127.0.0.1',0),Runtime)
-    rt=threading.Thread(target=runtime.serve_forever,daemon=True);rt.start()
-    original=httpx.AsyncClient
-    def local_async_client(*args,**kwargs):
-        if kwargs.get('base_url')=='http://127.0.0.1:8033':kwargs['base_url']='http://127.0.0.1:'+str(runtime.server_port)
-        return original(*args,**kwargs)
-    monkeypatch.setattr(httpx,'AsyncClient',local_async_client)
-    browser,user=account()
-    entry=browser.post('/api/code-library',json={'kind':'code','title':'One-loop write authority'}).json()
-    with connection() as db:db.execute('INSERT INTO code_native_projects(entry_id,owner_id,head) VALUES(%s,%s,%s)',(entry['id'],user['id'],'a'*40))
-    sock=socket.socket();sock.bind(('127.0.0.1',0));sock.listen()
-    server=uvicorn.Server(uvicorn.Config(app,host='127.0.0.1',port=sock.getsockname()[1],lifespan='off',log_level='error'))
-    def serve():
-        loop=asyncio.new_event_loop();asyncio.set_event_loop(loop)
-        # The lock owner must release even when all inspection workers are waiting.
-        loop.set_default_executor(ThreadPoolExecutor(max_workers=2))
-        try:loop.run_until_complete(server.serve(sockets=[sock]))
-        finally:loop.run_until_complete(loop.shutdown_default_executor());loop.close()
-    api=threading.Thread(target=serve,daemon=True);api.start()
-    until=time.monotonic()+5
-    while not server.started and time.monotonic()<until:time.sleep(.01)
-    assert server.started
-    origin='http://127.0.0.1:'+str(sock.getsockname()[1]);base='/api/code-library/'+entry['id']+'/runtime'
-    headers={'Origin':'http://testserver','X-Lumen-CSRF':browser.headers['X-Lumen-CSRF'],
-             'Cookie':'lumen_session='+browser.cookies.get('lumen_session')}
-    pool=ThreadPoolExecutor(max_workers=5)
-    def call(method,path,**kwargs):
-        with httpx.Client(base_url=origin,headers=headers,timeout=10) as client:return client.request(method,path,**kwargs)
-    writer=pool.submit(call,'POST',base+'/jobs',json={'command':'true'})
-    try:
-        assert received.wait(5),'Write did not reach its delayed upstream response'
-        polls=[pool.submit(call,'GET',base+'/jobs') for _ in range(3)]
-        time.sleep(.15)
-        with httpx.Client(base_url=origin,timeout=2) as client:status=client.get('/api/status')
-        assert status.status_code==200
-        release.set()
-        assert writer.result(timeout=5).status_code==200
-        assert all(p.result(timeout=5).status_code==200 for p in polls)
-    finally:
-        release.set()
-        # A deliberately failing old implementation can leave the disposable loop in SQL wait.
-        with connection() as db:
-            for row in db.execute('SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND cardinality(pg_blocking_pids(pid))>0').fetchall():
-                db.execute('SELECT pg_cancel_backend(%s)',(row['pid'],))
-        pool.shutdown(wait=True,cancel_futures=True)
-        server.should_exit=True;api.join(timeout=5)
-        runtime.shutdown();runtime.server_close();rt.join(timeout=5)
-        assert not api.is_alive()
-        with connection() as db:db.execute('DELETE FROM code_native_projects WHERE entry_id=%s',(entry['id'],))

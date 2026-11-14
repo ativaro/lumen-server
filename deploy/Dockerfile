@@ -7,6 +7,7 @@ COPY server/media_models.json server/persona_catalog.json server/tool_contract.j
 COPY server/skills ./server/skills
 COPY server/migrations ./server/migrations
 COPY server/plugins/lumen-continuity.mjs ./server/plugins/lumen-continuity.mjs
+COPY server/code_ssh_agent.py server/code_transfer.py server/code_git_actions.py server/code_pull_requests.py ./server/
 RUN cargo build --release --locked --manifest-path rust/Cargo.toml && \
     mkdir /rust-notices && \
     cp -r "$(rustc --print sysroot)/share/doc/rust/licenses" /rust-notices/ && \

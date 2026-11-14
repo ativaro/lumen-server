@@ -37,6 +37,13 @@ def project(monkeypatch, code_runtime, isolated_database, rust_server):
             listed = httpx.post(server["url"], timeout=20, json=dict(jsonrpc="2.0", id=1, method="tools/list"),
                                 headers={**server["headers"], "Accept": "application/json, text/event-stream"})
             seen["tools"] = {tool["name"] for tool in listed.json()["result"]["tools"]}
+            if seen.get("stdio"):
+                echo = opened["configuration"]["mcp"]["s_echo"]
+                ask = lambda number, method, params: httpx.post(  # noqa: E731
+                    echo["url"], timeout=20, headers={**echo["headers"], "Accept": "application/json, text/event-stream"},
+                    json=dict(jsonrpc="2.0", id=number, method=method, params=params)).json()
+                seen["stdio"] = [ask(1, "tools/list", {}),
+                                 ask(2, "tools/call", {"name": "echo", "arguments": {"text": "über SSH"}})]
             if seen.get("foreign"):
                 seen["foreign"] = httpx.post(
                     server["url"], timeout=20, headers={**server["headers"], "Accept": "application/json, text/event-stream"},
@@ -45,10 +52,17 @@ def project(monkeypatch, code_runtime, isolated_database, rust_server):
             return 200, seen.get("answer", {"info": {}, "parts": [
                 {"type": "tool", "tool": "edit"}, {"type": "text", "text": "Datei angelegt."},
                 {"type": "text", "synthetic": True, "text": "intern"}]})
+        stdio = {"fingerprint": "f" * 64, "names": ["echo"] if seen.get("stdio") else []}
+        if path.startswith("stdio/") and path.endswith("/keepalive"):
+            return 200, stdio
+        if path.startswith("stdio/") and path.endswith("/echo"):
+            if body["method"] == "tools/list":
+                return 200, {"tools": [{"name": "echo", "inputSchema": {"type": "object"}}]}
+            return 200, {"content": [{"type": "text", "text": body["params"]["arguments"]["text"]}]}
         return 200, {
             "engine/session/ses_turn": {"id": "ses_turn"},
             "model-info": {"npm": "@ai-sdk/openai", "url": ""},
-            "stdio": {"fingerprint": "f" * 64, "names": []},
+            "stdio": stdio,
             "execution": {"available": seen.get("target", False)},
         }.get(path, {"head": "a" * 40})
 
@@ -145,3 +159,18 @@ def test_changed_model_connection_ends_the_turn(project, monkeypatch):
     task = turn(project)
     assert (task["state"], task["error"]) == ("failed", "Die Modellanbindung wurde geändert. Bitte erneut senden.")
     assert not any(call["path"].endswith("/message") for call in project["runtime"].calls)
+
+
+def test_a_selected_program_on_the_target_is_relayed_with_its_fingerprint_and_closed(project):
+    project["seen"].update(target=True, stdio=True)
+    task = turn(project)
+    assert task["state"] == "completed", task["error"]
+    listed, called = project["seen"]["stdio"]
+    assert listed["result"]["tools"][0]["name"] == "echo"
+    assert called["result"]["content"][0]["text"] == "über SSH"
+    relayed = [call for call in project["runtime"].calls if call["path"].startswith("stdio/") and call["path"].endswith("/echo")]
+    assert [call["body"]["method"] for call in relayed] == ["tools/list", "tools/call"]
+    assert all(call["body"]["fingerprint"] == "f" * 64 for call in relayed)
+    binding = relayed[0]["path"].split("/")[1]
+    # The turn's binding is closed on the runtime when the turn ends.
+    assert any(call["method"] == "DELETE" and call["path"] == "stdio/" + binding for call in project["runtime"].calls)

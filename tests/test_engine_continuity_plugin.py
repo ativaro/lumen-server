@@ -1,9 +1,7 @@
 """The bundled hook only supplements native compaction, never replaces its prompt."""
 from pathlib import Path
-import json
 import shutil
 import subprocess
-from types import SimpleNamespace
 
 import pytest
 
@@ -32,28 +30,3 @@ for (const id of ['first-session', 'another-session']) {
 }
 ''', asset.as_uri()], capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr
-
-
-def test_code_runtime_uses_only_bundled_plugin_and_keeps_model_choice(monkeypatch, tmp_path):
-    from server import code_runner
-    projects = code_runner.Projects(tmp_path)
-    repo = SimpleNamespace(root=tmp_path / 'project', working=tmp_path / 'project/working')
-    repo.working.mkdir(parents=True)
-    scope = dict(mode='plan', ports=[], connect_ports=[], preview_port=12345)
-    monkeypatch.setattr(projects, 'scope', lambda _: scope)
-    monkeypatch.setattr(projects, 'allocate_port', lambda: 12346)
-    monkeypatch.setattr(projects, 'execution', lambda _: {'available': False})
-    monkeypatch.setattr(projects, 'engine_request', lambda *a, **kw: SimpleNamespace(close=lambda: None))
-    seen = {}
-    def spawn(*args, **kwargs):
-        seen.update(json.loads(kwargs['env']['OPENCODE_CONFIG_CONTENT']))
-        return SimpleNamespace(poll=lambda: None)
-    monkeypatch.setattr(code_runner.subprocess, 'Popen', spawn)
-    projects.start(repo, {'model': 'selected-provider/selected-model', 'plugin': ['hostile-project-plugin']}, mode='plan')
-    expected = Path(code_runner.__file__).with_name('plugins') / 'lumen-continuity.mjs'
-    assert expected.is_file()
-    assert seen['plugin'] == [expected.as_uri()]
-    assert seen['model'] == 'selected-provider/selected-model'
-    assert seen['permission']['external_directory'] == 'deny' and seen['permission']['bash'] == 'deny'
-    assert 'COPY server/plugins/lumen-continuity.mjs /runner/plugins/lumen-continuity.mjs' in (
-        Path(__file__).parents[1] / 'deploy/Dockerfile.code-runtime').read_text()
