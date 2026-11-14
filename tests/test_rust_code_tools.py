@@ -4,8 +4,9 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 
-from native_worker import tool
+import native_tool
 from database import connection
+from rust_tool_fixture import receipt
 from test_browsers import fake_runtime as fake_runtime
 
 
@@ -18,6 +19,11 @@ def turn(client, base, mode, **fields):
                           (response.json()['id'],)).fetchone()
     # The executing worker marks its Code turn for the catalogue; the native tool proves the turn itself.
     return {**task, '_code_project': True, '_code_mode': mode}
+
+
+def tool(task, name, arguments):
+    """The tool body itself with its own receipt; a Code turn's dispatcher scope is not in front of it."""
+    return native_tool.execute(task, name, arguments, receipt(task, name, arguments))
 
 
 def test_project_tools_use_the_turns_own_runtime_project(isolated_database, fake_runtime, monkeypatch):
