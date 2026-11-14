@@ -21,8 +21,13 @@ def runtime(tmp_path):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
+    import sys
+    from pathlib import Path
+    # The engine itself is replaced by a stand-in with the same start arguments; the kernel sandbox of the real
+    # launcher has its own tests.
     env = dict(PATH=os.environ["PATH"], LUMEN_CODE_ROOT=str(root), LUMEN_CODE_RUNTIME_TOKEN=TOKEN,
-               LUMEN_CODE_RUNTIME_PORT=str(port))
+               LUMEN_CODE_RUNTIME_PORT=str(port), LUMEN_CODE_PYTHON=sys.executable,
+               LUMEN_CODE_ENGINE=str(Path(__file__).with_name("fake_code_engine.py")))
     process = subprocess.Popen([os.environ["LUMEN_RUST_TOOL_BINARY"], "code-runtime"], env=env)
     client = httpx.Client(base_url=f"http://127.0.0.1:{port}", headers={"Authorization": "Bearer " + TOKEN}, timeout=30)
     client.root = root
@@ -203,6 +208,60 @@ def test_managed_targets_and_browser_sessions_over_http(runtime):
     assert providers == [{"id": "desktop-" + device.replace("-", ""), "title": "Desktop", "kind": "desktop"}]
     assert runtime.post(f"/browser-desktops/{owner}", json={"grants": {}}).json() == {}
     assert runtime.get(f"/browsers/{owner}/{context}").json()["providers"] == []
+
+
+def test_engine_conversations_stay_inside_their_project_and_profile(runtime):
+    base, head = project(runtime)
+    opened = runtime.post(base + "/open", json={"configuration": {"model": "prov/m1", "permission": {"edit": "allow"}}, "mode": "plan"})
+    assert opened.status_code == 200, opened.text
+    assert opened.json()["head"] == head and opened.json()["preview_port"] > 0
+    assert runtime.get(base + "/status").json()["mode"] == "plan"
+    assert runtime.put(base + "/file", params={"path": "x"}, content=b"x").status_code == 403
+    assert runtime.post(base + "/open", json={"configuration": {}, "mode": "review"}).status_code == 422
+    assert runtime.post(base + "/open", json={"configuration": {}, "directory": "/"}).status_code == 500
+    created = runtime.post(base + "/engine/session", json={"title": "Erstes Gespräch"})
+    assert created.status_code == 200, created.text
+    session = created.json()["id"]
+    assert [row["id"] for row in runtime.get(base + "/engine/session").json()] == [session]
+    assert runtime.get(f"{base}/engine/session/{session}").json()["title"] == "Erstes Gespräch"
+    assert runtime.get(base + "/engine/session/ses_unknown").status_code == 404
+    answer = runtime.post(f"{base}/engine/session/{session}/message", json={"parts": [{"type": "text", "text": "Hallo"}]}).json()
+    assert answer["echo"]["parts"][0]["text"] == "Hallo" and answer["path"] == f"/session/{session}/message"
+    config = answer["config"]
+    # Lumen owns these settings: no directory outside the project, no shell without a build target.
+    assert config["permission"]["external_directory"] == "deny" and config["permission"]["bash"] == "deny"
+    assert config["shell"].endswith("lumen-code-shell") and config["plugin"][0].endswith("/plugins/lumen-continuity.mjs")
+    assert answer["env"]["LUMEN_CODE_MODE"] == "plan" and answer["env"]["LUMEN_CODE_WORKLOAD_URL"] is None
+    assert "/profiles/" in answer["env"]["HOME"] and answer["argv"][0].endswith(base.split("/")[3])
+    for method, path, body, status in (
+        ("POST", "/engine/session", {"permission": {}}, 422),
+        ("POST", "/engine/session", {"system": "x", "title": "t"}, 422),
+        ("POST", f"/engine/session/{session}/share", {}, 403),
+        ("POST", f"/engine/session/{session}/init", {}, 403),
+        ("POST", f"/engine/session/{session}/message", {"directory": "/"}, 422),
+        ("GET", "/engine/config", None, 404),
+        ("GET", "/engine", None, 422),
+    ):
+        assert runtime.request(method, base + path, json=body).status_code == status, path
+    assert runtime.get(base + "/engine/session", params={"directory": "/"}).status_code == 422
+    events = runtime.get(f"{base}/engine/session/{session}/events")
+    assert events.headers["content-type"] == "text/event-stream"
+    data = [json.loads(line[6:]) for line in events.text.splitlines() if line.startswith("data: ")]
+    assert [row["type"] for row in data] == ["ready", "message.updated", "session.idle"]
+    assert "foreign" not in events.text and "server.secret" not in events.text and ": heartbeat" in events.text
+    pending = runtime.get(base + "/engine/permission", params={"session": session})
+    assert pending.json() == [{"id": "perm1", "sessionID": "ses_fake1"}]
+    replied = runtime.post(f"{base}/engine/permission/perm1/reply", params={"session": session}, json={"response": "once"})
+    assert replied.json()["body"] == {"response": "once"}
+    assert runtime.post(f"{base}/engine/permission/perm9/reply", params={"session": session}, json={}).status_code == 404
+    info = runtime.post(base + "/model-info", json={"model": "prov/m1", "provider": "prov", "mode": "plan"})
+    assert info.json() == {"id": "m1", "npm": "pkg"}
+    assert runtime.post(base + "/model-info", json={"model": "prov/none", "provider": "prov", "mode": "plan"}).status_code == 422
+    # A second conversation gets its own private profile.
+    other = runtime.post(base + "/engine/session", json={}).json()["id"]
+    second = runtime.post(f"{base}/engine/session/{other}/message", json={"parts": []}).json()
+    assert second["env"]["HOME"] != answer["env"]["HOME"]
+    assert len(runtime.get(base + "/engine/session", params={"limit": 1}).json()) == 1
 
 
 from test_code_external_execution import ssh_target as ssh_target  # noqa: E402  a real loopback sshd

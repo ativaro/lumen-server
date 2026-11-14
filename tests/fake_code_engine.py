@@ -1,0 +1,68 @@
+"""A stand-in for the sandboxed OpenCode engine: same start arguments, a few of its HTTP routes."""
+import base64
+import json
+import os
+import sys
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+PASSWORD = os.environ["OPENCODE_SERVER_PASSWORD"]
+SESSIONS = {}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def reply(self, value, status=200):
+        raw = json.dumps(value).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def answer(self):
+        expected = "Basic " + base64.b64encode(("opencode:" + PASSWORD).encode()).decode()
+        if self.headers.get("Authorization") != expected:
+            return self.reply({"error": "unauthorized"}, 401)
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        path = self.path.split("?")[0]
+        if path == "/global/health":
+            return self.reply({"healthy": True})
+        if path == "/config/providers":
+            return self.reply({"providers": [{"id": "prov", "models": {"m1": {"api": {"id": "m1", "npm": "pkg"}}}}]})
+        if path == "/session" and self.command == "POST":
+            identity = "ses_fake%d" % (len(SESSIONS) + 1)
+            SESSIONS[identity] = {"id": identity, "title": json.loads(body or b"{}").get("title"), "time": {"updated": time.time()}}
+            return self.reply(SESSIONS[identity])
+        if path.startswith("/session/") and path.count("/") == 2 and self.command == "GET":
+            identity = path.split("/")[2]
+            return self.reply(SESSIONS.get(identity) or {"id": identity, "time": {"updated": time.time()}})
+        if path.endswith("/message") and self.command == "POST":
+            return self.reply({"echo": json.loads(body), "config": json.loads(os.environ["OPENCODE_CONFIG_CONTENT"]),
+                               "env": {k: os.environ.get(k) for k in ("SHELL", "LUMEN_CODE_MODE", "HOME", "LUMEN_CODE_WORKLOAD_URL", "PORT")},
+                               "argv": sys.argv[1:], "path": self.path})
+        if path in ("/permission", "/question") and self.command == "GET":
+            return self.reply([{"id": "perm1", "sessionID": "ses_fake1"}])
+        if path.startswith("/permission/") and self.command == "POST":
+            return self.reply({"replied": path, "body": json.loads(body or b"{}")})
+        if path == "/event":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            session = next(iter(SESSIONS), "ses_fake1")
+            for event in ({"type": "message.updated", "properties": {"sessionID": session, "text": "mine"}},
+                          {"type": "message.updated", "properties": {"sessionID": "ses_other", "text": "foreign"}},
+                          {"type": "server.secret", "properties": {"sessionID": session}},
+                          {"type": "session.idle", "properties": {"sessionID": session}}):
+                self.wfile.write(b"data: " + json.dumps(event).encode() + b"\n\n")
+                self.wfile.flush()
+            return
+        self.reply({"error": "unknown"}, 404)
+
+    do_GET = do_POST = do_DELETE = do_PATCH = answer
+
+
+if __name__ == "__main__":
+    ThreadingHTTPServer(("127.0.0.1", int(sys.argv[2])), Handler).serve_forever()

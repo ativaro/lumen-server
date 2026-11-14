@@ -755,9 +755,14 @@ impl Projects {
                     port.to_string()
                 }
             };
-            let child = Command::new(std::env::current_exe()?)
+            // The engine starts behind the kernel sandbox of the launcher; that launcher stays the proven
+            // Python shim until a native one can express the same Landlock rules on every supported kernel.
+            let launcher = std::env::var("LUMEN_CODE_ENGINE")
+                .unwrap_or_else(|_| format!("{runner}/code_engine.py"));
+            let python = std::env::var("LUMEN_CODE_PYTHON").unwrap_or_else(|_| "python".into());
+            let child = Command::new(python)
                 .args([
-                    "code-engine",
+                    &launcher,
                     &repo.root.display().to_string(),
                     &port.to_string(),
                 ])
