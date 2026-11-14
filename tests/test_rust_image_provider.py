@@ -6,9 +6,7 @@ import time
 from test_rust_provider_models import runtime as runtime
 from test_rust_api import rust_server as rust_server, auth
 from test_auth import account
-from server import engine
-
-
+import service_keys as engine
 def setup():
     owner, user = account()
     engine.store_provider(user["id"], dict(provider="text", model="text/one", api_key="private-text-key"))

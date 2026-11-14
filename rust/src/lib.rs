@@ -147,6 +147,8 @@ mod mcp_oauth;
 mod mcp_oauth_protocol;
 mod mcp_oauth_tokens;
 mod mcp_paired;
+#[cfg(debug_assertions)]
+pub use mcp_paired::call_seam as paired_mcp_seam;
 mod mcp_receipts;
 mod mcp_schema;
 mod mcp_sessions;
@@ -309,6 +311,8 @@ mod mobile_push;
 pub mod push_background;
 mod push_provider;
 mod taskexec; // taskexec: native lumen.execute body
+#[cfg(debug_assertions)]
+pub use taskexec::dispatch_seam as tool_dispatch_seam;
 mod taskexec_context; // taskexec: model context of a running task
 mod taskexec_engine; // taskexec: engine orchestration of one model run
 mod taskexec_inbox; // taskexec: native lumen.inbox.process body

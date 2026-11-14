@@ -338,8 +338,8 @@ def test_native_copy_exact_bytes_retry_and_permissions(native, ready, monkeypatc
 
 
 def test_mcp_read_uses_native_device_authority_without_fake_tasks(native, monkeypatch):
-    from server import mcp
-    from server.devices import token_user
+    import paired_mcp as mcp
+    from paired_mcp import token_user
 
     client, user = account()
     _, device = paired(client, ["tasks", "drive", "artifacts"])

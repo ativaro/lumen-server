@@ -11,7 +11,6 @@ from unittest.mock import patch
 
 from server import compose_pdf_process as process
 from server.compose_pdf_core.lumen_pdf import Document, Name, Writer
-from server.compose_pdf_protocol import batches, parse_result, prompt, schema
 
 
 def document(path, *, text=b'Hello', pages=2, image_only=False, annotation='Link'):

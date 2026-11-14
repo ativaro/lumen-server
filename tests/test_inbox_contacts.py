@@ -85,8 +85,8 @@ def test_contact_pagination_keeps_name_order_and_private_cursor():
 
 
 def test_contact_mcp_tools_use_the_same_records(drive_tools):
-    from server import mcp
-    from server.devices import token_user
+    import paired_mcp as mcp
+    from paired_mcp import token_user
     client,user=account()
     device=client.post('/api/devices',json={'name':'Contact test','capabilities':['inbox']}).json()
     token=mcp.caller.set(token_user(device['token']))

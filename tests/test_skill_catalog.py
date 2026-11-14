@@ -34,7 +34,8 @@ def test_skill_route_cannot_read_unpublished_files_or_write():
 
 def test_shared_app_and_code_skill_operations_exist_in_the_current_contracts():
     import re
-    from server import assistant_tools, mcp
+    from server import assistant_tools
+    import paired_mcp as mcp
     names = ('lumen-memory', 'lumen-audio', 'lumen-project-tasks', 'lumen-documents', 'lumen-inbox', 'lumen-code', 'lumen-browser')
     for name in names:
         text=(Path('server/skills') / name / 'SKILL.md').read_text()

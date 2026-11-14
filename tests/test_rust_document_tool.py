@@ -11,7 +11,7 @@ from rust_tool_fixture import running, invoke, receipt
 from rust_tool_fixture import document_barrier as document_barrier
 from database import connection
 from server.files import immutable_file
-from server import rust_tools
+import native_tool as rust_tools
 
 
 @pytest.mark.parametrize('format', ['docx','xlsx','pptx','odt','ods','odp','pdf','txt'])

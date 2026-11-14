@@ -4,9 +4,10 @@ import pytest
 from fastapi import HTTPException
 
 from rust_tool_fixture import drive_tools as drive_tools, running, receipt
-from server import assistant_tools, mcp
+from server import assistant_tools
+import paired_mcp as mcp
 from database import connection
-from server.devices import token_user
+from paired_mcp import token_user
 from test_auth import account
 from test_inbox_contacts import person
 
@@ -102,7 +103,7 @@ def test_contact_tool_returns_the_maximum_complete_page(drive_tools, record_test
 
 
 def test_native_contacts_reject_shared_audience_and_cancelled_task(drive_tools):
-    from server.rust_tools import _run
+    from native_tool import _run
     from test_project_collections import shared_project
 
     owner, user = account()

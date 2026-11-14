@@ -6,7 +6,7 @@ import pytest
 from psycopg.types.json import Jsonb
 
 from database import connection
-from server.service_access import service_cipher
+from service_keys import service_cipher
 from test_rust_api import rust_server as rust_server
 from test_rust_mcp_watch import peer as peer
 from test_rust_service_calls import service
@@ -178,8 +178,8 @@ def test_paired_service_grant_is_rechecked_for_worker_context(peer, rust_server)
 
 
 def mcp_catalogue(owner, capabilities=("services",)):
-    from server import mcp
-    from server.devices import token_user
+    import paired_mcp as mcp
+    from paired_mcp import token_user
     device = owner.post("/api/devices", json={"name": "MCP service catalogue", "capabilities": list(capabilities)}).json()
     marker = mcp.caller.set(token_user(device["token"]))
     try:
@@ -215,8 +215,8 @@ def test_mcp_catalogue_and_ui_share_the_same_explicit_unlock(peer, rust_server):
 @pytest.mark.parametrize("fault", ["revoke", "capability", "inactive"])
 def test_mcp_catalogue_does_not_trust_a_cached_caller(peer, rust_server, fault):
     from fastapi import HTTPException
-    from server import mcp
-    from server.devices import token_user
+    import paired_mcp as mcp
+    from paired_mcp import token_user
     owner, user, cfg = service(peer, rust_server, always=True)
     _, device = mcp_catalogue(owner)
     cached = token_user(device["token"])
@@ -239,8 +239,8 @@ def test_mcp_catalogue_does_not_trust_a_cached_caller(peer, rust_server, fault):
 
 
 def mcp_request(owner, service_id, request_id, operation="change", body=None):
-    from server import mcp
-    from server.devices import token_user
+    import paired_mcp as mcp
+    from paired_mcp import token_user
     device = owner.post("/api/devices", json={"name": "MCP service request", "capabilities": ["services"]}).json()
     marker = mcp.caller.set(token_user(device["token"]))
     try:
@@ -331,8 +331,8 @@ def test_mcp_proposal_binds_exact_body_and_cannot_replace_authority(peer, rust_s
 @pytest.mark.parametrize("fault", ["revoke", "capability", "inactive"])
 def test_mcp_proposal_rechecks_cached_caller_before_reservation(peer, rust_server, fault):
     from fastapi import HTTPException
-    from server import mcp
-    from server.devices import token_user
+    import paired_mcp as mcp
+    from paired_mcp import token_user
     owner, user, cfg = service(peer, rust_server)
     _, device = mcp_request(owner, cfg["id"], str(uuid4()))
     cached = token_user(device["token"])

@@ -74,7 +74,7 @@ def test_native_sync_caps_inventory_before_header_publication(imap_server, monke
 
 
 def test_private_native_child_receives_provider_config_without_unrelated_secrets(monkeypatch, tmp_path):
-    from server.rust_tools import _run
+    from native_tool import _run
     binary=tmp_path/'native-config-check'
     binary.write_text('#!'+sys.executable+'\n'+'''import json, os, sys
 json.load(sys.stdin)

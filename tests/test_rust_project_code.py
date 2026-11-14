@@ -590,7 +590,7 @@ def test_native_project_agent_keeps_native_mcp_authority_until_cancel(peer,rust_
     import json
     from test_code_block_v3 import plan,node
     from test_rust_mcp_watch import configured
-    from server.service_access import service_cipher
+    from service_keys import service_cipher
     owner,user,project,service=configured(peer);project=project['id'];item=task(owner,project)
     source={'kind':'text','text':'Synthetic source'}
     if selected=='note':

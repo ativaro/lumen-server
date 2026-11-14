@@ -120,8 +120,8 @@ def test_native_mobile_text_requires_translate_and_tasks(rust_server):
 
 
 def test_native_mcp_translate_uses_real_device_and_full_unicode_budget(isolated_database):
-    from server import mcp
-    from server.devices import token_user
+    import paired_mcp as mcp
+    from paired_mcp import token_user
     owner,_=account()
     device=owner.post('/api/devices',json={'name':'Synthetic text MCP','capabilities':['tasks']}).json()
     token=mcp.caller.set(token_user(device['token']))

@@ -216,7 +216,8 @@ def test_audio_task_model_mutation_invalidates_the_original_contract(native_mode
 
 
 def test_mcp_script_forwards_model_and_instruction(monkeypatch):
-    from server import mcp, devices
+    from server import devices
+    import paired_mcp as mcp
     actor = {"id": uuid4()}
     checks = []
     monkeypatch.setattr(devices, "require", lambda user, capability: checks.append((user, capability)))

@@ -11,7 +11,7 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 from database import connection
-from server.engine import cipher
+from service_keys import cipher
 from test_auth import account
 
 

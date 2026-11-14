@@ -99,8 +99,9 @@ def test_inbox_two_devices_web_revision_privacy_and_quiet_delivery():
 def test_mcp_and_assistant_snooze_preserve_revision_privacy_and_retry_semantics(drive_tools):
     import pytest
     from fastapi import HTTPException
-    from server import mcp, assistant_tools
-    from server.devices import token_user
+    from server import assistant_tools
+    import paired_mcp as mcp
+    from paired_mcp import token_user
 
     web, user = account()
     other, stranger = account()

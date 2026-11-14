@@ -14,7 +14,7 @@ import pytest
 from fastapi import HTTPException
 from server import desktop_app_tasks as bound
 from database import connection
-from server.devices import token_user
+from paired_mcp import token_user
 from test_desktop_app_tasks import environment
 from test_desktop_app_scopes import app_client
 from test_desktop_compose_artifact_reads import published

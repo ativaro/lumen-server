@@ -70,8 +70,8 @@ def test_notification_reference_is_not_an_executable_url():
 
 
 def test_model_message_keeps_one_task_context_and_cannot_create_an_approval():
-    from server import mcp
-    from server.devices import token_user
+    import paired_mcp as mcp
+    from paired_mcp import token_user
     owner, user = account()
     other, _ = account()
     response = owner.post('/api/tasks', json={'prompt':'Bitte recherchiere', 'idempotency_key':str(uuid4())})

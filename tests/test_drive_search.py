@@ -69,8 +69,8 @@ def test_drive_search_shared_by_assistant_and_paired_desktop(monkeypatch, tmp_pa
 def test_drive_links_open_existing_reader_without_granting_access(monkeypatch, tmp_path, isolated_database, drive_tools):
     from fastapi.testclient import TestClient
     from gateway_app import app
-    from server import mcp
-    from server.devices import token_user
+    import paired_mcp as mcp
+    from paired_mcp import token_user
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()

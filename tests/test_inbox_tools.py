@@ -2,7 +2,8 @@ import json
 from uuid import uuid4
 import pytest
 from fastapi import HTTPException
-from server import assistant_tools as tools, mcp
+from server import assistant_tools as tools
+import paired_mcp as mcp
 from database import connection
 from test_assistant_tools import task_for
 from test_auth import account
@@ -58,7 +59,7 @@ def test_normal_tools_search_thread_labels_and_exact_reply(imap_server, monkeypa
 
 
 def test_private_tools_and_mcp_keep_foreign_mail_out(imap_server, monkeypatch, tmp_path):
-    from server.devices import token_user
+    from paired_mcp import token_user
     client, user, cfg, task, row = mailbox(imap_server, monkeypatch, tmp_path)
     _, stranger = account()
     with pytest.raises(HTTPException):

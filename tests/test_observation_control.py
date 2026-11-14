@@ -115,7 +115,7 @@ def test_failed_followup_write_never_returns_a_success_receipt(isolated_database
 
 
 def test_lost_ack_is_uncertain_but_readback_prevents_a_second_write(isolated_database, monkeypatch):
-    from server import rust_tools
+    import native_tool as rust_tools
     client, user = account()
     saved, _ = observation(client)
     task = running(client, user)
@@ -227,7 +227,7 @@ def test_review_control_and_receipt_do_not_fetch_external_content(isolated_datab
 
 
 def test_pause_rechecks_device_revocation_at_the_write_boundary(isolated_database, monkeypatch):
-    from server import rust_tools
+    import native_tool as rust_tools
     from test_observation_control_scopes import mobile_case, routine_state
     client, user, access, saved, task = mobile_case()
     before = routine_state(user, saved['id'])

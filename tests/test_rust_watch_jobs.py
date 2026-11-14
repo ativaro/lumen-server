@@ -8,7 +8,7 @@ import time
 import pytest
 from psycopg.types.json import Jsonb
 from database import connection
-from server.rust_tools import _run
+from native_tool import _run
 from test_project_watch import setup_watch
 from test_rust_api import rust_server as rust_server
 from test_rust_mcp_watch import peer as peer
@@ -261,7 +261,7 @@ def test_native_probe_shares_live_vault_grant_and_cannot_revive_it(isolated_data
 
 
 def test_internal_job_rejects_missing_forged_expired_and_wrong_purpose(probe, rust_server):
-    from server.service_access import service_cipher
+    from service_keys import service_cipher
     *_, row = setup_watch()
     value = dict(purpose="routine-job", operation="probe", id=row["id"], revision=row["revision"])
     cipher = service_cipher()

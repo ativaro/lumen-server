@@ -10,7 +10,7 @@ from test_rust_api import rust_server as rust_server
 from test_rust_watch_jobs import probe as probe
 from test_project_watch import setup_watch, output
 from database import connection
-from server.rust_tools import _run
+from native_tool import _run
 
 
 def pending(probe):
@@ -110,7 +110,7 @@ def test_concurrent_delivery_and_conflicting_replay(probe):
 def test_completion_body_is_bound_to_the_worker_ticket(probe, rust_server, alter):
     from hashlib import sha256
     import time
-    from server.service_access import service_cipher
+    from service_keys import service_cipher
 
     _, _, _, note, _, task = pending(probe)
     body = json.dumps({"result": output(note)}).encode()

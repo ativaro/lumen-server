@@ -140,7 +140,7 @@ def native_presence_routes(monkeypatch, request):
     import httpx
     from fastapi.testclient import TestClient
 
-    from server import rust_tools
+    import native_tool as rust_tools
     # Native runs read sources through the same isolated reader as production. Set before any native
     # owner starts, so a server a test started itself is not restarted by its first routed request.
     import sys
@@ -215,7 +215,7 @@ def native_presence_routes(monkeypatch, request):
         key = os.getenv("LUMEN_SERVICE_KEY_FILE")
         if key:
             # inbox-calendar: Python created the service key on first use; the native owner only reads it.
-            from server.service_access import service_cipher
+            from service_keys import service_cipher
             service_cipher()
         with lock:
             if native is None:
@@ -309,7 +309,7 @@ def vault_storage(monkeypatch, tmp_path):
     import json
     from uuid import uuid4
     from database import migrate, connection
-    from server.engine import cipher
+    from service_keys import cipher
     from server import storage
 
     migrate()

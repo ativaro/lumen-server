@@ -155,8 +155,8 @@ def test_project_dependencies_runs_context_and_replay(monkeypatch, tmp_path):
 
 
 def test_project_drafts_are_not_implicitly_shared_with_paired_mcp():
-    from server.devices import token_user
-    from server.mcp import caller, lumen_server_project
+    from paired_mcp import token_user
+    from paired_mcp import caller, lumen_server_project
 
     owner, user = account()
     space = collection(owner)["id"]

@@ -8,7 +8,7 @@ from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 from server import jobs, proposals, task_control
 from database import connection
-from server.devices import token_user
+from paired_mcp import token_user
 from test_auth import account
 from test_desktop_app_scopes import app_client
 from test_desktop_app_tasks import environment as environment

@@ -133,7 +133,7 @@ def _receipt_state(identity):
 
 def test_native_receipt_keeps_raw_dto_and_does_not_borrow_producer_session(native_receipt):
     from fastapi.encoders import jsonable_encoder
-    from server.devices import token_user
+    from paired_mcp import token_user
     from server.jobs import public_task
 
     case=native_receipt; owner,user,producer,*_=case['environment']
@@ -196,7 +196,7 @@ def test_native_receipt_preserves_rls_unknown_keys_and_reader_role(native_receip
 
 
 def test_native_receipt_preserves_real_unbound_native_text_with_insert_receipt(native_receipt):
-    from server.devices import token_user
+    from paired_mcp import token_user
     from server.jobs import TaskRequest,submit
 
     case=native_receipt;owner,_,producer,*_=case['environment']

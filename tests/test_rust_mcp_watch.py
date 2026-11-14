@@ -408,7 +408,7 @@ def vault_connection(peer, rust_server, monkeypatch):
 
 @pytest.mark.usefixtures('vault_storage', 'drive_tools')
 def test_vault_task_proxy_preserves_receipts_and_refuses_uncertain_replay(peer, rust_server, monkeypatch):
-    from server.engine import cipher
+    from service_keys import cipher
     from test_native_tools import running
     owner, user, identity = vault_connection(peer, rust_server, monkeypatch)
     task = running(owner, user)

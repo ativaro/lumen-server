@@ -27,7 +27,7 @@ def binary():
 
 def environment(extra=None):
     from server.desktop_app_session import origin
-    from server.rust_tools import database_url
+    from native_tool import database_url
 
     value = {**os.environ, **(extra or {})}
     value["LUMEN_DATABASE_URL"] = database_url(value["LUMEN_DATABASE_URL"])
@@ -263,7 +263,7 @@ def device_tick():
 
 def routine_tick(now=None):
     """The routine and block-trigger clock on the native API process (signed internal call)."""
-    from server.rust_tools import _run
+    from native_tool import _run
     arguments = {"operation": "tick"}
     if now is not None:
         arguments["now"] = now.isoformat()
@@ -272,7 +272,7 @@ def routine_tick(now=None):
 
 def capture_watch(routine_id, revision, occurrence=None):
     """Body of `lumen.watch.capture`, as the native queue owner runs it."""
-    from server.rust_tools import _run
+    from native_tool import _run
     value = dict(operation="probe", id=str(routine_id), revision=revision)
     if occurrence is not None:
         value["occurrence"] = occurrence

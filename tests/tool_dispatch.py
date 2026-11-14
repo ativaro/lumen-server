@@ -1,0 +1,57 @@
+"""The native tool dispatcher of a running task, as its engine reaches it during a run.
+
+`lumen-backend tool-dispatch` (debug builds only) builds the same dispatcher the worker gives a run:
+permits, schema checks, receipts, sources and replay rules. Tests use it where a scripted model per
+call would only add noise; whole runs are covered by test_taskexec_tools.
+"""
+import json
+import os
+from pathlib import Path
+import subprocess
+from uuid import uuid4
+
+from fastapi import HTTPException
+
+from database import database_url, origin
+
+CONTRACT = json.loads((Path(__file__).resolve().parents[1] / "server/tool_contract.json").read_text())
+TOOLS = CONTRACT["tools"]
+
+
+def _dispatch(task, operation, **fields):
+    from native_worker import binary
+
+    env = {**os.environ, "LUMEN_DATABASE_URL": database_url(os.environ["LUMEN_DATABASE_URL"])}
+    env.setdefault("LUMEN_ORIGIN", origin())
+    root = Path(__file__).resolve().parents[1]
+    env.setdefault("LUMEN_READER_WORKER", str(root / "server/resource_portion_worker.py"))
+    request = dict(task=str(task["id"]), operation=operation, **fields)
+    output = subprocess.run([str(binary()), "tool-dispatch"], input=json.dumps(request, default=str).encode(),
+                            capture_output=True, env=env, check=True, timeout=600).stdout
+    reply = json.loads(output)
+    if set(reply) == {"result"}:
+        return reply["result"]
+    raise HTTPException(reply["status"], reply["detail"])
+
+
+def catalogue(task, **fields):
+    """The tools this run's engine is offered: name, description and input schema."""
+    return _dispatch(task, "catalogue", **fields)["tools"]
+
+
+def history(task):
+    return _dispatch(task, "history")
+
+
+def execute(task, name, arguments, call_id=None, *_):
+    """One new call with its own receipt (`call_id`), exactly as the dispatcher records it."""
+    return _dispatch(task, "execute", name=name, arguments=arguments, call=str(call_id or uuid4()))
+
+
+def invoke(task, name, arguments, call_id=None):
+    return execute(task, name, arguments, call_id)
+
+
+def call(task, name, arguments, request_id, **fields):
+    """The engine's `tools/call` with its replay rules; `request_id` is the JSON-RPC id."""
+    return _dispatch(task, "call", data={"id": request_id, "name": name, "arguments": arguments}, **fields)

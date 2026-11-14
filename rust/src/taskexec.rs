@@ -1341,3 +1341,73 @@ pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<
     settled?;
     Ok(())
 }
+
+/// Debug builds only: one operation of a running task's own tool dispatcher, as its engine reaches
+/// it during a run (`catalogue`, `history`, `call` with replay rules, `execute` of one new call).
+/// Tests drive dispatcher scenarios with this instead of a scripted model per call; release builds
+/// do not contain it.
+#[cfg(debug_assertions)]
+pub async fn dispatch_seam() -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::Read;
+    let mut input = Vec::new();
+    std::io::stdin().take(1024 * 1024).read_to_end(&mut input)?;
+    let request: Value = serde_json::from_slice(&input)?;
+    let db = Database::connect(
+        &std::env::var("LUMEN_DATABASE_URL")?,
+        &std::env::var("LUMEN_ORIGIN")?,
+    )
+    .await
+    .map_err(|_| "database")?;
+    let reply = match seam(&db, &request).await {
+        Ok(value) => json!({ "result": value }),
+        Err(error) => json!({"status":error.0.as_u16(),"detail":error.1}),
+    };
+    println!("{reply}");
+    db.close().await;
+    Ok(())
+}
+
+#[cfg(debug_assertions)]
+async fn seam(db: &Database, request: &Value) -> Result<Value, ApiError> {
+    const BAD: ApiError = ApiError(StatusCode::UNPROCESSABLE_ENTITY, "Ungültige Werkzeugparameter.");
+    let id: Uuid = uuid(&request["task"])?;
+    let row = stored(db, id).await?.ok_or(BAD)?;
+    let generation = row["generation"].as_i64().ok_or(BAD)? as i32;
+    let actor = uuid(&row["actor_id"])?;
+    let body = Arc::new(Body {
+        db: db.clone(),
+        id,
+        actor,
+        generation,
+        owner: crate::photo_publish::owner(&row)?,
+        task: Mutex::new(row.clone()),
+        turns: Mutex::default(),
+        bound: AtomicBool::new(false),
+        phone: Mutex::default(),
+        evaluation: Mutex::default(),
+        waiting: AtomicBool::new(false),
+        observed: Mutex::new(request["observed"].as_str().map(str::to_owned)),
+        audio: Mutex::default(),
+        project_run: row["project_run"] == true,
+    });
+    let remote = if request["remote"] == true {
+        let run = crate::tool_remote::Run { task: id, actor, generation };
+        crate::tool_remote::configuration(db, run).await?.refs
+    } else {
+        vec![]
+    };
+    let tools = body
+        .dispatcher(remote)
+        .await
+        .map_err(|_| ApiError(StatusCode::CONFLICT, "Der Auftrag ist nicht mehr aktiv."))?;
+    match request["operation"].as_str().unwrap_or("") {
+        "catalogue" => tools.catalogue().await,
+        "history" => tools.history().await.map(Value::from),
+        "execute" => {
+            let call = uuid(&request["call"])?;
+            let name = request["name"].as_str().ok_or(BAD)?;
+            tools.execute(name, &request["arguments"], call).await
+        }
+        operation => tools.dispatch(operation, request["data"].clone()).await,
+    }
+}

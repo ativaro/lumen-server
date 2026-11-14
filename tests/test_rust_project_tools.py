@@ -44,11 +44,11 @@ def test_native_project_read_tools_recheck_current_pairing_and_scope(drive_tools
     forbidden=receipt(context,'lumen_project_create',{'title':'Not allowed in source conversation'})
     assert direct(drive_tools,context,forbidden)['status']==403
     native,device=paired(owner,['projects'])
-    from server.rust_tools import _run
+    from native_tool import _run
     result=_run('lumen_project_tasks',{'device':device['id'],'name':'lumen_project_tasks','arguments':{'project_id':project['id']}})
     assert result['items'][0]['id']==item['id']
-    from server import mcp
-    from server.devices import token_user
+    import paired_mcp as mcp
+    from paired_mcp import token_user
     marker=mcp.caller.set(token_user(native.headers['Authorization'].split(' ',1)[1]))
     try:
         assert mcp.lumen_server_projects()['items'][0]['id']==project['id']
@@ -68,9 +68,9 @@ def test_paired_mcp_writes_keep_operation_identity_and_current_grants(drive_tool
     from uuid import uuid4
     import pytest
     from fastapi import HTTPException
-    from server import mcp
-    from server.devices import token_user
-    from server.rust_tools import _run
+    import paired_mcp as mcp
+    from paired_mcp import token_user
+    from native_tool import _run
     owner,user=account()
     native,device=paired(owner,['projects'])
     marker=mcp.caller.set(token_user(native.headers['Authorization'].split(' ',1)[1]))
@@ -99,8 +99,8 @@ def test_paired_mcp_writes_keep_operation_identity_and_current_grants(drive_tool
 
 
 def test_project_material_tools_and_mcp_keep_original_sources(drive_tools):
-    from server import mcp
-    from server.devices import token_user
+    import paired_mcp as mcp
+    from paired_mcp import token_user
     owner,user=account()
     context=running(owner,user)
     project=invoke(context,'lumen_project_create',{'title':'Materials'})
@@ -161,8 +161,8 @@ def test_native_project_inventory_keeps_saved_scope_and_historical_file_version(
 
 def test_task_mutation_tools_preserve_fields_reminders_and_archive(drive_tools):
     from datetime import datetime,timedelta,timezone
-    from server import mcp
-    from server.devices import token_user
+    import paired_mcp as mcp
+    from paired_mcp import token_user
     owner,user=account()
     context=running(owner,user)
     project=invoke(context,'lumen_project_create',{'title':'Task actions'})
@@ -223,8 +223,8 @@ def test_paired_project_code_calls_keep_explicit_replay_and_grants(drive_tools):
     import pytest
     from test_projects import collection
     from test_project_checklist import edit
-    from server import mcp
-    from server.devices import token_user
+    import paired_mcp as mcp
+    from paired_mcp import token_user
     owner,user=account();project=collection(owner)['id'];item=task(owner,project)
     tool=owner.post('/api/code-library',json={'kind':'tool','title':'Paired tool','definition':{'prompt':'Read the explicitly selected input.'}}).json()
     item=edit(owner,project,item,code_entry_id=tool['id'],code_revision=tool['revision']).json()

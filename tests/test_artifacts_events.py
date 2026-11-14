@@ -6,7 +6,7 @@ from uuid import uuid4
 from test_auth import account
 from server import storage
 from database import connection
-from server.engine import cipher
+from service_keys import cipher
 from native_worker import execute
 def test_result_is_real_scoped_artifact_and_symlink_cannot_escape(monkeypatch, tmp_path, isolated_database):
     local = Path("/tmp") / ("lumen-artifact-local-" + str(uuid4()))

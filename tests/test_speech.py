@@ -128,8 +128,8 @@ def test_deleted_media_source_never_reaches_model(monkeypatch, tmp_path):
 
 
 def test_media_file_context_uses_existing_artifact_permission(monkeypatch, tmp_path):
-    from server.devices import token_user
-    from server.mcp import caller, lumen_media_script
+    from paired_mcp import token_user
+    from paired_mcp import caller, lumen_media_script
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     a, u = account()

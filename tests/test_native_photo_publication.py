@@ -91,7 +91,7 @@ def test_native_publication_dies_with_its_worker_before_commit(monkeypatch, tmp_
     import time
     from io import BytesIO
     from PIL import Image
-    from server.rust_tools import database_url
+    from native_tool import database_url
     from server.desktop_app_session import origin
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
@@ -212,7 +212,7 @@ def test_native_publication_reports_fixed_phase_timings_without_contents(monkeyp
 
 def test_native_photo_diagnostics_never_forward_unexpected_fields(capsys):
     import json
-    from server.rust_tools import _photo_diagnostics
+    from native_tool import _photo_diagnostics
 
     task = str(uuid4())
     data = dict(

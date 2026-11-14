@@ -36,7 +36,7 @@ def explicit_test_models(monkeypatch):
     """Every account of these tests has a saved model connection, as the native owner reads it."""
     import json
     import test_auth
-    from server import engine
+    import service_keys as engine
     created = test_auth.account
 
     def account(*args, **kwargs):
@@ -165,7 +165,7 @@ def test_native_complete_folder_preview_assets_and_revocation(isolated_database)
 def test_real_opencode_model_turn_writes_a_file_and_keeps_native_history(isolated_database, monkeypatch, tmp_path):
     import json, ssl, threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-    from server import engine
+    import service_keys as engine
     import native_worker
     client, user = account()
     entry = client.post('/api/code-library', json={'kind': 'code', 'title': 'Synthetic model project'}).json()

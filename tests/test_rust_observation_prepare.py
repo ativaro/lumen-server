@@ -14,7 +14,7 @@ from test_rust_api import auth, rust_server as rust_server
 from test_rust_watch_jobs import probe as probe
 from test_observation_preparation import prepared_watch
 from database import connection
-from server.rust_tools import _run
+from native_tool import _run
 from test_rust_mcp_watch import peer as peer
 from test_rust_mail_folders import imap_server as imap_server
 
@@ -127,7 +127,7 @@ def test_feedback_guard_covers_history_outside_the_model_excerpt(probe, monkeypa
 
 @pytest.mark.parametrize("alter", ["hash", "missing_hash", "extra_body"])
 def test_signed_preparation_binds_name_and_arguments(probe, monkeypatch, tmp_path, rust_server, alter):
-    from server.service_access import service_cipher
+    from service_keys import service_cipher
     _, _, _, _, _, _, task = pending(probe, monkeypatch, tmp_path)
     args = dict(title="Vorbereitung", body="Aktuelle Zusage prüfen.")
     call = receipt(task, "lumen_notes_create", args)

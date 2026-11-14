@@ -32,6 +32,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
     if arguments == ["observation-result"] {
         return lumen_backend::observation_result::run();
     }
+    #[cfg(debug_assertions)]
+    if arguments == ["paired-mcp-call"] {
+        return lumen_backend::paired_mcp_seam().await;
+    }
+    #[cfg(debug_assertions)]
+    if arguments == ["tool-dispatch"] {
+        return lumen_backend::tool_dispatch_seam().await;
+    }
     if arguments == ["tool-host"] {
         return lumen_backend::tool_host::run().await;
     }

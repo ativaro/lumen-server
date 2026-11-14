@@ -78,7 +78,7 @@ def test_native_manual_routine_rerun_uses_current_routine_without_enabling_it(ru
 
 
 def test_native_rerun_rechecks_selected_model_without_mutating_old_result(runtime):
-    from server import engine
+    import service_keys as engine
     native,_=runtime
     owner,user=configured()
     response=native.post('/api/tasks',headers=auth(owner),json=body(model='fixture/one'))

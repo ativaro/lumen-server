@@ -21,7 +21,7 @@ from server import files, storage
 from gateway_app import app
 from database import connection
 from database import DataOwner
-from server.engine import cipher
+from service_keys import cipher
 from server.storage_crypto import encoded_size
 from test_auth import account
 import native_worker

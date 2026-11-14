@@ -3,10 +3,11 @@ from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
-from server.devices import token_user
+from paired_mcp import token_user
 
 from rust_tool_fixture import drive_tools as drive_tools, running, receipt
-from server import assistant_tools, mcp
+from server import assistant_tools
+import paired_mcp as mcp
 from database import connection
 from test_auth import account
 
@@ -148,7 +149,7 @@ def test_native_tool_page_is_ascending_bounded_and_private():
     assert first["next"] == ids[99] and first["unread"] == 105
     second = invoke(task, {"after": first["next"]}, "lumen_notifications_list")
     assert [v["id"] for v in second["items"]] == ids[100:] and second["next"] is None
-    from server import rust_tools
+    import native_tool as rust_tools
     bad_call = receipt(task, "lumen_notifications_list", {"after": -1})
     with pytest.raises(HTTPException) as invalid:
         rust_tools._run("lumen_notifications_list", dict(task=str(task["id"]), call=str(bad_call), generation=task["generation"]))

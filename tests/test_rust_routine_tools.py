@@ -6,9 +6,11 @@ import pytest
 from fastapi import HTTPException
 
 from rust_tool_fixture import drive_tools as drive_tools, invoke, receipt, running
-from server import assistant_tools, mcp, rust_tools
+from server import assistant_tools
+import paired_mcp as mcp
+import native_tool as rust_tools
 from database import connection
-from server.devices import token_user
+from paired_mcp import token_user
 from test_auth import account
 
 pytestmark = pytest.mark.usefixtures("isolated_database", "drive_tools")

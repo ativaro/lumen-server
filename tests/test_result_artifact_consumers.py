@@ -12,11 +12,12 @@ import psycopg
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
-from server import files, mcp
+from server import files
+import paired_mcp as mcp
 from gateway_app import app
 from database import connection
 from database import DataOwner
-from server.devices import token_user
+from paired_mcp import token_user
 from test_desktop_app_tasks import environment as environment
 from test_desktop_compose_artifact_reads import published as published
 from test_desktop_compose_pause import wait_blocked

@@ -10,7 +10,7 @@ from fastapi import HTTPException
 from rust_tool_fixture import drive_tools as drive_tools, running, receipt
 from server import assistant_tools
 from database import connection
-from server.rust_tools import _run
+from native_tool import _run
 from test_auth import account
 from test_inbox_tasks import inbox_target as inbox_target
 
@@ -68,8 +68,9 @@ def test_native_task_tools_enforce_private_audience_and_saved_receipt(task_tools
 
 
 def test_task_source_reads_native_objects_and_preserves_text_pages(task_tools, monkeypatch):
-    from server import storage, mcp
-    from server.devices import token_user
+    from server import storage
+    import paired_mcp as mcp
+    from paired_mcp import token_user
     owner, user = account()
     body = "\x01" * 12000
     row = owner.post("/api/inbox/tasks", json={"operation_id": "252c6872-bc05-433b-a1c4-60bd7cb20143", "title": "Complete source", "body": body}).json()

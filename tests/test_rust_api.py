@@ -24,7 +24,7 @@ def rust_server(tmp_path, request,monkeypatch):
     if 'LUMEN_SERVICE_KEY_FILE' not in os.environ:
         # Standalone fixtures must not reuse credentials from the development checkout.
         monkeypatch.setenv('LUMEN_SERVICE_KEY_FILE',str(tmp_path/'service-keys/key'))
-        from server.service_access import service_cipher
+        from service_keys import service_cipher
         service_cipher()
     migrate()
     root = Path(__file__).resolve().parents[1]

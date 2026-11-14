@@ -219,11 +219,11 @@ def test_duplicate_mutation_and_uncertain_receipt_are_not_replayed(monkeypatch, 
 
 
 def test_mcp_uses_same_scopes_and_cannot_mutate():
-    from server import mcp
+    import paired_mcp as mcp
 
     client, user = account()
     device = client.post("/api/devices", json={"name": "Read only bridge", "capabilities": ["tasks"]}).json()
-    from server.devices import token_user
+    from paired_mcp import token_user
 
     token = mcp.caller.set(token_user(device["token"]))
     try:
@@ -239,8 +239,8 @@ def test_mcp_uses_same_scopes_and_cannot_mutate():
 
 
 def test_desktop_mcp_and_server_tools_read_same_note_and_project():
-    from server import mcp
-    from server.devices import token_user
+    import paired_mcp as mcp
+    from paired_mcp import token_user
     from test_project_collections import create
 
     client, user = account()

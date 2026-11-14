@@ -42,7 +42,7 @@ def credential(case, channel, areas=('code', 'artifacts'), application='code'):
         return client, client.get('/api/me').json()['user'], response.json()['revoke_token']
     device = native_device(owner, list(areas))
     if channel == 'native':
-        from server.devices import token_user
+        from paired_mcp import token_user
         profile = token_user(device['token'])
         assert not {'csrf', 'device_kind', 'desktop_app'} & profile.keys()
         return TestClient(app, headers={'Authorization': 'Bearer ' + device['token']}), profile, None

@@ -1593,3 +1593,43 @@ mod tests {
         assert!(!allowed("127.0.0.1", &["127.0.0.1:*".into()]));
     }
 }
+
+/// Debug builds only: one paired-device tool call with the endpoint's own authentication, argument
+/// check and grant rechecks, answering the unflattened value or the error's status and detail that
+/// the endpoint keeps opaque. Tests use it for tool semantics; the wire format has its own tests.
+#[cfg(debug_assertions)]
+pub async fn call_seam() -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::Read;
+    let mut input = Vec::new();
+    std::io::stdin().take(4 * 1024 * 1024).read_to_end(&mut input)?;
+    let request: Value = serde_json::from_slice(&input)?;
+    let db = Database::connect(
+        &std::env::var("LUMEN_DATABASE_URL")?,
+        &std::env::var("LUMEN_ORIGIN")?,
+    )
+    .await
+    .map_err(|_| "database")?;
+    let mut headers = HeaderMap::new();
+    let bearer = format!("Bearer {}", request["bearer"].as_str().unwrap_or(""));
+    headers.insert(header::AUTHORIZATION, bearer.parse()?);
+    let name = request["name"].as_str().unwrap_or("");
+    let reply = match authenticate(&db, &headers).await {
+        Err(_) => json!({"status":401,"detail":"Gerät nicht verbunden oder Zugriff beendet."}),
+        Ok(caller) => match TOOLS.iter().find(|t| t["name"] == name) {
+            None => json!({"status":400,"detail":format!("Unknown tool: {name}")}),
+            Some(tool) => {
+                let arguments = request["arguments"].as_object().cloned().unwrap_or_default();
+                match validate(&tool["inputSchema"], arguments) {
+                    Err(field) => json!({"status":422,"detail":field}),
+                    Ok(arguments) => match Box::pin(dispatch(&db, &caller, name, Args(arguments))).await {
+                        Ok(value) => json!({ "result": value }),
+                        Err(error) => json!({"status":error.0.as_u16(),"detail":error.1}),
+                    },
+                }
+            }
+        },
+    };
+    println!("{reply}");
+    db.close().await;
+    Ok(())
+}

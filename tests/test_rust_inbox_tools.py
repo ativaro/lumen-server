@@ -6,11 +6,13 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 
-from server import assistant_tools, mcp, rust_tools
+from server import assistant_tools
+import paired_mcp as mcp
+import native_tool as rust_tools
 
 import native_worker as task_execution
 from database import connection
-from server.devices import token_user
+from paired_mcp import token_user
 from test_auth import account
 from test_inbox import setup
 from test_project_sync import paired

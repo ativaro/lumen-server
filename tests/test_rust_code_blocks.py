@@ -89,7 +89,7 @@ def test_mobile_and_app_grants_follow_existing_routes(rust_server):
 
 def test_signed_agent_tool_route_is_exact_and_keeps_the_calling_device():
     from server import code_automation_tools as tools
-    from server.rust_tools import code_request
+    from native_tool import code_request
     from fastapi import HTTPException
     owner, user = account()
     device = owner.post("/api/devices", json={"name": "Agent", "capabilities": ["tasks", "notes"]}).json()

@@ -65,7 +65,7 @@ def test_calendar_event_proof_accepts_current_example_and_rejects_change(event_a
         from psycopg.types.json import Jsonb
         db.execute("UPDATE code_block_runs SET value=jsonb_set(value,'{remote_proof}',%s) WHERE id=%s",(Jsonb(run['value']['remote_proof']),run['id']))
     # The Python worker guard of the run's child task uses the same native event fence.
-    from server.rust_tools import code_event_check
+    from native_tool import code_event_check
     from fastapi import HTTPException
     guarded={'id':run['id'],'owner_id':user['id']}
     assert code_event_check(guarded)=={'checked':True}

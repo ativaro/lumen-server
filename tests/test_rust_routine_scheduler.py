@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 from database import connection
-from server.rust_tools import _run
+from native_tool import _run
 from test_auth import account
 from test_rust_watch_jobs import probe as probe
 from test_rust_api import rust_server as rust_server

@@ -12,7 +12,7 @@ from rust_tool_fixture import drive_tools as drive_tools, running
 
 def test_native_worker_recall_receipts_are_bounded_current_and_private(drive_tools):
     from fastapi import HTTPException
-    from server.rust_tools import task_context
+    from native_tool import task_context
     owner, user = account()
     other, _ = account()
     note = owner.post('/api/documents', json=dict(title='Cobalt train', body='Cobalt '*2000, ai_allowed=True)).json()
@@ -39,7 +39,7 @@ def test_native_worker_recall_receipts_are_bounded_current_and_private(drive_too
 
 def test_native_recall_and_receipts_follow_current_mobile_grants(drive_tools):
     from fastapi import HTTPException
-    from server.rust_tools import task_context
+    from native_tool import task_context
     from test_mobile_scopes import paired_mobile
     from test_mobile_context_picker import grants
     owner, user, mobile, device = paired_mobile()
@@ -128,7 +128,7 @@ def test_native_collection_permissions_are_not_available_to_mobile(rust_server):
 def test_automatic_recall_skips_busy_note_but_explicit_receipt_remains_strict(drive_tools):
     from time import monotonic
     from fastapi import HTTPException
-    from server.rust_tools import task_context
+    from native_tool import task_context
     owner, user = account()
     note = owner.post('/api/documents', json=dict(title='Cobalt train', body='Cobalt train source', ai_allowed=True)).json()
     task = running(owner, user)

@@ -13,7 +13,7 @@ from psycopg.conninfo import conninfo_to_dict
 from urllib.parse import quote
 
 from native_worker import binary
-from server.rust_tools import database_url
+from native_tool import database_url
 
 BINARY = str(binary())
 

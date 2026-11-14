@@ -45,8 +45,9 @@ def test_native_message_edits_are_exact_private_and_revision_bound(request, monk
 
 
 def test_native_message_edit_tools_share_the_writer(drive_tools, request, monkeypatch, tmp_path):
-    from server import assistant_tools, mcp
-    from server.devices import token_user
+    from server import assistant_tools
+    import paired_mcp as mcp
+    from paired_mcp import token_user
     from test_project_sync import paired
     owner, user, _, native, rows = seed(request, monkeypatch, tmp_path)
     identity = str(rows[0]['reference_id'])

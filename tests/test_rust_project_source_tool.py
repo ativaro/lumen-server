@@ -7,7 +7,7 @@ import pytest
 from fastapi import HTTPException
 
 from rust_tool_fixture import invoke, receipt, document_barrier as document_barrier
-from server import rust_tools
+import native_tool as rust_tools
 from database import connection
 from server.files import immutable_file
 from test_project_chat import raw, start

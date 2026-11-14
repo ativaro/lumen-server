@@ -7,8 +7,8 @@ from fastapi.testclient import TestClient
 from mcp.server.transport_security import TransportSecuritySettings
 
 from rust_tool_fixture import drive_tools as drive_tools
-from server import mcp
-from server.devices import token_user
+import paired_mcp as mcp
+from paired_mcp import token_user
 from test_auth import account
 from test_inbox_contacts import person
 

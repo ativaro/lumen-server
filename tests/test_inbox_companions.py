@@ -79,7 +79,7 @@ def test_task_creation_tool_is_the_only_delegated_write(inbox_target, drive_tool
         call=receipt(task,'lumen_inbox_task_create',arguments)
         if mode=='read':
             with pytest.raises(HTTPException):assistant_tools.invoke(task,'lumen_inbox_task_create',{'title':'No write'},call)
-            from server.rust_tools import _run
+            from native_tool import _run
             with pytest.raises(HTTPException) as denied:
                 _run('lumen_inbox_task_create',dict(task=str(task['id']),call=str(call),generation=task['generation']))
             assert denied.value.status_code==403

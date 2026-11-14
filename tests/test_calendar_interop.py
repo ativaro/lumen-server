@@ -1,12 +1,13 @@
 from uuid import uuid4
 import pytest
 from rust_tool_fixture import drive_tools as drive_tools, running, invoke
-from server.devices import token_user
+from paired_mcp import token_user
 from test_calendar import dav_server as dav_server
 from test_rust_calendar_remote import calendar_account as calendar_account
 
 from test_calendar_search import fixture
-from server import assistant_tools as tools, mcp
+from server import assistant_tools as tools
+import paired_mcp as mcp
 from database import connection
 from server.inbox_chat import Scope, source
 

@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from database import connection
-from server.engine import cipher
+from service_keys import cipher
 from database import digest
 from test_auth import account
 from test_vault_remote_unlock import mobile, encoded, private_key as private_key

@@ -111,7 +111,7 @@ def test_native_pdf_upload_runs_actual_queue_layout_and_publication(ready,reques
 
 def test_native_pdf_phase_renews_live_generation_and_rejects_cancelled_publication(ready,request):
     from fastapi import HTTPException
-    from server.rust_tools import _run
+    from native_tool import _run
     rust=request.getfixturevalue('rust_server')
     response=submit(rust,ready)
     assert response.status_code==200,response.text

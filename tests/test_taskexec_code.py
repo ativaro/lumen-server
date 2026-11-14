@@ -10,7 +10,7 @@ import httpx
 import pytest
 
 import native_worker
-from server import engine
+import service_keys as engine
 from database import connection
 from test_auth import account
 

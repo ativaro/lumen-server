@@ -27,7 +27,7 @@ def test_remove_device_hides_orphan_revokes_keys_and_keeps_backup_recovery():
     with connection() as db:
         row = db.execute("SELECT backup_hash,revoked,removed FROM devices WHERE id=%s", (device["id"],)).fetchone()
         assert row["backup_hash"] and row["revoked"] and row["removed"]
-    from server.devices import token_user
+    from paired_mcp import token_user
     from fastapi import HTTPException
     import pytest
 

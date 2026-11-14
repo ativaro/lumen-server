@@ -170,8 +170,8 @@ def test_system_snapshot_is_explicit_bounded_and_device_scoped(isolated_database
     assert native.post(route, json={**complete, "result": {**result, "cpu": 22}}).status_code == 409
     stored = owner.get("/api/desktop-actions/" + action["id"]).json()
     assert stored["result"]["cpu"] == 17.5
-    from server import mcp
-    from server.devices import token_user
+    import paired_mcp as mcp
+    from paired_mcp import token_user
     from fastapi import HTTPException
     import pytest
 

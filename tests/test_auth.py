@@ -61,7 +61,7 @@ def test_invitation_is_single_use():
 
 def test_totp_recovery_revokes_sessions_and_devices():
     import pyotp
-    from server.engine import cipher
+    from service_keys import cipher
 
     client, user = account()
     secret = pyotp.random_base32()

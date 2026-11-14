@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from gateway_app import app
 from database import connection
-from server.engine import cipher
+from service_keys import cipher
 from test_auth import account
 from test_backup_recovery import paired, rest as rest
 

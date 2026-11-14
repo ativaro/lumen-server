@@ -10,7 +10,7 @@ pytestmark=pytest.mark.usefixtures('isolated_database')
 
 
 def test_paired_mcp_wrappers_share_discovery_drafts_test_and_control():
-    from server import mcp
+    import paired_mcp as mcp
     client,user=account();device=client.post('/api/devices',json={'name':'Paired Code','capabilities':['tasks','notes']}).json()
     token=mcp.caller.set({**user,'device_id':UUID(device['id'])})
     try:

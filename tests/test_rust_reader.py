@@ -79,8 +79,8 @@ def test_native_reader_marks_mcp_preserves_artifacts_only_grant_and_large_result
     from pathlib import Path
     import pytest
     from fastapi import HTTPException
-    from server import mcp
-    from server.devices import token_user
+    import paired_mcp as mcp
+    from paired_mcp import token_user
     from test_rust_access import rust_test_database_url
 
     monkeypatch.setenv('LUMEN_DATABASE_URL', rust_test_database_url())

@@ -5,8 +5,8 @@ from uuid import uuid4
 import pytest
 from server import inbox, mail_transport
 from database import connection
-from server.devices import token_user
-from server.mcp import caller, lumen_inbox_accounts, lumen_inbox_draft, lumen_inbox_folders
+from paired_mcp import token_user
+from paired_mcp import caller, lumen_inbox_accounts, lumen_inbox_draft, lumen_inbox_folders
 from test_auth import account
 
 SECRET = "synthetic-mail-secret-719"
@@ -28,7 +28,7 @@ def allowed_target(body):
 
 def setup(monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_SERVICE_KEY_FILE", str(tmp_path / "key"))
-    from server.service_access import service_cipher
+    from service_keys import service_cipher
 
     service_cipher()  # The native owner only reads an existing service key.
     owner, user = account()

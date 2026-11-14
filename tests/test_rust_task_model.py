@@ -28,7 +28,7 @@ def test_native_task_unknown_or_malformed_model_is_rejected(runtime):
 
 def test_native_mobile_task_can_use_the_authorized_catalogue(runtime):
     from test_mobile_scopes import paired_mobile
-    from server import engine
+    import service_keys as engine
     client,_=runtime
     _,user,mobile,_=paired_mobile()
     engine.store_provider(user["id"],dict(provider="fixture",api_key="synthetic-mobile-key",model="fixture/one"))

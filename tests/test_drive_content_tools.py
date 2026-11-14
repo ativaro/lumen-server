@@ -14,7 +14,7 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from server import assistant_tools as tools
 from database import connection
-from server.engine import cipher
+from service_keys import cipher
 from server.files import immutable_file
 from test_auth import account
 from rust_tool_fixture import drive_tools as drive_tools, running as drive_task, invoke as drive_invoke
@@ -91,8 +91,8 @@ def test_found_pdf_is_readable_without_attaching_it(drive_tools):
 
 @pytest.mark.parametrize("revocation", ["drive", "artifacts", "file"])
 def test_desktop_mcp_and_server_tools_read_same_pdf_and_recheck_access(revocation):
-    from server import mcp
-    from server.devices import token_user
+    import paired_mcp as mcp
+    from paired_mcp import token_user
 
     client, user = account()
     other, foreign = account()

@@ -14,7 +14,7 @@ from server import files, file_ranges
 from gateway_app import app
 from database import connection
 from database import DataOwner
-from server.devices import token_user
+from paired_mcp import token_user
 from test_auth import account
 from test_desktop_app_tasks import environment as environment, queued
 from test_desktop_app_scopes import app_client

@@ -108,7 +108,7 @@ def test_paired_sessions_keep_their_route_grants(rust_server):
 def test_second_factor_formats_stay_compatible_with_python_values(rust_server):
     import time
     import pyotp
-    from server.engine import cipher
+    from service_keys import cipher
 
     migrate()
     user = create_user(uuid.uuid4().hex + "+x@test.invalid", "Second", PHRASE)

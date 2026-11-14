@@ -186,8 +186,8 @@ def test_project_search_paginates_literal_queries_without_cross_user_data():
 def test_paired_mcp_uses_same_collections_and_source_grants(monkeypatch, tmp_path):
     import pytest
     from fastapi import HTTPException
-    from server.devices import token_user
-    from server import mcp
+    from paired_mcp import token_user
+    import paired_mcp as mcp
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
     _, device = paired(owner, ["projects", "drive"])

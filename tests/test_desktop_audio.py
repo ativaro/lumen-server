@@ -12,7 +12,7 @@ from fastapi import HTTPException
 from server import audio_app_access, speech, voice
 import native_worker as task_execution
 from database import connection
-from server.engine import cipher
+from service_keys import cipher
 from test_auth import account
 from test_desktop_app_scopes import app_ticket
 from test_desktop_app_session import paired, web, EXCHANGE

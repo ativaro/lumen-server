@@ -216,8 +216,8 @@ def test_undo_cannot_discard_changes_to_a_following_series():
 
 @pytest.mark.usefixtures("drive_tools")
 def test_calendar_read_tools_keep_the_direct_call_contract():
-    from server import mcp
-    from server.devices import token_user
+    import paired_mcp as mcp
+    from paired_mcp import token_user
     from rust_tool_fixture import running, invoke
 
     client, user, path, body = series()

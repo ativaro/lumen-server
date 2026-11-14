@@ -7,7 +7,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from server.rust_tools import _run
+from native_tool import _run
 from database import connection
 from test_auth import account
 from test_rust_api import rust_server as rust_server

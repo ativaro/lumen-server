@@ -199,8 +199,7 @@ def test_a_phones_task_sees_only_its_granted_tools_and_ends_when_grants_change(m
 
 
 def test_file_pages_are_described_by_the_image_expert_and_reread(monkeypatch, isolated_database, rust_server, tmp_path):
-    from server import engine
-
+    import service_keys as engine
     client, user = account()
     seen = {"questions": []}
     from io import BytesIO

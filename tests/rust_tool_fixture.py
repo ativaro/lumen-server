@@ -6,7 +6,7 @@ from uuid import uuid4
 
 import pytest
 from psycopg.types.json import Jsonb
-from server import assistant_tools
+import tool_dispatch
 from database import connection
 from test_rust_access import rust_test_database_url
 
@@ -33,7 +33,7 @@ def drive_tools(monkeypatch):
 def native_routines(isolated_database, drive_tools, monkeypatch, request):
     import sys
     from threading import Lock
-    from server import rust_tools
+    import native_tool as rust_tools
     monkeypatch.setenv("LUMEN_READER_PYTHON", str(Path(sys.prefix) / "bin/python"))
     monkeypatch.setenv("LUMEN_READER_WORKER", str(Path(__file__).resolve().parents[1] / "server/resource_portion_worker.py"))
     for name in ("peer", "imap_server"):
@@ -93,7 +93,7 @@ def receipt(task, name, arguments):
 
 
 def invoke(task, name, arguments):
-    return assistant_tools.invoke(task, name, arguments, receipt(task, name, arguments))
+    return tool_dispatch.execute(task, name, arguments)
 
 
 def persist_document_task(task):
@@ -108,11 +108,7 @@ def persist_document_task(task):
 
 def document_invoke(task, name, arguments, call_id=None):
     persist_document_task(task)
-    call_id=call_id or uuid4()
-    with connection(task['actor_id']) as db:
-        db.execute('INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments) VALUES(%s,%s,%s,%s,%s,%s)',
-            (call_id,task['id'],task['data_owner'],task['actor_id'],name,Jsonb(arguments)))
-    return assistant_tools.invoke(task,name,arguments,call_id)
+    return tool_dispatch.execute(task,name,arguments,call_id)
 
 
 @pytest.fixture
@@ -139,9 +135,8 @@ def invoke_project_tool(task, name, arguments, call_id):
         assert original['state'] in ('queued','running')
         if original['state']=='queued':
             db.execute("UPDATE tasks SET state='running',lease_until=%s WHERE id=%s",(datetime.now(timezone.utc)+timedelta(minutes=2),task['id']))
-        db.execute("INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments) VALUES(%s,%s,%s,%s,%s,%s)",(call_id,task['id'],task['data_owner'],task['actor_id'],name,Jsonb(arguments)))
     try:
-        return assistant_tools.invoke(task,name,arguments,call_id)
+        return tool_dispatch.execute(task,name,arguments,call_id)
     finally:
         with connection() as db:
             db.execute('DELETE FROM assistant_tool_calls WHERE id=%s',(call_id,))

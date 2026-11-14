@@ -275,7 +275,7 @@ def test_result_replay_retains_hash_and_actual_content_checks(result_env, monkey
 
 
 def other_target(env, monkeypatch):
-    from server.engine import cipher
+    from service_keys import cipher
 
     folder = env.root / "separate-target"
     folder.mkdir()

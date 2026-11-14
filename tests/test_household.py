@@ -9,8 +9,8 @@ from test_auth import account
 from database import connection
 from database import DataOwner
 from test_account_sync import share
-from server.devices import token_user
-from server.mcp import caller, lumen_household_entries, lumen_household_save, lumen_server_submit
+from paired_mcp import token_user
+from paired_mcp import caller, lumen_household_entries, lumen_household_save, lumen_server_submit
 
 
 def test_household_scope_revision_dates_files_and_mcp(tmp_path, monkeypatch):

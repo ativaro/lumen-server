@@ -165,7 +165,7 @@ def test_native_templates_share_content_with_existing_editor(drive_tools, rust_s
                 assert content(result)==content(actual.json())
     assert rust_server.get('/api/inbox/task-templates?identity=mail_tasks',headers=auth(owner)).status_code==422
     assert rust_server.get('/api/inbox/rule-templates?identity=meeting_brief&mode=tasks',headers=auth(owner)).status_code==422
-    from server.rust_tools import _run
+    from native_tool import _run
     device=owner.post('/api/devices',json=dict(name='Template reader',capabilities=['inbox','code'])).json()
     assert _run('lumen_inbox_rule_templates',dict(device=device['id'],name='lumen_inbox_rule_templates',arguments={})) == owner.get('/api/inbox/rule-templates').json()
     _, limited=connect(owner,user,['inbox'])
@@ -174,8 +174,9 @@ def test_native_templates_share_content_with_existing_editor(drive_tools, rust_s
 
 
 def test_native_task_plan_and_rule_tools_keep_one_paused_entry(drive_tools,rust_server):
-    from server import assistant_tools,mcp
-    from server.devices import token_user
+    from server import assistant_tools
+    import paired_mcp as mcp
+    from paired_mcp import token_user
     from test_project_sync import paired
     owner,user=account()
     template=rust_server.get('/api/inbox/task-templates?identity=task_day',headers=auth(owner)).json()

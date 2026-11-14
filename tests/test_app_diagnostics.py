@@ -94,8 +94,8 @@ def test_storage_assignment_never_claims_connectivity_or_reads_secrets(isolated_
 def test_mcp_discovery_uses_same_scoped_tool_and_own_provider_only(isolated_database):
     import pytest
     from fastapi import HTTPException
-    from server import mcp
-    from server.devices import token_user
+    import paired_mcp as mcp
+    from paired_mcp import token_user
     client, user = account()
     _, other = account()
     engine.store_provider(other['id'], dict(provider='fixture', model='fixture/foreign-model', api_key='foreign-secret'))

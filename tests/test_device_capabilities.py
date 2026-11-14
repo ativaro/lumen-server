@@ -2,7 +2,7 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 from gateway_app import app
 from database import connection
-from server import mcp
+import paired_mcp as mcp
 from test_auth import account
 
 
@@ -31,7 +31,7 @@ def test_device_rights_are_independent_and_revoked_live():
     assert native.post("/bridge/tasks", json=body).json()["id"] == task["id"]
     assert native.post("/bridge/tasks", json={**body, "prompt": "Changed"}).status_code == 409
     assert native.post("/bridge/tasks/" + task["id"] + "/cancel").json()["state"] == "cancelled"
-    from server.devices import token_user
+    from paired_mcp import token_user
 
     marker = mcp.caller.set(token_user(pair["token"]))
     credential = mcp._bearer.set(pair["token"])

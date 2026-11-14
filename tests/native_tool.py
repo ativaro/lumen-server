@@ -1,4 +1,8 @@
-"""Bounded local dispatch; no HTTP endpoint, model-selected executable or identity."""
+"""Test client of the backend's isolated modes (`lumen-backend <mode>`) and its internal ticket routes.
+
+Tests call native tool bodies with a persisted task and receipt exactly as the worker's dispatcher
+runs them; the dispatcher itself (permits, receipts, replay) is covered by test_taskexec_tools.
+"""
 
 import json
 import hashlib
@@ -13,7 +17,7 @@ import tempfile
 
 from fastapi import HTTPException
 
-from .db import connection
+from database import connection, database_url, origin
 
 def task_context(task, name, arguments):
     return _run(name, dict(parent=os.getpid(), name=name, task=str(task['id']), generation=task['generation'],
@@ -21,10 +25,20 @@ def task_context(task, name, arguments):
                 arguments=arguments), mode='task-context')
 
 
-def execute(task, name, arguments, call_id):
-    from .desktop_app_tasks import lock
-    from .service_tasks import guard
+def mode_of(name):
+    """The isolated mode the native dispatcher runs a tool in (rust/src/tool_dispatch.rs `mode`)."""
+    if name == "lumen_inbox_draft":
+        return "inbox-draft"
+    if name == "lumen_notes_create":
+        return "note-create"
+    if name in ("lumen_files_read", "lumen_files_describe", "lumen_project_source_read",
+                "lumen_project_source_describe", "lumen_code_material_read"):
+        return "document-read"
+    return "pdf-export" if name == "lumen_drive_pdf_export" else "tool"
 
+
+def execute(task, name, arguments, call_id):
+    """One native tool body for a running task with its started receipt `call_id`."""
     if task.get('watch_snapshot') and name in ('lumen_notes_create', 'lumen_inbox_draft'):
         if not task.get('_observation_guard'):
             raise HTTPException(409, 'Der aktuelle Beobachtungskontext fehlt.')
@@ -33,63 +47,20 @@ def execute(task, name, arguments, call_id):
             name=name, arguments=arguments), mode='routine-jobs')
     if task.get("id") and name in ("lumen_wait", "lumen_tasks_list", "lumen_conversation_read"):
         return task_context(task, name, arguments)
-    mode = "inbox-draft" if name == "lumen_inbox_draft" else "note-create" if name == "lumen_notes_create" else "document-read" if name in ("lumen_files_read", "lumen_files_describe", "lumen_project_source_read", "lumen_project_source_describe", "lumen_code_material_read") else "pdf-export" if name == "lumen_drive_pdf_export" else "tool"
+    mode = mode_of(name)
     if not task.get("id"):
-        from .assistant_tools import TOOLS
-
-        if not task.get("tool_device_id") or TOOLS[name]["writes"]:
-            raise HTTPException(403, "Änderungen benötigen einen Serverauftrag.")
         return _run(name, dict(device=str(task["tool_device_id"]), name=name, arguments=arguments), mode=mode)
-    with connection(task["actor_id"]) as db:
-        if name == "lumen_drive_copy":
-            db.execute("SET LOCAL idle_in_transaction_session_timeout='270s'")
-        lock(db, task["id"])
-        guard(db, task["id"], {"id": task["actor_id"]}, task["generation"], ("running",))
-        receipt = db.execute(
-            "SELECT name,arguments FROM assistant_tool_calls WHERE id=%s AND task_id=%s "
-            "AND actor_id=%s AND state='started' AND data_owner=%s FOR SHARE",
-            (call_id, task["id"], task["actor_id"], task["data_owner"]),
-        ).fetchone()
-        expected = receipt["arguments"] if receipt else None
-        if receipt and (mode == "document-read" or name == "lumen_inbox_read"):
-            from .assistant_tools import TOOLS
-            model = TOOLS[name]["model"]
-            expected = model.model_validate(expected).model_dump(mode="json")
-            arguments = model.model_validate(arguments).model_dump(mode="json")
-        if not receipt or receipt["name"] != name or expected != arguments:
-            raise HTTPException(409, "Die Werkzeugquittung passt nicht zum aktiven Auftrag.")
-        if name in ("lumen_notes_propose_edit", "lumen_notes_propose_connections"):
-            from .assistant_tools import principal
-            from .proposals import _task_write, _target_access
-            device = _task_write(db, task["id"], principal(task))
-            _target_access(db, device, {"kind": "note"})
-        invocation = dict(task=str(task["id"]), call=str(call_id), generation=task["generation"])
-        if mode == "document-read":
-            invocation["attachment"] = next((ref for ref in task.get("attachments", []) if ref["kind"] == "file" and str(ref["id"]) == arguments["id"]), None)
-        if mode not in ("document-read", "pdf-export", "text-transform", "note-create", "inbox-draft") and name not in (
-                "lumen_inbox_task_create", "lumen_inbox_read", "lumen_inbox_folders", "lumen_inbox_search",
-                "lumen_inbox_attachment_read", "lumen_web_search", "lumen_web_read", "lumen_weather_places",
-                "lumen_weather_forecast") and not name.startswith(RUNTIME_TOOLS):
-            return _run(name, invocation, mode=mode)
-    # Source reads release task locks during I/O so cancellation can commit.
-    result = _run(name, invocation, mode=mode)
-    with connection(task["actor_id"]) as db:
-        lock(db, task["id"])
-        guard(db, task["id"], {"id": task["actor_id"]}, task["generation"], ("running",))
-    return result
+    invocation = dict(task=str(task["id"]), call=str(call_id), generation=task["generation"])
+    if mode == "document-read":
+        invocation["attachment"] = next((ref for ref in task.get("attachments", []) if ref["kind"] == "file" and str(ref["id"]) == arguments["id"]), None)
+    return _run(name, invocation, mode=mode)
+
+
+invoke = execute
 
 
 # Tools that wait on the private runtime hold no task lock and get its own deadline.
 RUNTIME_TOOLS = ("lumen_browser_", "lumen_code_ports", "lumen_code_git", "lumen_code_process_")
-
-
-def database_url(value):
-    if value.startswith(("postgresql://", "postgres://")):
-        return value
-    from psycopg.conninfo import conninfo_to_dict
-    from urllib.parse import urlencode
-
-    return "postgresql://localhost/?" + urlencode(conninfo_to_dict(value))
 
 
 def _photo_diagnostics(raw, task):
@@ -117,10 +88,9 @@ def code_request(user, method, path, body=None, *, query=None, entry=None):
 
     `entry` signs a draft ID the caller derived itself; `query` filters a listing. A tool
     delegated from a bound Code task carries its locked grant revision to the native owner."""
-    from .code_app_access import REVISION
     return _run('code', dict(actor=str(user['id']), device=str(user['device_id']) if user.get('device_id') else None,
                              method=method, path=path, body=body, query=query,
-                             entry=str(entry) if entry else None, revision=user.get(REVISION)), mode='code-tool')
+                             entry=str(entry) if entry else None, revision=user.get('_code_revision')), mode='code-tool')
 
 
 def code_event_check(run):
@@ -129,13 +99,13 @@ def code_event_check(run):
 
 
 def _ticket(purpose, **fields):
-    from .service_access import service_cipher
+    from service_keys import service_cipher
     return service_cipher().encrypt(json.dumps(dict(purpose=purpose, **fields)).encode()).decode()
 
 
 def _native_http(method, path, *, headers, timeout, unavailable, failed, detail_limit=500, **request):
     """The one loopback request to the native API; its German error details pass through unchanged."""
-    from .mcp_gateway import base_url
+    from service_keys import base_url
     import httpx
     try:
         with httpx.Client(timeout=timeout, trust_env=False, follow_redirects=False) as client:
@@ -198,8 +168,7 @@ def _run(name, invocation, *, mode="tool"):
     if mode == 'device-tool':
         return _device_tool(invocation)
     if mode in ('routine-jobs', 'service-jobs', 'code-events') or mode == 'tool' and name in ('lumen_project_watch_propose','lumen_observation_propose'):
-        from .mcp_gateway import base_url
-        from .service_access import service_cipher
+        from service_keys import base_url, service_cipher
         import httpx
         path, purpose, timeout = ('routine-job', 'routine-job', 275) if mode == 'routine-jobs' else ('service-job', 'service-job', 40) if mode == 'service-jobs' else ('code-event-check', 'code-event-check', 60) if mode == 'code-events' else ('source-proposal', 'source-proposal', 40)
         payload = None
@@ -278,18 +247,16 @@ def _run(name, invocation, *, mode="tool"):
         env = {}
     else:
         env["LUMEN_DATABASE_URL"] = database_url(env["LUMEN_DATABASE_URL"])
-        from .desktop_app_session import origin
         env["LUMEN_ORIGIN"] = origin()
     if mode in ("photo-publish", "photo-import", "document-read", "pdf-export", "text-transform", "compose-pdf", "note-create", "inbox-draft"):
         invocation = {**invocation, "parent": os.getpid()}
     if mode in ("document-read", "pdf-export", "compose-pdf") or name == "lumen_inbox_attachment_read":
         env.update(LUMEN_READER_PYTHON=os.getenv("LUMEN_READER_PYTHON", sys.executable if mode in ("pdf-export", "compose-pdf") else str(Path(sys.prefix)/"bin/python")),
-                   LUMEN_READER_WORKER=os.getenv("LUMEN_READER_WORKER", str(Path(__file__).with_name("resource_portion_worker.py").resolve())))
+                   LUMEN_READER_WORKER=os.getenv("LUMEN_READER_WORKER", str(Path(__file__).resolve().parents[1] / "server/resource_portion_worker.py")))
     if mode == "photo-import":
-        from .photos import binary as photo_binary
-        from .photo_analysis import python
-        env.update(LUMEN_CODEC_PYTHON=sys.executable, LUMEN_PHOTO_AI_PYTHON=python(),
-                   LUMEN_PHOTO_BIN=str(Path(photo_binary()).resolve()))
+        env.update(LUMEN_CODEC_PYTHON=sys.executable,
+                   LUMEN_PHOTO_AI_PYTHON=os.getenv("LUMEN_PHOTO_AI_PYTHON", "/opt/photo-ai/bin/python"),
+                   LUMEN_PHOTO_BIN=str(Path(os.getenv("LUMEN_PHOTO_BIN", "/usr/local/bin/lumen-media")).resolve()))
         if "LUMEN_SOURCE_ROOTS" in os.environ:
             env["LUMEN_SOURCE_ROOTS"] = os.environ["LUMEN_SOURCE_ROOTS"]
     encoded = json.dumps(invocation).encode()
