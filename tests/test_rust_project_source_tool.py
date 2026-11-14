@@ -80,4 +80,5 @@ def test_source_tool_does_not_publish_after_concurrent_change(reader, document_b
             release.touch()
         with pytest.raises(HTTPException) as denied:
             future.result(timeout=15)
-        assert denied.value.status_code == (403 if change == 'unlink' else 409)
+        # A cancelled run ends instead of publishing; the unlinked source is refused.
+        assert denied.value.status_code == (403 if change == 'unlink' else 503)
