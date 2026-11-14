@@ -155,18 +155,26 @@ async fn page(
     columns: task_read::Columns,
 ) -> Result<Vec<Option<Value>>, ApiError> {
     let mut plain = HashMap::new();
-    if ids.len() > 1 && !matches!(tx.session.device, Device::Desktop { .. }) {
+    let mut groups = match tx.session.device {
+        Device::Desktop { .. } => Vec::new(),
+        _ => vec![ids.to_vec()],
+    };
+    while let Some(group) = groups.pop() {
+        if group.len() < 2 {
+            continue;
+        }
         sqlx::query("SAVEPOINT task_page")
             .execute(tx.connection())
             .await?;
-        match plain_rows(tx, ids, origin, columns).await {
+        match plain_rows(tx, &group, origin, columns).await {
             Ok(rows) => {
                 sqlx::query("RELEASE SAVEPOINT task_page")
                     .execute(tx.connection())
                     .await?;
-                plain = rows;
+                plain.extend(rows);
             }
-            // Whatever stopped the page is decided again by the row reader, with its own status and text.
+            // A refused row stops its whole group: halve it until that row stands alone. Whatever stopped
+            // it is decided again by the row reader, with its own status and text.
             Err(_) => {
                 sqlx::query("ROLLBACK TO SAVEPOINT task_page")
                     .execute(tx.connection())
@@ -174,6 +182,9 @@ async fn page(
                 sqlx::query("RELEASE SAVEPOINT task_page")
                     .execute(tx.connection())
                     .await?;
+                let (first, second) = group.split_at(group.len() / 2);
+                groups.push(first.to_vec());
+                groups.push(second.to_vec());
             }
         }
     }
@@ -233,14 +244,24 @@ async fn plain_rows(
         Option<SqlJson<Value>>,
         Option<Uuid>,
         Option<bool>,
+        bool,
     );
-    let found: Vec<Meta> = sqlx::query_as("SELECT t.id,t.kind,t.attachments,t.conversation_id,r.attachments,r.conversation_id,r.data_owner=t.data_owner FROM tasks t LEFT JOIN tasks r ON r.id=t.conversation_id WHERE t.id=ANY($1)")
+    // Kinds an app proof can bind; with a Code turn of the reader they are left to the row reader at once.
+    const BOUND: [&str; 5] = [
+        "transcription",
+        "speech",
+        "radio_script",
+        "meeting_summary",
+        "compose_pdf",
+    ];
+    let found: Vec<Meta> = sqlx::query_as("SELECT t.id,t.kind,t.attachments,t.conversation_id,r.attachments,r.conversation_id,r.data_owner=t.data_owner,t.kind=ANY($2) OR coalesce(r.kind=ANY($2),false) OR EXISTS(SELECT 1 FROM code_native_turns n WHERE n.task_id=t.id OR n.task_id=r.id) FROM tasks t LEFT JOIN tasks r ON r.id=t.conversation_id WHERE t.id=ANY($1)")
         .bind(ids)
+        .bind(BOUND.as_slice())
         .fetch_all(tx.connection())
         .await?;
     // id -> the root `result` reads as well: itself, its conversation, or none.
     let mut roots: HashMap<Uuid, Option<Uuid>> = HashMap::new();
-    for (id, kind, refs, conversation, root_refs, root_conversation, same_owner) in found {
+    for (id, kind, refs, conversation, root_refs, root_conversation, same_owner, bound) in found {
         let media = mobile
             && matches!(
                 kind.as_str(),
@@ -263,7 +284,7 @@ async fn plain_rows(
                         && matches!(task_read::inbox_context(&refs.0), Ok(false))
                 }
             };
-        if !media && own && root {
+        if !media && !bound && own && root {
             roots.insert(id, (same_owner == Some(true)).then_some(conversation));
         }
     }
