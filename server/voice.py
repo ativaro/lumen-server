@@ -43,5 +43,3 @@ def status():
         "languages": LANGUAGES,
         "local": True,
     }
-
-

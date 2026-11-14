@@ -40,5 +40,3 @@ def recording(identity, user, owner):
     ):
         raise HTTPException(400, "Bitte eine WAV-Aufnahme mit höchstens 32 MB wählen.")
     return row
-
-

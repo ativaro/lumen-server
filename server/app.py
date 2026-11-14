@@ -100,15 +100,3 @@ app.mount("/mcp", PairedMCP())
 
 
 app.include_router(translate_router)
-
-
-
-
-
-
-
-
-
-
-
-
