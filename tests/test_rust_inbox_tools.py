@@ -34,8 +34,8 @@ def test_native_draft_replays_and_keeps_edits_private(drive_tools, monkeypatch, 
     task = running(client, user)
     args = dict(account_id=cfg['id'], recipients=['lea@example.test'], subject='Für Lea', body='Grüße 👋')
     call = receipt(task, 'lumen_inbox_draft', args)
-    first = assistant_tools.invoke(task, 'lumen_inbox_draft', args, call)
-    again = assistant_tools.invoke(task, 'lumen_inbox_draft', args, call)
+    first = rust_tools.execute(task, 'lumen_inbox_draft', args, call)
+    again = rust_tools.execute(task, 'lumen_inbox_draft', args, call)
     assert first['created'] and not again['created'] and first['id'] == again['id'] == str(call)
     assert first['state'] == 'pending' and first['scheduled_at'] is None
     foreign, _ = account()
@@ -45,7 +45,7 @@ def test_native_draft_replays_and_keeps_edits_private(drive_tools, monkeypatch, 
     assert mismatch.value.status_code == 409
     client.put('/api/inbox/drafts/' + first['id'], json={**args,'id':first['id'],'revision':1,'body':'User edit'}).raise_for_status()
     with pytest.raises(HTTPException) as changed:
-        assistant_tools.invoke(task, 'lumen_inbox_draft', args, call)
+        rust_tools.execute(task, 'lumen_inbox_draft', args, call)
     assert changed.value.status_code == 409
     assert client.get('/api/inbox/drafts/' + first['id']).json()['body'] == 'User edit'
 
