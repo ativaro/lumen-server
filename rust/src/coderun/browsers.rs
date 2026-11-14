@@ -919,6 +919,279 @@ mod tests {
     }
 
     #[test]
+    fn foreign_grants_and_stale_desktops_neither_revoke_nor_appear() {
+        let relay = Relay::default();
+        let (owner, other) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
+        let (device, quiet) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
+        for desktop in [&device, &quiet] {
+            relay
+                .poll(&owner, desktop, "i", &json!("g"), &json!("Desktop"))
+                .expect("reset");
+        }
+        assert_eq!(relay.providers(&owner).len(), 2);
+        // Another owner's grants touch nothing of this owner, and see nothing of it.
+        relay.grants(&other, &json!({}));
+        assert_eq!(relay.providers(&owner).len(), 2);
+        assert!(relay.providers(&other).is_empty());
+        // A Desktop that stopped polling 91 seconds ago is no longer offered or reachable.
+        let target =
+            relay.providers(&owner)[&format!("desktop-{}", quiet.replace('-', ""))].clone();
+        relay
+            .state
+            .lock()
+            .expect("relay")
+            .peers
+            .get_mut(&(owner.clone(), quiet.clone()))
+            .expect("peer")
+            .seen -= Duration::from_secs(91);
+        assert_eq!(relay.providers(&owner).len(), 1);
+        assert!(
+            relay
+                .request(&owner, &target, "s", "start", &json!({}))
+                .is_err()
+        );
+        // A changed grant of the owner removes the Desktop.
+        relay.grants(&owner, &json!({device.clone():"changed"}));
+        assert!(relay.providers(&owner).is_empty());
+    }
+
+    #[test]
+    fn a_waiting_request_ends_when_its_grant_is_withdrawn() {
+        let relay = Arc::new(Relay::default());
+        let (owner, device) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
+        relay
+            .poll(&owner, &device, "i", &json!("g"), &json!("Desktop"))
+            .expect("reset");
+        let target = relay
+            .providers(&owner)
+            .into_iter()
+            .next()
+            .expect("provider")
+            .1;
+        let waiting = {
+            let (relay, owner) = (relay.clone(), owner.clone());
+            std::thread::spawn(move || relay.request(&owner, &target, "s", "start", &json!({})))
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        relay.grants(&owner, &json!({}));
+        let started = Instant::now();
+        assert!(waiting.join().expect("request").is_err());
+        assert!(started.elapsed() < Duration::from_secs(2));
+        let state = relay.state.lock().expect("relay");
+        assert!(state.calls.is_empty() && state.peers.is_empty());
+    }
+
+    /// A Desktop that keeps the id of a snapshot command in `held` instead of answering it.
+    fn slow_desktop(
+        sessions: Arc<Sessions>,
+        owner: String,
+        device: String,
+        held: Arc<Mutex<Option<String>>>,
+    ) -> std::thread::JoinHandle<Vec<String>> {
+        std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            let (grant, title) = (json!("grant-1"), json!("Schreibtisch"));
+            loop {
+                let Ok(command) =
+                    sessions
+                        .relay
+                        .poll(&owner, &device, "instance-1", &grant, &title)
+                else {
+                    return seen;
+                };
+                let (Some(method), Some(id)) = (command["method"].as_str(), command["id"].as_str())
+                else {
+                    continue;
+                };
+                seen.push(method.to_owned());
+                // The late answer of a held action arrives right before the session's close is answered.
+                if method == "close"
+                    && let Some(late) = held.lock().expect("held").take()
+                {
+                    let _ = sessions.relay.reply(
+                        &owner,
+                        &device,
+                        "instance-1",
+                        &late,
+                        &json!({"value":{"content":[]}}),
+                    );
+                }
+                if method == "tools/call" && command["params"]["name"] == "browser_snapshot" {
+                    *held.lock().expect("held") = Some(id.to_owned());
+                    continue;
+                }
+                let answer = match method {
+                    "tools/list" => {
+                        json!({"value":{"tools":TOOLS.map(|name| json!({"name":name}))}})
+                    }
+                    _ => json!({"value":{"content":[{"type":"text","text":"ok"}]}}),
+                };
+                sessions
+                    .relay
+                    .reply(&owner, &device, "instance-1", id, &answer)
+                    .expect("reply");
+                if method == "close" {
+                    return seen;
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn takeover_and_closing_never_wait_for_a_running_action() {
+        let sessions = Sessions::new(Arc::new(Registry::new(None, "")));
+        let (owner, device, context, identity) = (
+            Uuid::new_v4().to_string(),
+            Uuid::new_v4().to_string(),
+            Uuid::new_v4().to_string(),
+            Uuid::new_v4().to_string(),
+        );
+        let held = Arc::new(Mutex::new(None::<String>));
+        let waiting = |held: &Arc<Mutex<Option<String>>>| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while held.lock().expect("held").is_none() {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let worker = slow_desktop(
+            sessions.clone(),
+            owner.clone(),
+            device.clone(),
+            held.clone(),
+        );
+        let provider = format!("desktop-{}", device.replace('-', ""));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !sessions.relay.providers(&owner).contains_key(&provider) {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        sessions
+            .start(&owner, &identity, &context, &provider)
+            .expect("start");
+        // Even an unpaused browser accepts no changing tab action from the user before a takeover.
+        let close_tab = json!({"name":"browser_tabs","arguments":{"action":"close"}});
+        assert_eq!(
+            message(sessions.call(
+                &owner,
+                &identity,
+                &context,
+                "tools/call",
+                &close_tab,
+                true,
+                None
+            )),
+            "Bitte zuerst den Browser übernehmen."
+        );
+        let snapshot = json!({"name":"browser_snapshot"});
+        let running = {
+            let (sessions, owner, identity, context, snapshot) = (
+                sessions.clone(),
+                owner.clone(),
+                identity.clone(),
+                context.clone(),
+                snapshot.clone(),
+            );
+            std::thread::spawn(move || {
+                sessions.call(
+                    &owner,
+                    &identity,
+                    &context,
+                    "tools/call",
+                    &snapshot,
+                    false,
+                    None,
+                )
+            })
+        };
+        waiting(&held);
+        // The takeover is marked at once while Lumen's action is still on the Desktop.
+        let started = Instant::now();
+        let taken = sessions
+            .change(&owner, &identity, &context, &json!(1), &json!(true))
+            .expect("takeover");
+        assert!(taken["paused"] == true && started.elapsed() < Duration::from_secs(1));
+        let id = held.lock().expect("held").take().expect("held id");
+        sessions
+            .relay
+            .reply(
+                &owner,
+                &device,
+                "instance-1",
+                &id,
+                &json!({"value":{"content":[]}}),
+            )
+            .expect("late reply");
+        assert!(running.join().expect("action").is_ok());
+        assert_eq!(
+            message(sessions.call(
+                &owner,
+                &identity,
+                &context,
+                "tools/call",
+                &snapshot,
+                false,
+                None
+            )),
+            "Der Browser ist von dir übernommen. Lumen wartet auf die Rückgabe."
+        );
+        // Only looking does not keep an idle browser alive.
+        let touched = |sessions: &Sessions| {
+            let session = sessions
+                .current(&owner, &identity, &context)
+                .expect("session");
+            session.changing.lock().expect("state").touched
+        };
+        let before = touched(&sessions);
+        let screenshot = json!({"name":"browser_take_screenshot"});
+        sessions
+            .call(
+                &owner,
+                &identity,
+                &context,
+                "tools/call",
+                &screenshot,
+                true,
+                None,
+            )
+            .expect("screenshot");
+        assert_eq!(touched(&sessions), before);
+        // Closing during an action ends it without its late answer.
+        let late = {
+            let (sessions, owner, identity, context, snapshot) = (
+                sessions.clone(),
+                owner.clone(),
+                identity.clone(),
+                context.clone(),
+                snapshot.clone(),
+            );
+            std::thread::spawn(move || {
+                sessions.call(
+                    &owner,
+                    &identity,
+                    &context,
+                    "tools/call",
+                    &snapshot,
+                    true,
+                    None,
+                )
+            })
+        };
+        waiting(&held);
+        sessions.close(&owner, &identity).expect("close");
+        assert_eq!(
+            message(late.join().expect("late")),
+            "Diese Browsersitzung ist nicht verfügbar."
+        );
+        assert!(
+            worker
+                .join()
+                .expect("desktop")
+                .contains(&"close".to_owned())
+        );
+    }
+
+    #[test]
     fn a_desktop_answer_must_be_requested_claimed_and_single() {
         let relay = Relay::default();
         let (owner, device) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
