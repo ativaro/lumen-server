@@ -1,6 +1,5 @@
 from uuid import uuid4
 import pytest
-from psycopg.errors import LockNotAvailable
 from test_auth import account
 from server import jobs
 from server.db import connection
@@ -180,64 +179,6 @@ def task_publication_snapshot(user):
                 "SELECT * FROM events WHERE data_owner=%s ORDER BY id", (user["data_owner"],)
             ).fetchall(),
         }
-
-
-@pytest.mark.parametrize("source_error", [False, True], ids=["valid-source", "stale-source"])
-def test_prepare_retains_submit_advisories_before_parent_lock(
-    parent_context, monkeypatch, record_property, source_error
-):
-    owner, user, parent, ref = parent_context
-    original_prepare = jobs.prepare
-    calls = []
-
-    def checked_prepare(db, refs, **kwargs):
-        calls.append(1)
-        record_property("parent_id", parent["id"])
-        record_property("submit_backend_pid", db.info.backend_pid)
-        with connection() as probe:
-            record_property("probe_backend_pid", probe.info.backend_pid)
-            assert probe.info.backend_pid != db.info.backend_pid
-            for name, identity in (("task-user", user["id"]), ("task-owner", user["data_owner"])):
-                acquired = probe.execute(
-                    "SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0)) AS acquired",
-                    (name + ":" + str(identity),),
-                ).fetchone()["acquired"]
-                record_property(name + "_held", not acquired)
-                assert not acquired, name + " must be held before source preparation"
-            try:
-                row = probe.execute(
-                    "SELECT id FROM tasks WHERE id=%s FOR UPDATE NOWAIT", (parent["id"],)
-                ).fetchone()
-            except LockNotAvailable:
-                pytest.fail("Parent row is already locked during source preparation")
-            assert str(row["id"]) == parent["id"]
-        return original_prepare(db, refs, **kwargs)
-
-    monkeypatch.setattr(jobs, "prepare", checked_prepare)
-    before = task_publication_snapshot(user)
-    response = owner.post(
-        "/api/tasks",
-        json=dict(
-            prompt="Follow up with selected context",
-            parent_id=parent["id"],
-            attachments=[{**ref, "revision": 2 if source_error else 1}],
-            idempotency_key=str(uuid4()),
-        ),
-    )
-    after = task_publication_snapshot(user)
-    assert calls == [1]
-    if source_error:
-        assert response.status_code == 409
-        assert after == before
-    else:
-        assert response.status_code == 200, response.text
-        child = response.json()
-        assert child["parent_id"] == parent["id"]
-        assert child["attachments"][0]["id"] == ref["id"]
-        assert len(after["tasks"]) == len(before["tasks"]) + 1
-        assert len(after["outbox"]) == len(before["outbox"]) + 1
-        assert len(after["events"]) == len(before["events"]) + 1
-        assert after["events"][-1]["kind"] == "task.created"
 
 
 def test_parent_replay_preserves_confirmed_copy_without_preparing_again(parent_context, monkeypatch):

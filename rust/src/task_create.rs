@@ -1301,6 +1301,27 @@ async fn admit(
     {
         return Err(refuse_mobile(&mut tx, &intent, db.origin()).await); // drive-photos
     }
+    if let Device::Mobile(device) = tx.session.device
+        && intent.kind == "text_transform"
+    {
+        // The generic route never replaces the Translate module grant of a phone.
+        if !tx
+            .session
+            .capabilities
+            .iter()
+            .any(|area| area == "translate")
+        {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Diese Gerätefähigkeit ist nicht freigegeben.",
+            ));
+        }
+        sqlx::query("SELECT lumen_lock_mobile($1,'translate')")
+            .bind(device)
+            .execute(tx.connection())
+            .await
+            .map_err(|e| task_read::policy(e, task_read::DENIED))?;
+    }
     project_inputs(&mut tx, &intent, db.origin()).await?;
     if let Some(model) = &intent.model {
         tx.commit().await?;

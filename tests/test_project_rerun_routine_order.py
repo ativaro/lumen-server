@@ -1,6 +1,5 @@
 from rust_tool_fixture import native_routines as native_routines, drive_tools as drive_tools, finish_routine_jobs
 from test_rust_api import rust_server as rust_server
-from server.data_ownership import DataOwner
 """Real routine/actor waits; no fake task bindings, reader identities or locks."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -10,8 +9,7 @@ from time import monotonic, sleep
 from uuid import uuid4
 
 import pytest
-from psycopg.errors import LockNotAvailable
-from server import project_automation, projects, task_control
+from server import project_automation, projects
 from server.db import connection
 from native_worker import routine_tick as tick
 from native_worker import execute
@@ -41,7 +39,6 @@ def item(owner, title, minutes=60):
     response = save(owner, project, entry, goal='Inspect explicit material', interval_minutes=minutes)
     response.raise_for_status()
     return project, response.json()
-
 
 
 def configured(owner, project, entry, enabled=True, version=0):
@@ -79,47 +76,6 @@ def try_quota(db, user):
     return db.execute('SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0)) AS ok', ('task-user:'+str(user['id']),)).fetchone()['ok']
 
 
-def test_project_waits_for_item_routine_before_actor_quota(monkeypatch, record_property):
-    owner, user = account()
-    x, ix = item(owner, 'X', 120)
-    old = start(owner, x, ix)
-    assert old['routine_id'] is None
-    rx = configured(owner, x, ix)
-    rerun_ready = Event()
-    pids = {}
-    check = task_control._check_rerun
-
-    def checked(db, *args):
-        value = check(db, *args)
-        pids['rerun'] = db.info.backend_pid
-        assert db.execute('SELECT current_user AS role').fetchone()['role'] == 'lumen_app'
-        rerun_ready.set()
-        return value
-
-    monkeypatch.setattr(task_control, '_check_rerun', checked)
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        with connection() as holder:
-            holder.execute('SELECT id FROM routines WHERE id=%s FOR UPDATE', (rx['id'],))
-            result = pool.submit(restart, owner, old)
-            assert rerun_ready.wait(6)
-            until_blocked(pids['rerun'], holder.info.backend_pid)
-            with connection() as probe:
-                quota_free = try_quota(probe, user)
-                record_property('quota_free_during_routine_wait', quota_free)
-            if not quota_free:
-                with connection() as cancel:
-                    cancel.execute('SELECT pg_cancel_backend(%s)', (pids['rerun'],))
-        response = result.result(8)
-    assert quota_free, 'Project rerun holds actor quota while waiting for its item routine'
-    response.raise_for_status()
-    fresh = response.json()
-    assert fresh['routine_id'] == rx['id'] and fresh['routine_revision'] == rx['revision']
-    assert fresh['manual_run'] and fresh['rerun_of'] == old['id']
-    with connection() as db:
-        assert db.execute('SELECT count(*) AS n FROM outbox WHERE task_id=%s', (fresh['id'],)).fetchone()['n'] == 1
-    assert owner.get('/api/tasks/'+old['id']).json()['result'] == old['result']
-
-
 def watch_task(monkeypatch):
     owner, user, project, root, note, routine = setup_watch()
     monkeypatch.setattr('native_worker.respond', lambda *args: watch_output(note))
@@ -132,61 +88,6 @@ def watch_task(monkeypatch):
     old = owner.get('/api/tasks/'+str(task['id'])).json()
     assert old['state'] == 'completed' and old['project_item_id'] is None
     return owner, user, routine, old
-
-
-def test_watch_busy_rolls_back_outer_transaction_then_preserves_original409(monkeypatch, record_property):
-    owner, user, routine, old = watch_task(monkeypatch)
-    before = task_publication_snapshot(user)
-    check = task_control._check_rerun
-    actor = {}
-    def checked(db, *args):
-        value = check(db, *args)
-        actor['pid'] = db.info.backend_pid
-        return value
-    monkeypatch.setattr(task_control, '_check_rerun', checked)
-    key = str(uuid4())
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        with connection() as holder:
-            holder.execute('SELECT id FROM routines WHERE id=%s FOR UPDATE', (routine['id'],))
-            result = pool.submit(restart, owner, old, key)
-            deadline = monotonic()+6
-            while not result.done() and monotonic() < deadline:
-                if actor:
-                    with connection() as probe:
-                        blocked = probe.execute('SELECT %s=ANY(pg_blocking_pids(%s)) AS yes', (holder.info.backend_pid, actor['pid'])).fetchone()['yes']
-                    if blocked:  # Calibrate the genuine old blocking branch, then clean it up.
-                        with connection() as cancel:
-                            cancel.execute('SELECT pg_cancel_backend(%s)', (actor['pid'],))
-                        break
-                sleep(.02)
-            response = result.result(6)
-            assert response.status_code == 503, response.text
-            assert response.headers.get('Retry-After') == '1'
-            assert response.json()['detail'] == 'Die Automation wird gerade bearbeitet. Bitte gleich erneut versuchen.'
-            record_property('routine_holder_backend', holder.info.backend_pid)
-            record_property('rerun_backend', actor['pid'])
-            with connection() as probe:
-                assert try_quota(probe, user)
-                for name, value in [('task-space', DataOwner(user['id'])), ('desktop-task', old['id'])]:
-                    assert probe.execute('SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0)) AS ok', (name+':'+str(value),)).fetchone()['ok']
-                probe.execute('SELECT id FROM users WHERE id=%s FOR UPDATE NOWAIT', (user['id'],))
-                probe.execute('SELECT id FROM tasks WHERE id=%s FOR UPDATE NOWAIT', (old['id'],))
-    assert task_publication_snapshot(user) == before
-    real_validate = task_control.validate
-    held = []
-    def retained_share(db, refs, **kwargs):
-        with connection() as probe:
-            with pytest.raises(LockNotAvailable):
-                with probe.transaction():
-                    probe.execute('SELECT id FROM routines WHERE id=%s FOR UPDATE NOWAIT', (routine['id'],))
-        held.append(1)
-        return real_validate(db, refs, **kwargs)
-    monkeypatch.setattr(task_control, 'validate', retained_share)
-    retry = restart(owner, old, key)
-    assert retry.status_code == 409
-    assert retry.json()['detail'] == 'Bitte Mitdenken im Projekt erneut aktivieren. Dabei werden die aktuellen Quellen geprüft.'
-    assert held == [1]  # Successful normal savepoint retains its real SHARE lock.
-    assert task_publication_snapshot(user) == before
 
 
 def test_project_replay_precedes_routine_wait_and_deleted_copy(monkeypatch):

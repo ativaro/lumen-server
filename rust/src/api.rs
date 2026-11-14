@@ -47,7 +47,10 @@ impl From<sqlx::Error> for ApiError {
 }
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let busy = self.1 == crate::task_read::BUSY;
+        // A busy authority or a transient database wait: the caller may simply try again.
+        let busy = self.1 == crate::task_read::BUSY
+            || (self.0 == StatusCode::SERVICE_UNAVAILABLE
+                && self.1 == "Der Dienst ist vorübergehend nicht verfügbar.");
         let mut response = (
             self.0,
             [("cache-control", "no-store")],

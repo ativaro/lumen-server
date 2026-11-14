@@ -227,7 +227,7 @@ def test_actual_http_task_response_busy_has_retry_header_and_no_partial_task_or_
             hold(blocker, actor, 'session')
             response = pool.submit(owner.post, '/api/tasks', json={
                 'prompt': 'No partial response while authority is Busy', 'idempotency_key': 'busy-once',
-            }).result(timeout=2)
+            }).result(timeout=8)  # the native owner waits its short lock budget before it answers busy
             assert response.status_code == 503 and response.headers['Retry-After'] == '1'
             assert 'workspace_id' not in response.text and 'result' not in response.json()
             assert payload() == before

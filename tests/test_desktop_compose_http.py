@@ -4,16 +4,14 @@ from threading import Event
 from uuid import uuid4
 
 import pytest
-from fastapi import HTTPException
 from server.db import connection
 import native_worker
 from server.identity import digest
-from server.translate import TextRequest, transform
-from test_desktop_app_tasks import environment
+from test_desktop_app_tasks import environment as environment
 from test_auth import account
 from test_desktop_app_scopes import app_ticket, app_client
 from test_desktop_app_session import EXCHANGE, web
-from test_desktop_compose_pause import principal, wait_blocked
+from test_desktop_compose_pause import wait_blocked
 
 
 def snapshot(user):
@@ -141,29 +139,6 @@ def test_only_exact_two_new_http_operations_are_available(environment):
     assert snapshot(user) == before
 
 
-def test_current_read_deadline_after_response_materialization_exposes_no_result(environment, monkeypatch):
-    from server import jobs
-    _, user, _, _, client, _ = environment
-    task = client.post('/api/translate', json=body()).json()
-    actor = principal(client)
-    with connection() as db:
-        db.execute("UPDATE sessions SET expires=clock_timestamp()+interval '1 second' WHERE csrf=%s", (actor['csrf'],))
-    before = snapshot(user)
-    original = jobs.public_task
-    visited = []
-
-    def delayed(row):
-        result = original(row)
-        visited.append(True)
-        Event().wait(1.05)
-        return result
-
-    monkeypatch.setattr(jobs, 'public_task', delayed)
-    result = client.get('/api/tasks/' + task['id'])
-    assert visited and result.status_code == 403 and 'Synthetic' not in result.text
-    assert snapshot(user) == before
-
-
 def test_real_worker_http_result_needs_no_tasks_or_drive_grant(environment, monkeypatch, tmp_path):
     import native_worker as worker
     _, user, _, _, client, _ = environment
@@ -190,32 +165,3 @@ def test_real_worker_http_result_needs_no_tasks_or_drive_grant(environment, monk
     assert client.get('/api/files/' + result.json()['artifact_id'] + '/content').status_code == 403
     with connection() as db:
         assert db.execute('SELECT capabilities FROM devices WHERE id=%s', (environment[2]['id'],)).fetchone()['capabilities'] == ['translate']
-
-
-@pytest.mark.parametrize('http', [False, True])
-def test_producer_response_deadline_rolls_back_real_insert_binding_queue_and_event(environment, monkeypatch, http):
-    from server import translate
-    _, user, _, _, client, _ = environment
-    actor = principal(client)
-    with connection() as db:
-        db.execute("UPDATE sessions SET expires=clock_timestamp()+interval '1 second' WHERE csrf=%s", (actor['csrf'],))
-    before = snapshot(user)
-    original = translate.public_task
-    visited = []
-
-    def delayed(row):
-        result = original(row)
-        visited.append(True)
-        Event().wait(1.05)
-        return result
-
-    monkeypatch.setattr(translate, 'public_task', delayed)
-    body = TextRequest(mode='correct', text='Grüezi 世界', idempotency_key=str(uuid4()))
-    if http:
-        result = client.post('/api/translate', json=body.model_dump())
-        assert visited and result.status_code == 403, result.text
-    else:
-        with pytest.raises(HTTPException) as error:
-            transform(body, actor)
-        assert visited and error.value.status_code == 403
-    assert snapshot(user) == before

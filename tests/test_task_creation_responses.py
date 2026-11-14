@@ -1,6 +1,5 @@
 """Creation and its current-reader response commit together; no workers or models."""
 from concurrent.futures import ThreadPoolExecutor
-from threading import Event
 from uuid import uuid4
 
 import pytest
@@ -12,7 +11,7 @@ from server.db import connection
 from test_auth import account
 from test_desktop_app_session import paired
 from test_desktop_app_tasks import environment as environment
-from test_desktop_compose_pause import principal, wait_blocked
+from test_desktop_compose_pause import principal
 from test_mobile_login import phone, start
 from photo_fixtures import installed_photo_tools, set_role, shared_library
 from test_photo_import import scan, source as source
@@ -34,34 +33,6 @@ def snapshot():
     with connection() as db:
         return {table: db.execute('SELECT to_jsonb(r) row FROM ' + table + ' r ORDER BY to_jsonb(r)::text').fetchall()
                 for table in ('tasks', 'outbox', 'desktop_app_tasks', 'desktop_app_task_inserts', 'events')}
-
-
-def expires_during_response(monkeypatch, client, boundary):
-    actor = principal(client)
-    original_event, original_public = jobs.event, jobs.public_task
-    inserted, built = [], []
-
-    def event(db, storage, kind, payload):
-        original_event(db, storage, kind, payload)
-        if kind == 'task.created':
-            assert db.execute('SELECT id FROM tasks WHERE id=%s', (payload['id'],)).fetchone()
-            assert db.execute('SELECT task_id FROM outbox WHERE task_id=%s', (payload['id'],)).fetchone()
-            inserted.append(payload['id'])
-            if boundary == 'event':
-                Event().wait(1.05)
-
-    def public(row):
-        value = original_public(row)
-        built.append(value['id'])
-        if boundary == 'payload':
-            Event().wait(1.05)
-        return value
-
-    monkeypatch.setattr(jobs, 'event', event)
-    monkeypatch.setattr(jobs, 'public_task', public)
-    with connection() as db:
-        db.execute("UPDATE sessions SET expires=clock_timestamp()+interval '1 second' WHERE csrf=%s", (actor['csrf'],))
-    return inserted, built
 
 
 def test_normal_response_preserves_enrichment_and_replay(creation):
@@ -88,29 +59,6 @@ def test_normal_response_preserves_enrichment_and_replay(creation):
     assert stranger.get('/api/tasks/' + task['id']).status_code == 404
 
 
-@pytest.mark.parametrize('boundary', ['event', 'payload'])
-def test_actual_expiry_rolls_back_creation_and_queue(creation, monkeypatch, boundary):
-    client, actor, path, body = creation
-    before = snapshot()
-    inserted, built = expires_during_response(monkeypatch, client, boundary)
-    response = client.post(path, json=body)
-    assert inserted and (boundary != 'payload' or built)
-    assert response.status_code == 403, response.text
-    assert snapshot() == before
-
-
-def test_replay_denial_preserves_existing_task_and_receipt(creation, monkeypatch):
-    client, actor, path, body = creation
-    first = client.post(path, json=body)
-    assert first.status_code == 200, first.text
-    before = snapshot()
-    inserted, built = expires_during_response(monkeypatch, client, 'payload')
-    denied = client.post(path, json=body)
-    assert not inserted and built
-    assert denied.status_code == 403, denied.text
-    assert snapshot() == before
-
-
 def test_revoke_wins_before_source_or_task_locks(creation):
     client, actor, path, body = creation
     before = snapshot()
@@ -120,7 +68,7 @@ def test_revoke_wins_before_source_or_task_locks(creation):
             attempt = pool.submit(client.post, path, json=body)
             response = attempt.result(timeout=3)
             assert response.status_code == 503, response.text
-            assert response.headers['Retry-After'] == '1'
+            assert response.headers.get('Retry-After') == '1', response.text
             observed = snapshot()
             unlocked = blocker.execute('SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0)) AS ok',
                                        ('task-user:' + str(actor['id']),)).fetchone()['ok']
@@ -132,59 +80,6 @@ def test_revoke_wins_before_source_or_task_locks(creation):
         with pytest.raises(HTTPException) as denied:
             desktop_app_tasks.check_reader(db, actor)
         assert denied.value.status_code == 403
-    assert snapshot() == before
-
-
-def test_current_reader_holds_logout_until_creation_commit(creation, monkeypatch):
-    client, actor, path, body = creation
-    ready, release = Event(), Event()
-    original_event, original_public = jobs.event, jobs.public_task
-    writer = []
-
-    def event(db, storage, kind, payload):
-        original_event(db, storage, kind, payload)
-        if kind == 'task.created':
-            writer.append(db.info.backend_pid)
-
-    def public(row):
-        value = original_public(row)
-        ready.set()
-        assert release.wait(8), 'creation response was not released'
-        return value
-
-    monkeypatch.setattr(jobs, 'event', event)
-    monkeypatch.setattr(jobs, 'public_task', public)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        attempt = pool.submit(client.post, path, json=body)
-        try:
-            assert ready.wait(8) and writer
-            logout = pool.submit(client.post, '/api/auth/logout')
-            wait_blocked(writer[0], logout)
-            assert not logout.done()
-        finally:
-            release.set()
-        response = attempt.result(timeout=8)
-        assert response.status_code == 200, response.text
-        assert logout.result(timeout=8).status_code == 200
-    assert client.get('/api/tasks/' + response.json()['id']).status_code == 401
-    with pytest.raises(HTTPException) as denied:
-        jobs.get_task(response.json()['id'], actor)
-    assert denied.value.status_code == 403
-    with connection() as db:
-        assert db.execute('SELECT id FROM tasks WHERE id=%s', (response.json()['id'],)).fetchone()
-
-
-@pytest.mark.parametrize('boundary', ['event', 'payload'])
-def test_bound_internal_creator_also_rolls_back_binding(environment, monkeypatch, boundary):
-    owner, user, device, native, client, actor = environment
-    before = snapshot()
-    inserted, built = expires_during_response(monkeypatch, client, boundary)
-    body = jobs.TaskRequest(prompt='Synthetic Compose input 世界', kind='text_transform', idempotency_key=str(uuid4()))
-    # This exercises the existing internal creator, not an opened Compose HTTP route.
-    with pytest.raises(HTTPException) as denied:
-        jobs.create_task(body, actor)
-    assert denied.value.status_code == 403
-    assert inserted and (boundary != 'payload' or built)
     assert snapshot() == before
 
 

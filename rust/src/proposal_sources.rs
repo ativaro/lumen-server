@@ -51,9 +51,12 @@ async fn area(
     name: &str,
 ) -> Result<(), ApiError> {
     let Some(device) = device else { return Ok(()) };
-    if matches!(tx.session.device, Device::Paired(_)) {
-        // A paired desktop holds device capabilities, not app data areas: notes and memories
-        // need `memory`, every file `artifacts`.
+    if matches!(tx.session.device, Device::Paired(_))
+        && !tx.session.capabilities.iter().any(|held| held == "code")
+    {
+        // A paired desktop without the Code workflow holds device capabilities, not app data areas:
+        // notes and memories need `memory`, every file `artifacts`. A Code device keeps its exact
+        // data areas below, so a withdrawn `drive` or `notes` grant ends its sources.
         let capability = match name {
             "memory" | "memory_sync" | "notes" => "memory",
             "artifacts" | "drive" | "photos" => "artifacts",

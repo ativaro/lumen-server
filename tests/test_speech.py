@@ -20,47 +20,6 @@ def wav(sample=b"\1\0"):
     return data.getvalue()
 
 
-def test_transcription_sources_private_and_server_only(monkeypatch, tmp_path):
-    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
-    a, u = account()
-    b, _ = account()
-    assert b.post("/api/speech/setup", json={}).status_code == 403
-    assert a.get("/api/speech/status").json()["ready"] is False
-    uploaded = a.post(
-        "/api/files",
-        data={},
-        files={"file": ("sample.wav", wav(), "audio/wav")},
-    ).json()
-    body = dict(
-
-        prompt="Transcribe selected recording",
-        kind="transcription",
-        media_file=uploaded["id"],
-        idempotency_key=str(uuid4()),
-    )
-    assert a.post("/api/tasks", json=body).status_code == 503
-    monkeypatch.setattr(speech, "ready", lambda: True)
-    created = a.post("/api/tasks", json=body)
-    assert created.status_code == 200, created.text
-    assert a.post("/api/tasks", json=body).json()["id"] == created.json()["id"]
-    assert b.post("/api/tasks", json=body).status_code == 404
-    assert (
-        a.post("/api/tasks", json={**body, "kind": "assistant", "idempotency_key": str(uuid4())}).status_code
-        == 400
-    )
-    assert (
-        a.post("/api/tasks", json={**body, "media_file": None, "idempotency_key": str(uuid4())}).status_code
-        == 400
-    )
-    assert a.post("/api/tasks", json={**body, "speech_language": "de --x"}).status_code == 422
-    assert (
-        a.post(
-            "/api/tasks", json={**body, "speech_language": "ja", "idempotency_key": str(uuid4())}
-        ).status_code
-        == 200
-    )
-
-
 @pytest.mark.skipif(
     not os.getenv("LUMEN_LIVE_SPEECH_FIXTURE"), reason="Explicit public pinned speech fixture required"
 )

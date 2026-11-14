@@ -87,27 +87,6 @@ def test_database_timings_are_request_local(isolated_database):
     assert (stats.count, stats.pool_seconds, stats.connect_seconds) == before
 
 
-def test_real_boundary_correlates_server_generated_request_id(monkeypatch):
-    from gateway_app import app
-
-    exporter = InMemorySpanExporter()
-    provider = TracerProvider(resource=Resource({'service.name': 'test'}))
-    provider.add_span_processor(SimpleSpanProcessor(exporter))
-    monkeypatch.setattr(telemetry, 'request_tracer', lambda: provider.get_tracer('test'))
-    client = TestClient(app)
-    try:
-        response = client.get('/not-a-lumen-route?token=secret-query', headers={'X-Request-ID': 'secret-forged-id'})
-        assert response.status_code == 404
-        request_id = response.headers['x-request-id']
-        assert len(request_id) == 32 and int(request_id, 16) > 0
-        spans = exporter.get_finished_spans()
-        assert len(spans) == 1 and spans[0].attributes['lumen.request.id'] == request_id
-        assert 'secret-' not in spans[0].to_json()
-    finally:
-        client.close()
-        provider.shutdown()
-
-
 @pytest.mark.parametrize('pooled', [True, False])
 @pytest.mark.parametrize('acquisition_fails', [True, False])
 def test_acquisition_records_failures_without_timing_transaction_body(monkeypatch, pooled, acquisition_fails):

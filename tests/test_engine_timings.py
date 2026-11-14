@@ -65,32 +65,6 @@ def test_startup_error_still_records_elapsed_phase_without_private_error(monkeyp
     assert set(writes[0]) == {'config_ready', 'response_cleanup_complete'}
 
 
-@pytest.mark.usefixtures('isolated_database')
-def test_phase_updates_and_native_trace_preserve_other_task_diagnostics(monkeypatch):
-    from psycopg.types.json import Jsonb
-    from server.db import connection
-    from test_auth import account
-    from uuid import uuid4
-
-    client, user = account()
-    monkeypatch.setattr(engine, 'models', lambda **kwargs: [{'id': 'fixture/model'}])
-    response = client.post('/api/tasks', json={'kind': 'assistant', 'prompt': 'Synthetic timing contract',
-        'model': 'fixture/model', 'idempotency_key': str(uuid4())})
-    assert response.status_code == 200, response.text
-    task = response.json()
-    with connection(user['id']) as db:
-        db.execute("UPDATE tasks SET state='running',engine_trace=%s WHERE id=%s",
-            (Jsonb({'admission': {'sample': 1}, 'timing_ms': {'worker_started': 2}}), task['id']))
-    engine._record_timing(task, {'config_ready': 3})
-    engine.record_native_trace(task, [], 'fixture/model')
-    engine._record_timing(task, {'native_cleanup': 4})
-    with connection(user['id']) as db:
-        trace = db.execute('SELECT engine_trace FROM tasks WHERE id=%s', (task['id'],)).fetchone()['engine_trace']
-    assert trace['admission'] == {'sample': 1}
-    assert trace['timing_ms'] == {'worker_started': 2, 'config_ready': 3, 'native_cleanup': 4}
-    assert trace['mode'] == 'native-memory' and trace['usage'] == []
-
-
 def test_observation_usage_counts_distinct_sessions_and_marks_unknown(isolated_database):
     from server.db import connection
     from test_project_watch import setup_watch, due

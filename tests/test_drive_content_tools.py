@@ -175,6 +175,9 @@ def test_private_drive_read_cannot_expand_the_conversation_audience():
     file = stored(user)
     task = task_for(user)
     task["data_owner"] = shared
+    with connection() as db:
+        # The native tool judges the stored task: the conversation really lives in the shared destination.
+        db.execute("UPDATE tasks SET data_owner=%s WHERE id=%s", (shared, task["id"]))
     with pytest.raises(HTTPException) as error:
         document_invoke(task, "lumen_files_read", {"id": str(file["id"])}, uuid4())
     assert error.value.status_code == 403
