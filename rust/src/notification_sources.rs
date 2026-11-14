@@ -234,7 +234,8 @@ pub(crate) async fn project_sources(
     let mut prepared_ids = identities.clone();
     prepared_ids.extend(previous.values().flatten().copied());
     let prepared = preparations(tx, &prepared_ids).await?;
-    let mut valid: HashMap<Uuid, bool> = HashMap::new();
+    // The check depends only on the routine and the captured view; runs of an unchanged view share it.
+    let mut valid: HashMap<String, bool> = HashMap::new();
     for row in rows {
         if row["proactive"] != true {
             continue;
@@ -254,7 +255,13 @@ pub(crate) async fn project_sources(
         let routine = task
             .and_then(|t| id(&t["routine_id"]))
             .and_then(|id| routines.get(&id));
-        let is_valid = if let Some(previous) = valid.get(&task_id) {
+        let key = format!(
+            "{}:{}:{}",
+            routine.map(|r| r["id"].to_string()).unwrap_or_default(),
+            routine.map(|r| r["revision"].to_string()).unwrap_or_default(),
+            task.map(|t| t["watch_snapshot"].to_string()).unwrap_or_default()
+        );
+        let is_valid = if let Some(previous) = valid.get(&key) {
             *previous
         } else {
             let check = if let (Some(task), Some(routine)) = (task, routine) {
@@ -274,7 +281,7 @@ pub(crate) async fn project_sources(
                 Err(error) if error.0.is_client_error() => false,
                 Err(error) => return Err(error),
             };
-            valid.insert(task_id, passed);
+            valid.insert(key, passed);
             passed
         };
         if is_valid {

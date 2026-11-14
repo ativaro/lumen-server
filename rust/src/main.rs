@@ -154,7 +154,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     // r24: the native owner brings the schema and the runtime capability up to date itself.
     lumen_backend::migrate::run(&url).await?;
     lumen_backend::migrate::runtime_files()?;
-    let database = Database::connect(&url, &origin)
+    let database = Database::connect_server(&url, &origin)
         .await
         .map_err(|_| "Database initialization failed")?;
     let router = api::router(database.clone());
