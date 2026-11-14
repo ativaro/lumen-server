@@ -107,6 +107,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     {
         std::process::exit(lumen_backend::coderun::ssh_command(command.clone()).await);
     }
+    if arguments == ["code-runtime"] {
+        return lumen_backend::coderun::serve().await;
+    }
     if arguments == ["tool"] {
         return lumen_backend::tool::run().await.map_err(Into::into);
     }

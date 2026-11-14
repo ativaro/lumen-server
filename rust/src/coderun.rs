@@ -6,6 +6,7 @@ pub(crate) mod evidence;
 pub(crate) mod git;
 pub(crate) mod projects;
 pub(crate) mod repository;
+pub(crate) mod service;
 pub(crate) mod shell;
 pub(crate) mod ssh;
 pub(crate) mod stdio;
@@ -109,4 +110,9 @@ pub async fn ssh_command(command: String) -> i32 {
 /// `lumen-code-shell -c <command>`: the shell of the sandboxed engine.
 pub async fn shell(args: &[String]) -> i32 {
     shell::run(args).await
+}
+
+/// `lumen-backend code-runtime`: the project runtime service.
+pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
+    service::serve().await
 }
