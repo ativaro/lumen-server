@@ -309,7 +309,7 @@ def test_slow_engine_metadata_never_blocks_project_operations(runtime):
 
 def test_managed_targets_and_browser_sessions_over_http(runtime):
     assert runtime.get("/ssh-targets").json() == {"items": []}
-    host = subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(runtime.root / "host")], check=True)
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(runtime.root / "host")], check=True)
     key = (runtime.root / "host.pub").read_text()
     owner = str(uuid4())
     created = runtime.post("/ssh-targets", json=dict(title="Testrechner", owner=owner, hostname="127.0.0.1", port=22,
@@ -472,21 +472,81 @@ def test_jobs_run_on_the_selected_target_and_return_verified_results(ssh_runtime
     assert refused.status_code == 409
 
 
-def test_a_withdrawn_target_ends_its_jobs_and_never_runs_locally(ssh_runtime, tmp_path):
+@pytest.mark.parametrize("configuration", ["{}", '{"builder":{}}'])
+def test_a_withdrawn_target_ends_its_jobs_and_never_runs_locally(ssh_runtime, tmp_path, configuration):
     client = ssh_runtime
     base = f"/projects/{client.owner}/{uuid4()}"
     assert client.post(base + "/create").status_code == 200
     assert client.post(base + "/execution", json={"target": "builder"}).json()["available"] is True
-    slow = client.post(base + "/jobs", json={"command": "sleep 30"}).json()["id"]
-    (tmp_path / "targets.json").write_text("{}")
+    slow = client.post(base + "/jobs", json={"command": "printf partial > output; printf started; sleep 60; printf BAD > output"}).json()["id"]
     deadline = time.monotonic() + 15
-    while client.get(base + "/status").json()["execution"]["available"]:
+    while "started" not in client.get(f"{base}/jobs/{slow}").json()["output"]:
+        assert time.monotonic() < deadline
+        time.sleep(0.1)
+    (tmp_path / "targets.json").write_text(configuration)
+    deadline = time.monotonic() + 15
+    while client.get(base + "/status").json().get("execution", {}).get("available"):
         assert time.monotonic() < deadline
         time.sleep(0.1)
     gone = client.post(base + "/jobs", json={"command": "true"})
     assert (gone.status_code, gone.json()["detail"]) == (409, "Das gewählte Ausführungsziel ist nicht mehr freigegeben.")
     assert not list((tmp_path / "remote").glob("*/working/never"))
-    assert slow
+    # The ended job still returns what it wrote before.
+    assert client.get(f"{base}/jobs/{slow}").status_code == 409
+    deadline = time.monotonic() + 5
+    while client.get(base + "/file", params={"path": "output"}).status_code != 200:
+        assert time.monotonic() < deadline, "partial result was not returned"
+        time.sleep(0.1)
+    assert client.get(base + "/file", params={"path": "output"}).content == b"partial"
+
+
+def test_readiness_check_reports_only_the_target_and_refuses_what_is_not_safe(ssh_runtime, tmp_path):
+    client = ssh_runtime
+    base = f"/projects/{client.owner}/{uuid4()}"
+    assert client.post(base + "/create").status_code == 200
+    ready = client.post(base + "/execution-check", json={"target": "builder"}).json()
+    assert ready["ready"] is True and all(ready["checks"].values()) and ready["free_bytes"] > 0
+    assert "python3" in ready["tools"] and "PRIVATE KEY" not in json.dumps(ready)
+    assert list((tmp_path / "remote").iterdir()) == []
+    # A build folder other users can read is reported, not used.
+    (tmp_path / "remote").chmod(0o755)
+    shared = client.post(base + "/execution-check", json={"target": "builder"}).json()
+    assert shared["ready"] is False and shared["checks"]["private"] is False
+    (tmp_path / "remote").chmod(0o700)
+    # Another owner's project never reaches the target; an unknown host key is refused.
+    foreign = f"/projects/{uuid4()}/{uuid4()}"
+    assert client.post(foreign + "/create").status_code == 200
+    assert client.post(foreign + "/execution-check", json={"target": "builder"}).status_code == 500
+    assert client.get(foreign + "/execution").json()["items"] == []
+    (tmp_path / "known_hosts").write_text("")
+    assert client.post(base + "/execution-check", json={"target": "builder"}).status_code == 500
+
+
+def test_plan_mode_engine_cannot_run_commands_on_the_target(ssh_target, monkeypatch, tmp_path):
+    from code_runtime_native import runtime as native
+    monkeypatch.setenv("LUMEN_CODE_RUNTIME_TOKEN", TOKEN)
+    base = f"/projects/{ssh_target.root.parent.name}/{uuid4()}"
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    with native(tmp_path, port=port, engine=False) as service:
+        client = service.client
+        assert client.post(base + "/create").status_code == 200
+        assert client.post(base + "/execution", json={"target": "builder"}).json()["available"] is True
+        assert client.post(base + "/open", json={"configuration": {}, "mode": "plan"}).status_code == 200
+        session = client.post(base + "/engine/session", json={}).json()["id"]
+        env = client.post(f"{base}/engine/session/{session}/message", json={"parts": []}).json()["env"]
+        # A planning engine gets no way to the target at all, even with a target selected.
+        assert env["LUMEN_CODE_MODE"] == "plan" and env["LUMEN_CODE_WORKLOAD_URL"] is None
+        assert env["LUMEN_CODE_WORKLOAD_TOKEN"] is None
+        assert client.post(base + "/open", json={"configuration": {}, "mode": "build"}).status_code == 200
+        building = client.post(base + "/engine/session", json={}).json()["id"]
+        env = client.post(f"{base}/engine/session/{building}/message", json={"parts": []}).json()["env"]
+        assert env["LUMEN_CODE_MODE"] == "build" and env["LUMEN_CODE_WORKLOAD_URL"].startswith("http://127.0.0.1:")
+        # The broker itself checks its token.
+        assert httpx.get(env["LUMEN_CODE_WORKLOAD_URL"] + "/jobs").status_code in (401, 403)
+    assert not list((tmp_path / "remote").glob("*/working/BAD"))
+    assert not (tmp_path / base.split("/")[2] / base.split("/")[3] / "working" / "BAD").exists()
 
 
 def test_managed_target_is_checked_released_used_and_removed(ssh_target, monkeypatch, tmp_path):
@@ -535,7 +595,7 @@ def test_managed_target_is_checked_released_used_and_removed(ssh_target, monkeyp
         current = client.get("/ssh-targets").json()["items"][0]["revision"]
         assert client.request("DELETE", target, json={"revision": current}).json() == {"removed": True}
         deadline = time.monotonic() + 15
-        while client.get(base + "/status").json()["execution"]["available"]:
+        while client.get(base + "/status").json().get("execution", {}).get("available"):
             assert time.monotonic() < deadline
             time.sleep(0.1)
         assert client.post(base + "/jobs", json={"command": "true"}).status_code == 409

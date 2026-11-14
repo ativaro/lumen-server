@@ -43,7 +43,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(SESSIONS.get(identity) or {"id": identity, "time": {"updated": time.time()}})
         if path.endswith("/message") and self.command == "POST":
             return self.reply({"echo": json.loads(body), "config": json.loads(os.environ["OPENCODE_CONFIG_CONTENT"]),
-                               "env": {k: os.environ.get(k) for k in ("SHELL", "LUMEN_CODE_MODE", "HOME", "LUMEN_CODE_WORKLOAD_URL", "PORT", "LUMEN_CODE_RUNTIME_TOKEN")},
+                               "env": {k: os.environ.get(k) for k in ("SHELL", "LUMEN_CODE_MODE", "HOME", "LUMEN_CODE_WORKLOAD_URL", "LUMEN_CODE_WORKLOAD_TOKEN", "PORT", "LUMEN_CODE_RUNTIME_TOKEN")},
                                "argv": sys.argv[1:], "path": self.path})
         if path in ("/permission", "/question") and self.command == "GET":
             return self.reply([{"id": "perm1", "sessionID": "ses_fake1"}])
