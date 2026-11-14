@@ -27,8 +27,9 @@ def test_task_bound_public_tools_refuse_before_any_request(isolated_database, na
     client, user = account()
     task = running(client, user)
     call = uuid4()
-    result = assistant_tools.execute(task, name, arguments, call, lambda: None)
-    assert result == {"error": detail}
+    # The model reads the refused call as its result.
+    reply = assistant_tools._dispatch(task, "execute", name=name, arguments=arguments, call=str(call))
+    assert set(reply) == {"refused", "result"} and reply["result"] == {"error": detail}
     with connection() as db:
         receipt = db.execute("SELECT state,error FROM assistant_tool_calls WHERE id=%s", (call,)).fetchone()
     assert receipt == dict(state="failed", error=detail)
