@@ -274,7 +274,7 @@ def test_parallel_ticket_requests_leave_one_pending_proof():
     assert sorted(web().post(EXCHANGE, json=body).status_code for body in bodies) == [200, 410]
 
 
-def test_secure_cookie_default_and_private_proof_storage(rust_server):
+def test_secure_cookie_default_and_private_proof_storage(rust_server, monkeypatch):
     from psycopg.errors import InsufficientPrivilege
     owner, user, device, native = paired()
     body = ticket(native, user, device)
@@ -285,6 +285,7 @@ def test_secure_cookie_default_and_private_proof_storage(rust_server):
         with connection(user['id']) as db:
             db.execute('SELECT * FROM desktop_app_logins')
     # The native owner reads the cookie policy at start.
+    monkeypatch.delenv('LUMEN_COOKIE_SECURE', raising=False)
     rust_server.rust_env.pop('LUMEN_COOKIE_SECURE', None)
     rust_server.rust_restart()
     response = web().post(EXCHANGE, json=body)

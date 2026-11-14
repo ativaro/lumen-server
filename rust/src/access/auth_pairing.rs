@@ -64,6 +64,61 @@ fn capabilities(
         .map(Some)
 }
 
+/// A direct pairing by the signed-in browser account: the desktop credential pair is returned
+/// once; only its hashes are stored.
+pub(crate) async fn pair(
+    State(db): State<Database>,
+    request: Request,
+) -> Result<Response, ApiError> {
+    let headers = request.headers().clone();
+    let mut tx = db
+        .begin(&headers, &Method::POST, super::Scope::Profile)
+        .await?;
+    match tx.session.device {
+        super::Device::Browser => {}
+        super::Device::Mobile(_) => {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Dieser Bereich ist für dieses mobile Gerät nicht freigegeben.",
+            ));
+        }
+        _ => {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Dieser Zugriff ist für die Lumen-App-Sitzung nicht freigegeben.",
+            ));
+        }
+    }
+    let body = object(request, false).await?;
+    let name = text(&body, "name", 1, 90, None)?;
+    let rights = capabilities(&body, false)?.unwrap_or_else(|| {
+        CAPABILITIES
+            .iter()
+            .map(|value| (*value).to_owned())
+            .collect()
+    });
+    if body
+        .get("protocol")
+        .is_some_and(|value| value.as_i64() != Some(1))
+        || body
+            .keys()
+            .any(|key| !matches!(key.as_str(), "name" | "capabilities" | "protocol"))
+    {
+        return Err(invalid());
+    }
+    let owner = tx.session.id;
+    // Device rows are server-owned; the authenticated session stays held in this transaction.
+    sqlx::query("RESET ROLE").execute(tx.connection()).await?;
+    let (device, token, backup) =
+        issue_device(tx.connection(), owner, &name, &rights, None, None).await?;
+    tx.commit().await?;
+    Ok(reply(
+        StatusCode::OK,
+        json!({"id":device,"token":token,"backup_token":backup}),
+        None,
+    ))
+}
+
 pub(crate) async fn start(
     State(db): State<Database>,
     request: Request,

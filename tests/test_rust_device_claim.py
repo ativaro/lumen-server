@@ -1,3 +1,4 @@
+import os
 """A paired executor receives only the selected, still-authorized source context."""
 
 from concurrent.futures import ThreadPoolExecutor
@@ -176,6 +177,9 @@ def test_native_claim_releases_device_lock_during_file_read(ready, monkeypatch, 
     monkeypatch.setenv("LUMEN_READER_PYTHON", str(Path(sys.prefix) / "bin/python"))
     monkeypatch.setenv("LUMEN_READER_WORKER", str(barrier))
     native = request.getfixturevalue("rust_server")
+    # Pairing already started the native owner; it reads its document reader at start.
+    native.rust_env.update(LUMEN_READER_PYTHON=os.environ["LUMEN_READER_PYTHON"], LUMEN_READER_WORKER=str(barrier))
+    native.rust_restart()
     with ThreadPoolExecutor(max_workers=1) as pool:
         pending = pool.submit(
             native.post,

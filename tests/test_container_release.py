@@ -410,10 +410,8 @@ def test_native_routes_reach_gateway(tmp_path, group):
                                         ('POST','/api/media/processing'),('GET','/api/media/sources/a/b')]:
                         assert client.request(method,path).text=='python',(method,path)
                 # audio: end.
-                if group=='devices':  # devices: pairing stays on Python; device operations are devices2.
-                    for method,path in [('POST','/api/devices')]:
-                        path=re.sub(r'\{[^}]+\}',str(uuid4()),path)
-                        assert client.request(method,path).text=='python',(method,path)
+                if group=='devices':  # devices: direct pairing is native too.
+                    assert client.request('POST','/api/devices').text=='native'
                 if group=='devices2':  # devices2: neighbouring paths and methods stay outside the native blocks.
                     for method,path in [('GET','/api/devices/{id}/launch'),('POST','/api/devices/{id}/managers'),
                                         ('GET','/bridge/artifacts/{id}/x'),('PATCH','/api/device-schedules/{id}')]:

@@ -104,7 +104,7 @@ NATIVE_DEVICES = {
     "PUT": r"/api/devices/[^/]+/(permissions|data-access)|/api/device-groups/[^/]+",
     "DELETE": r"/api/devices/[^/]+|/api/device-groups/[^/]+",
     # Desktop app sessions (/api/auth/desktop/exchange, /bridge/apps/session-*) belong to auth.
-    "POST": r"/api/devices/[^/]+/backup-disposition|/bridge/(sync-complete|ack|backup-complete|inventory|system-access|disconnect)",
+    "POST": r"/api/devices|/api/devices/[^/]+/backup-disposition|/bridge/(sync-complete|ack|backup-complete|inventory|system-access|disconnect)",
 }
 # code-content: the gateway's @native_code_content paths and the retired residuals the gateway already routes.
 NATIVE_CODE_CONTENT = ("/api/code-library/content/catalog", "/api/code-library/content/preview")

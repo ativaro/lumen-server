@@ -2498,7 +2498,9 @@ pub fn router(database: Database) -> Router {
         // devices: owner registry and paired-device self-service.
         .route(
             "/api/devices",
-            get(crate::devices_registry::list).head(not_allowed),
+            get(crate::devices_registry::list)
+                .post(crate::access::auth_pairing::pair)
+                .head(not_allowed),
         )
         .route(
             "/api/devices/{identity}/permissions",
