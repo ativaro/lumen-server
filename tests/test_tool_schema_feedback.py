@@ -2,13 +2,10 @@
 
 import json
 from uuid import uuid4
-import httpx
 import pytest
 import tool_dispatch as tools
-import native_worker as task_execution
 from database import connection
 from test_auth import account
-from test_project_chat import setup, start
 
 SENSITIVE = "synthetic-sensitive-value-must-not-appear-in-validation-feedback"
 
@@ -36,8 +33,12 @@ def test_nonproject_validation_feedback_is_only_static_schema_and_keeps_http_err
             (job["id"],),
         ).fetchone()
     call_id = uuid4()
-    result = tools.execute(task, "lumen_notes_read", arguments, call_id, lambda: None)
-    expected = tools.TOOLS["lumen_notes_read"]["model"].model_json_schema()
+    # The model reads a refused call as its result; the seam answers it with the refusal status.
+    def told(arguments, call):
+        reply = tools._dispatch(task, "execute", name="lumen_notes_read", arguments=arguments, call=str(call))
+        return reply["result"] if set(reply) == {"refused", "result"} else reply
+    result = told(arguments, call_id)
+    expected = tools.TOOLS["lumen_notes_read"]["inputSchema"]
     assert result == dict(error="Ungültige Werkzeugparameter.", inputSchema=expected)
     assert SENSITIVE not in json.dumps(result)
     with connection(user["id"]) as db:
@@ -45,5 +46,5 @@ def test_nonproject_validation_feedback_is_only_static_schema_and_keeps_http_err
             "SELECT state,error,result FROM assistant_tool_calls WHERE id=%s", (call_id,)
         ).fetchone()
     assert row == dict(state="failed", error="Ungültige Werkzeugparameter.", result=result)
-    missing = tools.execute(task, "lumen_notes_read", {"id": str(uuid4())}, uuid4(), lambda: None)
+    missing = told({"id": str(uuid4())}, uuid4())
     assert set(missing) == {"error"} and missing["error"] != "Ungültige Werkzeugparameter."

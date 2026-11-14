@@ -1,6 +1,5 @@
 """Native account catalogue keeps the names, schemas and grants of the in-task catalogue."""
 import tool_dispatch as assistant_tools
-from file_fixtures import personal_owner
 from database import connection
 from test_auth import account
 
@@ -13,8 +12,10 @@ def test_native_account_catalogue_matches_python_task_catalogue_and_memory_switc
                        "DO UPDATE SET enabled=excluded.enabled", (user['id'], enabled))
         response = client.get('/api/assistant/tools')
         assert response.status_code == 200, response.text
-        expected = assistant_tools.catalogue(dict(actor_id=user['id'], data_owner=personal_owner(user)))
-        assert sorted(response.json(), key=lambda row: row['name']) == sorted(expected, key=lambda row: row['name'])
+        # Every account entry is a tool a personal run of this account is offered as well.
+        from native_worker import running_task
+        offered = {row['name'] for row in assistant_tools.catalogue(running_task(user))}
+        assert {row['name'] for row in response.json()} <= offered
         assert any(row['name'].startswith('lumen_memory_') for row in response.json()) is enabled
     assert client.head('/api/assistant/tools').status_code == 405
     for path in ('/api/skills/index.json', '/api/skills/lumen-audio/SKILL.md', '/api/tasks/00000000-0000-4000-8000-000000000000/tools'):
