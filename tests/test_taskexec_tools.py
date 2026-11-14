@@ -373,3 +373,24 @@ def test_a_project_conversation_stays_inside_its_project(monkeypatch, isolated_d
     assert [source["id"] for source in seen["own"]["sources"]] == [note["id"]]
     assert seen["other"]["isError"] and seen["outside"]["isError"]
     assert "SECRET OUTSIDE" not in json.dumps(seen, default=sorted)
+
+
+def test_a_project_reader_can_use_a_shared_note_in_a_personal_run(monkeypatch, isolated_database, rust_server):
+    # Reading only: row locks need the write policy, so the source check must not lock a reader's notes.
+    from test_account_assistant_context import legacy_content
+    client, user = account()
+    _, owner = account()
+    _, shared = legacy_content(owner, user)
+    seen = {}
+
+    def respond(task, context, check, progress):
+        seen["read"] = value(call(task["_native"], "lumen_notes_read", {"id": str(shared)}, 2))
+        seen["after"] = call(task["_native"], "lumen_wait", {"seconds": 0}, 3)
+        check()
+        return "Synthetic answer"
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    identity = submit(client, tools=True)
+    _, task = run(identity)
+    assert task["state"] == "completed", task["error"]
+    assert seen["read"]["body"] == "Bounded source text" and not seen["after"].get("isError")

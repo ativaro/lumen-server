@@ -5,6 +5,7 @@ connection opened with a user id runs under the same non-owner RLS role the back
 """
 from contextlib import contextmanager
 import hashlib
+from functools import lru_cache
 import os
 import subprocess
 from typing import NamedTuple
@@ -24,14 +25,31 @@ class DataOwner(NamedTuple):
         return str(self.user_id) + ('' if self.project_id is None else '/' + str(self.project_id))
 
 
-def register_owner(db, *, required=True):
-    info = CompositeInfo.fetch(db, 'public.lumen_data_owner')
+@lru_cache(maxsize=16)
+def _owner_type(name, oid, array_oid, regtype, fields, types):
+    return CompositeInfo(name, oid, array_oid, regtype=regtype, field_names=fields, field_types=types)
+
+
+def _make_owner(values, info):
+    return DataOwner(*values)
+
+
+def _owner_values(value, info):
+    return value
+
+
+def register_owner(db, *, required=True, type_name='public.lumen_data_owner'):
+    """Load the ownership composite as DataOwner; adapters are reused across connections."""
+    info = CompositeInfo.fetch(db, type_name)
     if info is None:
         if required:
             raise ValueError('Ownership database type is not installed.')
         return None
-    register_composite(info, context=db, factory=DataOwner,
-                       make_object=lambda values, _: DataOwner(*values), make_sequence=lambda value, _: value)
+    uuid_oid = db.adapters.types['uuid'].oid
+    if tuple(info.field_names) != ('user_id', 'project_id') or tuple(info.field_types) != (uuid_oid, uuid_oid):
+        raise ValueError('Unexpected ownership database type.')
+    info = _owner_type(info.name, info.oid, info.array_oid, info.regtype, tuple(info.field_names), tuple(info.field_types))
+    register_composite(info, context=db, factory=DataOwner, make_object=_make_owner, make_sequence=_owner_values)
     return info
 
 
