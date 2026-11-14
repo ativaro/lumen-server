@@ -232,24 +232,26 @@ pub(crate) async fn resources(
     if ids.is_empty() {
         return Ok(());
     }
+    // No row locks: under row security FOR SHARE needs the write policy, so a reader's shared rows
+    // would vanish and every answer naming them would be refused. Visibility and audience are the check.
     let query = match kind {
         "file" => {
-            "SELECT id,data_owner::text AS owner,purpose FROM files WHERE id=ANY($1) AND NOT trashed FOR SHARE"
+            "SELECT id,data_owner::text AS owner,purpose FROM files WHERE id=ANY($1) AND NOT trashed"
         }
         "drive_file" => {
-            "SELECT id,data_owner::text AS owner,purpose FROM files WHERE id=ANY($1) AND purpose='user' AND current AND NOT trashed FOR SHARE"
+            "SELECT id,data_owner::text AS owner,purpose FROM files WHERE id=ANY($1) AND purpose='user' AND current AND NOT trashed"
         }
         "task" | "media_result" => {
-            "SELECT id,data_owner::text AS owner,'' AS purpose FROM tasks WHERE id=ANY($1) AND NOT dismissed FOR SHARE"
+            "SELECT id,data_owner::text AS owner,'' AS purpose FROM tasks WHERE id=ANY($1) AND NOT dismissed"
         }
         "routine" => {
-            "SELECT id,data_owner::text AS owner,'' AS purpose FROM routines WHERE id=ANY($1) FOR SHARE"
+            "SELECT id,data_owner::text AS owner,'' AS purpose FROM routines WHERE id=ANY($1)"
         }
         "household" => {
-            "SELECT id,data_owner::text AS owner,'' AS purpose FROM household WHERE id=ANY($1) FOR SHARE"
+            "SELECT id,data_owner::text AS owner,'' AS purpose FROM household WHERE id=ANY($1)"
         }
         "folder" => {
-            "SELECT id,data_owner::text AS owner,'' AS purpose FROM file_folders WHERE id=ANY($1) FOR SHARE"
+            "SELECT id,data_owner::text AS owner,'' AS purpose FROM file_folders WHERE id=ANY($1)"
         }
         _ => return Err(invalid()),
     };
