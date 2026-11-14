@@ -116,3 +116,8 @@ pub async fn shell(args: &[String]) -> i32 {
 pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     service::serve().await
 }
+
+/// `lumen-backend code-runtime --health`: the container probe asks the running service with its own token.
+pub async fn health() -> Result<(), Box<dyn std::error::Error>> {
+    service::health().await
+}

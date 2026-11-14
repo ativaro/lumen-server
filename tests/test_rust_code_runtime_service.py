@@ -60,6 +60,11 @@ def folder(runtime, base):
 
 def test_capability_health_and_unknown_paths(runtime):
     assert runtime.get("/health").json() == {"ready": True, "isolated_projects": True}
+    # The container probe asks the running service with the runtime's own token.
+    probe = dict(PATH=os.environ["PATH"], LUMEN_CODE_RUNTIME_TOKEN=TOKEN, LUMEN_CODE_RUNTIME_PORT=str(runtime.base_url.port))
+    health = [os.environ["LUMEN_RUST_TOOL_BINARY"], "code-runtime", "--health"]
+    assert subprocess.run(health, env=probe, capture_output=True).returncode == 0
+    assert subprocess.run(health, env=probe | {"LUMEN_CODE_RUNTIME_TOKEN": "x" * 48}, capture_output=True).returncode != 0
     assert httpx.get(str(runtime.base_url) + "/health").status_code == 403
     denied = httpx.get(str(runtime.base_url) + "/health", headers={"Authorization": "Bearer wrong"})
     assert (denied.status_code, denied.json()) == (403, {"detail": "Projektlaufzeit nicht freigegeben."})

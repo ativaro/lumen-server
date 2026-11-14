@@ -1523,6 +1523,28 @@ async fn targets(
     Ok(reply(status, &value))
 }
 
+fn port() -> u16 {
+    std::env::var("LUMEN_CODE_RUNTIME_PORT")
+        .ok()
+        .and_then(|port| port.parse().ok())
+        .unwrap_or(8033)
+}
+
+pub async fn health() -> Result<(), Box<dyn std::error::Error>> {
+    let reply = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(4))
+        .build()?
+        .get(format!("http://127.0.0.1:{}/health", port()))
+        .bearer_auth(super::targets::runtime_token())
+        .send()
+        .await?;
+    if !reply.status().is_success() {
+        return Err(format!("project runtime answered {}", reply.status()).into());
+    }
+    Ok(())
+}
+
 /// `lumen-backend code-runtime`: serve the project runtime on its loopback port until SIGTERM.
 pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     use rustix::fs::{FlockOperation, Mode, OFlags, flock, open};
@@ -1546,10 +1568,7 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     if token.len() < 32 {
         return Err("A private runtime token is required".into());
     }
-    let port = std::env::var("LUMEN_CODE_RUNTIME_PORT")
-        .ok()
-        .and_then(|port| port.parse().ok())
-        .unwrap_or(8033u16);
+    let port = port();
     let projects = Projects::new(&root, &token, tokio::runtime::Handle::current());
     let app = App {
         projects: projects.clone(),

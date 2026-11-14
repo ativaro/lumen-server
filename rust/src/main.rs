@@ -8,7 +8,7 @@ use tokio::{
     sync::oneshot,
 };
 
-const USAGE: &str = "Usage: lumen-backend api | migrate | worker [--once STEP|--health] | tool | engine-start | engine-response | tool-host | learning-session | memory-learning | task-context | observation-result | paired-tasks | note-create | photo-codec DIR PARENT MODE MIME | photo-publish | photo-import | document-read | pdf-codec DIR PARENT | pdf-export | text-transform | compose-pdf | memory-install DIR\nLUMEN_RUST_LISTEN defaults to 127.0.0.1:8090.\nAPI and internal worker modes require LUMEN_DATABASE_URL and LUMEN_ORIGIN. The worker owns the clock and every queue.";
+const USAGE: &str = "Usage: lumen-backend api | migrate | worker [--once STEP|--health] | tool | engine-start | engine-response | tool-host | learning-session | memory-learning | task-context | observation-result | paired-tasks | note-create | photo-codec DIR PARENT MODE MIME | photo-publish | photo-import | document-read | pdf-codec DIR PARENT | pdf-export | text-transform | compose-pdf | memory-install DIR | code-runtime [--health]\nLUMEN_RUST_LISTEN defaults to 127.0.0.1:8090.\nAPI and internal worker modes require LUMEN_DATABASE_URL and LUMEN_ORIGIN. The worker owns the clock and every queue.";
 
 #[tokio::main(worker_threads = 2)]
 async fn main() -> Result<(), Box<dyn Error>> {
@@ -109,6 +109,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     }
     if arguments == ["code-runtime"] {
         return lumen_backend::coderun::serve().await;
+    }
+    if arguments == ["code-runtime", "--health"] {
+        return lumen_backend::coderun::health().await;
     }
     if arguments == ["tool"] {
         return lumen_backend::tool::run().await.map_err(Into::into);
