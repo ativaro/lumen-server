@@ -539,3 +539,34 @@ def test_managed_target_is_checked_released_used_and_removed(ssh_target, monkeyp
             assert time.monotonic() < deadline
             time.sleep(0.1)
         assert client.post(base + "/jobs", json={"command": "true"}).status_code == 409
+
+
+@pytest.mark.parametrize("receipt_lost", [False, True])
+def test_a_restarted_runtime_reopens_jobs_without_running_them_again(ssh_target, monkeypatch, tmp_path, receipt_lost):
+    from code_runtime_native import runtime as native
+    monkeypatch.setenv("LUMEN_CODE_RUNTIME_TOKEN", TOKEN)
+    owner = ssh_target.root.parent.name
+    base = f"/projects/{owner}/{uuid4()}"
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    with native(tmp_path, port=port) as first:
+        client = first.client
+        assert client.post(base + "/create").status_code == 200
+        assert client.post(base + "/execution", json={"target": "builder"}).json()["available"] is True
+        identity = client.post(base + "/jobs", json={"command": "printf once >> count"}).json()["id"]
+        assert finished(client, base, identity)[0]["exit_code"] == 0
+    receipt = tmp_path / base.split("/")[2] / base.split("/")[3] / "jobs" / "build" / (identity + ".receipt.json")
+    if receipt_lost:
+        # The final receipt never arrived: the job must not count as a success.
+        receipt.write_text(json.dumps({"state": "running", "target": "builder"}))
+    with native(tmp_path, port=port) as second:
+        client = second.client
+        row = client.get(base + "/jobs").json()["items"][0]
+        # A title comes only from the runtime's own jobs (Git actions), never from the request.
+        assert row["id"] == identity and row["command"] == "printf once >> count" and row["title"] is None
+        if receipt_lost:
+            assert row["exit_code"] == 125 and row["evidence"]["state"] == "interrupted"
+        else:
+            assert row["exit_code"] == 0
+        assert client.get(base + "/file", params={"path": "count"}).content == b"once"
