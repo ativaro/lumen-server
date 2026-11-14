@@ -15,9 +15,13 @@ def read(task, app):
 
 
 def paired(user, device, app, **extra):
-    """A paired reader without a server task (the MCP read path)."""
-    return tools.invoke(dict(actor_id=user['id'], data_owner=user['data_owner'], attachments=[], tool_device_id=device),
-                        'lumen_app_diagnose', dict(app=app, **extra), uuid4())
+    """A paired reader without a server task: the device's MCP read path with its own key."""
+    import paired_mcp as mcp
+    marker = mcp.caller.set(mcp.token_user(device['token']))
+    try:
+        return mcp.lumen_server_read('lumen_app_diagnose', dict(app=app, **extra))['result']
+    finally:
+        mcp.caller.reset(marker)
 
 
 def checks(result):
@@ -59,21 +63,22 @@ def test_audio_missing_worker_and_engine_are_facts_not_inference(isolated_databa
 def test_permission_scope_exact_schema_and_revocation(isolated_database):
     import pytest
     from fastapi import HTTPException
-    from pydantic import ValidationError
     client, user = account()
     device = client.post('/api/devices', json=dict(name='Diagnostic test', capabilities=['tasks', 'notes'])).json()
-    assert paired(user, device['id'], 'notes')['app'] == 'notes'
+    assert paired(user, device, 'notes')['app'] == 'notes'
     with pytest.raises(HTTPException):
-        paired(user, device['id'], 'audio')
+        paired(user, device, 'audio')
     for extra in (dict(user_id=str(uuid4())), dict(repair=True)):
-        with pytest.raises(ValidationError):
-            paired(user, device['id'], 'notes', **extra)
-    with pytest.raises(ValidationError):
-        paired(user, device['id'], 'arbitrary')
+        with pytest.raises(HTTPException) as invalid:
+            paired(user, device, 'notes', **extra)
+        assert invalid.value.status_code == 422
+    with pytest.raises(HTTPException) as invalid:
+        paired(user, device, 'arbitrary')
+    assert invalid.value.status_code == 422
     with connection() as db:
         db.execute('UPDATE devices SET revoked=true WHERE id=%s', (device['id'],))
     with pytest.raises(HTTPException):
-        paired(user, device['id'], 'notes')
+        paired(user, device, 'notes')
     assert not tools.TOOLS['lumen_app_diagnose']['writes'] and tools.TOOLS['lumen_app_diagnose']['native']
 
 
