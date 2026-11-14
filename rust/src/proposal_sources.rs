@@ -392,8 +392,23 @@ async fn reads(
                     {
                         return Err(changed());
                     }
-                    crate::task_read::result_area(tx, id(&source["id"])?, db.origin(), "tasks")
-                        .await?;
+                    // A run has no request cookie: a phone's turn is read under its current grant.
+                    if let Device::Mobile(phone) = tx.session.device {
+                        sqlx::query("SELECT lumen_lock_mobile($1,'tasks')")
+                            .bind(phone)
+                            .execute(tx.connection())
+                            .await
+                            .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
+                        tx.session.device = Device::Worker;
+                        let read =
+                            crate::task_read::result_area(tx, id(&source["id"])?, db.origin(), "tasks")
+                                .await;
+                        tx.session.device = Device::Mobile(phone);
+                        read?;
+                    } else {
+                        crate::task_read::result_area(tx, id(&source["id"])?, db.origin(), "tasks")
+                            .await?;
+                    }
                     quoted.push(source);
                 }
             } else if let Some(reference) = key.strip_prefix("project-source:") {

@@ -320,3 +320,31 @@ def test_a_followup_after_reading_an_attached_file_without_a_revision_runs(monke
     second = submit(client, "Und jetzt?", tools=True, parent_id=first)
     _, task = run(second)
     assert task["state"] == "completed", task["error"]
+
+
+def test_a_phone_followup_reads_the_earlier_turn_under_its_current_grant(monkeypatch, isolated_database, rust_server):
+    # A run has no request cookie; a phone's earlier turn is checked against the device's current grant.
+    from test_mobile_scopes import paired_mobile
+    from test_mobile_context_picker import grants
+
+    owner, _, mobile, device = paired_mobile()
+    grants(owner, device, ["tasks", "notes"])
+    source = owner.post("/api/documents", json=dict(title="Source", body="Mobile permitted source", ai_allowed=True)).json()
+    seen = []
+
+    def respond(task, context, check, progress):
+        seen.append(context)
+        if len(seen) == 2:
+            seen.append(call(task["_native"], "lumen_conversation_read", {"view": "turn", "id": first}, 2))
+        check()
+        return "Synthetic answer"
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    first = mobile.post("/api/tasks", json=dict(prompt="Use the source", idempotency_key=str(uuid4()),
+                        attachments=[dict(id=source["id"], kind="note", revision=1, mode="reference")])).json()["id"]
+    assert run(first)[1]["state"] == "completed"
+    second = mobile.post("/api/tasks", json=dict(prompt="Recover earlier context", parent_id=first,
+                         idempotency_key=str(uuid4()))).json()["id"]
+    _, task = run(second)
+    assert task["state"] == "completed", task["error"]
+    assert not seen[2].get("isError"), seen[2]
