@@ -32,7 +32,7 @@ def _dispatch(task, operation, **fields):
     if set(reply) == {"result"}:
         return reply["result"]
     if reply["status"] >= 500:
-        print(done.stderr.decode(errors="replace")[-4000:])
+        print(done.stderr.decode(errors="replace")[:1500])
     raise HTTPException(reply["status"], reply["detail"])
 
 

@@ -31,7 +31,15 @@ def turn(client, prompt, parent=None, result='Acknowledged', **extra):
 
 
 def read(task, **arguments):
-    return tools.invoke(task, 'lumen_conversation_read', arguments, uuid4())
+    """The tool as the running turn calls it; tools exist only while their task runs."""
+    with connection() as db:
+        state = db.execute("UPDATE tasks t SET state='running',lease_until=now()+interval '60 seconds' FROM tasks o "
+                           "WHERE t.id=%s AND o.id=t.id RETURNING o.state", (task['id'],)).fetchone()['state']
+    try:
+        return tools.invoke(task, 'lumen_conversation_read', arguments, uuid4())
+    finally:
+        with connection() as db:
+            db.execute("UPDATE tasks SET state=%s WHERE id=%s AND state='running'", (state, task['id']))
 
 
 

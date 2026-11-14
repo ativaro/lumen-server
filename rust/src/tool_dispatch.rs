@@ -293,7 +293,13 @@ impl Tools {
         if !self.open() {
             return Err(ENDED);
         }
-        (self.check)().await.map_err(|_| ENDED)?;
+        (self.check)().await.map_err(|_failure| {
+            #[cfg(debug_assertions)]
+            if std::env::var_os("LUMEN_TEST_TRACE").is_some() {
+                eprintln!("run check: {_failure:?}\n{}", std::backtrace::Backtrace::force_capture());
+            }
+            ENDED
+        })?;
         self.connections().await?;
         self.keepalive().await
     }
