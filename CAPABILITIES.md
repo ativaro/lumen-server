@@ -42,8 +42,8 @@ KI-Freigaben sind eigenständige Grenzen. Technische historische SQL-Felder wie
 `workspace_id` bleiben an dokumentierten Übergangsstellen bestehen; daraus wird
 kein bedienbarer Arbeitsraum. [Kontobezogene Ressourcen](docs/account-resources.md).
 
-FastAPI/Psycopg und PostgreSQL verwalten Daten und Rechte. Dauerhafte Aufträge
-verwenden Procrastinate und einen getrennten Worker. OpenCode ist eine gepinnte,
+Ein nativer Rust-Dienst und PostgreSQL verwalten Daten und Rechte. Dauerhafte Aufträge
+führt ein getrennter nativer Worker aus. OpenCode ist eine gepinnte,
 abgeschirmte Engine. Optionale Speicherziele dürfen Chat und Einstellungen nicht
 blockieren. [Architekturgrundlagen](SPEC-foundation.md), [Sicherheit](SECURITY.md).
 

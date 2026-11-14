@@ -159,10 +159,16 @@ def backup(args, *, keep_stopped=False):
         active = compose(
             "exec",
             "-T",
-            "api",
-            "python",
+            "db",
+            "psql",
+            "-X",
+            "-At",
+            "-U",
+            "lumen",
+            "-d",
+            "lumen",
             "-c",
-            "from server.db import connection; c=connection(); db=c.__enter__(); print(db.execute(\"SELECT count(*) AS n FROM tasks WHERE state IN ('running','device_running','pause_requested')\").fetchone()['n'])",
+            "SELECT count(*) FROM tasks WHERE state IN ('running','device_running','pause_requested')",
         )
         if int(active):
             raise ValueError("Wait for running tasks or pause them before server recovery backup.")

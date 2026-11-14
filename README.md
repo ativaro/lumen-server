@@ -248,7 +248,7 @@ Die erzeugte `opencode-mcp.json` enthält einen privaten Bearer-Zugang und gehö
 
 </details>
 
-Die Weboberfläche verwendet React/TypeScript, die API FastAPI, die Datenhaltung PostgreSQL und die Auftragsverarbeitung einen separaten Worker. OpenCode führt die freigegebenen Modellaufträge aus; Caddy stellt HTTPS bereit. Die Engine ist kontogebunden und mit Landlock/seccomp begrenzt. [Engine-Abschirmung](docs/engine-isolation.md).
+Die Weboberfläche verwendet React/TypeScript, die API einen nativen Rust-Dienst, die Datenhaltung PostgreSQL und die Auftragsverarbeitung einen separaten Worker. OpenCode führt die freigegebenen Modellaufträge aus; Caddy stellt HTTPS bereit. Die Engine ist kontogebunden und mit Landlock/seccomp begrenzt. [Engine-Abschirmung](docs/engine-isolation.md).
 
 - [Dokumentation: Installation, Alltag, Betrieb und technische Verträge](docs/README.md)
 - [Funktionsumfang und Grenzen](CAPABILITIES.md)

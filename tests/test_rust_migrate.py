@@ -11,6 +11,7 @@ import pytest
 from psycopg import sql
 
 from native_worker import binary
+from server.rust_tools import database_url
 
 BINARY = str(binary())
 
@@ -42,7 +43,9 @@ def databases():
         for name in names:
             db.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
     try:
-        yield [original.rsplit("/", 1)[0] + "/" + name for name in names]
+        # The harness may hand over a keyword conninfo; the native owner takes a URL.
+        base = database_url(original)
+        yield [base.rsplit("/", 1)[0] + "/" + name for name in names]
     finally:
         with psycopg.connect(original, autocommit=True) as db:
             for name in names:
@@ -99,7 +102,8 @@ def test_native_start_writes_the_python_runtime_capability(tmp_path, monkeypatch
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
-    environment = {**os.environ, "LUMEN_DATA": str(tmp_path / "native"), "LUMEN_RUST_LISTEN": f"127.0.0.1:{port}"}
+    environment = {**os.environ, "LUMEN_DATA": str(tmp_path / "native"), "LUMEN_RUST_LISTEN": f"127.0.0.1:{port}",
+                   "LUMEN_DATABASE_URL": database_url(os.environ["LUMEN_DATABASE_URL"]), "LUMEN_ORIGIN": "http://testserver"}
     process = subprocess.Popen([BINARY, "api"], env=environment, stderr=subprocess.PIPE, text=True)
     try:
         assert any("lumen-backend ready" in line for line in (process.stderr.readline(), process.stderr.readline()))

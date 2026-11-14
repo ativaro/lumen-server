@@ -41,8 +41,8 @@ starts before its initial check succeeds; streaming pauses during revalidation.
 A stalled check returns 504 without automatically replaying the request.
 
 Deployment: API and worker share the service-key volume. Kubernetes uses its
-existing pod loopback. Compose sets `LUMEN_VAULT_CONNECTOR_URL=http://api:8000` on
-the worker; neither address is added to the engine sandbox. The API must remain
+existing pod loopback. Compose sets `LUMEN_VAULT_CONNECTOR_URL=http://127.0.0.1:8090` on
+the worker, which shares the API's network namespace; neither address is added to the engine sandbox. The API must remain
 a single process for RAM grants; multiple API replicas need a dedicated isolated
 connector rather than persisting these credentials or silently falling back.
 

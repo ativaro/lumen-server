@@ -200,16 +200,9 @@ def update(args):
             )
             dc(destination, "build")
             dc(destination, "up", "-d", "--wait", "--wait-timeout", "120", "api", "rest")
-            # Migrations have run on copied data; no worker or public web endpoint has started.
-            dc(
-                destination,
-                "exec",
-                "-T",
-                "api",
-                "python",
-                "-c",
-                'import server.engine; from server.db import connection; c=connection(); db=c.__enter__(); assert db.execute("SELECT 1 AS ok").fetchone()["ok"] == 1',
-            )
+            # The native owner migrated the copied data before it became healthy; no worker or public
+            # web endpoint has started. A second, idempotent run proves the schema is complete.
+            dc(destination, "exec", "-T", "api", "/usr/local/bin/lumen-backend", "migrate")
             dc(
                 destination,
                 "run",
