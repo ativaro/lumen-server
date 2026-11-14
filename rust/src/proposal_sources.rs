@@ -260,7 +260,8 @@ pub(crate) async fn resources(
         .bind(ids)
         .fetch_all(tx.connection())
         .await?;
-    if rows.len() != ids.len() {
+    // Several results may name one source (two household entries linking the same file).
+    if rows.len() != ids.iter().collect::<BTreeSet<_>>().len() {
         return Err(denied());
     }
     for row in rows {
