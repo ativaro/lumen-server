@@ -1372,7 +1372,11 @@ async fn seam(db: &Database, request: &Value) -> Result<Value, ApiError> {
     const BAD: ApiError = ApiError(StatusCode::UNPROCESSABLE_ENTITY, "Ungültige Werkzeugparameter.");
     let id: Uuid = uuid(&request["task"])?;
     let row = stored(db, id).await?.ok_or(BAD)?;
-    let generation = row["generation"].as_i64().ok_or(BAD)? as i32;
+    // A test names the generation its run started under; a re-leased task is no longer that run.
+    let generation = request["generation"]
+        .as_i64()
+        .or_else(|| row["generation"].as_i64())
+        .ok_or(BAD)? as i32;
     let actor = uuid(&row["actor_id"])?;
     let body = Arc::new(Body {
         db: db.clone(),

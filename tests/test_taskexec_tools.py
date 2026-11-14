@@ -348,3 +348,28 @@ def test_a_phone_followup_reads_the_earlier_turn_under_its_current_grant(monkeyp
     _, task = run(second)
     assert task["state"] == "completed", task["error"]
     assert not seen[2].get("isError"), seen[2]
+
+
+def test_a_project_conversation_stays_inside_its_project(monkeypatch, isolated_database, rust_server):
+    # Inside a running project conversation the engine sees only the project's tools and sources.
+    from test_project_chat import setup, start, create
+    client, user, project, note = setup()
+    other = create(client, "Other")
+    outside = client.post("/api/documents", json=dict(title="Outside", body="SECRET OUTSIDE", ai_allowed=True)).json()
+    seen = {}
+
+    def respond(task, context, check, progress):
+        native = task["_native"]
+        seen["names"] = {tool["name"] for tool in rpc(native, "tools/list").json()["result"]["tools"]}
+        seen["own"] = value(call(native, "lumen_project_read", {"project_id": project["id"]}, 2))
+        seen["other"] = call(native, "lumen_project_read", {"project_id": other["id"]}, 3)
+        seen["outside"] = call(native, "lumen_project_source_read", {"id": outside["id"], "kind": "note", "revision": 1}, 4)
+        return "Synthetic answer"
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    identity = start(client, project).json()["task"]["id"]
+    run(identity)
+    assert "lumen_notes_read" not in seen["names"] and "lumen_project_read" in seen["names"]
+    assert [source["id"] for source in seen["own"]["sources"]] == [note["id"]]
+    assert seen["other"]["isError"] and seen["outside"]["isError"]
+    assert "SECRET OUTSIDE" not in json.dumps(seen, default=sorted)

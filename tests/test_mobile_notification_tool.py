@@ -76,7 +76,7 @@ def test_mobile_task_cannot_publish_after_authority_changes(revocation):
 
 
 def test_notification_tool_stops_once_the_task_generation_moved_on():
-    # The dispatcher takes actor and generation from the stored run; a re-leased task is no longer its run.
+    # A run keeps the generation it started under; a re-leased task is no longer that run.
     owner, user, mobile, _ = paired_mobile()
     task = running_task(mobile, user)
     with connection() as db:

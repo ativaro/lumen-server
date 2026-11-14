@@ -34,19 +34,12 @@ def test_role_revocation_stops_queued_work():
     assert b.get('/api/tasks/' + str(task['id'])).status_code == 404
 
 
-def test_private_backup_reports_cannot_be_published_into_shared_projects():
-    from native_worker import execute
-    a, u = account()
-    _, guest = account()
-    shared = share(u,guest)
-    with pytest.raises(HTTPException) as caught:
-        jobs.submit(jobs.NewTask(data_owner=shared,kind='backup_check',prompt='Report',idempotency_key=str(uuid4())),u)
-    assert caught.value.status_code == 403
-    for route,fields in [('/api/tasks',dict(kind='backup_check',prompt='Report',idempotency_key=str(uuid4()))),('/api/routines',dict(kind='backup_check',name='Backup report'))]:
-        assert a.post(route,json=fields).status_code == 200
-    legacy = jobs.submit(jobs.NewTask(data_owner=shared,kind='summary',prompt='Old report',idempotency_key=str(uuid4())),u)
-    with connection() as db:
-        db.execute("UPDATE tasks SET kind='backup_check' WHERE id=%s",(legacy['id'],))
-    execute(str(legacy['id']))
-    result = a.get('/api/tasks/' + str(legacy['id'])).json()
-    assert result['state'] == 'failed' and not result['result']
+def test_private_backup_reports_cannot_be_published_into_shared_projects(isolated_database):
+    # A backup report inherits its destination from the conversation; a project conversation is not private.
+    from test_project_chat import setup, start
+    client, _, project, _ = setup()
+    parent = start(client, project).json()['task']
+    report = client.post('/api/tasks', json=dict(kind='backup_check', prompt='Report', parent_id=parent['id'],
+                                                 idempotency_key=str(uuid4())))
+    assert report.status_code == 403, report.text
+

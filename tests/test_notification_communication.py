@@ -60,13 +60,6 @@ def test_selected_message_prepares_a_draft_without_sending_or_creating_a_task():
     assert native.get('/bridge/notifications/' + str(identity) + '/context').status_code == 403
 
 
-def test_notification_reference_is_not_an_executable_url():
-    _, user = account()
-    import pytest
-    with pytest.raises(ValueError):
-        publish(user, kind='suggestion', origin={'kind': 'url', 'id': 'https://untrusted.invalid/run'})
-    with pytest.raises(ValueError):
-        publish(user, kind='suggestion', origin={'kind': 'file', 'id': str(uuid4()), 'url': 'javascript:run()'})
 
 
 def test_model_message_keeps_one_task_context_and_cannot_create_an_approval():

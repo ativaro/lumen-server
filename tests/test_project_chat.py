@@ -56,13 +56,7 @@ def test_direct_question_keeps_scope_on_followup_reopen_and_project_conversation
     first=response.json()['task'];root='/api/project-collections/'+p['id']
     assert first['project_context']['id']==p['id'] and first['attachments']==[]
     assert any(row['kind']=='conversation' and row['resource_id']==first['conversation_id'] for row in client.get(root).json()['links'])
-    task=raw(first['id']);names={row['name'] for row in tools.catalogue(task)}
-    assert names=={'lumen_project_read','lumen_project_source_read','lumen_project_source_describe','lumen_project_tasks','lumen_project_task_read','lumen_wait','lumen_project_watch_read','lumen_project_watch_propose','lumen_project_watch_control','lumen_conversation_read'}
-    listing=invoke_project_read(task,dict(project_id=p['id']),uuid4())
-    assert listing['sources'][0]['id']==note['id'] and 'body' not in str(listing)
-    source=listing['sources'][0]
-    value=invoke_project_source(task,{key:source[key] for key in ('id','kind','revision')},uuid4())
-    assert 'Measured value 37' in value['text'] and value['source']['revision']==1
+    # The project's tools inside the running turn: test_taskexec_tools.test_a_project_conversation_stays_inside_its_project.
     with connection() as db:db.execute("UPDATE tasks SET state='completed',result='Based on the selected project source' WHERE id=%s",(first['id'],))
     second=client.post('/api/tasks',json=dict(prompt='Bitte erkläre das genauer',parent_id=first['id'],idempotency_key=str(uuid4())))
     assert second.status_code==200,second.text
@@ -76,10 +70,7 @@ def test_direct_question_keeps_scope_on_followup_reopen_and_project_conversation
 def test_scope_rejects_other_project_same_owner_foreign_user_ids_and_global_tools(isolated_database):
     client,user,p,note=setup();other=create(client,'Other');stranger,person=account()
     foreign=client.post('/api/documents',json=dict(title='Not in project',body='SECRET OUTSIDE',ai_allowed=True)).json()
-    first=start(client,p).json()['task'];task=raw(first['id'])
-    for name,args in [('lumen_project_read',dict(project_id=other['id'])),('lumen_project_source_read',dict(id=foreign['id'],kind='note',revision=1)),('lumen_notes_read',dict(id=foreign['id']))]:
-        with pytest.raises(HTTPException) as error:invoke_project_read(task,args,uuid4()) if name=='lumen_project_read' else invoke_project_source(task,args,uuid4()) if name=='lumen_project_source_read' else tools.invoke(task,name,args,uuid4())
-        assert error.value.status_code==403
+    first=start(client,p).json()['task']
     assert stranger.get('/api/tasks/'+first['id']).status_code==404
     with connection() as db:db.execute("UPDATE tasks SET state='completed',result='Done' WHERE id=%s",(first['id'],))
     for extra in (dict(context_ids=[foreign['id']]),dict(attachments=[dict(id=foreign['id'],kind='note',revision=1,mode='reference')])):
@@ -96,10 +87,6 @@ def test_empty_project_stale_and_revoked_sources_and_original_selection(isolated
     assert start(client,p).status_code==409
     ref=dict(id=note['id'],kind='note',revision=1)
     response=start(client,changed,sources=[ref]);assert response.status_code==200,response.text
-    task=raw(response.json()['task']['id'])
-    with connection() as db:db.execute('UPDATE documents SET ai_allowed=false WHERE id=%s',(note['id'],))
-    with pytest.raises(HTTPException) as error:invoke_project_source(task,ref,uuid4())
-    assert error.value.status_code==403
 
 
 def test_project_followup_accepts_only_live_references_and_keeps_unbound_copy(isolated_database,monkeypatch):
@@ -174,7 +161,6 @@ def test_rerun_and_replay_retain_scope_and_conversation_link(isolated_database):
     assert rerun.json()['id']==replay.json()['id']
     assert rerun.json()['project_context']==replay.json()['project_context']
     assert rerun.json()['project_context']['id']==p['id']
-    assert tools.catalogue(raw(rerun.json()['id']))
     assert any(r['kind']=='conversation' and r['resource_id']==rerun.json()['conversation_id'] for r in client.get('/api/project-collections/'+p['id']).json()['links'])
 
 

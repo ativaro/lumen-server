@@ -83,11 +83,10 @@ def test_tool_history_rejects_replaced_revisions_and_disabled_memory(isolated_da
     assistant_tools.execute(task,'lumen_memory_read',dict(id=old['id']),uuid4(),lambda:None)
     assert len(assistant_tools.history(task))==1
     client.patch('/api/documents/'+old['id'],json=dict(title=old['title'],body='New decision',revision=old['revision'],confirmed=True)).raise_for_status()
-    with pytest.raises(HTTPException):assistant_tools.history(task)
-    with connection(user['id']) as db:
-        with pytest.raises(HTTPException):assistant_tools.validate_reads(db,task,[str(task['id'])])
+    # Reuse after the change is refused when the run publishes, see test_taskexec_tools.
     fresh=running(client,user)
     assistant_tools.execute(fresh,'lumen_memory_read',dict(id=old['id']),uuid4(),lambda:None)
     prefs=client.get('/api/memory/preferences').json()
     client.put('/api/memory/preferences',json=dict(prefs,enabled=False)).raise_for_status()
-    with pytest.raises(HTTPException):assistant_tools.history(fresh)
+    # The run relies on a memory read: once memory is off, it cannot go on.
+    with pytest.raises(HTTPException):assistant_tools.execute(fresh,'lumen_wait',dict(seconds=0),uuid4(),lambda:None)
