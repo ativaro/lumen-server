@@ -126,55 +126,6 @@ pub(crate) async fn plain_fences(
         .map_err(|e| policy(e, DENIED))
 }
 
-/// The result fences of a browser reader's own Code turns, set-wise, as `result_area` checks each one:
-/// the turn's lock, a live Code project entry, its project visible and held, and the reader's own grant.
-/// Only turns that pass come back; any other is left to the row reader with its own status and text.
-pub(crate) async fn code_fences(
-    request: &mut RequestTransaction,
-    ids: &[Uuid],
-    origin: &str,
-) -> Result<Vec<Uuid>, ApiError> {
-    if ids.is_empty() || !matches!(request.session.device, Device::Browser) {
-        return Ok(vec![]);
-    }
-    let rows: Vec<(Uuid, bool, String, bool, Option<Uuid>)> = sqlx::query_as("SELECT c.id,k.code,coalesce(e.kind,''),coalesce(e.archived,true),e.project_id FROM unnest($1::uuid[]) AS c(id) CROSS JOIN LATERAL (SELECT lumen_lock_code_native_turn(c.id,false) AS code OFFSET 0) k LEFT JOIN code_native_turns n ON n.task_id=c.id LEFT JOIN code_library e ON e.id=n.entry_id")
-        .bind(ids)
-        .fetch_all(request.connection())
-        .await
-        .map_err(|e| policy(e, "Die Code-Auftragsfreigabe wurde geändert oder entzogen."))?;
-    let mut passed = Vec::new();
-    let mut projects: Vec<Uuid> = Vec::new();
-    for (id, code, kind, archived, project) in &rows {
-        if *code && kind == "code" && !archived {
-            passed.push((*id, *project));
-            if let Some(project) = project
-                && !projects.contains(project)
-            {
-                projects.push(*project);
-            }
-        }
-    }
-    let available: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM project_collections WHERE id=ANY($1) AND lumen_collection_role(id) IS NOT NULL")
-        .bind(&projects)
-        .fetch_all(request.connection())
-        .await?;
-    let mut held = Vec::new();
-    for project in available {
-        if request.lock_project(project).await? {
-            held.push(project);
-        }
-    }
-    let passed: Vec<Uuid> = passed
-        .into_iter()
-        .filter(|(_, project)| project.is_none_or(|p| held.contains(&p)))
-        .map(|(id, _)| id)
-        .collect();
-    if !passed.is_empty() {
-        check_reader_area(request, origin, "tasks").await?;
-    }
-    Ok(passed)
-}
-
 pub(crate) async fn text(
     request: &mut RequestTransaction,
     id: Uuid,
