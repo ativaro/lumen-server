@@ -203,3 +203,100 @@ def test_managed_targets_and_browser_sessions_over_http(runtime):
     assert providers == [{"id": "desktop-" + device.replace("-", ""), "title": "Desktop", "kind": "desktop"}]
     assert runtime.post(f"/browser-desktops/{owner}", json={"grants": {}}).json() == {}
     assert runtime.get(f"/browsers/{owner}/{context}").json()["providers"] == []
+
+
+from test_code_external_execution import ssh_target as ssh_target  # noqa: E402  a real loopback sshd
+
+
+@pytest.fixture
+def ssh_runtime(ssh_target, tmp_path):
+    """The service over the folder the SSH fixture prepared; the target file names one owner."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    env = dict(PATH=os.environ["PATH"], LUMEN_CODE_ROOT=str(tmp_path), LUMEN_CODE_RUNTIME_TOKEN=TOKEN,
+               LUMEN_CODE_RUNTIME_PORT=str(port), LUMEN_CODE_SSH_TARGETS=os.environ["LUMEN_CODE_SSH_TARGETS"])
+    process = subprocess.Popen([os.environ["LUMEN_RUST_TOOL_BINARY"], "code-runtime"], env=env)
+    client = httpx.Client(base_url=f"http://127.0.0.1:{port}", headers={"Authorization": "Bearer " + TOKEN}, timeout=40)
+    client.owner = ssh_target.root.parent.name
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            if client.get("/health").status_code == 200:
+                break
+        except httpx.TransportError:
+            assert process.poll() is None and time.monotonic() < deadline
+            time.sleep(0.05)
+    try:
+        yield client
+    finally:
+        process.terminate()
+        assert process.wait(timeout=15) == 0
+
+
+def finished(client, base, identity):
+    deadline = time.monotonic() + 30
+    output, offset = "", 0
+    while True:
+        value = client.get(f"{base}/jobs/{identity}", params={"offset": offset}).json()
+        output += value["output"]
+        offset = value["offset"]
+        if value["exit_code"] is not None and not value["more"]:
+            return value, output
+        assert time.monotonic() < deadline, value
+        time.sleep(0.05)
+
+
+def test_jobs_run_on_the_selected_target_and_return_verified_results(ssh_runtime, tmp_path):
+    client = ssh_runtime
+    base = f"/projects/{client.owner}/{uuid4()}"
+    assert client.post(base + "/create").status_code == 200
+    selected = client.post(base + "/execution", json={"target": "builder"}).json()
+    assert selected["available"] is True and selected["items"] == [dict(id="builder", kind="ssh", title="Test builder", mcp=[])]
+    assert "ssh.conf" not in json.dumps(selected)
+    assert client.put(base + "/file", params={"path": "input"}, content=b"original").status_code == 200
+    ready = client.post(base + "/execution-check", json={"target": "builder"}).json()
+    assert ready["ready"] is True and "python3" in ready["tools"]
+    started = client.post(base + "/jobs", json={"command": 'printf "live\\n"; cat input > result; exit 7'})
+    assert started.status_code == 200, started.text
+    identity = started.json()["id"]
+    value, output = finished(client, base, identity)
+    assert (value["exit_code"], output) == (7, "live\n")
+    assert value["evidence"]["state"] == "complete" and value["evidence"]["target"] == "builder"
+    assert client.get(base + "/file", params={"path": "result"}).content == b"original"
+    assert client.get(f"{base}/jobs/{identity}/log").content == b"live\n"
+    assert [row["id"] for row in client.get(base + "/jobs").json()["items"]] == [identity]
+    assert client.get(f"{base}/jobs/{'0' * 32}").status_code == 404
+    # A Git action is one more job on the target; its output is the action's JSON.
+    action = client.post(base + "/git", json={"operation": "inspect"}).json()["id"]
+    value, output = finished(client, base, action)
+    assert (value["exit_code"], json.loads(output)) == (0, {"available": False})
+    assert any(row["title"] == "Git · Repository prüfen" for row in client.get(base + "/jobs").json()["items"])
+    assert client.post(base + "/git", json={"operation": "format"}).status_code == 500
+    # The same running command is one job; a running job blocks a change of the target.
+    slow = client.post(base + "/jobs", json={"command": "sleep 30"}).json()["id"]
+    assert client.post(base + "/jobs", json={"command": "sleep 30"}).json()["id"] == slow
+    busy = client.post(base + "/execution", json={"target": ""})
+    assert (busy.status_code, busy.json()["detail"]) == (409, "Bitte laufende Projektprozesse zuerst beenden.")
+    stopped = client.delete(f"{base}/jobs/{slow}").json()
+    assert stopped["exit_code"] is not None
+    assert client.post(base + "/execution", json={"target": ""}).json()["available"] is False
+    refused = client.post(base + "/jobs", json={"command": "true"})
+    assert refused.status_code == 409
+
+
+def test_a_withdrawn_target_ends_its_jobs_and_never_runs_locally(ssh_runtime, tmp_path):
+    client = ssh_runtime
+    base = f"/projects/{client.owner}/{uuid4()}"
+    assert client.post(base + "/create").status_code == 200
+    assert client.post(base + "/execution", json={"target": "builder"}).json()["available"] is True
+    slow = client.post(base + "/jobs", json={"command": "sleep 30"}).json()["id"]
+    (tmp_path / "targets.json").write_text("{}")
+    deadline = time.monotonic() + 15
+    while client.get(base + "/status").json()["execution"]["available"]:
+        assert time.monotonic() < deadline
+        time.sleep(0.1)
+    gone = client.post(base + "/jobs", json={"command": "true"})
+    assert (gone.status_code, gone.json()["detail"]) == (409, "Das gewählte Ausführungsziel ist nicht mehr freigegeben.")
+    assert not list((tmp_path / "remote").glob("*/working/never"))
+    assert slow
