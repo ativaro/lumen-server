@@ -1,0 +1,205 @@
+"""The native project runtime service, driven over its HTTP surface with the real binary."""
+import hashlib
+import io
+import json
+import os
+import socket
+import subprocess
+import tarfile
+import time
+from uuid import uuid4
+
+import httpx
+import pytest
+
+TOKEN = "synthetic-runtime-token-" * 2
+
+
+@pytest.fixture
+def runtime(tmp_path):
+    root = tmp_path / "code-projects"
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    env = dict(PATH=os.environ["PATH"], LUMEN_CODE_ROOT=str(root), LUMEN_CODE_RUNTIME_TOKEN=TOKEN,
+               LUMEN_CODE_RUNTIME_PORT=str(port))
+    process = subprocess.Popen([os.environ["LUMEN_RUST_TOOL_BINARY"], "code-runtime"], env=env)
+    client = httpx.Client(base_url=f"http://127.0.0.1:{port}", headers={"Authorization": "Bearer " + TOKEN}, timeout=30)
+    client.root = root
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            if client.get("/health").status_code == 200:
+                break
+        except httpx.TransportError:
+            assert process.poll() is None and time.monotonic() < deadline
+            time.sleep(0.05)
+    try:
+        yield client
+    finally:
+        process.terminate()
+        assert process.wait(timeout=10) == 0
+
+
+def project(client):
+    base = f"/projects/{uuid4()}/{uuid4()}"
+    created = client.post(base + "/create")
+    assert created.status_code == 200, created.text
+    return base, created.json()["head"]
+
+
+def test_capability_health_and_unknown_paths(runtime):
+    assert runtime.get("/health").json() == {"ready": True, "isolated_projects": True}
+    assert httpx.get(str(runtime.base_url) + "/health").status_code == 403
+    denied = httpx.get(str(runtime.base_url) + "/health", headers={"Authorization": "Bearer wrong"})
+    assert (denied.status_code, denied.json()) == (403, {"detail": "Projektlaufzeit nicht freigegeben."})
+    assert runtime.get("/projects/x").json() == {"detail": "Projekt nicht gefunden."}
+    base, _ = project(runtime)
+    assert runtime.get(base + "/unknown").json() == {"detail": "Projektfunktion nicht gefunden."}
+    absent = runtime.get(f"/projects/{uuid4()}/{uuid4()}/status")
+    assert (absent.status_code, absent.json()) == (404, {"detail": "Projektdatei noch nicht vorhanden."})
+    # A second controller for the same root does not start.
+    env = dict(PATH=os.environ["PATH"], LUMEN_CODE_ROOT=str(runtime.root), LUMEN_CODE_RUNTIME_TOKEN=TOKEN,
+               LUMEN_CODE_RUNTIME_PORT="0")
+    assert subprocess.run([os.environ["LUMEN_RUST_TOOL_BINARY"], "code-runtime"], env=env, capture_output=True,
+                          timeout=10).returncode != 0
+
+
+def test_files_review_and_apply(runtime):
+    base, head = project(runtime)
+    written = runtime.put(base + "/file", params={"path": "src/main.py"}, content=b"print(1)\n")
+    assert written.json() == {"sha256": hashlib.sha256(b"print(1)\n").hexdigest()}
+    read = runtime.get(base + "/file", params={"path": "src/main.py"})
+    assert (read.content, read.headers["etag"]) == (b"print(1)\n", written.json()["sha256"])
+    stale = runtime.put(base + "/file", params={"path": "src/main.py"}, content=b"x", headers={"If-Match": "0" * 64})
+    assert (stale.status_code, stale.json()["detail"]) == (409, "Die Datei wurde inzwischen geändert. Bitte neu laden.")
+    assert runtime.put(base + "/file", params={"path": "../x"}, content=b"x").status_code == 422
+    assert runtime.get(base + "/file", params={"path": "absent"}).json() == {"detail": "Projektdatei noch nicht vorhanden."}
+    script = runtime.put(base + "/file", params={"path": "run.sh"}, content=b"#!/bin/sh\n", headers={"X-Executable": "true"})
+    assert script.status_code == 200
+    tree = runtime.get(base + "/tree").json()["items"]
+    assert [(row["name"], row["directory"]) for row in tree] == [("src", True), ("run.sh", False)]
+    status = runtime.get(base + "/status").json()
+    assert status["head"] == head and status["changes"] is True and status["mode"] == "build"
+    assert status["execution"] == {"target": "", "available": False, "mcp": [], "items": []}
+    assert set(status["ports"]) == {"PORT"} and status["ports"]["PORT"] == status["preview_port"]
+    review = runtime.get(base + "/diff").json()
+    assert "+print(1)" in review["output"] and review["head"] == head and review["next"] is None
+    patch = runtime.get(base + "/patch", params={"tree": review["tree"]})
+    assert b"+print(1)" in patch.content and "lumen-project.patch" in patch.headers["content-disposition"]
+    assert runtime.get(base + "/diff", params={"head": "f" * 40}).status_code == 409
+    applied = runtime.post(base + "/apply", json={"head": head, "tree": review["tree"]}).json()["head"]
+    assert applied != head and runtime.get(base + "/status").json()["changes"] is False
+    assert runtime.post(base + "/apply", json={"head": head, "tree": review["tree"]}).status_code == 409
+    fingerprint = runtime.get(base + "/evidence").json()["current"]
+    assert len(fingerprint) == 64
+    # The database-owned head of a request never moves the project branch.
+    pinned = runtime.get(base + "/status", headers={"X-Lumen-Code-Head": head}).json()
+    assert pinned["head"] == head and pinned["changes"] is True
+    assert runtime.get(base + "/status", headers={"X-Lumen-Code-Head": "nope"}).status_code == 422
+
+
+def test_archives_cross_python_tarfile_in_both_directions(runtime):
+    base, _ = project(runtime)
+    long_name = "deep/" + "n" * 120 + "/ünïcode-" + "x" * 80 + ".txt"
+    for name, content in (("a.txt", b"a\n"), (long_name, b"long\n")):
+        assert runtime.put(base + "/file", params={"path": name}, content=content).status_code == 200
+    exported = runtime.get(base + "/export")
+    assert exported.headers["content-type"] == "application/x-tar"
+    with tarfile.open(fileobj=io.BytesIO(exported.content)) as archive:
+        names = archive.getnames()
+        assert long_name in names and "a.txt" in names
+        assert archive.extractfile(long_name).read() == b"long\n"
+    # A folder archive written by Python (PAX names, a link, an empty folder) imports unchanged.
+    upload = io.BytesIO()
+    with tarfile.open(fileobj=upload, mode="w") as archive:
+        folder = tarfile.TarInfo("empty"); folder.type = tarfile.DIRTYPE; folder.mode = 0o755
+        archive.addfile(folder)
+        data = tarfile.TarInfo(long_name); data.size = 5; data.mode = 0o644
+        archive.addfile(data, io.BytesIO(b"long\n"))
+        link = tarfile.TarInfo("start"); link.type = tarfile.SYMTYPE; link.linkname = "a.txt"
+        archive.addfile(link)
+    imported = f"/projects/{uuid4()}/{uuid4()}"
+    raw = upload.getvalue()
+    done = runtime.post(imported + "/import", content=(raw[n:n + 4096] for n in range(0, len(raw), 4096)))
+    assert done.status_code == 200, done.text
+    assert runtime.get(imported + "/file", params={"path": long_name}).content == b"long\n"
+    assert {row["name"]: row["symlink"] for row in runtime.get(imported + "/tree").json()["items"]} == {
+        "deep": False, "empty": False, "start": True}
+    # The same import repeats to the same head; a different one is refused.
+    assert runtime.post(imported + "/import", content=raw).json() == done.json()
+    assert runtime.post(imported + "/create", json={"remote": "https://example.invalid/x.git"}).status_code == 409
+
+
+def test_app_folder_is_saved_once_for_the_reviewed_content(runtime):
+    base, _ = project(runtime)
+    owner = base.split("/")[2]
+    assert runtime.put(base + "/file", params={"path": "app/index.html"}, content=b"<h1>App</h1>").status_code == 200
+    snapshot = runtime.post(base + "/snapshot", json={"path": "app"}).json()
+    assert snapshot["size"] > 0 and snapshot["ports"] == ["PORT"]
+    app = str(uuid4())
+    payload = {"app_id": app, "path": "app", "sha256": snapshot["sha256"]}
+    assert runtime.put(base + "/file", params={"path": "app/late.txt"}, content=b"late").status_code == 200
+    changed = runtime.post(base + "/publish", json=payload)
+    assert (changed.status_code, "geändert" in changed.json()["detail"]) == (409, True)
+    assert not (runtime.root / owner / app).exists()
+    payload["sha256"] = runtime.post(base + "/snapshot", json={"path": "app"}).json()["sha256"]
+    saved = runtime.post(base + "/publish", json=payload)
+    assert saved.status_code == 200, saved.text
+    assert runtime.post(base + "/publish", json=payload).json() == saved.json()
+    assert runtime.post(base + "/publish", json={**payload, "path": "."}).status_code == 409
+    target = f"/projects/{owner}/{app}"
+    assert runtime.get(target + "/file", params={"path": "index.html"}).content == b"<h1>App</h1>"
+    assert runtime.post(target + "/launch", json={}).json() == {"ready": True}
+    preview = runtime.get(target + "/preview/index.html")
+    assert preview.headers["content-type"] == "text/html" and "sandbox" in preview.headers["content-security-policy"]
+
+
+def test_ports_execution_and_jobs_without_a_build_target(runtime):
+    base, _ = project(runtime)
+    ports = runtime.post(base + "/ports", json={"names": ["API_PORT"]}).json()
+    assert set(ports["ports"]) == {"PORT", "API_PORT"} and ports["connect_ports"] == []
+    assert runtime.post(base + "/ports", json={"names": ["api"]}).status_code == 422
+    assert runtime.post(base + "/ports", json={"names": [], "connect": [8090]}).status_code == 409
+    assert runtime.post(base + "/ports", json={"names": [], "connect": [5432]}).json()["connect_ports"] == [5432]
+    assert runtime.get(base + "/ports").json()["ports"] == ports["ports"]
+    assert runtime.post(base + "/execution", json={"target": "builder"}).status_code == 403
+    assert runtime.post(base + "/execution", json={"other": 1}).status_code == 422
+    assert runtime.post(base + "/execution", json={"target": ""}).json()["target"] == ""
+    missing = runtime.post(base + "/jobs", json={"command": "true"})
+    assert (missing.status_code, missing.json()["detail"].startswith("Kein Build- und Testziel")) == (409, True)
+    assert runtime.post(base + "/launch", json={}).status_code == 409
+    assert runtime.post(base + "/execution-check", json={"target": "builder"}).status_code == 500
+    assert runtime.get(base + "/stdio").json()["names"] == []
+    assert runtime.post(base + "/cancel-git").json() == {"cancelled": True}
+    assert runtime.get(base + "/parallel").json() == {"source": None, "children": []}
+    assert runtime.post("/reconcile", json={"stop": [base.split("/")[2:4]]}).json() == {"ready": True}
+
+
+def test_managed_targets_and_browser_sessions_over_http(runtime):
+    assert runtime.get("/ssh-targets").json() == {"items": []}
+    host = subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(runtime.root / "host")], check=True)
+    key = (runtime.root / "host.pub").read_text()
+    owner = str(uuid4())
+    created = runtime.post("/ssh-targets", json=dict(title="Testrechner", owner=owner, hostname="127.0.0.1", port=22,
+                                                     user="builder", root="/srv/builds", host_key=key))
+    assert created.status_code == 201, created.text
+    row = created.json()
+    assert "secret" not in row and row["enabled"] is False and row["public_key"].startswith("ssh-ed25519 ")
+    assert runtime.get("/ssh-targets").json()["items"] == [row]
+    bad = runtime.post("/ssh-targets", json=dict(title="x"))
+    assert (bad.status_code, bad.json()["detail"]) == (422, "Bitte alle Angaben zum Buildrechner ausfüllen.")
+    assert runtime.request("DELETE", "/ssh-targets/build-" + "0" * 24, json={"revision": 1}).status_code == 404
+    assert runtime.request("DELETE", "/ssh-targets/" + row["id"], json={"revision": 9}).status_code == 422
+    assert runtime.request("DELETE", "/ssh-targets/" + row["id"], json={"revision": 1}).json() == {"removed": True}
+    context, session = str(uuid4()), str(uuid4())
+    assert runtime.get(f"/browsers/{owner}/{context}").json() == {"items": [], "providers": []}
+    refused = runtime.post(f"/browsers/{owner}/{context}/{session}", json={"target": "desktop-x"})
+    assert (refused.status_code, refused.json()["detail"]) == (409, "Bitte zuerst einen Browserrechner freigeben.")
+    device, instance = str(uuid4()), str(uuid4())
+    poll = runtime.post(f"/browser-desktops/{owner}/{device}/poll", json={"instance": instance, "grant": "g", "title": "Desktop"})
+    assert poll.json() == {"reset": True}
+    providers = runtime.get(f"/browsers/{owner}/{context}").json()["providers"]
+    assert providers == [{"id": "desktop-" + device.replace("-", ""), "title": "Desktop", "kind": "desktop"}]
+    assert runtime.post(f"/browser-desktops/{owner}", json={"grants": {}}).json() == {}
+    assert runtime.get(f"/browsers/{owner}/{context}").json()["providers"] == []
