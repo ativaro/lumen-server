@@ -1,6 +1,5 @@
 """The bundled hook only supplements native compaction, never replaces its prompt."""
 from pathlib import Path
-import json
 import shutil
 import subprocess
 
