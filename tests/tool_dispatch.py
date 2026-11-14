@@ -67,7 +67,9 @@ def execute(task, name, arguments, call_id=None, *_):
     reply = _dispatch(task, "execute", name=name, arguments=arguments, call=str(call_id or uuid4()))
     # The model reads a refused call as its result; tests get it as the refusal it is.
     if isinstance(reply, dict) and set(reply) == {"refused", "result"}:
-        raise HTTPException(reply["refused"], reply["result"]["error"])
+        code = reply["result"].get("error_code")
+        raise HTTPException(reply["refused"], reply["result"]["error"],
+                            headers={"X-Lumen-Document-Error": code} if code else None)
     return reply
 
 

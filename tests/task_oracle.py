@@ -107,7 +107,7 @@ def submit(body, user, *, transaction=None, **_):
              body.persona_choice or "", body.kind == "assistant" and body.target == "server", user.get("device_id"),
              body.photo_import_id, Jsonb(body.photo_recipe.stored()) if body.photo_recipe else None,
              body.photo_background)).fetchone()
-    return {key: value for key, value in row.items() if key not in ("data_owner", "owner_user_id", "owner_project_id")}
+    return {key: value for key, value in row.items() if key not in ("owner_user_id", "owner_project_id")}
 
 
 def get_task(identity, user, *, transaction=None):
@@ -120,4 +120,4 @@ def get_task(identity, user, *, transaction=None):
     if not row:
         from fastapi import HTTPException
         raise HTTPException(404, "Auftrag nicht gefunden.")
-    return {key: value for key, value in row.items() if key not in ("data_owner", "owner_user_id", "owner_project_id")}
+    return {key: value for key, value in row.items() if key not in ("owner_user_id", "owner_project_id")}
