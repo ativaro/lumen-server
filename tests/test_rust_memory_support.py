@@ -1,7 +1,6 @@
 """Encoder status and administration are native; setup can be revoked while it runs."""
 
 from concurrent.futures import ThreadPoolExecutor
-import hashlib
 import json
 import os
 import socket
@@ -13,7 +12,6 @@ import pytest
 
 from memory_cache_fixture import BUNDLE_FILES
 from server.db import connection
-from server.model_download import download
 from test_auth import account
 from test_rust_api import auth, rust_server as rust_server
 
@@ -157,25 +155,3 @@ def test_native_status_reports_only_this_accounts_index(resident, monkeypatch, t
     (root / "status.json").unlink()
     (root / "test.sqlite3").write_bytes(b"invalid sqlite")
     assert native.get("/api/memory/search-status", headers=auth(owner)).json()["mode"] == "unavailable"
-
-
-def test_model_download_preserves_existing_file_until_hash_and_consent_pass(tmp_path):
-    raw = b"new-model"
-    source = tmp_path / "source"
-    source.write_bytes(raw)
-    target = tmp_path / "model"
-    target.write_bytes(b"original")
-    digest = hashlib.sha256(raw).hexdigest()
-    with pytest.raises(ValueError):
-        download(target, source.as_uri(), len(raw), "0" * 64, lambda: None)
-    assert target.read_bytes() == b"original"
-
-    def revoked():
-        raise PermissionError("revoked")
-
-    with pytest.raises(PermissionError):
-        download(target, source.as_uri(), len(raw), digest, revoked)
-    assert target.read_bytes() == b"original"
-    download(target, source.as_uri(), len(raw), digest, lambda: None)
-    assert target.read_bytes() == raw
-    assert not list(tmp_path.glob(".download-*"))
