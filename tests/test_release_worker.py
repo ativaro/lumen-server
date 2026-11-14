@@ -17,9 +17,12 @@ def test_worker_process_answers_a_conversation_through_the_engine(runtime):
     client, _ = runtime
     owner, user = configured("worker")
     response = client.post("/api/tasks", headers=auth(owner),
-                           json={"prompt": "Native worker acceptance", "idempotency_key": str(uuid4()), "tools_enabled": False})
+                           json={"prompt": "Native worker acceptance", "idempotency_key": str(uuid4())})
     assert response.status_code == 200, response.text
     task = response.json()["id"]
+    with connection() as db:
+        # The engine double answers a plain conversation; the tool connection has its own tests.
+        db.execute("UPDATE tasks SET tools_enabled=false WHERE id=%s", (task,))
     process = spawn()
     try:
         deadline = time.monotonic() + 120

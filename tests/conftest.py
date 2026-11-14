@@ -141,6 +141,11 @@ def native_presence_routes(monkeypatch, request):
     from fastapi.testclient import TestClient
 
     from server import rust_tools
+    # Native runs read sources through the same isolated reader as production. Set before any native
+    # owner starts, so a server a test started itself is not restarted by its first routed request.
+    import sys
+    monkeypatch.setenv("LUMEN_READER_PYTHON", os.getenv("LUMEN_READER_PYTHON", str(Path(sys.prefix) / "bin/python")))
+    monkeypatch.setenv("LUMEN_READER_WORKER", os.getenv("LUMEN_READER_WORKER", str(Path(__file__).resolve().parents[1] / "server/resource_portion_worker.py")))
     original_tool = rust_tools._run
     original = TestClient.request
     native = None
@@ -214,10 +219,6 @@ def native_presence_routes(monkeypatch, request):
             service_cipher()
         with lock:
             if native is None:
-                # Native Code runs read sources through the same isolated reader as production.
-                import sys
-                monkeypatch.setenv("LUMEN_READER_PYTHON", os.getenv("LUMEN_READER_PYTHON", str(Path(sys.prefix) / "bin/python")))
-                monkeypatch.setenv("LUMEN_READER_WORKER", os.getenv("LUMEN_READER_WORKER", str(Path(__file__).resolve().parents[1] / "server/resource_portion_worker.py")))
                 if not key:
                     # inbox-calendar: keep the key Python already used in this scenario (its default path).
                     key = str(Path(".runtime/service-keys/key").resolve())
