@@ -903,6 +903,288 @@ pub(crate) async fn merge_fork(
     Ok(Json(result))
 }
 
+/// The caller of a Code project again, to read the materials of a turn. A paired bridge has
+/// proven its source areas already and reads them as its account.
+pub(crate) async fn source_reader(
+    db: &Database,
+    headers: &HeaderMap,
+    bridge: bool,
+) -> std::result::Result<RequestTransaction, ApiError> {
+    let uri = Uri::from_static(if bridge { "/bridge/" } else { "/api/" });
+    let mut tx = caller(db, headers, &Method::POST, &uri)
+        .await
+        .map_err(plain)?;
+    if bridge {
+        tx.session.device = Device::Worker;
+    }
+    Ok(tx)
+}
+
+/// The turn's own earlier submission (mode and conversation), if this is its repeat.
+async fn known_turn(tx: &mut RequestTransaction, key: &str) -> Result<Option<(String, String)>> {
+    Ok(sqlx::query_as("SELECT n.mode,n.session_id FROM code_native_turns n JOIN tasks t ON t.id=n.task_id WHERE t.actor_id=lumen_uid() AND t.idempotency_key=$1")
+        .bind(key).fetch_optional(tx.connection()).await?)
+}
+
+/// The principal of a Code turn: a phone keeps its code and tasks areas, and every device its
+/// current Code grant revision.
+async fn turn_principal(tx: &mut RequestTransaction) -> Result<(Option<Uuid>, Option<i32>)> {
+    if let Device::Mobile(device) = tx.session.device {
+        for area in ["code", "tasks"] {
+            sqlx::query("SELECT lumen_lock_mobile($1,$2)")
+                .bind(device)
+                .bind(area)
+                .execute(tx.connection())
+                .await
+                .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
+        }
+    }
+    let Some(device) = crate::task_read::device(tx) else {
+        return Ok((None, None));
+    };
+    let revision: i32 = sqlx::query_scalar("SELECT lumen_lock_code_workflow_device($1,NULL)")
+        .bind(device)
+        .fetch_one(tx.connection())
+        .await
+        .map_err(|e| {
+            crate::task_read::policy(
+                e,
+                "Die ursprüngliche Code-Gerätefreigabe ist nicht mehr gültig.",
+            )
+        })?;
+    Ok((Some(device), Some(revision)))
+}
+
+const TURN_DENIED: &str = "Die Code-Auftragsfreigabe wurde geändert oder entzogen.";
+
+/// One contribution to a Code project's conversation becomes a durable task.
+pub(crate) async fn start_turn(
+    State(db): State<Database>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Result<Response> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Turn {
+        entry_revision: i64,
+        prompt: String,
+        #[serde(default)]
+        mode: Option<String>,
+        session_id: String,
+        idempotency_key: Uuid,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        attachments: Vec<Value>,
+    }
+    let id = identity(&id)?;
+    let (headers, method, uri, value) = input(&db, request).await?;
+    let body: Turn = parse(value)?;
+    let mode = body.mode.as_deref().unwrap_or("build");
+    let session = body.session_id.strip_prefix("ses_").unwrap_or("");
+    let model_shape = |model: &String| {
+        model.chars().count() <= 200
+            && model.split_once('/').is_some_and(|(provider, name)| {
+                (1..=80).contains(&provider.len())
+                    && provider
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                    && (1..=160).contains(&name.chars().count())
+                    && !name.chars().any(crate::note_unicode::whitespace)
+            })
+    };
+    if body.entry_revision < 1
+        || body.prompt.is_empty()
+        || !matches!(mode, "plan" | "build")
+        || session.is_empty()
+        || !session.bytes().all(|b| b.is_ascii_alphanumeric())
+        || body.attachments.len() > 20
+        || !body.model.as_ref().is_none_or(model_shape)
+    {
+        return Err(invalid().into());
+    }
+    let sources: Vec<crate::task_sources::Source> =
+        serde_json::from_value(json!(body.attachments)).map_err(|_| invalid())?;
+    let bridge = uri.path().starts_with("/bridge/");
+    let key = format!("code-native:{id}:{}", body.idempotency_key);
+    let changed = || conflict("Code-Projekt inzwischen geändert. Bitte neu laden.");
+    let r = Call {
+        db: &db,
+        headers: &headers,
+        method: &method,
+        uri: &uri,
+        id,
+    };
+    // Materials are read before the writer order is entered: reading a document may take long.
+    let (mut tx, item) = r.authorized(false, false).await?;
+    if item["revision"].as_i64() != Some(body.entry_revision) {
+        return Err(changed());
+    }
+    let (device, _) = turn_principal(&mut tx).await?;
+    if let Some(device) = device {
+        crate::code_authoring::source_access(&mut tx, device, &[], &body.attachments).await?;
+    }
+    let existing = known_turn(&mut tx, &key).await?;
+    let snapshots = if existing.is_some() || sources.is_empty() {
+        tx.commit().await?;
+        json!([])
+    } else {
+        if bridge {
+            tx.session.device = Device::Worker;
+        }
+        let destination = crate::file_upload::Owner(tx.session.id, None);
+        let reopen = crate::task_sources::Reopen::Code(&headers, bridge);
+        match crate::task_sources::prepare_whole(&db, tx, reopen, &sources, &destination).await {
+            Ok((prepared, snapshots)) => {
+                prepared.commit().await?;
+                snapshots
+            }
+            Err(error) => {
+                return Ok(crate::project_source::decoder(error)?);
+            }
+        }
+    };
+    let (mut tx, item) = r.authorized(true, false).await?;
+    if item["revision"].as_i64() != Some(body.entry_revision) {
+        return Err(changed());
+    }
+    let (device, revision) = turn_principal(&mut tx).await?;
+    let (owner, head) = (tx.session.id, saved_head(&mut tx, id).await?);
+    let info = runtime(
+        owner,
+        id,
+        Method::GET,
+        &format!("engine/session/{}", body.session_id),
+        None,
+        Some(&head),
+    )
+    .await?;
+    if info["parentID"]
+        .as_str()
+        .is_some_and(|parent| !parent.is_empty())
+    {
+        return Err(fail(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Bitte das Hauptgespräch fortsetzen.",
+        ));
+    }
+    materials(&mut tx, db.origin(), id, Some(&body.session_id), None).await?;
+    if let Some(device) = device {
+        crate::code_authoring::source_access(&mut tx, device, &[], &body.attachments).await?;
+    }
+    let existing = known_turn(&mut tx, &key).await?;
+    match &existing {
+        Some((known_mode, known_session))
+            if known_mode != mode || *known_session != body.session_id =>
+        {
+            return Err(conflict(
+                "Dieser Sendevorgang wurde bereits anders verwendet.",
+            ));
+        }
+        Some(_) => {}
+        None => {
+            if !sources.is_empty() && snapshots == json!([]) {
+                // The earlier submission vanished between the two steps; send again.
+                return Err(changed());
+            }
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+                .bind(format!("code-turn-user:{owner}"))
+                .execute(tx.connection())
+                .await?;
+            let parallel: i64 = sqlx::query_scalar("SELECT count(DISTINCT n.entry_id) FROM code_native_turns n JOIN tasks t ON t.id=n.task_id WHERE n.owner_id=$1 AND n.entry_id<>$2 AND t.state IN ('queued','running','waiting_approval')")
+                .bind(owner).bind(id).fetch_one(tx.connection()).await?;
+            if parallel >= 4 {
+                return Err(conflict(
+                    "Es laufen bereits vier unabhängige Code-Projekte.",
+                ));
+            }
+            let active: Vec<(String, String)> = sqlx::query_as("SELECT n.session_id,n.mode FROM code_native_turns n JOIN tasks t ON t.id=n.task_id WHERE n.entry_id=$1 AND t.state IN ('queued','running','waiting_approval')")
+                .bind(id).fetch_all(tx.connection()).await?;
+            if active
+                .iter()
+                .any(|(open, kind)| *open != body.session_id || kind != mode)
+            {
+                return Err(conflict(
+                    "Ergänze das laufende Gespräch im selben Modus oder beende es zuerst.",
+                ));
+            }
+            if active.len() >= 8 {
+                return Err(conflict(
+                    "Es warten bereits acht Beiträge. Bitte zuerst abarbeiten lassen.",
+                ));
+            }
+        }
+    }
+    let (_, cfg) = crate::provider::config(&mut tx, false).await?;
+    let text = |key| crate::provider::text(&cfg, key);
+    let selected = match body.model.as_deref().filter(|model| !model.is_empty()) {
+        Some(model) => model,
+        None => text("model"),
+    };
+    if selected.is_empty() {
+        return Err(conflict(
+            "Bitte zuerst eine Modellanbindung einrichten und ein Modell auswählen.",
+        ));
+    }
+    if crate::taskexec_engine::anonymous(&cfg, selected) {
+        return Err(conflict(
+            "Der anonyme OpenCode-Zugang ist derzeit deaktiviert. Bitte eine eigene KI-Anbindung mit Schlüssel oder freigegebener Anbieteradresse einrichten.",
+        ));
+    }
+    let provider = if text("provider").is_empty() {
+        let model = if text("model").is_empty() {
+            "opencode/"
+        } else {
+            text("model")
+        };
+        model.split('/').next().unwrap_or("")
+    } else {
+        text("provider")
+    };
+    if selected.split('/').next() != Some(provider) {
+        return Err(fail(
+            StatusCode::BAD_REQUEST,
+            "Bitte die passende Anbieteranbindung für dieses Modell auswählen.",
+        ));
+    }
+    let intent =
+        json!({"prompt":body.prompt,"model":selected,"attachments":sources,"idempotency_key":key});
+    let task = crate::task_create::code_turn(&mut tx, intent, &snapshots, db.origin()).await?;
+    if existing.is_none() {
+        let csrf = (!bridge).then(|| tx.session.csrf.clone());
+        sqlx::query("SELECT lumen_bind_code_native_turn($1,$2,$3,$4,$5,$6,$7)")
+            .bind(task)
+            .bind(id)
+            .bind(mode)
+            .bind(&body.session_id)
+            .bind(device)
+            .bind(revision)
+            .bind(csrf)
+            .execute(tx.connection())
+            .await
+            .map_err(|e| crate::task_read::policy(e, TURN_DENIED))?;
+        sqlx::query("UPDATE code_library SET last_task=$1,last_used=now() WHERE id=$2")
+            .bind(task)
+            .bind(id)
+            .execute(tx.connection())
+            .await?;
+    }
+    let held: bool = sqlx::query_scalar("SELECT lumen_lock_code_native_turn($1,true)")
+        .bind(task)
+        .fetch_one(tx.connection())
+        .await
+        .map_err(|e| crate::task_read::policy(e, TURN_DENIED))?;
+    if held {
+        entry(&mut tx, id, false, false).await?;
+    }
+    let row: SqlJson<Value> = sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t WHERE id=$1")
+        .bind(task)
+        .fetch_one(tx.connection())
+        .await?;
+    r.finish(tx).await?;
+    Ok(Json(crate::task_api::public(row.0, db.origin())).into_response())
+}
+
 /// The reader of one Code project, for its model catalogue.
 pub(crate) async fn model_reader(
     db: &Database,
@@ -1978,7 +2260,10 @@ pub(crate) fn router() -> Router<Database> {
                     .head(head_not_allowed),
             )
             .route(&path("execution/check"), post(check_execution))
-            .route(&path("turns"), get(turns).head(head_not_allowed))
+            .route(
+                &path("turns"),
+                get(turns).post(start_turn).head(head_not_allowed),
+            )
             .route(&path("turns/stop"), post(stop_turns))
             .route(&path("apply"), post(apply))
             .route(&path("merge-fork"), post(merge_fork))

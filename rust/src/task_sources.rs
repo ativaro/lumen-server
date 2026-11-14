@@ -55,6 +55,18 @@ async fn scalars(
     destination: &Owner,
     origin: &str,
 ) -> Result<Value, ApiError> {
+    bounded(tx, refs, ids, destination, origin, false).await
+}
+
+/// `whole` keeps a copy complete instead of refusing one that spans several portions.
+async fn bounded(
+    tx: &mut RequestTransaction,
+    refs: &[Source],
+    ids: &[Uuid],
+    destination: &Owner,
+    origin: &str,
+    whole: bool,
+) -> Result<Value, ApiError> {
     if !ids.is_empty() {
         let kinds: Vec<String> =
             sqlx::query_scalar("SELECT DISTINCT kind FROM documents WHERE id=ANY($1)")
@@ -75,13 +87,14 @@ async fn scalars(
     }
     let mut result = Vec::new();
     let mut total = 0;
+    let limit = if whole { i32::MAX } else { 60001 };
     for source in refs {
         let query = match source.kind.as_str() {
             "note" => {
-                "SELECT jsonb_build_object('owner',data_owner::text,'title',title,'revision',revision,'allowed',ai_allowed,'text',CASE WHEN $2 THEN left(body,60001) ELSE '' END) FROM documents WHERE id=$1 AND kind='note' AND NOT deleted"
+                "SELECT jsonb_build_object('owner',data_owner::text,'title',title,'revision',revision,'allowed',ai_allowed,'text',CASE WHEN $2 THEN left(body,$3) ELSE '' END) FROM documents WHERE id=$1 AND kind='note' AND NOT deleted"
             }
             "conversation" => {
-                "SELECT jsonb_build_object('owner',data_owner::text,'title',title,'revision',context_revision,'allowed',true,'text',CASE WHEN $2 THEN left(value,60001) ELSE '' END,'evidence',jsonb_build_object('task_id',id,'conversation_id',conversation_id,'roles',jsonb_build_array('user','assistant'),'revision',context_revision,'sha256',encode(sha256(convert_to(value,'UTF8')),'hex'),'previous_ai_analysis',true)) FROM (SELECT *, 'User question:'||chr(10)||prompt||chr(10)||chr(10)||'Earlier AI analysis (not independent original evidence):'||chr(10)||coalesce(result,'') AS value FROM tasks WHERE id=$1 AND kind='assistant' AND NOT dismissed AND state='completed') source"
+                "SELECT jsonb_build_object('owner',data_owner::text,'title',title,'revision',context_revision,'allowed',true,'text',CASE WHEN $2 THEN left(value,$3) ELSE '' END,'evidence',jsonb_build_object('task_id',id,'conversation_id',conversation_id,'roles',jsonb_build_array('user','assistant'),'revision',context_revision,'sha256',encode(sha256(convert_to(value,'UTF8')),'hex'),'previous_ai_analysis',true)) FROM (SELECT *, 'User question:'||chr(10)||prompt||chr(10)||chr(10)||'Earlier AI analysis (not independent original evidence):'||chr(10)||coalesce(result,'') AS value FROM tasks WHERE id=$1 AND kind='assistant' AND NOT dismissed AND state='completed') source"
             }
             _ => return Err(invalid()),
         };
@@ -97,6 +110,7 @@ async fn scalars(
         let row: SqlJson<Value> = sqlx::query_scalar(query)
             .bind(source.id)
             .bind(source.mode == "copy")
+            .bind(limit)
             .fetch_optional(tx.connection())
             .await?
             .ok_or(ApiError(
@@ -141,6 +155,7 @@ async fn scalars(
         let current: Option<SqlJson<Value>> = sqlx::query_scalar(query)
             .bind(source.id)
             .bind(source.mode == "copy")
+            .bind(limit)
             .fetch_optional(tx.connection())
             .await?;
         if current.is_none_or(|v| v.0 != row.0) {
@@ -150,14 +165,14 @@ async fn scalars(
             ));
         }
         let text = row.0["text"].as_str().ok_or_else(invalid)?;
-        if text.chars().count() > 60000 {
+        if !whole && text.chars().count() > 60000 {
             return Err(ApiError(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "Diese Quelle wird abschnittsweise gelesen. Bitte als Verweis hinzufügen, damit weitere Abschnitte erreichbar bleiben.",
             ));
         }
         total += text.chars().count();
-        if total > 60000 {
+        if !whole && total > 60000 {
             return Err(ApiError(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "Die gewählten Inhalte überschreiten 60.000 Zeichen.",
@@ -356,83 +371,150 @@ pub(crate) enum Reopen<'a> {
     Session(&'a HeaderMap),
     /// A tool call proves its receipt and device grant again.
     Tool(&'a [u8]),
+    /// The reader of a Code project (`true`: its paired bridge).
+    Code(&'a HeaderMap, bool),
 }
 impl Reopen<'_> {
     async fn begin(&self, db: &Database) -> Result<RequestTransaction, ApiError> {
         match self {
             Self::Session(headers) => crate::task_create::source_admission(db, headers).await,
             Self::Tool(proof) => crate::mail_folders::Principal::Tool(proof).begin(db).await,
+            Self::Code(headers, bridge) => {
+                crate::code_runtime::source_reader(db, headers, *bridge).await
+            }
         }
     }
 }
 
 pub(crate) async fn prepare(
     db: &Database,
-    mut tx: RequestTransaction,
+    tx: RequestTransaction,
     reopen: Reopen<'_>,
     refs: &[Source],
     destination: &Owner,
 ) -> Result<(RequestTransaction, Value), crate::document_source::Error> {
+    snapshots(db, tx, reopen, refs, destination, false).await
+}
+
+/// The materials of a Code turn: a copy is read completely, portion after portion, and its
+/// evidence names the digest of the whole text.
+pub(crate) async fn prepare_whole(
+    db: &Database,
+    tx: RequestTransaction,
+    reopen: Reopen<'_>,
+    refs: &[Source],
+    destination: &Owner,
+) -> Result<(RequestTransaction, Value), crate::document_source::Error> {
+    snapshots(db, tx, reopen, refs, destination, true).await
+}
+
+async fn snapshots(
+    db: &Database,
+    mut tx: RequestTransaction,
+    reopen: Reopen<'_>,
+    refs: &[Source],
+    destination: &Owner,
+    whole: bool,
+) -> Result<(RequestTransaction, Value), crate::document_source::Error> {
     use crate::document_source;
+    use sha2::{Digest, Sha256};
+    let digest = |text: &str| -> String {
+        Sha256::digest(text.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    };
     let mut items = Vec::new();
     let mut total = 0;
     for source in refs {
         let value = if source.kind != "file" {
-            scalars(
+            let mut value = bounded(
                 &mut tx,
                 std::slice::from_ref(source),
                 &[],
                 destination,
                 db.origin(),
+                whole,
             )
             .await?[0]
-                .clone()
+                .clone();
+            if whole && source.mode == "copy" {
+                value["evidence"]["snapshot_sha256"] =
+                    json!(digest(value["text"].as_str().unwrap_or("")));
+            }
+            value
         } else {
             let row = file_row(&mut tx, source, destination, db.origin()).await?;
             let mut value = serde_json::to_value(source).map_err(|_| invalid())?;
             value["title"] = row["name"].clone();
             if source.mode == "copy" {
                 let reading = document_source::capability(&row);
-                let prepared = if reading.supported {
-                    crate::document_index::prepared(&mut tx, &row, reading.format, 0).await?
-                } else {
-                    None
+                let (mut text, mut offset) = (String::new(), 0u64);
+                let evidence = loop {
+                    let prepared = if reading.supported {
+                        crate::document_index::prepared(&mut tx, &row, reading.format, offset)
+                            .await?
+                    } else {
+                        None
+                    };
+                    let (cached, resume) =
+                        document_source::cached(&row, reading.format, offset, None);
+                    let mut result = if let Some(value) = prepared.or(cached) {
+                        Ok(value)
+                    } else if reading.supported || reading.format == "wav" {
+                        let location = tx.file_storage(source.id).await?;
+                        tx.commit().await?;
+                        let result = document_source::extract(
+                            db, location, &row, &reading, offset, None, resume,
+                        )
+                        .await;
+                        tx = reopen.begin(db).await?;
+                        result
+                    } else {
+                        Ok(
+                            json!({"text":"","next_offset":null,"truncated":false,"blocks":[],"coverage":{"content_read":false}}),
+                        )
+                    };
+                    result = metadata_fallback(&row, result, reading.supported);
+                    let current = file_row(&mut tx, source, destination, db.origin()).await?;
+                    if ["sha256", "size", "data_owner", "purpose"]
+                        .iter()
+                        .any(|key| row[*key] != current[*key])
+                        || document_source::capability(&current).format != reading.format
+                    {
+                        return Err(ApiError(
+                            StatusCode::CONFLICT,
+                            "Die Kontextdatei wurde während des Lesens geändert oder entzogen.",
+                        )
+                        .into());
+                    }
+                    let parsed =
+                        document_source::result(&current, result?, reading.format, offset)?;
+                    text.push_str(parsed["text"].as_str().unwrap_or(""));
+                    match parsed["next_offset"].as_u64() {
+                        Some(next) if whole => {
+                            if next <= offset {
+                                return Err(ApiError(
+                                    StatusCode::BAD_GATEWAY,
+                                    "Der Dokumentleser hat die Auswahl nicht fortgesetzt.",
+                                )
+                                .into());
+                            }
+                            offset = next;
+                        }
+                        None if whole || parsed["truncated"] != true => {
+                            break parsed["evidence"].clone();
+                        }
+                        _ => {
+                            return Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY,"Diese Quelle wird abschnittsweise gelesen. Bitte als Verweis hinzufügen, damit weitere Abschnitte erreichbar bleiben.").into());
+                        }
+                    }
                 };
-                let (cached, resume) = document_source::cached(&row, reading.format, 0, None);
-                let mut result = if let Some(value) = prepared.or(cached) {
-                    Ok(value)
-                } else if reading.supported || reading.format == "wav" {
-                    let location = tx.file_storage(source.id).await?;
-                    tx.commit().await?;
-                    let result =
-                        document_source::extract(db, location, &row, &reading, 0, None, resume)
-                            .await;
-                    tx = reopen.begin(db).await?;
-                    result
-                } else {
-                    Ok(
-                        json!({"text":"","next_offset":null,"truncated":false,"blocks":[],"coverage":{"content_read":false}}),
-                    )
-                };
-                result = metadata_fallback(&row, result, reading.supported);
-                let current = file_row(&mut tx, source, destination, db.origin()).await?;
-                if ["sha256", "size", "data_owner", "purpose"]
-                    .iter()
-                    .any(|key| row[*key] != current[*key])
-                    || document_source::capability(&current).format != reading.format
-                {
-                    return Err(ApiError(
-                        StatusCode::CONFLICT,
-                        "Die Kontextdatei wurde während des Lesens geändert oder entzogen.",
-                    )
-                    .into());
+                value["evidence"] = evidence;
+                if whole {
+                    value["evidence"]["snapshot_sha256"] = json!(digest(&text));
                 }
-                let parsed = document_source::result(&current, result?, reading.format, 0)?;
-                if parsed["truncated"] == true || !parsed["next_offset"].is_null() {
-                    return Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY,"Diese Quelle wird abschnittsweise gelesen. Bitte als Verweis hinzufügen, damit weitere Abschnitte erreichbar bleiben.").into());
-                }
-                value["text"] = parsed["text"].clone();
-                value["evidence"] = parsed["evidence"].clone();
+                value["text"] = json!(text);
                 if !reading.supported {
                     value["evidence"]["metadata_only"] = json!(true);
                 }
@@ -443,7 +525,7 @@ pub(crate) async fn prepare(
             .as_str()
             .map(|s| s.chars().count())
             .unwrap_or(0);
-        if total > 60000 {
+        if !whole && total > 60000 {
             return Err(ApiError(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "Die gewählten Inhalte überschreiten 60.000 Zeichen.",

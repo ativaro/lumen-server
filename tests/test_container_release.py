@@ -428,11 +428,9 @@ def test_native_routes_reach_gateway(tmp_path, group):
                         path=re.sub(r'\{[^}]+\}',str(uuid4()),path)
                         assert client.request(method,path).text=='python',(method,path)
                 if group=='code-library':
-                    # code-runtime: only the turn producer is still owned by its Python module.
-                    for method,path in [('POST','/api/code-library/{id}/runtime/turns'),('POST','/bridge/code-library/{id}/runtime/turns')]:
-                        path=re.sub(r'\{[^}]+\}',str(uuid4()),path)
-                        assert client.request(method,path).text=='python',(method,path)
-                    for method,path in [('GET','/api/code-library/{id}/runtime/models'),('GET','/bridge/code-library/{id}/runtime/models'),
+                    # code-runtime: every project runtime route is native.
+                    for method,path in [('POST','/api/code-library/{id}/runtime/turns'),('POST','/bridge/code-library/{id}/runtime/turns'),
+                                        ('GET','/api/code-library/{id}/runtime/models'),('GET','/bridge/code-library/{id}/runtime/models'),
                                         ('GET','/api/code-library/{id}/runtime/turns'),
                                         ('POST','/api/code-library/{id}/runtime/fork'),('POST','/bridge/code-library/{id}/runtime/fork'),
                                         ('POST','/api/code-library/{id}/runtime/app-snapshot'),('POST','/api/code-library/{id}/runtime/publish'),

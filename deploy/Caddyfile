@@ -46,14 +46,7 @@
  handle @native_code_preview_results {
   reverse_proxy lumen-proxy-api:8090
  }
- # code-runtime: Python keeps only the turn producer; every other runtime path is native.
- @code_stream {
-  method POST
-  path_regexp code_stream ^/(api|bridge)/code-library/[^/]+/runtime/turns$
- }
- handle @code_stream {
-  reverse_proxy lumen-proxy-api:8000
- }
+ # code-runtime: every project runtime path is native.
  @native_code_runtime {
   path_regexp native_code_runtime ^/(api|bridge)/code-library/[^/]+/runtime/.+$
  }

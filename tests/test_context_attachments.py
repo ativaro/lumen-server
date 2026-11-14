@@ -27,11 +27,8 @@ def test_code_app_upload_and_reference_recheck_grants(isolated_database,tmp_path
     assert code.post('/api/context/capability',json=ref).status_code==200
     assert code.post('/api/context/preview',json=ref).json()['text']=='Clipboard text'
     assert row['id'] in {v['id'] for v in code.get('/api/context/sources?kind=file&query=Clipboard').json()['items']}
-    from server import code_native_turns, code_runtime_client, engine
-    monkeypatch.setattr(engine,'load_config',lambda *args:dict(provider='synthetic',model='synthetic/test'))
-    monkeypatch.setattr(engine,'models',lambda **kwargs:[dict(id='synthetic/test',name='Test')])
-    monkeypatch.setattr(code_native_turns,'runtime',lambda *args,**kwargs:{'id':'ses_attachment'})
-    monkeypatch.setattr(code_runtime_client,'request',lambda *args,**kwargs:{'id':'ses_attachment'})
+    from test_code_followups import connect
+    connect(user,provider='synthetic',model='synthetic/test',api_key='synthetic-only-key')
     entry=code.post('/api/code-library',json={'kind':'code','title':'Attachment check'}).json()
     base='/api/code-library/'+entry['id']+'/runtime'
     assert code.post(base+'/create',json={'entry_revision':1}).status_code==200

@@ -26,8 +26,8 @@ def replies(code_runtime, **values):
 
 
 def turn(client, base, monkeypatch, session="ses_native"):
-    monkeypatch.setattr(engine, "load_config", lambda *a: {"model": "synthetic/test", "provider": "synthetic"})
-    monkeypatch.setattr(engine, "models", lambda **kw: [{"id": "synthetic/test", "name": "Test"}])
+    from test_code_followups import connect
+    connect(client.get("/api/me").json()["user"], model="synthetic/test", provider="synthetic", api_key="synthetic-only-key")
     body = dict(entry_revision=1, prompt="Build", mode="build", session_id=session, idempotency_key=str(uuid4()))
     response = client.post(base + "/turns", json=body)
     assert response.status_code == 200, response.text

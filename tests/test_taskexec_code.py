@@ -10,7 +10,7 @@ import httpx
 import pytest
 
 import native_worker
-from server import code_native_turns, engine
+from server import engine
 from server.db import connection
 from test_auth import account
 
@@ -25,9 +25,6 @@ def project(monkeypatch, code_runtime, isolated_database, rust_server):
     with connection() as db:
         db.execute("INSERT INTO providers(user_id,config_cipher) VALUES(%s,%s)",
                    (user["id"], engine.cipher().encrypt(json.dumps(cfg).encode()).decode()))
-    # The turn is still submitted through the remaining Python route; only that side is scripted.
-    monkeypatch.setattr(engine, "load_config", lambda *a: cfg)
-    monkeypatch.setattr(engine, "models", lambda **kw: [{"id": "synthetic/test", "name": "Test"}])
     entry = client.post("/api/code-library", json={"kind": "code", "title": "Native turn"}).json()
     base = "/api/code-library/" + entry["id"] + "/runtime"
     assert client.post(base + "/create", json={"entry_revision": 1}).status_code == 200
@@ -148,4 +145,3 @@ def test_changed_model_connection_ends_the_turn(project, monkeypatch):
     task = turn(project)
     assert (task["state"], task["error"]) == ("failed", "Die Modellanbindung wurde geändert. Bitte erneut senden.")
     assert not any(call["path"].endswith("/message") for call in project["runtime"].calls)
-    assert code_native_turns  # The submission route is still the Python one.

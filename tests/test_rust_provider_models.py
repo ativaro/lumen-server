@@ -107,6 +107,21 @@ def test_native_model_list_reads_full_catalogue_and_reaps(runtime):
     assert not list(root.rglob("pid")), "Short-lived engine profile leaked"
 
 
+def test_native_code_project_lists_only_the_models_of_its_account_provider(runtime):
+    client, _ = runtime
+    owner, _ = configured()
+    stranger, _ = account()
+    entry = client.post("/api/code-library", headers=auth(owner), json={"kind": "code", "title": "Model choice"}).json()
+    path = "/api/code-library/" + entry["id"] + "/runtime/models"
+    response = client.get(path, headers=auth(owner))
+    assert response.status_code == 200, response.text
+    listed = response.json()
+    assert listed["selected"] == "fixture/one" and listed["provider"] == "fixture"
+    assert {m["id"] for m in listed["items"]} == {"fixture/one", "fixture/paid", "fixture/notfree"}
+    assert "synthetic-only-key" not in response.text
+    assert client.get(path, headers=auth(stranger)).status_code == 404
+
+
 def test_native_preview_filters_provider_and_preserves_saved_connection(runtime):
     client, _ = runtime
     owner, user = configured()

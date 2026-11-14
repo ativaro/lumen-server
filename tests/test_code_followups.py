@@ -1,6 +1,7 @@
 from uuid import uuid4
 import pytest
-from server import code_native_turns, code_runtime_client, engine
+import json
+from server import engine
 from server.db import connection
 from test_auth import account
 
@@ -10,13 +11,17 @@ def runtime(code_runtime):
     return code_runtime
 
 
-def prepared(monkeypatch):
+def connect(user,**cfg):
+    """The account's saved provider connection, as the native owner reads it."""
+    with connection() as db:
+        db.execute("INSERT INTO providers(user_id,config_cipher) VALUES(%s,%s) ON CONFLICT(user_id) DO UPDATE SET config_cipher=EXCLUDED.config_cipher",
+                   (user['id'],engine.cipher().encrypt(json.dumps(cfg).encode()).decode()))
+
+
+def prepared(monkeypatch,**cfg):
     client,user=account()
-    monkeypatch.setattr(engine,'load_config',lambda *a:{'model':'synthetic/test','provider':'synthetic'})
-    monkeypatch.setattr(engine,'models',lambda **kw:[{'id':'synthetic/test','name':'Test'},{'id':'synthetic/alternative','name':'Alternative'}])
+    connect(user,**(cfg or {'model':'synthetic/test','provider':'synthetic','api_key':'synthetic-only-key'}))
     entry=client.post('/api/code-library',json={'kind':'code','title':'Queued code'}).json()
-    monkeypatch.setattr(code_native_turns,'runtime',lambda *a,**k:{'id':'ses_test'})
-    monkeypatch.setattr(code_runtime_client,'request',lambda *a,**k:{'id':'ses_test'})
     base='/api/code-library/'+entry['id']+'/runtime'
     assert client.post(base+'/create',json={'entry_revision':1}).status_code==200
     return client,user,entry,base
@@ -62,12 +67,8 @@ def test_model_is_bound_per_submission_and_foreign_provider_is_rejected(isolated
     assert response.status_code==200,response.text
     with connection(user['id']) as db:
         assert db.execute('SELECT model FROM tasks WHERE id=%s',(response.json()['id'],)).fetchone()['model']=='synthetic/alternative'
-    monkeypatch.setattr(engine,'load_config',lambda *a:{'model':'synthetic/test','provider':'synthetic'})
     assert client.post(base+'/turns',json=body).json()['id']==response.json()['id']
     assert client.post(base+'/turns',json=body|{'model':'other/model','idempotency_key':str(uuid4())}).status_code==400
-    models=client.get(base+'/models').json()
-    assert models['selected']=='synthetic/test'
-    assert {v['id'] for v in models['items']}=={'synthetic/test','synthetic/alternative'}
 
 
 def test_parallel_project_count_is_bounded(isolated_database,monkeypatch):
@@ -82,8 +83,8 @@ def test_parallel_project_count_is_bounded(isolated_database,monkeypatch):
 
 
 def test_configured_model_supplies_provider_when_optional_field_is_absent(isolated_database,monkeypatch):
-    client,user,entry,base=prepared(monkeypatch)
-    monkeypatch.setattr(engine,'load_config',lambda *a:{'model':'synthetic/test'})
+    client,user,entry,base=prepared(monkeypatch,model='synthetic/test',api_key='synthetic-only-key')
     response=client.post(base+'/turns',json=dict(entry_revision=1,prompt='Continue',mode='build',session_id='ses_test',idempotency_key=str(uuid4())))
     assert response.status_code==200,response.text
-    assert client.get(base+'/models').json()['provider']=='synthetic'
+    with connection(user['id']) as db:
+        assert db.execute('SELECT model FROM tasks WHERE id=%s',(response.json()['id'],)).fetchone()['model']=='synthetic/test'

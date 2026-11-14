@@ -359,6 +359,8 @@ enum Admission {
     /// The caller's owner already admitted the principal and its sources (routine owner, Code owner
     /// for its route and device, Inbox chat for its reader and source); no project conversation applies.
     Admitted,
+    /// A Code turn of the caller's own project: admitted by the Code owner, outside the task budget.
+    Turn,
 }
 
 async fn submit_to(
@@ -371,12 +373,13 @@ async fn submit_to(
     admission: Admission,
 ) -> Result<Uuid, ApiError> {
     let actor = tx.session.id;
+    let budgeted = !matches!(admission, Admission::Turn);
     let project = match admission {
         Admission::Inbox(source) => {
             crate::inbox_messages::reference(tx, source, false).await?;
             None
         }
-        Admission::Admitted => None,
+        Admission::Admitted | Admission::Turn => None,
         Admission::Conversation => project_inputs(tx, intent, origin).await?,
     };
     if intent.target != "server" {
@@ -417,7 +420,9 @@ async fn submit_to(
             ));
         }
     }
-    crate::translate::limits(tx, &owner).await?;
+    if budgeted {
+        crate::translate::limits(tx, &owner).await?;
+    }
     let sources = intent
         .attachments
         .iter()
@@ -744,6 +749,31 @@ pub(crate) async fn code(
         owner,
         false,
         Admission::Admitted,
+    )
+    .await
+}
+
+/// One turn of a Code project's conversation, in the caller's personal account. Its prompt is
+/// not bounded like a chat message; `attachments` are the snapshots its owner prepared.
+pub(crate) async fn code_turn(
+    tx: &mut RequestTransaction,
+    value: Value,
+    attachments: &Value,
+    origin: &str,
+) -> Result<Uuid, ApiError> {
+    let mut intent: Intent = serde_json::from_value(value).map_err(|_| invalid())?;
+    for reference in &mut intent.attachments {
+        reference.normalize()?;
+    }
+    let owner = Owner(tx.session.id, None);
+    submit_to(
+        tx,
+        &intent,
+        origin,
+        attachments,
+        owner,
+        false,
+        Admission::Turn,
     )
     .await
 }

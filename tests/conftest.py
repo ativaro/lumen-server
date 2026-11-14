@@ -31,7 +31,7 @@ NATIVE_CODE_WRITES = {"POST": r"/api/code-library(/import|/from-task/[^/]+)?", "
 # code-runtime: project runtime operations owned by rust/src/code_runtime.rs.
 NATIVE_CODE_RUNTIME = {
     "GET": r"/(api|bridge)/code-library/[^/]+/runtime/(info|execution|turns|parallel|models)",
-    "POST": r"/(api|bridge)/code-library/[^/]+/runtime/(create|cancel-git|open|mode|git|execution|execution/check|apply|merge-fork|turns/stop|import|fork|launch|app-snapshot|publish)",
+    "POST": r"/(api|bridge)/code-library/[^/]+/runtime/(create|cancel-git|open|mode|git|execution|execution/check|apply|merge-fork|turns|turns/stop|import|fork|launch|app-snapshot|publish)",
     # Streamed project functions and the paired preview, for every method.
     "*": r"/(api|bridge)/code-library/[^/]+/runtime/(tree|file|status|diff|patch|engine|jobs|ports|export|execution|evidence)(/.*)?"
          r"|/bridge/code-library/[^/]+/(runtime/)?preview(/.*)?",
