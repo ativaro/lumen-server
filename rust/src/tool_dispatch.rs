@@ -661,7 +661,7 @@ impl Tools {
                 proof["parent"] = json!(std::process::id());
                 if mode == "document-read" {
                     let mut tx = self.actor().await?;
-                    let reference: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT ref FROM tasks t CROSS JOIN LATERAL jsonb_array_elements(t.attachments) ref WHERE t.id=$1 AND ref->>'kind'='file' AND ref->>'id'=$2 LIMIT 1")
+                    let reference: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT ref FROM tasks t CROSS JOIN LATERAL jsonb_array_elements(t.attachments) ref WHERE t.id=$1 AND ref->>'kind'='file' AND lower(ref->>'id')=lower($2) LIMIT 1")
                         .bind(self.task).bind(arguments["id"].as_str().unwrap_or("")).fetch_optional(tx.connection()).await?;
                     tx.commit().await?;
                     proof["attachment"] = reference.map(|r| r.0).unwrap_or(Value::Null);
@@ -797,7 +797,7 @@ impl Tools {
             );
             // Explicit version references and confirmed copies keep their own semantics.
             let selected: bool = matches!(name, "lumen_files_read" | "lumen_files_describe")
-                && sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks t CROSS JOIN LATERAL jsonb_array_elements(t.attachments) ref WHERE t.id=$1 AND ref->>'kind'='file' AND ref->>'id'=$2)")
+                && sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks t CROSS JOIN LATERAL jsonb_array_elements(t.attachments) ref WHERE t.id=$1 AND ref->>'kind'='file' AND lower(ref->>'id')=lower($2))")
                     .bind(self.task).bind(arguments["id"].as_str().unwrap_or("")).fetch_one(tx.connection()).await?;
             if !selected {
                 let ids: Vec<Uuid> = if single {

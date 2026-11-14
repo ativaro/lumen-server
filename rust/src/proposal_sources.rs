@@ -88,7 +88,8 @@ pub(crate) async fn documents(
     if ids.is_empty() {
         return Ok(vec![]);
     }
-    let rows:Vec<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',d.id,'data_owner',d.data_owner,'kind',d.kind,'revision',d.revision) FROM documents d WHERE id=ANY($1) AND NOT deleted AND (kind!='note' OR ai_allowed) AND (kind!='memory' OR (confirmed AND coalesce((SELECT enabled FROM memory_preferences WHERE user_id=lumen_uid()),EXISTS(SELECT 1 FROM documents WHERE kind='memory' AND confirmed AND NOT deleted)) AND (coalesce((SELECT solutions FROM memory_preferences WHERE user_id=lumen_uid()),true) OR memory_meta->>'kind' IS DISTINCT FROM 'solution'))) FOR SHARE").bind(ids).fetch_all(tx.connection()).await?;
+    // No row lock: FOR SHARE needs the write policy, and a project reader's notes would vanish.
+    let rows:Vec<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',d.id,'data_owner',d.data_owner,'kind',d.kind,'revision',d.revision) FROM documents d WHERE id=ANY($1) AND NOT deleted AND (kind!='note' OR ai_allowed) AND (kind!='memory' OR (confirmed AND coalesce((SELECT enabled FROM memory_preferences WHERE user_id=lumen_uid()),EXISTS(SELECT 1 FROM documents WHERE kind='memory' AND confirmed AND NOT deleted)) AND (coalesce((SELECT solutions FROM memory_preferences WHERE user_id=lumen_uid()),true) OR memory_meta->>'kind' IS DISTINCT FROM 'solution')))").bind(ids).fetch_all(tx.connection()).await?;
     if rows.len() != ids.iter().collect::<BTreeSet<_>>().len() {
         return Err(denied());
     }
@@ -384,7 +385,7 @@ async fn reads(
                 .await?;
             } else if key == "_conversation" {
                 for reference in value.as_array().ok_or_else(invalid)? {
-                    let source:Option<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',t.id,'data_owner',t.data_owner,'actor_id',t.actor_id,'kind',t.kind,'conversation_id',t.conversation_id,'generation',t.generation,'context_revision',t.context_revision) FROM tasks t JOIN tasks origin ON origin.id=$2 WHERE t.id=$1 AND t.kind='assistant' AND NOT t.dismissed AND t.conversation_id=origin.conversation_id AND t.data_owner=origin.data_owner AND (t.created,t.id)<=(origin.created,origin.id) FOR SHARE OF t").bind(id(&reference["id"])?).bind(task_id).fetch_optional(tx.connection()).await?;
+                    let source:Option<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',t.id,'data_owner',t.data_owner,'actor_id',t.actor_id,'kind',t.kind,'conversation_id',t.conversation_id,'generation',t.generation,'context_revision',t.context_revision) FROM tasks t JOIN tasks origin ON origin.id=$2 WHERE t.id=$1 AND t.kind='assistant' AND NOT t.dismissed AND t.conversation_id=origin.conversation_id AND t.data_owner=origin.data_owner AND (t.created,t.id)<=(origin.created,origin.id)").bind(id(&reference["id"])?).bind(task_id).fetch_optional(tx.connection()).await?;
                     let source = source.ok_or_else(denied)?.0;
                     if source["context_revision"] != reference["revision"]
                         || source["generation"] != reference["generation"]
