@@ -2,7 +2,10 @@ FROM rust:1.99.1-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e
 WORKDIR /build
 COPY LICENSE ./LICENSE
 COPY rust ./rust
-COPY server/media_models.json server/tool_contract.json server/native_skills.json ./server/
+COPY server/media_models.json server/persona_catalog.json server/tool_contract.json server/native_skills.json \
+    server/inbox_templates.json server/code_capabilities.json server/engine_contract.json ./server/
+COPY server/skills ./server/skills
+COPY server/migrations ./server/migrations
 COPY server/plugins/lumen-continuity.mjs ./server/plugins/lumen-continuity.mjs
 RUN cargo build --release --locked --manifest-path rust/Cargo.toml && \
     mkdir /rust-notices && \
@@ -75,7 +78,16 @@ COPY --from=photos-build /lumen-media /usr/local/bin/lumen-media
 COPY --from=speech-build /build/out/bin/whisper-cli /usr/local/bin/whisper-cli
 COPY --from=speech-build /build/whisper.cpp-1.9.4/LICENSE /app/licenses/whisper.cpp/LICENSE
 COPY --from=voice-build /build/voice/bin/llama-tts /usr/local/bin/llama-tts
-COPY --chown=lumen:lumen server ./server
+# Only the sandboxed helper programs the native owner starts; no Python server ships.
+COPY --chown=lumen:lumen server/__init__.py server/sandbox.py server/resource_portion_worker.py server/document_reader.py \
+    server/office_text.py server/photo_decode.py server/photo_formats.py server/photo_exec.py server/photo_video_exec.py \
+    server/photo_ocr_exec.py server/photo_inference.py server/photo_edit_inference.py server/photo_models.py \
+    server/photo_edit_models.py server/photo_categories.py server/speech_exec.py server/voice_exec.py \
+    server/compose_pdf_process.py ./server/
+COPY --chown=lumen:lumen server/photo_edit_vendor ./server/photo_edit_vendor
+COPY --chown=lumen:lumen server/compose_pdf_core ./server/compose_pdf_core
+COPY --chown=lumen:lumen server/photo-data ./server/photo-data
+COPY --chown=lumen:lumen server/skills ./server/skills
 COPY LICENSE THIRD_PARTY_NOTICES.md ./
 COPY licenses ./licenses
 COPY deploy/Dockerfile deploy/compose_qt_runtime.py requirements.lock requirements-hashed.txt /app/licenses/qt/build/
@@ -83,5 +95,7 @@ ADD --checksum=sha256:a951bd163c7b80fc6b8c88d7668fb56abf91c152373e13c10666763238
 ADD --checksum=sha256:099c1a597cf33c1b000e11cf68a0b82d216fb802bf81726efc720394f10c7751 --chmod=0644 https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.12.0-src/pyside-setup-everywhere-src-6.12.0.tar.xz /app/licenses/qt/sources/pyside-setup-everywhere-src-6.12.0.tar.xz
 RUN chmod 755 /app/licenses/qt /app/licenses/qt/sources /app/licenses/qt/build
 USER 10001:10001
-EXPOSE 8000
-CMD ["uvicorn","server.app:app","--host","0.0.0.0","--port","8000","--no-access-log"]
+ENV LUMEN_RUST_LISTEN=0.0.0.0:8090
+EXPOSE 8090
+STOPSIGNAL SIGTERM
+CMD ["/usr/local/bin/lumen-backend","api"]

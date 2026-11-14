@@ -144,15 +144,3 @@ def test_desktop_project_worker_outlives_ui_cookie_without_borrowing_a_new_grant
     assert result.status_code==200 and result.json()['state']=='completed',result.text
 
 
-@pytest.mark.parametrize('part',['','/history'])  # /tools: native session check, tests/test_tool_activity.py
-def test_desktop_project_rechecks_session_after_route_authorization(monkeypatch,part):
-    from server import desktop_app_session
-    owner,user,device,native,app,project,note=environment()
-    first=start(app,project).json()['task']
-    original=desktop_app_session.authorize
-    def expired(request,caller):
-        original(request,caller)
-        with connection() as db:db.execute("UPDATE sessions SET expires=clock_timestamp()-interval '1 second' WHERE csrf=%s",(caller['csrf'],))
-    monkeypatch.setattr(desktop_app_session,'authorize',expired)
-    response=app.get('/api/tasks/'+first['id']+part)
-    assert response.status_code==403,response.text

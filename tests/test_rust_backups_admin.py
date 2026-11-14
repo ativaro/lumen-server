@@ -11,7 +11,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from server.app import app
+from gateway_app import app
 from server.db import connection
 from server.engine import cipher
 from test_auth import account

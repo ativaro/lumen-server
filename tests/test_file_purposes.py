@@ -6,7 +6,7 @@ from pathlib import Path
 from psycopg.types.json import Jsonb
 from fastapi.testclient import TestClient
 from test_auth import account
-from server.app import app
+from gateway_app import app
 from server.db import connection, migrate
 from server.files import immutable_file
 

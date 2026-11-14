@@ -81,6 +81,31 @@ fn initialize(path: &Path) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// Whether any ciphertext of the service key is saved.
+const SAVED: &str = "SELECT EXISTS(SELECT 1 FROM service_access WHERE config_cipher<>'') OR EXISTS(SELECT 1 FROM mail_accounts WHERE config_cipher<>'') OR EXISTS(SELECT 1 FROM calendar_accounts WHERE config_cipher<>'') OR EXISTS(SELECT 1 FROM inbox_oauth_flows WHERE config_cipher<>'') OR EXISTS(SELECT 1 FROM inbox_oauth_tokens WHERE config_cipher<>'') OR EXISTS(SELECT 1 FROM calendar_oauth_tokens WHERE config_cipher<>'') OR EXISTS(SELECT 1 FROM inbox_contact_sources WHERE config_cipher<>'') OR EXISTS(SELECT 1 FROM calendar_external_ranges WHERE config_cipher<>'')";
+
+/// A new installation gets its service key before the first request; a missing key next to
+/// saved ciphertext stays missing, because that is a recovery and never a new installation.
+pub(crate) async fn prepare_at_start(connection: &mut sqlx::PgConnection) -> Result<(), String> {
+    let path = std::env::var_os("LUMEN_SERVICE_KEY_FILE")
+        .unwrap_or_else(|| ".runtime/service-keys/key".into());
+    let path = Path::new(&path);
+    if std::fs::symlink_metadata(path).is_ok() {
+        return Ok(());
+    }
+    let existing: bool = sqlx::query_scalar(SAVED)
+        .fetch_one(connection)
+        .await
+        .map_err(|error| error.to_string())?;
+    if existing {
+        eprintln!(
+            "lumen-backend warning: the service key is missing next to saved service data; restore the complete server backup"
+        );
+        return Ok(());
+    }
+    initialize(path).map_err(|error| error.1.to_owned())
+}
+
 pub(crate) async fn prepare(tx: &mut crate::access::RequestTransaction) -> Result<(), ApiError> {
     let path = std::env::var_os("LUMEN_SERVICE_KEY_FILE")
         .unwrap_or_else(|| ".runtime/service-keys/key".into());
@@ -95,8 +120,7 @@ pub(crate) async fn prepare(tx: &mut crate::access::RequestTransaction) -> Resul
     }
     // A missing key with any saved ciphertext means recovery, never a new installation.
     sqlx::query("RESET ROLE").execute(tx.connection()).await?;
-    let existing:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM service_access WHERE config_cipher<>'') OR EXISTS(SELECT 1 FROM mail_accounts WHERE config_cipher<>'') OR EXISTS(SELECT 1 FROM calendar_accounts WHERE config_cipher<>'') OR EXISTS(SELECT 1 FROM inbox_oauth_flows WHERE config_cipher<>'') OR EXISTS(SELECT 1 FROM inbox_oauth_tokens WHERE config_cipher<>'') OR EXISTS(SELECT 1 FROM calendar_oauth_tokens WHERE config_cipher<>'') OR EXISTS(SELECT 1 FROM inbox_contact_sources WHERE config_cipher<>'') OR EXISTS(SELECT 1 FROM calendar_external_ranges WHERE config_cipher<>'')")
-        .fetch_one(tx.connection()).await?;
+    let existing: bool = sqlx::query_scalar(SAVED).fetch_one(tx.connection()).await?;
     sqlx::query("SET LOCAL ROLE lumen_app")
         .execute(tx.connection())
         .await?;

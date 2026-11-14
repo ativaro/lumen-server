@@ -2,7 +2,7 @@
 import pytest
 from uuid import uuid4
 
-from server.app import app
+from gateway_app import app
 from server.mobile_app_routes import ROUTES
 from server.data_ownership import DataOwner
 from server.files import immutable_file

@@ -109,3 +109,27 @@ def test_native_start_writes_the_python_runtime_capability(tmp_path, monkeypatch
     token = tmp_path / "native/code-runtime/token"
     assert token.read_text() == expected and token.stat().st_mode & 0o777 == 0o600
     assert (tmp_path / "native/code-projects").stat().st_mode & 0o777 == 0o700
+
+
+def test_native_start_creates_the_service_key_only_for_a_new_installation(databases, tmp_path):
+    from cryptography.fernet import Fernet
+    fresh, saved, _ = databases
+    key = tmp_path / "keys/key"
+    assert native(fresh, LUMEN_SERVICE_KEY_FILE=str(key), LUMEN_DATA=str(tmp_path / "data"), LUMEN_SECRET_KEY="synthetic").returncode == 0
+    assert key.stat().st_mode & 0o777 == 0o600
+    first = key.read_bytes()
+    Fernet(first)
+    # A later start keeps the key.
+    assert native(fresh, LUMEN_SERVICE_KEY_FILE=str(key), LUMEN_DATA=str(tmp_path / "data"), LUMEN_SECRET_KEY="synthetic").returncode == 0
+    assert key.read_bytes() == first
+    # A missing key next to saved service data is a recovery: nothing new is created.
+    assert native(saved, LUMEN_SERVICE_KEY_FILE=str(key), LUMEN_DATA=str(tmp_path / "data"), LUMEN_SECRET_KEY="synthetic").returncode == 0
+    with psycopg.connect(saved, autocommit=True) as db:
+        user = uuid4()
+        db.execute("INSERT INTO users(id,email,name,password_hash) VALUES (%s,'key@example.invalid','Key','x')", (user,))
+        db.execute("""INSERT INTO service_access(id,user_id,title,origin,config_cipher,data_owner)
+                      VALUES (%s,%s,'Saved','https://service.example.invalid','ciphertext',ROW(%s,NULL)::lumen_data_owner)""", (uuid4(), user, user))
+    lost = tmp_path / "lost/key"
+    result = native(saved, LUMEN_SERVICE_KEY_FILE=str(lost), LUMEN_DATA=str(tmp_path / "data"), LUMEN_SECRET_KEY="synthetic")
+    assert result.returncode == 0 and "service key is missing" in result.stderr
+    assert not lost.exists()

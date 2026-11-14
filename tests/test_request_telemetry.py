@@ -88,7 +88,7 @@ def test_database_timings_are_request_local(isolated_database):
 
 
 def test_real_boundary_correlates_server_generated_request_id(monkeypatch):
-    from server.app import app
+    from gateway_app import app
 
     exporter = InMemorySpanExporter()
     provider = TracerProvider(resource=Resource({'service.name': 'test'}))

@@ -541,7 +541,7 @@ def test_transfer_keyed_to_a_pre_cutover_owner_is_not_resumed(resume, request, k
 
 
 def test_retired_drive_migration_routes_are_absent(resume, request):
-    from server.app import app
+    from gateway_app import app
     from scripts.backend_inventory import effective_routes
 
     paths = {route.path for route in effective_routes(app.routes)}

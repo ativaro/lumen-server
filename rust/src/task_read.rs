@@ -290,7 +290,12 @@ pub(crate) async fn result_area(
         .fetch_one(request.connection())
         .await
         .map_err(|e| policy(e, "Die Code-Auftragsfreigabe wurde geändert oder entzogen."))?;
+    // Only Compose reaches this generic reader as an app session; another app's task stays closed to its cookie.
+    let foreign_app = matches!(request.session.device, Device::Desktop { .. });
     if code {
+        if foreign_app {
+            return Err(denied(DENIED));
+        }
         let row = sqlx::query("SELECT c.kind,c.archived,c.project_id FROM code_library c JOIN code_native_turns n ON n.entry_id=c.id WHERE n.task_id=$1")
             .bind(id).fetch_optional(request.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Eintrag nicht gefunden."))?;
         if row.try_get::<&str, _>("kind")? != "code" || row.try_get::<bool, _>("archived")? {
@@ -329,6 +334,9 @@ pub(crate) async fn result_area(
             )
         })?;
     if audio.is_some() {
+        if foreign_app {
+            return Err(denied(DENIED));
+        }
         audio_sources(request, id).await?;
         check_reader_area(request, origin, area).await?;
         let kind: String = sqlx::query_scalar("SELECT kind FROM tasks WHERE id=$1")

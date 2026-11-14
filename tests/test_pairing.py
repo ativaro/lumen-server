@@ -2,7 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
-from server.app import app
+from gateway_app import app
 from server.db import connection
 from test_auth import account
 

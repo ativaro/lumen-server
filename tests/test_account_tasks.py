@@ -1,7 +1,6 @@
 """Account task contracts with direct owners and real project collaboration."""
 from uuid import uuid4
 import pytest
-from fastapi import HTTPException
 from server import jobs
 from server.db import connection
 from server.data_ownership import DataOwner
@@ -83,18 +82,6 @@ def test_followup_uses_parent_identity_and_existing_rights():
     assert submit(editor_client, parent_id=str(task['id'])).status_code == 409
 
 
-def test_unavailable_personal_owner_does_not_break_existing_conversation(monkeypatch):
-    client, user = account()
-    _, person = account()
-    task = project_conversation(user, person)
-    def unavailable(_user):
-        raise HTTPException(409, 'No unique destination')
-    monkeypatch.setattr(jobs, 'personal_owner', unavailable)
-    assert submit(client).status_code == 409
-    assert client.get('/api/tasks/' + str(task['id'])).status_code == 200
-    assert submit(client, parent_id=str(task['id'])).status_code == 200
-
-
 def test_explicit_missing_media_does_not_fall_back():
     client, _ = account()
     result = submit(client, media_file=str(uuid4()), kind='transcription')
@@ -119,17 +106,8 @@ def test_public_request_has_no_workspace_contract():
     assert 'workspace_id' not in jobs.TaskRequest.model_json_schema()['properties']
 
 
-def test_model_choice_uses_account_provider_catalog(monkeypatch):
-    client, user = account()
-    def models(user):
-        return [{"id": "fixture/model"}]
-    monkeypatch.setattr('server.engine.models', models)
-    assert submit(client, model='fixture/model').status_code == 200
-    assert submit(client, model='fixture/unavailable').status_code == 400
-
-
 def test_public_routes_are_account_or_resource_scoped():
-    from server.app import app
+    from gateway_app import app
     schema = app.openapi()
     definitions = schema.get('components', {}).get('schemas', {})
     def old_fields(node, seen=()):
@@ -154,25 +132,6 @@ def test_public_routes_are_account_or_resource_scoped():
             if fields or 'workspace' in path:
                 remnants.append((method, path, fields))
     assert not remnants, remnants
-
-
-def test_native_model_catalogue_uses_account_and_device_grant(monkeypatch):
-    from test_project_sync import paired
-    owner, user = account()
-    device, _ = paired(owner, ['tasks'])
-    denied, _ = paired(owner, [])
-    seen = []
-    def catalogue(*, user):
-        seen.append(str(user['id']))
-        return [{'id': 'fixture/native'}]
-    monkeypatch.setattr('server.engine.models', catalogue)
-    monkeypatch.setattr('server.engine.load_config', lambda identity: {'model': 'fixture/native'})
-    response = device.get('/bridge/models')
-    assert response.status_code == 200, response.text
-    assert response.json() == {'selected': 'fixture/native', 'items': [{'id': 'fixture/native'}]}
-    assert seen == [str(user['id'])]
-    assert denied.get('/bridge/models').status_code == 403
-    assert len(seen) == 1
 
 
 def test_media_library_filters_shared_result_audience_before_limit():

@@ -733,7 +733,7 @@ def test_desktop_project_app_reads_only_with_live_services_grant(peer,rust_serve
     import hashlib
     import secrets
     from fastapi.testclient import TestClient
-    from server.app import app
+    from gateway_app import app
     owner,user,project,service=configured(peer)
     device=owner.post('/api/devices',json=dict(name='MCP project picker',capabilities=['projects','services'])).json()
     native=TestClient(app,headers={'Authorization':'Bearer '+device['token']})

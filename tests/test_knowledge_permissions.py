@@ -2,7 +2,7 @@ from uuid import uuid4
 import pytest
 from test_auth import account
 from fastapi.testclient import TestClient
-from server.app import app
+from gateway_app import app
 
 
 def test_collection_consent_inheritance_revocation_and_sync():

@@ -19,10 +19,10 @@ Systemdisk und werden nicht im Controller verdoppelt. LOG_BYTES/RETENTION_DAYS
 werden mit LUMEN_CODE_ vorangestellt konfiguriert. Große Diffs werden abschnittsweise
 gelesen oder vollständig als Patch heruntergeladen; Git lässt sich abbrechen.
 
-Der native Backend-Dienst nutzt dasselbe geprüfte API-Image und dieselben
-Datenfreigaben. Er ist nur über das interne Netz erreichbar. Der gemeinsame,
+Der Dienst `api` ist das native Backend: API, Desktop-Brücke, MCP und die
+Backup-Ablage. Er ist nur über das interne Netz erreichbar. Der gemeinsame,
 auf 1 GiB begrenzte temporäre Speicher liegt im RAM und enthält keine Originale.
-LUMEN_NATIVE_MEMORY begrenzt den Dienstspeicher; standardmäßig gilt 1 GiB.
+LUMEN_API_MEMORY begrenzt den Dienstspeicher; standardmäßig gilt 1 GiB.
 
 Das vollständige API-Image belegt entpackt rund 5,7 GiB, einschließlich der
 vorhandenen Medien- und KI-Laufzeiten. Zusätzlichen Platz für Docker, Updates und

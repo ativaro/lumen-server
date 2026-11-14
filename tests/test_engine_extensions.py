@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 
 from fastapi.testclient import TestClient
-from server.app import app
+from gateway_app import app
 from test_auth import account
 from test_remote_mcp import setup, save, isolated as isolated
 

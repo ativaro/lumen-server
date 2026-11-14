@@ -2,7 +2,7 @@
 from fastapi.testclient import TestClient
 import pytest
 
-from server.app import app
+from gateway_app import app
 from server.db import connection
 from test_auth import account
 from test_rust_api import rust_server as rust_server

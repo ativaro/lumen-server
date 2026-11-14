@@ -2,13 +2,12 @@
 
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from fastapi import APIRouter, Depends
+from fastapi import Depends
 from .auth import current_user
 from .db import connection
 from .jobs import TaskRequest, submit, public_task, get_task
 from .desktop_app_tasks import read_result
 
-router = APIRouter(prefix="/api/translate")
 
 
 class TextRequest(BaseModel):
@@ -28,7 +27,6 @@ class TextRequest(BaseModel):
         return self
 
 
-@router.post("")
 def transform(body: TextRequest, user=Depends(current_user)):
     instruction = {
         "translate": "Übersetze den folgenden Text vollständig in diese Sprache: " + body.language,

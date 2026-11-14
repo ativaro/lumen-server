@@ -15,20 +15,6 @@ from test_rust_api import auth, rust_server as rust_server
 pytestmark = pytest.mark.usefixtures("isolated_database")
 
 
-def test_retired_notification_and_watch_http_have_no_python_owner():
-    from scripts.backend_inventory import effective_routes
-    from server.app import app
-
-    assert not any(
-        route.path.startswith(("/api/notifications", "/bridge/notifications", "/api/observations"))
-        or route.path.startswith("/api/projects/") and any(
-            part in route.path for part in ("/watch", "/suggestions")
-        )
-        for route in effective_routes(app.routes)
-        if hasattr(route, "path")
-    )
-
-
 def test_existing_delivery_contract(rust_server):
     cases.test_delivery_requires_explicit_choice_and_stale_changes_do_not_overwrite()
 
@@ -95,7 +81,7 @@ def test_native_pending_pages_and_retry_reminder(rust_server, record_property):
 
 
 def test_native_notification_grants_and_revocation(rust_server):
-    from server.app import app
+    from gateway_app import app
 
     owner, user = account()
     device = owner.post("/api/devices", json={"name": "Reminder test"}).json()

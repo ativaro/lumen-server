@@ -3,7 +3,7 @@ import hashlib
 import secrets
 import pytest
 from fastapi.testclient import TestClient
-from server.app import app
+from gateway_app import app
 from test_auth import account
 from test_mobile_login import phone
 

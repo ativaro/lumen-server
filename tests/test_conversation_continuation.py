@@ -119,7 +119,7 @@ def test_prior_unread_reference_is_rechecked_before_followup_model(isolated_data
 
 def test_web_mobile_desktop_followups_share_sources_and_mobile_grants_remain_live(isolated_database,monkeypatch):
     from fastapi.testclient import TestClient
-    from server.app import app
+    from gateway_app import app
     from test_mobile_scopes import paired_mobile
     from test_mobile_context_picker import grants
 

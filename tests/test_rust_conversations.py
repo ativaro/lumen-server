@@ -287,7 +287,7 @@ def test_native_mobile_keeps_changed_source_conflict(rust_server):
 
 def test_native_bearer_conversation_read_receipt_and_revocation(rust_server):
     from fastapi.testclient import TestClient
-    from server.app import app
+    from gateway_app import app
 
     owner, user = account()
     foreign, other = account()

@@ -6,7 +6,7 @@ import os
 from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
-from server.app import app
+from gateway_app import app
 from test_auth import account
 from test_backup_recovery import paired
 

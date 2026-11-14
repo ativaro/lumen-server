@@ -15,6 +15,7 @@ const MIGRATIONS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/migratio
 const OWNERSHIP_CUT: &str = "159_remove_workspace_entities.sql";
 
 /// Applies every missing migration in one transaction; replicas serialise on the advisory lock.
+/// A new installation then gets its service key.
 pub async fn run(url: &str) -> Result<usize, Box<dyn Error>> {
     let mut connection = sqlx::PgConnection::connect(url).await?;
     let mut tx = connection.begin().await?;
@@ -46,6 +47,7 @@ pub async fn run(url: &str) -> Result<usize, Box<dyn Error>> {
         count += 1;
     }
     tx.commit().await?;
+    crate::service_config::prepare_at_start(&mut connection).await?;
     connection.close().await?;
     Ok(count)
 }

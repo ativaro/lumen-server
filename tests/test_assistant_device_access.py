@@ -5,7 +5,7 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
-from server.app import app
+from gateway_app import app
 from server import assistant_tools as tools
 from server.db import connection
 from test_auth import account

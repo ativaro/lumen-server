@@ -88,7 +88,7 @@ def test_desktop_learning_sync_review_recall_correction_and_forget(tmp_path, mon
     import pytest
     from pathlib import Path
     from fastapi.testclient import TestClient
-    from server.app import app
+    from gateway_app import app
     from server.memory_learner import learn
     from test_memory_learner import completed, submit
 

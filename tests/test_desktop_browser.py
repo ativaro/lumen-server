@@ -3,7 +3,7 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 from test_auth import account
 from test_browsers import fake_runtime as fake_runtime
-from server.app import app
+from gateway_app import app
 from server.db import connection
 
 

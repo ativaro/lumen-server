@@ -4,7 +4,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 from fastapi.testclient import TestClient
-from server.app import app
+from gateway_app import app
 from server.db import connection
 from test_auth import account
 

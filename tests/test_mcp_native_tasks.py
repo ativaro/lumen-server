@@ -4,21 +4,12 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from server.app import app
+from gateway_app import app
 from server.db import connection
 from test_auth import account
 
 
-@pytest.fixture(autouse=True)
-def protocol_transport(isolated_database, monkeypatch):
-    from importlib import import_module
-    from mcp.server.transport_security import TransportSecuritySettings
-    from server import mcp
-
-    transport = mcp.server.streamable_http_app(streamable_http_path="/", stateless_http=True,
-        json_response=True, transport_security=TransportSecuritySettings(allowed_hosts=["testserver"], allowed_origins=[]))
-    monkeypatch.setattr(mcp, "transport", transport)
-    monkeypatch.setattr(import_module("server.app"), "transport", transport)
+pytestmark = pytest.mark.usefixtures("isolated_database")
 
 
 def rpc(client, name, arguments):

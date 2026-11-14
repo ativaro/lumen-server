@@ -1,15 +1,11 @@
-"""MCP transport for explicitly paired desktops. Tokens remain outside model arguments."""
+"""Direct callers of the paired MCP tools for the tests; the endpoint itself is native (rust/src/mcp_paired.rs)."""
 
 import os
 from contextvars import ContextVar
-from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
-from starlette.responses import JSONResponse
 from mcp.server.mcpserver import MCPServer
-from mcp.server.transport_security import TransportSecuritySettings
-from .devices import token_user
 from .jobs import TaskRequest
 
 caller = ContextVar("paired_device")
@@ -272,41 +268,6 @@ def lumen_server_routine_enable(routine_id: str, revision: int, enabled: bool) -
 def lumen_server_open_artifact(file_id: str) -> dict:
     """Ask this paired desktop to open one server artifact. The desktop shows a local confirmation; no command or local path can be supplied."""
     return _native_task("open_artifact", dict(file_id=str(UUID(file_id))))
-
-
-origin = os.getenv("LUMEN_ORIGIN", "https://localhost:18443")
-host = urlsplit(origin).netloc
-transport = server.streamable_http_app(
-    streamable_http_path="/",
-    stateless_http=True,
-    json_response=True,
-    transport_security=TransportSecuritySettings(
-        allowed_hosts=[host, "testserver", "127.0.0.1:*", "localhost:*"], allowed_origins=[origin]
-    ),
-)
-
-
-class PairedMCP:
-    async def __call__(self, scope, receive, send):
-        if scope["type"] != "http":
-            return await transport(scope, receive, send)
-        headers = dict(scope.get("headers", []))
-        scheme, _, token = headers.get(b"authorization", b"").decode("latin1").partition(" ")
-        try:
-            if scheme.lower() != "bearer":
-                raise HTTPException(401, "Geräteschlüssel fehlt.")
-            user = token_user(token)
-            if not set(user["capabilities"]) - {"backup"}:
-                raise HTTPException(403, "Dieses Gerät ist nur für Sicherungen freigegeben.")
-        except HTTPException as e:
-            return await JSONResponse({"detail": e.detail}, status_code=e.status_code)(scope, receive, send)
-        marker = caller.set(user)
-        credential = _bearer.set(token)
-        try:
-            await transport(scope, receive, send)
-        finally:
-            _bearer.reset(credential)
-            caller.reset(marker)
 
 
 def _project_call(name, arguments, operation=None):

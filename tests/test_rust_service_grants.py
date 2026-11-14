@@ -19,7 +19,7 @@ PASSWORD = "a sufficiently long test phrase"
 
 def test_retired_generic_services_and_bridge_approvals_have_no_python_http_owner():
     from scripts.backend_inventory import effective_routes
-    from server.app import app
+    from gateway_app import app
     assert not any(
         route.endpoint.__module__ == "server.service_access"
         or route.path.startswith("/bridge/tasks/") and "/approvals" in route.path

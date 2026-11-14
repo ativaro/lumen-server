@@ -183,7 +183,7 @@ def test_presence_load_keeps_interactive_queue_responsive(isolated_database, tmp
         import socket,threading,uvicorn
         from starlette.routing import Mount
         from starlette.staticfiles import StaticFiles
-        from server.app import app
+        from gateway_app import app
         sock=socket.socket();sock.bind(('127.0.0.1',0));origin='http://127.0.0.1:'+str(sock.getsockname()[1])
         monkeypatch.setenv('LUMEN_ORIGIN',origin);client.headers['Origin']=origin
         mount=Mount('/',app=StaticFiles(directory=Path(__file__).parents[1]/'web/dist',html=True));app.router.routes.append(mount)

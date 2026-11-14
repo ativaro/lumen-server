@@ -1,0 +1,57 @@
+"""The shipped backend image carries only the sandboxed helper programs the native owner starts."""
+import ast
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).parents[1]
+SERVER = ROOT / "server"
+FORBIDDEN = {"fastapi", "starlette", "uvicorn", "psycopg", "psycopg_pool", "pydantic", "httpx"}
+
+
+def shipped():
+    """Module names the package image copies from server/ (deploy/Dockerfile, final stage)."""
+    recipe = re.sub(r"\\\n", " ", (ROOT / "deploy/Dockerfile").read_text())
+    final = recipe[recipe.rindex("\nFROM "):]
+    names = set()
+    for line in final.splitlines():
+        if line.startswith("COPY ") and "--from=" not in line:
+            names.update(Path(part).stem for part in line.split()[1:-1] if re.fullmatch(r"server/\w+\.py", part))
+    return names
+
+
+def imports(path):
+    local, external = set(), set()
+    for node in ast.walk(ast.parse(path.read_text())):
+        if isinstance(node, ast.ImportFrom):
+            if node.level:
+                local.update([node.module.split(".")[0]] if node.module else [alias.name for alias in node.names])
+            elif node.module and node.module.split(".")[0] == "server":
+                local.update(node.module.split(".")[1:2] or [alias.name for alias in node.names])
+            elif node.module:
+                external.add(node.module.split(".")[0])
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                parts = alias.name.split(".")
+                (local if parts[0] == "server" else external).add(parts[1] if parts[0] == "server" and len(parts) > 1 else parts[0])
+    return local, external
+
+
+def test_the_image_ships_exactly_the_helper_programs_and_their_imports():
+    names = shipped()
+    assert {"sandbox", "photo_decode", "speech_exec", "voice_exec", "compose_pdf_process"} <= names
+    # Every Python program the native owner starts is shipped.
+    source = "\n".join(path.read_text() for path in (ROOT / "rust/src").rglob("*.rs"))
+    started = set(re.findall(r'"server\.(\w+)"', source)) | set(re.findall(r"server/(\w+)\.py", source))
+    started |= set(re.findall(r"from server\.(\w+) import", source))
+    assert started and started <= names, started - names
+    folders = {path.name for path in SERVER.iterdir() if path.is_dir()}
+    for name in sorted(names - {"__init__"}):
+        local, external = imports(SERVER / (name + ".py"))
+        # A helper imports only shipped modules (or shipped folders) and never the retired server stack.
+        siblings = {item for item in local | external if (SERVER / (item + ".py")).is_file()}
+        assert siblings <= names, (name, siblings - names)
+        assert local - siblings <= folders, (name, local - siblings - folders)
+        assert not external & FORBIDDEN, (name, external & FORBIDDEN)
+    final = (ROOT / "deploy/Dockerfile").read_text()
+    assert "uvicorn" not in final and "COPY --chown=lumen:lumen server ./server" not in final
+    assert 'CMD ["/usr/local/bin/lumen-backend","api"]' in final

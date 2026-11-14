@@ -75,7 +75,7 @@ def test_anonymous_setup_is_rejected_without_touching_the_existing_connection(is
 @pytest.mark.parametrize('api_key', ['', 'public'])
 def test_legacy_anonymous_settings_are_retained_but_not_reported_ready(isolated_database, monkeypatch, api_key):
     from fastapi.testclient import TestClient
-    from server.app import app
+    from gateway_app import app
     client, user = account()
     legacy = dict(provider='opencode', api_key=api_key, model='opencode/free', model_name='Old free model', verified_at='old-check')
     engine.store_provider(user['id'], legacy)

@@ -77,7 +77,7 @@ def test_native_text_rejects_receipt_created_before_cutover(legacy_database,requ
     import hashlib
     import json
     from fastapi.testclient import TestClient
-    from server.app import app
+    from gateway_app import app
     from server.identity import digest
     from test_ownership_migrations import seed_legacy
     from test_rust_api import migrate

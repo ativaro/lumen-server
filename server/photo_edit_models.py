@@ -15,7 +15,9 @@ def root():
 
 
 def ready():
+    import os
     from pathlib import Path
-    from .photo_analysis import python
 
-    return Path(python()).is_file() and all((root() / name).is_file() for name in MODEL_FILES)
+    # Read here, so the sandboxed inference helper never imports the server's task modules.
+    python = os.getenv("LUMEN_PHOTO_AI_PYTHON", "/opt/photo-ai/bin/python")
+    return Path(python).is_file() and all((root() / name).is_file() for name in MODEL_FILES)

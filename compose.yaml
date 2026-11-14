@@ -59,18 +59,21 @@ services:
       retries: 20
   api:
     <<: *app
+    # The native owner: API, paired bridge, MCP and backup repository.
     environment:
       <<: *env
+      LUMEN_RUST_LISTEN: 0.0.0.0:8090
       FORWARDED_ALLOW_IPS: 172.30.94.2
     networks:
       private: {}
       outside: {}
       proxy: {ipv4_address: 172.30.94.3, aliases: [lumen-proxy-api]}
+    command: [/usr/local/bin/lumen-backend, api]
     healthcheck:
-      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/status',timeout=5)"]
-      interval: 15s
-      timeout: 6s
-      retries: 5
+      test: [CMD, python, -c, "import urllib.request; r=urllib.request.urlopen('http://127.0.0.1:8090/readyz',timeout=2); assert r.status==204"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
   code-runtime:
     build:
       context: .
@@ -126,7 +129,7 @@ services:
       code-runtime: {condition: service_healthy}
     environment:
       <<: *env
-      LUMEN_VAULT_CONNECTOR_URL: http://api:8000
+      LUMEN_VAULT_CONNECTOR_URL: http://127.0.0.1:8090
     mem_limit: ${LUMEN_WORKER_MEMORY:-2g}
     command: [/usr/local/bin/lumen-backend, worker]
   rest:

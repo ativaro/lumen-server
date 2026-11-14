@@ -4,7 +4,7 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi.testclient import TestClient
 
-from server.app import app
+from gateway_app import app
 from server.db import connection
 from server.data_ownership import DataOwner
 from server.files import immutable_file

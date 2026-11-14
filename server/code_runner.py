@@ -136,7 +136,7 @@ class Projects:
             if connect is not None:
                 if not isinstance(connect,list) or any(type(port) is not int or not 1<=port<=65535 for port in connect):
                     raise HTTPException(422,'Ungültige Verbindungsports.')
-                if any(port in {8000,8033}|self.allocated_ports for port in connect):
+                if any(port in {8033,8090}|self.allocated_ports for port in connect):
                     raise HTTPException(409,'Dieser Port ist für eine interne Lumen-Verbindung oder ein privates Projekt reserviert.')
                 selected=sorted(set(scope['connect_ports'])|set(connect))
                 temporary=repo.root/('.connect-'+secrets.token_hex(16))

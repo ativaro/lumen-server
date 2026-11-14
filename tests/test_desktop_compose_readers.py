@@ -123,7 +123,7 @@ def test_owner_browser_reopens_same_result_without_old_execution_authority(envir
 @pytest.mark.parametrize('another_device', [False, True])
 def test_fresh_current_compose_session_reads_without_rebinding(environment, result, another_device):
     from fastapi.testclient import TestClient
-    from server.app import app
+    from gateway_app import app
 
     owner, user, device, native, *_ = environment
     if another_device:

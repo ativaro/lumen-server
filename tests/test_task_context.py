@@ -86,7 +86,7 @@ def test_reference_revision_and_snapshot_semantics_are_explicit(monkeypatch, tmp
 
 def test_selected_file_context_across_devices_offline_copy_and_revocation(monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
-    from server.app import app
+    from gateway_app import app
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()

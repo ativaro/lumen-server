@@ -7,7 +7,7 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from server import jobs
-from server.app import app
+from gateway_app import app
 from server.db import connection
 from test_auth import account
 from test_desktop_app_session import paired

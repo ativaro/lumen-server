@@ -15,7 +15,7 @@ def test_desktop_source_picker_delegates_reads_with_current_device_rights(isolat
     import hashlib
     import secrets
     from fastapi.testclient import TestClient
-    from server.app import app
+    from gateway_app import app
     from server.db import connection
     from test_auth import account as new_account
     client,user,account=setup(monkeypatch,tmp_path)

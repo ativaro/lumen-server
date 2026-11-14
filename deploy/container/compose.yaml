@@ -60,18 +60,22 @@ services:
       retries: 20
   api:
     <<: *app
+    # The native owner: API, paired bridge, MCP and backup repository.
     environment:
       <<: *env
+      LUMEN_RUST_LISTEN: 0.0.0.0:8090
+      # Login budgets believe X-Forwarded-For only from Caddy.
       FORWARDED_ALLOW_IPS: ${LUMEN_PROXY_WEB:?}
     networks:
       private: {}
       outside: {}
       proxy: {ipv4_address: "${LUMEN_PROXY_API:?}", aliases: [lumen-proxy-api]}
+    command: [/usr/local/bin/lumen-backend, api]
     healthcheck:
-      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/status',timeout=5)"]
-      interval: 15s
-      timeout: 6s
-      retries: 5
+      test: [CMD, python, -c, "import urllib.request; r=urllib.request.urlopen('http://127.0.0.1:8090/readyz',timeout=2); assert r.status==204"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
   code-runtime:
     image: ${LUMEN_CODE_RUNTIME_IMAGE:?}
     restart: unless-stopped
@@ -105,31 +109,13 @@ services:
       interval: 10s
       timeout: 4s
       retries: 12
-  native-backend:
-    <<: *app
-    network_mode: service:api
-    depends_on:
-      api: {condition: service_healthy}
-    environment:
-      <<: *env
-      LUMEN_RUST_LISTEN: 0.0.0.0:8090
-      # auth: login budgets believe X-Forwarded-For only from Caddy, like the Python API.
-      FORWARDED_ALLOW_IPS: ${LUMEN_PROXY_WEB:?}
-    command: [/usr/local/bin/lumen-backend, api]
-    mem_limit: ${LUMEN_NATIVE_MEMORY:-1g}
-    healthcheck:
-      test: [CMD, python, -c, "import urllib.request; r=urllib.request.urlopen('http://127.0.0.1:8090/readyz',timeout=2); assert r.status==204"]
-      interval: 5s
-      timeout: 3s
-      retries: 12
   worker:
     <<: *app
     network_mode: service:api
     depends_on:
       code-runtime: {condition: service_healthy}
-      native-backend: {condition: service_healthy}
     mem_limit: ${LUMEN_WORKER_MEMORY:-2g}
-    # worker: native clock and queue owner; model-task bodies run in its supervised Python child.
+    # The native clock and queue owner.
     command: [/usr/local/bin/lumen-backend, worker]
     healthcheck:
       test: [CMD, /usr/local/bin/lumen-backend, worker, --health]
@@ -162,7 +148,6 @@ services:
       outside: {}
     depends_on:
       api: {condition: service_healthy}
-      native-backend: {condition: service_healthy}
     security_opt: [no-new-privileges:true]
 networks:
   private:

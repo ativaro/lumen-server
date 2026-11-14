@@ -137,7 +137,7 @@ def test_another_real_device_session_cannot_read_or_rebind_the_job(environment):
     task, body = queued(environment)
     from server import desktop_app_tasks as bound
     from fastapi.testclient import TestClient
-    from server.app import app
+    from gateway_app import app
     other_device = owner.post('/api/devices', json={'name': 'Second synthetic desktop', 'capabilities': []}).json()
     path = '/api/devices/' + other_device['id'] + '/data-access'
     owner.put(path, json={'areas': ['translate'], 'revision': owner.get(path).json()['revision']}).raise_for_status()

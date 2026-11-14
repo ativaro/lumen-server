@@ -2,7 +2,7 @@
 from hashlib import sha256
 from pathlib import Path
 from fastapi.testclient import TestClient
-from server.app import app
+from gateway_app import app
 
 
 def test_shared_skill_catalogue_is_public_fixed_and_matches_native_bytes():

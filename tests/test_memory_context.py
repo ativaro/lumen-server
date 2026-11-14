@@ -1,6 +1,6 @@
 """Paired recall shares native account consent, identity, correction and revocation."""
 from fastapi.testclient import TestClient
-from server.app import app
+from gateway_app import app
 from test_auth import account
 
 

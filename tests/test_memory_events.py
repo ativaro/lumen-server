@@ -3,7 +3,7 @@ from uuid import uuid4
 import json
 import pytest
 from fastapi.testclient import TestClient
-from server.app import app
+from gateway_app import app
 from server.db import connection
 import native_worker
 from test_auth import account

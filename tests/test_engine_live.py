@@ -82,114 +82,6 @@ def test_project_watch_with_real_model(live_engine):
     )
 
 
-def test_two_installed_native_conversation_clients_with_real_model(live_engine, tmp_path):
-    if not os.getenv("LUMEN_LIVE_DESKTOP_PYTHON"):
-        pytest.skip("Explicit installed native Python/files fixture required")
-    owner, user, cfg = live_engine
-    devices = [
-        owner.post(
-            "/api/devices",
-            json=dict(name="Native conversation " + str(i), capabilities=["tasks", "artifacts"]),
-        ).json()
-        for i in range(2)
-    ]
-    sock = socket.socket()
-    sock.bind(("127.0.0.1", 0))
-    port = sock.getsockname()[1]
-    sock.close()
-    server = subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "uvicorn",
-            "server.app:app",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            str(port),
-            "--log-level",
-            "error",
-            "--ssl-certfile",
-            os.environ["LUMEN_LIVE_MODEL_CA"],
-            "--ssl-keyfile",
-            os.environ["LUMEN_LIVE_TEST_TLS_KEY"],
-        ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    parent = None
-    try:
-        context = ssl.create_default_context(cafile=os.environ["LUMEN_LIVE_MODEL_CA"])
-        for _ in range(100):
-            try:
-                if httpx.get(f"https://127.0.0.1:{port}/api/status", verify=context, timeout=1).is_success:
-                    break
-            except httpx.HTTPError:
-                pass
-            time.sleep(0.1)
-        else:
-            raise AssertionError("Isolated TLS API did not start")
-        for i, device in enumerate(devices):
-            home = tmp_path / ("native-" + str(i))
-            home.mkdir()
-            config = home / "config/lumen-server/connection.json"
-            config.parent.mkdir(parents=True)
-            config.write_text(
-                json.dumps(
-                    dict(
-                        server=f"https://127.0.0.1:{port}",
-                        token=device["token"],
-                        ca_file=os.environ["LUMEN_LIVE_MODEL_CA"],
-                    )
-                )
-            )
-            config.chmod(0o600)
-            env = dict(
-                os.environ,
-                HOME=str(home),
-                XDG_CONFIG_HOME=str(home / "config"),
-                XDG_DATA_HOME=str(home / "data"),
-                XDG_CACHE_HOME=str(home / "cache"),
-                XDG_STATE_HOME=str(home / "state"),
-                LUMEN_DATA=str(home / "state"),
-                PATH="/usr/bin:/bin",
-                QT_QPA_PLATFORM="offscreen",
-                LUMEN_LANGUAGE="en",
-            )
-            args = [
-                os.environ["LUMEN_LIVE_DESKTOP_PYTHON"],
-                str(Path(__file__).with_name("live_native_conversation.py")),
-                os.environ["LUMEN_LIVE_DESKTOP_FILES"],
-            ]
-            if parent:
-                args.append(parent)
-            child = subprocess.Popen(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            try:
-                until = time.monotonic() + 120
-                while child.poll() is None and time.monotonic() < until:
-                    with connection() as db:
-                        tasks = db.execute(
-                            "SELECT id FROM tasks WHERE actor_id=%s AND state='queued' ORDER BY created",
-                            (user["id"],),
-                        ).fetchall()
-                    for task in tasks:
-                        task_execution.execute(task["id"])
-                    time.sleep(0.1)
-                stdout, stderr = child.communicate(timeout=10)
-                assert child.returncode == 0, (stdout, stderr)
-                parent = json.loads(stdout.strip())["id"]
-            finally:
-                if child.poll() is None:
-                    child.kill()
-                    child.wait()
-        print(
-            "PASS: two installed native profiles, verified TLS, explicit file/model selection, real inference and cross-device follow-up."
-        )
-    finally:
-        server.terminate()
-        server.wait(timeout=10)
-
-
 @pytest.fixture
 def live_engine(isolated_database, monkeypatch, tmp_path):
     owner, user = account()
@@ -383,14 +275,6 @@ def test_actual_worker_result_and_semantic_routine(live_engine, monkeypatch, tmp
             == 1
         )
     print("PASS: repeated real semantic routine keeps one stable finding and notification.")
-
-
-@pytest.mark.skipif(
-    not os.getenv("LUMEN_LIVE_SERVICE_BIND"), reason="Explicit isolated service interface required"
-)
-def test_actual_service_tool_loop(live_engine, monkeypatch, tmp_path):
-    owner, user, _ = live_engine
-    service_tool_loop(owner, user, tmp_path, monkeypatch)
 
 
 def native_handoff(owner, identity, result, root, cfg):

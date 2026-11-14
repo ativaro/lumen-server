@@ -933,7 +933,7 @@ def test_native_photo_request_rejects_receipt_created_before_cutover(legacy_data
     monkeypatch.setenv("LUMEN_PHOTO_BIN", "/usr/bin/true")
     monkeypatch.setenv("LUMEN_PHOTO_OCR_BIN", "/usr/bin/true")
     from fastapi.testclient import TestClient
-    from server.app import app
+    from gateway_app import app
     from server.identity import digest
     import hashlib
     import json

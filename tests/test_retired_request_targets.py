@@ -26,7 +26,7 @@ def test_existing_web_response_roundtrips_keep_ignoring_display_fields():
 
 def test_web_and_native_response_roundtrips_reject_only_internal_targets(isolated_database):
     from fastapi.testclient import TestClient
-    from server.app import app
+    from gateway_app import app
     from test_auth import account
 
     owner, _ = account()

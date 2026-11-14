@@ -68,7 +68,7 @@ def test_drive_search_shared_by_assistant_and_paired_desktop(monkeypatch, tmp_pa
 
 def test_drive_links_open_existing_reader_without_granting_access(monkeypatch, tmp_path, isolated_database, drive_tools):
     from fastapi.testclient import TestClient
-    from server.app import app
+    from gateway_app import app
     from server import mcp
     from server.devices import token_user
 

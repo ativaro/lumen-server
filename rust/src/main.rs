@@ -76,6 +76,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     if arguments == ["migrate"] {
         let url = env::var("LUMEN_DATABASE_URL").map_err(|_| "LUMEN_DATABASE_URL is required")?;
         println!("{}", lumen_backend::migrate::run(&url).await?);
+        lumen_backend::migrate::runtime_files()?;
         return Ok(());
     }
     if arguments.first().is_some_and(|s| s == "worker") {

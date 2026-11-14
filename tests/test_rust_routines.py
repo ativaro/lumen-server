@@ -16,7 +16,7 @@ pytestmark = pytest.mark.usefixtures("isolated_database")
 
 def test_retired_routine_http_has_no_python_owner():
     from scripts.backend_inventory import effective_routes
-    from server.app import app
+    from gateway_app import app
 
     assert not any(
         route.path == "/api/automation-budget" or route.path.startswith("/api/routines")

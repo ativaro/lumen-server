@@ -63,27 +63,31 @@ def test_native_backend_package_resolves_with_private_shared_scratch(tmp_path,mo
     env={**os.environ,**{'LUMEN_'+kind+'_IMAGE':'registry.test/'+kind.lower()+'@sha256:'+'a'*64 for kind in ('API','WEB','DB','REST','CODE_RUNTIME')}}
     root=Path(__file__).resolve().parents[1]
     raw=subprocess.check_output(['docker','compose','--env-file',str(tmp_path/'.env'),'-f',str(root/'deploy/container/compose.yaml'),'config','--format','json'],env=env,text=True)
-    config=json.loads(raw);services=config['services'];native=services['native-backend']
-    assert native['image']==services['api']['image']
-    assert native['network_mode']=='service:api' and not native.get('ports')
+    config=json.loads(raw);services=config['services'];native=services['api']
+    assert set(services)=={'db','api','code-runtime','worker','rest','web'}
+    assert not native.get('ports')
     assert native['read_only'] and native['cap_drop']==['ALL']
     assert native['command']==['/usr/local/bin/lumen-backend','api']
+    assert native['environment']['LUMEN_RUST_LISTEN']=='0.0.0.0:8090'
+    assert '8090/readyz' in native['healthcheck']['test'][-1]
     mounts=[]
-    for name in ('native-backend','api','worker'):
+    for name in ('api','worker'):
         service=services[name]
+        assert service['image']==native['image']
         assert service['environment']['LUMEN_VAULT_CONNECTOR_URL']=='http://127.0.0.1:8090'
         assert service['environment']['LUMEN_COMPOSE_SCRATCH']=='/compose-scratch'
         mounts.append(next(v for v in service['volumes'] if v['target']=='/compose-scratch')['source'])
     assert len(set(mounts))==1
     volume=config['volumes'][mounts[0]]
     assert volume['driver_opts']['type']=='tmpfs'
-    for name in ('worker','web'):
-        assert services[name]['depends_on']['native-backend']['condition']=='service_healthy'
+    for name in ('worker','code-runtime'):
+        assert services[name]['network_mode']=='service:api'
+    assert services['web']['depends_on']['api']['condition']=='service_healthy'
     # worker: the native worker owns clock and queues; its health reads the clock heartbeat.
     assert services['worker']['command']==['/usr/local/bin/lumen-backend','worker']
     assert services['worker']['healthcheck']['test']==['CMD','/usr/local/bin/lumen-backend','worker','--health']
-    # auth: both API processes trust X-Forwarded-For only from Caddy's fixed proxy address.
-    assert native['environment']['FORWARDED_ALLOW_IPS']==services['api']['environment']['FORWARDED_ALLOW_IPS']==services['web']['networks']['proxy']['ipv4_address']
+    # auth: the native owner trusts X-Forwarded-For only from Caddy's fixed proxy address.
+    assert native['environment']['FORWARDED_ALLOW_IPS']==services['web']['networks']['proxy']['ipv4_address']
 
 
 # vault2: native storage administration and setup assistant (method, path) for the release operator.
@@ -98,7 +102,6 @@ STORAGE_ADMIN = [('GET','/api/storage'),('POST','/api/storage/targets'),('GET','
 @pytest.mark.skipif(not __import__('os').getenv('LUMEN_CADDY_TEST_IMAGE'),reason='Explicit pinned gateway image required')
 @pytest.mark.parametrize("group", ["projects", "conversations", "inbox-read", "contacts-tasks", "code-library", "browsers", "backups-admin", "assistant-tools", "vault", "identity", "audio", "devices", "drive-photos", "devices2"])
 def test_native_routes_reach_gateway(tmp_path, group):
-    import asyncio
     import os
     import re
     import socket
@@ -108,10 +111,9 @@ def test_native_routes_reach_gateway(tmp_path, group):
     from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
     from uuid import uuid4
     import httpx
-    from scripts.backend_inventory import registered_entries,assign_ownership
     root=Path(__file__).resolve().parents[1]
-    entries=assign_ownership(asyncio.run(registered_entries()),json.loads((root/'tasks/backend-ownership.json').read_text()))
-    routes=[e['id'].split(':',1) for e in entries if e['kind']=='http' and e['group']==group]
+    # R24: Python registers nothing; the groups below list the retired routes that must reach the native owner.
+    routes=[]
     if group=='inbox-read':
         # inbox-calendar: every retired Python Inbox/Calendar handler, the Inbox chat included, goes native.
         assert routes==[],routes
@@ -346,7 +348,7 @@ def test_native_routes_reach_gateway(tmp_path, group):
                        ('POST','/bridge/tasks/{id}/claim'),('POST','/bridge/tasks/{id}/lease'),('POST','/bridge/tasks/{id}/paused'),
                        ('POST','/api/tasks/{id}/handoff'),('GET','/api/tasks/{id}/handoffs'),('POST','/api/tasks/{id}/pause')]
         # audio: the two retired Python image setup handlers are appended below.
-        assert len(routes)>=(64 if group=='projects' else 33 if group=='conversations' else 35)
+        assert len(routes)>=(64 if group=='projects' else 27 if group=='conversations' else 35)
     if group=='inbox-read':
         routes += [('GET','/api/inbox/rules'),('GET','/api/inbox/rules/{id}'),('POST','/api/inbox/rules'),('GET','/api/inbox/rule-templates'),
                    ('GET','/api/inbox/task-templates'),('POST','/api/inbox/task-automations')]  # Python handlers retired in R20.

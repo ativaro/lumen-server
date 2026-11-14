@@ -259,7 +259,7 @@ def test_photo_settings_use_library_identity_and_preserve_revision(isolated_data
 def test_ocr_copy_uses_personal_target_and_replays_legacy_receipt(legacy_database, monkeypatch):
     from uuid import uuid5
     from fastapi.testclient import TestClient
-    from server.app import app
+    from gateway_app import app
     from argon2 import PasswordHasher
     from test_ownership_migrations import seed_legacy
 

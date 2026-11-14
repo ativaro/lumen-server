@@ -4,7 +4,7 @@ from test_rust_api import rust_server as rust_server
 
 from uuid import uuid4
 from fastapi.testclient import TestClient
-from server.app import app
+from gateway_app import app
 from server.db import connection
 from test_auth import account
 from server.data_ownership import DataOwner

@@ -164,7 +164,7 @@ def test_inventory_exceeds_legacy_limit_and_catches_concurrent_insert(isolated_d
 def test_drive_default_pairing_upgrade_and_opt_out(isolated_database):
     from pathlib import Path
     from fastapi.testclient import TestClient
-    from server.app import app
+    from gateway_app import app
     from server.db import connection, migrate
 
     owner, user = account()

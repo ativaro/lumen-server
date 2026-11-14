@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from test_auth import account
 from test_code_block_v3 import node,plan
 from test_code_runtime_v3 import entry
-from server.app import app
+from gateway_app import app
 from server.db import connection
 from code_proposal_oracle import prompt
 

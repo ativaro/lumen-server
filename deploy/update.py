@@ -97,7 +97,7 @@ def source(location, checksum, target):
         extracted = children[0]
     if not all(
         (extracted / name).is_file()
-        for name in ("compose.yaml", "deploy/Dockerfile", "server/app.py", "web/package-lock.json")
+        for name in ("compose.yaml", "deploy/Dockerfile", "rust/Cargo.toml", "web/package-lock.json")
     ):
         raise ValueError("Incomplete Lumen Server release.")
     return extracted

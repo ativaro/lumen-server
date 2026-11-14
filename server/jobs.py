@@ -4,7 +4,7 @@ import os
 from contextlib import nullcontext
 from typing import Literal
 from uuid import UUID, uuid4
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import Depends, HTTPException, Query
 from typing import Annotated
 from pydantic import BaseModel, Field, ConfigDict
 from psycopg.types.json import Jsonb
@@ -16,7 +16,6 @@ from .persona import Choice
 from .photo_recipe import Recipe
 from .data_ownership import DataOwner
 
-router = APIRouter(prefix="/api")
 
 
 class ConversationContextUnavailable(HTTPException):
@@ -429,7 +428,6 @@ def submit(body, user, *, transaction=None, snapshots=None, native_code=False):
     return row
 
 
-@router.post("/tasks")
 def create_task(body: TaskRequest, user=Depends(current_user)):
     from .desktop_app_tasks import check_reader, read_result
     with connection(user['id']) as db:
@@ -453,7 +451,6 @@ TASK_SELECT = """SELECT t.*,r.name AS routine_name,r.enabled AS routine_enabled,
     LEFT JOIN project_chat_contexts pc ON pc.task_id=t.id """
 
 
-@router.get("/tasks")
 def tasks(
     user=Depends(current_user),
     include_dismissed: bool = False,
@@ -501,7 +498,6 @@ def tasks(
         return items
 
 
-@router.get("/tasks/{identity}")
 def task_details(identity: UUID, user=Depends(current_user)):
     from .desktop_app_tasks import read_result
     with connection(user['id']) as db:
@@ -560,7 +556,6 @@ def _control_access(db, identity, user, *, executing=True):
     return bound
 
 
-@router.post("/tasks/{identity}/cancel")
 def cancel_task(identity: UUID, user=Depends(current_user)):
     with connection(user['id']) as db:
         return cancel_in_transaction(db, identity, user)
@@ -591,7 +586,6 @@ def cancel_task_effect(db, row):
         event(db, row["data_owner"], "task.changed", {"id": str(identity), "state": "cancelled"})
 
 
-@router.post("/tasks/{identity}/dismiss")
 def dismiss_task(identity: UUID, user=Depends(current_user)):
     row = get_task(identity, user)
     access(user, row["data_owner"], True)
@@ -604,7 +598,6 @@ def dismiss_task(identity: UUID, user=Depends(current_user)):
     return {"ok": True}
 
 
-@router.get("/conversations")
 def conversations(before: UUID | None = None, user=Depends(current_user)):
     from . import desktop_app_tasks
     with connection(user["id"]) as db:
@@ -640,7 +633,6 @@ def conversations(before: UUID | None = None, user=Depends(current_user)):
         return {"items": rows[:5], "next": str(rows[4]["id"]) if len(rows) > 5 else None}
 
 
-@router.get("/conversations/{identity}")
 def latest_conversation(identity: UUID, user=Depends(current_user)):
     from .desktop_app_tasks import read_result
     with connection(user["id"]) as db:
@@ -852,7 +844,6 @@ def conversation_projection(previous, original):
     return '\n\n'.join(sections)
 
 
-@router.get("/tasks/{identity}/history")
 def task_history(identity: UUID, user=Depends(current_user)):
     from .desktop_app_tasks import read_result
     with connection(user["id"]) as db:

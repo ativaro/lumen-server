@@ -229,7 +229,6 @@ def test_actual_execution_budget_allows_more_than_twenty_ai_steps(monkeypatch):
 
 @pytest.mark.parametrize('revoked',[True,False])
 def test_rerun_child_lineage_rechecks_source_and_cancel_fence_before_model(monkeypatch,revoked):
-    from native_worker import execute
     client,user=account();document=client.post('/api/documents',json={'title':'Explicit original','body':'Private original input','ai_allowed':True}).json()
     ref=dict(kind='note',id=document['id'],revision=document['revision'],mode='reference')
     item=entry(client,plan({'kind':'file','ref':ref},node('ai','Summarize'),node('notify')))
@@ -238,9 +237,7 @@ def test_rerun_child_lineage_rechecks_source_and_cancel_fence_before_model(monke
     if revoked:
         with connection(user['id']) as db:db.execute('UPDATE documents SET ai_allowed=false,revision=revision+1 WHERE id=%s',(document['id'],))
     else:advance(client,url,run,'cancel')
-    old=client.get('/api/tasks/'+child).json();response=client.post('/api/tasks/'+child+'/rerun',json={'revision':old['revision'],'request_id':str(uuid4())});assert response.status_code==200,response.text
-    rerun=response.json();calls=[]
-    def respond(task,*args,**kwargs):calls.append(task['prompt']);return '{"text":"Should never run"}'
-    monkeypatch.setattr('native_worker.respond',respond);execute(rerun['id'])
-    assert not calls,'A generic rerun sent old block input to the model'
-    assert client.get('/api/tasks/'+rerun['id']).json()['state']=='failed'
+    old=client.get('/api/tasks/'+child).json();response=client.post('/api/tasks/'+child+'/rerun',json={'revision':old['revision'],'request_id':str(uuid4())})
+    # The native owner refuses the rerun at the request: no task is queued, so no old block input can reach the model.
+    assert response.status_code==(403 if revoked else 409),response.text
+    with connection(user['id']) as db:assert db.execute('SELECT count(*) AS n FROM tasks WHERE rerun_of=%s',(child,)).fetchone()['n']==0

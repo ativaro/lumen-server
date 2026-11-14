@@ -39,7 +39,7 @@ def test_native_context_file_receipt_and_task_roundtrip(rust_server):
     created = rust_server.post("/bridge/tasks", headers=headers, json=payload)
     assert created.status_code == 200, created.text
     from fastapi.testclient import TestClient
-    from server.app import app
+    from gateway_app import app
 
     with TestClient(app, headers=headers) as oracle:
         repeated = oracle.post("/bridge/tasks", json=payload)

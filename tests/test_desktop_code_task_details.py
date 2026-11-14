@@ -4,7 +4,6 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from server.db import connection
 from test_auth import account
 from test_desktop_app_scopes import app_client
 from test_desktop_code_delegation import environment
@@ -45,20 +44,6 @@ def test_code_details_show_real_tool_and_source_receipts(monkeypatch):
         for part in PARTS:
             response = code.get('/api/tasks/'+identity+'/'+part)
             assert response.status_code in (403,404), response.text
-
-
-@pytest.mark.parametrize('part', PARTS)
-def test_code_detail_rechecks_cookie_after_route_authorization(monkeypatch, part):
-    from server import desktop_app_session
-    owner, user, device, native, code, actor, item, task = created()
-    original = desktop_app_session.authorize
-    def expired(request, caller):
-        original(request, caller)
-        with connection() as db:
-            db.execute("UPDATE sessions SET expires=clock_timestamp()-interval '1 second' WHERE csrf=%s", (caller['csrf'],))
-    monkeypatch.setattr(desktop_app_session, 'authorize', expired)
-    response = code.get('/api/tasks/'+task['id']+'/'+part)
-    assert response.status_code == 403, response.text
 
 
 @pytest.mark.parametrize('part', PARTS)

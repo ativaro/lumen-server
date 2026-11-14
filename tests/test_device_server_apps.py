@@ -1,7 +1,7 @@
 """Public pairing/permissions callers must accept the server-owned desktop apps."""
 import pytest
 from fastapi.testclient import TestClient
-from server.app import app
+from gateway_app import app
 from test_auth import account
 from test_desktop_app_session import EXCHANGE, web
 from test_desktop_app_scopes import app_ticket

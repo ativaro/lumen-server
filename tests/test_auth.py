@@ -1,6 +1,6 @@
 import uuid
 from fastapi.testclient import TestClient
-from server.app import app
+from gateway_app import app
 from server.db import connection, migrate
 from accounts import create_user, new_session
 

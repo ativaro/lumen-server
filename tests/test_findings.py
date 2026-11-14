@@ -60,7 +60,7 @@ def test_semantic_findings_survive_rephrasing_clock_and_missing_sources(isolated
 
 def test_quiet_notifications_do_not_skip_cursor(isolated_database):
     from fastapi.testclient import TestClient
-    from server.app import app
+    from gateway_app import app
 
     client, user = account()
     device = client.post("/api/devices", json={"name": "Quiet client"}).json()

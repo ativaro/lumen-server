@@ -165,7 +165,7 @@ def test_model_test_pull_request_followup(isolated_database, tmp_path, monkeypat
                 if time.monotonic() - started > 300: raise RuntimeError('Live model acceptance timed out')
             if not iteration and os.getenv('LUMEN_CODE_GATE_CONTINUITY'):
                 import uvicorn
-                from server.app import app
+                from gateway_app import app
                 with socket.socket() as sock:
                     sock.bind(('127.0.0.1', 0)); web_port = sock.getsockname()[1]
                 web = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=web_port, lifespan='off', log_level='error'))

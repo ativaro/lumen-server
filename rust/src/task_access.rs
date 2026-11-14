@@ -183,6 +183,16 @@ pub(crate) async fn bound(
                     crate::project_collections::current(tx, project).await?;
                 }
             } else {
+                // A PDF task is never a Code result, whatever its request key looks like.
+                let pdf: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM tasks WHERE id=$1 AND kind='compose_pdf')",
+                )
+                .bind(id)
+                .fetch_one(tx.connection())
+                .await?;
+                if pdf {
+                    return Err(denied());
+                }
                 let tool: bool = sqlx::query_scalar("SELECT lumen_lock_code_tool_task($1)")
                     .bind(id)
                     .fetch_one(tx.connection())

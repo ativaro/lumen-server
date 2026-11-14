@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from code_fixtures import credential
-from server.app import app
+from gateway_app import app
 from server.db import connection
 from test_auth import account
 from test_code_block_v3 import node, plan

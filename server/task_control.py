@@ -2,7 +2,7 @@
 
 import json
 from uuid import UUID
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field
 from psycopg.types.json import Jsonb
 from psycopg.errors import LockNotAvailable
@@ -13,7 +13,6 @@ from .db import connection
 from .desktop_app_tasks import check_reader
 from .jobs import NewTask, get_task, history, submit, public_task, _control_access
 
-router = APIRouter(prefix="/api/tasks")
 TERMINAL = ("completed", "failed", "cancelled", "interrupted")
 
 
@@ -35,7 +34,6 @@ def _check_rerun(db, current, body, project_item_id):
         raise HTTPException(409, "Ein neuer Durchlauf dieses Auftrags ist bereits aktiv.")
 
 
-@router.post("/{identity}/rerun")
 def rerun(identity: UUID, body: Rerun, user=Depends(current_user)):
     old = get_task(identity, user)
     if old['kind']=='compose_pdf':
@@ -202,7 +200,6 @@ class AutomationRevision(BaseModel):
     revision: int = Field(ge=1)
 
 
-@router.post("/{identity}/disable-automation")
 def disable_automation(identity: UUID, body: AutomationRevision, user=Depends(current_user)):
     task = get_task(identity, user)
     access(user, task["data_owner"], True)
@@ -230,7 +227,6 @@ def disable_automation(identity: UUID, body: AutomationRevision, user=Depends(cu
     return response
 
 
-@router.get("/{identity}/events")
 def activity(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
         task = get_task(identity, user, transaction=db)

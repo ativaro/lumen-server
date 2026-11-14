@@ -1,6 +1,6 @@
 from uuid import uuid4
 from fastapi.testclient import TestClient
-from server.app import app
+from gateway_app import app
 from server.db import connection
 from test_auth import account
 
@@ -54,7 +54,7 @@ def test_notes_revisions_replay_tombstones_and_device_scope(isolated_database):
 
 def test_shared_notebook_requires_current_membership(isolated_database):
     from fastapi.testclient import TestClient
-    from server.app import app
+    from gateway_app import app
     from test_auth import account
     from uuid import uuid4
 
@@ -83,7 +83,7 @@ def test_shared_notebook_requires_current_membership(isolated_database):
 def test_note_paths_and_immutable_assets_are_scoped(isolated_database, monkeypatch, tmp_path):
     import hashlib
     from fastapi.testclient import TestClient
-    from server.app import app
+    from gateway_app import app
     from test_auth import account
     from uuid import uuid4
 

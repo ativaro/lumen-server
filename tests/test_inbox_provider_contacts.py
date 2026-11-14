@@ -1,6 +1,6 @@
 from urllib.parse import parse_qs, urlsplit
 from fastapi.testclient import TestClient
-from server.app import app
+from gateway_app import app
 from server.db import connection
 from test_auth import account
 from test_inbox_oauth import provider as provider, begin, finish_callback

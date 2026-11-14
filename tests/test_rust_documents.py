@@ -21,7 +21,7 @@ def test_notes_page_timing_under_ten_accounts(rust_server, record_testsuite_prop
     from concurrent.futures import ThreadPoolExecutor
     import httpx
     import uvicorn
-    from server.app import app
+    from gateway_app import app
 
     identities=[]
     for _ in range(10):

@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from starlette.requests import Request
 from server import files, file_ranges
-from server.app import app
+from gateway_app import app
 from server.db import connection
 from server.data_ownership import DataOwner
 from server.devices import token_user

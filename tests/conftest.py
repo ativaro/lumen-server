@@ -17,27 +17,6 @@ os.environ["LUMEN_COOKIE_SECURE"] = "false"
 from test_rust_api import rust_server as rust_server  # noqa: E402
 
 
-# The same method/path set the release gateway sends to the native Code library owner.
-NATIVE_CODE_LIBRARY = {
-    "GET": r"/api/code-library(/capabilities|/creation-plan/[^/]+|/block-proposal/[^/]+|/(?!event-catalog$|event-sources$)[^/]+(/template|/versions(/[^/]+)?|/tool-usages|/block-proposal/[^/]+|/block-runs|/block-trigger)?)?",
-    "POST": r"/api/code-library/(clock-preview|creation-plan|block-proposal|service-inputs/[^/]+|service-events/[^/]+|[^/]+/(runs|tool-test|block-proposal|block-preview|block-runs(/[^/]+)?))",
-    "PATCH": r"/api/code-library/[^/]+/block-trigger",
-    "DELETE": r"/api/code-library/service-inputs/[^/]+/events",
-}
-# code-writes: create, import, save from task and edit.
-NATIVE_CODE_WRITES = {"POST": r"/api/code-library(/import|/from-task/[^/]+)?", "PUT": r"/api/code-library/[^/]+"}
-
-
-# code-runtime: project runtime operations owned by rust/src/code_runtime.rs.
-NATIVE_CODE_RUNTIME = {
-    "GET": r"/(api|bridge)/code-library/[^/]+/runtime/(info|execution|turns|parallel|models)",
-    "POST": r"/(api|bridge)/code-library/[^/]+/runtime/(create|cancel-git|open|mode|git|execution|execution/check|apply|merge-fork|turns|turns/stop|import|fork|launch|app-snapshot|publish)",
-    # Streamed project functions and the paired preview, for every method.
-    "*": r"/(api|bridge)/code-library/[^/]+/runtime/(tree|file|status|diff|patch|engine|jobs|ports|export|execution|evidence)(/.*)?"
-         r"|/bridge/code-library/[^/]+/(runtime/)?preview(/.*)?",
-}
-
-
 @pytest.fixture
 def code_runtime(monkeypatch):
     """A synthetic project runtime for native and Python callers; set `reply(method, path, body)`."""
@@ -97,45 +76,6 @@ def code_runtime(monkeypatch):
 
 # vault2: environment the native storage administration and setup assistant read.
 STORAGE_ENV = ("LUMEN_STORAGE_ROOTS", "LUMEN_STORAGE_S3_ORIGINS", "LUMEN_EXTERNAL_CONTENT_ONLY", "LUMEN_REST_URL")
-
-# devices: the release gateway's native device registry and paired-device routes.
-NATIVE_DEVICES = {
-    "GET": r"/api/devices|/api/devices/[^/]+/(data-access|disconnection)|/api/device-groups|/bridge/(me|sync|connection|disconnect)",
-    "PUT": r"/api/devices/[^/]+/(permissions|data-access)|/api/device-groups/[^/]+",
-    "DELETE": r"/api/devices/[^/]+|/api/device-groups/[^/]+",
-    # Desktop app sessions (/api/auth/desktop/exchange, /bridge/apps/session-*) belong to auth.
-    "POST": r"/api/devices|/api/devices/[^/]+/backup-disposition|/bridge/(sync-complete|ack|backup-complete|inventory|system-access|disconnect)",
-}
-# code-content: the gateway's @native_code_content paths and the retired residuals the gateway already routes.
-NATIVE_CODE_CONTENT = ("/api/code-library/content/catalog", "/api/code-library/content/preview")
-NATIVE_CODE_CONTENT_PATHS = re.compile(
-    r"/api/files/[^/]+/marks(/[^/]+)?|/api/notes/(trash|[^/]+/versions(/[^/]+)?|[^/]+/restore)"
-    r"|/bridge/memory-learning(/[^/]+)?|/api/project-collections/[^/]+/source-preview"
-    r"|/(api|bridge)/project-collections(/.*)?|/api/projects/.+|/bridge/projects(/.*)?|/api/sources(/.*)?|/api/source-options"
-    r"|/api/documents(/.*)?|/api/note-(collections|templates|drafts/tags|drafts/template)|/api/notes/daily|/bridge/notes(/.*)?"
-    r"|/bridge/note-collections|/api/drive/documents/(search|status|retry|settings|export|[^/]+/content)|/api/translate/pdf(/.*)?"
-    r"|/api/memory/(preferences|review|learning-status|permissions|search|search-status|search-setup)|/bridge/memories(/.*)?"
-    r"|/api/tasks/[^/]+/(sources|proposals)|/api/search|/api/events(/stream)?|/api/mobile/events/stream"
-    r"|/api/knowledge-permissions|/bridge/knowledge-context(/validate)?|/api/proposals/[^/]+(/approve|/undo)?|/api/persona"
-    r"|/api/context/(sources|folders/[^/]+/sources|capability|preview)|/bridge/models|/bridge/context-files/[^/]+"
-    r"|/bridge/context/capability|/api/provider(/models|/setup)?|/(api|bridge)/sync-preferences|/api/engine/extensions"
-)
-# devices2: desktop requests, Wake-on-LAN, delegated management, schedules and /bridge/artifacts.
-NATIVE_DEVICES2 = {
-    "GET": r"/api/desktop-actions(/[^/]+)?|/bridge/actions(/[^/]+)?|/api/device-diagnostics/[^/]+|/api/devices/[^/]+/managers"
-           r"|/api/managed-devices|/api/device-management/[^/]+|/bridge/management(/[^/]+(/wake)?)?|/api/device-schedules"
-           r"|/bridge/artifacts/[^/]+",
-    "POST": r"/api/desktop-actions/[^/]+/dismiss|/bridge/actions/[^/]+(/progress)?|/api/devices/[^/]+/(launch|wake)"
-            r"|/api/device-diagnostics|/api/device-management|/bridge/management(/[^/]+/wake)?",
-    "PUT": r"/api/devices/[^/]+/(wake|managers)|/api/device-schedules/[^/]+",
-    "DELETE": r"/api/devices/[^/]+/(wake|managers/[^/]+)|/api/device-schedules/[^/]+",
-}
-# devices2: paired task, conversation, persona and handoff routes; the gateway already sends them to Rust.
-NATIVE_TASKS = {
-    "GET": r"/bridge/conversations|/bridge/tasks/[^/]+(/(history|handoff))?|/bridge/task-receipts/[^/]+|/bridge/persona"
-           r"|/api/tasks/[^/]+/handoffs",
-    "POST": r"/bridge/tasks(/[^/]+/(complete|cancel|claim|lease|paused))?|/api/tasks/[^/]+/(pause|handoff)",
-}
 
 
 # inbox-calendar: the Python mail reader stays live for MCP, agent tools and the Inbox chat. Scenarios that
@@ -197,7 +137,6 @@ PYTHON_MAIL_APP_ROUTES = {
 def native_presence_routes(monkeypatch, request):
     """Existing consumer scenarios use the same native owner as the release proxy."""
     from threading import Lock
-    import re
     import httpx
     from fastapi.testclient import TestClient
 
@@ -206,23 +145,12 @@ def native_presence_routes(monkeypatch, request):
     original = TestClient.request
     native = None
     lock = Lock()
-    code = {method: re.compile(pattern) for method, pattern in NATIVE_CODE_LIBRARY.items()}
-    runtime = {method: re.compile(pattern) for method, pattern in NATIVE_CODE_RUNTIME.items()}  # code-runtime
-    writes = {method: re.compile(pattern) for method, pattern in NATIVE_CODE_WRITES.items()}  # code-writes
-    devices = {method: re.compile(pattern) for method, pattern in NATIVE_DEVICES.items()}  # devices
-    devices2 = {method: re.compile(pattern) for method, pattern in NATIVE_DEVICES2.items()}  # devices2
-    tasks = {method: re.compile(pattern) for method, pattern in NATIVE_TASKS.items()}  # devices2
-    inbox_rules = re.compile(r"/api/inbox/(rules(/[^/]+)?|rule-templates|task-templates|task-automations|tasks/[^/]+/automation)")
-    projects = re.compile(r"/api/project-collections/[^/]+/tasks(/.*)?")
     from server import mail_transport
     def transport():
         return mail_transport.inbox, mail_transport.mail_client, mail_transport.stream_attachment
 
     faked = transport()
     python_mail = re.compile(r"/api/inbox/(accounts/[^/]+/(messages(/[^/]+(/attachments/[^/]+)?)?|search|folders)|messages/[^/]+/attachments/[^/]+/copy)")
-    services = re.compile(r"^/api/services(/origins|/calls(/[a-fA-F0-9-]+/(approve|decline))?|/[a-fA-F0-9-]+(/unlock|/calls)?)?$")
-    # vault: every Vault route except consent execution (POST .../approve) has the native owner.
-    vault = re.compile(r"/(bridge/vault(/.*)?|api/vault/(personal/versions|shared|unlock-requests|storage)(/.*)?|api/vault/assistant/(catalogue|requests(/[^/]+(/decline)?)?))")
     # auth: the release gateway sends session lifecycle, pairing, app sessions and second factor natively.
     auth = re.compile(r"/api/(status|health|me|people(/invitations|/[^/]+/disable)?|mobile/catalog|security(/totp/(start|activate))?|auth/(setup|login|accept|logout|recover|desktop/exchange|mobile(/.*)?)|device-pairings(/[^/]+)?)|/bridge/(pairings/(preview|approve|decline)|apps/session-(ticket|renew))")
     import weakref
@@ -261,71 +189,14 @@ def native_presence_routes(monkeypatch, request):
             token = rest.split(";", 1)[0]
             if "max-age=0" not in value.lower():
                 client.cookies.set("lumen_session", token)
-    # drive-photos: the exact gateway method/path sets for native Drive, Files and Photos.
-    gateway = (Path(__file__).parents[1] / "deploy/Caddyfile").read_text()
-    drive_photos = {match[1].upper(): re.compile(match[2]) for match in re.finditer(
-        r"@native_drive_photos_(\w+) \{\n  method \w+\n  path_regexp \S+ (\S+)", gateway)}
 
     def route(client, method, url, **kwargs):
         nonlocal native
         path = httpx.URL(str(url)).path  # inbox-calendar: absolute launch URLs too
-        native_path = (
-            path in ("/api/routines", "/api/automation-budget", "/api/notifications", "/bridge/notifications", "/api/observations")
-            or path.startswith(("/api/routines/", "/api/notifications/", "/bridge/notifications/", "/api/observations/"))
-            or path.startswith("/api/projects/") and any(part in path for part in ("/watch", "/suggestions"))
-            or services.fullmatch(path)
-            or path.startswith("/bridge/tasks/") and "/approvals" in path
-            or inbox_rules.fullmatch(path)
-            or vault.fullmatch(path)
-            or method.upper() == "POST" and re.fullmatch(r"/api/vault/assistant/requests/[^/]+/approve", path)  # vault2
-            or storage_admin(path)  # vault2
-            or projects.fullmatch(path) and method.upper() != "OPTIONS"
-            or method.upper() in code and code[method.upper()].fullmatch(path)
-            # browsers: R20e native browser sessions and paired-desktop browser hosts.
-            or path.startswith(("/api/browsers/", "/bridge/browser/"))
-            # backups-admin
-            or path.startswith(("/api/backups/", "/bridge/backup-", "/backup/"))
-            or path in ("/api/system", "/api/installation")
-            or re.fullmatch(r"/api/skills/.*|/api/tasks/[^/]+/tools|/api/assistant/tools", path)  # assistant-tools
-            # code-preview
-            or method.upper() == "POST" and re.fullmatch(r"/api/code-library/[^/]+/runtime/preview", path)
-            or re.fullmatch(r"/bridge/code-library/[^/]+/preview/.*", path)
-            or method.upper() == "GET" and re.fullmatch(r"/(api|bridge)/code-library/[^/]+/runtime/targets", path)
-            or method.upper() == "POST" and re.fullmatch(r"/api/code-library/[^/]+/runtime/(result|app-result)|/bridge/code-library/[^/]+/runtime/app-result", path)
-            or any(runtime[key].fullmatch(path) for key in (method.upper(), "*") if key in runtime)  # code-runtime
-            # code-targets: operator build targets.
-            or path == "/api/code-build-targets" or path.startswith("/api/code-build-targets/")
-            # code-targets: personal remote MCP connections and their context grants.
-            or path == "/api/services/mcp" and method.upper() in ("GET", "POST")
-            or re.fullmatch(r"/api/services/mcp/[^/]+/(projects|code|routines)", path) and method.upper() == "PUT"
-            # code-events: event catalogue, source pickers and event test.
-            or method.upper() == "GET" and path in ("/api/code-library/event-catalog", "/api/code-library/event-sources")
-            or method.upper() == "POST" and re.fullmatch(r"/api/code-library/[^/]+/event-test", path)
-            # mcp: household records
-            or path == "/api/household" or path.startswith("/api/household/")
-            # end mcp
-            or auth.fullmatch(path)
-            # audio: R21 native Audio routes.
-            or method.upper() == "GET" and path in ("/api/speech/status", "/api/voice/status")
-            or method.upper() == "POST" and path in ("/api/speech/setup", "/api/voice/setup", "/api/speech/dictate")
-            or method.upper() == "POST" and path in ("/api/media/transcribe", "/api/media/script", "/api/media/speak")
-            or method.upper() == "GET" and (path in ("/api/media/processing", "/api/media/library", "/api/media/tasks")
-                                            or path.startswith(("/api/media/sources/", "/api/media/recordings/")))
-            or method.upper() == "POST" and path == "/api/media/recordings"
-            or path.startswith("/api/media/records")
-            # audio: end.
-            or method.upper() in writes and writes[method.upper()].fullmatch(path)  # code-writes
-            or method.upper() in devices and devices[method.upper()].fullmatch(path)  # devices
-            or path in NATIVE_CODE_CONTENT  # code-content
-            or NATIVE_CODE_CONTENT_PATHS.fullmatch(path)  # code-content
-            # inbox-calendar: retired Python Inbox/Calendar handlers.
-            or path.startswith(("/api/inbox/", "/api/calendar/"))
-            and method.upper() != "OPTIONS"
-            or method.upper() in drive_photos and drive_photos[method.upper()].fullmatch(path)
-            or method.upper() == "GET" and path == "/api/inbox/drive"  # drive-photos: native Inbox Drive browser
-            or method.upper() in devices2 and devices2[method.upper()].fullmatch(path)  # devices2
-            or method.upper() in tasks and tasks[method.upper()].fullmatch(path)  # devices2
-        )
+        # R24: like the release gateway, one native owner serves the API, the bridge, MCP and backups.
+        native_path = path.startswith(("/api/", "/bridge/", "/mcp", "/backup/"))
+        if native_path:
+            storage_admin(path)  # vault2: storage scenarios restart the owner with their policy
         if native_path and python_mail.fullmatch(path) and transport() != faked:
             from server import inbox_routes
             monkeypatch.setattr(inbox_routes, "ROUTES", {method: inbox_routes.ROUTES.get(method, set()) | paths

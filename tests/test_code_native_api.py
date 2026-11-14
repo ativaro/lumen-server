@@ -6,7 +6,7 @@ import pytest
 from server.db import connection
 from test_auth import account
 from fastapi.testclient import TestClient
-from server.app import app
+from gateway_app import app
 
 pytestmark = pytest.mark.skipif(not os.getenv('LUMEN_CODE_RUNTIME_TOKEN'), reason='requires private test runtime')
 

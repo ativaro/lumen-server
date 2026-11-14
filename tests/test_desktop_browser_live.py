@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from http.server import ThreadingHTTPServer
 from test_auth import account
 from test_browsers import conversation
-from server.app import app
+from gateway_app import app
 from server import browser_runtime, browser_relay, code_runner
 
 @pytest.mark.skipif(not os.environ.get('LUMEN_BROWSER_TEST_BASE'),reason='Needs isolated installed browser test runtime')

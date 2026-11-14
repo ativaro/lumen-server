@@ -18,7 +18,7 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from server import files, storage
-from server.app import app
+from gateway_app import app
 from server.db import connection
 from server.data_ownership import DataOwner
 from server.engine import cipher

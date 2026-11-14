@@ -208,7 +208,11 @@ pub(crate) async fn device_read(
     name: &str,
     arguments: Value,
 ) -> Result<Value, ApiError> {
-    let (mode, seconds) = mode(name);
+    // A paired device has no running task: its task list comes from the device reader, not the task context.
+    let (mode, seconds) = match name {
+        "lumen_tasks_list" => ("tool", 40),
+        _ => mode(name),
+    };
     let invocation = json!({"device": device.to_string(), "name": name, "arguments": arguments});
     match isolated(mode, &invocation, seconds).await {
         Ok(value) => Ok(value),
