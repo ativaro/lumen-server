@@ -15,7 +15,6 @@ from .jobs import router as jobs_router
 from .task_control import router as task_control_router
 from .devices import router as devices_router
 from .code_runtime_api import router as code_runtime_router, bridge as code_runtime_bridge
-from .code_native_apps import router as code_native_apps_router, bridge as code_native_apps_bridge
 from .mcp import transport, PairedMCP
 from .translate import router as translate_router
 from .speech import router as speech_router
@@ -99,8 +98,6 @@ app.include_router(task_control_router)
 
 
 app.include_router(devices_router)
-app.include_router(code_native_apps_router)
-app.include_router(code_native_apps_bridge)
 app.include_router(code_runtime_router)
 app.include_router(code_runtime_bridge)
 app.mount("/mcp", PairedMCP())

@@ -236,7 +236,7 @@ def test_whole_app_is_saved_separately_and_rejects_changed_review(isolated_datab
     app_base = '/bridge/code-library/' + app_id
     response = native.post(app_base + '/runtime/launch', json={})
     assert response.status_code == 200, response.text
-    from server.code_native_apps import LEGACY_STATIC_SERVER
+    LEGACY_STATIC_SERVER = 'python -m http.server "$PORT" --bind 127.0.0.1'  # The removed automatic static server.
     with connection() as db:
         db.execute('UPDATE code_native_apps SET command=%s WHERE entry_id=%s',(LEGACY_STATIC_SERVER,app_id))
     assert native.post(app_base+'/runtime/launch',json={}).status_code==200

@@ -61,6 +61,8 @@ enum Access {
     Audio,
     // audio: the Audio Studio processing summary reads the catalogue under the media reader.
     Media,
+    /// The reader of one Code project (`true`: its paired bridge).
+    Code(bool, uuid::Uuid),
 }
 async fn access(
     db: &Database,
@@ -74,6 +76,9 @@ async fn access(
         Access::Task => crate::task_create::admission(db, headers).await,
         Access::Audio => crate::task_create::audio_admission(db, headers).await,
         Access::Media => crate::audio_media::processing_access(db, headers).await,
+        Access::Code(bridge, entry) => {
+            crate::code_runtime::model_reader(db, headers, bridge, entry).await
+        }
     }
 }
 struct Models {
@@ -445,6 +450,51 @@ pub(crate) async fn media(
     Ok((probe.previous.clone(), rows))
 }
 // audio: end.
+
+/// The models of the account's own provider for a Code project's conversation.
+pub(crate) async fn code(
+    db: &Database,
+    headers: &HeaderMap,
+    bridge: bool,
+    entry: uuid::Uuid,
+) -> Result<Value, ApiError> {
+    let probe = Probe::new(
+        db.clone(),
+        headers.clone(),
+        None,
+        Access::Code(bridge, entry),
+    )
+    .await?;
+    let cfg = &probe.previous;
+    let chosen = provider::text(cfg, "provider");
+    let chosen = if chosen.is_empty() {
+        provider::text(cfg, "model").split('/').next().unwrap_or("")
+    } else {
+        chosen
+    };
+    let anonymous = cfg.as_object().is_none_or(|c| c.is_empty()) || provider::anonymous(cfg);
+    let items: Vec<Value> = if anonymous {
+        Vec::new()
+    } else {
+        probe
+            .models(false)
+            .await?
+            .rows
+            .into_iter()
+            .filter(|row| {
+                row["id"]
+                    .as_str()
+                    .and_then(|id| id.split('/').next())
+                    .is_some_and(|provider| provider == chosen)
+            })
+            .collect()
+    };
+    probe.check().await?;
+    Ok(
+        json!({"selected": if anonymous { "" } else { provider::text(cfg, "model") },
+        "provider": chosen, "items": items}),
+    )
+}
 
 impl crate::engine_response::Observer for Probe {
     async fn check(&self) -> Result<(), ApiError> {

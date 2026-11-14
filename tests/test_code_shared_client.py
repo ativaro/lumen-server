@@ -37,20 +37,18 @@ def test_shared_app_session_uses_all_code_workflow_routes(isolated_database,monk
     assert client.get(base+'/models').status_code==403
 
 
-def test_fork_and_publish_save_their_entry_only_with_the_finished_runtime_step(isolated_database,monkeypatch):
-    from fastapi import HTTPException
-    from server import code_native_apps, code_runtime_api
+def test_fork_and_publish_save_their_entry_only_with_the_finished_runtime_step(isolated_database,code_runtime):
     from server.db import connection
     from test_auth import account
     client,user=account()
     entry=client.post('/api/code-library',json={'kind':'code','title':'Atomic source'}).json()
     base='/api/code-library/'+entry['id']+'/runtime'
+    assert client.post(base+'/create',json={'entry_revision':1}).status_code==200
     failing=[True]
-    def runtime(actor,identity,method,path,value=None):
-        if failing[0]:raise HTTPException(503,'Die OpenCode-Projektlaufzeit ist nicht erreichbar.')
-        return {'head':'b'*40}
-    monkeypatch.setattr(code_runtime_api,'runtime',runtime)
-    monkeypatch.setattr(code_native_apps,'runtime',runtime)
+    def reply(method,path,body):
+        if failing[0]:return 503,{'detail':'Die OpenCode-Projektlaufzeit ist nicht erreichbar.'}
+        return 200,{'head':'b'*40}
+    code_runtime.reply=reply
     def saved():
         with connection() as db:
             return db.execute('''SELECT e.kind,p.head,a.sha256 FROM code_library e LEFT JOIN code_native_projects p ON p.entry_id=e.id
@@ -66,6 +64,8 @@ def test_fork_and_publish_save_their_entry_only_with_the_finished_runtime_step(i
     assert all(response.status_code==200 for response in copies+apps),[response.text for response in copies+apps]
     assert copies[0].json()['id']==copies[1].json()['id'] and apps[0].json()['id']==apps[1].json()['id']
     assert saved()==[{'kind':'app','head':'b'*40,'sha256':'c'*64},{'kind':'code','head':'b'*40,'sha256':None}]
+    # One refused and one finished publication reached the runtime; the repeat is answered from the saved app.
+    assert [call['path'] for call in code_runtime.calls].count('publish')==2
 
 
 def test_mobile_runtime_paths_require_code_tasks_and_artifacts():
@@ -84,4 +84,5 @@ def test_mobile_cookie_reaches_shared_code_without_widening_grants(case,monkeypa
     assert response.status_code==200,response.text
     response=phone.get(base+'/models')
     assert response.status_code==200,response.text
-    assert response.json()['selected']=='test/model'
+    # No provider is connected: the native catalogue names none and starts no engine.
+    assert response.json()=={'selected':'','provider':'','items':[]}

@@ -903,6 +903,35 @@ pub(crate) async fn merge_fork(
     Ok(Json(result))
 }
 
+/// The reader of one Code project, for its model catalogue.
+pub(crate) async fn model_reader(
+    db: &Database,
+    headers: &HeaderMap,
+    bridge: bool,
+    id: Uuid,
+) -> std::result::Result<RequestTransaction, ApiError> {
+    let uri = Uri::from_static(if bridge { "/bridge/" } else { "/api/" });
+    let read = async {
+        let mut tx = caller(db, headers, &Method::GET, &uri).await?;
+        entry(&mut tx, id, false, false).await?;
+        Ok(tx)
+    };
+    read.await.map_err(plain)
+}
+
+pub(crate) async fn models(
+    State(db): State<Database>,
+    Path(id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Json<Value>> {
+    let id = identity(&id)?;
+    let bridge = uri.path().starts_with("/bridge/");
+    Ok(Json(
+        crate::provider_models::code(&db, &headers, bridge, id).await?,
+    ))
+}
+
 /// A reviewed, independent copy: the runtime forks first, then the entry and its head are saved.
 pub(crate) async fn fork(
     State(db): State<Database>,
@@ -1079,10 +1108,7 @@ pub(crate) async fn publish(
     {
         return Err(invalid().into());
     }
-    let app_id = Uuid::new_v5(
-        &id,
-        format!("native-app:{}", body.operation_id).as_bytes(),
-    );
+    let app_id = Uuid::new_v5(&id, format!("native-app:{}", body.operation_id).as_bytes());
     let r = Call {
         db: &db,
         headers: &headers,
@@ -1957,6 +1983,7 @@ pub(crate) fn router() -> Router<Database> {
             .route(&path("apply"), post(apply))
             .route(&path("merge-fork"), post(merge_fork))
             .route(&path("fork"), post(fork))
+            .route(&path("models"), get(models).head(head_not_allowed))
             .route(&path("launch"), post(launch))
             .route(&path("parallel"), get(parallel).head(head_not_allowed))
             .route(
@@ -1978,9 +2005,9 @@ pub(crate) fn router() -> Router<Database> {
         )
         .route("/api/code-library/{id}/runtime/publish", post(publish))
         .route(
-        "/bridge/code-library/{id}/runtime/import",
-        post(import_folder).layer(axum::extract::DefaultBodyLimit::disable()),
-    )
+            "/bridge/code-library/{id}/runtime/import",
+            post(import_folder).layer(axum::extract::DefaultBodyLimit::disable()),
+        )
 }
 
 /// r24: one runtime call of a Code turn's own tools, bound to the project's saved head.
