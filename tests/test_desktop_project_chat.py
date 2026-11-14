@@ -142,5 +142,3 @@ def test_desktop_project_worker_outlives_ui_cookie_without_borrowing_a_new_grant
     fresh=app_client(native,user,device,'projects')
     result=fresh.get('/api/tasks/'+first['id'])
     assert result.status_code==200 and result.json()['state']=='completed',result.text
-
-

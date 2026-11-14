@@ -201,5 +201,3 @@ def test_historical_routine_rerun_and_reverse_rebind_share_one_lock_order(monkey
     assert b.status_code in (200,409),b.text
     assert client.get('/api/tasks/'+task['id']).json()['state']=='completed'
     assert client.get('/api/tasks/'+a.json()['id']).json()['state']=='queued'
-
-
