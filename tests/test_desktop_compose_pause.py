@@ -71,6 +71,14 @@ def revoke(environment):
 
 # Restored after the R26 cleanup: these tests exercise the native owner.
 
+@pytest.fixture
+def paused_task(environment):
+    task, _ = queued(environment)
+    actor = principal(environment[4])
+    assert actor['desktop_app'] == 'compose'
+    return environment, task, actor
+
+
 def test_owner_browser_reads_but_cannot_pause_or_publish_event(paused_task):
     environment, task, actor = paused_task
     owner = environment[0]

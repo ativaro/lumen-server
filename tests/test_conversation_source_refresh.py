@@ -62,6 +62,18 @@ def update(client, source, **extra):
 
 
 
+@pytest.fixture
+def model(monkeypatch):
+    """The model answers the old, then the current claim; each answer first runs the run's own check."""
+    contexts = []
+    def answer(task, context, check, progress):
+        check()
+        contexts.append(context)
+        return OLD if len(contexts) == 1 else CURRENT
+    monkeypatch.setattr(native_worker, 'run', answer)
+    return contexts
+
+
 def test_reader_checks_sibling_turn_ancestors_instead_of_the_current_path(isolated_database):
     client, _ = account()
     source = note(client)
