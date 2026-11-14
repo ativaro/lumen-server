@@ -3,6 +3,7 @@
 pub(crate) mod evidence;
 pub(crate) mod git;
 pub(crate) mod repository;
+pub(crate) mod targets;
 pub(crate) mod transfer;
 pub(crate) mod workload;
 
@@ -73,4 +74,23 @@ pub(crate) fn hash_from(
         }
         hash.update(&buffer[..size]);
     }
+}
+
+/// One word of a POSIX shell command line, quoted as Python's `shlex.quote` does.
+pub(crate) fn quote(word: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "@%+=:,./-_".contains(c);
+    if !word.is_empty() && word.chars().all(plain) {
+        word.to_owned()
+    } else {
+        format!("'{}'", word.replace('\'', "'\"'\"'"))
+    }
+}
+
+/// A shell command line from its words.
+pub(crate) fn join(words: &[&str]) -> String {
+    words
+        .iter()
+        .map(|word| quote(word))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
