@@ -434,8 +434,7 @@ def test_history_filter_rolls_back_denied_source_area_before_next_session(isolat
     assert native.get(bridge+'/engine/session/'+first+'/message').status_code==200
 
 
-@pytest.mark.skipif(not os.getenv('LUMEN_CODE_TEST_CONTAINER'),reason='requires own disposable runtime container')
-def test_actual_native_child_cannot_acquire_independent_material_grants(isolated_database):
+def test_actual_native_child_cannot_acquire_independent_material_grants(isolated_database,project_runtime):
     import json,subprocess
     from test_task_context import task_publication_snapshot
     client,user=account();paired,native=device(client)
@@ -469,7 +468,7 @@ for candidate in Path('/proc').iterdir():
  print(json.dumps({'id':child['id'],'parentID':child['parentID'],'index':hashlib.sha256(index.read_bytes()).hexdigest()}));break
 else:raise RuntimeError('Own synthetic engine not found')
 '''
-    command=['docker','exec',os.environ['LUMEN_CODE_TEST_CONTAINER'],'python','-c',script,str(user['id']),entry['id']]
+    command=['docker','exec',project_runtime.container,'python','-c',script,str(user['id']),entry['id']]
     child=json.loads(subprocess.check_output([*command,root],text=True,timeout=20))
     assert child['parentID']==root
     note=client.post('/api/documents',json={'title':'Independent source','body':'Not inherited','ai_allowed':True}).json()

@@ -958,6 +958,30 @@ async fn turn_principal(tx: &mut RequestTransaction) -> Result<(Option<Uuid>, Op
 const TURN_DENIED: &str = "Die Code-Auftragsfreigabe wurde geändert oder entzogen.";
 
 /// One contribution to a Code project's conversation becomes a durable task.
+/// The turn's conversation exists in this project and is a main conversation.
+async fn main_session(tx: &mut RequestTransaction, id: Uuid, session: &str) -> Result<()> {
+    let (owner, head) = (tx.session.id, saved_head(tx, id).await?);
+    let info = runtime(
+        owner,
+        id,
+        Method::GET,
+        &format!("engine/session/{session}"),
+        None,
+        Some(&head),
+    )
+    .await?;
+    if info["parentID"]
+        .as_str()
+        .is_some_and(|parent| !parent.is_empty())
+    {
+        return Err(fail(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Bitte das Hauptgespräch fortsetzen.",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) async fn start_turn(
     State(db): State<Database>,
     Path(id): Path<String>,
@@ -1021,6 +1045,8 @@ pub(crate) async fn start_turn(
         return Err(changed());
     }
     let (device, _) = turn_principal(&mut tx).await?;
+    // An unknown or child conversation is refused before any selected source is looked at.
+    main_session(&mut tx, id, &body.session_id).await?;
     if let Some(device) = device {
         crate::code_authoring::source_access(&mut tx, device, &[], &body.attachments).await?;
     }
@@ -1049,25 +1075,8 @@ pub(crate) async fn start_turn(
         return Err(changed());
     }
     let (device, revision) = turn_principal(&mut tx).await?;
-    let (owner, head) = (tx.session.id, saved_head(&mut tx, id).await?);
-    let info = runtime(
-        owner,
-        id,
-        Method::GET,
-        &format!("engine/session/{}", body.session_id),
-        None,
-        Some(&head),
-    )
-    .await?;
-    if info["parentID"]
-        .as_str()
-        .is_some_and(|parent| !parent.is_empty())
-    {
-        return Err(fail(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Bitte das Hauptgespräch fortsetzen.",
-        ));
-    }
+    let owner = tx.session.id;
+    main_session(&mut tx, id, &body.session_id).await?;
     materials(&mut tx, db.origin(), id, Some(&body.session_id), None).await?;
     if let Some(device) = device {
         crate::code_authoring::source_access(&mut tx, device, &[], &body.attachments).await?;
