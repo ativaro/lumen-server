@@ -137,6 +137,20 @@ def cutover(db):
     db.execute((migration_dir/'159_remove_workspace_entities.sql').read_text())
 
 
+def upgrade(db):
+    """The historical cut-over as its SQL, then the native run for every later migration."""
+    import subprocess
+    from database import database_url
+    from native_worker import binary
+
+    with db.transaction():  # The two historical files share their temporary cut-over tables.
+        cutover(db)
+        for name in ('158_ownership_cutover.sql', '159_remove_workspace_entities.sql'):
+            db.execute('INSERT INTO schema_migrations VALUES(%s)', (name,))
+    subprocess.run([str(binary()), 'migrate'], check=True, stdout=subprocess.DEVNULL, timeout=600,
+                   env={**os.environ, 'LUMEN_DATABASE_URL': database_url(os.environ['LUMEN_DATABASE_URL'])})
+
+
 def visible_ids(actor, table):
     from psycopg import sql
     with psycopg.connect(os.environ['LUMEN_DATABASE_URL']) as db:

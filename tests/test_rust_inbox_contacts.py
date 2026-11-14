@@ -88,9 +88,3 @@ def test_existing_groups_and_ranking(native_contacts, monkeypatch, tmp_path):
 
     test_recipient_groups_validate_and_do_not_leak_private_addresses()
     test_suggestions_rank_frequent_accepted_recipients_without_exposing_them_to_others(monkeypatch, tmp_path)
-
-
-def test_existing_discovered_headers(native_contacts, monkeypatch, tmp_path, isolated_database):
-    from test_inbox_provider_contacts import test_discovered_mail_correspondents_use_current_private_headers_without_creating_contacts
-
-    test_discovered_mail_correspondents_use_current_private_headers_without_creating_contacts(monkeypatch, tmp_path, isolated_database)

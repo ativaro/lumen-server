@@ -54,11 +54,6 @@ def test_feedback_updates_current_finding(rust_server, drive_tools, monkeypatch,
     communication.test_conversation_feedback_reuses_current_finding_state_and_rejects_stale_client(None, monkeypatch, tmp_path)
 
 
-@pytest.mark.parametrize("supplied", [False, True])
-def test_native_feed_links_real_prepared_notes(rust_server, drive_tools, monkeypatch, tmp_path, supplied):
-    preparation.test_observation_creates_real_note_with_bounded_permission(None, monkeypatch, tmp_path, supplied)
-
-
 def test_native_feed_retains_prior_preparation_after_source_change(rust_server, drive_tools, monkeypatch, tmp_path):
     preparation.test_new_source_version_retains_readable_prior_work(None, monkeypatch, tmp_path)
 

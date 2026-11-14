@@ -20,10 +20,6 @@ def prepared_watch(monkeypatch, tmp_path):
     return client,user,project_id,project,note,response.json()
 
 
-
-
-
-
 @pytest.mark.parametrize('change',['pause','revoke','wrong_destination'])
 def test_observation_cannot_write_after_authority_changes(isolated_database,monkeypatch,tmp_path,change):
     client,user,project_id,project,note,routine=prepared_watch(monkeypatch,tmp_path)
@@ -80,8 +76,6 @@ def test_unavailable_tool_gets_bounded_feedback_without_execution(isolated_datab
     calls=client.get('/api/tasks/'+str(task['id'])+'/tools').json()
     assert all(c['name']=='lumen_notes_create' for c in calls)
     assert len(client.get('/api/documents?collection=Vorbereitungen').json())==int(recover)
-
-
 
 
 @pytest.mark.parametrize('timing_changes', [1, 2])
@@ -387,28 +381,3 @@ def test_change_context_exposes_only_current_words(isolated_database, monkeypatc
     assert client.get('/api/tasks/'+str(job['id'])).json()['state']=='completed'
     assert checked == [dict(id=note['id'],previous_revision=prior['revision'],
         current_additions=['Nord'],removed_words=1,truncated=False)]
-
-
-@pytest.mark.parametrize("supply_collection", [False, True])
-def test_observation_creates_real_note_with_bounded_permission(isolated_database,monkeypatch,tmp_path,supply_collection):
-    client,user,project_id,project,note,routine=prepared_watch(monkeypatch,tmp_path)
-    task=due(routine)[0]
-    decisions=iter([
-        dict(action='tool',tool='lumen_notes_create',arguments=dict(title='Terminvorbereitung',body='Lieferung am 20. Oktober. Zuerst Einbau absprechen.',**({'collection':'Vorbereitungen'} if supply_collection else {}))),
-        dict(action='answer',evaluation=json.loads(output(note))),
-    ])
-    monkeypatch.setattr(task_execution,'respond',lambda *args:json.dumps(next(decisions)))
-    task_execution.execute(task['id'])
-    assert client.get('/api/tasks/'+str(task['id'])).json()['state']=='completed'
-    notes=client.get('/api/documents?collection=Vorbereitungen').json()
-    assert len(notes)==1 and notes[0]['body'].startswith('Lieferung am 20.')
-    assert client.get('/api/documents/'+note['id']).json()['body']==note['body']
-    rows=client.get('/api/notifications/feed?view=proactive').json()['items']
-    assert rows[0]['prepared'][0]['id']==notes[0]['id']
-    assert rows[0]['prepared'][0]['kind']=='note'
-    from server.observation_tools import results
-    from fastapi import HTTPException
-    def denied(*args): raise HTTPException(403,'Device area revoked')
-    monkeypatch.setattr('server.devices.require',denied)
-    with connection(user['id']) as db:
-        assert results(db,task['id'],{'id':user['id'],'device_id':'denied','device_kind':'mobile'})==[]

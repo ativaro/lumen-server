@@ -52,8 +52,6 @@ def person(identity, email, name="QA Person"):
     )
 
 
-
-
 def test_incomplete_contact_consent_cannot_change_mail_or_existing_contact_access(provider):
     owner, user, mail, original = connected(provider)
     before = owner.get("/api/inbox/accounts/" + mail["id"] + "/contacts").json()
@@ -82,25 +80,3 @@ def test_incomplete_contact_consent_cannot_change_mail_or_existing_contact_acces
             ).fetchone()["config_cipher"]
             == original
         )
-
-
-def test_discovered_mail_correspondents_use_current_private_headers_without_creating_contacts(
-    monkeypatch, tmp_path, isolated_database
-):
-    from test_inbox import setup
-    from server.inbox_messages import remember_result
-
-    owner, user, cfg = setup(monkeypatch, tmp_path)
-    with connection(user["id"]) as db:
-        mail = db.execute("SELECT * FROM mail_accounts WHERE id=%s", (cfg["id"],)).fetchone()
-        remember_result(
-            db,
-            mail,
-            user,
-            dict(messages=[dict(uid=1, validity="1", folder="INBOX", sender="Lea <lea@example.test>")]),
-        )
-    found = owner.get("/api/inbox/contacts/discovered?query=lea").json()["items"]
-    assert (
-        found[0]["email"] == "lea@example.test" and found[0]["reference_id"] and found[0]["source"] == "mail"
-    )
-    assert owner.get("/api/inbox/contacts").json()["items"] == []

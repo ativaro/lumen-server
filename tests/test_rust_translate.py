@@ -2,7 +2,6 @@
 from uuid import uuid4
 
 import pytest
-from fastapi.encoders import jsonable_encoder
 from test_auth import account
 from test_rust_api import rust_server as rust_server,auth
 from test_desktop_app_tasks import environment as environment
@@ -47,8 +46,7 @@ def test_native_text_rejects_receipt_created_before_cutover(legacy_database,requ
     from fastapi.testclient import TestClient
     from gateway_app import app
     from database import digest
-    from test_ownership_migrations import seed_legacy
-    from test_rust_api import migrate
+    from test_ownership_migrations import seed_legacy, upgrade
     db=legacy_database
     seeded=seed_legacy(db)
     body=dict(mode='correct',text='Historischer Beleg',idempotency_key=str(uuid4()))
@@ -60,8 +58,8 @@ def test_native_text_rejects_receipt_created_before_cutover(legacy_database,requ
     db.execute('INSERT INTO sessions(token_hash,user_id,csrf,expires) VALUES(%s,%s,%s,now()+interval \'1 hour\')',(digest(token),seeded.owner,csrf))
     db.execute("INSERT INTO tasks(id,workspace_id,actor_id,title,prompt,kind,idempotency_key,request_hash,conversation_id,tools_enabled,state) VALUES(%s,%s,%s,%s,%s,'text_transform',%s,%s,%s,false,'completed')",
                (identity,seeded.scopes[0],seeded.owner,prompt[:100],prompt,body['idempotency_key'],fingerprint,identity))
+    upgrade(db)
     db.close()
-    migrate(ownership_cutover=True)
     rust=request.getfixturevalue('rust_server')
     owner=TestClient(app)
     owner.cookies.set('lumen_session',token)

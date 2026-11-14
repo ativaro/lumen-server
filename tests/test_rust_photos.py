@@ -844,9 +844,9 @@ def test_native_photo_request_rejects_receipt_created_before_cutover(legacy_data
     db.execute("UPDATE files SET name=%s,mime='image/png',folder_id=%s WHERE id=%s", (name, seeded.folders[0], photo))
     db.execute("INSERT INTO sessions(token_hash,user_id,csrf,expires) VALUES(%s,%s,%s,now()+interval '1 hour')", (digest(token), seeded.owner, csrf))
     db.execute("INSERT INTO tasks(id,workspace_id,actor_id,title,prompt,kind,idempotency_key,request_hash,conversation_id,media_file,tools_enabled,state) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,false,'completed')", (task, seeded.scopes[0], seeded.owner, prompt[:100], prompt, kind, key, fingerprint, task, photo))
-    from test_rust_api import migrate as migrate_all
-    db.close()  # The real operator guard also requires the synthetic seed client to disconnect.
-    migrate_all(ownership_cutover=True)
+    from test_ownership_migrations import upgrade
+    upgrade(db)
+    db.close()
     # Start against the current schema only after the isolated historical fixture was preserved.
     native = request.getfixturevalue("rust_server")
     owner = TestClient(app)

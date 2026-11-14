@@ -120,8 +120,7 @@ def test_revoked_device_right_and_note_consent_stop_tools(monkeypatch, tmp_path)
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
     device = client.post("/api/devices", json=dict(name="Restricted", capabilities=["tasks"])).json()
-    task = task_for(user)
-    task["tool_device_id"] = device["id"]
+    task = task_for(user, device["id"])
     names = {item["name"] for item in tools.catalogue(task)}
     assert "lumen_notes_read" not in names and "lumen_files_search" not in names
     with pytest.raises(HTTPException):
@@ -179,7 +178,9 @@ def test_drafts_are_paused_and_private_tools_do_not_enter_shared_projects():
     from test_account_assistant_context import legacy_content
     _, reader = account()
     storage, _ = legacy_content(user, reader)
-    task["data_owner"] = storage
+    # A conversation in the shared project; the earlier private answers stay in their own run.
+    from native_worker import running_task
+    task = running_task(user, data_owner=storage)
     names = {item["name"] for item in tools.catalogue(task)}
     assert "lumen_backups_status" not in names and "lumen_inbox_draft" not in names
     with pytest.raises(HTTPException):
@@ -214,8 +215,10 @@ def test_duplicate_mutation_and_uncertain_receipt_are_not_replayed(monkeypatch, 
     with connection() as db:
         db.execute("UPDATE assistant_tool_calls SET state='started' WHERE task_id=%s", (job["id"],))
         task = db.execute("SELECT * FROM tasks WHERE id=%s", (job["id"],)).fetchone()
-    with pytest.raises(RuntimeError, match="nicht automatisch wiederholt"):
-        tools.history(task)
+    # The started receipt is uncertain; the dispatcher ends the run instead of replaying it.
+    with pytest.raises(HTTPException) as ended:
+        tools._dispatch(task, "history")
+    assert ended.value.status_code == 503
 
 
 def test_mcp_uses_same_scopes_and_cannot_mutate():
@@ -330,7 +333,7 @@ def test_empty_server_read_catalogue_uses_real_adapters(monkeypatch, fake_runtim
     for row in tools.catalogue(task):
         name = row["name"]
         spec = tools.TOOLS[name]
-        schema = spec["model"].model_json_schema()
+        schema = spec["inputSchema"]
         if not spec["writes"] and not schema.get("required"):
             result = tools.execute(task, name, {}, uuid4(), lambda: None)
             assert isinstance(result, (dict, list)), name
