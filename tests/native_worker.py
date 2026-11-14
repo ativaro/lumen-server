@@ -1,7 +1,7 @@
 """Test entry points of the native worker (`lumen-backend worker`).
 
 The worker owns clock, outbox dispatch, queues and recovery; tests drive single clock steps with
-`worker --once STEP` or start the whole process, which supervises `server.task_execution`.
+`worker --once STEP` or start the whole process.
 """
 from contextlib import contextmanager
 import json
@@ -233,14 +233,10 @@ def apply_schema(db):
 
 
 def recover_expired(db=None):
-    """Expired leases and the scratch cleanup the worker hands to its Python bridge."""
+    """Expired leases are interrupted and the scratch of their bodies is removed."""
     if db is not None:
         db.commit()
-    rows = step("recover")["recovered"]
-    from server import task_execution
-    task_execution.cleanup(rows)
-    task_execution.cleanup_finished()
-    return rows
+    return step("recover")["recovered"]
 
 
 def dispatch():

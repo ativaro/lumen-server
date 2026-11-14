@@ -471,7 +471,7 @@
  }
  @native_audio_post {
   method POST
-  path_regexp native_audio_post ^/api/media/(transcribe|script|speak|recordings)$
+  path_regexp native_audio_post ^/api/(media/(transcribe|script|speak|recordings)|speech/(setup|dictate)|voice/setup)$
  }
  handle @native_audio_post {
   reverse_proxy lumen-proxy-api:8090

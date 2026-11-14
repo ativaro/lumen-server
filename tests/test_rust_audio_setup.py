@@ -1,0 +1,167 @@
+"""Native speech setup and dictation: pinned downloads are verified; a dictation leaves nothing behind."""
+import hashlib
+import io
+import json
+import os
+import threading
+import time
+import wave
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+import native_worker
+from server.db import connection
+from test_auth import account
+
+pytestmark = pytest.mark.usefixtures("isolated_database")
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def wav(seconds=0.1, sample=b"\1\0"):
+    data = io.BytesIO()
+    with wave.open(data, "wb") as stream:
+        stream.setnchannels(1)
+        stream.setsampwidth(2)
+        stream.setframerate(16000)
+        stream.writeframes(sample * int(16000 * seconds))
+    return data.getvalue()
+
+
+@pytest.fixture
+def upstream(monkeypatch, tmp_path):
+    """A model host and a catalogue that names it: tiny synthetic models, real size and digest checks."""
+    files, hits = {}, []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            content = files.get(self.path)
+            self.send_response(200 if content is not None else 404)
+            self.send_header("content-length", str(len(content or b"")))
+            self.end_headers()
+            self.wfile.write(content or b"")
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_port}/"
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
+    catalogue = json.loads((ROOT / "server/media_models.json").read_text())
+    catalogue["speech"].update(model_url=base + "speech.bin", model_size=5, model_hash=hashlib.sha256(b"model").hexdigest())
+    catalogue["voice"]["base_url"] = base
+    for index, entry in enumerate(catalogue["voice"]["models"]):
+        content = b"voice%d" % index
+        files["/" + entry[0]] = content
+        entry[1:] = [len(content), hashlib.sha256(content).hexdigest()]
+    files["/speech.bin"] = b"model"
+    (tmp_path / "models.json").write_text(json.dumps(catalogue))
+    monkeypatch.setenv("LUMEN_TEST_MEDIA_MODELS", str(tmp_path / "models.json"))
+    for variable in ("LUMEN_WHISPER_BIN", "LUMEN_TTS_BIN"):
+        monkeypatch.setenv(variable, native_worker.script(tmp_path / variable.lower(), "exit 77"))
+    try:
+        yield dict(files=files, hits=hits, data=tmp_path / "data", catalogue=catalogue)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def admin():
+    client, user = account()
+    with connection() as db:
+        db.execute("UPDATE users SET admin=true WHERE id=%s", (user["id"],))
+    return client, user
+
+
+def test_speech_model_is_installed_only_with_its_exact_size_and_digest(upstream):
+    owner, _ = admin()
+    member, person = account()
+    with connection() as db:
+        db.execute("UPDATE users SET admin=false WHERE id=%s", (person["id"],))
+    assert member.post("/api/speech/setup", json={}).status_code == 403
+    folder = upstream["data"] / "speech-models"
+    model = folder / upstream["catalogue"]["speech"]["filename"]
+    # A wrong or oversized upstream answer never replaces or leaves a model.
+    for wrong in (b"wrong", b"model-too-long"):
+        upstream["files"]["/speech.bin"] = wrong
+        refused = owner.post("/api/speech/setup", json={})
+        assert refused.status_code == 502, refused.text
+        assert refused.json()["detail"] == "Das Sprachmodell konnte nicht sicher installiert werden. Bitte erneut versuchen."
+        assert not model.exists() and not list(folder.glob(".download-*"))
+    upstream["files"]["/speech.bin"] = b"model"
+    installed = owner.post("/api/speech/setup", json={})
+    assert installed.status_code == 200 and installed.json()["ready"] is True, installed.text
+    assert model.read_bytes() == b"model" and model.stat().st_mode & 0o777 == 0o600
+    assert not list(folder.glob(".download-*"))
+    # A valid model is kept: no second download.
+    before = len(upstream["hits"])
+    assert owner.post("/api/speech/setup", json={}).json()["ready"] is True
+    assert len(upstream["hits"]) == before
+    # A damaged model is replaced.
+    model.write_bytes(b"other")
+    assert owner.post("/api/speech/setup", json={}).status_code == 200 and model.read_bytes() == b"model"
+    os.remove(os.environ["LUMEN_WHISPER_BIN"])
+    missing = owner.post("/api/speech/setup", json={})
+    assert missing.status_code == 503 and "fehlt im Server-Image" in missing.json()["detail"]
+
+
+def test_voice_models_are_installed_one_by_one_and_only_one_setup_runs(upstream):
+    owner, _ = admin()
+    folder = upstream["data"] / "voice-models"
+    with connection() as db:
+        db.execute("SELECT pg_advisory_xact_lock(86249005)")
+        busy = owner.post("/api/voice/setup", json={})
+        assert busy.status_code == 409 and busy.json()["detail"] == "Ein Sprachmodell wird bereits installiert."
+    first, second = (entry[0] for entry in upstream["catalogue"]["voice"]["models"])
+    upstream["files"]["/" + second] = b"wrong"
+    assert owner.post("/api/voice/setup", json={}).status_code == 502
+    assert (folder / first).read_bytes() == b"voice0" and not (folder / second).exists()
+    upstream["files"]["/" + second] = b"voice1"
+    before = len(upstream["hits"])
+    done = owner.post("/api/voice/setup", json={})
+    assert done.status_code == 200 and done.json()["ready"] is True, done.text
+    assert upstream["hits"][before:] == ["/" + second], "The valid first model is not downloaded again"
+    assert (folder / second).read_bytes() == b"voice1"
+
+
+def test_dictation_is_recognized_from_a_private_recording_and_leaves_nothing(monkeypatch, tmp_path):
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "scratch"))
+    (tmp_path / "scratch").mkdir()
+    owner, user = account()
+    guest, _ = account()
+    url, headers = "/api/speech/dictate", {"Content-Type": "audio/wav"}
+    assert owner.post(url, content=wav(), headers=headers).status_code == 503
+    native_worker.speech_engines(monkeypatch)
+    assert guest.post("/api/auth/logout").status_code == 200
+    assert guest.post(url, content=wav(), headers=headers).status_code == 401
+    assert owner.post(url, content=wav()).status_code == 415
+    spoken = owner.post(url, content=wav(), headers=headers)
+    assert spoken.status_code == 200, spoken.text
+    # No timestamps in a dictation; the recording and its transcript are gone.
+    assert spoken.json() == {"text": "Hallo Welt\n\nZweiter Satz"}
+    assert not list((tmp_path / "scratch").iterdir())
+    assert owner.get("/api/files").json() == []
+    # Digital silence never reaches the recognizer.
+    assert owner.post(url, content=wav(sample=b"\0\0"), headers=headers).json() == {"text": ""}
+    assert owner.post(url, content=b"x" * (16000 * 2 * 90 + 4097), headers=headers).status_code == 413
+    with connection() as db:
+        db.execute("SELECT pg_advisory_xact_lock(86249004)")
+        busy = owner.post(url, content=wav(), headers=headers)
+        assert busy.status_code == 409 and "läuft bereits" in busy.json()["detail"]
+    # An account that ends during the recognition gets no text.
+    monkeypatch.setenv("LUMEN_WHISPER_BIN", native_worker.script(
+        tmp_path / "slow-recognizer", "i=0; while [ $i -lt 4000000 ]; do i=$((i+1)); done\n"
+        """printf '%s' '{"transcription":[{"offsets":{"from":0,"to":900},"text":"Zu spät"}]}' > transcript.json"""))
+    answers = []
+    request = threading.Thread(target=lambda: answers.append(owner.post(url, content=wav(), headers=headers)))
+    request.start()
+    time.sleep(0.6)
+    with connection() as db:
+        db.execute("UPDATE users SET active=false WHERE id=%s", (user["id"],))
+    request.join(timeout=60)
+    assert answers and answers[0].status_code == 401 and "Zu spät" not in answers[0].text
+    assert not list((tmp_path / "scratch").iterdir())

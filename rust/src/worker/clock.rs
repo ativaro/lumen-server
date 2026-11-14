@@ -674,7 +674,13 @@ pub(crate) async fn once(shared: &Shared, step: &str) -> Result<Value, Box<dyn s
         "outbox" => json!({"dispatched": dispatch_outbox(db).await.map_err(failed)?}),
         "recover" => {
             let rows = recover(db).await.map_err(failed)?;
-            json!({"recovered": rows.iter().map(|(id, kind)| json!({"id": id.to_string(), "kind": kind})).collect::<Vec<_>>()})
+            let listed = rows
+                .iter()
+                .map(|(id, kind)| json!({"id": id.to_string(), "kind": kind}))
+                .collect::<Vec<_>>();
+            // As in a running worker: the scratch of interrupted bodies goes with their recovery.
+            cleanup(shared, rows).await;
+            json!({"recovered": listed})
         }
         "housekeeping" => {
             housekeeping(db).await.map_err(failed)?;

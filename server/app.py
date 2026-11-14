@@ -15,8 +15,6 @@ from .jobs import router as jobs_router
 from .task_control import router as task_control_router
 from .mcp import transport, PairedMCP
 from .translate import router as translate_router
-from .speech import router as speech_router
-from .voice import router as voice_router
 
 
 @asynccontextmanager
@@ -110,9 +108,7 @@ app.include_router(translate_router)
 
 
 
-app.include_router(speech_router)
 
-app.include_router(voice_router)
 
 
 

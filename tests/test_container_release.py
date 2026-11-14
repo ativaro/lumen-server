@@ -403,10 +403,11 @@ def test_native_routes_reach_gateway(tmp_path, group):
                 for method,path in [('GET','/api/household'),('PUT','/api/household/'+str(uuid4()))]:
                     assert client.request(method,path).text=='native',(method,path)
                 # end mcp
-                # audio: Python-owned Audio routes must not reach the native owner yet.
+                # audio: setup and dictation are native; paths outside the Audio contract are not.
                 if group=='audio':
-                    for method,path in [('POST','/api/speech/setup'),('POST','/api/voice/setup'),('POST','/api/speech/dictate'),
-                                        ('GET','/api/media/recordings'),('GET','/api/media/records/a/b/c'),
+                    for method,path in [('POST','/api/speech/setup'),('POST','/api/voice/setup'),('POST','/api/speech/dictate')]:
+                        assert client.request(method,path).text=='native',(method,path)
+                    for method,path in [('GET','/api/media/recordings'),('GET','/api/media/records/a/b/c'),
                                         ('POST','/api/media/processing'),('GET','/api/media/sources/a/b')]:
                         assert client.request(method,path).text=='python',(method,path)
                 # audio: end.

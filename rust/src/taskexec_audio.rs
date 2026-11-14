@@ -66,7 +66,7 @@ pub(crate) fn cleanup(kind: &str, task: Uuid) {
     }
 }
 
-fn digest(path: &Path) -> Result<String, Failure> {
+pub(crate) fn digest(path: &Path) -> Result<String, Failure> {
     use std::io::Read;
     let mut file = std::fs::File::open(path).map_err(other)?;
     let mut hash = Sha256::new();
@@ -298,6 +298,7 @@ pub(crate) async fn transcribe(
         &directory.0,
         task["speech_language"].as_str().unwrap_or("auto"),
         &consent,
+        RECORDING,
     )
     .await?;
     drop(slot);
@@ -308,12 +309,26 @@ pub(crate) async fn transcribe(
     })
 }
 
-async fn recognize(
+/// The bounds of one recognition: longest recording and run time in seconds, and whether
+/// each segment is prefixed with its start time.
+#[derive(Clone, Copy)]
+pub(crate) struct Recognition {
+    pub seconds: u64,
+    pub timeout: u64,
+    pub timestamps: bool,
+}
+pub(crate) const RECORDING: Recognition = Recognition {
+    seconds: 900,
+    timeout: 900,
+    timestamps: true,
+};
+
+pub(crate) async fn recognize(
     directory: &Path,
     language: &str,
     guard: &impl Guard,
+    bounds: Recognition,
 ) -> Result<String, Failure> {
-    const LIMIT: u64 = 900;
     if !media_catalog::speech_ready() {
         return Err(shown(
             "Die lokale Spracherkennung ist noch nicht eingerichtet.",
@@ -335,7 +350,7 @@ async fn recognize(
         .map_err(other)?;
     let audio = wav(&raw).ok_or(Failure::Other)?;
     if (audio.channels, audio.width, audio.rate) != (1, 2, 16000)
-        || !(1..=16000 * LIMIT).contains(&audio.frames)
+        || !(1..=16000 * bounds.seconds).contains(&audio.frames)
     {
         return Err(shown(
             "Spracherkennung benötigt Mono-WAV, 16 kHz, 16 Bit und höchstens 15 Minuten.",
@@ -365,7 +380,7 @@ async fn recognize(
         Stdio::null(),
         guard,
         || {
-            (started.elapsed() > Duration::from_secs(LIMIT))
+            (started.elapsed() > Duration::from_secs(bounds.timeout))
                 .then_some("Die Spracherkennung hat das Zeitlimit erreicht.")
         },
         "Die lokale Spracherkennung ist fehlgeschlagen. Prüfe Aufnahme und Serverspeicher.",
@@ -380,7 +395,7 @@ async fn recognize(
     }
     let data: Value =
         serde_json::from_slice(&tokio::fs::read(output).await.map_err(other)?).map_err(other)?;
-    let result = transcript(&data, LIMIT, true).ok_or(Failure::Other)?;
+    let result = transcript(&data, bounds.seconds, bounds.timestamps).ok_or(Failure::Other)?;
     if result.chars().count() > 200000 {
         return Err(shown("Das Transkript ist zu lang."));
     }

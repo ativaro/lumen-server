@@ -2442,6 +2442,19 @@ pub fn router(database: Database) -> Router {
             get(crate::audio::voice_status).head(not_allowed),
         )
         .route(
+            "/api/speech/setup",
+            axum::routing::post(crate::audio_setup::speech_setup),
+        )
+        .route(
+            "/api/voice/setup",
+            axum::routing::post(crate::audio_setup::voice_setup),
+        )
+        .route(
+            "/api/speech/dictate",
+            axum::routing::post(crate::audio_setup::dictate)
+                .layer(axum::extract::DefaultBodyLimit::disable()),
+        )
+        .route(
             "/api/media/transcribe",
             axum::routing::post(crate::audio::transcribe),
         )

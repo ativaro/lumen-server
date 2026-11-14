@@ -2,7 +2,8 @@
 #![recursion_limit = "256"]
 pub mod access;
 pub mod api;
-mod audio; // audio
+mod audio;
+mod audio_setup; // audio
 mod audio_media; // audio
 mod audio_records; // audio
 // backups-admin

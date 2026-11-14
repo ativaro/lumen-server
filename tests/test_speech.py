@@ -20,19 +20,6 @@ def wav(sample=b"\1\0"):
     return data.getvalue()
 
 
-def test_digital_silence_is_not_invented_speech(monkeypatch, tmp_path):
-    import hashlib
-    model=tmp_path/'model.bin';model.write_bytes(b'synthetic model')
-    (tmp_path/'audio.wav').write_bytes(wav(b'\0\0'))
-    monkeypatch.setattr(speech,'ready',lambda:True)
-    monkeypatch.setattr(speech,'model_path',lambda:model)
-    monkeypatch.setattr(speech,'MODEL_HASH',hashlib.sha256(model.read_bytes()).hexdigest())
-    monkeypatch.setattr(speech.subprocess,'Popen',lambda *a,**k:pytest.fail('Zero samples must not reach an inference model'))
-    checks=[]
-    assert speech.recognize(tmp_path,'auto',lambda:checks.append(True),lambda text:None)==''
-    assert checks==[True]
-
-
 def test_transcription_sources_private_and_server_only(monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     a, u = account()
@@ -209,89 +196,6 @@ def test_media_file_context_uses_existing_artifact_permission(monkeypatch, tmp_p
         assert a.get("/api/tasks/" + task["id"]).json()["state"] == "completed"
     finally:
         caller.reset(marker)
-
-
-def test_dictation_ephemeral_boundaries_and_revocation(monkeypatch, tmp_path):
-    from server.db import connection
-
-    a, u = account()
-    b, _ = account()
-    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
-    url = "/api/speech/dictate"
-    headers = {"Content-Type": "audio/wav"}
-    assert a.post(url, content=wav(), headers=headers).status_code == 503
-    monkeypatch.setattr(speech, "ready", lambda: True)
-    assert b.post("/api/auth/logout").status_code == 200
-    assert b.post(url, content=wav(), headers=headers).status_code == 401
-    assert a.post(url, content=wav()).status_code == 415
-    seen = []
-
-    def recognize(directory, language, check, progress, **kwargs):
-        check()
-        seen.append(directory)
-        assert (directory / "audio.wav").read_bytes() == wav()
-        assert language == "auto" and kwargs["max_seconds"] == 90 and not kwargs["timestamps"]
-        return "你好 Lumen. Files und Vault."
-
-    monkeypatch.setattr(speech, "recognize", recognize)
-    response = a.post(url, content=wav(), headers=headers)
-    assert response.status_code == 200 and response.json()["text"] == "你好 Lumen. Files und Vault."
-    assert len(seen) == 1 and not seen[0].exists()
-    assert a.get("/api/files").json() == []
-    assert a.post(url, content=b"x" * (16000 * 2 * 90 + 4097), headers=headers).status_code == 413
-    assert len(seen) == 1
-    with speech.recognition_slot():
-        assert a.post(url, content=wav(), headers=headers).status_code == 409
-
-    def revoked(directory, language, check, progress, **kwargs):
-        seen.append(directory)
-        with connection() as db:
-            db.execute("UPDATE users SET active=false WHERE id=%s", (u["id"],))
-        check()
-        raise AssertionError("Revoked session was accepted")
-
-    monkeypatch.setattr(speech, "recognize", revoked)
-    assert a.post(url, content=wav(), headers=headers).status_code == 401
-    assert not seen[-1].exists()
-
-
-def test_dictation_disconnect_stops_recognizer_and_removes_audio(monkeypatch, tmp_path):
-    import asyncio
-    import threading
-    import time
-    from fastapi import HTTPException
-
-    a, u = account()
-    monkeypatch.setattr(speech, "ready", lambda: True)
-    started = threading.Event()
-    seen = []
-
-    class Request:
-        method = "POST"
-        cookies = a.cookies
-        headers = a.headers
-
-        async def stream(self):
-            yield wav()
-
-        async def is_disconnected(self):
-            return started.is_set()
-
-    request = Request()
-    request.headers["content-type"] = "audio/wav"
-
-    def recognize(directory, language, check, progress, **kwargs):
-        seen.append(directory)
-        started.set()
-        for _ in range(100):
-            check()
-            time.sleep(0.01)
-        raise AssertionError("Disconnected request kept recognizing")
-
-    monkeypatch.setattr(speech, "recognize", recognize)
-    with pytest.raises(HTTPException) as result:
-        asyncio.run(speech.dictate(request, u))
-    assert result.value.status_code == 422 and len(seen) == 1 and not seen[0].exists()
 
 
 pytestmark = pytest.mark.usefixtures("isolated_database")

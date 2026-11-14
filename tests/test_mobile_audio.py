@@ -94,10 +94,11 @@ def test_mobile_audio_sources_jobs_idempotency_and_revocation(monkeypatch, tmp_p
     assert mobile.get('/api/media/library').status_code == 403
     assert all(r['kind'] not in ('transcription','speech','radio_script','meeting_summary') for r in mobile.get('/api/tasks').json())
     assert mobile.post('/api/tasks',json=dict(kind='radio_script',prompt='Bypass',idempotency_key=str(uuid4()))).status_code == 403
-    monkeypatch.setattr(speech,'transcribe',lambda *args: pytest.fail('Revoked job reached transcription'))
     task_execution.execute(UUID(task.json()['id']))
     with connection() as db:
-        assert db.execute('SELECT state FROM tasks WHERE id=%s',(task.json()['id'],)).fetchone()['state']=='failed'
+        revoked=db.execute('SELECT state,result FROM tasks WHERE id=%s',(task.json()['id'],)).fetchone()
+        # The stand-in recognizer would have answered "Hallo Welt"; a revoked job never reaches it.
+        assert revoked['state']=='failed' and 'Hallo' not in (revoked['result'] or '')
 
 
 def test_audio_area_does_not_grant_other_file_areas(monkeypatch, tmp_path):

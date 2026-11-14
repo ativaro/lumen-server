@@ -14,6 +14,7 @@ struct Catalog {
 #[derive(Deserialize)]
 struct Speech {
     version: String,
+    model_url: String,
     filename: String,
     model_size: u64,
     model_hash: String,
@@ -21,6 +22,7 @@ struct Speech {
 #[derive(Deserialize)]
 struct Voice {
     version: String,
+    base_url: String,
     models: Vec<(String, u64, String)>,
     languages: Vec<String>,
 }
@@ -80,6 +82,35 @@ pub(crate) fn voice() -> (PathBuf, Vec<(PathBuf, &'static str)>) {
     )
 }
 
+/// One pinned model file to install: destination, address, exact size and digest.
+pub(crate) struct Download {
+    pub path: PathBuf,
+    pub url: String,
+    pub size: u64,
+    pub hash: &'static str,
+}
+pub(crate) fn speech_download() -> Download {
+    Download {
+        path: root("speech-models").join(&CATALOG.speech.filename),
+        url: CATALOG.speech.model_url.clone(),
+        size: CATALOG.speech.model_size,
+        hash: &CATALOG.speech.model_hash,
+    }
+}
+pub(crate) fn voice_downloads() -> Vec<Download> {
+    CATALOG
+        .voice
+        .models
+        .iter()
+        .map(|(name, size, hash)| Download {
+            path: root("voice-models").join(name),
+            url: format!("{}{name}", CATALOG.voice.base_url),
+            size: *size,
+            hash,
+        })
+        .collect()
+}
+
 pub(crate) fn speech_ready() -> bool {
     binary("LUMEN_WHISPER_BIN", "/usr/local/bin/whisper-cli")
         && file(
@@ -98,7 +129,7 @@ fn voice_files_ready() -> bool {
             .iter()
             .all(|(name, size, _)| file(&root("voice-models").join(name), *size))
 }
-fn voice_resources() -> bool {
+pub(crate) fn voice_resources() -> bool {
     std::fs::read_to_string("/proc/meminfo")
         .ok()
         .and_then(|text| {
