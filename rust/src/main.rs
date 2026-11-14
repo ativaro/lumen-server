@@ -88,6 +88,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
     {
         return lumen_backend::memory_install::run(target).await;
     }
+    // code-runtime: bound a Git child's heap, then become it.
+    if arguments.first().is_some_and(|mode| mode == "code-git-exec") {
+        return Err(lumen_backend::coderun::git_exec(&arguments[1..]).into());
+    }
     if arguments == ["tool"] {
         return lumen_backend::tool::run().await.map_err(Into::into);
     }
