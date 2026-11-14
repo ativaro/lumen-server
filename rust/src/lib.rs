@@ -5,7 +5,8 @@ pub mod api;
 mod audio;
 mod audio_media; // audio
 mod audio_records;
-mod audio_setup; // audio // audio
+mod audio_setup;
+pub mod container_install; // audio // audio
 // backups-admin
 mod automation_policy;
 mod backups_admin;

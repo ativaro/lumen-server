@@ -1,0 +1,708 @@
+//! Private one-time preparation for the image-based container distribution (`deploy/container/lumen`).
+//!
+//! The launcher runs this once per action in a throwaway container with the install folder mounted at
+//! `/install`, no network and only the chown capabilities. It writes `.lumen-install.json` (the committed
+//! private metadata), the derived `.env` and the data folders. Files written by the former Python helper
+//! stay valid: `.env` must match byte for byte, the metadata is checked by its key set.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::net::Ipv4Addr;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, lchown};
+use std::path::{Path, PathBuf};
+
+use ring::rand::{SecureRandom, SystemRandom};
+use serde_json::{Map, Value, json};
+
+const FOLDERS: [(&str, u32); 8] = [
+    ("app", 10001),
+    ("app/code-projects", 10001),
+    ("app/code-runtime", 10001),
+    ("keys", 10001),
+    ("db", 999),
+    ("backups", 0),
+    ("caddy-data", 0),
+    ("caddy-config", 0),
+];
+const SECRETS: [&str; 3] = ["LUMEN_DB_PASSWORD", "LUMEN_SECRET_KEY", "LUMEN_SETUP_TOKEN"];
+const KEYS: [&str; 10] = [
+    "format", "origin", "bind", "name", "uid", "gid", "host_dir", "email", "network", "secrets",
+];
+
+/// A refusal with the German text the launcher prints; I/O and JSON failures print no detail.
+enum Failure {
+    Value(String),
+    Io,
+}
+
+impl From<std::io::Error> for Failure {
+    fn from(_: std::io::Error) -> Self {
+        Failure::Io
+    }
+}
+
+fn refuse<T>(text: &str) -> Result<T, Failure> {
+    Err(Failure::Value(text.to_owned()))
+}
+
+struct Prepare {
+    origin: String,
+    bind: String,
+    name: String,
+    uid: i64,
+    gid: i64,
+    host_dir: Option<String>,
+    email: String,
+}
+
+fn own(path: &Path, uid: u32, gid: u32) -> Result<(), Failure> {
+    // Unit tests run unprivileged, as the former tests did with `own` patched out.
+    if cfg!(test) {
+        return Ok(());
+    }
+    Ok(lchown(path, Some(uid), Some(gid))?)
+}
+
+fn real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|info| info.is_dir())
+}
+
+fn private_file(path: &Path) -> Result<Value, Failure> {
+    let info = fs::symlink_metadata(path)?;
+    if !info.is_file() || info.mode() & 0o077 != 0 || info.len() > 16384 {
+        return refuse("Installationsdatei muss privat und regulär sein.");
+    }
+    serde_json::from_slice(&fs::read(path)?).map_err(|_| Failure::Io)
+}
+
+fn hex64(value: &Value) -> bool {
+    value.as_str().is_some_and(|text| {
+        text.len() == 64
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
+fn configuration(state: &Path) -> Result<Map<String, Value>, Failure> {
+    if !real_dir(state) {
+        return refuse("Installationsordner muss ein echtes Verzeichnis sein.");
+    }
+    let Value::Object(value) = private_file(&state.join(".lumen-install.json"))? else {
+        return refuse("Unbekannter Installationsstand.");
+    };
+    if value.get("format") != Some(&json!(1))
+        || value.len() != KEYS.len()
+        || !KEYS.iter().all(|k| value.contains_key(*k))
+    {
+        return refuse("Unbekannter Installationsstand.");
+    }
+    let texts = ["origin", "bind", "name", "host_dir", "email", "network"];
+    // Python's `type(...) is int` rejects booleans and floats; serde keeps those apart already.
+    if texts.iter().any(|k| !value[*k].is_string())
+        || ["uid", "gid"].iter().any(|k| !value[*k].is_i64())
+    {
+        return refuse("Ungültiger Installationsstand.");
+    }
+    let secrets_ok = value["secrets"].as_object().is_some_and(|s| {
+        s.len() == SECRETS.len() && SECRETS.iter().all(|k| s.get(*k).is_some_and(hex64))
+    });
+    if !secrets_ok {
+        return refuse("Ungültiger Installationsstand.");
+    }
+    Ok(value)
+}
+
+fn read(state: &Path) -> Result<Map<String, Value>, Failure> {
+    let mut value = configuration(state)?;
+    value.remove("secrets");
+    Ok(value)
+}
+
+fn setup_link(state: &Path) -> Result<String, Failure> {
+    let value = configuration(state)?;
+    Ok(format!(
+        "{}/#setup={}",
+        value["origin"].as_str().unwrap_or_default(),
+        value["secrets"]["LUMEN_SETUP_TOKEN"]
+            .as_str()
+            .unwrap_or_default()
+    ))
+}
+
+fn check(state: &Path, host_dir: Option<&str>) -> Result<Map<String, Value>, Failure> {
+    let saved = read(state)?;
+    let text = |k: &str| saved[k].as_str().unwrap_or_default().to_owned();
+    if host_dir.is_none_or(|dir| dir.is_empty() || saved["host_dir"] != json!(dir)) {
+        return refuse("Datenordner wurde verschoben. Eine geprüfte Wiederherstellung verwenden.");
+    }
+    prepare(
+        state,
+        Prepare {
+            origin: text("origin"),
+            bind: text("bind"),
+            name: text("name"),
+            uid: saved["uid"].as_i64().unwrap_or(-1),
+            gid: saved["gid"].as_i64().unwrap_or(-1),
+            host_dir: Some(text("host_dir")),
+            email: text("email"),
+        },
+    )
+}
+
+/// Landlock ABI 6 shipped with Linux 6.12.
+// kernel release instead of the landlock_create_ruleset version call (the crate forbids unsafe
+// code and has no Landlock binding). A kernel that disables Landlock still passes here; the sandboxed
+// helpers then refuse to start with their own error.
+fn landlock_abi6(release: &str) -> bool {
+    let mut parts = release
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|p| !p.is_empty());
+    let major: u32 = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+    let minor: u32 = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+    (major, minor) >= (6, 12)
+}
+
+fn preflight() -> Result<(), Failure> {
+    let avx2 = fs::read_to_string("/proc/cpuinfo")?
+        .split_whitespace()
+        .any(|flag| flag == "avx2");
+    if !(cfg!(all(target_os = "linux", target_arch = "x86_64")) && avx2) {
+        return refuse("Dieses Paket benötigt Linux x86_64 mit AVX2.");
+    }
+    let release = rustix::system::uname()
+        .release()
+        .to_string_lossy()
+        .into_owned();
+    if !landlock_abi6(&release) {
+        return refuse("Die KI-Sandbox benötigt Landlock ABI 6 oder neuer.");
+    }
+    Ok(())
+}
+
+/// One occupied block as (version, first address, last address) so IPv6 entries never collide with IPv4.
+fn network(text: &str) -> Option<(u8, u128, u128)> {
+    let (address, prefix) = text.split_once('/').unwrap_or((text, ""));
+    let (version, bits, value) = match address.parse::<std::net::IpAddr>().ok()? {
+        std::net::IpAddr::V4(v4) => (4, 32, u128::from(u32::from(v4))),
+        std::net::IpAddr::V6(v6) => (6, 128, u128::from(v6)),
+    };
+    let prefix: u32 = if prefix.is_empty() {
+        bits
+    } else {
+        prefix.parse().ok()?
+    };
+    if prefix > bits {
+        return None;
+    }
+    let size = if prefix == 0 {
+        u128::MAX >> (128 - bits)
+    } else {
+        (1u128 << (bits - prefix)) - 1
+    };
+    let first = value & !size;
+    Some((version, first, first | size))
+}
+
+fn random(bytes: &mut [u8]) -> Result<(), Failure> {
+    SystemRandom::new().fill(bytes).map_err(|_| Failure::Io)
+}
+
+fn proxy_network() -> Result<String, Failure> {
+    let mut occupied = Vec::new();
+    for line in std::env::var("LUMEN_USED_NETWORKS")
+        .unwrap_or_default()
+        .lines()
+    {
+        if !line.trim().is_empty() {
+            // ipaddress.ip_network raises on garbage; the launcher only ever passes Docker's subnets.
+            occupied.push(network(line.trim()).ok_or(Failure::Io)?);
+        }
+    }
+    for line in std::env::var("LUMEN_HOST_ROUTES")
+        .unwrap_or_default()
+        .lines()
+        .skip(1)
+    {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() < 8 || fields[7] == "00000000" {
+            continue;
+        }
+        let little =
+            |hex: &str| u32::from_str_radix(hex, 16).map(|v| Ipv4Addr::from(v.to_le_bytes()));
+        let (Ok(address), Ok(mask)) = (little(fields[1]), little(fields[7])) else {
+            return Err(Failure::Io);
+        };
+        let prefix = u32::from(mask).count_ones();
+        occupied.push(network(&format!("{address}/{prefix}")).ok_or(Failure::Io)?);
+    }
+    for _ in 0..256 {
+        let mut pick = [0u8; 2];
+        random(&mut pick)?;
+        let candidate = format!("172.{}.{}.0/27", 16 + (pick[0] & 15), pick[1]);
+        let (version, first, last) = network(&candidate).ok_or(Failure::Io)?;
+        if !occupied
+            .iter()
+            .any(|&(v, a, b)| v == version && a <= last && first <= b)
+        {
+            return Ok(candidate);
+        }
+    }
+    refuse("Kein freies internes Netz gefunden.")
+}
+
+fn email_ok(email: &str) -> bool {
+    let Some((local, domain)) = email.split_once('@') else {
+        return false;
+    };
+    let Some((host, tld)) = domain.rsplit_once('.') else {
+        return false;
+    };
+    !local.is_empty()
+        && local
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._%+-".contains(&b))
+        && !host.is_empty()
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))
+        && tld.len() >= 2
+        && tld.bytes().all(|b| b.is_ascii_alphabetic())
+}
+
+/// urlsplit-equivalent for the only accepted shape: `https://host[:port][/]`. Returns the port.
+fn https_origin(origin: &str) -> Result<u16, Failure> {
+    let plain = || refuse("Eine reine HTTPS-Adresse verwenden.");
+    let Some(rest) = origin.strip_prefix("https://") else {
+        return plain();
+    };
+    if origin.chars().any(char::is_whitespace) || rest.contains(['@', '?', '#']) {
+        return plain();
+    }
+    let authority = rest.strip_suffix('/').unwrap_or(rest);
+    if authority.contains('/') {
+        return plain();
+    }
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
+    };
+    if host.is_empty()
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))
+    {
+        return plain();
+    }
+    let Some(port) = port else { return Ok(443) };
+    // urlsplit rejects a non-numeric or out-of-range port before Lumen's own range check.
+    match port.parse::<u32>() {
+        // `u.port or 443`: Python turns an explicit port 0 into 443.
+        Ok(0) => Ok(443),
+        Ok(value) if value <= 65535 => Ok(value as u16),
+        _ => Err(Failure::Value("Port out of range 0-65535".to_owned())),
+    }
+}
+
+fn name_ok(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    (1..=63).contains(&bytes.len())
+        && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+        && bytes[1..]
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-".contains(b))
+}
+
+fn write_private(path: &Path, content: &[u8], uid: u32, gid: u32) -> Result<(), Failure> {
+    let mut file: File = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(content)?;
+    file.sync_all()?;
+    own(path, uid, gid)
+}
+
+fn prepare(state: &Path, p: Prepare) -> Result<Map<String, Value>, Failure> {
+    if !p.email.is_empty() && !email_ok(&p.email) {
+        return refuse("Ungültige Zertifikatsadresse.");
+    }
+    let port = https_origin(&p.origin)?;
+    if p.uid.min(p.gid) < 0 || p.uid.max(p.gid) > 2147483647 {
+        return refuse("Ungültiger Besitzer.");
+    }
+    let (uid, gid) = (p.uid as u32, p.gid as u32);
+    let Ok(address) = p.bind.parse::<std::net::IpAddr>() else {
+        return Err(Failure::Value(format!(
+            "'{}' does not appear to be an IPv4 or IPv6 address",
+            p.bind
+        )));
+    };
+    if !address.is_ipv4() {
+        return refuse("Eine IPv4-Bind-Adresse verwenden.");
+    }
+    if !name_ok(&p.name) {
+        return refuse("Ungültiger Installationsname.");
+    }
+    let root = match &p.host_dir {
+        Some(dir) if !dir.is_empty() => dir.clone(),
+        _ => std::path::absolute(state)?.to_string_lossy().into_owned(),
+    };
+    if !Path::new(&root).is_absolute() || root.chars().any(|c| "\n\r\0$,`\\\"".contains(c)) {
+        return refuse("Einen absoluten lokalen Datenordner verwenden.");
+    }
+    if !real_dir(state) {
+        return refuse("Datenordner muss ein echtes Verzeichnis sein.");
+    }
+    let origin = p.origin.trim_end_matches('/').to_owned();
+    let expected = json!({
+        "format": 1, "origin": origin, "bind": address.to_string(), "name": p.name,
+        "uid": p.uid, "gid": p.gid, "host_dir": root, "email": p.email,
+    });
+    let marker = state.join(".lumen-install.json");
+    let value = if fs::symlink_metadata(&marker).is_ok() {
+        let value = configuration(state)?;
+        let saved: Map<String, Value> = value
+            .iter()
+            .filter(|(k, _)| *k != "secrets" && *k != "network")
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        if Value::Object(saved) != expected {
+            return refuse(
+                "Installation bereits vorbereitet. Bestehende Adresse und Datenablage verwenden.",
+            );
+        }
+        value
+    } else {
+        if fs::read_dir(state)?.next().is_some() {
+            return refuse("Einen leeren Datenordner für die neue Installation wählen.");
+        }
+        let mut secrets = Map::new();
+        for key in SECRETS {
+            let mut bytes = [0u8; 32];
+            random(&mut bytes)?;
+            secrets.insert(
+                key.to_owned(),
+                json!(bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()),
+            );
+        }
+        let Value::Object(mut value) = expected else {
+            unreachable!()
+        };
+        value.insert("network".to_owned(), json!(proxy_network()?));
+        value.insert("secrets".to_owned(), Value::Object(secrets));
+        fs::set_permissions(state, fs::Permissions::from_mode(0o700))?;
+        write_private(
+            &marker,
+            &serde_json::to_vec(&value).map_err(|_| Failure::Io)?,
+            uid,
+            gid,
+        )?;
+        value
+    };
+    fs::set_permissions(state, fs::Permissions::from_mode(0o700))?;
+    // Committed private metadata precedes derived files so an interrupted preparation can resume.
+    let text = |k: &str| value[k].as_str().unwrap_or_default().to_owned();
+    let mut env: Vec<(&str, String)> = SECRETS
+        .iter()
+        .map(|k| {
+            (
+                *k,
+                value["secrets"][*k].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect();
+    let tls = if p.email.is_empty() {
+        "internal".to_owned()
+    } else {
+        p.email.clone()
+    };
+    env.extend([
+        ("LUMEN_ORIGIN", text("origin")),
+        ("LUMEN_PORT", port.to_string()),
+        ("LUMEN_BIND", text("bind")),
+        ("LUMEN_TLS", tls),
+        ("LUMEN_INSTALL_ROOT", root),
+        ("COMPOSE_PROJECT_NAME", p.name.clone()),
+        ("LUMEN_GUIDED_SETUP", "1".to_owned()),
+    ]);
+    let block = text("network");
+    let base = match block.split_once('/') {
+        Some((address, "27")) => address
+            .parse::<Ipv4Addr>()
+            .ok()
+            .filter(|a| u32::from(*a) & 31 == 0),
+        _ => None,
+    };
+    let Some(base) = base.map(u32::from) else {
+        return refuse("Unbekannte Installationsnetze. Bestehenden geprüften Launcher verwenden.");
+    };
+    let at = |offset: u32| Ipv4Addr::from(base + offset);
+    env.extend([
+        ("LUMEN_PROXY_SUBNET", format!("{}/29", at(0))),
+        ("LUMEN_PRIVATE_SUBNET", format!("{}/29", at(8))),
+        ("LUMEN_OUTSIDE_SUBNET", format!("{}/29", at(16))),
+        ("LUMEN_PROXY_WEB", at(2).to_string()),
+        ("LUMEN_PROXY_API", at(3).to_string()),
+    ]);
+    // Python's json.dumps(v, ensure_ascii=False) quoting, which serde_json matches for these strings.
+    let content: String = env
+        .iter()
+        .map(|(k, v)| format!("{k}={}\n", Value::from(v.as_str())))
+        .collect();
+    let path = state.join(".env");
+    match fs::symlink_metadata(&path) {
+        Ok(info) => {
+            if !info.is_file() || info.mode() & 0o077 != 0 || fs::read(&path)? != content.as_bytes()
+            {
+                return refuse(
+                    "Bestehende Konfiguration wurde geändert; keine Schlüssel überschrieben.",
+                );
+            }
+        }
+        Err(_) => write_private(&path, content.as_bytes(), uid, gid)?,
+    }
+    for (folder, owner) in FOLDERS {
+        let path = state.join(folder);
+        if fs::symlink_metadata(&path).is_err() {
+            fs::DirBuilder::new().mode(0o700).create(&path)?;
+        }
+        if !real_dir(&path) {
+            return refuse("Ungültiges Datenverzeichnis.");
+        }
+        own(&path, owner, owner)?;
+    }
+    own(state, uid, gid)?;
+    read(state)
+}
+
+const USAGE: &str = "usage: lumen-backend container-install {prepare,check,info,link,preflight} [--directory DIR] \
+[--field {name,origin}] [--host-dir DIR] [--email EMAIL] [--origin ORIGIN] [--bind BIND] [--name NAME] [--uid UID] [--gid GID]";
+
+/// `lumen-backend container-install <action> [options]`; same actions, options and exit codes as before.
+pub fn main(arguments: &[String]) -> i32 {
+    let usage = |text: &str| {
+        eprintln!("{USAGE}\nlumen-backend container-install: error: {text}");
+        2
+    };
+    let mut options: std::collections::HashMap<&str, String> = std::collections::HashMap::new();
+    let mut action = None;
+    let mut items = arguments.iter();
+    while let Some(item) = items.next() {
+        if let Some(flag) = item.strip_prefix("--") {
+            let (key, inline) = match flag.split_once('=') {
+                Some((key, value)) => (key, Some(value.to_owned())),
+                None => (flag, None),
+            };
+            if ![
+                "directory",
+                "field",
+                "host-dir",
+                "email",
+                "origin",
+                "bind",
+                "name",
+                "uid",
+                "gid",
+            ]
+            .contains(&key)
+            {
+                return usage(&format!("unrecognized arguments: {item}"));
+            }
+            let Some(value) = inline.or_else(|| items.next().cloned()) else {
+                return usage(&format!("argument --{key}: expected one argument"));
+            };
+            options.insert(key, value);
+        } else if action.is_none() {
+            action = Some(item.as_str());
+        } else {
+            return usage(&format!("unrecognized arguments: {item}"));
+        }
+    }
+    let Some(action) =
+        action.filter(|a| ["prepare", "check", "info", "link", "preflight"].contains(a))
+    else {
+        return usage("argument action: invalid choice");
+    };
+    if options
+        .get("field")
+        .is_some_and(|f| f != "name" && f != "origin")
+    {
+        return usage("argument --field: invalid choice");
+    }
+    let number = |key: &str| options.get(key).map_or(Ok(1000), |v| v.parse::<i64>());
+    let (Ok(uid), Ok(gid)) = (number("uid"), number("gid")) else {
+        return usage("argument --uid/--gid: invalid int value");
+    };
+    let get = |key: &str, default: &str| {
+        options
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| default.to_owned())
+    };
+    let directory = PathBuf::from(get("directory", "/install"));
+    let result = match action {
+        "preflight" => preflight().map(|()| None),
+        "prepare" => prepare(
+            &directory,
+            Prepare {
+                origin: get("origin", "https://localhost:18443"),
+                bind: get("bind", "127.0.0.1"),
+                name: get("name", "lumen-server"),
+                uid,
+                gid,
+                host_dir: options.get("host-dir").cloned(),
+                email: get("email", ""),
+            },
+        )
+        .map(|value| Some(Value::Object(value).to_string())),
+        "check" => check(&directory, options.get("host-dir").map(String::as_str)).map(|_| None),
+        "link" => setup_link(&directory).map(Some),
+        _ => read(&directory).map(|value| {
+            Some(match options.get("field") {
+                Some(field) => value[field.as_str()]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                None => Value::Object(value).to_string(),
+            })
+        }),
+    };
+    match result {
+        Ok(output) => {
+            if let Some(output) = output {
+                println!("{output}");
+            }
+            0
+        }
+        Err(failure) => {
+            let detail = match failure {
+                Failure::Value(text) => text,
+                Failure::Io => String::new(),
+            };
+            eprintln!("Lumen: Vorbereitung oder private Konfiguration prüfen. {detail}");
+            1
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn prepared(dir: &Path) -> Prepare {
+        Prepare {
+            origin: "https://lumen.example:8443/".into(),
+            bind: "127.0.0.1".into(),
+            name: "lumen-server".into(),
+            uid: rustix::process::getuid().as_raw() as i64,
+            gid: rustix::process::getgid().as_raw() as i64,
+            host_dir: Some(dir.to_string_lossy().into_owned()),
+            email: String::new(),
+        }
+    }
+
+    #[test]
+    fn origin_and_names_follow_the_former_checks() {
+        assert_eq!(https_origin("https://a.example").ok(), Some(443));
+        assert_eq!(https_origin("https://a.example:18443/").ok(), Some(18443));
+        for bad in [
+            "http://a",
+            "https://u@a",
+            "https://a/x",
+            "https://a?x",
+            "https://a#x",
+            "https:// a",
+            "https://",
+        ] {
+            assert!(https_origin(bad).is_err(), "{bad}");
+        }
+        assert!(name_ok("lumen-server") && !name_ok("-x") && !name_ok("Lumen") && !name_ok(""));
+        assert!(
+            email_ok("ops@example.org") && !email_ok("ops@example") && !email_ok("@example.org")
+        );
+        assert_eq!(network("10.0.0.0/8"), Some((4, 0x0a00_0000, 0x0aff_ffff)));
+        assert_eq!(network("fd00::/8").map(|n| n.0), Some(6));
+        assert!(
+            landlock_abi6("6.12.0") && landlock_abi6("7.3.4-1-cachyos") && !landlock_abi6("6.11.9")
+        );
+    }
+
+    #[test]
+    fn prepare_is_resumable_and_refuses_a_changed_install() {
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path();
+        let first = prepare(dir, prepared(dir)).ok().unwrap();
+        assert_eq!(first["origin"], json!("https://lumen.example:8443"));
+        assert!(!first.contains_key("secrets"));
+        let env = fs::read_to_string(dir.join(".env")).unwrap();
+        assert!(
+            env.starts_with("LUMEN_DB_PASSWORD=\"")
+                && env.contains("LUMEN_PORT=\"8443\"\n")
+                && env.contains("LUMEN_TLS=\"internal\"\n")
+        );
+        assert_eq!(
+            fs::metadata(dir.join(".env")).unwrap().mode() & 0o777,
+            0o600
+        );
+        assert!(
+            setup_link(dir)
+                .ok()
+                .unwrap()
+                .starts_with("https://lumen.example:8443/#setup=")
+        );
+        // A second run with the same values resumes; a changed origin or a changed .env is refused.
+        assert!(check(dir, Some(&dir.to_string_lossy())).is_ok());
+        let mut moved = prepared(dir);
+        moved.origin = "https://other.example".into();
+        assert!(
+            matches!(prepare(dir, moved), Err(Failure::Value(t)) if t.contains("bereits vorbereitet"))
+        );
+        fs::write(dir.join(".env"), "changed").unwrap();
+        assert!(
+            matches!(check(dir, Some(&dir.to_string_lossy())), Err(Failure::Value(t)) if t.contains("geändert"))
+        );
+        assert!(
+            matches!(check(dir, Some("/elsewhere")), Err(Failure::Value(t)) if t.contains("verschoben"))
+        );
+    }
+
+    #[test]
+    fn a_python_written_install_stays_valid() {
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path();
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+        let p = prepared(dir);
+        let secret = "ab".repeat(32);
+        // Bytes as json.dump wrote them (insertion order, ", " and ": " separators).
+        let marker = format!(
+            "{{\"format\": 1, \"origin\": \"https://lumen.example:8443\", \"bind\": \"127.0.0.1\", \"name\": \"lumen-server\", \"uid\": {}, \"gid\": {}, \"host_dir\": \"{}\", \"email\": \"\", \"network\": \"172.20.7.0/27\", \"secrets\": {{\"LUMEN_DB_PASSWORD\": \"{secret}\", \"LUMEN_SECRET_KEY\": \"{secret}\", \"LUMEN_SETUP_TOKEN\": \"{secret}\"}}}}",
+            p.uid,
+            p.gid,
+            dir.display()
+        );
+        write_private(
+            &dir.join(".lumen-install.json"),
+            marker.as_bytes(),
+            p.uid as u32,
+            p.gid as u32,
+        )
+        .ok()
+        .unwrap();
+        let env = format!(
+            "LUMEN_DB_PASSWORD=\"{secret}\"\nLUMEN_SECRET_KEY=\"{secret}\"\nLUMEN_SETUP_TOKEN=\"{secret}\"\nLUMEN_ORIGIN=\"https://lumen.example:8443\"\nLUMEN_PORT=\"8443\"\nLUMEN_BIND=\"127.0.0.1\"\nLUMEN_TLS=\"internal\"\nLUMEN_INSTALL_ROOT=\"{}\"\nCOMPOSE_PROJECT_NAME=\"lumen-server\"\nLUMEN_GUIDED_SETUP=\"1\"\nLUMEN_PROXY_SUBNET=\"172.20.7.0/29\"\nLUMEN_PRIVATE_SUBNET=\"172.20.7.8/29\"\nLUMEN_OUTSIDE_SUBNET=\"172.20.7.16/29\"\nLUMEN_PROXY_WEB=\"172.20.7.2\"\nLUMEN_PROXY_API=\"172.20.7.3\"\n",
+            dir.display()
+        );
+        write_private(
+            &dir.join(".env"),
+            env.as_bytes(),
+            p.uid as u32,
+            p.gid as u32,
+        )
+        .ok()
+        .unwrap();
+        // The derived .env matches the one Python wrote byte for byte, so the check passes.
+        assert!(check(dir, Some(&dir.to_string_lossy())).is_ok());
+    }
+}

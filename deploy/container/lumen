@@ -46,7 +46,7 @@ helper() {
  case "$1" in info|link) mount_mode=,readonly;; esac
  engine run --rm -i --network=none --read-only --user 0:0 --cap-drop=ALL --cap-add=CHOWN --cap-add=DAC_OVERRIDE --cap-add=FOWNER \
   --security-opt=no-new-privileges --mount "type=bind,src=$directory,dst=/install$mount_mode" \
-  --env "LUMEN_USED_NETWORKS=${LUMEN_USED_NETWORKS:-}" --env "LUMEN_HOST_ROUTES=${LUMEN_HOST_ROUTES:-}" --entrypoint python "$LUMEN_API_IMAGE" -B -m server.container_install "$@"
+  --env "LUMEN_USED_NETWORKS=${LUMEN_USED_NETWORKS:-}" --env "LUMEN_HOST_ROUTES=${LUMEN_HOST_ROUTES:-}" --entrypoint /usr/local/bin/lumen-backend "$LUMEN_API_IMAGE" container-install "$@"
 }
 compose() {
  if [ -e "$directory/compose.override.yaml" ]; then
@@ -58,7 +58,7 @@ compose() {
 case "$action" in
  install)
   engine image inspect "$LUMEN_API_IMAGE" >/dev/null 2>&1 || engine pull "$LUMEN_API_IMAGE"
-  engine run --rm --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges --entrypoint python "$LUMEN_API_IMAGE" -B -m server.container_install preflight
+  engine run --rm --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges --entrypoint /usr/local/bin/lumen-backend "$LUMEN_API_IMAGE" container-install preflight
   if [ ! -e "$directory/.env" ]; then
    case "$origin" in https://localhost:*|https://localhost|https://127.0.0.1:*) bind=${bind:-127.0.0.1};; *) bind=${bind:-0.0.0.0};; esac
    ids=$(engine network ls -q)

@@ -57,9 +57,12 @@ def test_mutable_or_injected_images_are_rejected_without_output(tmp_path, value)
 def test_native_backend_package_resolves_with_private_shared_scratch(tmp_path,monkeypatch):
     import os
     import subprocess
-    from server.container_install import prepare
-    monkeypatch.setattr('server.container_install.own',lambda *_:None)
-    prepare(tmp_path,origin='https://localhost:18449',bind='127.0.0.1',name='native-package',uid=os.getuid(),gid=os.getgid())
+    # The .env that `lumen-backend container-install prepare` derives (its own unit tests cover the writer).
+    values={'LUMEN_DB_PASSWORD':'a'*64,'LUMEN_SECRET_KEY':'b'*64,'LUMEN_SETUP_TOKEN':'c'*64,'LUMEN_ORIGIN':'https://localhost:18449',
+            'LUMEN_PORT':'18449','LUMEN_BIND':'127.0.0.1','LUMEN_TLS':'internal','LUMEN_INSTALL_ROOT':str(tmp_path),
+            'COMPOSE_PROJECT_NAME':'native-package','LUMEN_GUIDED_SETUP':'1','LUMEN_PROXY_SUBNET':'172.20.7.0/29',
+            'LUMEN_PRIVATE_SUBNET':'172.20.7.8/29','LUMEN_OUTSIDE_SUBNET':'172.20.7.16/29','LUMEN_PROXY_WEB':'172.20.7.2','LUMEN_PROXY_API':'172.20.7.3'}
+    (tmp_path/'.env').write_text(''.join(k+'='+json.dumps(v)+'\n' for k,v in values.items()))
     env={**os.environ,**{'LUMEN_'+kind+'_IMAGE':'registry.test/'+kind.lower()+'@sha256:'+'a'*64 for kind in ('API','WEB','DB','REST','CODE_RUNTIME')}}
     root=Path(__file__).resolve().parents[1]
     raw=subprocess.check_output(['docker','compose','--env-file',str(tmp_path/'.env'),'-f',str(root/'deploy/container/compose.yaml'),'config','--format','json'],env=env,text=True)
