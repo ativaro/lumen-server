@@ -169,7 +169,8 @@ pub(crate) async fn load(tx: &mut RequestTransaction, task: &Value) -> Result<Se
             revision.as_i64().ok_or_else(invalid)?,
         ));
     }
-    let stored:Vec<(Uuid,String,Json<Value>)>=sqlx::query_as("SELECT DISTINCT ON(task_id,arguments->>'id') task_id,arguments->>'id',arguments->'revision' FROM assistant_tool_calls WHERE task_id=ANY($1) AND name='lumen_files_read' AND arguments->>'id'=ANY($2) ORDER BY task_id,arguments->>'id',created DESC,id DESC").bind(&tasks).bind(files.into_iter().collect::<Vec<_>>()).fetch_all(tx.connection()).await?;
+    // Only reads that named a revision pin one; a read without it used the attachment's own revision.
+    let stored:Vec<(Uuid,String,Json<Value>)>=sqlx::query_as("SELECT DISTINCT ON(task_id,arguments->>'id') task_id,arguments->>'id',arguments->'revision' FROM assistant_tool_calls WHERE task_id=ANY($1) AND name='lumen_files_read' AND arguments->>'id'=ANY($2) AND jsonb_typeof(arguments->'revision')='number' ORDER BY task_id,arguments->>'id',created DESC,id DESC").bind(&tasks).bind(files.into_iter().collect::<Vec<_>>()).fetch_all(tx.connection()).await?;
     for (task, id, Json(revision)) in stored {
         calls.entry(task).or_default().push((
             ("file".into(), id.parse().map_err(|_| invalid())?),

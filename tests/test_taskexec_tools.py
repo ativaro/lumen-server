@@ -295,3 +295,28 @@ def test_a_read_source_that_changes_before_the_answer_is_not_published(monkeypat
     assert task["state"] == "failed" and task["result"] in (None, "")
     # A source a tool receipt names counts as a failed check, not as a reselectable context.
     assert task["error"] == "Verarbeitung fehlgeschlagen. Bitte erneut versuchen."
+
+
+def test_a_followup_after_reading_an_attached_file_without_a_revision_runs(monkeypatch, isolated_database, rust_server):
+    # The model reads an attached file as it is attached; the next turn's context check keeps working.
+    client, user = account()
+    upload = client.post("/api/files", files={"file": ("Plan.txt", b"Synthetic attached plan")})
+    assert upload.status_code == 200, upload.text
+    file = upload.json()
+    seen = []
+
+    def respond(task, context, check, progress):
+        if not seen:
+            seen.append(value(call(task["_native"], "lumen_files_read", {"id": file["id"]}, 2)))
+        check()
+        return "Synthetic answer"
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    attached = [{"id": file["id"], "kind": "file", "revision": file["version"], "mode": "reference"}]
+    first = submit(client, "Lies die Datei", tools=True, attachments=attached)
+    _, task = run(first)
+    assert task["state"] == "completed", task["error"]
+    assert "Synthetic attached plan" in seen[0]["text"]
+    second = submit(client, "Und jetzt?", tools=True, parent_id=first)
+    _, task = run(second)
+    assert task["state"] == "completed", task["error"]
