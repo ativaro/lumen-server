@@ -203,8 +203,9 @@ def test_paired_mcp_uses_same_collections_and_source_grants(monkeypatch, tmp_pat
         assert mcp.lumen_server_project(project["id"])["links"] == []
         mcp.lumen_server_project_update(project["id"], 3, "Archived", "Saved notes", True)
         assert mcp.lumen_server_project(project["id"])["project"]["archived"]
-        with pytest.raises(ValueError):
+        with pytest.raises(HTTPException) as invalid:
             mcp.lumen_server_project_resources("invalid")
+        assert invalid.value.status_code == 422
         with connection() as db:
             db.execute("UPDATE devices SET capabilities=ARRAY['projects']::text[] WHERE id=%s", (device["id"],))
         with pytest.raises(HTTPException) as denied:

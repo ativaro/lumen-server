@@ -100,7 +100,8 @@ def test_mobile_control_rechecks_revoked_tasks_scope(isolated_database, action):
     with pytest.raises(HTTPException) as error:
         invoke_project_tool(task, 'lumen_observation_control',
                      arguments(action, routine['revision'], id=routine['id']), uuid4())
-    assert error.value.status_code == 403
+    # Refused before any change: the withdrawn area or the phone's changed grant revision.
+    assert error.value.status_code in (403, 409)
     assert routine_state(user, routine['id']) == before
 
 

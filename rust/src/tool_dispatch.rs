@@ -217,7 +217,12 @@ pub(crate) async fn device_read(
         "lumen_tasks_list" => ("tool", 40),
         _ => mode(name),
     };
-    let invocation = json!({"device": device.to_string(), "name": name, "arguments": arguments});
+    let mut invocation =
+        json!({"device": device.to_string(), "name": name, "arguments": arguments});
+    if mode == "document-read" {
+        // The document reader only answers its own parent, as for a task's call.
+        invocation["parent"] = json!(std::process::id());
+    }
     match isolated(mode, &invocation, seconds).await {
         Ok(value) => Ok(value),
         Err(Fault::Told(error, _)) => Err(error),
