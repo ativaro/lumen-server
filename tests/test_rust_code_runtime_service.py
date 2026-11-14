@@ -516,7 +516,9 @@ def test_readiness_check_reports_only_the_target_and_refuses_what_is_not_safe(ss
     # Another owner's project never reaches the target; an unknown host key is refused.
     foreign = f"/projects/{uuid4()}/{uuid4()}"
     assert client.post(foreign + "/create").status_code == 200
-    assert client.post(foreign + "/execution-check", json={"target": "builder"}).status_code == 500
+    refused = client.post(foreign + "/execution-check", json={"target": "builder"})
+    # The reason stays in the runtime; the reply carries only the generic text.
+    assert (refused.status_code, refused.json()) == (500, {"detail": "Der Projektvorgang wurde nicht abgeschlossen."})
     assert client.get(foreign + "/execution").json()["items"] == []
     (tmp_path / "known_hosts").write_text("")
     assert client.post(base + "/execution-check", json={"target": "builder"}).status_code == 500
@@ -630,3 +632,47 @@ def test_a_restarted_runtime_reopens_jobs_without_running_them_again(ssh_target,
         else:
             assert row["exit_code"] == 0
         assert client.get(base + "/file", params={"path": "count"}).content == b"once"
+
+
+def test_job_receipts_match_their_input_and_report_the_result(ssh_runtime):
+    client = ssh_runtime
+    base = f"/projects/{client.owner}/{uuid4()}"
+    assert client.post(base + "/create").status_code == 200
+    assert client.post(base + "/execution", json={"target": "builder"}).json()["available"] is True
+    assert client.put(base + "/file", params={"path": "input.txt"}, content=b"verified input").status_code == 200
+    before = client.get(base + "/evidence").json()["current"]
+    for command, expected in (("test -f input.txt", 0), ("exit 7", 7), ("printf changed > input.txt", 0)):
+        value, _ = finished(client, base, client.post(base + "/jobs", json={"command": command}).json()["id"])
+        evidence = value["evidence"]
+        assert evidence["input"] == before and evidence["target"] == "builder" and evidence["state"] == "complete"
+        assert evidence["exit_code"] == expected == value["exit_code"]
+    after = client.get(base + "/evidence").json()["current"]
+    assert after != before and evidence["output"] == after
+    assert client.get(base + "/jobs").json()["items"][0]["evidence"]["exit_code"] == 0
+
+
+def test_identical_sources_and_dependencies_are_not_transferred_twice(ssh_runtime, tmp_path):
+    client = ssh_runtime
+    base = f"/projects/{client.owner}/{uuid4()}"
+    assert client.post(base + "/create").status_code == 200
+    assert client.post(base + "/execution", json={"target": "builder"}).json()["available"] is True
+    for path, content in (("large.bin", b"12345678" * (256 * 1024)), ("package-lock.json", b'{"version":1}'),
+                          ("remove.txt", b"delete later")):
+        assert client.put(base + "/file", params={"path": path}, content=content).status_code == 200
+
+    def run(command):
+        value, output = finished(client, base, client.post(base + "/jobs", json={"command": command}).json()["id"])
+        assert value["exit_code"] == 0, output
+        return value["evidence"]
+
+    first = run("mkdir -p node_modules/test; head -c 1048576 /dev/zero > node_modules/test/data")
+    second = run("test -s node_modules/test/data; test -s large.bin")
+    assert first["uploaded_bytes"] > 2 * 1024 * 1024 and first["downloaded_bytes"] > 1024 * 1024
+    assert second["cache_reused"] and second["uploaded_bytes"] < 20000 and second["downloaded_bytes"] < 20000
+    # The engine edits the working folder directly.
+    working = tmp_path / base.split("/")[2] / base.split("/")[3] / "working"
+    (working / "package-lock.json").write_text('{"version":2}')
+    (working / "remove.txt").unlink()
+    (working / "new.bin").write_bytes(b"\0changed binary")
+    third = run('test ! -f remove.txt; grep -q "2" package-lock.json; test -s new.bin; test -s node_modules/test/data')
+    assert third["uploaded_bytes"] < 30000 and third["input"] != second["input"]
