@@ -177,10 +177,25 @@ def test_paired_service_grant_is_rechecked_for_worker_context(peer, rust_server)
     assert not peer.get("metadata_requests")
 
 
-def mcp_catalogue(owner, capabilities=("services",)):
+def http_mcp(native, device, name, arguments):
+    """One tool call on the API's own /mcp endpoint, which holds the in-memory service unlocks."""
+    response = native.post("/mcp/", json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                          "params": {"name": name, "arguments": arguments}},
+                           headers={"Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-06-18",
+                                    "Authorization": "Bearer " + device["token"]})
+    assert response.status_code == 200, response.text
+    result = response.json()["result"]
+    assert result["isError"] is False, result
+    return [json.loads(block["text"]) for block in result["content"]]
+
+
+def mcp_catalogue(owner, capabilities=("services",), native=None):
     import paired_mcp as mcp
     from paired_mcp import token_user
     device = owner.post("/api/devices", json={"name": "MCP service catalogue", "capabilities": list(capabilities)}).json()
+    if native is not None:
+        values = http_mcp(native, device, "lumen_service_catalogue", {})  # One block per service.
+        return (values[0] if len(values) == 1 and isinstance(values[0], list) else values), device
     marker = mcp.caller.set(token_user(device["token"]))
     try:
         return mcp.lumen_service_catalogue(), device
@@ -203,13 +218,13 @@ def test_mcp_catalogue_uses_native_metadata_with_only_services_permission(peer, 
 def test_mcp_catalogue_and_ui_share_the_same_explicit_unlock(peer, rust_server):
     from test_rust_api import auth
     owner, _, cfg = service(peer, rust_server)
-    assert mcp_catalogue(owner)[0][0]["unlocked"] is True
+    assert mcp_catalogue(owner, native=rust_server)[0][0]["unlocked"] is True
     rust_server.rust_restart()
-    assert mcp_catalogue(owner)[0][0]["unlocked"] is False
+    assert mcp_catalogue(owner, native=rust_server)[0][0]["unlocked"] is False
     rust_server.post("/api/services/" + cfg["id"] + "/unlock", headers=auth(owner), json={"password": "a sufficiently long test phrase"}).raise_for_status()
-    assert mcp_catalogue(owner)[0][0]["unlocked"] is True
+    assert mcp_catalogue(owner, native=rust_server)[0][0]["unlocked"] is True
     rust_server.rust_restart()
-    assert mcp_catalogue(owner)[0][0]["unlocked"] is False
+    assert mcp_catalogue(owner, native=rust_server)[0][0]["unlocked"] is False
 
 
 @pytest.mark.parametrize("fault", ["revoke", "capability", "inactive"])
@@ -238,10 +253,16 @@ def test_mcp_catalogue_does_not_trust_a_cached_caller(peer, rust_server, fault):
     assert not peer.get("metadata_requests")
 
 
-def mcp_request(owner, service_id, request_id, operation="change", body=None):
+def mcp_request(owner, service_id, request_id, operation="change", body=None, native=None):
     import paired_mcp as mcp
     from paired_mcp import token_user
     device = owner.post("/api/devices", json={"name": "MCP service request", "capabilities": ["services"]}).json()
+    if native is not None:
+        arguments = {"service_id": service_id, "operation": operation, "request_id": request_id}
+        if body is not None:
+            arguments["body"] = body
+        [value] = http_mcp(native, device, "lumen_service_call", arguments)
+        return value, device
     marker = mcp.caller.set(token_user(device["token"]))
     try:
         return mcp.lumen_service_call(service_id, operation, request_id, body), device
@@ -256,10 +277,10 @@ def test_mcp_get_uses_native_unlock_and_current_transport_only_once(peer, rust_s
     cfg["operations"][1]["path"] = "/.well-known/oauth-protected-resource"
     rust_server.post("/api/services", headers=auth(owner), json={**cfg, "revision": 1}).raise_for_status()
     identity = str(uuid4())
-    first, _ = mcp_request(owner, cfg["id"], identity, "status")
+    first, _ = mcp_request(owner, cfg["id"], identity, "status", native=rust_server)
     assert first["state"] == "completed" and first["status_code"] == 200
     assert first["result"]["resource"] == peer["origin"] + "/mcp"
-    repeated, _ = mcp_request(owner, cfg["id"], identity, "status")
+    repeated, _ = mcp_request(owner, cfg["id"], identity, "status", native=rust_server)
     assert repeated == first
     assert peer["metadata_requests"] == ["/.well-known/oauth-protected-resource"]
 
