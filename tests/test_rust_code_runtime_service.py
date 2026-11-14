@@ -53,6 +53,10 @@ def project(client):
     return base, created.json()["head"]
 
 
+def folder(runtime, base):
+    return runtime.root / base.split("/")[2] / base.split("/")[3]
+
+
 def test_capability_health_and_unknown_paths(runtime):
     assert runtime.get("/health").json() == {"ready": True, "isolated_projects": True}
     assert httpx.get(str(runtime.base_url) + "/health").status_code == 403
@@ -135,6 +139,54 @@ def test_large_diff_is_paged_without_a_file_size_rule(runtime):
         assert sum(len(chunk) for chunk in large.iter_bytes()) == 12 * 1048576
 
 
+def test_real_project_keeps_large_files_assets_and_many_files(runtime):
+    base, head = project(runtime)
+    put = lambda path, content: runtime.put(base + "/file", params={"path": path}, content=content)  # noqa: E731
+    large = b"x" * (1024 * 1024)
+    for path, content in (("src/large.txt", large), ("assets/logo.png", b"\x89PNG\r\n\x1a\n\x00binary"),
+                          (".env.example", b"API_URL=https://example.invalid\n"), (".gitattributes", b"*.png binary\n")):
+        assert put(path, content).status_code == 200
+    for index in range(260):
+        assert put(f"src/modules/{index}.txt", b"content\n").status_code == 200
+    assert runtime.get(base + "/file", params={"path": "src/large.txt"}).content == large
+    assert runtime.get(base + "/file", params={"path": "assets/logo.png"}).content.startswith(b"\x89PNG")
+    assert len(runtime.get(base + "/tree", params={"path": "src/modules"}).json()["items"]) == 260
+    # A whole project has no size rule: ten mebibytes arrive as a stream and are hashed on the way.
+    digest = put("assets/large.bin", (b"x" * 65536 for _ in range(160))).json()["sha256"]
+    assert digest == hashlib.sha256(b"x" * (10 * 1024 * 1024)).hexdigest()
+    # A Linux file name with a backslash is an ordinary project file.
+    assert put("src/example\\name.txt", b"actual file").status_code == 200
+    assert (folder(runtime, base) / "working" / "src" / "example\\name.txt").read_bytes() == b"actual file"
+    tree = runtime.get(base + "/diff").json()["tree"]
+    applied = runtime.post(base + "/apply", json={"head": head, "tree": tree}).json()["head"]
+    assert applied != head and runtime.get(base + "/status").json()["changes"] is False
+
+
+def test_project_git_history_and_staged_changes_are_not_modified(runtime):
+    base, head = project(runtime)
+    working = folder(runtime, base) / "working"
+    git = lambda *args: subprocess.run(["git", *args], cwd=working, check=True, capture_output=True,  # noqa: E731
+                                       env=dict(PATH=os.environ["PATH"], GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null"))
+    git("init", "--initial-branch=my-branch")
+    for path, content in ((".gitmodules", b'[submodule "lib"]\npath = lib\nurl = https://example.invalid/lib\n'),
+                          ("staged.txt", b"keep staged\n")):
+        assert runtime.put(base + "/file", params={"path": path}, content=content).status_code == 200
+    git("add", "staged.txt")
+    before = (working / ".git/index").read_bytes(), (working / ".git/HEAD").read_bytes()
+    tree = runtime.get(base + "/diff").json()["tree"]
+    assert runtime.post(base + "/apply", json={"head": head, "tree": tree}).status_code == 200
+    assert ((working / ".git/index").read_bytes(), (working / ".git/HEAD").read_bytes()) == before
+
+
+def test_identical_initialization_retry_does_not_replace_existing_files(runtime):
+    base, head = project(runtime)
+    assert runtime.put(base + "/file", params={"path": "keep.txt"}, content=b"my new work").status_code == 200
+    assert runtime.post(base + "/create").json()["head"] == head
+    different = runtime.post(base + "/create", json={"remote": "https://example.invalid/different.git"})
+    assert 400 <= different.status_code < 500, different.text
+    assert runtime.get(base + "/file", params={"path": "keep.txt"}).content == b"my new work"
+
+
 def test_archives_cross_python_tarfile_in_both_directions(runtime):
     base, _ = project(runtime)
     long_name = "deep/" + "n" * 120 + "/ünïcode-" + "x" * 80 + ".txt"
@@ -210,10 +262,6 @@ def test_ports_execution_and_jobs_without_a_build_target(runtime):
     assert runtime.post(base + "/cancel-git").json() == {"cancelled": True}
     assert runtime.get(base + "/parallel").json() == {"source": None, "children": []}
     assert runtime.post("/reconcile", json={"stop": [base.split("/")[2:4]]}).json() == {"ready": True}
-
-
-def folder(runtime, base):
-    return runtime.root / base.split("/")[2] / base.split("/")[3]
 
 
 def test_unconfigured_project_is_editable_without_execution(runtime):
