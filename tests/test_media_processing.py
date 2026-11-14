@@ -46,6 +46,28 @@ def scopes(owner, identity, areas):
 
 
 
+@pytest.fixture(params=['desktop', 'mobile'])
+def audio_session(request, isolated_database, monkeypatch, tmp_path):
+    """An Audio Studio desktop session or a phone with the media and tasks areas."""
+    monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
+    if request.param == 'desktop':
+        owner, user, device, native = paired()
+        identity = device['id']
+        scopes(owner, identity, ['media', 'tasks'])
+        client = connect(native, user, device)
+    else:
+        owner, user, client, identity = paired_mobile()
+        scopes(owner, identity, ['media', 'tasks'])
+    return SimpleNamespace(owner=owner, user=user, client=client, device_id=identity)
+
+
+@pytest.fixture
+def native_models(isolated_database, runtime, audio_session):
+    """The native producer checks the real account catalogue of the synthetic provider runtime."""
+    engine.store_provider(audio_session.user['id'], dict(provider='fixture', api_key='synthetic-only-key', model=NATIVE[0]))
+    return audio_session
+
+
 def processing_provider(session, provider='fixture'):
     secret = 'synthetic-key-never-public'
     engine.store_provider(session.user['id'], dict(provider=provider, api_key=secret, model=provider + '/one'))

@@ -7,6 +7,9 @@ import sys
 import tempfile
 import unittest
 
+import pytest
+
+pytest.importorskip("PySide6", reason="The staging desktop window needs Qt for Python on the host.")
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
 from PySide6.QtCore import QProcess
