@@ -104,6 +104,37 @@ def test_files_review_and_apply(runtime):
     assert runtime.get(base + "/status", headers={"X-Lumen-Code-Head": "nope"}).status_code == 422
 
 
+def test_project_git_config_cannot_run_a_controller_command(runtime, tmp_path):
+    base, head = project(runtime)
+    marker = tmp_path / "unexpected"
+    config = b'[core]\n hooksPath=/tmp\n[filter "evil"]\n clean=touch ' + str(marker).encode() + b"\n"
+    for name, content in ((".git/config", config), (".gitattributes", b"* filter=evil\n"), ("real.txt", b"project file")):
+        assert runtime.put(base + "/file", params={"path": name}, content=content).status_code == 200
+    review = runtime.get(base + "/diff").json()
+    assert runtime.post(base + "/apply", json={"head": head, "tree": review["tree"]}).status_code == 200
+    assert runtime.get(base + "/status").json()["changes"] is False
+    assert not marker.exists()
+    assert runtime.get(base + "/file", params={"path": "real.txt"}).content == b"project file"
+    # The project's own Git folder is not listed as project content.
+    assert ".git" not in [row["name"] for row in runtime.get(base + "/tree").json()["items"]]
+
+
+def test_large_diff_is_paged_without_a_file_size_rule(runtime):
+    base, _ = project(runtime)
+    chunks = (b"x" * 1048576 for _ in range(12))
+    assert runtime.put(base + "/file", params={"path": "large.txt"}, content=chunks).status_code == 200
+    page = runtime.get(base + "/diff").json()
+    assert len(page["output"]) <= 65536 and page["next"] == 65536
+    following = runtime.get(base + "/diff", params={"tree": page["tree"], "offset": page["next"]}).json()
+    assert following["output"] and following["offset"] == 65536
+    assert runtime.get(base + "/diff", params={"offset": "x"}).status_code == 422
+    with runtime.stream("GET", base + "/patch", params={"tree": page["tree"]}) as patch:
+        assert sum(len(chunk) for chunk in patch.iter_bytes()) > 12 * 1048576
+    with runtime.stream("GET", base + "/file", params={"path": "large.txt"}) as large:
+        assert int(large.headers["content-length"]) == 12 * 1048576
+        assert sum(len(chunk) for chunk in large.iter_bytes()) == 12 * 1048576
+
+
 def test_archives_cross_python_tarfile_in_both_directions(runtime):
     base, _ = project(runtime)
     long_name = "deep/" + "n" * 120 + "/ünïcode-" + "x" * 80 + ".txt"
