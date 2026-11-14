@@ -84,8 +84,10 @@ def main():
         }
     )
     backend.append(ref)
-    sys.path.insert(0, str(ROOT))
-    from server.speech_model import VERSION, SOURCE_URL, SOURCE_HASH, MODEL_URL, MODEL_HASH
+    media = json.loads((ROOT / "server/media_models.json").read_text())
+    speech = media["speech"]
+    VERSION, SOURCE_URL, SOURCE_HASH = speech["version"], speech["source_url"], speech["source_hash"]
+    MODEL_URL, MODEL_HASH = speech["model_url"], speech["model_hash"]
 
     for name, version, url, digest, scope in (
         ("whisper.cpp", VERSION, SOURCE_URL, SOURCE_HASH, "CPU recognizer built from pinned source"),
@@ -112,14 +114,9 @@ def main():
             }
         )
         backend.append(ref)
-    from server.voice_model import (
-        VERSION as VOICE_VERSION,
-        SOURCE_URL as VOICE_SOURCE,
-        SOURCE_HASH as VOICE_HASH,
-        MODELS,
-        BASE_URL,
-        REVISION,
-    )
+    voice = media["voice"]
+    VOICE_VERSION, VOICE_SOURCE, VOICE_HASH = voice["version"], voice["source_url"], voice["source_hash"]
+    MODELS, BASE_URL, REVISION = [tuple(m) for m in voice["models"]], voice["base_url"], voice["revision"]
 
     for name, version, url, checksum, license_id in [
         ("llama.cpp", VOICE_VERSION, VOICE_SOURCE, VOICE_HASH, "MIT"),

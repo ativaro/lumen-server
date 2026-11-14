@@ -78,60 +78,8 @@ def code_runtime(monkeypatch):
 STORAGE_ENV = ("LUMEN_STORAGE_ROOTS", "LUMEN_STORAGE_S3_ORIGINS", "LUMEN_EXTERNAL_CONTENT_ONLY", "LUMEN_REST_URL")
 
 
-# inbox-calendar: the Python mail reader stays live for MCP, agent tools and the Inbox chat. Scenarios that
-# fake the provider at that Python transport read (and copy attachments, as Code mail does) through it with
-# its own session checks; all other Inbox calls use the native owner like the release gateway.
-def _python_mail_reader():
-    from typing import Annotated
-    from uuid import UUID
-    from fastapi import APIRouter, Depends, FastAPI, Query
-    from server import inbox, inbox_incoming
-    from server.auth import current_user
-    from server.mail_search import MailSearch
-
-    reader = APIRouter(prefix="/api/inbox/accounts/{identity}")
-
-    @reader.get("/messages")
-    def messages(identity: UUID, before: int | None = Query(None, ge=2, le=4294967295), user=Depends(current_user),
-                 folder: str = Query("INBOX", max_length=1400), search: str = Query("", max_length=300),
-                 include_folders: bool = False):
-        return inbox.read_mail(identity, user, before=before, folder=folder, search=search, include_folders=include_folders)
-
-    @reader.get("/search")
-    def search(identity: UUID, options: Annotated[MailSearch, Query()], user=Depends(current_user)):
-        return inbox.read_mail(identity, user, scan=options)
-
-    @reader.get("/folders")
-    def folders(identity: UUID, user=Depends(current_user)):
-        return inbox.folders(identity, user)
-
-    @reader.get("/messages/{uid}")
-    def message(identity: UUID, uid: int, validity: int = Query(ge=1, le=4294967295), user=Depends(current_user),
-                folder: str = Query("INBOX", max_length=1400)):
-        return inbox.message(identity, uid, validity, user, folder)
-
-    @reader.get("/messages/{uid}/attachments/{part}")
-    def attachment(identity: UUID, uid: int, part: int, validity: int = Query(ge=1, le=4294967295),
-                   user=Depends(current_user), folder: str = Query("INBOX", max_length=1400)):
-        return inbox.attachment(identity, uid, part, validity, user, folder)
-
-    standalone = FastAPI()  # Not the production app: the backend inventory stays unchanged.
-
-    @standalone.post("/api/inbox/messages/{identity}/attachments/{part}/copy")
-    def copy(identity: UUID, part: int, body: inbox_incoming.Copy, user=Depends(current_user)):
-        return inbox_incoming.copy(identity, part, body, user)
-
-    standalone.include_router(reader)
-    return standalone
 
 
-PYTHON_MAIL = _python_mail_reader()
-# The native owner admits these reader paths for the Inbox app; the test-only Python reader mirrors that.
-PYTHON_MAIL_APP_ROUTES = {
-    "GET": {"/api/inbox/accounts/{identity}/" + path for path in (
-        "messages", "search", "folders", "messages/{uid}", "messages/{uid}/attachments/{part}")},
-    "POST": {"/api/inbox/messages/{identity}/attachments/{part}/copy"},
-}
 
 @pytest.fixture(autouse=True)
 def native_presence_routes(monkeypatch, request):
@@ -150,12 +98,6 @@ def native_presence_routes(monkeypatch, request):
     original = TestClient.request
     native = None
     lock = Lock()
-    from server import mail_transport
-    def transport():
-        return mail_transport.inbox, mail_transport.mail_client, mail_transport.stream_attachment
-
-    faked = transport()
-    python_mail = re.compile(r"/api/inbox/(accounts/[^/]+/(messages(/[^/]+(/attachments/[^/]+)?)?|search|folders)|messages/[^/]+/attachments/[^/]+/copy)")
     # auth: the release gateway sends session lifecycle, pairing, app sessions and second factor natively.
     auth = re.compile(r"/api/(status|health|me|people(/invitations|/[^/]+/disable)?|mobile/catalog|security(/totp/(start|activate))?|auth/(setup|login|accept|logout|recover|desktop/exchange|mobile(/.*)?)|device-pairings(/[^/]+)?)|/bridge/(pairings/(preview|approve|decline)|apps/session-(ticket|renew))")
     import weakref
@@ -202,14 +144,6 @@ def native_presence_routes(monkeypatch, request):
         native_path = path.startswith(("/api/", "/bridge/", "/mcp", "/backup/"))
         if native_path:
             storage_admin(path)  # vault2: storage scenarios restart the owner with their policy
-        if native_path and python_mail.fullmatch(path) and transport() != faked:
-            from server import inbox_routes
-            monkeypatch.setattr(inbox_routes, "ROUTES", {method: inbox_routes.ROUTES.get(method, set()) | paths
-                                                         for method, paths in PYTHON_MAIL_APP_ROUTES.items()})
-            reader = TestClient(PYTHON_MAIL, base_url=str(client.base_url))
-            reader.cookies = client.cookies
-            reader.headers.update(client.headers)
-            return original(reader, method, url, **kwargs)
         if not native_path:
             return original(client, method, url, **kwargs)
         key = os.getenv("LUMEN_SERVICE_KEY_FILE")

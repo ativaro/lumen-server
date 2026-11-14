@@ -19,7 +19,6 @@ def dav_server(monkeypatch, tmp_path):
     from cryptography.x509.oid import NameOID
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import rsa
-    from server import service_access  # MANUAL
 
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
         probe.connect(("192.0.2.1", 9))
@@ -174,9 +173,6 @@ def dav_server(monkeypatch, tmp_path):
     httpd.socket = tls.wrap_socket(httpd.socket, server_side=True)
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
-    verified = ssl.create_default_context(cafile=str(certfile))
-    monkeypatch.setattr(service_access, "resolve", lambda _: host)
-    monkeypatch.setattr(service_access.ssl, "create_default_context", lambda *args, **kwargs: verified)
     target = {"host": host, "port": httpd.server_port}
     monkeypatch.setenv("SSL_CERT_FILE", str(certfile))
     try:

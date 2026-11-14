@@ -32,7 +32,7 @@ class ProposalContract(unittest.TestCase):
 
     def test_internal_examples_do_not_expand_public_input_limits(self):
         from uuid import uuid4
-        from server.jobs import TaskRequest
+        from task_oracle import TaskRequest
         from test_auth import account
         request = 'x' * 12000
         client, _ = account()

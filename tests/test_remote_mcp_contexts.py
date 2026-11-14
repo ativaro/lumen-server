@@ -8,7 +8,7 @@ import pytest
 from fastapi import HTTPException
 
 from database import connection
-from server.code_native_turns import CodeTask  # MANUAL
+from task_oracle import NewTask as CodeTask
 from task_oracle import submit
 from database import DataOwner
 from test_remote_mcp import isolated as isolated, setup, save, HEADER, URL
@@ -20,7 +20,7 @@ def code_task(client, user, entry, mode='build'):
         db.execute('INSERT INTO code_native_projects(entry_id,owner_id,head) VALUES(%s,%s,%s) ON CONFLICT DO NOTHING',
                    (entry['id'], user['id'], 'a'*40))
         job = submit(CodeTask(prompt='Use the explicitly delegated service', idempotency_key='code-native:'+entry['id']+':'+uuid4().hex,
-                             data_owner=DataOwner(user['id'])), {'id':user['id']}, transaction=db, native_code=True)
+                             data_owner=DataOwner(user['id'])), {'id':user['id']}, transaction=db)
         db.execute('SELECT lumen_bind_code_native_turn(%s,%s,%s,%s,NULL,NULL,%s)',
                    (job['id'], entry['id'], mode, 'ses_'+uuid4().hex, client.headers['X-Lumen-CSRF']))
     with connection() as db:

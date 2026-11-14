@@ -149,10 +149,10 @@ def test_recipient_text_is_preserved_and_invalid_html_never_saved(request, monke
         assert owner.get('/api/inbox/drafts/'+bad['id']).status_code == 404
 
 
-def test_saved_reply_can_be_edited_after_original_removal(request, monkeypatch, tmp_path):
-    from test_inbox_chat import mail
+def test_saved_reply_can_be_edited_after_original_removal(request, imap_server, monkeypatch, tmp_path):
+    from test_inbox_chat import native_mail
     owner, user, cfg, data, native = prepared(request, monkeypatch, tmp_path)
-    source=mail(owner,cfg,monkeypatch)
+    source=native_mail(imap_server,owner,cfg)
     body={**data,'id':str(uuid4()),'source_id':source['reference_id']}
     saved=native.post('/api/inbox/drafts',headers=auth(owner),json=body)
     assert saved.status_code == 200, saved.text

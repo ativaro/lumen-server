@@ -6,7 +6,6 @@ from uuid import uuid4
 
 import pytest
 from starlette.requests import Request
-from server.auth import current_user  # MANUAL
 from database import connection
 from test_auth import account
 from test_desktop_app_tasks import environment, queued
@@ -28,12 +27,8 @@ def profile_path(token):
 
 
 def principal(client):
-    token = client.cookies.get('lumen_session')
-    path = profile_path(token)
-    request = Request({'type':'http', 'method':'POST' if path.endswith('/approve') else 'GET', 'path':path,
-                       'headers':[(b'cookie', ('lumen_session=' + token).encode())],
-                       'route':SimpleNamespace(path=path)})
-    return current_user(request)
+    from accounts import principal as caller
+    return caller(client)
 
 
 def expose_corrupt_bound_row(task, owner, reader, role='editor'):

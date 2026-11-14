@@ -4,7 +4,6 @@ import hashlib
 from pathlib import Path
 import sqlite3
 
-from server.memory_core import eligible
 
 MODEL_VERSION = "minilm-multilingual-e8f8c211-avx2-int8-mean-v1"
 BUNDLE_FILES = ("model/model.onnx", "model/tokenizer.json", "runtime/libonnxruntime.so.1.30.0")
@@ -44,3 +43,11 @@ class Index:
 
     def close(self):
         self.db.close()
+
+
+def eligible(entries, boundary, project=''):
+    """Current, permitted and not superseded records of one boundary (the native retrieval rule)."""
+    permitted = [e for e in entries if e.boundary == boundary and e.allowed
+                 and (not e.project or e.project == project)]
+    replaced = {e.supersedes for e in permitted if e.status == 'active' and e.supersedes}
+    return [e for e in permitted if e.status == 'active' and e.id not in replaced]

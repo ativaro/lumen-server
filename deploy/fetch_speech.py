@@ -4,7 +4,11 @@ import hashlib
 import io
 import tarfile
 from urllib.request import urlopen
-from speech_model import SOURCE_URL, SOURCE_HASH
+import json
+from pathlib import Path
+
+_PIN = json.loads((Path(__file__).with_name("media_models.json")).read_text())["speech"]
+SOURCE_URL, SOURCE_HASH = _PIN["source_url"], _PIN["source_hash"]
 
 with urlopen(SOURCE_URL, timeout=180) as response:
     data = response.read(16 * 1024**2)

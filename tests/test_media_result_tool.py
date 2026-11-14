@@ -15,7 +15,6 @@ from native_worker import running_task, tool
 @pytest.fixture
 def result_case(isolated_database, monkeypatch, tmp_path):
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
-    monkeypatch.setattr('server.speech.ready', lambda: True)
     native_ready(monkeypatch)
     owner, user = account()
     upload = owner.post('/api/files', files={'file': ('recording.wav', wav(), 'audio/wav')})
@@ -110,7 +109,6 @@ def test_mobile_needs_media_and_recording_grants(isolated_database, monkeypatch,
     from test_mobile_context_picker import grants
 
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
-    monkeypatch.setattr('server.speech.ready', lambda: True)
     native_ready(monkeypatch)
     owner, user, _, phone = paired_mobile()
     source = owner.post('/api/files', files={'file': ('recording.wav', wav(), 'audio/wav')}).json()

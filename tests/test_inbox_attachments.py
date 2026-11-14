@@ -1,7 +1,6 @@
 from test_inbox_tasks import inbox_target as inbox_target
 from uuid import uuid4
 import pytest
-from server import mail_transport  # MANUAL
 import object_store as storage
 from database import connection
 from test_inbox import setup
@@ -64,31 +63,16 @@ def test_raw_upload_checks_declared_size_and_quota_before_publication(inbox_targ
         assert db.execute("SELECT count(*) n FROM inbox_draft_attachments").fetchone()["n"] == 0
 
 
-def incoming(owner, cfg, monkeypatch, payload=b"%PDF-1.4\nSynthetic"):
-    def fetch(*args):
-        if args[5] is not None:
-            return dict(
-                name="Offer.pdf", mime="application/pdf", size=len(payload), encoding="binary", section="2"
-            )
-        return dict(
-            uid=23,
-            validity="1",
-            folder="INBOX",
-            subject="Offer",
-            sender="sender@example.test",
-            to="owner@example.test",
-            sent="",
-            body="Mail",
-            attachments=[dict(id=0, name="Offer.pdf", size=len(payload))],
-        )
-
-    monkeypatch.setattr(mail_transport, "inbox", fetch)
-
-    def stream(*args):
-        args[-1]()
-        yield payload[:5]
-        args[-1]()
-        yield payload[5:]
-
-    monkeypatch.setattr(mail_transport, "stream_attachment", stream)
-    return owner.get("/api/inbox/accounts/" + cfg["id"] + "/messages/23?validity=1").json()
+def incoming(imap_server, owner, cfg, payload=b"%PDF-1.4\nSynthetic"):
+    """One received mail with a PDF attachment on the synthetic IMAP server, read natively."""
+    from test_rust_mail_body import leaf
+    imap_server["messages"] = {1: b"From: sender@example.test\r\nTo: owner@example.test\r\nSubject: Offer\r\n\r\n"}
+    imap_server["body_parts"] = {"1": b"Mail", "2": payload}
+    imap_server["bodystructure"] = (b"(" + leaf("text/plain", b"Mail") + leaf("application/pdf", payload, name="Offer.pdf")
+                                    + b' "MIXED" NIL NIL NIL NIL)')
+    with connection() as db:
+        db.execute("UPDATE mail_targets SET host=%s,port=%s,tls=%s WHERE id=%s",
+                   (imap_server["host"], imap_server["port"], imap_server["tls"], cfg["imap_target"]))
+    message = owner.get("/api/inbox/accounts/" + cfg["id"] + "/messages/1", params={"validity": 7})
+    assert message.status_code == 200, message.text
+    return message.json()

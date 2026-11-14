@@ -24,12 +24,6 @@ class DataOwner(NamedTuple):
         return str(self.user_id) + ('' if self.project_id is None else '/' + str(self.project_id))
 
 
-try:  # TRANSITION(r26): one class while test-only modules in server/ still adapt their own; removed with them.
-    from server.data_ownership import DataOwner  # noqa: F811
-except ImportError:
-    pass
-
-
 def register_owner(db, *, required=True):
     info = CompositeInfo.fetch(db, 'public.lumen_data_owner')
     if info is None:

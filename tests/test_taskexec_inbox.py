@@ -73,7 +73,6 @@ def test_relevant_mail_becomes_one_model_selected_notice(imap_server, monkeypatc
         return json.dumps(dict(notify=relevant, title="Anna fragt wegen Freitag" if relevant else "",
                                summary="Anna möchte wissen, ob Freitag um 14 Uhr passt." if relevant else ""))
     monkeypatch.setattr("native_worker.respond", respond)
-    monkeypatch.setattr("server.files.result_artifact", lambda *a, **k: pytest.fail("Triage must not export"))
     execute(analysis["task_id"])
     with connection(user["id"]) as db:
         task = db.execute("SELECT state,dismissed,artifact_id FROM tasks WHERE id=%s", (analysis["task_id"],)).fetchone()

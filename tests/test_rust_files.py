@@ -3,6 +3,7 @@
 from uuid import uuid4
 
 import pytest
+from test_rust_mail_folders import imap_server as imap_server  # noqa: F401
 from psycopg.types.json import Jsonb
 
 from database import connection
@@ -246,7 +247,7 @@ def test_pdf_source_result_contract(ready, rust_server):
     compare(rust_server, ready["owner"], identity, 403)
 
 
-def test_inbox_file_copy_is_not_a_general_drive_grant(inbox_target, rust_server, monkeypatch, tmp_path):
+def test_inbox_file_copy_is_not_a_general_drive_grant(inbox_target, rust_server, imap_server, monkeypatch, tmp_path):
     from test_inbox import setup
     from test_inbox_attachments import incoming
     from test_desktop_inbox import connect
@@ -257,7 +258,7 @@ def test_inbox_file_copy_is_not_a_general_drive_grant(inbox_target, rust_server,
             "INSERT INTO storage_classes(name,target_id) VALUES('data',%s) ON CONFLICT(name) DO UPDATE SET target_id=excluded.target_id",
             (inbox_target[0],),
         )
-    source = incoming(owner, cfg, monkeypatch, b"Synthetic Inbox attachment")
+    source = incoming(imap_server, owner, cfg, b"Synthetic Inbox attachment")
     device, client = connect(owner, user, ["inbox", "drive"])
     copy = client.post(
         "/api/inbox/messages/" + source["reference_id"] + "/attachments/0/copy",

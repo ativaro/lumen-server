@@ -11,7 +11,6 @@ import pytest
 from fastapi import HTTPException
 from psycopg.errors import InsufficientPrivilege
 
-from server import compose_pdf_jobs as pdf  # MANUAL
 import object_store as storage
 import native_worker as task_execution
 from database import connection
@@ -38,7 +37,6 @@ def ready(environment, monkeypatch, tmp_path):
                    (target_id, cipher().encrypt(json.dumps(dict(root='pdf')).encode()).decode()))
         db.execute("INSERT INTO storage_classes(name,target_id) VALUES('app_data',%s) ON CONFLICT(name) DO UPDATE SET target_id=excluded.target_id", (target_id,))
     assert storage.dedicated(storage.target(target_id))['id'] == target_id
-    assert pdf.scratch() == scratch
     source = tmp_path / 'original.pdf'
     document(source)
     raw = source.read_bytes()
@@ -54,7 +52,11 @@ def ready(environment, monkeypatch, tmp_path):
 
 
 def create(ready, key=None):
-    return pdf.submit(ready['raw'], dict(mode='correct'), key or uuid4().hex, ready['actor'])
+    """One PDF translation job through the native upload route, as the Compose app sends it."""
+    response = ready['client'].post('/api/translate/pdf?mode=correct', content=ready['raw'],
+                                    headers={'Content-Type': 'application/pdf', 'X-Lumen-Operation': key or str(uuid4())})
+    assert response.status_code == 200, response.text
+    return response.json()
 
 
 

@@ -1,7 +1,6 @@
 import json
 from uuid import UUID, uuid4
 from database import connection
-from server import mail_transport  # MANUAL
 from test_auth import account
 from test_inbox import setup
 from code_plans import node, plan
@@ -12,9 +11,6 @@ from test_rust_mail_folders import imap_server as imap_server
 def mailbox(monkeypatch,tmp_path):
     owner,user,cfg=setup(monkeypatch,tmp_path)
     row=dict(uid=10,validity='11',folder='INBOX',subject='Offerte',sender='Mara <mara@example.test>',to='alex@example.test',sent='',body='Bitte prüfen.',attachments=[])
-    def inbox(*args):
-        return dict(row) if args[3] else dict(messages=[{k:v for k,v in row.items() if k not in ('body','attachments')}],validity='11',before=None)
-    monkeypatch.setattr(mail_transport,'inbox',inbox)
     source=dict(kind='message',text='',trigger=dict(kind='message',account_id=cfg['id'],mailbox='INBOX',sender='',sample=dict(uid=10,validity='11')))
     return owner,user,cfg,row,source
 

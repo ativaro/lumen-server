@@ -1,7 +1,4 @@
-"""Test-only accounts and sessions in the stored format; the native API owns sign-in and setup.
-
-Live check scripts embed this file into the API container, so it imports only server modules.
-"""
+"""Test-only accounts and sessions in the stored format; the native API owns sign-in and setup."""
 import secrets
 import uuid
 
@@ -30,3 +27,28 @@ def new_session(db, user_id):
         (digest(token), user_id, csrf),
     )
     return token, csrf
+
+
+def principal(client):
+    """The signed-in caller of a test client's session, with its device and Lumen-app binding."""
+    from database import origin
+    token = client.cookies.get('lumen_session') or ''
+    with connection() as db:
+        row = db.execute(
+            """SELECT u.id,u.name,u.email,u.admin,s.csrf,s.device_id,d.kind AS device_kind,d.capabilities,
+            (SELECT a.app FROM desktop_app_logins a WHERE a.session_hash=s.token_hash AND a.user_id=u.id
+             AND a.device_id=s.device_id AND a.consumed AND a.origin=%s) AS desktop_app
+            FROM sessions s JOIN users u ON u.id=s.user_id LEFT JOIN devices d ON d.id=s.device_id
+            WHERE s.token_hash=%s AND s.expires>now() AND u.active AND (s.device_id IS NULL OR NOT d.revoked)""",
+            (origin(), digest(token))).fetchone()
+    if not row:
+        from fastapi import HTTPException
+        raise HTTPException(401, "Bitte anmelden.")
+    if not row['device_id']:
+        for key in ('device_id', 'device_kind', 'capabilities', 'desktop_app'):
+            row.pop(key)
+    elif row['desktop_app'] is None:
+        row.pop('desktop_app')
+    else:
+        row['admin'] = False
+    return row

@@ -1,7 +1,6 @@
 """Expected proposal prompt and native draft checks for proposal contract tests."""
 import json
 from uuid import uuid4
-from server.code_blocks import capabilities
 
 
 def prompt(request):
@@ -35,3 +34,16 @@ def generated(raw):
     if response.status_code!=200:
         raise ValueError(response.json()['detail'])
     return response.json()
+
+
+def capabilities():
+    """The shared Code capability contract (server/code_capabilities.json) with today's example date."""
+    import json
+    from datetime import date
+    from pathlib import Path
+    contract = json.loads((Path(__file__).resolve().parents[1] / 'server/code_capabilities.json').read_text(encoding='utf-8'))
+    today = date.today().isoformat()
+    contract['triggers']['clock']['clock']['date'] = today
+    for start in contract['start_config_examples']['clock']:
+        start['trigger']['clock']['date'] = today
+    return contract

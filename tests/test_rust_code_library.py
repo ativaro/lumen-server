@@ -52,7 +52,7 @@ def test_native_reads_filters_and_privacy(rust_server):
     template = rust_server.get(url + "/template", headers=auth(owner)).json()
     assert template == {"format": "lumen-tool/1", "kind": "tool", "title": "Monatsbericht", "description": "",
                         "definition": {"prompt": "Erstelle einen Bericht"}}
-    assert rust_server.get(path + "/capabilities", headers=auth(owner)).json() == __import__("server.code_blocks", fromlist=["x"]).capabilities()
+    assert rust_server.get(path + "/capabilities", headers=auth(owner)).json() == __import__("code_proposal_oracle").capabilities()
     assert rust_server.get(path, headers={**auth(owner), "Cookie": "lumen_session=x"}).status_code == 401
 
 

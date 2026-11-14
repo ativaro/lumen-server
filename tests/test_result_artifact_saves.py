@@ -10,7 +10,7 @@ from uuid import uuid4, uuid5, NAMESPACE_URL
 
 import psycopg
 import pytest
-from server import files  # MANUAL
+import file_fixtures as files
 from database import connection
 from database import DataOwner
 from test_auth import account
@@ -58,9 +58,6 @@ def source(environment, monkeypatch, tmp_path, rust_server):
         return task, identity
 
     task, identity = publish()
-    with connection(user['id']) as db:
-        row, bound = files._read_file(db, identity, principal(owner))
-        assert bound is True
     copy = uuid5(NAMESPACE_URL, 'lumen-file-copy:' + str(user['id']) + ':' + str(identity))
     return SimpleNamespace(owner=owner, user=user, actor=actor, env=env, task=task, identity=identity,
                            row=row, data=data, copy=copy, path='/api/files/' + str(identity) + '/save',

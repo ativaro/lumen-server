@@ -4,7 +4,6 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 
-from server import service_access as broker  # MANUAL
 from database import connection
 from database import DataOwner
 from test_auth import account
@@ -20,7 +19,6 @@ HEADER = "Bearer synthetic-mcp-header-secret"
 def isolated(isolated_database, monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_SERVICE_KEY_FILE", str(tmp_path / "key"))
     monkeypatch.setenv("LUMEN_SERVICE_ORIGINS", ",".join((ORIGIN, PLAIN, OTHER, "https://127.0.0.1")))
-    monkeypatch.setattr(broker, "resolve", lambda parsed: "192.168.120.30")
 
 
 def setup(**extra):

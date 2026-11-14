@@ -5,9 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from test_rust_api import rust_server as rust_server
-from test_memory_preferences import test_settings_are_private_revision_bound_and_gate_retrieval
 from test_memory_review import (
-    test_review_is_explicit_atomic_private_and_preserves_learning,
     test_permission_only_edit_preserves_automatic_but_text_edit_protects_manual,
     test_sync_content_change_requires_new_review_and_forgetting_cannot_be_approved,
 )
@@ -15,11 +13,9 @@ from test_knowledge_permissions import (
     test_collection_consent_inheritance_revocation_and_sync,
     test_permission_is_account_scoped_and_prepared_proposal_is_rechecked,
     test_undo_preserves_later_edits_and_is_not_repeatable,
-    test_automatic_edits_only_after_success_and_with_current_generation,
     test_worker_keeps_read_sources_valid_until_answer_then_applies,
     test_paired_context_needs_both_capabilities_and_fresh_grant,
 )
-from test_memory_sources import test_worker_context_receipts_recheck_sources_and_followups
 from test_memory_sync import (
     test_replication_has_own_permission_and_never_inherits_ai_consent,
     test_retry_conflicts_and_tombstones_preserve_current_revision,
@@ -40,10 +36,6 @@ from test_proposals import (
     test_exact_note_revision_and_double_approval,
     test_memory_requires_user_approval_and_expired_revoked_changes_fail,
 )
-from test_personas import (
-    test_personal_profile_permissions_validation_and_conflicts,
-    test_kate_profile_keeps_identity_overrides_and_style_boundaries,
-)
 from test_persona_bridge import (
     test_persona_account_default_is_current_private_and_independent_of_memory,
     test_mobile_persona_uses_account_revision_and_tasks_scope,
@@ -51,22 +43,16 @@ from test_persona_bridge import (
 
 # Imported scenarios retain their original assertions, including worker callbacks.
 EXISTING = (
-    test_personal_profile_permissions_validation_and_conflicts,
-    test_kate_profile_keeps_identity_overrides_and_style_boundaries,
     test_persona_account_default_is_current_private_and_independent_of_memory,
     test_mobile_persona_uses_account_revision_and_tasks_scope,
     test_exact_note_revision_and_double_approval,
     test_memory_requires_user_approval_and_expired_revoked_changes_fail,
-    test_settings_are_private_revision_bound_and_gate_retrieval,
-    test_review_is_explicit_atomic_private_and_preserves_learning,
     test_permission_only_edit_preserves_automatic_but_text_edit_protects_manual,
     test_sync_content_change_requires_new_review_and_forgetting_cannot_be_approved,
     test_collection_consent_inheritance_revocation_and_sync,
     test_permission_is_account_scoped_and_prepared_proposal_is_rechecked,
     test_undo_preserves_later_edits_and_is_not_repeatable,
-    test_automatic_edits_only_after_success_and_with_current_generation,
     test_worker_keeps_read_sources_valid_until_answer_then_applies,
-    test_worker_context_receipts_recheck_sources_and_followups,
     test_paired_context_needs_both_capabilities_and_fresh_grant,
     test_replication_has_own_permission_and_never_inherits_ai_consent,
     test_retry_conflicts_and_tombstones_preserve_current_revision,

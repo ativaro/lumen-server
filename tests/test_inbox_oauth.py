@@ -12,7 +12,6 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
-from server import inbox_oauth as oauth  # MANUAL
 from gateway_app import app
 from database import connection
 from service_keys import service_config as credentials
@@ -92,8 +91,6 @@ def provider(monkeypatch, isolated_database):
     server = ThreadingHTTPServer(("127.0.0.1", 0), Provider)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     monkeypatch.setenv("LUMEN_TEST_OAUTH_PROVIDER", "http://127.0.0.1:%d" % server.server_address[1])
-    # The remaining Python token refresh (mail transport, calendar reader) uses the same provider in-process.
-    monkeypatch.setattr(oauth, "provider_json", request)
     yield state
     server.shutdown()
     server.server_close()

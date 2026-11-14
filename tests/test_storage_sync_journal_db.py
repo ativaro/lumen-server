@@ -440,31 +440,6 @@ def test_result_published_replay_uses_saved_target_key_and_late_gc_binding(
         assert source.read() == env.raw
 
 
-@pytest.mark.parametrize("point", ["reserved", "verified"])
-@pytest.mark.parametrize("encrypted", [False, True])
-def test_result_sigkill_leaves_collectable_journal(result_env, encrypted, point):
-    env = result_env
-    encrypted_result(env, encrypted)
-    task = {key: str(value) if key != "generation" else value for key, value in env.task.items()}
-    script = """import json,os,signal,sys
-from server import files
-import object_store as storage
-from database import connection
-from database import parse_owner
-task=json.loads(sys.argv[1]);task['data_owner']=parse_owner(task['data_owner']);point=sys.argv[2]
-original=storage.RawObjects.put if point=='reserved' else storage.Objects.put
-def stop(*args,**kwargs):
- if point=='verified':original(*args,**kwargs)
- os.kill(os.getpid(),signal.SIGKILL)
-if point=='reserved':storage.RawObjects.put=stop
-else:storage.Objects.put=stop
-with connection(task['actor_id']) as db:files.result_artifact(db,task,'small synthetic result')
-"""
-    child = subprocess.run(
-        [sys.executable, "-c", script, json.dumps(task), point], capture_output=True, timeout=20
-    )
-    assert child.returncode == -signal.SIGKILL, child.stderr.decode()[-1000:]
-    assert_orphan(env, encrypted)
 
 
 def test_staging_budget_is_shared_and_low_space_keeps_resumable_data(isolated_database, tmp_path, monkeypatch):

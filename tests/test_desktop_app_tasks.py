@@ -7,7 +7,7 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 from psycopg.errors import InsufficientPrivilege
-from database import connection
+from database import connection, origin
 from database import DataOwner
 from task_oracle import TaskRequest
 from task_oracle import submit
@@ -28,12 +28,11 @@ def environment(isolated_database):
 
 
 def queued(environment):
-    from server import desktop_app_tasks as bound  # MANUAL
     owner, user, device, native, client, actor = environment
     body = TaskRequest(prompt='Correct this input: Grüezi 世界', kind='text_transform', idempotency_key=str(uuid4()))
     with connection(user['id']) as db:
         task = submit(body, actor, transaction=db)
-        assert bound.bind(db, task['id'], actor) is True
+        assert db.execute('SELECT lumen_bind_desktop_task(%s,%s,%s,%s) AS bound', (task['id'], actor['device_id'], actor['csrf'], origin())).fetchone()['bound'] is True
     return task, body
 
 

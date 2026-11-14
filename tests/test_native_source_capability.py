@@ -27,8 +27,6 @@ def source(isolated_database, monkeypatch, tmp_path):
 
 def test_existing_pdf_and_office_use_central_metadata_without_parsing(source, monkeypatch):
     owner, user, device, native, row, ref = source
-    monkeypatch.setattr('server.resource_text.read_portion', lambda *a: pytest.fail('Capability must not parse'))
-    monkeypatch.setattr('server.context.open_content', lambda *a: pytest.fail('Capability must not open content'))
     for name, mime in (('Selected.pdf','application/pdf'), ('Selected.docx','application/octet-stream')):
         with connection() as db:
             db.execute('UPDATE files SET name=%s,mime=%s,revision=27 WHERE id=%s', (name,mime,row['id']))

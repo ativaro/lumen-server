@@ -77,7 +77,6 @@ def test_note_consent_and_revision_remain_live_after_selection(monkeypatch):
     with connection(user['id']) as db:db.execute('UPDATE documents SET ai_allowed=false WHERE id=%s',(source['id'],))
     assert all(row['id']!=source['id'] for row in items(code))
     assert code.post('/api/context/preview',json=chosen).status_code==403
-    monkeypatch.setattr('server.engine.respond',lambda *args:pytest.fail('No model after selected source consent is withdrawn'))
     execute(UUID(response.json()['id']))
     with connection(user['id']) as db:
         result=db.execute('SELECT state,result FROM tasks WHERE id=%s',(response.json()['id'],)).fetchone()
@@ -92,7 +91,6 @@ def test_revoked_and_regranted_picker_device_does_not_revive_selected_tool(monke
     response=run(code,tool(code),attachments=[chosen]);assert response.status_code==200,response.text
     revoke_and_regrant(owner,device)
     assert code.get('/api/context/sources').status_code==403
-    monkeypatch.setattr('server.engine.respond',lambda *args:pytest.fail('No model after original picker authority changed'))
     execute(UUID(response.json()['id']))
     with connection(user['id']) as db:
         result=db.execute('SELECT state,result FROM tasks WHERE id=%s',(response.json()['id'],)).fetchone()

@@ -8,9 +8,8 @@ from uuid import uuid4, uuid5, NAMESPACE_URL
 
 import pytest
 from fastapi import HTTPException
-from server import desktop_app_tasks as bound  # MANUAL
 import native_worker as worker
-from database import connection
+from database import connection, origin
 from task_oracle import TaskRequest
 from task_oracle import submit
 from test_desktop_app_tasks import environment as environment, binding
@@ -40,7 +39,7 @@ def seeded(pipeline):
     *_, actor = pipeline
     with connection(actor['id']) as db:
         task = submit(TaskRequest(prompt='Synthetic original', kind='text_transform', idempotency_key=str(uuid4())), actor, transaction=db)
-        assert bound.bind(db, task['id'], actor)
+        assert db.execute('SELECT lumen_bind_desktop_task(%s,%s,%s,%s) AS bound', (task['id'], actor['device_id'], actor['csrf'], origin())).fetchone()['bound']
     return task
 
 

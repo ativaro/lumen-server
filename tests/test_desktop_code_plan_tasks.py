@@ -6,18 +6,19 @@ from fastapi import HTTPException
 from psycopg.errors import InsufficientPrivilege
 
 from database import connection
-from server.code_app_access import request  # MANUAL
-from server.code_app_access import bind_plan  # MANUAL
 from task_oracle import submit
 from task_oracle import TaskRequest
 from test_desktop_code_delegation import environment
 
 
 def prepared(user,actor):
-    with connection(user['id']) as db,request(db,actor) as principal:
+    """A text proposal task bound to the Code device's workflow grant, as the Code app submits it."""
+    with connection(user['id']) as db:
+        revision=db.execute('SELECT lumen_lock_code_workflow_device(%s,NULL) AS revision',(actor['device_id'],)).fetchone()['revision']
         task=submit(TaskRequest(kind='text_transform',prompt='Lumen Vorschlag',
-                    idempotency_key='code-plan:'+str(uuid4())),principal,transaction=db)
-        return bind_plan(db,task,principal)
+                    idempotency_key='code-plan:'+str(uuid4())),{'id':user['id'],'device_id':actor['device_id']},transaction=db)
+        db.execute('SELECT lumen_bind_code_plan_task(%s,%s,%s)',(task['id'],actor['device_id'],revision))
+        return task
 
 
 

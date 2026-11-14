@@ -10,10 +10,11 @@ pytestmark = pytest.mark.usefixtures('isolated_database')
 
 def event(user, kind, payload, *, project=None):
     from file_fixtures import event as publish
+    from psycopg.types.json import Jsonb
     with connection(user['id']) as db:
         if project:
-            from server.project_collections import changed  # MANUAL
-            changed(db, project, payload)
+            db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("project:" + str(project),))
+            db.execute("INSERT INTO events(project_id,kind,payload) VALUES(%s,'project.changed',%s)", (project, Jsonb(payload)))
         else:
             publish(db, DataOwner(user['id']), kind, payload)
         return db.execute('SELECT max(id) AS id FROM events').fetchone()['id']
