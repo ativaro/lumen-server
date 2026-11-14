@@ -1,5 +1,5 @@
 {
-  "cargo_lock_sha256": "29d2ef9c394c647416c489415a3c562559b49ad69d0cb271334ab4785232ac44",
+  "cargo_lock_sha256": "1adc09814987834f4e97124c6ca792166d2fde3633f8c99d159c9b2a3bd0df76",
   "target": "x86_64-unknown-linux-gnu",
   "scope": "Resolved Rust dependencies including test-only and optional packages; original notice texts. Standard-library notices are copied from the pinned compiler image during build.",
   "packages": [
@@ -1731,6 +1731,24 @@
         "file": "sources/fernet-0.2.2.crate",
         "sha256": "c66b725fe9483b9ee72ccaec072b15eb8ad95a3ae63a8c798d5748883b72fd33"
       }
+    },
+    {
+      "name": "filetime",
+      "version": "0.2.29",
+      "license": "MIT/Apache-2.0",
+      "repository": "https://github.com/alexcrichton/filetime",
+      "notices": [
+        {
+          "upstream_path": "LICENSE-APACHE",
+          "file": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2.txt",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "upstream_path": "LICENSE-MIT",
+          "file": "378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397.txt",
+          "sha256": "378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397"
+        }
+      ]
     },
     {
       "name": "find-msvc-tools",
@@ -5770,6 +5788,24 @@
           "upstream_path": "LICENSE",
           "file": "219920e865eee70b7dcfc948a86b099e7f4fe2de01bcca2ca9a20c0a033f2b59.txt",
           "sha256": "219920e865eee70b7dcfc948a86b099e7f4fe2de01bcca2ca9a20c0a033f2b59"
+        }
+      ]
+    },
+    {
+      "name": "tar",
+      "version": "0.4.46",
+      "license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/composefs/tar-rs",
+      "notices": [
+        {
+          "upstream_path": "LICENSE-APACHE",
+          "file": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2.txt",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "upstream_path": "LICENSE-MIT",
+          "file": "8ca6b96cea9e67c6c5c63f452c31bd396db8bd2406231fdea5d48ef462b48077.txt",
+          "sha256": "8ca6b96cea9e67c6c5c63f452c31bd396db8bd2406231fdea5d48ef462b48077"
         }
       ]
     },

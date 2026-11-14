@@ -548,6 +548,10 @@ no ONNX Runtime binary is downloaded or linked at build time) and tokenizers 0.2
 dependencies carry only MIT, Apache-2.0, ISC or Zlib terms; exact versions and
 original notices are included in the Rust manifest.
 
+The native Code project runtime reads and writes project archives with tar 0.4.46
+(MIT OR Apache-2.0) and filetime 0.2.29 (MIT OR Apache-2.0); their original
+notices are included in `licenses/rust/manifest.json`.
+
 Native project sources use async-imap 0.12.0, mail-parser 1.0.1,
 icalendar 0.17.17 and rrule 0.14.0 (MIT OR Apache-2.0), with Jiff 0.2.39
 (Unlicense OR MIT) for timezone resolution and jsonschema 0.60.2 (MIT) for
