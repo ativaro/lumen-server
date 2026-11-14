@@ -138,7 +138,7 @@ def test_new_cookie_reads_pdf_without_replaying_or_borrowing_producer_authority(
     assert stale.status_code == 401
     replay = fresh.post('/api/translate/pdf?mode=correct', content=ready['raw'],
                         headers={'Content-Type': 'application/pdf', 'X-Lumen-Operation': task['idempotency_key']})
-    print('REPLAY', replay.status_code, replay.text[:200])
+    assert replay.status_code == 403, replay.text  # The new session cannot replay the producer's job.
     with connection() as db:
         assert db.execute('SELECT count(*) n FROM tasks').fetchone()['n'] == 1
 
