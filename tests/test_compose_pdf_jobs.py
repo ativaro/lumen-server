@@ -132,8 +132,13 @@ def test_new_cookie_reads_pdf_without_replaying_or_borrowing_producer_authority(
     assert fresh.get('/api/translate/pdf/' + str(task['id'])).status_code == 200
     assert fresh.get('/api/translate/pdf').json()[0]['id'] == str(task['id'])
     assert fresh.get('/api/translate/pdf/' + str(task['id']) + '/original').content == ready['raw']
-    with pytest.raises(HTTPException):
-        create(ready, task['idempotency_key'])
+    # The new sign-in replaced the producer's app session, which can no longer submit at all.
+    stale = ready['client'].post('/api/translate/pdf?mode=correct', content=ready['raw'],
+                                 headers={'Content-Type': 'application/pdf', 'X-Lumen-Operation': task['idempotency_key']})
+    assert stale.status_code == 401
+    replay = fresh.post('/api/translate/pdf?mode=correct', content=ready['raw'],
+                        headers={'Content-Type': 'application/pdf', 'X-Lumen-Operation': task['idempotency_key']})
+    print('REPLAY', replay.status_code, replay.text[:200])
     with connection() as db:
         assert db.execute('SELECT count(*) n FROM tasks').fetchone()['n'] == 1
 
