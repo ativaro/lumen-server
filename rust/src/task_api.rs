@@ -145,6 +145,176 @@ async fn optional_result(
     Ok(value)
 }
 
+/// One page of candidates in candidate order. Plain tasks pass the same fences as `result`, set-wise in a
+/// handful of statements instead of about seventeen per row; an app-bound task (Inbox, Code turn, Audio,
+/// PDF, a Mobile media kind) and every page with a refusal or an error is read row by row as before.
+async fn page(
+    tx: &mut RequestTransaction,
+    ids: &[Uuid],
+    origin: &str,
+    columns: task_read::Columns,
+) -> Result<Vec<Option<Value>>, ApiError> {
+    let mut plain = HashMap::new();
+    if ids.len() > 1 && !matches!(tx.session.device, Device::Desktop { .. }) {
+        sqlx::query("SAVEPOINT task_page")
+            .execute(tx.connection())
+            .await?;
+        match plain_rows(tx, ids, origin, columns).await {
+            Ok(rows) => {
+                sqlx::query("RELEASE SAVEPOINT task_page")
+                    .execute(tx.connection())
+                    .await?;
+                plain = rows;
+            }
+            // Whatever stopped the page is decided again by the row reader, with its own status and text.
+            Err(_) => {
+                sqlx::query("ROLLBACK TO SAVEPOINT task_page")
+                    .execute(tx.connection())
+                    .await?;
+                sqlx::query("RELEASE SAVEPOINT task_page")
+                    .execute(tx.connection())
+                    .await?;
+            }
+        }
+    }
+    let mut rows = Vec::with_capacity(ids.len());
+    for id in ids {
+        let row = match plain.remove(id) {
+            Some(row) => {
+                // Test builds can prove every page row against the row reader.
+                #[cfg(debug_assertions)]
+                if std::env::var_os("LUMEN_TEST_TASK_PAGE").is_some() {
+                    let single = optional_result(tx, *id, origin, columns).await?;
+                    let same = single.as_ref().is_some_and(|single| {
+                        [
+                            "id",
+                            "can_write",
+                            "can_control",
+                            "conversation_title",
+                            "inbox_context",
+                        ]
+                        .iter()
+                        .all(|key| single[key] == row[key])
+                    });
+                    if !same {
+                        eprintln!("task page mismatch for {id}: page={row} row={single:?}");
+                        return Err(ApiError(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "task page mismatch",
+                        ));
+                    }
+                }
+                Some(row)
+            }
+            None => optional_result(tx, *id, origin, columns).await?,
+        };
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
+async fn plain_rows(
+    tx: &mut RequestTransaction,
+    ids: &[Uuid],
+    origin: &str,
+    columns: task_read::Columns,
+) -> Result<HashMap<Uuid, Value>, ApiError> {
+    let mobile = matches!(tx.session.device, Device::Mobile(_));
+    // The row lock of `result`; a project reader's rows stay unlocked there as well.
+    sqlx::query("SELECT id FROM tasks WHERE id=ANY($1) FOR SHARE")
+        .bind(ids)
+        .execute(tx.connection())
+        .await?;
+    type Meta = (
+        Uuid,
+        String,
+        SqlJson<Value>,
+        Uuid,
+        Option<SqlJson<Value>>,
+        Option<Uuid>,
+        Option<bool>,
+    );
+    let found: Vec<Meta> = sqlx::query_as("SELECT t.id,t.kind,t.attachments,t.conversation_id,r.attachments,r.conversation_id,r.data_owner=t.data_owner FROM tasks t LEFT JOIN tasks r ON r.id=t.conversation_id WHERE t.id=ANY($1)")
+        .bind(ids)
+        .fetch_all(tx.connection())
+        .await?;
+    // id -> the root `result` reads as well: itself, its conversation, or none.
+    let mut roots: HashMap<Uuid, Option<Uuid>> = HashMap::new();
+    for (id, kind, refs, conversation, root_refs, root_conversation, same_owner) in found {
+        let media = mobile
+            && matches!(
+                kind.as_str(),
+                "photo_process"
+                    | "photo_analyze"
+                    | "photo_edit"
+                    | "photo_ocr"
+                    | "transcription"
+                    | "speech"
+                    | "radio_script"
+                    | "meeting_summary"
+            );
+        let own = matches!(task_read::inbox_context(&refs.0), Ok(false));
+        let root = conversation == id
+            || match &root_refs {
+                // The conversation is not visible: `result` reads no root either.
+                None => true,
+                Some(refs) => {
+                    root_conversation == Some(conversation)
+                        && matches!(task_read::inbox_context(&refs.0), Ok(false))
+                }
+            };
+        if !media && own && root {
+            roots.insert(id, (same_owner == Some(true)).then_some(conversation));
+        }
+    }
+    let mut checked = ids
+        .iter()
+        .filter(|id| roots.contains_key(id))
+        .copied()
+        .collect::<Vec<_>>();
+    for root in roots.values().flatten() {
+        if !checked.contains(root) {
+            checked.push(*root);
+        }
+    }
+    let fences = task_read::plain_fences(tx, &checked, origin, "tasks")
+        .await?
+        .into_iter()
+        .filter_map(|(id, bound)| Some((id, bound?)))
+        .collect::<HashMap<_, _>>();
+    let (passed, bound): (Vec<Uuid>, Vec<bool>) = ids
+        .iter()
+        .filter(|id| {
+            roots
+                .get(id)
+                .is_some_and(|root| root.is_none_or(|root| fences.contains_key(&root)))
+        })
+        .filter_map(|id| Some((*id, *fences.get(id)?)))
+        .unzip();
+    let mut rows = task_read::selected_rows(tx, &passed, &bound, columns)
+        .await?
+        .into_iter()
+        .collect::<HashMap<_, _>>();
+    // The task rows are held by the fences; `result` proves them once more after the read.
+    let again = task_read::plain_fences(tx, &passed, origin, "tasks").await?;
+    if again.len() != passed.len()
+        || again
+            .iter()
+            .any(|(id, bound)| bound.is_none() || *bound != fences.get(id).copied())
+    {
+        return Err(MISSING);
+    }
+    for id in &passed {
+        if let Some(row) = rows.get_mut(id) {
+            if roots[id].is_none() {
+                row["conversation_title"] = Value::Null;
+            }
+            *row = public(row.take(), origin);
+        }
+    }
+    Ok(rows)
+}
+
 pub(crate) async fn details(
     State(db): State<Database>,
     Path(id): Path<String>,
@@ -195,20 +365,16 @@ pub(crate) async fn list(
         if rows.is_empty() {
             break;
         }
-        for (id, active, created) in rows {
+        let columns = if mobile {
+            task_read::Columns::List
+        } else {
+            task_read::Columns::Full
+        };
+        let ids = rows.iter().map(|(id, _, _)| *id).collect::<Vec<_>>();
+        let found = page(&mut tx, &ids, db.origin(), columns).await?;
+        for ((id, active, created), row) in rows.into_iter().zip(found) {
             cursor = Some((active, created, id));
-            if let Some(row) = optional_result(
-                &mut tx,
-                id,
-                db.origin(),
-                if mobile {
-                    task_read::Columns::List
-                } else {
-                    task_read::Columns::Full
-                },
-            )
-            .await?
-            {
+            if let Some(row) = row {
                 result.push(row);
             }
             if result.len() == limit as usize {
@@ -240,10 +406,10 @@ pub(crate) async fn conversations(
         if ids.is_empty() {
             break;
         }
-        for id in ids {
+        let found = page(&mut tx, &ids, db.origin(), task_read::Columns::Conversation).await?;
+        for (id, row) in ids.into_iter().zip(found) {
             after = Some(id);
-            if let Some(row) =
-                optional_result(&mut tx, id, db.origin(), task_read::Columns::Conversation).await?
+            if let Some(row) = row
                 && row["kind"] == "assistant"
             {
                 items.push(json!({"id":row["id"],"title":row["conversation_title"],"state":row["state"],"created":row["created"],"conversation_id":row["conversation_id"],"can_write":row["can_write"]}));

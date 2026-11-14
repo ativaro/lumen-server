@@ -61,6 +61,20 @@ pub(crate) async fn selected_row(
     bound: bool,
     columns: Columns,
 ) -> Result<Value, ApiError> {
+    selected_rows(tx, &[id], &[bound], columns)
+        .await?
+        .pop()
+        .map(|(_, row)| row)
+        .ok_or(ApiError(StatusCode::NOT_FOUND, "Auftrag nicht gefunden."))
+}
+
+/// The public rows of several tasks in one statement; `bound[i]` belongs to `ids[i]`.
+pub(crate) async fn selected_rows(
+    tx: &mut RequestTransaction,
+    ids: &[Uuid],
+    bound: &[bool],
+    columns: Columns,
+) -> Result<Vec<(Uuid, Value)>, ApiError> {
     let fields = match columns {
         Columns::Full => "to_jsonb(t)",
         Columns::List => {
@@ -71,19 +85,45 @@ pub(crate) async fn selected_row(
         }
     };
     let query = format!(
-        "SELECT {fields}||jsonb_build_object('routine_name',r.name,'routine_enabled',r.enabled,'current_routine_revision',r.revision,'project_item_id',p.item_id,'project_item_title',i.title,'project_kind',i.kind,'can_write',lumen_data_role(t.data_owner) IN ('manager','editor'),'can_control',NOT $2 AND lumen_data_role(t.data_owner) IN ('manager','editor'),'conversation_title',root.title,'project_context',CASE WHEN pc.task_id IS NULL THEN NULL ELSE jsonb_build_object('id',pc.project_id,'revision',pc.project_revision,'title',pc.metadata->>'title','purpose',coalesce(pc.metadata->>'purpose','conversation')) END) FROM tasks t LEFT JOIN tasks root ON root.id=t.conversation_id AND root.data_owner=t.data_owner LEFT JOIN routines r ON r.id=t.routine_id LEFT JOIN project_runs p ON p.task_id=t.id LEFT JOIN project_items i ON i.id=p.item_id LEFT JOIN project_chat_contexts pc ON pc.task_id=t.id WHERE t.id=$1"
+        "SELECT t.id,{fields}||jsonb_build_object('routine_name',r.name,'routine_enabled',r.enabled,'current_routine_revision',r.revision,'project_item_id',p.item_id,'project_item_title',i.title,'project_kind',i.kind,'can_write',lumen_data_role(t.data_owner) IN ('manager','editor'),'can_control',NOT s.bound AND lumen_data_role(t.data_owner) IN ('manager','editor'),'conversation_title',root.title,'project_context',CASE WHEN pc.task_id IS NULL THEN NULL ELSE jsonb_build_object('id',pc.project_id,'revision',pc.project_revision,'title',pc.metadata->>'title','purpose',coalesce(pc.metadata->>'purpose','conversation')) END) FROM unnest($1::uuid[],$2::boolean[]) AS s(id,bound) JOIN tasks t ON t.id=s.id LEFT JOIN tasks root ON root.id=t.conversation_id AND root.data_owner=t.data_owner LEFT JOIN routines r ON r.id=t.routine_id LEFT JOIN project_runs p ON p.task_id=t.id LEFT JOIN project_items i ON i.id=p.item_id LEFT JOIN project_chat_contexts pc ON pc.task_id=t.id"
     );
-    let row = sqlx::query_scalar::<_, Json<Value>>(sqlx::AssertSqlSafe(query))
-        .bind(id)
+    let rows = sqlx::query_as::<_, (Uuid, Json<Value>)>(sqlx::AssertSqlSafe(query))
+        .bind(ids)
         .bind(bound)
-        .fetch_optional(tx.connection())
-        .await?
-        .ok_or(ApiError(StatusCode::NOT_FOUND, "Auftrag nicht gefunden."))?;
-    let mut value = crate::file_read::public(row.0);
-    if let Some(fields) = value.as_object_mut() {
-        fields.remove("photo_background");
-    }
-    Ok(value)
+        .fetch_all(tx.connection())
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, row)| {
+            let mut value = crate::file_read::public(row.0);
+            if let Some(fields) = value.as_object_mut() {
+                fields.remove("photo_background");
+            }
+            (id, value)
+        })
+        .collect())
+}
+
+/// The generic result fences of several tasks in one statement, each row in the order of `result_area`:
+/// Code turn, Audio task, PDF task, then the plain reader. `bound` is absent for an app-bound task,
+/// which `result_area` has to read on its own.
+pub(crate) async fn plain_fences(
+    request: &mut RequestTransaction,
+    ids: &[Uuid],
+    origin: &str,
+    area: &str,
+) -> Result<Vec<(Uuid, Option<bool>)>, ApiError> {
+    let (kind, device, csrf) = reader(request)?;
+    sqlx::query_as("SELECT c.id,g.bound FROM unnest($1::uuid[]) AS c(id) CROSS JOIN LATERAL (SELECT lumen_lock_code_native_turn(c.id,false) AS code OFFSET 0) k CROSS JOIN LATERAL (SELECT CASE WHEN NOT k.code THEN lumen_audio_task(c.id,false) END AS audio OFFSET 0) a CROSS JOIN LATERAL (SELECT CASE WHEN NOT k.code AND a.audio IS NULL THEN lumen_read_compose_pdf_task(c.id,$2,$3,$4,$5,$6) END AS pdf OFFSET 0) p CROSS JOIN LATERAL (SELECT CASE WHEN NOT k.code AND a.audio IS NULL AND p.pdf IS NULL THEN lumen_lock_desktop_task_result(c.id,$2,$3,$4,$5,$6) END AS bound OFFSET 0) g")
+        .bind(ids)
+        .bind(origin)
+        .bind(kind)
+        .bind(device)
+        .bind(csrf)
+        .bind(area)
+        .fetch_all(request.connection())
+        .await
+        .map_err(|e| policy(e, DENIED))
 }
 
 pub(crate) async fn text(
@@ -390,9 +430,30 @@ pub(crate) async fn audio_sources(
     let owner: String = task.try_get("owner")?;
     let ids: Json<Vec<Uuid>> = task.try_get("context_ids")?;
     let refs: Json<Vec<Value>> = task.try_get("attachments")?;
-    // Hold actual source rows and account/project grants through the result decision.
-    let owners = sqlx::query_scalar::<_,String>("WITH d AS (SELECT data_owner FROM documents WHERE id IN(SELECT jsonb_array_elements_text(context_ids)::uuid FROM tasks WHERE id=$1) OR id IN(SELECT (ref->>'id')::uuid FROM tasks t, jsonb_array_elements(t.attachments) ref WHERE t.id=$1 AND ref->>'mode'='reference' AND ref->>'kind'='note') FOR SHARE), f AS (SELECT data_owner FROM files WHERE id IN(SELECT (ref->>'id')::uuid FROM tasks t, jsonb_array_elements(t.attachments) ref WHERE t.id=$1 AND ref->>'mode'='reference' AND ref->>'kind'='file') FOR SHARE), t AS (SELECT data_owner FROM tasks WHERE id IN(SELECT (ref->>'id')::uuid FROM tasks source, jsonb_array_elements(source.attachments) ref WHERE source.id=$1 AND ref->>'mode'='reference' AND ref->>'kind'='conversation') FOR SHARE) SELECT DISTINCT data_owner::text FROM (SELECT * FROM d UNION ALL SELECT * FROM f UNION ALL SELECT * FROM t) owners ORDER BY 1")
-        .bind(id).fetch_all(request.connection()).await?;
+    // Hold actual source rows and account/project grants through the result decision. The rows are
+    // addressed by their keys: a locking scan would run the row policies over every file and note.
+    let mut notes = ids.0.clone();
+    let (mut files, mut tasks) = (Vec::new(), Vec::new());
+    for reference in refs.0.iter().filter(|r| r["mode"] == "reference") {
+        let list = match reference["kind"].as_str() {
+            Some("note") => &mut notes,
+            Some("file") => &mut files,
+            Some("conversation") => &mut tasks,
+            _ => continue,
+        };
+        list.push(
+            reference["id"]
+                .as_str()
+                .and_then(|id| id.parse::<Uuid>().ok())
+                .ok_or_else(|| denied("Der gespeicherte Gesprächskontext ist ungültig."))?,
+        );
+    }
+    let owners = if notes.is_empty() && files.is_empty() && tasks.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_scalar::<_,String>("WITH d AS (SELECT data_owner FROM documents WHERE id=ANY($1) FOR SHARE), f AS (SELECT data_owner FROM files WHERE id=ANY($2) FOR SHARE), t AS (SELECT data_owner FROM tasks WHERE id=ANY($3) FOR SHARE) SELECT DISTINCT data_owner::text FROM (SELECT * FROM d UNION ALL SELECT * FROM f UNION ALL SELECT * FROM t) owners ORDER BY 1")
+            .bind(&notes).bind(&files).bind(&tasks).fetch_all(request.connection()).await?
+    };
     for owner in owners {
         sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner)")
             .bind(owner)

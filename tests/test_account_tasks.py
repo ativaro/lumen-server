@@ -45,6 +45,29 @@ def test_new_task_personal_idempotent_and_not_selectable():
     assert saved['data_owner'] == DataOwner(user['id'])
 
 
+def test_task_list_rows_equal_the_single_reader_for_owner_and_project_reader():
+    owner_client, owner = account()
+    reader_client, reader = account()
+    shared = project_conversation(owner, reader)
+    own = [submit(reader_client).json() for _ in range(3)]
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='completed',result='Reply' WHERE id=%s", (own[0]['id'],))
+    follow = submit(reader_client, parent_id=own[0]['id'])
+    assert follow.status_code == 200, follow.text
+    rows = reader_client.get('/api/tasks').json()
+    assert {row['id'] for row in rows} == {str(shared['id']), follow.json()['id'], *(row['id'] for row in own)}
+    for row in rows:
+        single = reader_client.get('/api/tasks/' + row['id'])
+        assert single.status_code == 200, single.text
+        assert single.json() == row
+    assert next(row for row in rows if row['id'] == follow.json()['id'])['conversation_id'] == own[0]['id']
+    visible = {row['id'] for row in owner_client.get('/api/tasks').json()}
+    assert str(shared['id']) in visible and not visible & {row['id'] for row in own}
+    assert [row['id'] for row in reader_client.get('/api/tasks?limit=2').json()] == [row['id'] for row in rows[:2]]
+    conversations = reader_client.get('/api/conversations').json()['items']
+    assert {row['conversation_id'] for row in conversations} == {str(shared['id']), *(row['id'] for row in own)}
+
+
 def test_account_lists_preserve_project_access_and_revocation():
     _, owner = account()
     reader_client, reader = account()

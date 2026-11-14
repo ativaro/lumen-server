@@ -37,7 +37,7 @@ def test_snapshot_failure_restarts_stopped_services(tmp_path, monkeypatch):
 
     def compose(*args, **kwargs):
         calls.append(args)
-        if "python" in args:
+        if "psql" in args:
             return "0"
         if "pg_dump" in args:
             raise RuntimeError("disk full")
