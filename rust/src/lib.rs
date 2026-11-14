@@ -324,6 +324,7 @@ mod devices_lifecycle;
 mod devices_registry;
 // devices2
 mod code_tools; // r24: Code automation tools of the assistant and paired MCP
+pub mod coderun;
 mod device_actions;
 mod device_management;
 mod inbox_tools;
@@ -339,5 +340,4 @@ mod taskexec_service; // r24: model decisions over delegated service operations
 mod taskexec_watch; // r24: an opt-in observation run
 mod tool_dispatch; // r24: task-bound tool dispatcher of the native worker
 mod tool_remote; // r24: remote MCP connections of a native task run
-mod web_tools; // r24: public web reader, search and weather tools // r24: host, app, device and backup tools of the assistant // r24: Inbox read tools of the assistant
-pub mod coderun; // code-runtime: the project runtime service
+mod web_tools; // r24: public web reader, search and weather tools // r24: host, app, device and backup tools of the assistant // r24: Inbox read tools of the assistant // code-runtime: the project runtime service
