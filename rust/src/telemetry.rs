@@ -39,6 +39,9 @@ pub(crate) fn database_failure(error: &sqlx::Error) {
         "{}",
         serde_json::json!({"event":"database.failed","kind":kind,"sqlstate":code})
     );
+    // Test builds name the driver error itself; release builds keep only category and code.
+    #[cfg(debug_assertions)]
+    eprintln!("database error: {error}");
 }
 
 /// Writes continue after HTTP disconnect; their pool timing belongs to the originating request.

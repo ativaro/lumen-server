@@ -1614,7 +1614,8 @@ pub async fn call_seam() -> Result<(), Box<dyn std::error::Error>> {
     headers.insert(header::AUTHORIZATION, bearer.parse()?);
     let name = request["name"].as_str().unwrap_or("");
     let reply = match authenticate(&db, &headers).await {
-        Err(_) => json!({"status":401,"detail":"Gerät nicht verbunden oder Zugriff beendet."}),
+        // The endpoint's own refusal status (401 unknown key, 403 backup-only device).
+        Err(refused) => json!({"status":refused.status().as_u16(),"detail":"Gerät nicht verbunden oder Zugriff beendet."}),
         Ok(caller) => match TOOLS.iter().find(|t| t["name"] == name) {
             None => json!({"status":400,"detail":format!("Unknown tool: {name}")}),
             Some(tool) => {
