@@ -647,6 +647,15 @@ impl Tools {
         let (mode, seconds) = mode(name);
         let mut proof = json!({"task":self.task,"call":call,"generation":self.generation});
         let result = match mode {
+            // Vault session grants live in the API process; it runs these two proposals itself.
+            "tool"
+                if matches!(
+                    name,
+                    "lumen_project_watch_propose" | "lumen_observation_propose"
+                ) =>
+            {
+                crate::worker::clock::internal("source-proposal", proof.clone(), None, 40).await?
+            }
             "tool" => {
                 let (db, input) = (self.db.clone(), proof.to_string().into_bytes());
                 // A panic or an overrun deadline leaves an unknown outcome, never a second run.

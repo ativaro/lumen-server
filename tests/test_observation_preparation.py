@@ -38,11 +38,18 @@ def test_observation_cannot_write_after_authority_changes(isolated_database,monk
 
 def test_observation_tool_catalogue_has_no_ungranted_writes(isolated_database,monkeypatch,tmp_path):
     client,user,project_id,project,note,routine=prepared_watch(monkeypatch,tmp_path)
-    task=due(routine)[0]
-    tool, = assistant_tools.catalogue(task)
-    assert tool['name'] == 'lumen_notes_create'
-    collection = tool['inputSchema']['properties']['collection']
-    assert collection['const'] == collection['default'] == 'Vorbereitungen'
+    seen=[]
+    def answer(task, *args):
+        # The run's own catalogue as the model reads it: one write, fixed to the preparation collection.
+        import re
+        protocol=task['_service_protocol']
+        seen.append(protocol)
+        assert set(re.findall(r'\blumen_[a-z_]+\b',protocol))=={'lumen_notes_create'}
+        assert re.search(r'"const":\s*"Vorbereitungen"',protocol) and re.search(r'"default":\s*"Vorbereitungen"',protocol)
+        return json.dumps(dict(action='answer', evaluation=json.loads(output(note))))
+    monkeypatch.setattr(task_execution, 'respond', answer)
+    task=due(routine)[0];task_execution.execute(task['id'])
+    assert seen and client.get('/api/tasks/'+str(task['id'])).json()['state']=='completed'
 
 
 def test_background_tool_guidance_matches_its_actual_catalogue(isolated_database, monkeypatch, tmp_path):

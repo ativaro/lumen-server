@@ -392,6 +392,17 @@ pub(crate) async fn routine_job(mut operation: Value, seconds: u64) -> Result<Va
 /// The same signed operation with an optional payload bound by its digest; a refusal keeps
 /// the API's own fixed text (bounded, never provider content).
 pub(crate) async fn routine_call(
+    operation: Value,
+    payload: Option<&Value>,
+    seconds: u64,
+) -> Result<Value, ApiError> {
+    internal("routine-job", operation, payload, seconds).await
+}
+
+/// One signed operation on the API's internal route `purpose`, which holds in-memory grants
+/// (Vault sessions) that this process does not have.
+pub(crate) async fn internal(
+    purpose: &str,
     mut operation: Value,
     payload: Option<&Value>,
     seconds: u64,
@@ -401,7 +412,7 @@ pub(crate) async fn routine_call(
         axum::http::StatusCode::SERVICE_UNAVAILABLE,
         "Die native Quellenprüfung ist vorübergehend nicht erreichbar.",
     );
-    operation["purpose"] = json!("routine-job");
+    operation["purpose"] = json!(purpose);
     let body = match payload {
         Some(payload) => {
             let body = serde_json::to_vec(payload).map_err(|_| DOWN)?;
@@ -417,7 +428,7 @@ pub(crate) async fn routine_call(
     let ticket = crate::service_config::encrypt(&operation)?;
     let response = client()
         .ok_or(DOWN)?
-        .post(connector_base().ok_or(DOWN)? + "/api/internal/routine-job")
+        .post(connector_base().ok_or(DOWN)? + "/api/internal/" + purpose)
         .bearer_auth(ticket)
         .body(body)
         .timeout(Duration::from_secs(seconds))
