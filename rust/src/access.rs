@@ -392,7 +392,8 @@ pub(crate) struct PdfReadSlot {
 
 async fn reset(connection: &mut PgConnection) -> Result<(), sqlx::Error> {
     // A cancelled BEGIN may reach PostgreSQL before SQLx records its depth; clear it in the same reset round trip.
-    sqlx::raw_sql("BEGIN; ROLLBACK; RESET ROLE; RESET ALL; SET statement_timeout='5s'; SET lock_timeout='2s'; SET idle_in_transaction_session_timeout='15s'")
+    // JIT off: row security inflates plan costs past jit_above_cost, and compiling then took 0.97 of 1.1 s.
+    sqlx::raw_sql("BEGIN; ROLLBACK; RESET ROLE; RESET ALL; SET statement_timeout='5s'; SET lock_timeout='2s'; SET idle_in_transaction_session_timeout='15s'; SET jit=off")
         .execute(connection).await?;
     Ok(())
 }
@@ -549,6 +550,12 @@ impl Database {
 
     pub async fn connect(url: &str, origin: &str) -> Result<Self, Error> {
         Self::connect_with_limit(url, origin, 8).await
+    }
+
+    /// The API server's pool: requests queue for at most 2 s, so eight connections shed load at about ten
+    /// parallel list reads. fixed 24 of Postgres' 100; a setting once one cluster hosts several.
+    pub async fn connect_server(url: &str, origin: &str) -> Result<Self, Error> {
+        Self::connect_with_limit(url, origin, 24).await
     }
 
     async fn transaction(&self) -> Result<Transaction<'static, Postgres>, Error> {

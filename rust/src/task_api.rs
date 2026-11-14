@@ -254,9 +254,13 @@ async fn plain_rows(
         "meeting_summary",
         "compose_pdf",
     ];
-    let found: Vec<Meta> = sqlx::query_as("SELECT t.id,t.kind,t.attachments,t.conversation_id,r.attachments,r.conversation_id,r.data_owner=t.data_owner,t.kind=ANY($2) OR coalesce(r.kind=ANY($2),false) OR EXISTS(SELECT 1 FROM code_native_turns n WHERE n.task_id=t.id OR n.task_id=r.id) FROM tasks t LEFT JOIN tasks r ON r.id=t.conversation_id WHERE t.id=ANY($1)")
+    // A browser reader's own Code turns pass `code_fences` set-wise; a turn's conversation root and any
+    // app-session reader stay with the row reader.
+    let browser = matches!(tx.session.device, Device::Browser);
+    let found: Vec<Meta> = sqlx::query_as("SELECT t.id,t.kind,t.attachments,t.conversation_id,r.attachments,r.conversation_id,r.data_owner=t.data_owner,t.kind=ANY($2) OR coalesce(r.kind=ANY($2),false) OR EXISTS(SELECT 1 FROM code_native_turns n WHERE (n.task_id=t.id AND NOT $3) OR n.task_id=r.id AND r.id<>t.id) FROM tasks t LEFT JOIN tasks r ON r.id=t.conversation_id WHERE t.id=ANY($1)")
         .bind(ids)
         .bind(BOUND.as_slice())
+        .bind(browser)
         .fetch_all(tx.connection())
         .await?;
     // id -> the root `result` reads as well: itself, its conversation, or none.
@@ -298,11 +302,15 @@ async fn plain_rows(
             checked.push(*root);
         }
     }
-    let fences = task_read::plain_fences(tx, &checked, origin, "tasks")
-        .await?
+    let fenced = task_read::plain_fences(tx, &checked, origin, "tasks").await?;
+    let code: Vec<Uuid> = fenced.iter().filter(|(_, bound)| bound.is_none()).map(|(id, _)| *id).collect();
+    let code = task_read::code_fences(tx, &code, origin).await?;
+    let mut fences = fenced
         .into_iter()
         .filter_map(|(id, bound)| Some((id, bound?)))
         .collect::<HashMap<_, _>>();
+    // A Code turn's text result is the reader's own: `result_area` answers true for the task area.
+    fences.extend(code.iter().map(|id| (*id, true)));
     let (passed, bound): (Vec<Uuid>, Vec<bool>) = ids
         .iter()
         .filter(|id| {
@@ -318,10 +326,13 @@ async fn plain_rows(
         .collect::<HashMap<_, _>>();
     // The task rows are held by the fences; `result` proves them once more after the read.
     let again = task_read::plain_fences(tx, &passed, origin, "tasks").await?;
+    let turns: Vec<Uuid> = again.iter().filter(|(_, bound)| bound.is_none()).map(|(id, _)| *id).collect();
+    let again_code = task_read::code_fences(tx, &turns, origin).await?;
     if again.len() != passed.len()
-        || again
-            .iter()
-            .any(|(id, bound)| bound.is_none() || *bound != fences.get(id).copied())
+        || again_code.len() != turns.len()
+        || again.iter().any(|(id, bound)| {
+            bound.or(again_code.contains(id).then_some(true)) != fences.get(id).copied()
+        })
     {
         return Err(MISSING);
     }
