@@ -487,3 +487,55 @@ def test_a_withdrawn_target_ends_its_jobs_and_never_runs_locally(ssh_runtime, tm
     assert (gone.status_code, gone.json()["detail"]) == (409, "Das gewählte Ausführungsziel ist nicht mehr freigegeben.")
     assert not list((tmp_path / "remote").glob("*/working/never"))
     assert slow
+
+
+def test_managed_target_is_checked_released_used_and_removed(ssh_target, monkeypatch, tmp_path):
+    """A target stored through the service, with its key only in memory and no static target file."""
+    import getpass
+    import re
+    from code_runtime_native import runtime as native
+    monkeypatch.setenv("LUMEN_CODE_RUNTIME_TOKEN", TOKEN)
+    monkeypatch.delenv("LUMEN_CODE_SSH_TARGETS")
+    sshd = int(re.search(r"Port (\d+)", (tmp_path / "ssh.conf").read_text())[1])
+    owner = ssh_target.root.parent.name
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    with native(tmp_path, port=port) as service:
+        client = service.client
+        row = client.post("/ssh-targets", json=dict(title="Job target", owner=owner, hostname="127.0.0.1", port=sshd,
+                                                    user=getpass.getuser(), root=str(tmp_path / "remote"),
+                                                    host_key=(tmp_path / "host.pub").read_text())).json()
+        target = "/ssh-targets/" + row["id"]
+        base, foreign = f"/projects/{owner}/{uuid4()}", f"/projects/{uuid4()}/{uuid4()}"
+        assert client.post(base + "/create").status_code == 200 and client.post(foreign + "/create").status_code == 200
+        assert client.post(base + "/execution", json={"target": row["id"]}).status_code == 403
+        # The build machine does not know the key yet: the check fails and releases nothing.
+        assert client.post(target + "/activate", json={"revision": 1}).status_code == 422
+        assert client.get("/ssh-targets").json()["items"][0]["enabled"] is False
+        with (tmp_path / "identity.pub").open("a") as keys:
+            keys.write("\n" + row["public_key"] + "\n")
+        active = client.post(target + "/activate", json={"revision": 1}).json()
+        assert active["report"]["ready"] is True and active["target"]["enabled"] is True and active["target"]["revision"] == 2
+        assert "PRIVATE KEY" not in json.dumps(active)
+        # Released for its owner only.
+        assert client.post(foreign + "/execution", json={"target": row["id"]}).status_code == 403
+        assert client.post(base + "/execution", json={"target": row["id"]}).json()["available"] is True
+        command = 'test -z "$LUMEN_CODE_RUNTIME_TOKEN" && printf safe > result.txt && printf complete'
+        started = client.post(base + "/jobs", json={"command": command}).json()["id"]
+        value, output = finished(client, base, started)
+        assert (value["exit_code"], output) == (0, "complete")
+        assert client.get(base + "/file", params={"path": "result.txt"}).content == b"safe"
+        # The browser program of a build machine is an explicit opt-in bound to the revision.
+        program = {"title": "Browser", "command": ["/home/test/lumen-browser"]}
+        opted = client.post(target + "/browser", json={"revision": 2, "program": program})
+        assert opted.status_code == 200, opted.text
+        assert client.post(target + "/browser", json={"revision": 2, "program": None}).status_code == 422
+        assert client.request("DELETE", target, json={"revision": 1}).status_code == 422
+        current = client.get("/ssh-targets").json()["items"][0]["revision"]
+        assert client.request("DELETE", target, json={"revision": current}).json() == {"removed": True}
+        deadline = time.monotonic() + 15
+        while client.get(base + "/status").json()["execution"]["available"]:
+            assert time.monotonic() < deadline
+            time.sleep(0.1)
+        assert client.post(base + "/jobs", json={"command": "true"}).status_code == 409

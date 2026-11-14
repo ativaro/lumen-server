@@ -583,6 +583,7 @@ impl Sessions {
         Ok(public(&uuid(identity)?, &session))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn call(
         &self,
         owner: &str,

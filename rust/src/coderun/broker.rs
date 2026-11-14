@@ -42,6 +42,8 @@ pub(crate) struct Broker {
     configuration: Value,
     registry: Arc<Registry>,
     stopped: AtomicBool,
+    /// Held for a whole termination, so a second caller (the service stopping) waits until it is done.
+    ending: Mutex<()>,
     /// remote port -> the SSH forwarding process and its local port.
     tunnels: Mutex<HashMap<u16, (Child, u16)>>,
     server: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -129,6 +131,7 @@ impl Broker {
             configuration,
             registry,
             stopped: AtomicBool::new(false),
+            ending: Mutex::new(()),
             tunnels: Mutex::default(),
             server: Mutex::new(None),
         });
@@ -171,6 +174,7 @@ impl Broker {
 
     /// End the forwarding processes, every job and the listener.
     pub(crate) fn terminate(&self) {
+        let _ending = self.ending.lock().expect("broker end");
         if self.stopped.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -218,6 +222,7 @@ impl Broker {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
+            .process_group(0)
             .spawn()?;
         if let Some((mut old, _)) = tunnels.insert(port, (process, local)) {
             super::git::stop(&mut old);

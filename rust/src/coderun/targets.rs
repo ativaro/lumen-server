@@ -260,12 +260,14 @@ pub(crate) fn runtime_token() -> String {
         .unwrap_or_default()
 }
 
+type Handles = HashMap<(String, i64), (Vec<OwnedFd>, Value)>;
+
 pub(crate) struct Registry {
     /// `LUMEN_CODE_ROOT`; empty when this process manages no targets.
     root: Option<PathBuf>,
     token: String,
     /// (target, revision) -> its RAM files and the settings that point at them.
-    handles: Mutex<HashMap<(String, i64), (Vec<OwnedFd>, Value)>>,
+    handles: Mutex<Handles>,
     checks: AtomicU8,
 }
 
@@ -873,7 +875,10 @@ mod tests {
                 .expect("targets")
                 .is_empty()
         );
-        assert_eq!(registry.listing().expect("listing"), [created.clone()]);
+        assert_eq!(
+            registry.listing().expect("listing"),
+            std::slice::from_ref(&created)
+        );
         for path in [path.as_path(), path.parent().expect("folder")] {
             assert_eq!(std::fs::metadata(path).expect("info").mode() & 0o077, 0);
         }

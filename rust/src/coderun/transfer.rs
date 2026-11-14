@@ -278,7 +278,10 @@ pub(crate) fn member<R: Read>(entry: &tar::Entry<R>) -> Outcome<(String, Option<
 pub(crate) fn directory(folder: &impl AsFd, leaf: &str) -> Outcome<()> {
     match mkdirat(folder, leaf, Mode::from_raw_mode(0o700)) {
         Ok(()) => Ok(()),
-        Err(Errno::EXIST) => Ok(drop(openat(folder, leaf, DIRECTORY, Mode::empty())?)),
+        Err(Errno::EXIST) => {
+            openat(folder, leaf, DIRECTORY, Mode::empty())?;
+            Ok(())
+        }
         Err(error) => Err(error.into()),
     }
 }

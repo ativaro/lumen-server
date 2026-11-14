@@ -362,7 +362,9 @@ fn run(
         .and_then(Path::file_name)
         .and_then(|name| name.to_str())
         .ok_or_else(|| value("Invalid project path"))?;
-    let target = Registry::from_environment()
+    // A managed target's key and host key are RAM files owned by this registry: it has to outlive the SSH process.
+    let registry = Registry::from_environment();
+    let target = registry
         .targets(owner)?
         .remove(&identity)
         .ok_or_else(|| value("SSH target no longer available"))?;

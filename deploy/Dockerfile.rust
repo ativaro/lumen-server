@@ -19,6 +19,8 @@ COPY server/code_capabilities.json ./server/code_capabilities.json
 COPY server/engine_contract.json ./server/engine_contract.json
 COPY server/migrations ./server/migrations
 COPY server/plugins/lumen-continuity.mjs ./server/plugins/lumen-continuity.mjs
+# code-runtime: the scripts the project runtime sends to a build machine, which only provides Python.
+COPY server/code_ssh_agent.py server/code_transfer.py server/code_git_actions.py server/code_pull_requests.py ./server/
 RUN cargo build --release --locked --manifest-path rust/Cargo.toml && \
     mkdir /rust-notices && \
     cp -r "$(rustc --print sysroot)/share/doc/rust/licenses" /rust-notices/ && \

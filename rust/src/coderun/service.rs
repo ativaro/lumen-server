@@ -311,7 +311,11 @@ async fn handle(
             return Ok(reply(200, &json!({"ready":true})));
         }
         "health" if parts.len() == 1 => {
-            blocking(move || Ok(projects.retention())).await?;
+            blocking(move || {
+                projects.retention();
+                Ok(())
+            })
+            .await?;
             return Ok(reply(200, &json!({"ready":true,"isolated_projects":true})));
         }
         _ => {}

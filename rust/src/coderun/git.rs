@@ -1,6 +1,6 @@
 //! Cancellable controller-authored Git; diffs are streamed instead of retained in memory.
 use super::{Failure, Outcome};
-use rustix::process::{Pid, Signal, kill_process_group};
+use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 use std::{
     collections::HashMap,
     io::Read,
@@ -34,7 +34,13 @@ pub(crate) fn stop(child: &mut Child) {
         return;
     }
     let group = Pid::from_child(child);
-    let _ = kill_process_group(group, Signal::TERM);
+    // A child that leads no group of its own still gets the signal; otherwise the wait below never ends.
+    let signal = |signal| {
+        if kill_process_group(group, signal).is_err() {
+            let _ = kill_process(group, signal);
+        }
+    };
+    signal(Signal::TERM);
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
         if matches!(child.try_wait(), Ok(Some(_))) {
@@ -42,7 +48,7 @@ pub(crate) fn stop(child: &mut Child) {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    let _ = kill_process_group(group, Signal::KILL);
+    signal(Signal::KILL);
     let _ = child.wait();
 }
 
