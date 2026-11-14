@@ -73,4 +73,4 @@ aussehen. Er legt selbst keinen Ersatzordner an. Die Markerprüfung verwalteter
 nicht auf dem Host gemountet. Zugangsdaten gehören in die private Mount-/Vault-
 Konfiguration, nicht in die veröffentlichte Quellenbeschreibung.
 
-Quellvertrag: `server/sources.py`; Prüfungen: `tests/test_sources.py`.
+Quellvertrag: `rust/src/project_source.rs`; Prüfungen: `tests/test_sources.py`.

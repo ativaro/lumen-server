@@ -18,7 +18,7 @@ auch die Bearbeitung liest Secrets nicht zurück. Die Serververwaltung kann
 Dienstzugänge entschlüsseln. Ein eingeschränktes Dienstkonto ist angemessen.
 
 Anlegen, Bearbeiten und Kontextfreigaben laufen nativ (`rust/src/code_targets_mcp.rs`);
-`server/remote_mcp.py` prüft nur noch Aufträge. Beide verwenden die vorhandene Dienstablage und RLS. Die echte
+`rust/src/tool_remote.rs` prüft die Aufträge. Beide verwenden die vorhandene Dienstablage und RLS. Die echte
 laufende Aufgabe, Generation, persönliche Zuordnung, Geräteberechtigungen,
 Revision und Zielzulassung werden vor Start und während der Ausführung geprüft.
 Projektgespräche erhalten nur ausdrücklich unter **Projektfreigaben** ausgewählte
@@ -53,8 +53,8 @@ erhalten. Ein angenommener Code-/Routine-Auftrag ist weiterhin dauerhaft und wir
 durch Browser-Schließen oder Browser-Logout nicht allein abgebrochen. Ein Logout
 der freigebenden Vault-Sitzung beendet dagegen deren geheimen Connector-Zugang.
 
-Lernläufe erhalten keine privaten Dienstverbindungen. `server/native_tools.py` bindet die geprüfte Konfiguration;
-`server/engine.py` übergibt sie an den normalen OpenCode-MCP-Client. Seine
+Lernläufe erhalten keine privaten Dienstverbindungen. `rust/src/tool_remote.rs` bindet die geprüfte Konfiguration;
+`rust/src/engine_process.rs` übergibt sie an den normalen OpenCode-MCP-Client. Seine
 Alias-Werkzeuge sind gezielt erlaubt, eingebaute Shell-/Dateiwerkzeuge bleiben
 gesperrt. `lumen-service-access` befähigt das Modell zu Ermittlung, Aktion und
 Ergebnisprüfung, statt einen Ablauf vorzugeben.

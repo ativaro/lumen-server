@@ -78,9 +78,8 @@ Commit und Vault wird gesperrt. Lokale Kopien werden nicht automatisch bereinigt
 Der bestehende Backup-Wizard schützt weiterhin aktive `vault.kdbx` und
 `previous.kdbx`; die zusätzlichen Sync-Kopien sind keine garantierten Restic-Stände.
 
-Geprüft mit `tests/test_vault_sync.py`, nativen Rust-/Qt-Prüfungen und
-`scripts/check_vault_sync_live.py`. Der Live-Test benutzt zwei temporäre Profile,
-installierten Broker/Transport und einen anschließend gelöschten Testnutzer.
+Geprüft mit den nativen Vault-Verträgen (`tests/test_rust_vault*.py`) und
+nativen Rust-/Qt-Prüfungen. Das frühere Live-Skript gegen den Python-Server ist seit R26 entfernt.
 
 Stand 06.10.2026: 9 Serverprüfungen einschließlich Rechte-/Pairing-Regressionen,
 6 native Pythonprüfungen einschließlich Backup-Quellschutz, 25 Rustprüfungen

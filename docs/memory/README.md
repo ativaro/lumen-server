@@ -24,11 +24,9 @@ Contains exact phrases, paraphrases, cross-language queries and absent identifie
 The server baseline reproduces its ILIKE substring retrieval; the desktop baseline
 calls the existing notebook search. Separate boundary tests cover denied entries.
 
-Run with the Desktop Qt environment (for its existing notebook dependency):
-`python scripts/check_memory_retrieval.py --desktop-files /path/to/desktop/files`
-
-`server/memory_core.py` is the canonical pure-Python contract; Desktop ships an
-identical `files/memory_core.py`. Current text-only results do not meet the semantic
+The comparison script and the server's Python search contract were removed with the
+Python backend (R26); the server's ranking now lives in `rust/src/memory_cache.rs`,
+Desktop keeps its own `files/memory_core.py`. Current text-only results do not meet the semantic
 quality target. In particular cross-language retrieval needs the embedding step.
 No active runtime or storage migration is performed by the evaluation script.
 

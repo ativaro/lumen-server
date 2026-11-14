@@ -3,7 +3,7 @@
 Diese Anleitung betrifft `deploy/update.py` im bestehenden Git-Checkout und
 vollständige **Quellarchive**. Sie gilt nicht für das neue quellfreie Containerpaket:
 dessen `install.sh` ist ein fest gepinnter Erstinstaller, kein Updatebefehl.
-Das Paketarchiv enthält absichtlich weder `server/app.py` noch `deploy/Dockerfile`
+Das Paketarchiv enthält absichtlich weder `rust/Cargo.toml` noch `deploy/Dockerfile`
 und wird von diesem Quellupdater abgewiesen. [Installationswege](../deploy/README.md).
 
 Der private Installer ist auf Forgejo verfügbar. Ein separat signierter

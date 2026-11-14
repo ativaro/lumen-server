@@ -13,23 +13,23 @@ beschränkt den aktuellen Katalog nicht auf Gedächtniswerkzeuge.
 
 ## Ablauf und Einbauorte
 
-`server/worker.py` wählt ohne abweichende Einstellung oder bei
+`rust/src/worker.rs` wählt ohne abweichende Einstellung oder bei
 `LUMEN_NATIVE_MEMORY_TOOLS=true` für normale
 Assistant-Aufträge mit aktivierten Werkzeugen und ohne Routinen oder
-Dienstreferenzen den nativen Pfad (`server/native_tools.py:enabled`).
+Dienstreferenzen den nativen Pfad (`rust/src/taskexec.rs`, `connected`).
 Gespeicherte Projektgespräche behalten ihren eigenen begrenzten Weg. Routinen,
 fest gewählte Dienstreferenzen und der nachgelagerte Lerner werden dadurch
 nicht auf einen anderen Ausführungspfad umgestellt.
 
-`server/engine.py` startet unter `engines/<user>/account/native/<lauf-id>` ein
+`rust/src/engine_host.rs` startet unter `engines/<user>/account/native/<lauf-id>` ein
 eigenes temporäres Engine-Profil mit dem gewöhnlichen
 `skill`-Werkzeug und einem MCP-Server. Die freigegebenen Skills `lumen-memory`,
 `lumen-audio` und `lumen-service-access` werden passend zum Auftrag entdeckt.
 Die Engine führt die Modell-/Werkzeug-
 Schritte selbst aus. Kein StructuredOutput-Entscheidungsprotokoll in diesem Pfad.
 
-`server/native_tools.py` veröffentlicht denselben aktuell berechtigten
-Server-App-Katalog wie `server/assistant_tools.py:catalogue`, einschließlich
+`rust/src/tool_dispatch.rs` veröffentlicht denselben aktuell berechtigten
+Server-App-Katalog wie sein `catalogue`, einschließlich
 beispielsweise Diagnose, Systemstatus und Routinen. Es gibt keine zweite starre
 Teilmenge. Auflistung und Aufruf prüfen die bestehenden Geräte-, Gedächtnis-,
 Projekt-, Code- und Auftragsrechte; `execute` prüft sie bei der tatsächlichen
@@ -56,7 +56,7 @@ gesperrt. Diese engere Grenze ist ab Landlock ABI 6 möglich und wurde auf dem
 Talos-Kernel mit ABI 7 geprüft; die früher breite Socketpaar-Freigabe benötigte ABI 9.
 Bestehende und Offline-Pfade behalten ihre vollständige Socketpaar-Sperre.
 
-`server/assistant_tools.py` und `server/proposals.py` verwenden die vorhandenen
+`rust/src/tool_dispatch.rs` und `rust/src/proposal_api.rs` verwenden die vorhandenen
 Fachrechte und Aufrufbelege. Korrekturen nehmen die bestehende Erinnerungs-ID samt
 Revision an. Die Vorschau speichert den vorherigen Inhalt und seine Herkunft;
 die Bestätigung aktualisiert genau diesen Eintrag und verweist auf den neuen

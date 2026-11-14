@@ -75,9 +75,8 @@ von Geräte-Heartbeats fern. Ordneridentität und Kontobindung werden erneut gep
 erneute Aktivierung. Deaktivieren oder Rechteentzug löscht keine Kopien.
 
 Verifikation: `tests/test_note_sync.py`, native `test_wissen_sync` und bestehende
-`test_wissen`; `scripts/check_note_sync_live.py` nutzt zwei temporäre native
-Notizbücher, die installierte CLI, zertifikatsgeprüftes HTTPS und ein wegwerfbares
-Serverkonto. Es verwendet keine persönlichen Notizen und räumt sein Konto auf.
+`test_wissen`. Das frühere Live-Skript gegen den Python-Server ist seit R26 entfernt;
+die Notizverträge prüfen die nativen Serverrouten.
 
 
 ## Gemeinsame Bereiche, Ordner und Anhänge

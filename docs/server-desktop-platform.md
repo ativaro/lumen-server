@@ -196,9 +196,8 @@ zweite Agenten-Implementierung auf dem Client.
 
 Prüfung: neun Server-Vertragsprüfungen (inkl. Rechteentzug, fremder Nutzer,
 Idempotenz und Verlauf), 17 native Regressionstests, zusätzliche englische
-Widget-/QML-Prüfung. `scripts/check_native_inference_live.py` prüft die installierte
-Clientfassung mit echtem HTTPS, realer Warteschlange, Ergebnisanzeige und
-verspätetem Abbruch an einem anschließend entfernten Testkonto. Der Live-Resultattest
+Widget-/QML-Prüfung. Das frühere Live-Skript gegen den Python-Server
+(installierte Clientfassung, echte Warteschlange, verspäteter Abbruch) ist seit R26 entfernt. Der Live-Resultattest
 verwendet den deterministischen Sicherungsbericht und behauptet keine neue
 Modellqualifikation; echte Engine-/Modellprüfungen liegen in `test_engine_live.py`.
 

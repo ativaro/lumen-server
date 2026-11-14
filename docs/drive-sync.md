@@ -60,7 +60,6 @@ persönliche Inhalte. Zusatzverschlüsselung bleibt Opt-in; Sync ist kein Backup
 
 - Server: `.venv/bin/pytest -q tests/test_note_sync.py tests/test_files_organization.py tests/test_file_versions.py tests/test_projects.py` gegen eine frische Testdatenbank.
 - Native: im Desktop-Repo `files`, `QT_QPA_PLATFORM=offscreen python -m unittest test_wissen_sync test_projects -q`.
-- Installierter Notizvertrag: `python scripts/check_note_sync_live.py` erzeugt und entfernt eigene Testkonten und nutzt ausschließlich temporäre Notizbücher.
 - Web: `npm --prefix web run build`.
 
 Ausgangsprüfung: 11 Servertests und 20 native Tests bestanden. Der erste Versuch

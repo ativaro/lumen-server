@@ -24,9 +24,9 @@ und Kontextreferenzen werden nicht auf eine laufende Beobachtung umgestellt.
 
 ## Technischer Ort
 
-- `server/project_watch.py`: Konfiguration, ereignisgesteuerte Prüfung, Fassungsbindung,
+- `rust/src/project_watch.rs`: Konfiguration, ereignisgesteuerte Prüfung, Fassungsbindung,
   validierte Quellenbelege und revisionsgeschütztes Feedback.
-- `server/routines.py`, `worker.py`, `engine.py`: vorhandene Ausführung und Jobwarteschlange; keine zusätzliche Modellinstanz. Rechte und Quellen werden direkt vor dem
+- `rust/src/routines.rs`, `rust/src/worker.rs`, `rust/src/engine_host.rs`: vorhandene Ausführung und Jobwarteschlange; keine zusätzliche Modellinstanz. Rechte und Quellen werden direkt vor dem
   Modellaufruf und vor Veröffentlichung erneut geprüft.
 - `server/migrations/067_project_watch.sql`: additive Felder auf Routinen, Aufträgen
   und Befunden. Migration 105 trennt die Projekt-ID vom technischen Speichercontainer.

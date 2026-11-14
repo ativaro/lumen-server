@@ -46,7 +46,7 @@ Current test entry points: `python3 -m pytest tests/test_vault_sync.py
 tests/test_vault_shared.py tests/test_vault_catalogue.py`,
 `npm --prefix web run test:vault` and `npm --prefix web run build`.
 Use the isolated development environment, never a personal vault as a fixture.
-Backend follows existing FastAPI/psycopg transactions and RLS. Frontend uses React,
+Backend: the native Vault routes (`rust/src/vault_sync.rs`) with PostgreSQL transactions and RLS. Frontend uses React,
 project CSS tokens and tr() translations; KDBX library and WebCrypto, no bespoke
 cipher. Tests use synthetic credentials only. Never open the user's real vault.
 

@@ -46,7 +46,7 @@ einem internen System. Es gibt keinen Auftrag, die frühere Titelliste nach Prod
 409 für verwaiste Geräte oder überholte Version, 422 für unbekannte Bereiche.
 Nicht-Datenfähigkeiten bleiben erhalten; unveränderte Wiederholung ist sicher.
 
-Quellen: `server/device_data.py`, `server/devices.py`, `web/src/device-data.tsx`,
+Quellen: `rust/src/devices_registry.rs`, `web/src/device-data.tsx`,
 `web/src/devices.tsx`, `web/src/device-pairing.tsx`,
 `desktop/lumen_connect_gui.py` und dessen passendes natives Spiegelmodul.
 Kein neues Datenmodell und keine zusätzliche Abhängigkeit.

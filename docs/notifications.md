@@ -99,9 +99,9 @@ Erfolgsstände wiederholter Backups und Sync-Befunde aktualisieren die jeweilige
   Später/Jetzt, Suche, Deutsch/Englisch, 320/768/1440 Pixel ohne horizontalen Überlauf.
 - Installierte Desktopmodule: zwei temporäre Profile, zwei gekoppelte Geräte und
   gemeinsamer Webstatus über HTTPS mit eigener vertrauenswürdiger CA geprüft.
-  Kein Token im Quellcode. `scripts/check_notifications_live.py` erzeugt dafür
-  ein ausdrücklich synthetisches Konto; anschließend unbedingt mit `--cleanup`
-  entfernen. Zustand/Browsercookie werden ausschließlich privat unter .runtime gespeichert.
+  Kein Token im Quellcode. Das frühere Live-Skript lief gegen den Python-Server und
+  ist seit R26 entfernt; angemeldete Prüfungen laufen mit dem synthetischen
+  Simulator-Konto über die Release-Prüfwege des Betreibers.
 - Reales KDE-Modell: ältere Meldung, Ersetzen, echte notify-send-Aktion und Schließen;
   `x-lumen-id` im HintsRole nachgewiesen (eigene Popups erzeugen keine zweite Karte).
 - Installierte native Dateien gehasht, API und Worker je 132 sowie Web 227 Dateien
@@ -170,7 +170,7 @@ Ergebnisse lassen sich öffnen, Rückfragen beantworten und Probleme untersuchen
 Bei unverändertem Inhalt bleibt dieselbe Vorfallkarte still. Eine relevante Änderung
 aktualisiert diese Karte und öffnet sie wieder. Pro Werkzeugaufruf entsteht keine Karte.
 
-`server/notifications.py` besitzt das Modell, revisionsgebundene Zustände und die
+`rust/src/notifications.rs` besitzt das Modell, revisionsgebundene Zustände und die
 bestehenden Bridge-/MCP-Schnittstellen. `notification_actions.py` setzt Antworten
 über `jobs.submit` im ursprünglichen Gespräch fort. Ein Wiederholungsschlüssel
 verhindert doppelte Antworten. Die ausgewählte Meldung wird als Inhalt behandelt;
