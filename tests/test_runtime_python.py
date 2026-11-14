@@ -43,6 +43,8 @@ def test_the_image_ships_exactly_the_helper_programs_and_their_imports():
     source = "\n".join(path.read_text() for path in (ROOT / "rust/src").rglob("*.rs"))
     started = set(re.findall(r'"server\.(\w+)"', source)) | set(re.findall(r"server/(\w+)\.py", source))
     started |= set(re.findall(r"from server\.(\w+) import", source))
+    # The project runtime image ships the scripts it sends to build hosts; the backend image does not.
+    started -= {"code_git_actions", "code_pull_requests", "code_ssh_agent", "code_transfer"}
     assert started and started <= names, started - names
     folders = {path.name for path in SERVER.iterdir() if path.is_dir()}
     for name in sorted(names - {"__init__"}):
