@@ -383,14 +383,13 @@ async fn reads(
         }
         if let (true, Some(phone)) = (matches!(tx.session.device, Device::Mobile(_)), device) {
             // A phone holds data areas, not device capabilities: the areas the dispatcher let it use.
-            let (_, _, areas) = crate::access::ToolCall::specification(name)?;
             let areas: &[&str] = if matches!(
                 name,
                 "lumen_wait" | "lumen_tasks_list" | "lumen_conversation_read"
             ) {
                 &["tasks"]
             } else {
-                areas
+                crate::access::ToolCall::specification(name)?.2
             };
             crate::code_content::device(tx, phone, areas).await?;
         } else {
