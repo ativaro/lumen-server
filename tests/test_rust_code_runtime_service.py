@@ -772,3 +772,27 @@ def test_the_engine_uses_only_the_bundled_plugin_and_keeps_the_model_choice(runt
     assert config["permission"]["external_directory"] == "deny" and config["permission"]["bash"] == "deny"
     assert "COPY server/plugins/lumen-continuity.mjs /runner/plugins/lumen-continuity.mjs" in (
         Path(__file__).parents[1] / "deploy/Dockerfile.code-runtime").read_text()
+
+
+def test_a_whole_folder_with_its_own_git_folder_imports_and_exports(runtime):
+    base = f"/projects/{uuid4()}/{uuid4()}"
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w") as archive:
+        for name, data in (("index.html", b'<script type="module" src="/src/main.js"></script>'),
+                           ("src/main.js", b'document.body.textContent="Whole app"'),
+                           (".git/config", b"[core]\nrepositoryformatversion = 0\n")):
+            item = tarfile.TarInfo(name)
+            item.size, item.mode = len(data), 0o755
+            archive.addfile(item, io.BytesIO(data))
+        item = tarfile.TarInfo("empty")
+        item.type = tarfile.DIRTYPE
+        archive.addfile(item)
+    imported = runtime.post(base + "/import", content=stream.getvalue(), headers={"Content-Type": "application/x-tar"})
+    assert imported.status_code == 200, imported.text
+    exported = runtime.get(base + "/export")
+    assert exported.status_code == 200, exported.text
+    with tarfile.open(fileobj=io.BytesIO(exported.content)) as archive:
+        assert archive.extractfile(".git/config").read().startswith(b"[core]")
+        assert archive.extractfile("src/main.js").read() == b'document.body.textContent="Whole app"'
+        # A folder the archive marked unreadable stays usable for the runtime and is exported.
+        assert archive.getmember("empty").isdir()

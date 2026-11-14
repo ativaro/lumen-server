@@ -1,34 +1,34 @@
-"""Real installed Chromium, isolated Desktop profile, API and private runtime HTTP."""
+"""Real installed Chromium, isolated Desktop profile, API and the native project runtime."""
 import base64
 import os
 from pathlib import Path
 import sys
 import threading
 import time
-from types import SimpleNamespace
 from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
-from http.server import ThreadingHTTPServer
 from test_auth import account
 from test_browsers import conversation
 from gateway_app import app
-from server import browser_runtime, browser_relay, code_runner
+from code_runtime_native import runtime
 
 @pytest.mark.skipif(not os.environ.get('LUMEN_BROWSER_TEST_BASE'),reason='Needs isolated installed browser test runtime')
-def test_desktop_browser_full_roundtrip(isolated_database,monkeypatch):
+def test_desktop_browser_full_roundtrip(isolated_database,monkeypatch,tmp_path):
     sys.path.insert(0,str(Path(os.environ['LUMEN_DESKTOP_SOURCE'])))
     import browser_connector as desktop
     monkeypatch.setattr(desktop,'BASE',Path(os.environ['LUMEN_BROWSER_TEST_BASE']))
-    monkeypatch.setattr(browser_runtime,'relay',browser_relay.Relay())
-    monkeypatch.setattr(browser_runtime.code_ssh,'targets',lambda owner:{})
-    manager=browser_runtime.Sessions();manager.watching=True
-    private=ThreadingHTTPServer(('127.0.0.1',0),code_runner.Handler)
-    private.token='test-browser-private-runtime-token';private.projects=SimpleNamespace(browsers=manager)
-    threading.Thread(target=private.serve_forever,daemon=True).start()
-    # The native browser owner reaches this private runtime exactly like the installed one.
-    monkeypatch.setenv('LUMEN_CODE_RUNTIME_URL','http://127.0.0.1:'+str(private.server_port))
-    monkeypatch.setenv('LUMEN_CODE_RUNTIME_TOKEN',private.token)
+    import socket
+    with socket.socket() as probe:
+        probe.bind(('127.0.0.1',0));port=probe.getsockname()[1]
+    # The native browser owner reaches this project runtime exactly like the installed one.
+    monkeypatch.setenv('LUMEN_CODE_RUNTIME_URL','http://127.0.0.1:'+str(port))
+    monkeypatch.setenv('LUMEN_CODE_RUNTIME_TOKEN','test-browser-private-runtime-token'*2)
+    with runtime(tmp_path/'code-projects',port=port,engine=False) as private:
+        roundtrip(private.client,desktop,monkeypatch)
+
+
+def roundtrip(private,desktop,monkeypatch):
     owner,user=account();root=conversation(owner)
     target=owner.post('/api/devices',json={'name':'Desktop browser test','capabilities':['desktop']}).json()
     native=TestClient(app,headers={'Authorization':'Bearer '+target['token']})
@@ -61,20 +61,27 @@ def test_desktop_browser_full_roundtrip(isolated_database,monkeypatch):
     start=owner.post(base,json={'id':identity,'target':provider['id']})
     assert start.status_code==200,start.text
     context=start.json()['context']
-    result=manager.call(str(user['id']),identity,context,'tools/call',{'name':'browser_navigate','arguments':{'url':'data:text/html,<title>Lumen Desktop</title><button onclick="document.title=\'CLICKED\'">Click</button>'}},call_id=str(uuid4()))
+    result=call(private,str(user['id']),identity,context,{'name':'browser_navigate','arguments':{'url':'data:text/html,<title>Lumen Desktop</title><button onclick="document.title=\'CLICKED\'">Click</button>'}})
     assert not result.get('isError'),result
-    result=manager.call(str(user['id']),identity,context,'tools/call',{'name':'browser_evaluate','arguments':{'function':'() => { document.querySelector("button").click(); return document.title; }'}},call_id=str(uuid4()))
+    result=call(private,str(user['id']),identity,context,{'name':'browser_evaluate','arguments':{'function':'() => { document.querySelector("button").click(); return document.title; }'}})
     assert 'CLICKED' in str(result),result
     result=owner.get(base+'/'+identity+'/view')
     assert result.status_code==200,result.text
     assert len(base64.b64decode(result.json()['image']['data']))>1000
     result=owner.patch(base+'/'+identity,json={'revision':1,'paused':True})
     assert result.status_code==200,result.text
-    with pytest.raises(ValueError,match='übernommen'):
-        manager.call(str(user['id']),identity,context,'tools/call',{'name':'browser_snapshot','arguments':{}})
+    refused=call(private,str(user['id']),identity,context,{'name':'browser_snapshot','arguments':{}},check=False)
+    assert refused.status_code==409 and 'übernommen' in refused.json()['detail']
     assert owner.post(base+'/'+identity+'/call',json={'id':str(uuid4()),'name':'browser_evaluate','arguments':{'function':'() => document.title'}}).status_code==200
     assert native.post('/bridge/browser/access',json={'enabled':False}).status_code==200
     assert owner.get(base).json()['providers']==[]
-    with pytest.raises(ValueError):manager.current(str(user['id']),identity,context)
+    assert call(private,str(user['id']),identity,context,{'name':'browser_snapshot','arguments':{}},check=False).status_code==409
     stopped.set();worker.join(20);assert not worker.is_alive()
-    manager.close_all();private.shutdown();private.server_close()
+
+
+def call(private,owner,identity,context,params,check=True):
+    """A model's browser action, sent to the runtime the way the native task body sends it."""
+    response=private.post(f'/browsers/{owner}/{context}/{identity}/call',json={'method':'tools/call','params':params,'call_id':str(uuid4())})
+    if not check:return response
+    assert response.status_code==200,response.text
+    return response.json()

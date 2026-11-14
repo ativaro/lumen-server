@@ -252,9 +252,11 @@ impl Repository {
         }
         for (name, mode) in directories.iter().rev() {
             let (parent, leaf) = self.parent(name, false)?;
+            // The archive's folder rights, but the runtime keeps entering its own folders; a folder it could
+            // no longer list would drop out of every later snapshot and export.
             fchmod(
                 openat(&parent, leaf, DIRECTORY, Mode::empty())?,
-                Mode::from_raw_mode(*mode),
+                Mode::from_raw_mode(*mode | 0o700),
             )?;
         }
         // Consume the upload's end before the imported tree is published.
