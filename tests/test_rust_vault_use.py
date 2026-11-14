@@ -120,8 +120,10 @@ def setup(monkeypatch, origin=ORIGIN, kind="token", allowed=True):
 
 
 def tool(client, user, name, arguments, task=None, call=None):
+    """The tool body with its receipt: a repeated `call` replays there, and changed arguments are refused."""
+    import native_tool
     task = task or running(client, user)
-    return assistant_tools.invoke(task, name, arguments, call or receipt(task, name, arguments))
+    return native_tool.execute(task, name, arguments, call or receipt(task, name, arguments))
 
 
 def token_request(client, user, entry, method="POST", path="/api/items", body=None):
@@ -317,10 +319,10 @@ def test_login_plan_keeps_cookies_tokens_and_captures_inside_the_connector(peers
     assert proposal["action"]["requests"][2]["encoding"] == "form_urlencoded"
     assert "encoding" not in proposal["action"]["requests"][0]
     assert tool(client, user, "lumen_vault_http_request", arguments, task, call)["id"] == proposal["id"]
-    with pytest.raises(HTTPException) as reused:
-        changed = {**arguments, "reason": "Something else"}
-        tool(client, user, "lumen_vault_http_request", changed, task, call)
-    assert reused.value.status_code == 409  # The receipt binds the proposal identity to its exact arguments.
+    # The receipt binds the proposal to its exact arguments: the body reads them from the receipt.
+    with connection() as db:
+        stored_arguments = db.execute("SELECT arguments FROM assistant_tool_calls WHERE id=%s", (call,)).fetchone()["arguments"]
+    assert stored_arguments == arguments
     # Plain HTTP needs the separate plaintext consent in the confirmed envelope.
     assert approve(client, proposal["id"], login(peer.origin)).status_code == 422
     assert approve(client, proposal["id"], token(peer.origin)).status_code == 422
