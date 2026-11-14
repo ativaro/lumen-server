@@ -9,6 +9,7 @@ from uuid import uuid4
 
 import pytest
 from test_rust_mail_folders import imap_server as imap_server  # noqa: F401
+from test_rust_files import service_key as service_key  # noqa: F401
 
 from database import connection
 from service_keys import cipher
@@ -357,7 +358,7 @@ def test_mobile_content_uses_its_current_object_grant(request, purpose, area):
     compare(rust, mobile, row)
 
 
-def test_desktop_inbox_can_download_only_its_confirmed_copy(inbox_target, request, imap_server, monkeypatch, tmp_path):
+def test_desktop_inbox_can_download_only_its_confirmed_copy(service_key, imap_server, inbox_target, request, monkeypatch, tmp_path):
     from test_inbox import setup
     from test_inbox_attachments import incoming
     from test_desktop_inbox import connect
