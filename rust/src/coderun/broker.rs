@@ -1,0 +1,353 @@
+//! The authenticated execution broker of one project: its jobs run on the selected SSH target, the
+//! sandboxed engine reaches it only through a loopback port and its own token.
+use super::{
+    Failure, Outcome,
+    targets::{Registry, arguments},
+    workload::{Jobs, Launch},
+};
+use axum::{
+    Json, Router,
+    extract::{Path as Segment, Query, State},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    net::{TcpListener, TcpStream},
+    os::unix::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+fn value(detail: &str) -> Failure {
+    Failure::value(detail)
+}
+
+pub(crate) struct Broker {
+    pub(crate) jobs: Arc<Jobs>,
+    pub(crate) port: u16,
+    pub(crate) token: String,
+    pub(crate) mode: String,
+    pub(crate) target: String,
+    /// The digest of the target settings this broker was started for.
+    pub(crate) settings: String,
+    project: PathBuf,
+    configuration: Value,
+    registry: Arc<Registry>,
+    stopped: AtomicBool,
+    /// remote port -> the SSH forwarding process and its local port.
+    tunnels: Mutex<HashMap<u16, (Child, u16)>>,
+    server: Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+fn free_port() -> Outcome<u16> {
+    Ok(TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port())
+}
+
+fn open(port: u16) -> bool {
+    TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_secs(1)).is_ok()
+}
+
+impl Broker {
+    /// Start the broker of `project` for its selected target; `policy` is `{"ports":…,"connect":…}`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn serve(
+        runtime: &tokio::runtime::Handle,
+        registry: Arc<Registry>,
+        project: &Path,
+        working: &Path,
+        policy: Value,
+        mode: &str,
+        token: String,
+        settings: String,
+    ) -> Outcome<Arc<Self>> {
+        let (identity, configuration) = registry
+            .selected(project)?
+            .ok_or_else(|| value("SSH target is no longer available for this account"))?;
+        let (target, build) = (identity.clone(), mode == "build");
+        let launch: Launch = Box::new(move |command, cwd, environment| {
+            if !build {
+                return Err(value("External commands require build mode"));
+            }
+            let (reader, writer) = std::io::pipe()?;
+            let mut job = Command::new(std::env::current_exe()?);
+            job.args(["code-ssh-command", command])
+                .current_dir(cwd)
+                .env_clear()
+                .envs(environment.iter().map(|(name, value)| (name, value)))
+                .env("LUMEN_CODE_SSH_TARGET", &target)
+                .stdin(Stdio::null())
+                .stdout(writer.try_clone()?)
+                .stderr(writer)
+                .process_group(0);
+            for name in [
+                "LUMEN_CODE_ROOT",
+                "LUMEN_CODE_RUNTIME_TOKEN",
+                "LUMEN_CODE_RUNTIME_TOKEN_FILE",
+                "LUMEN_CODE_SSH_TARGETS",
+            ] {
+                if let Some(value) = std::env::var_os(name) {
+                    job.env(name, value);
+                }
+            }
+            let mut child = job.spawn()?;
+            // The job's pump reads the one pipe both streams are written to.
+            child.stdout = Some(std::process::ChildStdout::from(std::os::fd::OwnedFd::from(
+                reader,
+            )));
+            Ok(child)
+        });
+        let budget = std::env::var("LUMEN_CODE_LOG_BYTES")
+            .ok()
+            .and_then(|bytes| bytes.parse().ok())
+            .unwrap_or(16777216);
+        let jobs = Arc::new(Jobs::new(
+            working,
+            mode,
+            &project.join("jobs").join(mode),
+            budget,
+            policy,
+            launch,
+        )?);
+        let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        listener.set_nonblocking(true)?;
+        let broker = Arc::new(Self {
+            jobs,
+            port: listener.local_addr()?.port(),
+            token,
+            mode: mode.into(),
+            target: identity,
+            settings,
+            project: project.into(),
+            configuration,
+            registry,
+            stopped: AtomicBool::new(false),
+            tunnels: Mutex::default(),
+            server: Mutex::new(None),
+        });
+        let router = Router::new()
+            .route("/health", get(|| async { Json(json!({"ready":true})) }))
+            .route("/ready", get(ready))
+            .route("/jobs", get(listing).post(start))
+            .route("/jobs/{id}", get(status).delete(stop))
+            .with_state(broker.clone());
+        let server = runtime.spawn(async move {
+            if let Ok(listener) = tokio::net::TcpListener::from_std(listener) {
+                let _ = axum::serve(listener, router).await;
+            }
+        });
+        *broker.server.lock().expect("broker server") = Some(server);
+        // A withdrawn or changed target ends every job of this broker within a second.
+        let watched = Arc::downgrade(&broker);
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+                let Some(broker) = watched.upgrade() else {
+                    return;
+                };
+                if broker.stopped() {
+                    return;
+                }
+                let current = broker.registry.selected(&broker.project).ok().flatten();
+                if current != Some((broker.target.clone(), broker.configuration.clone())) {
+                    broker.terminate();
+                    return;
+                }
+            }
+        });
+        Ok(broker)
+    }
+
+    pub(crate) fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst)
+    }
+
+    /// End the forwarding processes, every job and the listener.
+    pub(crate) fn terminate(&self) {
+        if self.stopped.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        for (_, (mut process, _)) in self.tunnels.lock().expect("tunnels").drain() {
+            super::git::stop(&mut process);
+        }
+        self.jobs.shutdown();
+        if let Some(server) = self.server.lock().expect("broker server").take() {
+            server.abort();
+        }
+    }
+
+    /// The local port of a private SSH forwarding to the app server on the target.
+    pub(crate) fn preview(&self, port: u16) -> Outcome<u16> {
+        if self.stopped() || !self.jobs.granted(port.into()) {
+            return Err(value("Preview port is no longer granted"));
+        }
+        if !self.jobs.active() {
+            return Err(value(
+                "Start the application server before opening its preview",
+            ));
+        }
+        let mut tunnels = self.tunnels.lock().expect("tunnels");
+        if let Some((process, local)) = tunnels.get_mut(&port)
+            && matches!(process.try_wait(), Ok(None))
+        {
+            return Ok(*local);
+        }
+        let local = free_port()?;
+        let mut options = arguments(&self.configuration);
+        options.truncate(options.len() - 2);
+        options.retain(|option| option != "-oClearAllForwardings=yes");
+        let process = Command::new("ssh")
+            .args(options)
+            .args(["-N", "-oExitOnForwardFailure=yes", "-L"])
+            .arg(format!("127.0.0.1:{local}:127.0.0.1:{port}"))
+            .arg("--")
+            .arg(self.configuration["host"].as_str().unwrap_or_default())
+            .env_clear()
+            .envs([
+                ("PATH", "/usr/bin:/bin"),
+                ("HOME", "/nonexistent"),
+                ("LANG", "C.UTF-8"),
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        if let Some((mut old, _)) = tunnels.insert(port, (process, local)) {
+            super::git::stop(&mut old);
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            let running = tunnels
+                .get_mut(&port)
+                .is_some_and(|(process, _)| matches!(process.try_wait(), Ok(None)));
+            if !running {
+                break;
+            }
+            if open(local) {
+                return Ok(local);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Err(value("Private SSH preview forwarding failed"))
+    }
+}
+
+impl Drop for Broker {
+    fn drop(&mut self) {
+        self.terminate();
+    }
+}
+
+fn refusal(failure: Failure) -> Response {
+    match failure {
+        Failure::Http(status, detail) => (
+            StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            detail,
+        )
+            .into_response(),
+        _ => StatusCode::UNPROCESSABLE_ENTITY.into_response(),
+    }
+}
+
+/// Run a broker operation off the async threads once the caller proved the project's token.
+async fn guarded(
+    broker: Arc<Broker>,
+    headers: HeaderMap,
+    work: impl FnOnce(&Broker) -> Outcome<Value> + Send + 'static,
+) -> Response {
+    let expected = format!("Bearer {}", broker.token);
+    let given = headers
+        .get("authorization")
+        .map(|value| value.as_bytes())
+        .unwrap_or_default();
+    if !bool::from(subtle::ConstantTimeEq::ct_eq(given, expected.as_bytes())) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match tokio::task::spawn_blocking(move || work(&broker)).await {
+        Ok(Ok(value)) => Json(value).into_response(),
+        Ok(Err(failure)) => refusal(failure),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+async fn ready(
+    State(broker): State<Arc<Broker>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    guarded(broker, headers, move |broker| {
+        let port = query
+            .get("port")
+            .and_then(|port| port.parse::<u16>().ok())
+            .ok_or_else(|| value("Invalid port"))?;
+        if !broker.jobs.granted(port.into()) {
+            return Err(Failure::http(404, ""));
+        }
+        Ok(json!({"ready":open(port)}))
+    })
+    .await
+}
+
+async fn listing(State(broker): State<Arc<Broker>>, headers: HeaderMap) -> Response {
+    guarded(broker, headers, |broker| Ok(broker.jobs.listing())).await
+}
+
+async fn start(
+    State(broker): State<Arc<Broker>>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    guarded(broker, headers, move |broker| {
+        let payload: Value = serde_json::from_slice(&body).map_err(|_| value("Invalid job"))?;
+        let (Some(command), Some(directory)) =
+            (payload["command"].as_str(), payload["directory"].as_str())
+        else {
+            return Err(value("Invalid job"));
+        };
+        Ok(json!({"id":broker.jobs.start(command, Path::new(directory), None)?}))
+    })
+    .await
+}
+
+fn offset(query: &HashMap<String, String>) -> Outcome<u64> {
+    query
+        .get("offset")
+        .map_or(Ok(0), |offset| offset.parse())
+        .map_err(|_| value("Negative offset"))
+}
+
+async fn status(
+    State(broker): State<Arc<Broker>>,
+    headers: HeaderMap,
+    Segment(identity): Segment<String>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    guarded(broker, headers, move |broker| {
+        broker
+            .jobs
+            .status(&identity, offset(&query)?, query.contains_key("status"))
+    })
+    .await
+}
+
+async fn stop(
+    State(broker): State<Arc<Broker>>,
+    headers: HeaderMap,
+    Segment(identity): Segment<String>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    guarded(broker, headers, move |broker| {
+        broker.jobs.stop(&identity)?;
+        broker
+            .jobs
+            .status(&identity, offset(&query)?, query.contains_key("status"))
+    })
+    .await
+}

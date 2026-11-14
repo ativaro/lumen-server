@@ -648,7 +648,7 @@ impl Registry {
         let settings = self.target(&stored)?;
         if self
             .checks
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |running| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |running| {
                 (running < 2).then_some(running + 1)
             })
             .is_err()

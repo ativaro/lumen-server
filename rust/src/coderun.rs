@@ -1,9 +1,11 @@
 //! Project runtime service. No database, account configuration or service keys are mounted.
 #![allow(dead_code)] // code-runtime: until the HTTP service uses every part
+pub(crate) mod broker;
 pub(crate) mod browsers;
 pub(crate) mod evidence;
 pub(crate) mod git;
 pub(crate) mod repository;
+pub(crate) mod shell;
 pub(crate) mod ssh;
 pub(crate) mod stdio;
 pub(crate) mod targets;
@@ -101,4 +103,9 @@ pub(crate) fn join(words: &[&str]) -> String {
 /// `lumen-backend code-ssh-command <command>`: one project job on the selected SSH target.
 pub async fn ssh_command(command: String) -> i32 {
     ssh::command(command).await
+}
+
+/// `lumen-code-shell -c <command>`: the shell of the sandboxed engine.
+pub async fn shell(args: &[String]) -> i32 {
+    shell::run(args).await
 }

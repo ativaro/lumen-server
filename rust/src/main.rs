@@ -95,6 +95,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
     {
         return Err(lumen_backend::coderun::git_exec(&arguments[1..]).into());
     }
+    // code-runtime: the engine's shell is this program under another name.
+    if env::args()
+        .next()
+        .is_some_and(|name| name.ends_with("lumen-code-shell"))
+    {
+        std::process::exit(lumen_backend::coderun::shell(&arguments).await);
+    }
     if let [mode, command] = arguments.as_slice()
         && mode == "code-ssh-command"
     {
