@@ -34,24 +34,27 @@ def test_terminal_parent_keeps_history_scope_idempotency_and_single_child(isolat
     assert child['conversation_id']==parent['conversation_id'] and child['parent_id']==parent['id']
     if project:
         assert child['project_context']['id']==scope['id']
-        with connection() as db:raw=db.execute('SELECT * FROM tasks WHERE id=%s',(child['id'],)).fetchone()
-        assert {r['name'] for r in assistant_tools.catalogue(raw)}=={
-            'lumen_project_read','lumen_project_source_read','lumen_project_source_describe',
-            'lumen_project_tasks','lumen_project_task_read','lumen_wait','lumen_conversation_read',
-            'lumen_project_watch_read','lumen_project_watch_propose','lumen_project_watch_control',
-        }
     history=client.get('/api/tasks/'+child['id']+'/history').json()
     assert history[0]['state']==terminal and history[0]['result']==partial
     replay=client.post('/api/tasks',json=dict(prompt=child['prompt'],parent_id=parent['id'],idempotency_key=child['idempotency_key']))
     assert replay.status_code==200 and replay.json()['id']==child['id']
     assert foreign.get('/api/tasks/'+child['id']+'/history').status_code==404
-    contexts=[]
+    contexts,offered=[],[]
     def actual_context(task,context,check,progress):
+        from test_native_tools import rpc
+        offered.extend(tool['name'] for tool in rpc(task['_native'],'tools/list').json()['result']['tools'])
         check();contexts.append(context);return 'A fresh answer'
     monkeypatch.setattr(native_worker,'run',actual_context)
-    monkeypatch.setattr(task_execution,'respond',lambda task,context,check,progress:'{"action":"answer","text":"'+actual_context(task,context,check,progress)+'"}')
+    monkeypatch.setattr(task_execution,'respond',actual_context)
     task_execution.execute(child['id'])
     assert client.get('/api/tasks/'+child['id']).json()['state']=='completed'
+    if project:
+        # A project conversation's engine is offered only the project's own tools.
+        assert set(offered)=={
+            'lumen_project_read','lumen_project_source_read','lumen_project_source_describe',
+            'lumen_project_tasks','lumen_project_task_read','lumen_wait','lumen_conversation_read',
+            'lumen_project_watch_read','lumen_project_watch_propose','lumen_project_watch_control',
+        }
     assert len(contexts)==1 and parent['prompt'] in contexts[0] and partial in contexts[0]
     saved=client.get('/api/tasks/'+parent['id']).json()
     assert saved['state']==terminal and saved['result']==partial,'Continuation must not rerun or overwrite the parent'
