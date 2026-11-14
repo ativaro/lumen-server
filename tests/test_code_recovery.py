@@ -4,7 +4,7 @@ from server.db import connection
 from test_code_followups import prepared
 
 
-def test_expired_turn_blocks_queued_followups_until_explicit_continuation(isolated_database,monkeypatch):
+def test_expired_turn_blocks_queued_followups_until_explicit_continuation(isolated_database,code_runtime,monkeypatch):
     from native_worker import recover_expired
     from server import photo_jobs
     monkeypatch.setattr(photo_jobs,'cleanup_finished',lambda db:None)
