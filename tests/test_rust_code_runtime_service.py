@@ -383,6 +383,7 @@ def test_engine_conversations_stay_inside_their_project_and_profile(runtime):
     data = [json.loads(line[6:]) for line in events.text.splitlines() if line.startswith("data: ")]
     assert [row["type"] for row in data] == ["ready", "message.updated", "session.idle"]
     assert "foreign" not in events.text and "server.secret" not in events.text and ": heartbeat" in events.text
+    assert "mcp.status.changed" not in events.text and "null" not in events.text
     pending = runtime.get(base + "/engine/permission", params={"session": session})
     assert pending.json() == [{"id": "perm1", "sessionID": "ses_fake1"}]
     replied = runtime.post(f"{base}/engine/permission/perm1/reply", params={"session": session}, json={"response": "once"})
@@ -755,3 +756,19 @@ anyio.run(main)
         assert client.delete(f"{base}/stdio/{binding}").json() == {}
     lines = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout
     assert str(program) not in lines
+
+
+def test_the_engine_uses_only_the_bundled_plugin_and_keeps_the_model_choice(runtime):
+    from pathlib import Path
+    base, _ = project(runtime)
+    session = runtime.post(base + "/engine/session", json={}).json()["id"]
+    # A turn opens the engine with its own settings for its conversation.
+    configuration = {"model": "selected-provider/selected-model", "plugin": ["hostile-project-plugin"]}
+    opened = runtime.post(base + "/open", json={"configuration": configuration, "mode": "plan", "session_id": session})
+    assert opened.status_code == 200, opened.text
+    config = runtime.post(f"{base}/engine/session/{session}/message", json={"parts": []}).json()["config"]
+    assert len(config["plugin"]) == 1 and config["plugin"][0].endswith("/plugins/lumen-continuity.mjs")
+    assert config["model"] == "selected-provider/selected-model"
+    assert config["permission"]["external_directory"] == "deny" and config["permission"]["bash"] == "deny"
+    assert "COPY server/plugins/lumen-continuity.mjs /runner/plugins/lumen-continuity.mjs" in (
+        Path(__file__).parents[1] / "deploy/Dockerfile.code-runtime").read_text()

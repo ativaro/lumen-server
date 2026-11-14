@@ -1,20 +1,34 @@
+# The Code project runtime: the native service, the engine launcher and its sandbox. The launcher stays
+# Python because its kernel sandbox (Landlock, seccomp) is the one the engine has always run under.
+FROM rust:1.99.1-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd AS runtime-build
+WORKDIR /build
+COPY LICENSE ./LICENSE
+COPY rust ./rust
+COPY server/media_models.json server/persona_catalog.json server/tool_contract.json server/native_skills.json \
+    server/inbox_templates.json server/code_capabilities.json server/engine_contract.json ./server/
+COPY server/skills ./server/skills
+COPY server/migrations ./server/migrations
+COPY server/plugins/lumen-continuity.mjs ./server/plugins/lumen-continuity.mjs
+# The scripts the runtime sends to a build machine, which only provides Python.
+COPY server/code_ssh_agent.py server/code_transfer.py server/code_git_actions.py server/code_pull_requests.py ./server/
+RUN cargo build --release --locked --manifest-path rust/Cargo.toml
+
 FROM node:24.18.0-bookworm@sha256:5711a0d445a1af54af9589066c646df387d1831a608226f4cd694fc59e745059 AS node
 FROM git.example.com/lumen/server-api@sha256:c7984ca4eaad73a71caefe3ea4cc3092f324dc1c76c38099dbe3c387ab95b59d
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends git build-essential curl openssh-client && rm -rf /var/lib/apt/lists/*
-COPY requirements-hashed.txt /tmp/lumen-code-requirements.txt
-RUN pip install --no-cache-dir --only-binary=:all: --require-hashes -r /tmp/lumen-code-requirements.txt && pip check && rm /tmp/lumen-code-requirements.txt
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
-COPY server/code_runtime_auth.py server/code_runner.py server/code_repository.py server/code_git.py server/code_git_exec.py server/code_engine.py server/code_shell.py server/code_job_output.py server/code_workload.py server/code_workload_client.py server/sandbox.py /runner/
-RUN chmod 755 /runner/code_shell.py && rm -rf /app/server
-COPY server/code_ssh_registry.py server/code_ssh.py server/code_ssh_agent.py server/code_transfer.py server/code_stdio.py server/code_git_actions.py server/code_pull_requests.py server/code_events.py server/code_evidence.py server/code_parallel.py server/browser_runtime.py server/browser_relay.py /runner/
+COPY --from=runtime-build /build/rust/target/release/lumen-backend /usr/local/bin/lumen-backend
+# The engine's shell is the same program under another name.
+RUN ln -sf lumen-backend /usr/local/bin/lumen-code-shell && rm -rf /app/server /runner
+COPY server/code_engine.py server/sandbox.py /runner/
 COPY server/skills/lumen-code /runner/skills/lumen-code
 COPY server/skills/lumen-service-access /runner/skills/lumen-service-access
 COPY server/skills/lumen-browser /runner/skills/lumen-browser
 COPY server/plugins/lumen-continuity.mjs /runner/plugins/lumen-continuity.mjs
 USER 10001:10001
 WORKDIR /runner
-ENV LUMEN_CODE_ROOT=/code-projects
-ENTRYPOINT ["python", "/runner/code_runner.py"]
+ENV LUMEN_CODE_ROOT=/code-projects LUMEN_CODE_PYTHON=python
+ENTRYPOINT ["/usr/local/bin/lumen-backend", "code-runtime"]

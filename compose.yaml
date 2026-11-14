@@ -118,7 +118,7 @@ services:
     mem_limit: 512m
     cpus: 1
     healthcheck:
-      test: [CMD, python, -c, "import urllib.request; from code_runtime_auth import token; r=urllib.request.Request('http://127.0.0.1:8033/health',headers={'Authorization':'Bearer '+token()}); urllib.request.urlopen(r,timeout=3)"]
+      test: [CMD, /usr/local/bin/lumen-backend, code-runtime, --health]
       interval: 10s
       timeout: 4s
       retries: 12

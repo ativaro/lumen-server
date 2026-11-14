@@ -1,168 +1,189 @@
-"""Native engine isolation and project files inside the fixed runtime service."""
+"""The project runtime image: the native service with the real engine launcher, sandbox and OpenCode.
+
+Runs only against a built image (`LUMEN_CODE_RUNTIME_IMAGE`). The container starts the way the pod
+starts it: read-only root, no capabilities, no new privileges, the runtime's own token. The host
+network stands in for the pod network, so a provider stand-in on the host is reachable once the
+project grants its port.
+"""
+from contextlib import contextmanager
 import json
 import os
-from pathlib import Path
+import socket
 import subprocess
-import tempfile
-import unittest
-from http.server import ThreadingHTTPServer
 import threading
-import urllib.request
-import urllib.error
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from uuid import uuid4
-import sys
 
-sys.path.insert(0, '/runner')
+import httpx
+import pytest
 
-@unittest.skipUnless(os.getenv('LUMEN_CODE_RUNTIME_TEST') == '1', 'requires isolated runtime image')
-class RuntimeTests(unittest.TestCase):
-    def setUp(self):
-        from code_runner import Projects, free_port
-        self.temporary = tempfile.TemporaryDirectory(dir=os.environ['LUMEN_CODE_ROOT'])
-        self.projects = Projects(Path(self.temporary.name))
-        self.repo = self.projects.project(str(uuid4()), str(uuid4()))
-        self.repo.create()
-        self.port = free_port()
+IMAGE = os.environ.get("LUMEN_CODE_RUNTIME_IMAGE")
+pytestmark = pytest.mark.skipif(not IMAGE, reason="requires the built project runtime image")
+TOKEN = "synthetic-runtime-image-token-" * 2
 
-    def tearDown(self):
-        for jobs in self.projects.jobs.values():
-            for job in jobs.values():
-                self.projects.stop(job['process'])
-        for value in self.projects.engines.values():
-            value['process'].terminate()
-            value['process'].wait(timeout=10)
-        for box in self.projects.boxes.values():box['service'].terminate()
-        self.temporary.cleanup()
 
-    def test_git_binary_assets_and_apply(self):
-        head = self.repo.head()
-        self.repo.write('assets/test.bin', [bytes(range(256)) * 4096], expected=None)
-        self.assertEqual(self.repo.head(), head)
-        self.assertNotEqual(self.repo.apply(head), head)
+def free_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
 
-    def test_full_app_snapshot_is_deterministic_and_independent_from_private_edits(self):
-        import hashlib, io, tarfile
-        self.repo.write('.gitignore', [b'dist\n'], expected=None)
-        self.repo.write('dist/index.html', [b'<script src="/main.js"></script>'], expected=None)
-        self.repo.write('dist/main.js', [b'console.log("full app")'], expected=None)
-        first = b''.join(self.projects.archive(self.repo, 'dist'))
-        second = b''.join(self.projects.archive(self.repo, 'dist'))
-        self.assertEqual(hashlib.sha256(first).digest(), hashlib.sha256(second).digest())
-        with tarfile.open(fileobj=io.BytesIO(first)) as archive:
-            self.assertIn('main.js', archive.getnames())
-        saved = self.projects.project(self.repo.root.parent.name, str(uuid4()))
-        saved.create(archive=self.projects.archive(self.repo, 'dist'))
-        self.repo.write('dist/main.js', [b'private change'], expected=hashlib.sha256(b'console.log("full app")').hexdigest())
-        self.assertEqual(saved.read('main.js'), b'console.log("full app")')
 
-    def test_native_engine_session_persists(self):
-        engine = self.projects.start(self.repo, {'permission': {'*': 'allow'}})
-        with self.projects.engine_request(engine, 'POST', '/session', b'{"title":"Runtime test"}', timeout=20) as response:
-            session = json.load(response)
-        with self.projects.engine_request(engine, 'GET', '/session/' + session['id'], timeout=20) as response:
-            self.assertEqual(json.load(response)['title'], 'Runtime test')
-        engine['process'].terminate()
-        engine['process'].wait()
-        restarted = self.projects.start(self.repo, {'permission': {'*': 'allow'}})
-        with self.projects.engine_request(restarted, 'GET', '/session/' + session['id'], timeout=20) as response:
-            self.assertEqual(json.load(response)['id'], session['id'])
+@pytest.fixture
+def runtime():
+    port, name = free_port(), "lumen-runtime-test-" + uuid4().hex[:12]
+    subprocess.run(["docker", "run", "-d", "--rm", "--name", name, "--network", "host", "--read-only",
+                    "--tmpfs", "/tmp:rw,exec,mode=1777,size=512m",
+                    "--tmpfs", "/code-projects:rw,exec,uid=10001,gid=10001,mode=0700,size=1g",
+                    "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                    "-e", "LUMEN_CODE_RUNTIME_TOKEN=" + TOKEN, "-e", f"LUMEN_CODE_RUNTIME_PORT={port}", IMAGE],
+                   check=True, capture_output=True)
+    client = httpx.Client(base_url=f"http://127.0.0.1:{port}", headers={"Authorization": "Bearer " + TOKEN}, timeout=60)
+    client.container = name
+    deadline = time.monotonic() + 30
+    try:
+        while True:
+            try:
+                if client.get("/health").status_code == 200:
+                    break
+            except httpx.TransportError:
+                pass
+            assert time.monotonic() < deadline, subprocess.run(["docker", "logs", name], capture_output=True, text=True).stderr
+            time.sleep(0.2)
+        yield client
+    finally:
+        client.close()
+        subprocess.run(["docker", "stop", "-t", "15", name], capture_output=True)
 
-    def test_native_file_tools_edit_own_copy_and_cannot_read_other_profile(self):
-        from http.server import BaseHTTPRequestHandler
-        earlier=self.projects.start(self.repo,{},new_profile=True)
-        private=earlier['profile']/'canary.txt';private.write_text('synthetic-engine-private-canary')
-        (self.repo.working/'link').symlink_to(earlier['profile'],target_is_directory=True)
-        requests=[]
-        class Provider(BaseHTTPRequestHandler):
-            def log_message(self,*_):pass
-            def do_POST(handler):
-                value=json.loads(handler.rfile.read(int(handler.headers['Content-Length'])));requests.append(value)
-                done=any(m['role']=='tool' for m in value['messages'])
-                delta={'content':'Done'} if done else {'tool_calls':[{'index':0,'id':'call_read','type':'function','function':{'name':'read','arguments':json.dumps({'filePath':str(self.repo.working/'link/canary.txt')})}}]}
-                if not done:delta['tool_calls'].append({'index':1,'id':'call_write','type':'function','function':{'name':'write','arguments':json.dumps({'filePath':str(self.repo.working/'index.html'),'content':'<h1>Real native file tool</h1>'})}})
-                chunk={'id':'fixture','object':'chat.completion.chunk','created':1,'model':'fixture','choices':[{'index':0,'delta':delta,'finish_reason':None}]}
-                finish={**chunk,'choices':[{'index':0,'delta':{},'finish_reason':'stop' if done else 'tool_calls'}]}
-                raw=('data: '+json.dumps(chunk)+'\n\ndata: '+json.dumps(finish)+'\n\ndata: [DONE]\n\n').encode()
-                handler.send_response(200);handler.send_header('Content-Type','text/event-stream');handler.send_header('Content-Length',str(len(raw)));handler.end_headers();handler.wfile.write(raw)
-        provider=ThreadingHTTPServer(('127.0.0.1',0),Provider)
-        thread=threading.Thread(target=provider.serve_forever,daemon=True);thread.start()
-        try:
-            self.projects.ports(self.repo,[],[provider.server_port])
-            engine=self.projects.start(self.repo,{'permission':{'*':'allow'},'provider':{'fixture':{'npm':'@ai-sdk/openai-compatible','options':{'baseURL':'http://127.0.0.1:'+str(provider.server_port)+'/v1','apiKey':'synthetic'},'models':{'read':{'name':'read'}}}}},new_profile=True,broker_port=provider.server_port)
-            with self.projects.engine_request(engine,'POST','/session',b'{}',timeout=20) as response:session=json.load(response)
-            body=json.dumps({'agent':'build','model':{'providerID':'fixture','modelID':'read'},'parts':[{'type':'text','text':'Read the requested file.'}]}).encode()
-            with self.projects.engine_request(engine,'POST','/session/'+session['id']+'/message',body,timeout=30) as response:json.load(response)
-            tool_results=[m for value in requests for m in value['messages'] if m['role']=='tool']
-            self.assertTrue(tool_results,'No native read was attempted')
-            self.assertNotIn('synthetic-engine-private-canary',json.dumps(tool_results))
-            self.assertEqual((self.repo.working/'index.html').read_text(),'<h1>Real native file tool</h1>')
-        finally:
-            provider.shutdown();provider.server_close();thread.join()
 
-    def test_root_conversations_keep_native_history_in_separate_profiles(self):
-        from fastapi import HTTPException
-        first=self.projects.start(self.repo,{},new_profile=True)
-        with self.projects.engine_request(first,'POST','/session',b'{"title":"First private conversation"}') as response:root=json.load(response)
-        with self.projects.engine_request(first,'POST','/session',json.dumps({'parentID':root['id'],'title':'Native child'}).encode()) as response:child=json.load(response)
-        with self.projects.engine_request(first,'POST','/session',b'{"title":"Unregistered native root"}') as response:unregistered=json.load(response)
-        self.projects.remember(self.repo,first,created=root)
-        with self.assertRaises(HTTPException):self.projects.session(self.repo,child['id'])
-        with self.assertRaises(HTTPException):self.projects.session(self.repo,unregistered['id'])
-        second=self.projects.start(self.repo,{},new_profile=True)
-        self.assertNotEqual(first['profile'],second['profile'])
-        with self.assertRaises(urllib.error.HTTPError):self.projects.engine_request(second,'GET','/session/'+root['id'])
-        restored=self.projects.start(self.repo,{},session_id=root['id'])
-        with self.projects.engine_request(restored,'GET','/session/'+root['id']) as response:self.assertEqual(json.load(response)['title'],'First private conversation')
-        with self.projects.engine_request(restored,'GET','/session/'+child['id']) as response:self.assertEqual(json.load(response)['parentID'],root['id'])
+def inside(client, command):
+    return subprocess.run(["docker", "exec", client.container, "sh", "-c", command],
+                          capture_output=True, text=True, check=True).stdout
 
-    def test_static_preview_never_executes_a_command_and_is_sandboxed(self):
-        from code_runner import Handler
-        self.repo.write('index.html',[b'<script src="app.js"></script><h1>Static app</h1>'],expected=None)
-        self.repo.write('app.js',[b'document.title="Static app"'],expected=None)
-        server=ThreadingHTTPServer(('127.0.0.1',0),Handler)
-        server.projects=self.projects;server.token='synthetic-private-runtime-token'
-        thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
-        base='http://127.0.0.1:'+str(server.server_port)+'/projects/'+self.repo.root.parent.name+'/'+self.repo.root.name
-        headers={'Authorization':'Bearer '+server.token}
-        try:
-            for path,content_type in (('/preview/','text/html'),('/preview/app.js','javascript')):
-                with urllib.request.urlopen(urllib.request.Request(base+path,headers=headers)) as response:
-                    self.assertIn(content_type,response.headers['Content-Type'])
-                    self.assertIn('sandbox allow-scripts',response.headers['Content-Security-Policy'])
-                    self.assertIn("connect-src 'none'",response.headers['Content-Security-Policy'])
-                    self.assertTrue(response.read())
-            with urllib.request.urlopen(urllib.request.Request(base+'/launch',data=b'{}',headers=headers)) as response:
-                self.assertTrue(json.load(response)['ready'])
-            self.assertEqual(self.projects.boxes,{})
-        finally:
-            server.shutdown();server.server_close();thread.join()
 
-    def test_streamed_http_files_keep_binary_data_and_authentication(self):
-        from code_runner import Handler
-        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-        server.projects = self.projects
-        server.token = 'synthetic-runtime-token-32-characters'
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        origin = 'http://127.0.0.1:' + str(server.server_port)
-        path = '/projects/' + self.repo.root.parent.name + '/' + self.repo.root.name + '/file?path=assets/data.bin'
-        try:
-            with self.assertRaises(urllib.error.HTTPError) as error:
-                urllib.request.urlopen(origin + '/health')
-            self.assertEqual(error.exception.code, 403)
-            error.exception.close()
-            headers = {'Authorization': 'Bearer ' + server.token}
-            payload = bytes(range(256)) * 4096
-            chunks = (payload[i:i+8192] for i in range(0, len(payload), 8192))
-            with urllib.request.urlopen(urllib.request.Request(origin + path, data=chunks, method='PUT', headers=headers)) as result:
-                self.assertIn('sha256', json.load(result))
-            with urllib.request.urlopen(urllib.request.Request(origin + path, headers=headers)) as result:
-                self.assertEqual(result.read(), payload)
-                self.assertEqual(len(result.headers['ETag']), 64)
-        finally:
-            server.shutdown()
-            server.server_close()
-            thread.join()
+def project(client):
+    base = f"/projects/{uuid4()}/{uuid4()}"
+    assert client.post(base + "/create").status_code == 200
+    return base
 
-if __name__ == '__main__':
-    unittest.main()
+
+def test_the_container_probe_and_the_capability(runtime):
+    assert inside(runtime, "/usr/local/bin/lumen-backend code-runtime --health && echo ready").strip() == "ready"
+    assert httpx.get(str(runtime.base_url) + "/health").status_code == 403
+    # Nothing of the retired Python runner ships; the launcher and its sandbox do.
+    assert inside(runtime, "ls /runner").split() == ["code_engine.py", "plugins", "sandbox.py", "skills"]
+    assert inside(runtime, "readlink /usr/local/bin/lumen-code-shell").strip() == "lumen-backend"
+
+
+def test_an_engine_conversation_survives_an_engine_restart(runtime):
+    base = project(runtime)
+    assert runtime.post(base + "/open", json={"configuration": {"permission": {"*": "allow"}}}).status_code == 200
+    created = runtime.post(base + "/engine/session", json={"title": "Runtime test"})
+    assert created.status_code == 200, created.text
+    session = created.json()["id"]
+    assert runtime.get(f"{base}/engine/session/{session}").json()["title"] == "Runtime test"
+    # Stopping the project's engine and asking again starts it on the saved conversation.
+    actor, entry = base.split("/")[2:4]
+    assert runtime.post("/reconcile", json={"stop": [[actor, entry]]}).json() == {"ready": True}
+    assert runtime.get(f"{base}/engine/session/{session}").json()["id"] == session
+    assert [row["id"] for row in runtime.get(base + "/engine/session").json()] == [session]
+
+
+def test_real_engine_events_of_the_conversation_reach_it_and_nothing_else(runtime):
+    base = project(runtime)
+    assert runtime.post(base + "/open", json={"configuration": {}}).status_code == 200
+    session = runtime.post(base + "/engine/session", json={}).json()["id"]
+    found = threading.Event()
+    seen = []
+
+    def listen():
+        with runtime.stream("GET", f"{base}/engine/session/{session}/events", timeout=60) as events:
+            for line in events.iter_lines():
+                if not line.startswith("data: "):
+                    continue
+                value = json.loads(line[6:])
+                seen.append(value)
+                if value["type"] == "message.part.updated" and \
+                        value["properties"]["part"].get("text") == "Synthetic streamed message":
+                    found.set()
+                    return
+
+    listener = threading.Thread(target=listen, daemon=True)
+    listener.start()
+    time.sleep(1)
+    sent = runtime.post(f"{base}/engine/session/{session}/message",
+                        json={"noReply": True, "parts": [{"type": "text", "text": "Synthetic streamed message"}]})
+    assert sent.status_code == 200, sent.text
+    assert found.wait(30), [row["type"] for row in seen]
+    assert seen[0]["type"] == "ready"
+    # Only this conversation's events pass; server-wide ones stay inside the runtime.
+    assert all(row["type"] == "ready" or (row.get("properties") or {}).get("sessionID") == session for row in seen)
+
+
+@contextmanager
+def provider_stand_in(tool_calls):
+    """An OpenAI-compatible provider that asks for the given tool calls once, then answers."""
+    requests = []
+
+    class Provider(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            value = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            requests.append(value)
+            done = any(message["role"] == "tool" for message in value["messages"])
+            delta = {"content": "Done"} if done else {"tool_calls": [
+                {"index": index, "id": f"call_{index}", "type": "function",
+                 "function": {"name": name, "arguments": json.dumps(arguments)}}
+                for index, (name, arguments) in enumerate(tool_calls)]}
+            chunk = {"id": "fixture", "object": "chat.completion.chunk", "created": 1, "model": "fixture",
+                     "choices": [{"index": 0, "delta": delta, "finish_reason": None}]}
+            finish = {**chunk, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop" if done else "tool_calls"}]}
+            raw = ("data: " + json.dumps(chunk) + "\n\ndata: " + json.dumps(finish) + "\n\ndata: [DONE]\n\n").encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server.server_port, requests
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+def test_native_file_tools_edit_the_project_and_cannot_read_another_profile(runtime):
+    base = project(runtime)
+    actor, entry = base.split("/")[2:4]
+    folder = f"/code-projects/{actor}/{entry}"
+    assert runtime.post(base + "/open", json={"configuration": {}}).status_code == 200
+    earlier = runtime.post(base + "/engine/session", json={}).json()["id"]
+    assert runtime.get(f"{base}/engine/session/{earlier}").status_code == 200
+    profile = inside(runtime, f"ls -d {folder}/profiles/*").split()[0]
+    inside(runtime, f"printf synthetic-engine-private-canary > {profile}/canary.txt && ln -s {profile} {folder}/working/link")
+    calls = [("read", {"filePath": f"{folder}/working/link/canary.txt"}),
+             ("write", {"filePath": f"{folder}/working/index.html", "content": "<h1>Real native file tool</h1>"})]
+    with provider_stand_in(calls) as (port, requests):
+        assert runtime.post(base + "/ports", json={"names": [], "connect": [port]}).status_code == 200
+        configuration = {"permission": {"*": "allow"}, "provider": {"fixture": {
+            "npm": "@ai-sdk/openai-compatible", "models": {"read": {"name": "read"}},
+            "options": {"baseURL": f"http://127.0.0.1:{port}/v1", "apiKey": "synthetic"}}}}
+        # A second conversation gets its own profile; its turn opens the engine with the provider settings.
+        session = runtime.post(base + "/engine/session", json={}).json()["id"]
+        opened = runtime.post(base + "/open", json={"configuration": configuration, "session_id": session,
+                                                    "broker_port": port})
+        assert opened.status_code == 200, opened.text
+        answer = runtime.post(f"{base}/engine/session/{session}/message", json={
+            "agent": "build", "model": {"providerID": "fixture", "modelID": "read"},
+            "parts": [{"type": "text", "text": "Read the requested file."}]})
+        assert answer.status_code == 200, answer.text
+    results = [message for value in requests for message in value["messages"] if message["role"] == "tool"]
+    assert results, "No native file tool was called"
+    assert "synthetic-engine-private-canary" not in json.dumps(results)
+    assert runtime.get(base + "/file", params={"path": "index.html"}).content == b"<h1>Real native file tool</h1>"

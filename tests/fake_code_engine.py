@@ -57,6 +57,8 @@ class Handler(BaseHTTPRequestHandler):
             for event in ({"type": "message.updated", "properties": {"sessionID": session, "text": "mine"}},
                           {"type": "message.updated", "properties": {"sessionID": "ses_other", "text": "foreign"}},
                           {"type": "server.secret", "properties": {"sessionID": session}},
+                          {"type": "mcp.status.changed", "properties": {"sessionID": session}},
+                          {"type": "message.updated", "properties": None},
                           {"type": "session.idle", "properties": {"sessionID": session}}):
                 self.wfile.write(b"data: " + json.dumps(event).encode() + b"\n\n")
                 self.wfile.flush()
