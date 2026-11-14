@@ -1,27 +1,25 @@
 """The private runtime serves static and live previews from the selected execution target."""
-from http.server import ThreadingHTTPServer
-import threading
+import socket
 import time
 
-import httpx
-
-from server import code_runner
+from code_runtime_native import runtime
 from test_code_external_execution import ssh_target  # noqa: F401
 
 
-def test_real_ssh_http_preview_and_static_files(ssh_target):
+def test_real_ssh_http_preview_and_static_files(ssh_target, monkeypatch):
     repo=ssh_target
     (repo.root/'.ready').write_text('test')
     (repo.working/'index.html').write_text('<h1>Built remotely</h1>')
-    projects=code_runner.Projects(repo.root.parents[1])
-    server=ThreadingHTTPServer(('127.0.0.1',0),code_runner.Handler)
-    server.projects=projects
-    server.token='s'*40
-    thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
-    with httpx.Client(base_url='http://127.0.0.1:'+str(server.server_port),headers={'Authorization':'Bearer '+server.token}) as http:
+    monkeypatch.setenv('LUMEN_CODE_RUNTIME_TOKEN','s'*40)
+    with socket.socket() as probe:
+        probe.bind(('127.0.0.1',0));port=probe.getsockname()[1]
+    with runtime(repo.root.parents[1],port=port) as projects:
+        http=projects.client
         base='/projects/'+repo.root.parent.name+'/'+repo.root.name
         assert http.get(base+'/preview/index.html').text=='<h1>Built remotely</h1>'
-        job=projects.run(repo,'python3 -m http.server "$PORT" --bind 127.0.0.1')
+        waiting=http.get(base+'/preview-live/')
+        assert waiting.status_code==409,waiting.text
+        job=http.post(base+'/jobs',json={'command':'python3 -m http.server "$PORT" --bind 127.0.0.1'}).json()['id']
         try:
             deadline=time.monotonic()+8
             while time.monotonic()<deadline:
@@ -30,9 +28,9 @@ def test_real_ssh_http_preview_and_static_files(ssh_target):
                 time.sleep(.1)
             assert result.status_code==200,result.text
             assert '<h1>Built remotely</h1>' in result.text
-            box=projects.job(repo,job)['process'].box
-            assert box['service'].tunnels
+            # The private SSH forwarding stays on a local port of the runtime.
+            forwarded=http.get(base+'/preview-socket').json()['port']
+            with socket.socket() as local:
+                assert local.connect_ex(('127.0.0.1',forwarded))==0
         finally:
-            projects.stop(projects.job(repo,job)['process'])
-            for box in projects.boxes.values():box['service'].terminate()
-    server.shutdown();server.server_close();thread.join()
+            assert http.delete(base+'/jobs/'+job).json()['exit_code'] is not None

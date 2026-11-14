@@ -1,11 +1,8 @@
 import json
 import subprocess
-import threading
 import time
-from http.server import ThreadingHTTPServer
 
-from server import code_runner
-from server.code_runtime_auth import token
+from code_runtime_native import runtime
 from test_auth import account
 from test_code_external_execution import ssh_target
 
@@ -17,11 +14,7 @@ def test_git_api_uses_actual_ssh_and_preserves_authority(isolated_database, ssh_
     targets=json.loads(targets_file.read_text())
     targets['builder']['owners']=[str(user['id'])]
     targets_file.write_text(json.dumps(targets))
-    projects=code_runner.Projects(tmp_path/'code')
-    server=ThreadingHTTPServer(('127.0.0.1',8033),code_runner.Handler)
-    server.projects,server.token=projects,token()
-    thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
-    try:
+    with runtime(tmp_path/'code') as projects:
         entry=client.post('/api/code-library',json={'kind':'code','title':'Git integration'}).json()
         base='/api/code-library/'+entry['id']+'/runtime'
         response=client.post(base+'/create',json={'entry_revision':entry['revision']})
@@ -63,6 +56,3 @@ def test_git_api_uses_actual_ssh_and_preserves_authority(isolated_database, ssh_
         listing=client.get(base+'/jobs').json()['items']
         assert {'Git · Repository prüfen','Git · Arbeitsbranch erstellen','Git · Commit erstellen','Git · Push ausführen'}<={row['title'] for row in listing}
         assert all(row['command']==row['title'] for row in listing)
-    finally:
-        for box in list(projects.boxes.values()):box['service'].terminate()
-        server.shutdown();server.server_close();thread.join(timeout=5)

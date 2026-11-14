@@ -1,10 +1,7 @@
 import json
-import threading
 import time
-from http.server import ThreadingHTTPServer
 from uuid import uuid4
-from server import code_runner
-from server.code_runtime_auth import token
+from code_runtime_native import runtime
 from test_auth import account
 from test_code_external_execution import ssh_target
 
@@ -13,9 +10,6 @@ def test_parallel_copies_have_independent_processes_branches_and_conflict_safe_m
     client,user=account();foreign,_=account()
     monkeypatch.setenv('LUMEN_CODE_RUNTIME_TOKEN','synthetic-parallel-runtime-key-1234567890')
     path=tmp_path/'targets.json';targets=json.loads(path.read_text());targets['builder']['owners']=[str(user['id'])];path.write_text(json.dumps(targets))
-    projects=code_runner.Projects(tmp_path/'code')
-    server=ThreadingHTTPServer(('127.0.0.1',8033),code_runner.Handler);server.projects,server.token=projects,token()
-    thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
     def wait(base,job):
         deadline=time.monotonic()+15
         while time.monotonic()<deadline:
@@ -23,7 +17,7 @@ def test_parallel_copies_have_independent_processes_branches_and_conflict_safe_m
             if value['exit_code'] is not None:return value
             time.sleep(.03)
         raise AssertionError('Synthetic command did not complete')
-    try:
+    with runtime(tmp_path/'code') as projects:
         entry=client.post('/api/code-library',json={'kind':'code','title':'Parallel source'}).json()
         base='/api/code-library/'+entry['id']+'/runtime'
         assert client.post(base+'/create',json={'entry_revision':1}).status_code==200
@@ -57,6 +51,3 @@ def test_parallel_copies_have_independent_processes_branches_and_conflict_safe_m
         assert not conflict['merged'] and 'shared.txt' in conflict['conflicts']
         assert client.get(base+'/file?path=shared.txt').content==b'local correction'
         assert (projects.project(str(user['id']),child['id']).working/'.git/HEAD').read_text().strip()=='ref: refs/heads/lumen/parallel'
-    finally:
-        for box in list(projects.boxes.values()):box['service'].terminate()
-        server.shutdown();server.server_close();thread.join(timeout=5)
