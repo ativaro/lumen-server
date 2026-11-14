@@ -296,7 +296,10 @@ impl Tools {
         (self.check)().await.map_err(|_failure| {
             #[cfg(debug_assertions)]
             if std::env::var_os("LUMEN_TEST_TRACE").is_some() {
-                eprintln!("run check: {_failure:?}\n{}", std::backtrace::Backtrace::force_capture());
+                eprintln!(
+                    "run check: {_failure:?}\n{}",
+                    std::backtrace::Backtrace::force_capture()
+                );
             }
             ENDED
         })?;

@@ -258,8 +258,11 @@ pub(crate) async fn project_sources(
         let key = format!(
             "{}:{}:{}",
             routine.map(|r| r["id"].to_string()).unwrap_or_default(),
-            routine.map(|r| r["revision"].to_string()).unwrap_or_default(),
-            task.map(|t| t["watch_snapshot"].to_string()).unwrap_or_default()
+            routine
+                .map(|r| r["revision"].to_string())
+                .unwrap_or_default(),
+            task.map(|t| t["watch_snapshot"].to_string())
+                .unwrap_or_default()
         );
         let is_valid = if let Some(previous) = valid.get(&key) {
             *previous

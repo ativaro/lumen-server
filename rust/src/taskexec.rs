@@ -1369,7 +1369,10 @@ pub async fn dispatch_seam() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(debug_assertions)]
 async fn seam(db: &Database, request: &Value) -> Result<Value, ApiError> {
-    const BAD: ApiError = ApiError(StatusCode::UNPROCESSABLE_ENTITY, "Ungültige Werkzeugparameter.");
+    const BAD: ApiError = ApiError(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "Ungültige Werkzeugparameter.",
+    );
     let id: Uuid = uuid(&request["task"])?;
     let row = stored(db, id).await?.ok_or(BAD)?;
     // A test names the generation its run started under; a re-leased task is no longer that run.
@@ -1395,7 +1398,11 @@ async fn seam(db: &Database, request: &Value) -> Result<Value, ApiError> {
         project_run: row["project_run"] == true,
     });
     let remote = if request["remote"] == true {
-        let run = crate::tool_remote::Run { task: id, actor, generation };
+        let run = crate::tool_remote::Run {
+            task: id,
+            actor,
+            generation,
+        };
         crate::tool_remote::configuration(db, run).await?.refs
     } else {
         vec![]
@@ -1412,7 +1419,11 @@ async fn seam(db: &Database, request: &Value) -> Result<Value, ApiError> {
             let name = request["name"].as_str().ok_or(BAD)?;
             let result = tools.execute(name, &request["arguments"], call).await?;
             // The model reads a refused call as its result; the seam answers with its status as well.
-            match crate::tool_dispatch::TOLD.lock().ok().and_then(|mut told| told.take()) {
+            match crate::tool_dispatch::TOLD
+                .lock()
+                .ok()
+                .and_then(|mut told| told.take())
+            {
                 Some(status) => Ok(json!({"refused": status, "result": result})),
                 None => Ok(result),
             }

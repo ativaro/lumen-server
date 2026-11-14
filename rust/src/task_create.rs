@@ -1293,8 +1293,15 @@ async fn admit(
     let mut tx = request_admission(db, headers, paired, media).await?;
     // A device's deadline check reads the household entries, so it needs that grant too.
     if intent.kind == "household_check"
-        && matches!(tx.session.device, Device::Paired(_) | Device::Desktop { .. })
-        && !tx.session.capabilities.iter().any(|area| area == "household")
+        && matches!(
+            tx.session.device,
+            Device::Paired(_) | Device::Desktop { .. }
+        )
+        && !tx
+            .session
+            .capabilities
+            .iter()
+            .any(|area| area == "household")
     {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
