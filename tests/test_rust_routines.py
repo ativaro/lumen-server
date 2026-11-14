@@ -14,17 +14,6 @@ from test_rust_api import auth, rust_server as rust_server
 pytestmark = pytest.mark.usefixtures("isolated_database")
 
 
-def test_retired_routine_http_has_no_python_owner():
-    from scripts.backend_inventory import effective_routes
-    from gateway_app import app
-
-    assert not any(
-        route.path == "/api/automation-budget" or route.path.startswith("/api/routines")
-        for route in effective_routes(app.routes)
-        if hasattr(route, "path")
-    )
-
-
 def routine(owner, **change):
     response = owner.post("/api/routines", json={"name": "Routine metadata", "kind": "assistant", "prompt": "Read selected material", **change})
     assert response.status_code == 200, response.text

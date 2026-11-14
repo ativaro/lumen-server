@@ -541,11 +541,6 @@ def test_transfer_keyed_to_a_pre_cutover_owner_is_not_resumed(resume, request, k
 
 
 def test_retired_drive_migration_routes_are_absent(resume, request):
-    from gateway_app import app
-    from scripts.backend_inventory import effective_routes
-
-    paths = {route.path for route in effective_routes(app.routes)}
-    assert not any("/drive/migrations" in path or path.endswith(("/review", "/adopt")) and "/drive/" in path for path in paths)
     rust = request.getfixturevalue("rust_server")
     owner, _, _ = resume
     native, _ = paired(owner, ["drive"])

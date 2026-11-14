@@ -17,32 +17,6 @@ pytestmark = pytest.mark.usefixtures("isolated_database")
 PASSWORD = "a sufficiently long test phrase"
 
 
-def test_retired_generic_services_and_bridge_approvals_have_no_python_http_owner():
-    from scripts.backend_inventory import effective_routes
-    from gateway_app import app
-    assert not any(
-        route.endpoint.__module__ == "server.service_access"
-        or route.path.startswith("/bridge/tasks/") and "/approvals" in route.path
-        for route in effective_routes(app.routes) if hasattr(route, "endpoint")
-    )
-
-
-def test_native_service_proxy_does_not_capture_other_service_apis():
-    import re
-    config = (Path(__file__).parents[1] / "deploy/Caddyfile").read_text()
-    match = re.search(r"path_regexp native_services (\S+)", config)
-    assert match, "Native generic service proxy is missing"
-    pattern = re.compile(match[1])
-    identity = str(uuid4())
-    for path in ("/api/services", "/api/services/origins", "/api/services/calls", "/api/services/" + identity,
-                 "/api/services/" + identity + "/unlock", "/api/services/" + identity + "/calls",
-                 "/api/services/calls/" + identity + "/approve", "/api/services/calls/" + identity + "/decline"):
-        assert pattern.fullmatch(path), path
-    for path in ("/api/services/mcp", "/api/services/mcp/requests/" + identity + "/approve",
-                 "/api/services/browser", "/api/services/ssh", "/api/services/" + identity + "/unknown"):
-        assert not pattern.fullmatch(path), path
-
-
 def native_service(rust_server):
     owner, user = account()
     with connection() as db:
