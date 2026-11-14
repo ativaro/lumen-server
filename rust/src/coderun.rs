@@ -4,6 +4,7 @@ pub(crate) mod evidence;
 pub(crate) mod git;
 pub(crate) mod repository;
 pub(crate) mod transfer;
+pub(crate) mod workload;
 
 /// What a project operation can end with; the HTTP boundary turns it into a status and a German text.
 #[derive(Debug)]
