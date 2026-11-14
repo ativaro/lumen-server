@@ -937,7 +937,9 @@ mod tests {
         let (_root, registry, target) = managed();
         for (name, changed) in [
             ("hostname", json!("https://host")),
+            ("hostname", json!("host\nProxyCommand evil")),
             ("user", json!("Root")),
+            ("user", json!("root\nHost *")),
             ("port", json!(0)),
             ("port", json!(true)),
             ("root", json!("relative")),

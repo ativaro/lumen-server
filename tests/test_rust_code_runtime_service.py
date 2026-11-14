@@ -5,6 +5,7 @@ import json
 import os
 import socket
 import subprocess
+import sys
 import tarfile
 import time
 from uuid import uuid4
@@ -583,6 +584,22 @@ def test_managed_target_is_checked_released_used_and_removed(ssh_target, monkeyp
         # Released for its owner only.
         assert client.post(foreign + "/execution", json={"target": row["id"]}).status_code == 403
         assert client.post(base + "/execution", json={"target": row["id"]}).json()["available"] is True
+        # While a job runs, its SSH process reads the key from a RAM file of the runtime; a project's own
+        # sandbox (the engine launcher) cannot open it.
+        slow = client.post(base + "/jobs", json={"command": "printf go; sleep 30"}).json()["id"]
+        deadline = time.monotonic() + 15
+        while "go" not in client.get(f"{base}/jobs/{slow}").json()["output"]:
+            assert time.monotonic() < deadline
+            time.sleep(0.1)
+        lines = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout.splitlines()
+        config = next(line.split(" -F ")[1].split()[0] for line in lines if line.startswith("ssh ") and " -F /proc/" in line)
+        own = tmp_path / "sandboxed"
+        own.mkdir()
+        probe = (f"from server.sandbox import restrict\nimport sys\nrestrict({str(own)!r},sys.executable,0,network=False)\n"
+                 f"try:open({config!r}).read()\nexcept PermissionError:print('denied')\nelse:raise AssertionError('key readable')\n")
+        sandboxed = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, close_fds=True)
+        assert sandboxed.stdout.strip() == "denied", sandboxed.stderr
+        assert client.delete(f"{base}/jobs/{slow}").json()["exit_code"] is not None
         command = 'test -z "$LUMEN_CODE_RUNTIME_TOKEN" && printf safe > result.txt && printf complete'
         started = client.post(base + "/jobs", json={"command": command}).json()["id"]
         value, output = finished(client, base, started)
