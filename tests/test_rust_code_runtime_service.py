@@ -693,3 +693,60 @@ def test_identical_sources_and_dependencies_are_not_transferred_twice(ssh_runtim
     (working / "new.bin").write_bytes(b"\0changed binary")
     third = run('test ! -f remove.txt; grep -q "2" package-lock.json; test -s new.bin; test -s node_modules/test/data')
     assert third["uploaded_bytes"] < 30000 and third["input"] != second["input"]
+
+
+def test_stdio_programs_are_opt_in_reach_a_real_mcp_server_and_close_when_withdrawn(ssh_target, monkeypatch, tmp_path):
+    """The Rust MCP client over SSH to a real MCP server built with the official SDK."""
+    from code_runtime_native import runtime as native
+    monkeypatch.setenv("LUMEN_CODE_RUNTIME_TOKEN", TOKEN)
+    program = tmp_path / "mcp_server.py"
+    program.write_text("""import anyio
+from mcp import types
+from mcp.server.lowlevel import Server
+from mcp.server.stdio import stdio_server
+async def tools(ctx, params):
+    return types.ListToolsResult(tools=[types.Tool(name='echo',inputSchema={'type':'object'})])
+async def call(ctx, params):
+    return types.CallToolResult(content=[types.TextContent(type='text',text=params.arguments['text'])])
+async def main():
+    s=Server('synthetic',on_list_tools=tools,on_call_tool=call)
+    async with stdio_server() as (r,w):await s.run(r,w,s.create_initialization_options())
+anyio.run(main)
+""")
+    config = tmp_path / "targets.json"
+    targets = json.loads(config.read_text())
+    targets["builder"]["mcp"] = {"echo": dict(title="Synthetic echo", command=[sys.executable, str(program)])}
+    config.write_text(json.dumps(targets))
+    base = f"/projects/{ssh_target.root.parent.name}/{uuid4()}"
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    with native(tmp_path, port=port, engine=False) as service:
+        client = service.client
+        assert client.post(base + "/create").status_code == 200
+        assert client.post(base + "/execution", json={"target": "builder"}).json()["available"] is True
+        # Programs on the target serve a conversation that builds; a planning one never reaches them.
+        assert client.post(base + "/open", json={"configuration": {}, "mode": "build"}).status_code == 200
+        listed = client.get(base + "/stdio").json()
+        assert listed["names"] == []
+        binding = str(uuid4())
+        refused = client.post(f"{base}/stdio/{binding}/echo", json={"fingerprint": listed["fingerprint"], "method": "tools/list", "params": {}})
+        assert (refused.status_code, refused.json()) == (500, {"detail": "Der Projektvorgang wurde nicht abgeschlossen."})
+        # Selecting the program is the opt-in; only then does the runtime reach it.
+        assert client.post(base + "/execution", json={"target": "builder", "mcp": ["echo"]}).status_code == 200
+        selected = client.get(base + "/stdio").json()
+        assert selected["names"] == ["echo"]
+        call = lambda method, params: client.post(f"{base}/stdio/{binding}/echo", json={  # noqa: E731
+            "fingerprint": selected["fingerprint"], "method": method, "params": params})
+        tools = call("tools/list", {})
+        assert tools.status_code == 200, tools.text
+        assert tools.json()["tools"][0]["name"] == "echo"
+        answer = call("tools/call", {"name": "echo", "arguments": {"text": "synthetic result"}}).json()
+        assert answer["content"][0]["text"] == "synthetic result"
+        assert client.post(f"{base}/stdio/{binding}/keepalive", json={"fingerprint": selected["fingerprint"]}).status_code == 200
+        # Withdrawing the selection closes the program; the old fingerprint opens nothing.
+        assert client.post(base + "/execution", json={"target": "builder", "mcp": []}).status_code == 200
+        assert call("tools/list", {}).status_code == 500
+        assert client.delete(f"{base}/stdio/{binding}").json() == {}
+    lines = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout
+    assert str(program) not in lines

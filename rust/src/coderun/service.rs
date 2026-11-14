@@ -260,7 +260,15 @@ pub(crate) async fn route(
     }
     let mut response = match handle(&app, &method, &uri, &headers, body).await {
         Ok(response) => response,
-        Err(failure) => refusal(&failure),
+        Err(failure) => {
+            // Internal reasons stay out of the reply but not out of the log; no bodies or headers are logged.
+            if let Failure::Value(detail) = &failure {
+                eprintln!("lumen-backend code-runtime: {method} {}: {detail}", uri.path());
+            } else if let Failure::Io(error) = &failure {
+                eprintln!("lumen-backend code-runtime: {method} {}: {error}", uri.path());
+            }
+            refusal(&failure)
+        }
     };
     response
         .headers_mut()
