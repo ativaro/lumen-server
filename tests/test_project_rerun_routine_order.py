@@ -10,7 +10,7 @@ from uuid import uuid4
 
 import pytest
 from server import project_automation, projects
-from server.db import connection
+from database import connection
 from native_worker import routine_tick as tick
 from native_worker import execute
 from test_auth import account

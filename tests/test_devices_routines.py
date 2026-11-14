@@ -3,7 +3,7 @@ from test_rust_api import rust_server as rust_server
 from datetime import datetime, timezone
 from fastapi.testclient import TestClient
 from gateway_app import app
-from server.db import connection
+from database import connection
 from server.routines import next_time
 from native_worker import routine_tick as tick
 from native_worker import execute

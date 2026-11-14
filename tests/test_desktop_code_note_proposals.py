@@ -4,7 +4,7 @@ from uuid import UUID
 
 import pytest
 
-from server.db import connection
+from database import connection
 from test_desktop_code_delegation import environment
 from test_desktop_code_tool_runs import note, run
 from test_desktop_code_tools import tool, submit_test

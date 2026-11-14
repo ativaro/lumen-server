@@ -12,7 +12,7 @@ from test_compose_pdf_jobs import ready as ready, environment as environment
 from test_compose_pdf_core import document
 from test_rust_api import rust_server as rust_server, auth
 from rust_tool_fixture import running,invoke
-from server.db import connection
+from database import connection
 from server.files import immutable_file
 from server.document_export import Export
 

@@ -6,7 +6,7 @@ import pytest
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 from server import project_chat
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_conversation_continuity import read, turn
 

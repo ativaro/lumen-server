@@ -58,7 +58,7 @@ run = None
 
 
 def _answer(stream, failures):
-    from server.db import connection
+    from database import connection
 
     def ask(message):
         stream.write(json.dumps(message) + "\n")
@@ -172,7 +172,7 @@ def execute(task_id, generation=1):
     step(f"execute:{task_id}:{generation}")
     if os.getenv("LUMEN_TEST_TRACE"):
         # Opt-in diagnosis: how the run settled the task.
-        from server.db import connection
+        from database import connection
         with connection() as db:
             row = db.execute("SELECT kind,state,error,left(result,160) AS result FROM tasks WHERE id=%s", (task_id,)).fetchone()
         print("TASKTRACE", task_id, row)
@@ -181,7 +181,7 @@ def execute(task_id, generation=1):
 def running_task(user, device=None, **fields):
     """A stored running server task of this account, optionally bound to one of its devices."""
     from uuid import uuid4
-    from server.db import connection
+    from database import connection
 
     identity = uuid4()
     values = dict(id=identity, actor_id=user["id"], data_owner=user["data_owner"], title="Synthetic task",

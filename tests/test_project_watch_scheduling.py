@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 import native_worker as task_execution
 
 import native_worker
-from server.db import connection
+from database import connection
 from native_worker import routine_tick as tick
 from test_project_watch_calendar import fixture
 

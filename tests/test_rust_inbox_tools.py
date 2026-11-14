@@ -9,7 +9,7 @@ from fastapi import HTTPException
 from server import assistant_tools, mcp, rust_tools
 
 import native_worker as task_execution
-from server.db import connection
+from database import connection
 from server.devices import token_user
 from test_auth import account
 from test_inbox import setup

@@ -4,7 +4,7 @@ from photo_fixtures import analysis_runtime
 import pytest
 from photo_fixtures import private_owner, running_photo
 from server import photo_jobs
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_photos import upload
 

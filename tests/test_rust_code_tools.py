@@ -5,7 +5,7 @@ import pytest
 from fastapi import HTTPException
 
 from native_worker import tool
-from server.db import connection
+from database import connection
 from test_browsers import fake_runtime as fake_runtime
 
 

@@ -12,7 +12,7 @@ from psycopg.types.json import Jsonb
 from test_auth import account
 from test_code_library import make
 from test_code_management import payload
-from server.db import connection
+from database import connection
 import native_worker
 
 pytestmark=pytest.mark.usefixtures('isolated_database')

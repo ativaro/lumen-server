@@ -3,7 +3,7 @@
 from uuid import uuid4
 
 from server import compose_pdf_process
-from server.db import connection
+from database import connection
 from server.files import immutable_file
 from test_auth import account
 from test_compose_pdf_jobs import ready as ready_fixture

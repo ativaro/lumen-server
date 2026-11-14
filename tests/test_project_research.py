@@ -3,7 +3,7 @@ import pytest
 from fastapi import HTTPException
 from server import assistant_tools as tools, project_chat
 import native_worker as task_execution
-from server.db import connection
+from database import connection
 from test_project_chat import setup,raw
 from test_auth import account
 

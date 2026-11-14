@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import pytest
 
-from server.db import connection
+from database import connection
 from test_desktop_project_chat import environment
 from test_project_chat import setup, start, raw
 from test_project_chat_file_updates import add_file, finish, updates

@@ -3,7 +3,7 @@
 Run with pytest tests/photo_raw_qualification.py after fetching the manifest's
 files to LUMEN_PHOTO_RAW_FIXTURES (or ../raw-fixtures). No private photos used.
 """
-from server.data_ownership import DataOwner
+from database import DataOwner
 import hashlib
 import json
 import os
@@ -42,7 +42,7 @@ def test_actual_camera_raw_preserves_original_and_builds_preview(tmp_path, entry
 def test_all_format_families_through_folder_import(monkeypatch, tmp_path):
     from test_auth import account
     from test_photos import configure
-    from server.db import connection
+    from database import connection
     from native_worker import execute
     from uuid import uuid4
     inputs = tmp_path/'inputs';inputs.mkdir()

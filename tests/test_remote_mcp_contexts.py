@@ -9,10 +9,10 @@ import pytest
 from fastapi import HTTPException
 
 from server import remote_mcp, native_tools
-from server.db import connection
+from database import connection
 from server.code_native_turns import CodeTask
 from server.jobs import submit
-from server.data_ownership import DataOwner
+from database import DataOwner
 from test_remote_mcp import isolated as isolated, setup, save, HEADER, URL
 from test_native_tools import running
 

@@ -6,9 +6,9 @@ import secrets
 import uuid
 
 from argon2 import PasswordHasher
-from server.data_ownership import DataOwner
-from server.db import connection
-from server.identity import digest
+from database import DataOwner
+from database import connection
+from database import digest
 
 
 def create_user(email, name, password, *, admin=False, db=None):

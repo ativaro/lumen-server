@@ -12,8 +12,8 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 from fastapi.testclient import TestClient
 from gateway_app import app
-from server.db import connection
-from server.identity import digest
+from database import connection
+from database import digest
 from native_worker import vault_cleanup as cleanup
 from test_auth import account
 

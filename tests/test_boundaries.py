@@ -1,6 +1,6 @@
 from test_auth import account
 from test_account_sync import share
-from server.db import connection
+from database import connection
 from server import jobs
 from uuid import uuid4
 from fastapi import HTTPException

@@ -1,8 +1,8 @@
 from uuid import UUID, uuid4
 from fastapi.testclient import TestClient
 from gateway_app import app
-from server.db import connection
-from server.data_ownership import DataOwner
+from database import connection
+from database import DataOwner
 from test_auth import account
 
 

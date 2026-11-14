@@ -12,8 +12,8 @@ from test_rust_mobile_push import (
     TOKEN,
     PATH as PUSH,
 )
-from server.db import connection
-from server.identity import digest
+from database import connection
+from database import digest
 
 
 def connect(owner, target=None):

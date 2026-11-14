@@ -1,10 +1,10 @@
-from server.data_ownership import DataOwner
+from database import DataOwner
 from uuid import uuid4
 
 from test_auth import account
 from test_project_collections import create as collection
 from test_projects import create, save
-from server.db import connection
+from database import connection
 
 
 def test_plan_is_independent_of_storage_and_preserves_collection_metadata():

@@ -13,7 +13,7 @@ from psycopg import sql
 import pytest
 from fastapi import HTTPException
 from server import desktop_app_tasks as bound
-from server.db import connection
+from database import connection
 from server.devices import token_user
 from test_desktop_app_tasks import environment
 from test_desktop_app_scopes import app_client
@@ -317,7 +317,7 @@ def test_real_reverse_order_writer_preheld_authority_causes_busy_then_preserves_
 @pytest.mark.parametrize('operation', ['check', 'read'])
 def test_duplicate_csrf_identity_rows_are_all_prelocked(readers, channel, operation):
     from accounts import new_session
-    from server.identity import digest
+    from database import digest
     _, task, actors = readers
     actor = actors[channel]
     # CSRF is NOT UNIQUE. A legal duplicate identity is a DB edge fixture, not a QR claim.

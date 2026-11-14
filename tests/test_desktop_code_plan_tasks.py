@@ -5,7 +5,7 @@ import pytest
 from fastapi import HTTPException
 from psycopg.errors import InsufficientPrivilege
 
-from server.db import connection
+from database import connection
 from server.code_app_access import request,bind_plan
 from server.desktop_app_tasks import lock,Denied
 from server.jobs import submit,TaskRequest

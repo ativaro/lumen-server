@@ -1,5 +1,5 @@
 """Actual TLS header pages, stable references and current account authority."""
-from server.db import connection
+from database import connection
 from test_rust_mail_folders import imap_server as imap_server, mailbox
 from test_rust_api import rust_server as rust_server, auth
 import pytest

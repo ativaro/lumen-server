@@ -1,7 +1,7 @@
 import json
 from uuid import uuid4
 from test_auth import account
-from server.db import connection
+from database import connection
 import native_worker
 from native_worker import learn
 from test_native_tools import rpc

@@ -3,7 +3,7 @@ from datetime import datetime,timedelta,timezone
 from uuid import UUID,uuid4
 import pytest
 from fastapi import HTTPException
-from server.db import connection
+from database import connection
 from server.code_blocks import parse
 from server import assistant_tools
 from test_auth import account

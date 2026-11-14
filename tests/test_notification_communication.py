@@ -3,7 +3,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 from gateway_app import app
-from server.db import connection
+from database import connection
 from server import notifications
 from test_auth import account
 from rust_tool_fixture import native_routines as native_routines, drive_tools as drive_tools, receipt

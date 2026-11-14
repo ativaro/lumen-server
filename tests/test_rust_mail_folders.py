@@ -16,7 +16,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID, ExtendedKeyUsageOID
 
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_inbox import setup, SECRET
 from test_rust_api import rust_server as rust_server, auth

@@ -1,5 +1,5 @@
 """Native metadata needed by the project picker, without fetching mail or credentials."""
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_inbox import setup, SECRET
 from test_rust_api import rust_server as rust_server, auth

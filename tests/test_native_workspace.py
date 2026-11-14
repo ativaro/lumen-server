@@ -4,7 +4,7 @@ from uuid import uuid4
 from test_auth import account
 from test_project_sync import paired
 from test_projects import collection, create, save
-from server.db import connection
+from database import connection
 
 
 def test_native_projects_reuse_runs_schedules_and_scopes(isolated_database):

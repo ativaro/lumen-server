@@ -1,7 +1,7 @@
 """Drive discovery can lead to bounded document reads without attachment UI workarounds."""
 
 from rust_tool_fixture import document_invoke, persist_document_task, document_barrier as document_barrier
-from server.data_ownership import DataOwner
+from database import DataOwner
 
 import json
 from io import BytesIO
@@ -13,7 +13,7 @@ from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from server import assistant_tools as tools
-from server.db import connection
+from database import connection
 from server.engine import cipher
 from server.files import immutable_file
 from test_auth import account

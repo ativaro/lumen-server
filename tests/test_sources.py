@@ -1,7 +1,7 @@
 import pytest
 import json
 from test_auth import account
-from server.db import connection
+from database import connection
 
 
 def test_mount_provenance_read_only_and_path_boundaries(monkeypatch, tmp_path):

@@ -4,7 +4,7 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi import HTTPException
 
-from server.db import connection
+from database import connection
 from server.files import _artifact_binding
 from test_auth import account
 

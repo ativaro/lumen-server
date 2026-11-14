@@ -6,7 +6,7 @@ from rust_tool_fixture import drive_tools as drive_tools
 from fastapi import HTTPException
 from server import code_app_access
 import native_worker as task_execution
-from server.db import connection
+from database import connection
 from code_fixtures import case, grant_native
 from code_fixtures import credential
 

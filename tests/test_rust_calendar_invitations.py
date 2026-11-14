@@ -157,7 +157,7 @@ def test_native_import_preview_changes_cancel_and_original_guard(rust_server):
     assert first.status_code == 200, first.text
     assert first.json()["revision"] == 1
     assert rust_server.post(path, headers=headers, json={"id": identity, "ics": raw}).json() == first.json()
-    from server.db import connection
+    from database import connection
 
     with connection() as db:
         db.execute(

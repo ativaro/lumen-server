@@ -3,7 +3,7 @@
 import pytest
 from fastapi import HTTPException
 from server import mail_transport
-from server.db import connection
+from database import connection
 from test_inbox import setup
 from test_auth import account
 

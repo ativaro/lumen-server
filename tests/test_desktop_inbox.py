@@ -6,7 +6,7 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 from server import mail_transport
 from gateway_app import app
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_desktop_app_scopes import app_ticket
 from test_desktop_app_session import web, EXCHANGE

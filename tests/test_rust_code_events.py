@@ -3,7 +3,7 @@ import json
 from datetime import datetime,timedelta,timezone
 from uuid import uuid4
 import pytest
-from server.db import connection
+from database import connection
 from server import service_access
 from test_auth import account
 from test_rust_api import rust_server as rust_server, auth

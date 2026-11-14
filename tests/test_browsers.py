@@ -12,7 +12,7 @@ from fastapi import HTTPException
 from test_auth import account
 from test_native_tools import running, rpc
 from server import native_tools
-from server.db import connection
+from database import connection
 
 
 class Runtime(ThreadingHTTPServer):

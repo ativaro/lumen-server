@@ -3,7 +3,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 import pytest
 from server import service_access as broker
-from server.db import connection
+from database import connection
 from test_auth import account
 
 SECRET = "synthetic-service-secret-321"

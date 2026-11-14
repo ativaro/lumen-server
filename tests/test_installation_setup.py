@@ -3,7 +3,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 from gateway_app import app
-from server.db import connection, migrate
+from database import connection, migrate
 from test_auth import account
 
 pytestmark = pytest.mark.usefixtures("isolated_database")

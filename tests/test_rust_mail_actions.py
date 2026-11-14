@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 import base64
 import pytest
-from server.db import connection
+from database import connection
 from test_rust_api import rust_server as rust_server,auth
 from test_rust_mail_folders import imap_server as imap_server,mailbox
 from test_rust_mail_body import mixed

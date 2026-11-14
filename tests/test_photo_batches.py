@@ -10,7 +10,7 @@ from starlette.requests import Request
 
 from server import photo_batches
 from server.auth import current_user
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_photo_cache import prepared
 

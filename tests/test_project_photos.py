@@ -1,7 +1,7 @@
 import hashlib
 from uuid import uuid4
 
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_photos import upload
 from test_projects import collection, create, save

@@ -114,7 +114,7 @@ def test_worker_reads_real_note_then_creates_reviewable_memory(monkeypatch, tmp_
 def test_revoked_device_right_and_note_consent_stop_tools(monkeypatch, tmp_path):
     import json
     import native_worker as task_execution
-    from server.db import connection
+    from database import connection
 
     monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")  # Exercise the structured decision route.
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
@@ -189,7 +189,7 @@ def test_drafts_are_paused_and_private_tools_do_not_enter_shared_projects():
 def test_duplicate_mutation_and_uncertain_receipt_are_not_replayed(monkeypatch, tmp_path):
     import json
     import native_worker as task_execution
-    from server.db import connection
+    from database import connection
 
     monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")  # Exercise the structured decision route.
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
@@ -268,7 +268,7 @@ def test_desktop_mcp_and_server_tools_read_same_note_and_project():
 def test_followup_rechecks_tool_sources_before_model(monkeypatch, tmp_path):
     import json
     import native_worker as task_execution
-    from server.db import connection
+    from database import connection
 
     monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")  # Exercise the structured decision route.
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
@@ -323,7 +323,7 @@ def test_empty_server_read_catalogue_uses_real_adapters(monkeypatch, fake_runtim
     preferences=client.get("/api/memory/preferences").json()
     client.put("/api/memory/preferences",json=dict(preferences,enabled=True)).raise_for_status()
     queued = client.post('/api/tasks', json=dict(prompt='Read-only adapter fixture', idempotency_key=str(uuid4()))).json()
-    from server.db import connection
+    from database import connection
     with connection() as db:
         task = db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '60 seconds' WHERE id=%s RETURNING *",
                           (queued['id'],)).fetchone()

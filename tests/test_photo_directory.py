@@ -2,7 +2,7 @@ from photo_fixtures import private_owner
 from photo_fixtures import shared_library,project_folder,project_album
 from test_auth import account
 from test_photos import png, start
-from server.db import connection
+from database import connection
 from native_worker import execute
 def folder(client, data_owner, name, parent=None):
     if data_owner.project_id is not None and parent is None:return project_folder(client,data_owner,name)

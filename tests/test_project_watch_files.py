@@ -78,7 +78,7 @@ def test_partial_file_cannot_publish_a_full_comparison(isolated_database, monkey
 
 
 def test_selecting_later_version_keeps_family_identity(isolated_database, monkeypatch, tmp_path):
-    from server.db import connection
+    from database import connection
     monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
     client,user,project,root,note,routine=setup_watch()
     first=upload(client,b'First version.\n')

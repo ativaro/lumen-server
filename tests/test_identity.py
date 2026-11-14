@@ -1,7 +1,7 @@
 import uuid
-from server.db import connection, migrate
+from database import connection, migrate
 from accounts import create_user
-from server.data_ownership import DataOwner
+from database import DataOwner
 
 
 def test_personal_data_owners_are_users_and_remain_isolated():

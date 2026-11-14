@@ -10,8 +10,8 @@ import sys
 import pytest
 from fastapi import HTTPException
 from server import files, storage
-from server.db import connection
-from server.data_ownership import DataOwner, register_owner
+from database import connection
+from database import DataOwner, register_owner
 from test_auth import account
 from uuid import uuid4, uuid5, NAMESPACE_URL
 from types import SimpleNamespace
@@ -467,8 +467,8 @@ def test_result_sigkill_leaves_collectable_journal(result_env, encrypted, point)
     task = {key: str(value) if key != "generation" else value for key, value in env.task.items()}
     script = """import json,os,signal,sys
 from server import files,storage
-from server.db import connection
-from server.data_ownership import parse_owner
+from database import connection
+from database import parse_owner
 task=json.loads(sys.argv[1]);task['data_owner']=parse_owner(task['data_owner']);point=sys.argv[2]
 original=storage.RawObjects.put if point=='reserved' else storage.Objects.put
 def stop(*args,**kwargs):

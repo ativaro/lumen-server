@@ -1,12 +1,12 @@
 from rust_tool_fixture import native_routines as native_routines, drive_tools as drive_tools, finish_routine_jobs
 from test_rust_api import rust_server as rust_server
-from server.data_ownership import DataOwner
+from database import DataOwner
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import pytest
 from test_auth import account
 from test_projects import create, save, collection
-from server.db import connection
+from database import connection
 from native_worker import routine_tick as tick
 from native_worker import execute
 def setup(client, space):

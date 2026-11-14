@@ -2,7 +2,7 @@ from rust_tool_fixture import native_routines as native_routines, drive_tools as
 import json
 from uuid import uuid4
 
-from server.db import connection
+from database import connection
 from server.project_watch_external import InboxTask, identity
 from native_worker import execute
 from test_auth import account

@@ -9,8 +9,8 @@ import pytest
 
 from server.code_block_v3 import validate
 from code_clock import tick
-from server.db import connection
-from server.data_ownership import DataOwner
+from database import connection
+from database import DataOwner
 from test_auth import account
 from test_code_block_v3 import node, plan
 from test_code_runtime_v3 import entry

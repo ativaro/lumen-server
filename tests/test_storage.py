@@ -8,7 +8,7 @@ import os
 from uuid import uuid4
 import pytest
 from fastapi import HTTPException
-from server.db import connection
+from database import connection
 from server.storage import Objects, target
 from server.files import immutable_file, result_artifact, open_content
 from test_auth import account

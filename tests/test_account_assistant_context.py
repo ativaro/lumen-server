@@ -4,8 +4,8 @@ from rust_tool_fixture import document_invoke, drive_tools as drive_tools
 import pytest
 from fastapi import HTTPException
 from test_auth import account
-from server.db import connection
-from server.data_ownership import DataOwner
+from database import connection
+from database import DataOwner
 from server import assistant_tools, context, memory_retrieval
 
 pytestmark = pytest.mark.usefixtures("isolated_database")

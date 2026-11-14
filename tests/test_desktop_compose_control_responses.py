@@ -7,7 +7,7 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 from server import jobs, task_control
-from server.db import connection
+from database import connection
 from server.devices import token_user
 from test_desktop_app_tasks import environment as environment, queued
 from test_desktop_compose_pause import principal, revoke, wait_blocked

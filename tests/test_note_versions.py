@@ -1,5 +1,5 @@
 from test_auth import account
-from server.db import connection
+from database import connection
 
 
 def test_note_versions_restore_and_trash_preserve_content_and_consent(isolated_database):

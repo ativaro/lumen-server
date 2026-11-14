@@ -10,7 +10,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from server.db import connection, migrate
+from database import connection, migrate
 from test_auth import account
 from test_desktop_app_session import connect
 from test_mobile_scopes import paired_mobile
@@ -199,7 +199,7 @@ def test_drive_browse_http_parity(rust_server):
 
 
 def test_browse_mobile_grants_and_desktop_app_denial(rust_server):
-    from server.data_ownership import DataOwner
+    from database import DataOwner
     from test_photos import upload
     owner, user, mobile, identity = paired_mobile()
     photo = upload(owner, DataOwner(user['id']))
@@ -331,7 +331,7 @@ def test_drive_inventory_and_native_search_parity(rust_server,tmp_path):
 
 
 def test_folders_destinations_files_and_usage_parity(rust_server):
-    from server.data_ownership import DataOwner
+    from database import DataOwner
     from test_project_sync import paired
     owner, user = account()
     reader, other = account()
@@ -378,7 +378,7 @@ def test_folders_destinations_files_and_usage_parity(rust_server):
 
 
 def test_mobile_list_photo_visibility(rust_server):
-    from server.data_ownership import DataOwner
+    from database import DataOwner
     from test_photos import upload
     owner,user,mobile,identity=paired_mobile()
     photo=upload(owner,DataOwner(user['id']))

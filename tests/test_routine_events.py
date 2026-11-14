@@ -2,7 +2,7 @@ from rust_tool_fixture import native_routines as native_routines, drive_tools as
 from test_rust_api import rust_server as rust_server
 from datetime import datetime, timezone
 from test_auth import account
-from server.db import connection
+from database import connection
 from native_worker import routine_tick as tick
 from native_worker import execute
 def test_event_burst_coalesces_and_own_results_do_not_loop(isolated_database, monkeypatch, tmp_path):

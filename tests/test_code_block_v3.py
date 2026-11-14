@@ -53,7 +53,7 @@ class Drafts(unittest.TestCase):
 
     def test_shared_context_model_validates_present_references_without_reads(self):
         from server.context import ContextRef
-        from server import db
+        import database as db
         for kind in ('file', 'note'):
             ref = dict(id=str(uuid4()), kind=kind, revision=2, mode='reference')
             value = plan({'kind': 'file', 'ref': ref}, node('read_file', ref))

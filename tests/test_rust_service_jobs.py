@@ -5,7 +5,7 @@ from uuid import uuid4
 import pytest
 from psycopg.types.json import Jsonb
 
-from server.db import connection
+from database import connection
 from server.service_access import service_cipher
 from test_rust_api import rust_server as rust_server
 from test_rust_mcp_watch import peer as peer

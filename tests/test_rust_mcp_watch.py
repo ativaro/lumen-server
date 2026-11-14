@@ -20,7 +20,7 @@ from cryptography.x509.oid import NameOID, ExtendedKeyUsageOID
 
 from test_auth import account
 from server import service_access
-from server.db import connection
+from database import connection
 from test_project_collections import create
 from test_rust_api import rust_server as rust_server, auth
 from test_inbox_tasks import inbox_target as inbox_target

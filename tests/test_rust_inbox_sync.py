@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 import sys
 import pytest
 
-from server.db import connection
+from database import connection
 import native_worker
 from test_rust_mail_folders import imap_server as imap_server, mailbox
 from test_rust_mail_messages import messages

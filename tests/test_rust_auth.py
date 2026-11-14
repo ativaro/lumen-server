@@ -5,9 +5,9 @@ import uuid
 import httpx
 from argon2 import PasswordHasher
 
-from server.db import connection, migrate
+from database import connection, migrate
 from accounts import create_user, new_session
-from server.identity import digest
+from database import digest
 from test_rust_api import rust_server as rust_server
 
 ORIGIN = {"Origin": "http://testserver"}

@@ -16,7 +16,7 @@ import pytest
 import httpx
 from server import engine
 import native_worker as task_execution
-from server.db import connection
+from database import connection
 from native_worker import routine_tick as tick
 from test_auth import account
 

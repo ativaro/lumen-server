@@ -3,7 +3,7 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 from server import assistant_tools as tools, mcp
-from server.db import connection
+from database import connection
 from test_assistant_tools import task_for
 from test_auth import account
 from test_inbox import SECRET

@@ -3,7 +3,7 @@ from uuid import UUID, uuid5
 
 import pytest
 
-from server.db import connection
+from database import connection
 from native_worker import execute
 from test_auth import account
 from test_project_watch import setup_watch, due, output, controlled_watch_model

@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import native_worker
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_rust_mobile_push import run_native
 

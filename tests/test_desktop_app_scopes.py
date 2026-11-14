@@ -6,7 +6,7 @@ from uuid import uuid4
 
 import pytest
 from psycopg.errors import InsufficientPrivilege
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_desktop_app_session import paired, web, ISSUE, EXCHANGE
 

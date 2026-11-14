@@ -3,7 +3,7 @@ import ast
 from pathlib import Path
 import unittest
 from uuid import uuid4
-from server.data_ownership import DataOwner
+from database import DataOwner
 
 
 class HTTPError(Exception):

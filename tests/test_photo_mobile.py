@@ -72,7 +72,7 @@ def test_native_photo_jobs_reject_remote_targets_mixed_context_and_nonphoto_sour
 
 def test_native_mobile_ocr_note_needs_photos_notes_and_tasks(monkeypatch, tmp_path):
     from uuid import uuid5
-    from server.db import connection
+    from database import connection
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user, mobile, device = paired_mobile()
     source = upload(owner, private_owner(user))

@@ -9,8 +9,8 @@ import psycopg
 from psycopg.rows import dict_row
 import pytest
 
-from server.data_ownership import DataOwner, register_owner
-from server.db import migrate as run_migration
+from database import DataOwner, register_owner
+from database import migrate as run_migration
 from test_ownership_migrations import legacy_database, seed_legacy
 
 

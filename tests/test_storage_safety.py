@@ -42,7 +42,7 @@ def test_prefetched_headers_keep_encryption_and_are_consumed_once(monkeypatch, t
     from contextlib import contextmanager
     from fastapi import HTTPException
     from server import storage
-    from server.db import connection
+    from database import connection
     from test_file_binding_roundtrips import CountQueries
 
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
@@ -101,7 +101,7 @@ def test_object_encryption_roundtrip_seek_binding_and_tamper(monkeypatch):
 def test_storage_policy_reserve_encryption_and_serialization(monkeypatch, tmp_path, isolated_database):
     from fastapi import HTTPException
     from server import storage
-    from server.db import connection
+    from database import connection
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "local"))
     with connection() as db:
@@ -143,7 +143,7 @@ def test_storage_policy_reserve_encryption_and_serialization(monkeypatch, tmp_pa
 def test_writer_session_lock_releases_after_success_and_object_failure(monkeypatch, tmp_path, isolated_database):
     from fastapi import HTTPException
     from server import storage
-    from server.db import connection
+    from database import connection
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     store = storage.Objects(storage.target('local-data'))
     store.put('first', io.BytesIO(b'one'))
@@ -171,7 +171,7 @@ def test_vault_requires_storage_and_verified_legacy_migration(monkeypatch, tmp_p
     import hashlib
     import json
     from uuid import uuid4
-    from server.db import connection
+    from database import connection
     from test_auth import account
     from test_storage import native_restart
 
@@ -225,7 +225,7 @@ def test_vault_requires_storage_and_verified_legacy_migration(monkeypatch, tmp_p
 def test_existing_file_encryption_is_verified_before_replacing(monkeypatch, tmp_path, isolated_database):
     from uuid import uuid4
     import hashlib
-    from server.db import connection
+    from database import connection
     from server import storage
     from test_auth import account
 
@@ -267,7 +267,7 @@ def test_upload_slot_rejects_concurrency_and_low_temp(monkeypatch, isolated_data
     from types import SimpleNamespace
     from fastapi import HTTPException
     from server import storage
-    from server.db import connection
+    from database import connection
 
     with connection() as db:
         db.execute("SELECT pg_advisory_xact_lock(86249062)")
@@ -283,7 +283,7 @@ def test_upload_slot_rejects_concurrency_and_low_temp(monkeypatch, isolated_data
 def test_encryption_opt_in_preserves_old_objects_and_retry_encoding(monkeypatch, tmp_path, isolated_database):
     from test_auth import account
     from server import storage
-    from server.db import connection
+    from database import connection
 
     client, user = account()
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))

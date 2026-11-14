@@ -9,7 +9,7 @@ import psycopg
 import pytest
 from test_auth import account
 import native_worker as task_execution
-from server.db import connection
+from database import connection
 import native_worker
 from rust_tool_fixture import drive_tools as drive_tools
 

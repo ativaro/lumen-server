@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from argon2 import PasswordHasher, Type
 
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_rust_api import auth, rust_server as rust_server
 from test_service_access import setup_service, SECRET

@@ -114,7 +114,7 @@ def test_paired_context_needs_both_capabilities_and_fresh_grant():
 
 def test_automatic_edits_only_after_success_and_with_current_generation():
     from server.assistant_tools import invoke
-    from server.db import connection
+    from database import connection
     from server.proposals import finish
     from rust_tool_fixture import receipt
 

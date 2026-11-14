@@ -5,7 +5,7 @@ import struct
 import zlib
 from test_auth import account
 from test_photos import upload
-from server.db import connection
+from database import connection
 from native_worker import execute
 def annotated_image(number):
     image = Path("tests/fixtures/photo-ocr.png").read_bytes()

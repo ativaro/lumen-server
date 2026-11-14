@@ -4,7 +4,7 @@ from fastapi.testclient import TestClient
 from test_auth import account
 from gateway_app import app
 from native_worker import execute
-from server.db import connection
+from database import connection
 from test_account_sync import share
 import pytest
 

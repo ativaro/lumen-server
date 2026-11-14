@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from code_fixtures import credential
 from gateway_app import app
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_code_block_v3 import node, plan
 from test_code_runtime_v3 import entry, start, advance

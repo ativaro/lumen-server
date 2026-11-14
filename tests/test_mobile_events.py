@@ -2,8 +2,8 @@
 
 import pytest
 from test_mobile_scopes import paired_mobile
-from server.db import connection
-from server.data_ownership import DataOwner
+from database import connection
+from database import DataOwner
 
 pytestmark = pytest.mark.usefixtures('isolated_database')
 

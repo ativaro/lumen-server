@@ -3,7 +3,7 @@ import base64
 import pytest
 from fastapi.testclient import TestClient
 from gateway_app import app
-from server.db import connection
+from database import connection
 from server.storage import Objects, target
 from native_worker import collect_deleted
 from test_auth import account

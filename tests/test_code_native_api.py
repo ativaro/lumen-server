@@ -3,7 +3,7 @@ import hashlib
 import os
 from uuid import uuid4
 import pytest
-from server.db import connection
+from database import connection
 from test_auth import account
 from fastapi.testclient import TestClient
 from gateway_app import app

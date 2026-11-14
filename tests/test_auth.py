@@ -1,7 +1,7 @@
 import uuid
 from fastapi.testclient import TestClient
 from gateway_app import app
-from server.db import connection, migrate
+from database import connection, migrate
 from accounts import create_user, new_session
 
 
@@ -76,7 +76,7 @@ def test_totp_recovery_revokes_sessions_and_devices():
     payload["code"] = pyotp.TOTP(secret).now()
     assert guest.post("/api/auth/login", json=payload).status_code == 200
     assert guest.post("/api/auth/login", json=payload).status_code == 401
-    from server.identity import digest
+    from database import digest
 
     recovery = "A1B2C3D4E5F607182930ABCD"
     with connection() as db:

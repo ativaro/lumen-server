@@ -3,7 +3,7 @@ from uuid import uuid4
 
 import pytest
 
-from server.db import connection
+from database import connection
 from server import assistant_tools
 from test_project_chat import setup, raw
 from test_auth import account

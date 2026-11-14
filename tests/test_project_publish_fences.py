@@ -2,7 +2,7 @@
 from uuid import uuid4
 import pytest
 from fastapi import HTTPException
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_project_collections import create
 from test_projects import create as item

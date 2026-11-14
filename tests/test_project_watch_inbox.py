@@ -16,7 +16,7 @@ def test_desktop_source_picker_delegates_reads_with_current_device_rights(isolat
     import secrets
     from fastapi.testclient import TestClient
     from gateway_app import app
-    from server.db import connection
+    from database import connection
     from test_auth import account as new_account
     client,user,account=setup(monkeypatch,tmp_path)
     project=collection(client)['id']
@@ -140,7 +140,7 @@ def test_inbox_revoked_while_model_runs_cannot_publish(isolated_database,monkeyp
 def test_mail_calendar_followups_keep_one_task_and_clear_cancelled_finding(isolated_database,monkeypatch,tmp_path,imap_server,rust_server):
     from uuid import uuid4
     from test_calendar_sharing import event_body
-    from server.db import connection
+    from database import connection
     client,user,account,project,messages,calls,routine=fixture(monkeypatch,tmp_path,imap_server,rust_server)
     calendar=client.post('/api/calendar/local',json=dict(id=str(uuid4()),title='Gemeinsamer Vorgang')).json()
     url='/api/calendar/local/'+calendar['id']

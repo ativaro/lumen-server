@@ -2,7 +2,7 @@ from uuid import uuid4
 
 from test_auth import account
 from test_drive_sharing import create, grant
-from server.db import connection
+from database import connection
 
 
 def test_browse_is_bounded_sorted_searchable_and_permission_scoped(monkeypatch, tmp_path, isolated_database):

@@ -8,7 +8,7 @@ from photo_fixtures import private_owner, running_photo
 from test_auth import account
 from test_photos import upload
 from server import photo_jobs
-from server.db import connection
+from database import connection
 
 
 @pytest.mark.parametrize("state", ["generation", "lease"])

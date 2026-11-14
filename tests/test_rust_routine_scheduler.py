@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from server.db import connection
+from database import connection
 from server.rust_tools import _run
 from test_auth import account
 from test_rust_watch_jobs import probe as probe

@@ -2,7 +2,7 @@
 import pytest
 from uuid import uuid4
 
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_drive_sharing import grant
 from test_mobile_scopes import paired_mobile

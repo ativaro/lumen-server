@@ -1,6 +1,6 @@
 from uuid import uuid4
 from server import inbox_analysis, mail_transport
-from server.db import connection
+from database import connection
 from test_inbox import setup
 
 

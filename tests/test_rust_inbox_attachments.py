@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from PIL import Image
 import pytest
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_inbox import setup
 from test_inbox_tasks import inbox_target as inbox_target

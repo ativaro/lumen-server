@@ -5,8 +5,8 @@ import pytest
 from fastapi import HTTPException
 
 from server import service_access as broker
-from server.db import connection
-from server.data_ownership import DataOwner
+from database import connection
+from database import DataOwner
 from test_auth import account
 from test_native_tools import running
 

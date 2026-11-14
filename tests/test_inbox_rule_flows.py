@@ -1,6 +1,6 @@
 import json
 from uuid import UUID, uuid4
-from server.db import connection
+from database import connection
 from server import mail_transport
 from test_auth import account
 from test_inbox import setup

@@ -2,7 +2,7 @@ from test_inbox_tasks import inbox_target as inbox_target
 from uuid import uuid4
 import pytest
 from server import storage, mail_transport
-from server.db import connection
+from database import connection
 from test_inbox import setup
 import native_worker
 

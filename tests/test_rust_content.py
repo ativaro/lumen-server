@@ -9,7 +9,7 @@ from uuid import uuid4
 
 import pytest
 
-from server.db import connection
+from database import connection
 from server.engine import cipher
 from server.storage import Objects, RawObjects, target
 from test_auth import account

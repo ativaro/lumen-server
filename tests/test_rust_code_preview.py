@@ -12,7 +12,7 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus
 from websockets.sync.client import connect
 from websockets.sync.server import serve
 
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_rust_api import auth
 

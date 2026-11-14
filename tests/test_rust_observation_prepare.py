@@ -13,7 +13,7 @@ from rust_tool_fixture import drive_tools as drive_tools, receipt
 from test_rust_api import auth, rust_server as rust_server
 from test_rust_watch_jobs import probe as probe
 from test_observation_preparation import prepared_watch
-from server.db import connection
+from database import connection
 from server.rust_tools import _run
 from test_rust_mcp_watch import peer as peer
 from test_rust_mail_folders import imap_server as imap_server

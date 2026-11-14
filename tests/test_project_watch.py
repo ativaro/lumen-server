@@ -7,7 +7,7 @@ from uuid import uuid4
 from test_auth import account
 from test_projects import save, collection
 from test_rust_api import rust_server as rust_server
-from server.db import connection
+from database import connection
 from native_worker import routine_tick as tick
 from native_worker import execute
 from native_worker import recover_expired

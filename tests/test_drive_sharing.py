@@ -1,5 +1,5 @@
 from rust_tool_fixture import document_invoke
-from server.data_ownership import DataOwner
+from database import DataOwner
 from uuid import UUID, uuid4
 from fastapi import HTTPException
 
@@ -7,7 +7,7 @@ import pytest
 from test_auth import account
 from rust_tool_fixture import drive_tools as drive_tools, running as drive_task, invoke as drive_invoke
 from test_project_sync import paired
-from server.db import connection
+from database import connection
 from server.files import immutable_file, _consumer_file
 
 

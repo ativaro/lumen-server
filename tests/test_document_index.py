@@ -8,7 +8,7 @@ import pytest
 from fastapi import HTTPException
 
 from server import context, document_index as index
-from server.db import connection
+from database import connection
 import native_worker
 from server.files import immutable_file
 from test_auth import account

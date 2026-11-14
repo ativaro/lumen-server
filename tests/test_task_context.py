@@ -2,7 +2,7 @@ from uuid import uuid4
 import pytest
 from test_auth import account
 from server import jobs
-from server.db import connection
+from database import connection
 from native_worker import execute
 def test_reference_revision_and_snapshot_semantics_are_explicit(monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))

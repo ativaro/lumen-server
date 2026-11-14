@@ -4,9 +4,9 @@ from threading import Event
 from uuid import uuid4
 
 import pytest
-from server.db import connection
+from database import connection
 import native_worker
-from server.identity import digest
+from database import digest
 from test_desktop_app_tasks import environment as environment
 from test_auth import account
 from test_desktop_app_scopes import app_ticket, app_client

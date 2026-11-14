@@ -2,7 +2,7 @@
 from uuid import uuid4
 from test_auth import account
 from test_rust_api import rust_server as rust_server, auth
-from server.db import connection
+from database import connection
 import native_worker
 from server.files import immutable_file
 

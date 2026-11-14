@@ -3,7 +3,7 @@ from uuid import uuid4
 
 import pytest
 
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_project_chat import setup, start
 from test_project_chat_file_updates import add_file, finish, updates
@@ -78,7 +78,7 @@ def test_native_file_offers_obey_mobile_drive_and_photos_grants(rust_server,monk
     from test_mobile_scopes import paired_mobile
     from test_mobile_context_picker import grants
     from test_photos import configure
-    from server.data_ownership import DataOwner
+    from database import DataOwner
     from test_project_collections import create
     monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
     owner,user,mobile,device=paired_mobile()

@@ -2,7 +2,7 @@
 
 from datetime import datetime, timezone
 from test_auth import account
-from server.db import connection
+from database import connection
 from server.findings import parse
 from server.notifications import proactive
 

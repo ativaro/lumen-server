@@ -1,7 +1,7 @@
 from uuid import UUID, uuid4
 import pytest
 from fastapi import HTTPException
-from server.db import connection
+from database import connection
 from server.assistant_tools import invoke
 from server.proposals import apply
 from test_auth import account

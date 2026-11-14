@@ -10,7 +10,7 @@ import test_inbox_tasks as cases
 import test_inbox_task_automation as automations
 import test_inbox_task_companions as contexts
 from rust_tool_fixture import drive_tools as drive_tools
-from server.db import connection
+from database import connection
 from server import storage
 from test_auth import account
 from test_rust_api import rust_server as rust_server

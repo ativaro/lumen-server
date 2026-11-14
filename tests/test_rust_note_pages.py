@@ -9,7 +9,7 @@ import hashlib
 import httpx
 import pytest
 
-from server.db import connection
+from database import connection
 from test_account_sync import share
 from test_auth import account
 from test_rust_api import rust_server as rust_server, auth

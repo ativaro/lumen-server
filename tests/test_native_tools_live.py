@@ -12,7 +12,7 @@ from test_engine_live import live_engine  # noqa: F401
 from test_native_tools import memory
 from server import engine
 import native_worker as task_execution
-from server.db import connection
+from database import connection
 
 pytestmark = pytest.mark.skipif(
     not os.getenv("LUMEN_LIVE_MODEL_ORIGIN"), reason="Explicit isolated live-model fixture required"

@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 from fastapi.testclient import TestClient
 from gateway_app import app
-from server.db import connection
+from database import connection
 from native_worker import execute
 from native_worker import recover_expired
 from test_auth import account

@@ -1,7 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 from test_auth import account
-from server.db import connection
+from database import connection
 from psycopg.types.json import Jsonb
 from native_worker import execute
 import pytest

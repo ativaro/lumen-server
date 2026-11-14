@@ -1,7 +1,7 @@
 from uuid import UUID,uuid4
 import pytest
 from fastapi import HTTPException
-from server.db import connection
+from database import connection
 from test_auth import account
 from rust_tool_fixture import drive_tools as drive_tools, invoke, running
 

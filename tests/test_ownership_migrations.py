@@ -5,7 +5,7 @@ from uuid import uuid4
 import psycopg
 from psycopg.errors import InsufficientPrivilege
 import pytest
-from server.data_ownership import DataOwner, register_owner
+from database import DataOwner, register_owner
 
 
 def test_direct_helpers_keep_roles_revoke_and_private_destinations(isolated_database):
@@ -74,7 +74,7 @@ def test_direct_helpers_keep_roles_revoke_and_private_destinations(isolated_data
 def legacy_database(monkeypatch, request):
     """Reuse the disposable DB fixture, stopping only its initial schema at 157."""
     from pathlib import Path
-    from server import db as database
+    import database
     migration_dir = Path(__file__).parents[1] / 'server' / 'migrations'
 
     def legacy_schema():

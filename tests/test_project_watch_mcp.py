@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import pytest
 from server import project_watch_mcp as watch, service_access as broker
-from server.db import connection
+from database import connection
 from native_worker import execute
 from test_auth import account
 from test_projects import save as save_project

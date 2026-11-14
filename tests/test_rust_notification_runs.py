@@ -6,7 +6,7 @@ import pytest
 from psycopg.types.json import Jsonb
 
 from server import notifications
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_code_blocks import make
 from test_desktop_code_tool_runs import note

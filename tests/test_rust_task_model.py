@@ -1,7 +1,7 @@
 """Per-task model choice uses the current native catalogue without inference."""
 import pytest
 from server import jobs
-from server.data_ownership import DataOwner
+from database import DataOwner
 from test_rust_api import auth, rust_server as rust_server
 from test_rust_provider_models import runtime as runtime, configured
 from test_rust_task_create import body

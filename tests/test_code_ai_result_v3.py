@@ -2,7 +2,7 @@ import pytest
 from test_auth import account
 from test_code_block_v3 import node,plan
 from test_code_runtime_v3 import entry,start,advance
-from server.db import connection
+from database import connection
 
 pytestmark=pytest.mark.usefixtures('isolated_database')
 

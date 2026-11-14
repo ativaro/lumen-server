@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from code_clock import tick
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_code_block_v3 import node, plan
 from test_code_runtime_v3 import entry

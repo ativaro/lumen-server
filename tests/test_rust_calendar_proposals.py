@@ -11,7 +11,7 @@ from test_calendar_sharing import event_body
 from test_rust_api import auth, rust_server as rust_server
 from test_rust_calendar_series import native_calendar as native_calendar
 from test_rust_calendar_series import separate_database as separate_database
-from server.db import connection
+from database import connection
 
 
 @pytest.mark.parametrize("scenario", [

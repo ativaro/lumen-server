@@ -5,7 +5,7 @@ import json
 import pytest
 from fastapi import HTTPException
 
-from server.db import connection
+from database import connection
 from server.code_app_access import REVISION
 from code_clock import tick
 from test_desktop_app_scopes import app_client, grant_all

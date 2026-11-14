@@ -10,7 +10,7 @@ import test_notification_center as center
 import test_notification_communication as communication
 import test_project_watch as watches
 import test_observation_preparation as preparation
-from server.db import connection
+from database import connection
 from test_auth import account
 from rust_tool_fixture import native_routines as native_routines, drive_tools as drive_tools
 from test_rust_api import auth, rust_server as rust_server

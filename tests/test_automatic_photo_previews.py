@@ -15,7 +15,7 @@ from server import jobs
 
 import native_worker as task_execution
 import native_worker
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_photos import png, upload
 

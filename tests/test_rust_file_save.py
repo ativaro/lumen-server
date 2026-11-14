@@ -5,8 +5,8 @@ from uuid import uuid4
 
 import pytest
 from server import files
-from server.data_ownership import DataOwner
-from server.db import connection
+from database import DataOwner
+from database import connection
 from test_result_artifact_saves import source as source, copy_row, native_environment
 from test_desktop_app_tasks import environment as environment
 from test_rust_api import rust_server as rust_server, auth

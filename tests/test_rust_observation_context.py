@@ -8,7 +8,7 @@ from test_rust_api import rust_server as rust_server
 from test_rust_watch_jobs import probe as probe
 from test_rust_mcp_watch import peer as peer
 from test_rust_observation_completion import pending
-from server.db import connection
+from database import connection
 from server.rust_tools import _run
 
 

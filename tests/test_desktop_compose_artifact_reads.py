@@ -12,8 +12,8 @@ from fastapi.testclient import TestClient
 from starlette.requests import Request
 from server import files, file_ranges
 from gateway_app import app
-from server.db import connection
-from server.data_ownership import DataOwner
+from database import connection
+from database import DataOwner
 from server.devices import token_user
 from test_auth import account
 from test_desktop_app_tasks import environment as environment, queued

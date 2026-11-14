@@ -8,8 +8,8 @@ import pytest
 
 from photo_fixtures import private_owner
 from server import jobs
-from server.data_ownership import DataOwner
-from server.db import connection
+from database import DataOwner
+from database import connection
 from test_auth import account
 from test_photos import upload
 from test_rust_api import auth, rust_server as rust_server

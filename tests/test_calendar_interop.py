@@ -7,7 +7,7 @@ from test_rust_calendar_remote import calendar_account as calendar_account
 
 from test_calendar_search import fixture
 from server import assistant_tools as tools, mcp
-from server.db import connection
+from database import connection
 from server.inbox_chat import Scope, source
 
 

@@ -5,7 +5,7 @@ from uuid import uuid4
 import httpx
 import pytest
 from test_auth import account
-from server.db import connection
+from database import connection
 from server.persona import PRESETS, Profile, instruction
 
 

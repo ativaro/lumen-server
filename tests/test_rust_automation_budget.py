@@ -16,7 +16,7 @@ def test_native_budget_matches_current_reservations(rust_server):
     response = rust_server.get("/api/automation-budget", headers=auth(owner))
     assert response.status_code == 200, response.text
     from automation_policy_oracle import budget_status
-    from server.db import connection
+    from database import connection
     with connection() as db:
         assert response.json() == budget_status(db, user["id"])
 

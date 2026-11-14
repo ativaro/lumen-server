@@ -4,7 +4,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import threading
 
 import pytest
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_desktop_app_session import connect
 

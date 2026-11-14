@@ -5,7 +5,7 @@ import json
 from test_auth import account
 from test_native_tools import running
 from server import assistant_tools as tools, engine
-from server.db import connection
+from database import connection
 
 
 def read(task, app):

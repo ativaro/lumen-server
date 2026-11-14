@@ -2,14 +2,14 @@ from test_auth import account
 from test_mobile_login import phone, start
 from uuid import uuid4
 import pytest
-from server.db import connection
-from server.data_ownership import DataOwner
+from database import connection
+from database import DataOwner
 
 
 @pytest.fixture
 def mobile_storage(monkeypatch, tmp_path):
     """Tiny disposable upload storage, independent of the development disk reserve."""
-    from server.db import migrate
+    from database import migrate
     migrate()
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     with connection() as db:

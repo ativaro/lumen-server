@@ -11,7 +11,7 @@ import time
 import pytest
 
 from memory_cache_fixture import BUNDLE_FILES
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_rust_api import auth, rust_server as rust_server
 

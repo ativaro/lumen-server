@@ -10,7 +10,7 @@ from test_auth import account
 from test_rust_api import rust_server as rust_server, auth
 from test_rust_mcp_watch import peer as peer
 from server import service_access
-from server.db import connection
+from database import connection
 
 
 @pytest.fixture(autouse=True)

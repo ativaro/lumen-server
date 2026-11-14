@@ -6,8 +6,8 @@ import sys
 
 import pytest
 
-from server.db import connection
-from server.data_ownership import DataOwner
+from database import connection
+from database import DataOwner
 from test_auth import account
 from test_rust_api import rust_server as rust_server, auth
 from test_mobile_scopes import paired_mobile

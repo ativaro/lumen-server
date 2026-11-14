@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 from server import assistant_tools, native_tools
 import native_worker as task_execution
-from server.db import connection
+from database import connection
 from test_auth import account
 
 

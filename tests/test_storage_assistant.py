@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from server import engine, persona
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_rust_api import auth, rust_server as rust_server
 

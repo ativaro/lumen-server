@@ -1,7 +1,7 @@
 from uuid import uuid4
 from concurrent.futures import ThreadPoolExecutor
 from test_auth import account
-from server.db import connection
+from database import connection
 
 
 def proposal(owner, user, document=None):

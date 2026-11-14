@@ -1,7 +1,7 @@
 """Inbox file selection retains canonical Drive visibility and device grants."""
 
 from uuid import uuid4
-from server.db import connection
+from database import connection
 
 from test_auth import account
 from test_desktop_inbox import connect

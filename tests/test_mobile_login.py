@@ -2,7 +2,7 @@ import secrets
 from concurrent.futures import ThreadPoolExecutor
 from fastapi.testclient import TestClient
 from gateway_app import app
-from server.db import connection
+from database import connection
 from test_auth import account
 
 

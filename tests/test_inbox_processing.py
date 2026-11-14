@@ -1,7 +1,7 @@
 from uuid import uuid4
 
 import native_worker
-from server.db import connection
+from database import connection
 from test_inbox import setup
 from test_rust_api import rust_server as rust_server
 

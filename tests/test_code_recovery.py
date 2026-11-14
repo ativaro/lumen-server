@@ -1,6 +1,6 @@
 """Expired Code turns; restarting the project runtime itself is covered in test_rust_code_runtime_service.py."""
 from uuid import uuid4
-from server.db import connection
+from database import connection
 from test_code_followups import prepared
 
 

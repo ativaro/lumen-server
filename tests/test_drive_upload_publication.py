@@ -3,8 +3,8 @@ import hashlib
 from uuid import UUID,uuid4,uuid5
 import pytest
 from psycopg.types.json import Jsonb
-from server.data_ownership import DataOwner
-from server.db import connection
+from database import DataOwner
+from database import connection
 from test_mobile_drive_uploads import upload_mobile
 from test_mobile_scopes import mobile_storage
 from test_project_sync import paired

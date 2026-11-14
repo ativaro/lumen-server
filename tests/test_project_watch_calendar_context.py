@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 
 from psycopg.types.json import Jsonb
 
-from server.db import connection
+from database import connection
 from server.project_watch_external import CalendarWindow, capture
 from test_auth import account
 from test_calendar_sharing import event_body

@@ -2,7 +2,7 @@ import pytest
 from datetime import datetime, timezone, timedelta
 from fastapi.testclient import TestClient
 from gateway_app import app
-from server.db import connection
+from database import connection
 from test_auth import account
 from uuid import uuid4
 from rust_tool_fixture import drive_tools as drive_tools, running, receipt

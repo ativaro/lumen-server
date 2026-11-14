@@ -1,7 +1,7 @@
 """Native contact consent, private snapshots and bounded provider transport."""
 from uuid import UUID, uuid4, uuid5
 
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_inbox_provider_contacts import connected
 from test_inbox_oauth import provider as provider

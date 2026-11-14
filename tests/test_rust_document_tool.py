@@ -9,7 +9,7 @@ from test_reader_office import documents
 from test_resource_text import pdf
 from rust_tool_fixture import running, invoke, receipt
 from rust_tool_fixture import document_barrier as document_barrier
-from server.db import connection
+from database import connection
 from server.files import immutable_file
 from server import rust_tools
 

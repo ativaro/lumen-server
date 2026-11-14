@@ -5,8 +5,8 @@ from uuid import uuid4
 
 import pytest
 
-from server.data_ownership import DataOwner
-from server.db import connection
+from database import DataOwner
+from database import connection
 from test_auth import account
 from test_mobile_audio import scopes
 from test_mobile_events import event

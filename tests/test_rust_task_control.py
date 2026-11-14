@@ -3,7 +3,7 @@
 import pytest
 from uuid import UUID, uuid4
 
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_rust_api import auth, rust_server as rust_server
 from test_rust_conversations import create

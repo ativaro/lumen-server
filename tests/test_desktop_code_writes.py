@@ -5,7 +5,7 @@ from uuid import UUID, uuid4
 import pytest
 from psycopg import sql
 
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_desktop_app_scopes import app_client, grant_all
 

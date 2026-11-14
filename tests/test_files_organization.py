@@ -73,7 +73,7 @@ def test_organize_files_preserves_versions_and_isolates_access(monkeypatch, tmp_
 def test_individual_grant_is_held_by_a_real_file_consumer_until_its_transaction_finishes(isolated_database, monkeypatch, tmp_path):
     from concurrent.futures import ThreadPoolExecutor
     from uuid import UUID
-    from server.db import connection
+    from database import connection
     from server.files import _consumer_file
     from test_immutable_file_publication import wait_blocked
 

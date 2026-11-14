@@ -4,7 +4,7 @@ from uuid import uuid4
 from test_auth import account
 from test_rust_api import rust_server as rust_server, auth
 from photo_fixtures import shared_library, project_folder
-from server.db import connection
+from database import connection
 from test_project_sync import paired
 
 

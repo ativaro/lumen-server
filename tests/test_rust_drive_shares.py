@@ -4,7 +4,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from server.db import connection
+from database import connection
 from server.files import _consumer_file
 from test_auth import account
 from test_project_sync import paired

@@ -3,7 +3,7 @@
 import pytest
 from fastapi import HTTPException
 
-from server.db import connection
+from database import connection
 from server.native_learning import backend
 from test_auth import account
 from test_memory_learner import completed

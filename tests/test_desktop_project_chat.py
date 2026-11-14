@@ -3,7 +3,7 @@ import json
 from uuid import UUID,uuid4
 import pytest
 from fastapi import HTTPException
-from server.db import connection
+from database import connection
 from server import assistant_tools as tools
 from test_auth import account
 from test_desktop_app_scopes import grant_all,app_client

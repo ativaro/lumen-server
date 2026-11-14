@@ -1,13 +1,13 @@
 import hashlib
 import pytest
-from server.data_ownership import DataOwner
+from database import DataOwner
 from uuid import uuid4, uuid5
 from pathlib import Path
 from psycopg.types.json import Jsonb
 from fastapi.testclient import TestClient
 from test_auth import account
 from gateway_app import app
-from server.db import connection, migrate
+from database import connection, migrate
 from server.files import immutable_file
 
 
@@ -78,7 +78,7 @@ def test_app_files_stay_in_apps_and_explicit_copies_are_independent(monkeypatch,
 
 @pytest.fixture
 def old_file_schema(monkeypatch,request):
-    from server import db as database
+    import database
     def legacy_schema():
         with connection() as db:
             db.execute('CREATE TABLE schema_migrations(version text PRIMARY KEY)')
@@ -110,7 +110,7 @@ def test_migration_uses_provenance_and_preserves_organized_or_ambiguous_files(mo
             db.execute("INSERT INTO tasks(id,workspace_id,actor_id,title,prompt,kind,idempotency_key,request_hash,artifact_id,conversation_id) VALUES(%s,%s,%s,'Report','Report','summary',%s,'legacy-proof',%s,%s)",(task,workspace,user['id'],str(task),identity,task))
         db.execute("INSERT INTO documents(id,workspace_id,author_id,kind,title,note_assets) VALUES(%s,%s,%s,'note','Note',%s)",(uuid4(),workspace,user['id'],Jsonb([{'path':'attachments/'+checksum+'.bin','sha256':checksum}])))
     for identity,raw in contents.items():(storage()/str(identity)).write_bytes(raw)
-    from server.db import close_pool
+    from database import close_pool
     close_pool()
     migrate(ownership_cutover=True)
     owner=TestClient(app,client=(uuid4().hex,50000))

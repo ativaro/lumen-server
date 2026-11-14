@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 from test_auth import account
 from test_code_creation import plan,make
-from server.db import connection
+from database import connection
 
 pytestmark=pytest.mark.usefixtures('isolated_database')
 

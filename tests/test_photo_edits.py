@@ -6,7 +6,7 @@ import pytest
 from test_auth import account
 from test_photos import png, upload
 from native_worker import execute
-from server.db import connection
+from database import connection
 
 
 def test_new_adjustments_preserve_zero_recipe_hash_and_validate_combinations(monkeypatch, tmp_path):

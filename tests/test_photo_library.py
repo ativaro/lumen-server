@@ -51,7 +51,7 @@ def test_collections_preserve_originals_versions_and_project_boundaries(monkeypa
 
 def test_places_group_only_visible_current_gps_and_filter_the_same_cells(monkeypatch, tmp_path):
     from psycopg.types.json import Jsonb
-    from server.db import connection
+    from database import connection
     from native_worker import execute
     from test_photos import start
 

@@ -1,6 +1,6 @@
 """Agent and MCP project metadata use the native dispatcher with persisted authority."""
 from server import assistant_tools
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_project_chat import setup,start,raw
 from test_project_checklist import task

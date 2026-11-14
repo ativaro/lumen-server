@@ -11,8 +11,8 @@ from test_speech import wav
 from test_rust_audio import native_ready
 from server import speech, voice
 import native_worker as task_execution
-from server.db import connection
-from server.data_ownership import DataOwner
+from database import connection
+from database import DataOwner
 
 pytestmark = pytest.mark.usefixtures('isolated_database')
 

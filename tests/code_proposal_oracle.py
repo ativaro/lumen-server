@@ -25,7 +25,7 @@ def prompt(request):
 def generated(raw):
     """Read raw model output through the native first-proposal draft route."""
     from test_auth import account
-    from server.db import connection
+    from database import connection
     client,user=account()
     task=client.post('/api/code-library/block-proposal',json={'request':'Contract draft','idempotency_key':uuid4().hex})
     assert task.status_code==200,task.text

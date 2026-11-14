@@ -38,7 +38,7 @@ def test_shared_app_session_uses_all_code_workflow_routes(isolated_database,monk
 
 
 def test_fork_and_publish_save_their_entry_only_with_the_finished_runtime_step(isolated_database,code_runtime):
-    from server.db import connection
+    from database import connection
     from test_auth import account
     client,user=account()
     entry=client.post('/api/code-library',json={'kind':'code','title':'Atomic source'}).json()

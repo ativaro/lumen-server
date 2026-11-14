@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import pytest
 
-from server.db import connection
+from database import connection
 from native_worker import execute
 from test_auth import account
 from test_storage import configure, native_data

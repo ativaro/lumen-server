@@ -2,7 +2,7 @@ from uuid import uuid4
 
 from test_auth import account
 from test_project_watch import setup_watch, due, output
-from server.db import connection
+from database import connection
 from native_worker import execute
 def finding(monkeypatch):
     client, user, project, _, note, routine = setup_watch()

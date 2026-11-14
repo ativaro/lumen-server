@@ -5,7 +5,7 @@ import pytest
 from fastapi import HTTPException
 
 from server import storage
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_photos import configure as photos_folder, png
 from test_storage import configure, native_data

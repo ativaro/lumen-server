@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from code_fixtures import case as case, credential, grant_native
-from server.db import connection
+from database import connection
 from test_rust_api import auth, rust_server as rust_server
 from test_rust_mcp_watch import peer as peer
 

@@ -287,7 +287,7 @@ def isolated_database(monkeypatch):
     import psycopg
     from psycopg import sql
     from psycopg.conninfo import make_conninfo
-    from server.db import migrate
+    from database import migrate
 
     original = os.environ["LUMEN_DATABASE_URL"]
     name = "lumen_case_" + uuid4().hex
@@ -308,7 +308,7 @@ def vault_storage(monkeypatch, tmp_path):
     """Explicit disposable destination for legacy transport contracts; policy tested separately."""
     import json
     from uuid import uuid4
-    from server.db import migrate, connection
+    from database import migrate, connection
     from server.engine import cipher
     from server import storage
 

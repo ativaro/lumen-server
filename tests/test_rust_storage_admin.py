@@ -5,7 +5,7 @@ import json
 from uuid import uuid4
 
 from server import storage
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_storage import native_data
 

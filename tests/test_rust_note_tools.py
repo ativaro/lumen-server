@@ -1,7 +1,7 @@
 """Real Notes tool receipts enforce source consent and conversation audience."""
 from uuid import uuid4
 import pytest
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_account_sync import share
 from rust_tool_fixture import drive_tools as drive_tools, running, receipt

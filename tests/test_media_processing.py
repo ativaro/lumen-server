@@ -7,8 +7,8 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 
 from server import engine, jobs, media, speech, voice
-from server.db import connection
-from server.data_ownership import DataOwner
+from database import connection
+from database import DataOwner
 from test_desktop_app_session import paired
 from test_desktop_audio import connect
 from test_mobile_scopes import paired_mobile

@@ -3,7 +3,7 @@ from uuid import uuid4
 from datetime import datetime, timedelta, timezone
 from test_auth import account
 from test_projects import collection
-from server.db import connection
+from database import connection
 
 
 def task(client, project, title='Angebote vergleichen'):

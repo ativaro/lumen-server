@@ -3,7 +3,7 @@ import json
 
 import pytest
 import native_worker
-from server.db import connection
+from database import connection
 from native_worker import execute
 from test_rust_mail_body import leaf
 from test_rust_mail_folders import mailbox, imap_server as imap_server

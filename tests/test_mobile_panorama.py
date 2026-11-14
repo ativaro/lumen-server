@@ -4,7 +4,7 @@ from uuid import uuid4
 
 from gateway_app import app
 from server.mobile_app_routes import ROUTES
-from server.data_ownership import DataOwner
+from database import DataOwner
 from server.files import immutable_file
 from test_auth import account
 from test_mobile_scopes import paired_mobile, mobile_storage

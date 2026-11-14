@@ -13,7 +13,7 @@ import psycopg
 from psycopg import sql
 import pytest
 from fastapi import HTTPException
-from server.db import connection
+from database import connection
 from native_worker import capture_watch
 from test_auth import account
 from test_project_automation import setup, schedule

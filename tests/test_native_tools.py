@@ -9,8 +9,8 @@ import pytest
 from fastapi import HTTPException
 from test_auth import account
 from server import assistant_tools, native_tools
-from server.db import connection
-from server.data_ownership import DataOwner
+from database import connection
+from database import DataOwner
 
 
 def running(client, user):

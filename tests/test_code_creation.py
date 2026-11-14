@@ -3,7 +3,7 @@ from uuid import uuid4
 import pytest
 from rust_tool_fixture import drive_tools as drive_tools
 from test_auth import account
-from server.db import connection
+from database import connection
 
 pytestmark=pytest.mark.usefixtures('isolated_database')
 

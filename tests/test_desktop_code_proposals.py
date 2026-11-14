@@ -2,7 +2,7 @@
 from uuid import UUID,uuid4
 import json
 
-from server.db import connection
+from database import connection
 from test_desktop_code_delegation import environment
 from test_desktop_code_http import create
 from test_code_block_v3 import node,plan

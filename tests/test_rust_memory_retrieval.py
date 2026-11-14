@@ -3,7 +3,7 @@ import pytest
 from fastapi.encoders import jsonable_encoder
 from psycopg.types.json import Jsonb
 
-from server.db import connection
+from database import connection
 from server.memory_retrieval import memories
 from test_auth import account
 from test_rust_api import auth, rust_server as rust_server

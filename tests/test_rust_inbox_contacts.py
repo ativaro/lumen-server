@@ -103,7 +103,7 @@ def test_existing_discovered_headers(native_contacts, monkeypatch, tmp_path, iso
 
 
 def test_suggestions_match_existing_reader_for_rfc_addresses(native_contacts, monkeypatch, tmp_path):
-    from server.db import connection
+    from database import connection
     from server.inbox_messages import remember_result
     from test_inbox import setup
 

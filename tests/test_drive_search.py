@@ -1,4 +1,4 @@
-from server.data_ownership import DataOwner
+from database import DataOwner
 from uuid import UUID, uuid4
 
 import pytest
@@ -8,7 +8,7 @@ from test_auth import account
 from rust_tool_fixture import drive_tools as drive_tools, running as drive_task, invoke as drive_invoke
 from test_project_sync import paired
 from server import assistant_tools as tools
-from server.db import connection
+from database import connection
 from server.files import immutable_file
 
 

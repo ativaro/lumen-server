@@ -4,7 +4,7 @@ from uuid import uuid4
 
 import pytest
 from server import storage
-from server.db import connection
+from database import connection
 from server.engine import cipher
 from test_auth import account
 from test_storage import configure

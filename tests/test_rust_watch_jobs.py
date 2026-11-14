@@ -7,7 +7,7 @@ import time
 
 import pytest
 from psycopg.types.json import Jsonb
-from server.db import connection
+from database import connection
 from server.rust_tools import _run
 from test_project_watch import setup_watch
 from test_rust_api import rust_server as rust_server

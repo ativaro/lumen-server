@@ -5,7 +5,7 @@ from fastapi import HTTPException
 import pytest
 
 from server import assistant_tools
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_speech import wav
 from test_rust_audio import native_ready
@@ -93,7 +93,7 @@ def test_result_paginates_without_changing_source(result_case):
 
 
 def test_private_audio_does_not_enter_a_shared_answer(result_case):
-    from server.data_ownership import DataOwner
+    from database import DataOwner
 
     _, user, _, result, caller = result_case
     _, reader = account()

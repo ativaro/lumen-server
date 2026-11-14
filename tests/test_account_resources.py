@@ -1,8 +1,8 @@
 from uuid import uuid4
 import pytest
 from test_auth import account
-from server.db import close_pool, connection, migrate as migrate_current
-from server.data_ownership import DataOwner
+from database import close_pool, connection, migrate as migrate_current
+from database import DataOwner
 from test_photos import upload
 from test_drive_uploads import stage as upload_stage
 from test_ownership_migrations import legacy_database as legacy_database

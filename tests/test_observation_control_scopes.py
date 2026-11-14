@@ -9,7 +9,7 @@ import pytest
 from fastapi import HTTPException
 
 from server import assistant_tools as tools
-from server.db import connection
+from database import connection
 from test_mobile_scopes import paired_mobile
 from test_observation_preparation import prepared_watch
 from test_project_chat import setup as project_chat_setup, start as start_project_chat

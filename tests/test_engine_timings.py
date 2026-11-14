@@ -66,7 +66,7 @@ def test_startup_error_still_records_elapsed_phase_without_private_error(monkeyp
 
 
 def test_observation_usage_counts_distinct_sessions_and_marks_unknown(isolated_database):
-    from server.db import connection
+    from database import connection
     from test_project_watch import setup_watch, due
     client, _, _, _, _, routine = setup_watch()
     task = due(routine)[0]

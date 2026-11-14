@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 from server import engine
 from gateway_app import app
-from server.db import connection
+from database import connection
 from test_auth import account
 
 pytestmark = pytest.mark.usefixtures("isolated_database")

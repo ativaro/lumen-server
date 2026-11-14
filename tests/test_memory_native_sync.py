@@ -136,9 +136,9 @@ def test_two_desktops_retry_conflict_forget_and_account_switch(isolated_database
     sync.synchronize(stores[1])
     missing=second_memory.remember('After backup','Must survive a missing server row')
     sync.synchronize(stores[1])
-    from server.db import connection
+    from database import connection
     if restore_mode == 'database':
-        from server.db import close_pool
+        from database import close_pool
         close_pool()
         subprocess.run(['pg_restore','--clean','--if-exists','--single-transaction',
                         '--dbname',config['dbname'],str(archive)],env=pg_env,check=True,capture_output=True)

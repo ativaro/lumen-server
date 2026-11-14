@@ -1,9 +1,9 @@
-from server.data_ownership import DataOwner
+from database import DataOwner
 """Current device areas also govern inherited project metadata and historical sources."""
 from uuid import uuid4
 import pytest
 from psycopg.types.json import Jsonb
-from server.db import connection
+from database import connection
 from server import project_chat, assistant_tools as tools
 import native_worker as task_execution
 from test_mobile_scopes import paired_mobile

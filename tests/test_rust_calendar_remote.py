@@ -1,7 +1,7 @@
 """Native external calendar reads against the existing real TLS DAV peer."""
 from uuid import uuid4
 import pytest
-from server.db import connection
+from database import connection
 from test_auth import account as new_account
 from test_calendar import dav_server as dav_server
 from test_rust_api import rust_server as rust_server,auth

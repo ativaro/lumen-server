@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from server import notifications
 from server.notification_delivery import Delivery,due
-from server.db import connection
+from database import connection
 from test_auth import account
 
 

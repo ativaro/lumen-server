@@ -10,7 +10,7 @@ from uuid import uuid4
 from threading import Event
 import pytest
 from test_auth import account
-from server.db import connection
+from database import connection
 import native_worker
 
 

@@ -1,8 +1,8 @@
 """A capture is one atomic, replay-safe project change with unchanged original files."""
 from uuid import uuid4
 
-from server.db import connection
-from server.data_ownership import DataOwner
+from database import connection
+from database import DataOwner
 from server.files import immutable_file
 from test_desktop_project_chat import environment
 from test_desktop_project_capture import body

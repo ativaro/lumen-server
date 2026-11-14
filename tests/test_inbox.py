@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 import pytest
 from server import inbox, mail_transport
-from server.db import connection
+from database import connection
 from server.devices import token_user
 from server.mcp import caller, lumen_inbox_accounts, lumen_inbox_draft, lumen_inbox_folders
 from test_auth import account

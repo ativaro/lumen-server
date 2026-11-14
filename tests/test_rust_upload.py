@@ -3,8 +3,8 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from server.db import connection
-from server.data_ownership import DataOwner
+from database import connection
+from database import DataOwner
 from server.files import upload_fingerprint
 from test_auth import account
 from test_rust_api import rust_server as rust_server, auth

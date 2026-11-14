@@ -166,12 +166,47 @@ def backup(connector, config, home, values):
     return {"backup": True, "full_check": True, "restored_content_matches": True}
 
 
+def broker(native, root, commands):
+    """Frames for the desktop's synthetic Vault laboratory broker (laboratory-only mode)."""
+    import struct
+    import subprocess
+
+    frames = bytearray()
+    for fields in [*commands, ["shutdown"]]:
+        payload = struct.pack(">I", len(fields))
+        for field in fields:
+            data = field.encode()
+            payload += struct.pack(">I", len(data)) + data
+        frames += struct.pack(">I", len(payload)) + payload
+    result = subprocess.run(
+        [str(native / "vault-lab/bin/lumen-vault-lab-broker"), "--laboratory-only", str(root)],
+        input=frames,
+        capture_output=True,
+        timeout=45,
+    )
+    assert result.returncode == 0, "Synthetic broker failed"
+    remaining = result.stdout
+    replies = []
+    while remaining:
+        size = struct.unpack(">I", remaining[:4])[0]
+        frame = remaining[4 : 4 + size]
+        remaining = remaining[4 + size :]
+        count = struct.unpack(">I", frame[:4])[0]
+        frame = frame[4:]
+        fields = []
+        for _ in range(count):
+            size = struct.unpack(">I", frame[:4])[0]
+            fields.append(frame[4 : 4 + size].decode())
+            frame = frame[4 + size :]
+        assert fields[0] == "ok", "Synthetic broker operation rejected"
+        replies.append(fields[1:])
+    return replies
+
+
 def vault(home, values):
     import hashlib
     import vault_sync
-    import check_vault_sync_live as fixture
-
-    fixture.NATIVE = Path(values["broker_root"])
+    native = Path(values["broker_root"])
     root = home / "data/lumen-vault-lab"
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     password = "LUMEN SIMULATOR SYNTHETIC VAULT ONLY"
@@ -181,8 +216,9 @@ def vault(home, values):
 
     if values["mode"] == "upload":
         if not (root / "vault.kdbx").exists():
-            fixture.broker(root, [["create", password]])
-        fixture.broker(
+            broker(native, root, [["create", password]])
+        broker(
+            native,
             root,
             [
                 ["open", password],
@@ -200,12 +236,13 @@ def vault(home, values):
     result = execute("download", scope=info["scope"], id=values["id"], sha256=values["sha256"])
     assert hashlib.sha256(Path(result["path"]).read_bytes()).hexdigest() == values["sha256"]
     if (root / "vault.kdbx").exists():
-        fixture.broker(
+        broker(
+            native,
             root, [["open", password], ["adopt-sync", result["path"], values["sha256"], info["local_hash"]]]
         )
     else:
-        fixture.broker(root, [["restore-sync", result["path"], password, values["sha256"]]])
-    rows = fixture.broker(root, [["open", password], ["list"]])[1]
+        broker(native, root, [["restore-sync", result["path"], password, values["sha256"]]])
+    rows = broker(native, root, [["open", password], ["list"]])[1]
     assert "Simulator " + values["tag"] in rows
     return {"encrypted_transfer": True, "opened_restored_kdbx": True}
 

@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from rust_tool_fixture import drive_tools as drive_tools
-from server.db import connection
+from database import connection
 from test_calendar import dav_server as dav_server
 from test_rust_api import auth, rust_server as rust_server
 from test_rust_calendar_remote import calendar_account as calendar_account

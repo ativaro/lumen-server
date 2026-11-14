@@ -93,7 +93,7 @@ def test_large_body_is_bounded_and_repeated_read_keeps_revision(imap_server,rust
 
 
 def test_invalid_or_missing_message_does_not_write_reference(imap_server,rust_server,monkeypatch,tmp_path):
-    from server.db import connection
+    from database import connection
     mixed(imap_server)
     owner,_,cfg,_=mailbox(imap_server,monkeypatch,tmp_path)
     path='/api/inbox/accounts/'+cfg['id']+'/messages/'
@@ -110,7 +110,7 @@ def test_invalid_or_missing_message_does_not_write_reference(imap_server,rust_se
 def test_body_revocation_during_fetch_discards_content(imap_server,rust_server,monkeypatch,tmp_path):
     from concurrent.futures import ThreadPoolExecutor
     from test_auth import account
-    from server.db import connection
+    from database import connection
     mixed(imap_server)
     owner,_,cfg,_=mailbox(imap_server,monkeypatch,tmp_path)
     path='/api/inbox/accounts/'+cfg['id']+'/messages/1'

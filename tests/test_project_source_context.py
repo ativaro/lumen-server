@@ -1,7 +1,7 @@
 """Explicit source selection never grants access through project membership."""
 
 from rust_tool_fixture import document_invoke
-from server.data_ownership import DataOwner
+from database import DataOwner
 from io import BytesIO
 import hashlib
 from uuid import UUID, uuid4
@@ -11,7 +11,7 @@ import pytest
 from fastapi import HTTPException
 
 from server.context import ContextRef, read, prepare, text
-from server.db import connection
+from database import connection
 from server import resource_text
 from server.files import immutable_file
 from test_project_collections import account, create

@@ -1,6 +1,6 @@
 """Task service snapshots carry existing explicit grants, never provider credentials."""
 from server import jobs
-from server.data_ownership import DataOwner
+from database import DataOwner
 from test_auth import account
 from test_rust_api import auth, rust_server as rust_server
 from test_rust_task_create import body

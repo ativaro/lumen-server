@@ -1,4 +1,4 @@
-from server.data_ownership import DataOwner
+from database import DataOwner
 """Actual desktop ticket/transport code against the server with disposable identities."""
 
 import hashlib

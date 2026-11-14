@@ -14,7 +14,7 @@ from psycopg.errors import InsufficientPrivilege
 from server import compose_pdf_jobs as pdf
 from server import storage
 import native_worker as task_execution
-from server.db import connection
+from database import connection
 from server.engine import cipher
 from test_compose_pdf_core import document
 from test_desktop_app_tasks import environment as environment

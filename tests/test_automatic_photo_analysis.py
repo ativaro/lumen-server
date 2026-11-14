@@ -8,7 +8,7 @@ import pytest
 from server import photo_analysis
 
 import native_worker as task_execution
-from server.db import connection
+from database import connection
 from native_worker import photo_tick as tick
 from test_auth import account
 from test_photos import upload

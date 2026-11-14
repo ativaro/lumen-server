@@ -2,7 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
-from server.db import connection
+from database import connection
 from server.notification_delivery import Delivery, due as delivery_due
 from test_auth import account
 from test_projects import collection

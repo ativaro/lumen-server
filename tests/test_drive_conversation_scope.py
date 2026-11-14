@@ -1,4 +1,4 @@
-from server.data_ownership import DataOwner
+from database import DataOwner
 """Drive discovery follows account access, including when resuming an older conversation."""
 from uuid import uuid4
 
@@ -7,7 +7,7 @@ import pytest
 from test_auth import account
 from rust_tool_fixture import drive_tools as drive_tools, running as drive_task, invoke as drive_invoke
 from test_account_assistant_context import legacy_content
-from server.db import connection
+from database import connection
 
 pytestmark = pytest.mark.usefixtures("isolated_database")
 

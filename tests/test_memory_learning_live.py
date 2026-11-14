@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 from test_engine_live import live_engine  # noqa: F401
 from server import engine, memory_learner
-from server.db import connection
+from database import connection
 
 pytestmark = pytest.mark.skipif(not os.getenv('LUMEN_LIVE_PROVIDER_CONFIG'),
                                 reason='Explicit isolated provider fixture required')

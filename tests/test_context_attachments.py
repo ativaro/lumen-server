@@ -2,7 +2,7 @@
 from hashlib import sha256
 from uuid import uuid4
 
-from server.db import connection
+from database import connection
 from test_desktop_code_delegation import environment
 from test_auth import account
 

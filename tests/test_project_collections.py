@@ -2,7 +2,7 @@ from uuid import uuid4
 
 from test_auth import account
 from test_project_sync import paired
-from server.db import connection
+from database import connection
 from server.files import immutable_file
 
 
@@ -217,7 +217,7 @@ def test_paired_mcp_uses_same_collections_and_source_grants(monkeypatch, tmp_pat
 def test_long_project_notes_keep_structured_tool_results(monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "true")
     import native_worker as task_execution
-    from server.db import connection
+    from database import connection
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
     notes = "\\" * 12000

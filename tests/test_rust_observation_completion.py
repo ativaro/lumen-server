@@ -9,7 +9,7 @@ from rust_tool_fixture import drive_tools as drive_tools
 from test_rust_api import rust_server as rust_server
 from test_rust_watch_jobs import probe as probe
 from test_project_watch import setup_watch, output
-from server.db import connection
+from database import connection
 from server.rust_tools import _run
 
 

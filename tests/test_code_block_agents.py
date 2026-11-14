@@ -2,7 +2,7 @@ import json
 import pytest
 from uuid import UUID, uuid4
 from fastapi import HTTPException
-from server.db import connection
+from database import connection
 from server import assistant_tools
 from test_auth import account
 from test_code_block_v3 import node,plan

@@ -2,7 +2,7 @@
 from uuid import uuid4
 import pytest
 
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_compose_pdf_jobs import ready as ready
 from test_desktop_app_tasks import environment as environment

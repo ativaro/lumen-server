@@ -5,7 +5,7 @@ import shutil
 import pytest
 from test_auth import account
 from test_photos import upload
-from server.db import connection
+from database import connection
 from native_worker import execute
 def test_real_ocr_and_reviewed_wissen_copy(monkeypatch, tmp_path):
     if not shutil.which("tesseract"):

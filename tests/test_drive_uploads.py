@@ -4,7 +4,7 @@ import hashlib
 from uuid import uuid4
 from test_auth import account
 from test_project_sync import paired
-from server.db import connection
+from database import connection
 
 
 def stage(key):

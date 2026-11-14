@@ -6,7 +6,7 @@ from test_auth import account
 
 
 def configure(client, owner):
-    from server.db import connection
+    from database import connection
     with connection() as db:
         db.execute("INSERT INTO storage_classes VALUES('photos','local-data') ON CONFLICT(name) DO NOTHING")
         current=db.execute('SELECT * FROM photo_libraries WHERE data_owner=%s', (owner,)).fetchone()
@@ -40,7 +40,7 @@ def envelope():
 def test_locked_photos_are_private_opaque_immutable_and_recoverable_from_trash(monkeypatch,tmp_path):
     monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
     owner,user=account(); other,other_user=account()
-    from server.db import connection
+    from database import connection
     with connection() as db:
         db.execute("INSERT INTO storage_classes VALUES('photos','local-data') ON CONFLICT(name) DO NOTHING")
     assert owner.get('/api/photos/locked').json() is None
@@ -76,7 +76,7 @@ def test_locked_photos_are_private_opaque_immutable_and_recoverable_from_trash(m
     assert changed.json()['recovery']==setup['recovery']
     assert owner.patch('/api/photos/locked',json={'revision':current['revision'],'passkey':config()['passkey']}).status_code==409
     # No plaintext names, dimensions, locations or previews enter the database.
-    from server.db import connection
+    from database import connection
     with connection(user['id']) as db:
         row=db.execute('SELECT name,purpose,mime,size FROM files WHERE id=%s',(identity,)).fetchone()
         assert row['name']==identity+'.lumen-photo' and row['purpose']=='photo_locked'
@@ -97,7 +97,7 @@ def test_locked_photo_header_limits_keys_and_quota(monkeypatch,tmp_path):
 
 
 def test_move_in_removes_plaintext_routes_and_move_out_checks_destination(monkeypatch, tmp_path):
-    from server.db import connection
+    from database import connection
     from native_worker import collect_deleted
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     owner, user = account(); other, _ = account()
@@ -132,7 +132,7 @@ def test_move_in_removes_plaintext_routes_and_move_out_checks_destination(monkey
 
 def test_move_in_revokes_previews_and_rejects_versions_readers_and_active_jobs(monkeypatch, tmp_path):
     from test_photos import start
-    from server.db import connection
+    from database import connection
     from photo_fixtures import seed_previews
     from native_worker import collect_deleted
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
@@ -216,7 +216,7 @@ def test_public_deposit_is_private_write_once_and_revision_checked(monkeypatch,t
 def test_public_deposit_envelope_over_64mib_and_quota(monkeypatch,tmp_path):
     monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
     owner,user=account()
-    from server.db import connection
+    from database import connection
     with connection() as db:
         db.execute("INSERT INTO storage_classes VALUES('photos','local-data') ON CONFLICT(name) DO NOTHING")
     setup=config();setup['deposit']=deposit_config()

@@ -113,7 +113,7 @@ def test_probe_requires_a_real_text_answer_and_cleans_session(monkeypatch):
 
 def test_provider_origin_approval_is_admin_only_separate_and_revocable(monkeypatch):
     from uuid import uuid4
-    from server.db import connection
+    from database import connection
     from server import service_access as services
 
     client, user = account()

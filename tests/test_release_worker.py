@@ -5,7 +5,7 @@ from uuid import uuid4
 import pytest
 
 from native_worker import spawn
-from server.db import connection
+from database import connection
 from test_rust_api import auth, rust_server as rust_server
 from test_rust_provider_models import configured, runtime as runtime
 from test_worker_native import stop

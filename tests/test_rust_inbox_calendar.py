@@ -1,7 +1,7 @@
 """Native mail target allow-list writes and explicit text-only mail analyses."""
 from uuid import uuid4
 
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_desktop_inbox import connect
 from test_rust_api import auth, rust_server as rust_server

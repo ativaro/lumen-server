@@ -2,7 +2,7 @@ import json
 from uuid import uuid4
 import pytest
 from test_auth import account
-from server.db import connection
+from database import connection
 
 pytestmark = pytest.mark.usefixtures("isolated_database")
 

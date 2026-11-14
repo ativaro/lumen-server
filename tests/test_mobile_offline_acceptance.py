@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 import pytest
 
 import native_worker as task_execution
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_code_block_v3 import node, plan
 from test_code_content_api import project_tasks

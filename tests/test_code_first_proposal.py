@@ -7,7 +7,7 @@ from test_auth import account
 from test_code_block_v3 import node,plan
 from test_code_runtime_v3 import entry
 from gateway_app import app
-from server.db import connection
+from database import connection
 from code_proposal_oracle import prompt
 
 pytestmark=pytest.mark.usefixtures('isolated_database')

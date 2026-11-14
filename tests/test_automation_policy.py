@@ -6,7 +6,7 @@ import json
 import pytest
 from server import automation_policy as policy
 import automation_policy_oracle as oracle
-from server.db import connection
+from database import connection
 from native_worker import execute
 from test_auth import account
 from test_project_watch import setup_watch, due

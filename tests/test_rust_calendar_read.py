@@ -3,7 +3,7 @@ from uuid import uuid4
 
 import pytest
 
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_calendar_sharing import event_body as default_event
 from test_calendar_series import series, change

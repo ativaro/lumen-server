@@ -9,7 +9,7 @@ from datetime import date, datetime
 from uuid import UUID
 import pytest
 from server import calendar_provider_api as original
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_inbox_oauth import provider as provider, finish_callback
 from test_calendar_oauth import begin_calendar

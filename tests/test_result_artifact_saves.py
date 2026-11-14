@@ -11,8 +11,8 @@ from uuid import uuid4, uuid5, NAMESPACE_URL
 import psycopg
 import pytest
 from server import files, task_control
-from server.db import connection
-from server.data_ownership import DataOwner
+from database import connection
+from database import DataOwner
 from test_auth import account
 from test_desktop_app_tasks import environment as environment, queued
 from test_desktop_app_scopes import app_client

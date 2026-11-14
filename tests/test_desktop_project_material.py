@@ -6,8 +6,8 @@ from time import monotonic
 from uuid import UUID, uuid4
 
 import pytest
-from server.db import connection
-from server.data_ownership import DataOwner
+from database import connection
+from database import DataOwner
 from server.files import immutable_file
 from test_auth import account
 from test_desktop_app_session import paired

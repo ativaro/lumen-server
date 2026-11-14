@@ -7,7 +7,7 @@ from server.devices import token_user
 
 from rust_tool_fixture import drive_tools as drive_tools, running, receipt
 from server import assistant_tools, mcp
-from server.db import connection
+from database import connection
 from test_auth import account
 
 pytestmark = pytest.mark.usefixtures("isolated_database", "drive_tools")

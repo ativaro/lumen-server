@@ -7,7 +7,7 @@ from test_inbox import setup
 from test_auth import account
 from test_desktop_inbox import connect
 from server import inbox_messages
-from server.db import connection
+from database import connection
 
 
 @pytest.fixture(autouse=True)

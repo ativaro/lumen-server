@@ -7,7 +7,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from gateway_app import app
 from server import assistant_tools as tools
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_assistant_tools import task_for
 from native_worker import tool

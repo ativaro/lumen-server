@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 
 from server import inbox_oauth as oauth
 from gateway_app import app
-from server.db import connection
+from database import connection
 from server.inbox import credentials
 from test_auth import account
 

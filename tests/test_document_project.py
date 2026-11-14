@@ -8,7 +8,7 @@ import pytest
 from fastapi import HTTPException
 
 from server import assistant_tools as tools, native_tools, resource_text
-from server.db import connection
+from database import connection
 from server.files import immutable_file
 from test_auth import account
 from test_native_tools import rpc

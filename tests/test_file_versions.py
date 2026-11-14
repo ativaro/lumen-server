@@ -1,4 +1,4 @@
-from server.data_ownership import DataOwner
+from database import DataOwner
 from concurrent.futures import ThreadPoolExecutor
 from test_auth import account
 from server.files import storage
@@ -7,7 +7,7 @@ import native_worker
 
 def test_explicit_versions_preserve_bytes_and_reject_stale_replacements(isolated_database, monkeypatch, tmp_path):
     from server import storage as objects
-    from server.db import connection
+    from database import connection
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     a, user = account()

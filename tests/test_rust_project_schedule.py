@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_projects import collection, create, save
 from test_project_automation import setup, due

@@ -1,7 +1,7 @@
 """Archived Code entries cannot regain execution through task controls."""
 import pytest
 
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_code_library import make
 from test_rust_api import auth,rust_server as rust_server

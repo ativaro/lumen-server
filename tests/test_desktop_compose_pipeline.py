@@ -10,7 +10,7 @@ import pytest
 from fastapi import HTTPException
 from server import desktop_app_tasks as bound
 import native_worker as worker
-from server.db import connection
+from database import connection
 from server.jobs import TaskRequest, submit
 from server.translate import TextRequest, transform
 from test_desktop_app_tasks import environment as environment, binding

@@ -7,7 +7,7 @@ import pytest
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 from server import jobs, proposals, task_control
-from server.db import connection
+from database import connection
 from server.devices import token_user
 from test_auth import account
 from test_desktop_app_scopes import app_client

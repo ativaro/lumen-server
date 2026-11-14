@@ -5,7 +5,7 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 from server import remote_mcp_receipts as receipts, assistant_tools
-from server.db import connection
+from database import connection
 from test_native_tools import running
 from test_rust_mcp_watch import peer as peer, configured
 from test_rust_api import rust_server as rust_server

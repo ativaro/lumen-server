@@ -10,7 +10,7 @@ import sys
 import time
 from uuid import uuid4
 from test_auth import account
-from server.db import connection
+from database import connection
 from native_worker import execute
 from native_worker import recover_expired
 from rust_tool_fixture import native_routines as native_routines, drive_tools as drive_tools

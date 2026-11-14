@@ -7,7 +7,7 @@ from uuid import uuid4
 import pytest
 from psycopg.types.json import Jsonb
 from server import assistant_tools
-from server.db import connection
+from database import connection
 from test_rust_access import rust_test_database_url
 
 

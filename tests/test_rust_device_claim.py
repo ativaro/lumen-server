@@ -13,7 +13,7 @@ from test_rust_document_read import ready as ready
 from test_rust_task_create import body
 
 from server import context
-from server.db import connection
+from database import connection
 from server.files import immutable_file
 
 

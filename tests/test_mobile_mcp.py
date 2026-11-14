@@ -6,7 +6,7 @@ import pytest
 from fastapi import HTTPException
 
 from server import assistant_tools, remote_mcp, service_access
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_mobile_login import phone
 from test_native_tools import running

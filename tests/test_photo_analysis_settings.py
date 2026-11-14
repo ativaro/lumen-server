@@ -3,7 +3,7 @@ from photo_fixtures import private_owner
 import pytest
 from photo_fixtures import shared_library,project_folder
 
-from server.db import connection
+from database import connection
 from test_auth import account
 
 

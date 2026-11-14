@@ -7,7 +7,7 @@ from uuid import uuid4
 import pytest
 
 from server import storage
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_rust_api import rust_server as rust_server
 

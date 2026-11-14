@@ -19,7 +19,7 @@ import pytest
 
 from rust_tool_fixture import drive_tools as drive_tools, receipt, running
 from server import assistant_tools
-from server.db import connection
+from database import connection
 from test_auth import account
 
 pytestmark = pytest.mark.usefixtures("isolated_database", "vault_storage", "drive_tools")

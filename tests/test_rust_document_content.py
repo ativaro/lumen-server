@@ -10,7 +10,7 @@ from test_rust_api import auth, rust_server as rust_server
 from test_rust_document_read import reader as reader, ready as ready, environment as environment
 from test_reader_office import documents
 from test_resource_text import pdf
-from server.db import connection
+from database import connection
 import native_worker
 from server.files import immutable_file
 from photo_fixtures import private_owner

@@ -6,7 +6,7 @@ from rust_tool_fixture import drive_tools as drive_tools
 from fastapi import HTTPException
 
 from server import mail_transport, inbox_chat
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_inbox import setup, SECRET
 from test_desktop_inbox import connect
@@ -38,7 +38,7 @@ def mail(owner, cfg, monkeypatch):
     from uuid import UUID
     from fastapi.encoders import jsonable_encoder
     from server import inbox
-    from server.db import connection
+    from database import connection
     with connection() as db:
         actor = db.execute("SELECT user_id FROM mail_accounts WHERE id=%s", (cfg["id"],)).fetchone()["user_id"]
     return jsonable_encoder(inbox.message(UUID(cfg["id"]), 31, 1, user={"id": actor}, folder="INBOX"))

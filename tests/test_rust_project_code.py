@@ -2,7 +2,7 @@
 from uuid import uuid4
 from concurrent.futures import ThreadPoolExecutor
 import pytest
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_projects import collection
 from test_project_checklist import task,edit

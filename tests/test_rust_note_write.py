@@ -6,7 +6,7 @@ from threading import Barrier
 from uuid import uuid4
 import pytest
 
-from server.db import connection
+from database import connection
 from memory_cache_fixture import Index
 from server.memory_core import Entry
 from test_account_sync import share

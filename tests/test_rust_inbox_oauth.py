@@ -5,7 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from gateway_app import app
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_inbox_oauth import provider as provider, finish_callback
 from test_rust_api import rust_server as rust_server, auth

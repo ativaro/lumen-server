@@ -1,7 +1,7 @@
 from uuid import uuid4
 import pytest
 from server import jobs
-from server.db import connection
+from database import connection
 from test_auth import account
 
 pytestmark = pytest.mark.usefixtures('isolated_database')

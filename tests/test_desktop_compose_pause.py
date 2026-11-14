@@ -7,7 +7,7 @@ from uuid import uuid4
 import pytest
 from starlette.requests import Request
 from server.auth import current_user
-from server.db import connection
+from database import connection
 from server.translate import TextRequest, transform
 from test_auth import account
 from test_desktop_app_tasks import environment, queued
@@ -16,7 +16,7 @@ from test_account_sync import share
 
 def profile_path(token):
     """A read the session kind may use; /api/me itself is served natively."""
-    from server.identity import digest
+    from database import digest
     with connection() as db:
         row = db.execute("SELECT d.kind,a.app FROM sessions s LEFT JOIN devices d ON d.id=s.device_id"
                          " LEFT JOIN desktop_app_logins a ON a.session_hash=s.token_hash WHERE s.token_hash=%s",

@@ -5,7 +5,7 @@ from uuid import uuid4
 import pytest
 from psycopg.types.json import Jsonb
 
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_drive_sharing import create, grant, endpoint
 from test_mobile_scopes import paired_mobile

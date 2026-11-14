@@ -4,7 +4,7 @@ from uuid import uuid4
 from concurrent.futures import ThreadPoolExecutor
 import pytest
 
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_proposals import proposal
 from test_rust_api import rust_server as rust_server
@@ -358,7 +358,7 @@ def test_native_approval_preview_excludes_expired_or_closed_proposals(rust_serve
 
 def test_native_approval_preview_includes_only_live_service_calls(rust_server, monkeypatch):
     from test_service_access import setup_service
-    from server.data_ownership import DataOwner
+    from database import DataOwner
 
     owner, user, service = setup_service(monkeypatch, always=True)
     change = proposal(owner, user)

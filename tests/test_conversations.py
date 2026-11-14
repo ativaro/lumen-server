@@ -2,7 +2,7 @@ import native_worker
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 from test_auth import account
-from server.db import connection
+from database import connection
 
 
 def test_conversations_pagination_context_and_continuation_races():

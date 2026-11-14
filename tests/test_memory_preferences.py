@@ -1,5 +1,5 @@
 from test_auth import account
-from server.db import connection
+from database import connection
 from server.memory_retrieval import memories
 from rust_tool_fixture import drive_tools as drive_tools
 

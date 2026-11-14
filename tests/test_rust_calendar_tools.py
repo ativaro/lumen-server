@@ -7,7 +7,7 @@ from fastapi import HTTPException
 
 from rust_tool_fixture import drive_tools as drive_tools, running, receipt
 from server import assistant_tools, mcp
-from server.db import connection
+from database import connection
 from server.devices import token_user
 from test_auth import account
 from test_calendar import dav_server as dav_server

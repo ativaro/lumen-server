@@ -11,7 +11,7 @@ import pytest
 
 import native_worker
 from server import engine
-from server.db import connection
+from database import connection
 from test_auth import account
 
 PROVIDER_KEY = "synthetic-provider-secret"

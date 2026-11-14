@@ -4,7 +4,7 @@ from uuid import uuid4
 from test_inbox import setup
 from test_auth import account
 from test_desktop_inbox import connect
-from server.db import connection
+from database import connection
 from server.inbox_messages import remember_result
 
 

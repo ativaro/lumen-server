@@ -1,8 +1,8 @@
 """Account sync preserves resource ACLs, receipts, and permission-bound cursors."""
 
 from uuid import uuid4
-from server.db import connection
-from server.data_ownership import DataOwner
+from database import connection
+from database import DataOwner
 from test_auth import account
 from test_project_sync import paired
 

@@ -14,7 +14,7 @@ import wave
 import pytest
 
 import native_worker
-from server.db import connection
+from database import connection
 from test_auth import account
 
 def wav(sample=b"\1\0"):

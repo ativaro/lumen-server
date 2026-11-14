@@ -6,7 +6,7 @@ import subprocess
 
 import pytest
 
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_inbox_oauth import provider as provider, begin, finish_callback
 from test_rust_access import rust_test_database_url

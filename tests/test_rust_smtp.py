@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from server.db import connection
+from database import connection
 from test_inbox import SECRET
 from test_rust_api import rust_server as rust_server, auth
 from test_rust_mail_folders import imap_server as imap_server, mailbox

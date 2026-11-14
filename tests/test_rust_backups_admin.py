@@ -12,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from gateway_app import app
-from server.db import connection
+from database import connection
 from server.engine import cipher
 from test_auth import account
 from test_backup_recovery import paired, rest as rest

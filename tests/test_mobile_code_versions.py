@@ -2,7 +2,7 @@
 import pytest
 from psycopg.errors import InsufficientPrivilege
 
-from server.db import connection
+from database import connection
 from code_fixtures import case, grant_native
 from code_fixtures import credential
 

@@ -7,7 +7,7 @@ from uuid import uuid4
 import pytest
 
 from server import context
-from server.db import connection
+from database import connection
 from server.files import immutable_file
 from test_rust_api import auth, rust_server as rust_server
 from test_rust_document_read import reader as reader, ready as ready, environment as environment

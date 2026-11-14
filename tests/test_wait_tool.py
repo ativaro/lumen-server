@@ -9,7 +9,7 @@ from pydantic import ValidationError
 import pytest
 
 from server import assistant_tools as tools
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_native_tools import running
 
@@ -24,7 +24,7 @@ def test_wait_rejects_nonfinite_unbounded_or_coerced_input(seconds):
 
 def test_wait_uses_only_the_existing_mobile_task_grant_and_rechecks_revocation(monkeypatch):
     from server import code_native_tools, devices, mobile_devices, project_chat
-    from server.data_ownership import DataOwner
+    from database import DataOwner
 
     assert mobile_devices.tool_areas("lumen_wait") == ("tasks",)
     monkeypatch.setattr(code_native_tools, "scope", lambda *a: None)

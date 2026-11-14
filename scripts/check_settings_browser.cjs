@@ -3,9 +3,9 @@ const { execFileSync } = require('node:child_process');
 
 const cli=process.env.LUMEN_PLAYWRIGHT_CLI, origin=process.env.LUMEN_BROWSER_TEST_URL;
 if(!cli || !/^http:\/\/127\.0\.0\.1:\d+$/.test(origin||''))throw Error('CLI and loopback fixture required');
-const catalogue=execFileSync(process.env.LUMEN_TEST_PYTHON || '.venv/bin/python',['-c',`import json
-from server.persona import DEFAULT, PRESETS, FIELDS, EXAMPLES
-print(json.dumps(dict(profile=DEFAULT,revision=0,presets=[dict(id=k,title=v[0],description=v[1],traits=v[2],example=EXAMPLES[k]) for k,v in PRESETS.items()],fields=[dict(id=k,title=v[0],options=[dict(id=i,title=t) for i,t in v[1]]) for k,v in FIELDS.items()])))`],{encoding:'utf8'});
+// The persona catalogue the native backend serves (server/persona_catalog.json), without its internal style text.
+const persona=JSON.parse(require('node:fs').readFileSync(require('node:path').join(__dirname,'../server/persona_catalog.json'),'utf8'));
+const catalogue=JSON.stringify({profile:persona.default,revision:0,presets:persona.presets,fields:persona.fields});
 const code=String.raw`async page=>{
  const assert=(ok,message)=>{if(!ok)throw Error(message)};
  let admin=true,failSave=false,memory={enabled:true,learn:true,solutions:true,automatic:false,revision:1};

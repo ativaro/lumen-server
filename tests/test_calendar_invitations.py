@@ -59,7 +59,7 @@ def test_invitation_prepares_private_reviewable_draft_and_preserves_uid(inbox_ta
     queued=client.post('/api/inbox/drafts/'+update['id']+'/approve',json={'revision':update['revision']})
     assert queued.status_code==200,queued.text
     assert client.put(path+'/events/'+event['id'],json={**event,'revision':2,'title':'Changed after confirmation'}).status_code==200
-    from server.db import connection
+    from database import connection
     import native_worker
     with connection(user['id']) as db:
         db.execute("UPDATE mail_drafts SET scheduled_at=now()-interval '1 minute' WHERE id=%s",(update['id'],))

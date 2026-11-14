@@ -12,7 +12,7 @@ from test_inbox_tasks import inbox_target as inbox_target
 from test_inbox_inputs import processing_area as processing_area
 from test_auth import account
 from test_desktop_inbox import connect
-from server.db import connection
+from database import connection
 
 
 def prepared(request, imap_server, monkeypatch, tmp_path):

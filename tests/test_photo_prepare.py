@@ -10,7 +10,7 @@ import test_photo_import
 from test_photo_import import scan, start as start_import
 
 from test_photos import png, start, upload
-from server.db import connection
+from database import connection
 from native_worker import execute
 import_source = test_photo_import.source
 

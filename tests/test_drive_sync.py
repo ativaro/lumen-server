@@ -1,4 +1,4 @@
-from server.data_ownership import DataOwner
+from database import DataOwner
 from uuid import uuid4
 from test_auth import account
 from test_project_sync import paired
@@ -125,7 +125,7 @@ def test_drive_folders_inventory_replay_and_conflicts(isolated_database, monkeyp
 
 
 def test_inventory_exceeds_legacy_limit_and_catches_concurrent_insert(isolated_database):
-    from server.db import connection
+    from database import connection
     from server.content import event
 
     owner, user = account()
@@ -165,7 +165,7 @@ def test_drive_default_pairing_upgrade_and_opt_out(isolated_database):
     from pathlib import Path
     from fastapi.testclient import TestClient
     from gateway_app import app
-    from server.db import connection, migrate
+    from database import connection, migrate
 
     owner, user = account()
     other, foreign = account()

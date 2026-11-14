@@ -11,7 +11,7 @@ from psycopg.errors import InsufficientPrivilege
 from psycopg.types.json import Jsonb
 import pytest
 
-from server.data_ownership import DataOwner, register_owner
+from database import DataOwner, register_owner
 from test_ownership_migrations import legacy_database, seed_legacy, cutover
 
 MIGRATIONS = Path(__file__).parents[1] / 'server' / 'migrations'

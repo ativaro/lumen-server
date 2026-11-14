@@ -1,6 +1,6 @@
 from test_auth import account
 from uuid import uuid4
-from server.db import connection
+from database import connection
 
 
 def collection(client, title="Independent project"):

@@ -8,7 +8,7 @@ from test_rust_api import auth
 from test_rust_mcp_watch import peer as peer
 from test_rust_service_calls import service
 import native_worker as task_execution
-from server.db import connection
+from database import connection
 
 
 @pytest.fixture
@@ -186,7 +186,7 @@ def test_model_budget_and_rejected_write_are_hard_limits(monkeypatch, tmp_path, 
 @pytest.mark.parametrize("peer", ["modern"], indirect=True)
 def test_service_routine_keeps_findings_stable_and_cannot_write(isolated_database, monkeypatch, tmp_path, service_fixture, peer):
     from datetime import datetime, timedelta, timezone
-    from server.db import connection
+    from database import connection
     from native_worker import routine_tick as tick
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))

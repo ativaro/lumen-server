@@ -9,7 +9,7 @@ import pytest
 from fastapi import HTTPException
 
 from server import assistant_tools, native_tools
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_native_tools import running, rpc
 from rust_tool_fixture import invoke_project_tool

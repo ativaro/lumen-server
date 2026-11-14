@@ -1,7 +1,7 @@
 """General documents retain human-read areas and lossless Markdown exports."""
 import os
 import pytest
-from server.db import connection
+from database import connection
 from test_account_sync import share
 from test_auth import account
 from test_desktop_app_session import connect

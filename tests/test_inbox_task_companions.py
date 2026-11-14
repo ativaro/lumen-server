@@ -5,7 +5,7 @@ import pytest
 from fastapi import HTTPException
 from server.code_content import resolve
 from server.code_blocks import parse
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_inbox_tasks import inbox_target as inbox_target,create,draft
 from rust_tool_fixture import drive_tools as drive_tools, running, receipt

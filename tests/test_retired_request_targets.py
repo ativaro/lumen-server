@@ -3,7 +3,7 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 from server.content import Collection, Document, DocumentRequest
-from server.data_ownership import DataOwner
+from database import DataOwner
 
 
 @pytest.mark.parametrize('model,valid', [

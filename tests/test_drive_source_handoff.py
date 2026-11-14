@@ -49,7 +49,7 @@ def test_copy_and_non_tool_consumers_keep_actual_content_and_limits(monkeypatch)
 def test_native_drive_selection_admits_large_originals_reads_and_rechecks_access(isolated_database, monkeypatch):
     from fastapi.testclient import TestClient
     from gateway_app import app
-    from server.db import connection
+    from database import connection
     from server.files import immutable_file
     from server import resource_text
     from test_auth import account

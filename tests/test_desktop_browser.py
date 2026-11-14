@@ -4,7 +4,7 @@ from fastapi.testclient import TestClient
 from test_auth import account
 from test_browsers import fake_runtime as fake_runtime
 from gateway_app import app
-from server.db import connection
+from database import connection
 
 
 def test_browser_access_uses_paired_desktop_and_revocation(isolated_database,fake_runtime):

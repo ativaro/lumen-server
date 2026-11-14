@@ -80,7 +80,7 @@ def test_mobile_task_list_contains_metadata_without_answer_bodies():
     owner, user, mobile, _ = paired_mobile()
     body = dict(text='Synthetic correction', mode='correct', idempotency_key=str(uuid4()))
     task = mobile.post('/api/translate',json=body).json()
-    from server.db import connection
+    from database import connection
     with connection(user['id']) as db:
         db.execute("UPDATE tasks SET result=repeat('x',3000000),state='completed' WHERE id=%s",(task['id'],))
     listing = mobile.get('/api/tasks')
@@ -100,7 +100,7 @@ def test_translate_does_not_offer_unusable_jobs_without_task_permission():
     assert 'translate' not in mobile.get('/api/mobile/catalog').json()['apps']
     body = dict(text='Text',mode='correct',idempotency_key=str(uuid4()))
     assert mobile.post('/api/translate',json=body).status_code == 403
-    from server.db import connection
+    from database import connection
     with connection(user['id']) as db:
         assert not db.execute('SELECT 1 FROM tasks WHERE actor_id=%s',(user['id'],)).fetchone()
 

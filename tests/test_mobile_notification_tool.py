@@ -5,7 +5,7 @@ import pytest
 from fastapi import HTTPException
 
 from server import assistant_tools as tools
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_mobile_scopes import paired_mobile
 from rust_tool_fixture import drive_tools as drive_tools, receipt

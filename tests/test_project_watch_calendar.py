@@ -5,7 +5,7 @@ import json
 from uuid import uuid4
 
 from native_worker import execute
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_calendar_sharing import event_body
 from test_projects import collection, save

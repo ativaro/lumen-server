@@ -14,8 +14,8 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from server import files, mcp
 from gateway_app import app
-from server.db import connection
-from server.data_ownership import DataOwner
+from database import connection
+from database import DataOwner
 from server.devices import token_user
 from test_desktop_app_tasks import environment as environment
 from test_desktop_compose_artifact_reads import published as published

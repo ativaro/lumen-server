@@ -10,7 +10,7 @@ from uuid import uuid4
 import pytest
 
 from server.storage_crypto import ObjectStream, header
-from server.db import connection
+from database import connection
 from server.storage import Objects, RawObjects
 from test_rust_content import destination as destination
 from test_rust_access import rust_test_database_url

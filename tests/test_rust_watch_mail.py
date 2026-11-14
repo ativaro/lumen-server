@@ -63,7 +63,7 @@ def test_native_mail_activation_uses_live_sources_and_permissions(imap_server,ru
     from test_projects import save
     from test_rust_mail_body import mixed
     from uuid import uuid4
-    from server.db import connection
+    from database import connection
     mixed(imap_server)
     owner,_,cfg,_=mailbox(imap_server,monkeypatch,tmp_path)
     project=collection(owner)['id']
@@ -96,7 +96,7 @@ def test_native_mail_proposal_reads_sources_before_review(imap_server,rust_serve
     from test_rust_mail_body import mixed,leaf
     from rust_tool_fixture import running
     from server import assistant_tools
-    from server.db import connection
+    from database import connection
     from uuid import uuid4
     mixed(imap_server)
     owner,user,cfg,_=mailbox(imap_server,monkeypatch,tmp_path)
@@ -155,7 +155,7 @@ def test_code_child_retains_actual_mail_source_authority(imap_server,rust_server
     import json
     from uuid import uuid4
     from server import service_access
-    from server.db import connection
+    from database import connection
     from test_rust_mail_body import mixed,leaf
     from test_code_block_v3 import node,plan
     from test_code_runtime_v3 import entry,start,advance

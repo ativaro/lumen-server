@@ -37,7 +37,7 @@ def test_direct_send_has_real_undo_window_and_restore_keeps_draft(monkeypatch, t
     assert approved['state'] == 'queued'
     assert 5 <= (datetime.fromisoformat(approved['scheduled_at']) - datetime.now(timezone.utc)).total_seconds() <= 9
     import native_worker
-    from server.db import connection
+    from database import connection
     native_worker.step('inbox')
     with connection(user['id']) as db:
         assert db.execute('SELECT state FROM mail_drafts WHERE id=%s', (body['id'],)).fetchone()['state'] == 'queued'
@@ -71,7 +71,7 @@ def test_incomplete_recipient_is_saved_but_cannot_be_sent(monkeypatch, tmp_path)
 
 
 def test_draft_context_is_private_current_and_has_return_link(monkeypatch, tmp_path):
-    from server.db import connection
+    from database import connection
     from server import inbox_chat
     from fastapi import HTTPException
     import pytest

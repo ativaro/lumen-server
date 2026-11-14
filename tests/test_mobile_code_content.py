@@ -1,9 +1,9 @@
 """Native selections feed real flows; a displayed approval remains a write boundary."""
-from server.data_ownership import DataOwner
+from database import DataOwner
 import json
 from uuid import uuid4
 
-from server.db import connection
+from database import connection
 from code_fixtures import case
 from code_fixtures import credential
 from test_code_content_api import project_tasks

@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 from test_photos import png, configure
 from test_auth import account
-from server.db import connection
+from database import connection
 from native_worker import execute
 from server import photo_import
 

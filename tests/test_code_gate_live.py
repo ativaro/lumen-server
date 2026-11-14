@@ -20,7 +20,7 @@ import pytest
 
 from server import code_pull_requests as pr, engine
 from server.code_native_turns import process
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_code_native_api import device
 

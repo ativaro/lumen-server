@@ -1,8 +1,8 @@
-from server.data_ownership import DataOwner
+from database import DataOwner
 """New materials preserve original permissions and old native sync writes."""
 from uuid import uuid4
 
-from server.db import connection
+from database import connection
 from server.files import immutable_file
 from test_project_collections import account,create
 from test_project_sync import paired

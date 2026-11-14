@@ -1,4 +1,4 @@
-from server.db import connection
+from database import connection
 from server.memory_retrieval import memories
 from test_auth import account
 

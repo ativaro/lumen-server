@@ -1,6 +1,6 @@
 """Real PostgreSQL locks during passive OpenCode preparation and history reads."""
 import pytest
-from server.db import connection
+from database import connection
 from test_auth import account
 
 

@@ -173,7 +173,7 @@ def test_explicit_wall_time_resolution_and_display_window_do_not_lose_midnight_e
 
 def test_expanded_pages_are_bounded_without_losing_whole_series():
     from psycopg.types.json import Jsonb
-    from server.db import connection
+    from database import connection
 
     owner, user = account()
     calendar = owner.post("/api/calendar/local", json=dict(id=str(uuid4()), title="Bounded pages")).json()

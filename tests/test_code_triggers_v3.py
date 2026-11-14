@@ -4,8 +4,8 @@ import pytest
 from test_auth import account
 from test_code_block_v3 import node,plan
 from test_code_runtime_v3 import entry,start,advance
-from server.db import connection
-from server.data_ownership import DataOwner
+from database import connection
+from database import DataOwner
 from code_clock import tick
 from rust_tool_fixture import drive_tools as drive_tools
 

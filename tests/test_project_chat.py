@@ -1,10 +1,10 @@
 """Project conversations are bound by stored scope, never by source/model instructions."""
 from rust_tool_fixture import invoke_project_read, invoke_project_source, invoke_project_tool, drive_tools as drive_tools
-from server.data_ownership import DataOwner
+from database import DataOwner
 from uuid import uuid4
 import pytest
 from fastapi import HTTPException
-from server.db import connection
+from database import connection
 from server import assistant_tools as tools
 from test_auth import account
 from test_project_collections import create

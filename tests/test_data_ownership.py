@@ -10,7 +10,7 @@ from psycopg.errors import ForeignKeyViolation, InsufficientPrivilege, NotNullVi
 from pydantic import BaseModel, ConfigDict, ValidationError
 import pytest
 
-from server.data_ownership import DataOwner, parse_owner, register_owner
+from database import DataOwner, parse_owner, register_owner
 
 
 def test_owner_adapters_are_reused_across_connections(monkeypatch):

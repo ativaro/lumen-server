@@ -7,8 +7,8 @@ import pytest
 
 from psycopg.types.json import Jsonb
 
-from server.data_ownership import DataOwner
-from server.db import connection
+from database import DataOwner
+from database import connection
 from test_auth import account
 from test_project_sync import paired
 from test_mobile_scopes import paired_mobile

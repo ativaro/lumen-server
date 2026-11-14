@@ -6,8 +6,8 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 from test_auth import account
-from server.db import connection
-from server.data_ownership import DataOwner
+from database import connection
+from database import DataOwner
 from test_account_sync import share
 from server.devices import token_user
 from server.mcp import caller, lumen_household_entries, lumen_household_save, lumen_server_submit

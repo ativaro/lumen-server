@@ -1,7 +1,7 @@
 """Explicit native material capture is idempotent, current and account bound."""
 from uuid import uuid4
-from server.db import connection
-from server.data_ownership import DataOwner
+from database import connection
+from database import DataOwner
 from test_auth import account
 from test_desktop_project_chat import environment
 

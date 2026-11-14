@@ -4,7 +4,7 @@ from uuid import uuid4
 import pytest
 from test_auth import account
 from test_code_block_v3 import node,plan
-from server.db import connection
+from database import connection
 
 pytestmark=pytest.mark.usefixtures('isolated_database')
 

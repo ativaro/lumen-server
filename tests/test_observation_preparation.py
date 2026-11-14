@@ -6,7 +6,7 @@ import json
 import pytest
 from server import assistant_tools
 import native_worker as task_execution
-from server.db import connection
+from database import connection
 from rust_tool_fixture import invoke_project_tool
 from test_project_watch import setup_watch, due, output
 

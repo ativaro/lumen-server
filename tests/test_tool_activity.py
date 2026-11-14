@@ -5,8 +5,8 @@ import json
 
 from psycopg.types.json import Jsonb
 from server import engine
-from server.data_ownership import DataOwner
-from server.db import connection
+from database import DataOwner
+from database import connection
 from test_auth import account
 
 

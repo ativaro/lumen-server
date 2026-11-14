@@ -4,7 +4,7 @@ from uuid import uuid4
 
 import pytest
 
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_rust_api import auth, rust_server as rust_server
 from test_rust_mcp_watch import peer as peer

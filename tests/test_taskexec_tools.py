@@ -8,7 +8,7 @@ from uuid import uuid4
 import pytest
 
 import native_worker
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_native_tools import rpc
 from test_rust_mcp_watch import peer as peer  # noqa: F401  (fixture: a synthetic TLS MCP peer)

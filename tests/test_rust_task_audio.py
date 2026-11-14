@@ -4,8 +4,8 @@ from uuid import uuid4
 import pytest
 
 from server import jobs, speech, voice
-from server.data_ownership import DataOwner
-from server.db import connection
+from database import DataOwner
+from database import connection
 from server.speech_model import MODEL_SIZE
 from server.voice_model import MODELS
 from test_auth import account

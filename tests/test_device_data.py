@@ -1,6 +1,6 @@
 from uuid import uuid4
 import pytest
-from server.db import connection
+from database import connection
 from server.devices import CAPABILITIES
 from test_auth import account
 from test_backup_recovery import paired

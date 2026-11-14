@@ -24,7 +24,7 @@ def png(width=16, height=12):
 
 
 def configure(client, owner):
-    from server.db import connection
+    from database import connection
     with connection() as db:
         db.execute("INSERT INTO storage_classes VALUES('photos','local-data') ON CONFLICT(name) DO NOTHING")
     with connection() as db:
@@ -120,7 +120,7 @@ def test_photo_jobs_process_real_bytes_preserve_original_and_reuse_task_controls
     execute(newer.json()["id"])
     assert owner.get("/api/tasks/" + task["id"]).json()["state"] == "completed"
     assert owner.get("/api/tasks/" + newer.json()["id"]).json()["state"] == "completed"
-    from server.db import connection
+    from database import connection
 
     with connection() as db:
         assert (
@@ -135,7 +135,7 @@ def test_photo_jobs_process_real_bytes_preserve_original_and_reuse_task_controls
 
 def test_photo_publication_is_fenced_and_rolls_back_objects(monkeypatch, tmp_path, isolated_database):
     from native_worker import execute
-    from server.db import connection
+    from database import connection
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
@@ -179,7 +179,7 @@ def test_photo_processing_reads_encrypted_external_storage_and_fails_closed(
 ):
     import json
     from native_worker import execute
-    from server.db import connection
+    from database import connection
 
     # NAS lives on the real secondary test volume; primary state is a tiny owned /tmp tree.
     monkeypatch.setenv('LUMEN_DATA',str(system_data))
@@ -266,7 +266,7 @@ def test_photos_reject_readers_and_revalidate_original_before_publication(monkey
                    lambda: upload(owner, data_owner, data=png(12, 16), replaces=photo["id"]))
     assert owner.get("/api/tasks/" + task["id"]).json()["state"] == "failed"
     assert owner.get("/api/photos/" + photo["id"] + "/thumbnail").status_code == 404
-    from server.db import connection
+    from database import connection
 
     with connection() as db:
         assert not db.execute("SELECT 1 FROM photos WHERE file_id=%s", (photo["id"],)).fetchone()
@@ -275,7 +275,7 @@ def test_photos_reject_readers_and_revalidate_original_before_publication(monkey
 def test_cancelled_photo_job_cannot_publish_and_invalid_image_is_explicit(monkeypatch, tmp_path):
     from native_worker import execute
     from photo_fixtures import while_decoding
-    from server.db import connection
+    from database import connection
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
@@ -299,7 +299,7 @@ def test_photo_queue_recovers_after_worker_death(monkeypatch, tmp_path, isolated
     import os
     from pathlib import Path
     import time
-    from server.db import connection
+    from database import connection
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
     owner, user = account()
@@ -401,7 +401,7 @@ def test_changed_preview_bytes_publish_matching_hash_without_leaking_quota(monke
     import hashlib
     from server import photo_jobs
     from native_worker import execute
-    from server.db import connection
+    from database import connection
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
@@ -447,7 +447,7 @@ def test_changed_preview_bytes_publish_matching_hash_without_leaking_quota(monke
 
 
 def test_ten_thousand_photos_have_no_catalog_cutoff(monkeypatch, tmp_path):
-    from server.db import connection
+    from database import connection
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()

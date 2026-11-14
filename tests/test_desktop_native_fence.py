@@ -6,8 +6,8 @@ from fastapi import HTTPException
 from psycopg.errors import LockNotAvailable
 from server.assistant_tools import principal
 from server.content import Document, store_document
-from server.db import connection
-from server.data_ownership import DataOwner
+from database import connection
+from database import DataOwner
 from server.mobile_devices import lock
 from test_auth import account
 from test_desktop_app_session import paired

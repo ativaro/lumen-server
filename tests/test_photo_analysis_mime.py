@@ -8,8 +8,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
-from server import db, photo_analysis
-from server.data_ownership import DataOwner
+import database as db
+
+from server import photo_analysis
+from database import DataOwner
 
 
 def test_parent_passes_mime_and_cleans_temporary_bytes(tmp_path, monkeypatch):

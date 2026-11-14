@@ -27,7 +27,7 @@ def test_broken_metadata_and_aliases_are_not_rewritten():
 def test_draft_api_requires_auth_csrf_and_mobile_notes_grant(isolated_database):
     from fastapi.testclient import TestClient
     from gateway_app import app
-    from server.db import connection
+    from database import connection
     from test_mobile_scopes import paired_mobile
     owner, user, mobile, identity = paired_mobile()
     payload = {'body': 'Original', 'action': 'add', 'tag': 'Plan'}

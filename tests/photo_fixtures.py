@@ -3,8 +3,8 @@ from uuid import UUID,uuid4
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import pytest
-from server.data_ownership import DataOwner
-from server.db import connection
+from database import DataOwner
+from database import connection
 
 
 @pytest.fixture

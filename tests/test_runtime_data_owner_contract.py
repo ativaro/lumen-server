@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from server.data_ownership import DataOwner
+from database import DataOwner
 
 ROOT = Path(__file__).parents[1] / 'server'
 

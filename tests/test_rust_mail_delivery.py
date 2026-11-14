@@ -9,7 +9,7 @@ from io import BytesIO
 from PIL import Image
 import pytest
 import native_worker
-from server.db import connection
+from database import connection
 from test_inbox import SECRET
 from test_inbox_tasks import inbox_target as inbox_target
 from test_rust_api import auth, rust_server as rust_server

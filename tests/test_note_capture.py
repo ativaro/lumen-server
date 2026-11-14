@@ -27,7 +27,7 @@ def test_daily_reopens_without_overwriting_and_template_rights(isolated_database
 
 def test_capture_mobile_grants_and_no_template_side_effects(isolated_database):
     from test_mobile_scopes import paired_mobile
-    from server.db import connection
+    from database import connection
     owner, user, mobile, identity = paired_mobile()
     access = '/api/devices/' + identity + '/data-access'
     def allow(areas):

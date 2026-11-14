@@ -9,7 +9,7 @@ from fastapi import HTTPException
 
 from rust_tool_fixture import drive_tools as drive_tools, running, receipt
 from server import assistant_tools
-from server.db import connection
+from database import connection
 from server.rust_tools import _run
 from test_auth import account
 from test_inbox_tasks import inbox_target as inbox_target

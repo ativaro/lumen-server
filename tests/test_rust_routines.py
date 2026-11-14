@@ -6,7 +6,7 @@ from fastapi import HTTPException
 
 from rust_tool_fixture import drive_tools as drive_tools, invoke, running
 from server import assistant_tools, mcp, rust_tools
-from server.db import connection
+from database import connection
 from server.devices import token_user
 from test_auth import account
 from test_rust_api import auth, rust_server as rust_server

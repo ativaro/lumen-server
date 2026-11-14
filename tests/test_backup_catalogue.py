@@ -5,7 +5,7 @@ import threading
 
 import pytest
 
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_backup_recovery import paired, rest as rest
 

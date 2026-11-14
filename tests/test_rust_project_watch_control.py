@@ -6,7 +6,7 @@ import pytest
 from fastapi import HTTPException
 
 from server import assistant_tools
-from server.db import connection
+from database import connection
 from test_project_watch import setup_watch
 from test_rust_api import rust_server as rust_server
 from test_rust_mail_folders import imap_server as imap_server

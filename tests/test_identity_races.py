@@ -6,7 +6,7 @@ from psycopg import sql
 from psycopg.conninfo import make_conninfo
 from fastapi.testclient import TestClient
 from gateway_app import app
-from server.db import migrate, connection
+from database import migrate, connection
 from test_auth import account
 
 
@@ -64,7 +64,7 @@ def test_invitation_race_and_expiry():
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(accept, range(2)))
     assert sorted(r.status_code for r in results) == [200, 400]
-    from server.identity import digest
+    from database import digest
 
     token = admin.post("/api/people/invitations", json={}).json()["token"]
     with connection() as db:

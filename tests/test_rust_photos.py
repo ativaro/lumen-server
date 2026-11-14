@@ -85,7 +85,7 @@ def test_gallery_mobile_requires_photo_grant(rust_server):
 
 
 def test_variants_bytes_range_cache_and_binding(rust_server):
-    from server.db import connection
+    from database import connection
     from test_photo_cache import prepared
 
     owner, user, mobile, device = paired_mobile()
@@ -123,7 +123,7 @@ def test_variants_bytes_range_cache_and_binding(rust_server):
 def test_batch_bytes_and_authority(rust_server):
     from test_photo_batches import parts, two
     from test_photo_cache import prepared
-    from server.db import connection
+    from database import connection
 
     owner, user = account()
     guest, other = account()
@@ -166,7 +166,7 @@ def test_batch_bytes_and_authority(rust_server):
 
 
 def test_logout_in_the_middle_of_large_thumbnail_batch(rust_server):
-    from server.db import connection
+    from database import connection
 
     owner, user = account()
     ids = []
@@ -291,7 +291,7 @@ def test_photo_library_changes_keep_revisions_folders_and_manager_access(rust_se
 
 
 def test_album_pages_covers_and_counts_match_current_visible_files(rust_server):
-    from server.db import connection
+    from database import connection
     from native_worker import execute
     owner, user = account()
     outsider, _ = account()
@@ -407,7 +407,7 @@ def test_native_labels_follow_family_and_reject_stale_or_revoked_writes(rust_ser
 
 
 def test_native_detail_duplicates_and_series_match_visible_current_photos(rust_server):
-    from server.db import connection
+    from database import connection
     from native_worker import execute
     from psycopg.types.json import Jsonb
     owner, user = account()
@@ -446,7 +446,7 @@ def test_native_detail_duplicates_and_series_match_visible_current_photos(rust_s
 
 def test_native_timeline_and_comparison_counters_match_scoped_metadata(rust_server):
     from datetime import datetime, timezone
-    from server.db import connection
+    from database import connection
     from native_worker import execute
     from psycopg.types.json import Jsonb
     owner, user = account()
@@ -538,7 +538,7 @@ def test_native_bulk_reader_can_reference_but_cannot_change_shared_originals(rus
 
 
 def test_native_similar_photos_matches_rank_bounds_and_visibility(rust_server):
-    from server.db import connection
+    from database import connection
     from photo_fixtures import seed_previews
     from test_photo_cache import JPEG
     from test_photo_similarity import annotated_image
@@ -746,7 +746,7 @@ def test_native_variant_history_keeps_descendants_and_original_visibility(monkey
 def test_native_locked_folder_metadata_keeps_opaque_keys_paging_and_revisions(monkeypatch, tmp_path, rust_server):
     from copy import deepcopy
     from test_photo_locked import config, envelope
-    from server.db import connection
+    from database import connection
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, _ = account()
     other, _ = account()
@@ -798,7 +798,7 @@ def test_native_locked_folder_metadata_keeps_opaque_keys_paging_and_revisions(mo
 
 def test_native_locked_envelopes_keep_prefix_ranges_and_live_authority(rust_server):
     from test_photo_locked import config, envelope
-    from server.db import connection
+    from database import connection
     owner, _ = account()
     other, _ = account()
     owner.post("/api/photos/locked", json=config()).raise_for_status()
@@ -855,7 +855,7 @@ def test_native_ocr_capabilities_match_the_installed_engine(rust_server):
 def test_native_ocr_request_keeps_receipt_worker_result_and_source_checks(rust_server):
     from pathlib import Path
     from native_worker import execute
-    from server.db import connection
+    from database import connection
     owner, user = account()
     other, _ = account()
     photo = upload(owner, private_owner(user), "Été 😀.png", data=Path("tests/fixtures/photo-ocr.png").read_bytes())
@@ -882,7 +882,7 @@ def test_native_ocr_request_keeps_receipt_worker_result_and_source_checks(rust_s
 
 
 def test_native_ocr_missing_engine_fails_without_queuing(monkeypatch, request, tmp_path):
-    from server.db import connection
+    from database import connection
     monkeypatch.setenv("LUMEN_PHOTO_OCR_BIN", str(tmp_path / "missing-tesseract"))
     native = request.getfixturevalue("rust_server")
     owner, user = account()
@@ -897,7 +897,7 @@ def test_native_ocr_missing_engine_fails_without_queuing(monkeypatch, request, t
 
 def test_native_preview_requests_keep_receipts_legacy_retry_and_worker_handoff(rust_server):
     from concurrent.futures import ThreadPoolExecutor
-    from server.db import connection
+    from database import connection
     from native_worker import execute
     owner, user = account()
     photo = upload(owner, private_owner(user), "Été 😀.png")
@@ -934,7 +934,7 @@ def test_native_photo_request_rejects_receipt_created_before_cutover(legacy_data
     monkeypatch.setenv("LUMEN_PHOTO_OCR_BIN", "/usr/bin/true")
     from fastapi.testclient import TestClient
     from gateway_app import app
-    from server.identity import digest
+    from database import digest
     import hashlib
     import json
     from test_ownership_migrations import seed_legacy
@@ -963,7 +963,7 @@ def test_native_photo_request_rejects_receipt_created_before_cutover(legacy_data
     response = native.post(path, json={"request_id": str(request_id)}, headers=auth(owner))
     assert response.status_code == 409, response.text
     assert response.json() == {"detail": "Auftrags-ID wurde bereits anders verwendet."}
-    from server.db import connection
+    from database import connection
     with connection() as current:
         stored = current.execute("SELECT request_hash,state FROM tasks WHERE id=%s", (task,)).fetchone()
         assert (stored["request_hash"], stored["state"]) == (fingerprint, "completed")
@@ -971,7 +971,7 @@ def test_native_photo_request_rejects_receipt_created_before_cutover(legacy_data
 
 
 def test_native_prepare_is_revision_bound_reuses_active_work_and_denies_readers(rust_server):
-    from server.db import connection
+    from database import connection
     owner, user = account()
     reader, guest = account()
     target = shared_library(owner, guest)
@@ -994,7 +994,7 @@ def test_native_prepare_is_revision_bound_reuses_active_work_and_denies_readers(
 
 
 def test_native_preview_limits_preserve_replay_and_cancel_frees_capacity(monkeypatch, request):
-    from server.db import connection
+    from database import connection
     monkeypatch.setenv("LUMEN_USER_PENDING_TASKS", "2")
     native = request.getfixturevalue("rust_server")
     owner, user = account()
@@ -1017,7 +1017,7 @@ def test_native_preview_limits_preserve_replay_and_cancel_frees_capacity(monkeyp
 
 def test_native_discovery_and_editing_capabilities_match_current_libraries(monkeypatch, tmp_path, request):
     from server import photo_analysis, photo_edit_models
-    from server.db import connection
+    from database import connection
     from pathlib import Path
     model_root = tmp_path / 'models'; model_root.mkdir()
     import sys
@@ -1051,7 +1051,7 @@ def test_native_discovery_and_editing_capabilities_match_current_libraries(monke
 
 def test_native_foreground_analysis_shares_receipts_and_publishes(monkeypatch, tmp_path, request):
     import native_worker as task_execution
-    from server.db import connection
+    from database import connection
     from photo_fixtures import analysis_runtime
     analysis_runtime(monkeypatch, tmp_path)
     rust=request.getfixturevalue('rust_server');owner,user=account();other,_=account()
@@ -1105,7 +1105,7 @@ def test_native_edit_recipes_match_python_receipts_and_existing_worker(monkeypat
 
 @pytest.mark.parametrize('recipe',[{'x':50,'width':51},{'operation':'cutout','rotation':1},{'operation':'mask'}, {'marks':[{'x':1,'y':1,'radius':1,'visible':True}]},{'strength':2},{'marks':[{'x':1,'y':1,'radius':0,'visible':True}]},{'unknown':True}])
 def test_native_edit_rejects_invalid_recipes_before_task_creation(rust_server,recipe):
-    from server.db import connection
+    from database import connection
     owner,user=account();photo=upload(owner,private_owner(user));path='/api/photos/'+photo['id']+'/variants';body={'request_id':str(uuid4()),'recipe':recipe}
     assert owner.post(path,json=body).status_code==422
     rejected=rust_server.post(path,json=body,headers=auth(owner));assert rejected.status_code==422
@@ -1149,7 +1149,7 @@ def test_native_locked_setup_and_deposit_keep_ciphertext_and_private_scope(rust_
 
 def test_native_locked_upload_is_opaque_immutable_and_python_readable(rust_server):
     from test_photo_locked import config,envelope
-    from server.db import connection
+    from database import connection
     owner,user=account();other,_=account();owner.post('/api/photos/locked',json=config()).raise_for_status()
     with connection() as db:db.execute("INSERT INTO storage_classes VALUES('photos','local-data') ON CONFLICT(name) DO NOTHING")
     path='/api/photos/locked/assets/'+str(uuid4());headers={**auth(owner),'Content-Type':'application/octet-stream'};raw=envelope()
@@ -1171,7 +1171,7 @@ def test_native_locked_upload_is_opaque_immutable_and_python_readable(rust_serve
 
 def test_native_locked_upload_checks_quota_and_session_before_publication(monkeypatch,request):
     from test_photo_locked import config,envelope
-    from server.db import connection
+    from database import connection
     monkeypatch.setenv('LUMEN_USER_QUOTA_BYTES','1')
     rust=request.getfixturevalue('rust_server');owner,user=account();owner.post('/api/photos/locked',json=config()).raise_for_status()
     with connection() as db:db.execute("INSERT INTO storage_classes VALUES('photos','local-data') ON CONFLICT(name) DO NOTHING")
@@ -1185,7 +1185,7 @@ def test_native_locked_upload_checks_quota_and_session_before_publication(monkey
 def test_native_deposit_upload_over_64mib_keeps_complete_opaque_envelope(rust_server):
     import struct,hashlib
     from test_photo_locked import config,deposit_config
-    from server.db import connection
+    from database import connection
     owner,user=account();setup=config();setup['deposit']=deposit_config();owner.post('/api/photos/locked',json=setup).raise_for_status()
     with connection() as db:db.execute("INSERT INTO storage_classes VALUES('photos','local-data') ON CONFLICT(name) DO NOTHING")
     size=65*1024**2+7
@@ -1200,7 +1200,7 @@ def test_native_deposit_upload_over_64mib_keeps_complete_opaque_envelope(rust_se
 
 def test_native_lock_transfers_remove_plaintext_and_preserve_verified_return(rust_server):
     from test_photo_locked import config,envelope
-    from server.db import connection
+    from database import connection
     from test_photos import png
     owner,user=account();other,_=account();source=upload(owner,private_owner(user));owner.post('/api/photos/locked',json=config()).raise_for_status()
     path='/api/photos/locked/assets/'+str(uuid4());owner.put(path,content=envelope(),headers={'Content-Type':'application/octet-stream'}).raise_for_status()
@@ -1245,7 +1245,7 @@ def test_native_lock_moves_respect_shared_roles_and_active_tasks(rust_server):
 def test_photo_admission_rechecks_source_after_concurrent_removal(rust_server,path):
     from concurrent.futures import ThreadPoolExecutor
     import time
-    from server.db import connection
+    from database import connection
     owner,user=account();source=upload(owner,private_owner(user))
     def request():
         if path=='generic':
@@ -1271,7 +1271,7 @@ def test_photo_admission_rechecks_source_after_concurrent_removal(rust_server,pa
 
 
 def test_native_places_keep_local_names_visible_groups_and_cursors(rust_server):
-    from server.db import connection
+    from database import connection
     from psycopg.types.json import Jsonb
     from test_photo_cache import prepared
     owner,user=account();other,_=account();photo,_,_=prepared(owner,user)
@@ -1334,7 +1334,7 @@ def test_native_import_rejects_replaced_source_before_queuing(import_source,rust
 
 
 def test_native_ocr_note_preserves_source_receipt_path_and_revocation(rust_server):
-    from server.db import connection
+    from database import connection
     from native_worker import execute
     from pathlib import Path
     owner,user=account();other,_=account();pixels=Path('tests/fixtures/photo-ocr.png').read_bytes()
@@ -1359,7 +1359,7 @@ def test_native_lock_withdraws_generated_ocr_reports_alongside_plaintext(rust_se
     from test_photo_locked import config,envelope
     from pathlib import Path
     from native_worker import execute
-    from server.db import connection
+    from database import connection
     owner,user=account();photo=upload(owner,private_owner(user),data=Path('tests/fixtures/photo-ocr.png').read_bytes())
     task=owner.post('/api/photos/'+photo['id']+'/text',json={'request_id':str(uuid4())});task.raise_for_status();execute(task.json()['id'])
     done=owner.get('/api/tasks/'+task.json()['id']).json();assert done['state']=='completed',done.get('error')
@@ -1376,7 +1376,7 @@ def test_native_lock_withdraws_generated_ocr_reports_alongside_plaintext(rust_se
 def test_native_import_album_must_match_destination_owner(import_source, rust_server):
     from photo_fixtures import project_album
     from test_photo_import import scan
-    from server.db import connection
+    from database import connection
 
     owner, _, _, source_id = import_source
     project = shared_library(owner)

@@ -12,7 +12,7 @@ from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 
 from server import assistant_tools as tools
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_drive_sharing import create, grant
 from test_project_sync import paired
@@ -35,7 +35,7 @@ def test_packaged_api_worker_uses_fixed_native_binary():
     code = '''import json, os, sys
 from pathlib import Path
 from uuid import UUID
-from server.db import connection
+from database import connection
 from server import assistant_tools as tools
 assert os.getuid() == 10001 and not os.getenv('LUMEN_RUST_TOOL_BINARY')
 identity, call = map(UUID, sys.argv[1:3])
@@ -109,7 +109,7 @@ def test_search_parity_and_receipt_dispatch(native, monkeypatch, name):
 
 def test_shared_conversation_cannot_disclose_private_files(native):
     from test_account_sync import share
-    from server.data_ownership import DataOwner
+    from database import DataOwner
     from server.files import immutable_file
 
     client, user = account()

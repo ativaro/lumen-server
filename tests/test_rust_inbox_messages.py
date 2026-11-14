@@ -5,7 +5,7 @@ from fastapi import HTTPException
 
 from psycopg.types.json import Jsonb
 
-from server.db import connection
+from database import connection
 from server.inbox_messages import remember_result
 from test_auth import account
 from test_inbox import setup

@@ -73,7 +73,7 @@ def test_native_migration_matches_the_python_schema_and_refuses_older_installati
     assert count > 180
     assert native(fresh).stdout.strip() == "0"  # A second start applies nothing.
 
-    from server.db import migrate
+    from database import migrate
     monkeypatch.setenv("LUMEN_DATABASE_URL", reference)
     migrate()
     monkeypatch.undo()

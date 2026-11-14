@@ -147,7 +147,7 @@ def test_revoked_or_stale_clients_cannot_undo_another_change():
 
 
 def test_cancel_following_keeps_recoverable_records_and_first_split_keeps_original():
-    from server.db import connection
+    from database import connection
 
     client, user, path, body = series()
     url = path + "/" + body["id"]

@@ -8,7 +8,7 @@ from fastapi import HTTPException
 from starlette.requests import Request
 
 from server import mobile_devices
-from server.db import connection
+from database import connection
 from test_mobile_login import phone
 from test_mobile_panorama import grants
 from test_mobile_scopes import mobile_storage, paired_mobile

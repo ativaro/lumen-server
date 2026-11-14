@@ -2,7 +2,7 @@ from uuid import uuid4
 
 from test_auth import account
 from test_memory_sync import paired
-from server.db import connection
+from database import connection
 from server.memory_retrieval import memories
 
 

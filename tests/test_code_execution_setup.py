@@ -1,5 +1,5 @@
 """Setup never exposes or tests another user's execution targets."""
-from server.db import connection
+from database import connection
 from test_auth import account
 
 

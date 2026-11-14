@@ -5,8 +5,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from gateway_app import app
-from server.db import connection
-from server.data_ownership import DataOwner
+from database import connection
+from database import DataOwner
 from server.files import immutable_file
 from test_auth import account
 

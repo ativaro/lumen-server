@@ -12,7 +12,7 @@ from uuid import uuid4
 import pytest
 
 import native_worker
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_rust_access import rust_test_database_url
 

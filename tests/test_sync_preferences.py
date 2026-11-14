@@ -1,5 +1,5 @@
 from test_auth import account
-from server.db import connection
+from database import connection
 
 
 def test_preferences_are_private_opt_in_validated_and_revision_checked():

@@ -5,7 +5,7 @@ import pytest
 from fastapi import HTTPException
 from server import assistant_tools, rust_tools
 import native_worker as task_execution
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_observation_preparation import prepared_watch
 from test_project_watch import due

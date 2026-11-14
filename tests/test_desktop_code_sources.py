@@ -3,7 +3,7 @@ from uuid import UUID,uuid4
 import json
 
 import pytest
-from server.db import connection
+from database import connection
 from test_desktop_code_delegation import environment,revoke_and_regrant
 from test_desktop_code_tool_runs import tool,run,note
 from test_auth import account

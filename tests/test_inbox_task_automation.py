@@ -1,6 +1,6 @@
 import json
 from uuid import uuid4
-from server.db import connection
+from database import connection
 from test_auth import account
 from test_inbox_tasks import inbox_target, create, draft
 from test_code_block_v3 import node, plan
