@@ -9,6 +9,8 @@ from uuid import uuid4
 import psycopg
 import pytest
 from psycopg import sql
+from psycopg.conninfo import conninfo_to_dict
+from urllib.parse import quote
 
 from native_worker import binary
 from server.rust_tools import database_url
@@ -44,8 +46,9 @@ def databases():
             db.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
     try:
         # The harness may hand over a keyword conninfo; the native owner takes a URL.
-        base = database_url(original)
-        yield [base.rsplit("/", 1)[0] + "/" + name for name in names]
+        config = conninfo_to_dict(original)
+        yield ["postgresql://{}:{}@{}:{}/{}".format(quote(config["user"], safe=""), quote(config["password"], safe=""),
+                                                   config["host"], config["port"], name) for name in names]
     finally:
         with psycopg.connect(original, autocommit=True) as db:
             for name in names:
