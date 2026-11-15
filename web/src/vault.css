@@ -447,6 +447,7 @@
 .vault-request-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; padding-top: 8px; }
 .vault-request-actions button { margin: 0; min-width: 0; max-width: 100%; white-space: normal; }
 .vault-request-steps details { margin-top: 8px; }
+.vault-request-steps > li > small { display: block; margin-block: 4px; }
 
 .vault-request-dialog{width:min(680px,calc(100vw - 32px));max-height:calc(100dvh - 32px);overflow:auto;padding:24px;border:1px solid var(--line);border-radius:20px;background:var(--surface);color:inherit}
 .vault-request-dialog::backdrop{background:#06151bb3;backdrop-filter:blur(4px)}

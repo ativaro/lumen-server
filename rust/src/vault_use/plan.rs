@@ -44,7 +44,12 @@ pub(crate) struct Step {
     pub capture_values: Vec<(String, String)>,
     pub capture_token: Option<String>,
     pub expect: Option<(String, Value)>,
+    /// A minimum wait before the step, confirmed by the user; the plan total is capped too.
+    pub delay_ms: u64,
 }
+
+/// Per step and for the whole plan: waits stay well inside the plan's 60 s deadline.
+pub(crate) const MAX_DELAY_MS: u64 = 10_000;
 
 fn scalar(value: &Value) -> Result<String, Stop> {
     match value {
@@ -183,7 +188,14 @@ fn step(value: &Value) -> Result<Step, Stop> {
     if map.keys().any(|k| {
         !matches!(
             k.as_str(),
-            "method" | "path" | "body" | "encoding" | "capture_values" | "capture_token" | "expect"
+            "method"
+                | "path"
+                | "body"
+                | "encoding"
+                | "capture_values"
+                | "capture_token"
+                | "expect"
+                | "delay_before_ms"
         )
     }) {
         return Err(Stop);
@@ -237,6 +249,11 @@ fn step(value: &Value) -> Result<Step, Stop> {
         }
         Some(_) => return Err(Stop),
     };
+    let delay_ms = match map.get("delay_before_ms") {
+        None => 0,
+        Some(Value::Number(n)) => n.as_u64().filter(|v| *v <= MAX_DELAY_MS).ok_or(Stop)?,
+        Some(_) => return Err(Stop),
+    };
     if !crate::service_access::valid_path(path) {
         return Err(Stop);
     }
@@ -267,6 +284,7 @@ fn step(value: &Value) -> Result<Step, Stop> {
         capture_values,
         capture_token,
         expect,
+        delay_ms,
     })
 }
 
@@ -284,6 +302,9 @@ pub(crate) fn dump(steps: &[Step]) -> Value {
             });
             if s.form {
                 value["encoding"] = json!("form_urlencoded");
+            }
+            if s.delay_ms > 0 {
+                value["delay_before_ms"] = json!(s.delay_ms);
             }
             if !s.capture_values.is_empty() {
                 value["capture_values"] = Value::Object(
@@ -311,6 +332,9 @@ pub(crate) fn plan(value: &Value) -> Result<Vec<Step>, Stop> {
         return Err(Stop);
     }
     let steps = requests.iter().map(step).collect::<Result<Vec<_>, _>>()?;
+    if steps.iter().map(|s| s.delay_ms).sum::<u64>() > MAX_DELAY_MS {
+        return Err(Stop);
+    }
     let mut available = HashSet::new();
     for step in &steps {
         placeholders(&step.body, 0, Some(&available))?;
@@ -683,9 +707,23 @@ async fn run<T: Transport>(
     let deadline = Instant::now() + Duration::from_secs(60);
     let mut jar = Jar::default();
     for step in steps {
-        transport.check().await?;
-        if Instant::now() >= deadline {
-            return Err(Stop);
+        // Authority is rechecked throughout a wait, not only before it.
+        let ready = Instant::now() + Duration::from_millis(step.delay_ms);
+        loop {
+            transport.check().await?;
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(Stop);
+            }
+            if now >= ready {
+                break;
+            }
+            tokio::time::sleep(
+                (ready - now)
+                    .min(deadline - now)
+                    .min(Duration::from_millis(500)),
+            )
+            .await;
         }
         if contains_json(&json!(literal(&step.path)), &url_secrets) {
             return Err(Stop);

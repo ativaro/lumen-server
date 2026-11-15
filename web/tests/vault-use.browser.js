@@ -31,7 +31,12 @@ async (page) => {
  await fresh('?mode=assistant&ready=1');await page.getByRole('checkbox').check();
  await page.getByRole('button',{name:'Diesen Ablauf einmal erlauben',exact:true}).click();
  await page.waitForFunction(()=>window.useFixture.status().approve===1);
- s=await status();assert(s.secretReads===1&&s.cleared===true,'credentials not once/cleared');checks.push('one explicit plan approval; temporary credential fields cleared');
+ s=await status();assert(s.secretReads===1&&s.cleared===true&&s.delays===null,'credentials not once/cleared');checks.push('one explicit plan approval; temporary credential fields cleared');
+ await fresh('?mode=assistant&ready=1&delay=1');const wait=page.getByText('Vor diesem Schritt warten:',{exact:false});await wait.waitFor();
+ assert(await wait.count()===1,'wait not shown exactly once');await page.getByRole('checkbox').check();
+ await page.getByRole('button',{name:'Diesen Ablauf einmal erlauben',exact:true}).click();
+ await page.waitForFunction(()=>window.useFixture.status().approve===1);
+ s=await status();assert(JSON.stringify(s.delays)==='[0,1500]','approval did not acknowledge the shown waits');checks.push('timed plan shows each wait and acknowledges exactly it');
  await fresh('?mode=native&ready=1');await page.getByRole('button',{name:'Mit Face ID oder Touch ID entsperren',exact:true}).waitFor();await patch({target_approval_required:true});
  await page.getByRole('button',{name:'Mit Face ID oder Touch ID entsperren',exact:true}).click();await page.getByRole('alert').waitFor();
  s=await status();assert(s.loads===0&&s.approve===0,'revoked target invoked FaceID');checks.push('fresh target gate before native FaceID load');

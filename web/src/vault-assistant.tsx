@@ -5,7 +5,7 @@ import type { VaultWorker } from "./vault-client";
 
 type Entry={id:string;title:string;kind:string;origin:string};
 type Catalogue={scope:string;version_id:string;entries:Entry[];stale:boolean};
-type HttpStep={method:string;path:string;body:unknown;encoding?:"json"|"form_urlencoded";capture_values?:Record<string,string>;capture_token?:string|null;expect?:{pointer:string;equals:unknown}|null};
+type HttpStep={method:string;path:string;body:unknown;delay_before_ms?:number;encoding?:"json"|"form_urlencoded";capture_values?:Record<string,string>;capture_token?:string|null;expect?:{pointer:string;equals:unknown}|null};
 export type VaultUseRequest={id:string;scope:string;version_id:string;entry_id:string;title:string;origin:string;
   action:({kind?:undefined}&HttpStep)|{kind:"http";requests:HttpStep[]}|{kind:"mcp";title:string;path:string;connection_id:string;revision:number};reason:string;state:string;expired:boolean;target_approval_required:boolean;can_approve_target:boolean;grant_expires?:string|null};
 
@@ -66,6 +66,7 @@ export function VaultRequestPlan({row}:{row:VaultUseRequest}) {
     <h4>{row.title}</h4><p>{row.reason}</p>
     {row.action.kind==="http"&&<p>{tr("Ein Ablauf · eine Freigabe. Jeder Schritt wird höchstens einmal ausgeführt.")}</p>}
     <ol className="vault-request-steps">{(row.action.kind==="http"?row.action.requests:[row.action]).map((step,index)=><li key={index}>
+      {!!(step as HttpStep).delay_before_ms&&<small>{tr("Vor diesem Schritt warten:")} {((step as HttpStep).delay_before_ms!/1000).toLocaleString(locale())} s</small>}
       <code>{step.method} {row.origin}{step.path}</code>
       {step.encoding==="form_urlencoded"&&<small>{tr("Formulardaten: application/x-www-form-urlencoded")}</small>}
       {step.body!=null&&(row.action.kind==="http"?<details><summary>{tr("Anfragedetails")}</summary><pre>{JSON.stringify(step.body,null,2)}</pre></details>:<pre>{JSON.stringify(step.body,null,2)}</pre>)}
@@ -160,7 +161,9 @@ export function VaultAssistant({scope,worker,version,revision,busy,signal,isCurr
     const credentials=await worker.call<Record<string,string>>(mcp?"mcpCredentials":http?"httpCredentials":"actionCredentials",row.entry_id,row.origin,...(row.action.kind==="mcp"?[row.action.path]:[]));
     try {
       if(signal.aborted || !isCurrent(worker,row.version_id)) throw Error(tr("Tresor gesperrt."));
-      await api(mcp?`/services/mcp/requests/${row.id}/approve`:`/vault/assistant/requests/${row.id}/approve`,http?{...credentials,allow_plaintext:!!plaintext[row.id]}:credentials,"POST",signal);
+      // The exact waits shown above are acknowledged; the server refuses any other timing.
+      const delays=row.action.kind==="http"?row.action.requests.map(step=>step.delay_before_ms||0):[];
+      await api(mcp?`/services/mcp/requests/${row.id}/approve`:`/vault/assistant/requests/${row.id}/approve`,http?{...credentials,allow_plaintext:!!plaintext[row.id],...(delays.some(Boolean)?{confirmed_delays:delays}:{})}:credentials,"POST",signal);
     }
     finally{for(const key of Object.keys(credentials)) credentials[key]="";}
   };

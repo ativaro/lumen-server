@@ -4281,6 +4281,7 @@
   "Anfrage wird geprüft …": "Checking request …",
   "Formulardaten: application/x-www-form-urlencoded": "Form data: application/x-www-form-urlencoded",
   "Antwortwert bleibt im Connector:": "Response value stays in the connector:",
+  "Vor diesem Schritt warten:": "Wait before this step:",
   "Remote-MCP-Verbindungen": "Remote MCP connections",
   "Verbinde einen Dienst, dessen Werkzeuge Lumen für deine persönlichen Aufträge verwenden darf.": "Connect a service whose tools Lumen may use for your personal requests.",
   "Verbindung hinzufügen": "Add connection",

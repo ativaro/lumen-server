@@ -878,7 +878,7 @@ pub(crate) async fn approve(
     let mut tx = browser(&db, &headers, &Method::POST, ALL).await?;
     let id = crate::vault_sync::uuid(&id)?;
     let raw = body(payload).await?;
-    let value: Value = serde_json::from_slice(&raw)
+    let mut value: Value = serde_json::from_slice(&raw)
         .map_err(|_| ApiError(StatusCode::UNPROCESSABLE_ENTITY, "Ungültige Freigabe."))?;
     drop(raw);
     let actor = tx.session.id;
@@ -929,6 +929,29 @@ pub(crate) async fn approve(
     }
     let target_origin = row["origin"].as_str().ok_or_else(invalid)?.to_owned();
     let http_plan = row["action"]["kind"] == "http";
+    // Waits run only as the user saw them: the exact per-step timing is acknowledged, so an
+    // older open client that cannot show waits is refused before consumption.
+    let delays: Vec<u64> = row["action"]["requests"]
+        .as_array()
+        .filter(|_| http_plan)
+        .map(|steps| {
+            steps
+                .iter()
+                .map(|s| s["delay_before_ms"].as_u64().unwrap_or(0))
+                .collect()
+        })
+        .unwrap_or_default();
+    if delays.iter().any(|d| *d > 0) {
+        let confirmed = value
+            .as_object_mut()
+            .and_then(|m| m.remove("confirmed_delays"));
+        if confirmed != Some(json!(delays)) {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Bitte Lumen neu laden und die Wartezeiten in der aktuellen Vorschau bestätigen.",
+            ));
+        }
+    }
     // MCP grants have their own consent route and envelope.
     let credential = match row["action"]["kind"].as_str() {
         Some("http") => login(&value, &target_origin).map(Credential::Login),

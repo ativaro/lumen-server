@@ -290,6 +290,14 @@ An exact `{"$response":"name"}` body value references an earlier capture, preser
 its JSON type. References to the same step or future/unbound names are rejected
 before approval. Missing pointers stop execution; they are not null values.
 
+A step may set `delay_before_ms` (integer 0–10000) as a minimum wait before it; a
+plan waits at most 10000 ms in total. Session, request, catalogue, target and task
+authority are rechecked throughout a wait. The approval preview shows every wait,
+and approval must acknowledge the exact per-step timing (`confirmed_delays`).
+Missing or different acknowledgements, including an older open client that cannot
+show waits, are refused before the request is consumed or anything is sent. A wait
+is not a guarantee of physically precise timing.
+
 A path may use a reference as one entire segment, such as `/flows/{flow}`.
 Only captured strings are allowed there. Separators, query/fragment characters,
 percent escapes, whitespace, control characters, dot traversal and reflected

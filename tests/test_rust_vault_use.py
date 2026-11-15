@@ -533,3 +533,34 @@ def test_reply_after_the_run_lost_its_authority_is_not_stored(peers, monkeypatch
     assert response.json() == {"state": "uncertain", "result": None}
     assert [r["path"] for r in plain.requests] == ["/write"]
     assert "saved" not in stored(user)
+
+
+def test_plan_waits_run_only_as_confirmed(peers, monkeypatch):
+    import time
+    peer = peers(tls=False)
+    client, user, _, entry = setup(monkeypatch, peer.origin, kind="login")
+    steps = [dict(method="POST", path="/on", body={}), dict(method="GET", path="/state", delay_before_ms=1500)]
+    proposal = tool(client, user, "lumen_vault_http_request",
+                    dict(scope="personal", entry_id=entry["id"], requests=steps, reason="Switch, then read"))
+    assert [s.get("delay_before_ms", 0) for s in proposal["action"]["requests"]] == [0, 1500]
+    for refused in ({}, {"confirmed_delays": [0, 1000]}, {"confirmed_delays": [1500]}):
+        response = approve(client, proposal["id"], {**login(peer.origin, allow_plaintext=True), **refused})
+        assert response.status_code == 409, response.text
+    assert peer.requests == []
+    started = time.monotonic()
+    response = approve(client, proposal["id"], {**login(peer.origin, allow_plaintext=True), "confirmed_delays": [0, 1500]})
+    assert response.json()["state"] == "completed", response.text
+    assert time.monotonic() - started >= 1.5
+    assert [r["path"] for r in peer.requests] == ["/on", "/state"]
+    for invalid in (10001, -1, 2.5, "100"):
+        with pytest.raises(HTTPException) as refused:
+            tool(client, user, "lumen_vault_http_request",
+                 dict(scope="personal", entry_id=entry["id"], reason="Bad wait",
+                      requests=[dict(method="GET", path="/", delay_before_ms=invalid)]))
+        assert refused.value.status_code == 422
+    with pytest.raises(HTTPException) as total:
+        tool(client, user, "lumen_vault_http_request",
+             dict(scope="personal", entry_id=entry["id"], reason="Too long",
+                  requests=[dict(method="GET", path="/a", delay_before_ms=6000),
+                            dict(method="GET", path="/b", delay_before_ms=6000)]))
+    assert total.value.status_code == 422

@@ -399,3 +399,70 @@ fn secret_forms_match_python_spellings() {
     assert_eq!(forms[5], "6120622bc3a4222f");
     assert_eq!(ascii_json("😀\u{7f}\n"), "\\ud83d\\ude00\\u007f\\n");
 }
+
+#[test]
+fn delays_are_bounded_integers_and_absent_when_zero() {
+    let one = |delay: Value| json!({"requests": [{"method": "GET", "path": "/", "delay_before_ms": delay}]});
+    for bad in [
+        json!(-1),
+        json!(10_001),
+        json!(1.5),
+        json!("100"),
+        json!(true),
+        json!(null),
+    ] {
+        assert!(plan(&one(bad.clone())).is_err(), "{bad}");
+    }
+    let zero = dump(&plan(&one(json!(0))).unwrap());
+    assert!(zero["requests"][0].get("delay_before_ms").is_none());
+    let timed = json!({"kind":"http","requests":[{"method":"GET","path":"/","body":null,"capture_token":null,"expect":null,"delay_before_ms":2500}]});
+    assert_eq!(dump(&plan(&timed).unwrap()), timed);
+    let total = |a: u64, b: u64| {
+        json!({"requests": [
+        {"method": "GET", "path": "/a", "delay_before_ms": a},
+        {"method": "GET", "path": "/b", "delay_before_ms": b}]})
+    };
+    assert!(plan(&total(5_000, 5_000)).is_ok());
+    assert!(plan(&total(5_000, 5_001)).is_err());
+}
+
+#[tokio::test]
+async fn waits_recheck_authority_and_stop_when_it_ends() {
+    let steps = json!([
+        {"method": "GET", "path": "/first"},
+        {"method": "POST", "path": "/second", "body": {}, "delay_before_ms": 1200}]);
+    let started = tokio::time::Instant::now();
+    let (result, calls) = execute(
+        steps.clone(),
+        vec![(200, json!({}), vec![]), (200, json!({}), vec![])],
+    )
+    .await;
+    assert_eq!(calls.len(), 2);
+    assert!(started.elapsed() >= Duration::from_millis(1200));
+    assert_eq!(result["http_status"], 200);
+
+    // Revoked during the wait: the delayed write is never sent.
+    struct Revoking(Fake, u32);
+    impl Transport for Revoking {
+        async fn check(&mut self) -> Result<(), Stop> {
+            self.1 += 1;
+            if self.1 > 2 { Err(Stop) } else { Ok(()) }
+        }
+        async fn send(&mut self, request: Outbound) -> Result<Reply, Stop> {
+            self.0.send(request).await
+        }
+    }
+    let plan = plan(&json!({"requests": steps})).unwrap();
+    let mut revoking = Revoking(
+        Fake {
+            replies: vec![(200, json!({}), vec![]); 2],
+            calls: vec![],
+            revoked_after: None,
+        },
+        0,
+    );
+    let stopped = send_plan(&mut revoking, &plan, &login(), "flow-fixture.example", true).await;
+    assert_eq!(revoking.0.calls.len(), 1);
+    assert_eq!(stopped["error"], "plan_stopped");
+    assert_eq!(stopped["uncertain"], true);
+}

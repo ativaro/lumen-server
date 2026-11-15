@@ -9,7 +9,7 @@ const row:VaultUseRequest={id:'f10a2026-1022-4000-8000-000000000029',scope:'pers
 const params=new URLSearchParams(location.search),mode=params.get('mode'),mcp=params.get('mcp')==='1';
 if(mcp){row.origin='https://synthetic-mcp.invalid';row.action={kind:'mcp',title:'Lumen Synthetic MCP',path:'/mcp',connection_id:row.id,revision:0};row.reason='Die Dienstwerkzeuge für meine Aufträge verwenden.';}
 if(params.get('shared')==='1')row.scope='shared/f10a2026-1022-4000-8000-000000000099';
-const counters={origins:0,approve:0,versions:0,loads:0,secretReads:0,get:0};let lastCredentials:Record<string,string>|null=null, envelopeValid=false,workerArgs:unknown[]=[];
+const counters={origins:0,approve:0,versions:0,loads:0,secretReads:0,get:0};let lastCredentials:Record<string,string>|null=null, lastDelays:unknown=null, envelopeValid=false,workerArgs:unknown[]=[];
 let freshPatch:Partial<VaultUseRequest>|null=null;
 let failMetadata=false;
 const session=new VaultSession();await session.create('synthetic vault password','Synthetic Vault');
@@ -24,7 +24,7 @@ window.fetch=async(input:any,init:any={})=>{
   if(path==='/api/vault/assistant/catalogue')return json(init.method==='PUT'?{ok:true}:[{scope:'personal',version_id:version,stale:false,entries:[{id:row.entry_id,title:row.title,kind:'login',origin:row.origin}]}]);
   if(path==='/api/vault/assistant/requests')return json([row]);
   if(path===`/api/vault/assistant/requests/${row.id}`) {counters.get++;return json({...row,...freshPatch});}
-  if(path===(mcp?`/api/services/mcp/requests/${row.id}/approve`:`/api/vault/assistant/requests/${row.id}/approve`)) {counters.approve++;if(row.target_approval_required)throw Error('blocked target attempted');const body=JSON.parse(init.body);envelopeValid=Object.keys(body).sort().join(',')==='origin,token_secret,url'&&body.origin===row.origin&&body.url===row.origin+'/mcp'&&body.token_secret===(mode==='native'?'only-in-synthetic-vault':'synthetic');if(params.get('fail')==='1')return new Response(JSON.stringify({detail:'Synthetic approval declined.'}),{status:409,headers:{'Content-Type':'application/json'}});return json({ok:true});}
+  if(path===(mcp?`/api/services/mcp/requests/${row.id}/approve`:`/api/vault/assistant/requests/${row.id}/approve`)) {counters.approve++;if(row.target_approval_required)throw Error('blocked target attempted');const body=JSON.parse(init.body);lastDelays=body.confirmed_delays??null;envelopeValid=Object.keys(body).sort().join(',')==='origin,token_secret,url'&&body.origin===row.origin&&body.url===row.origin+'/mcp'&&body.token_secret===(mode==='native'?'only-in-synthetic-vault':'synthetic');if(params.get('fail')==='1')return new Response(JSON.stringify({detail:'Synthetic approval declined.'}),{status:409,headers:{'Content-Type':'application/json'}});return json({ok:true});}
   if(path===`/api/vault/assistant/requests/${row.id}/decline`) {row.state='declined';return json({ok:true});}
   if(path==='/api/vault/personal/versions') {counters.versions++;return json([{id:version,current:true,sha256:sha,size:encrypted.byteLength,created:new Date().toISOString()}]);}
   if(path===`/api/vault/personal/versions/${version}/content`)return new Response(encrypted.slice(0));
@@ -42,7 +42,9 @@ if(params.get('flow')==='1')row.action={kind:'http',requests:[
  {method:'POST',path:'/session/token',encoding:'form_urlencoded',body:{grant_type:'authorization_code',code:{$response:'authorization'}},capture_token:'/access_token'},
  {method:'GET',path:'/status',body:null}
 ]};
+// Timed plan: the second step waits; approval must acknowledge exactly [0,1500].
+if(params.get('delay')==='1'&&row.action.kind==='http')row.action.requests=row.action.requests.map((step,index)=>index===1?{...step,delay_before_ms:1500}:step);
 function render(){
  root.render(<main className="panorama" style={{padding:24,maxWidth:760,margin:'auto'}}><h1>Lumen Vault</h1>{mode==='assistant'?<VaultAssistant scope="personal" requestId={row.id} worker={fakeWorker as any} version={version} revision={0} busy={false} signal={new AbortController().signal} isCurrent={()=>true}/>:mode==='native'?<VaultRequestContent userId={user} request={{...row}} persistentUnlock={false} refresh={async()=>render()}/>:<VaultRequestPrompt userId={user} unlockedScope={null}/>}</main>);
 }
-(window as any).useFixture={patch:(value:Partial<VaultUseRequest>)=>Object.assign(row,value),failMetadata:(value:boolean)=>{failMetadata=value;},fresh:(value:Partial<VaultUseRequest>)=>{freshPatch=value;},render,status:()=>({...counters,cleared:lastCredentials&&Object.values(lastCredentials).every(v=>v===''),envelopeValid,workerArgs})};render();
+(window as any).useFixture={patch:(value:Partial<VaultUseRequest>)=>Object.assign(row,value),failMetadata:(value:boolean)=>{failMetadata=value;},fresh:(value:Partial<VaultUseRequest>)=>{freshPatch=value;},render,status:()=>({...counters,delays:lastDelays,cleared:lastCredentials&&Object.values(lastCredentials).every(v=>v===''),envelopeValid,workerArgs})};render();
