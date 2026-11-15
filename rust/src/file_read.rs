@@ -165,7 +165,14 @@ pub(crate) async fn authorize(
 
 pub(crate) fn public(mut row: Value) -> Value {
     if let Some(object) = row.as_object_mut() {
-        for key in ["data_owner", "owner_user_id", "owner_project_id"] {
+        // Generated lookup columns; their values are already in the payload.
+        for key in [
+            "data_owner",
+            "owner_user_id",
+            "owner_project_id",
+            "subject",
+            "family",
+        ] {
             object.remove(key);
         }
     }

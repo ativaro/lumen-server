@@ -34,6 +34,8 @@ def test_native_event_page_matches_original_and_paginates(rust_server):
     assert first.status_code == 200, first.text
     assert first.json() == owner.get("/api/events").json()
     assert len(first.json()) == 200
+    # Internal lookup columns (owner and the indexed subject/family copies) stay out of the API.
+    assert not {"data_owner", "owner_user_id", "owner_project_id", "subject", "family"} & set().union(*first.json())
     for after in [str(first.json()[-1]["id"]), "0", " 0 ", "+0", "0.0", "0_0", str(2**63 - 1)]:
         expected = owner.get("/api/events", params={"after": after})
         result = rust_server.get("/api/events", params={"after": after}, headers=auth(owner))
