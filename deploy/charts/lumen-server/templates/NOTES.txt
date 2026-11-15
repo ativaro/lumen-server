@@ -1,0 +1,21 @@
+Lumen: {{ .Values.server.origin }}
+
+{{- if not .Values.ingress.enabled }}
+{{- if hasPrefix "http://" .Values.server.origin }}
+Local access:
+  kubectl --namespace {{ .Release.Namespace }} port-forward service/{{ .Release.Name }}-web {{ default "80" (trimPrefix ":" (regexFind ":[0-9]+$" .Values.server.origin)) }}:80
+{{- else }}
+Provide an HTTPS reverse proxy for {{ .Values.server.origin }} or enable ingress.
+{{- end }}
+{{- end }}
+
+Installation keys: Secret {{ include "lumen.secretName" . }}.
+{{- if not .Values.secrets.existingSecret }}
+Created automatically on first start and reused on later starts and upgrades.
+{{- end }}
+Read the initial setup token locally:
+  kubectl --namespace {{ .Release.Namespace }} get secret {{ include "lumen.secretName" . }} -o jsonpath='{.data.LUMEN_SETUP_TOKEN}' | base64 --decode
+
+Keep this Secret and the PVCs for restores. helm uninstall retains these data.
+
+Run: helm test {{ .Release.Name }} --namespace {{ .Release.Namespace }}

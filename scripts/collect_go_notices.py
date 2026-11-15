@@ -88,9 +88,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--inventory", type=Path, default=Path(".runtime/image-sbom"))
     parser.add_argument("--output", type=Path, default=Path(".runtime/go-notices"))
+    parser.add_argument("--build-info", type=Path, action="append", default=[], help="go version -m output for a built binary")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     modules = set()
+    for path in args.build_info:
+        lines = path.read_text().splitlines()
+        if lines and re.search(r"\bgo[0-9]+\.[0-9]+\.[0-9]+", lines[0]):
+            modules.add(("stdlib", re.search(r"\bgo[0-9]+\.[0-9]+\.[0-9]+", lines[0])[0]))
+        for line in lines:
+            parts = line.split()
+            if len(parts) >= 3 and parts[0] == "dep":
+                modules.add((parts[1], parts[2]))
     for path in args.inventory.glob("*.syft.json"):
         for item in json.loads(path.read_text())["artifacts"]:
             if item["type"] == "go-module":

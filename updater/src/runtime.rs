@@ -1,0 +1,860 @@
+use crate::model::*;
+use anyhow::{Context, Result, ensure};
+use base64::{Engine, prelude::BASE64_STANDARD};
+use chrono::Utc;
+use ring::rand::{SecureRandom, SystemRandom};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt, chown},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+use tokio::{process::Command, sync::Mutex as AsyncMutex};
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub channel: String,
+    pub registry: String,
+    pub username: String,
+    pub token: String,
+    pub public_key: String,
+}
+
+pub struct Runtime {
+    pub root: PathBuf,
+    pub home: PathBuf,
+    pub compose: PathBuf,
+    pub config: Config,
+    pub state: Mutex<State>,
+    pub operation: Arc<AsyncMutex<()>>,
+    pub client: reqwest::Client,
+}
+
+pub fn root_metadata(root: &Path) -> Result<Value> {
+    ensure!(
+        root.is_absolute() && root.components().count() >= 3 && fs::canonicalize(root)? == root,
+        "Ungültiger Installationsordner."
+    );
+    let info: Value = serde_json::from_slice(&fs::read(root.join(".lumen-install.json"))?)?;
+    ensure!(
+        info["host_dir"].as_str() == root.to_str() && info["format"] == 1,
+        "Der Installationsnachweis passt nicht zum Ordner."
+    );
+    let name = info["name"].as_str().context("Installationsname fehlt.")?;
+    ensure!(
+        !name.is_empty()
+            && name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c)),
+        "Ungültiger Installationsname."
+    );
+    Ok(info)
+}
+
+pub fn configure(
+    root: &Path,
+    channel: String,
+    registry: String,
+    public_key: String,
+    username: String,
+    token: String,
+) -> Result<()> {
+    let metadata = root_metadata(root)?;
+    let url = reqwest::Url::parse(&channel)?;
+    ensure!(
+        url.scheme() == "https"
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.fragment().is_none()
+            && url.query().is_none(),
+        "Eine HTTPS-Kanaladresse ohne Zugangsdaten verwenden."
+    );
+    ensure!(
+        reqwest::Url::parse(&format!("https://{registry}"))?.host_str() == url.host_str()
+            && registry.split('/').count() == 2
+            && registry
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b".-:/_".contains(&c)),
+        "Registry und Kanal müssen zur selben Plattform gehören."
+    );
+    ensure!(
+        !username.is_empty() && !token.is_empty() && username.len() < 256 && token.len() < 4096,
+        "Paketbenutzer und Token fehlen."
+    );
+    ensure!(
+        BASE64_STANDARD.decode(&public_key)?.len() == 32,
+        "Ein Ed25519-Schlüssel mit 32 Bytes wird benötigt."
+    );
+    let home = root.join("updater");
+    fs::create_dir_all(&home)?;
+    fs::set_permissions(&home, fs::Permissions::from_mode(0o700))?;
+    let config = Config {
+        channel,
+        registry,
+        public_key,
+        username,
+        token,
+    };
+    atomic(&home.join("config.json"), &serde_json::to_vec(&config)?)?;
+    if !home.join("backup.key").exists() {
+        let mut bytes = [0; 32];
+        SystemRandom::new()
+            .fill(&mut bytes)
+            .map_err(|_| anyhow::anyhow!("Zufallsquelle nicht verfügbar."))?;
+        atomic(
+            &home.join("backup.key"),
+            BASE64_STANDARD.encode(bytes).as_bytes(),
+        )?;
+    }
+    let socket_dir = root.join("updater-api");
+    fs::create_dir_all(&socket_dir)?;
+    chown(&socket_dir, Some(0), Some(10001))?;
+    fs::set_permissions(&socket_dir, fs::Permissions::from_mode(0o755))?;
+    let lock = socket_dir.join("operation.lock");
+    fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(&lock)?;
+    chown(
+        &lock,
+        Some(metadata["uid"].as_u64().context("Installer-UID fehlt.")? as u32),
+        Some(metadata["gid"].as_u64().context("Installer-GID fehlt.")? as u32),
+    )?;
+    Ok(())
+}
+
+impl Runtime {
+    pub fn host_lock(&self) -> Result<fs::File> {
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(self.root.join("updater-api/operation.lock"))?;
+        file.try_lock()
+            .context("Eine Installation am Host läuft bereits.")?;
+        Ok(file)
+    }
+    pub fn open(root: PathBuf, compose: PathBuf) -> Result<Self> {
+        root_metadata(&root)?;
+        let home = root.join("updater");
+        let config = serde_json::from_slice(&fs::read(home.join("config.json"))?)?;
+        let state = match fs::read(home.join("state.json")) {
+            Ok(data) => serde_json::from_slice(&data)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => State::default(),
+            Err(e) => return Err(e.into()),
+        };
+        let client = reqwest::Client::builder()
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(30))
+            .build()?;
+        Ok(Self {
+            root,
+            home,
+            compose,
+            config,
+            state: Mutex::new(state),
+            operation: Arc::new(AsyncMutex::new(())),
+            client,
+        })
+    }
+
+    pub fn change(&self, update: impl FnOnce(&mut State)) -> Result<()> {
+        let mut state = self.state.lock().unwrap();
+        let mut next = state.clone();
+        update(&mut next);
+        atomic(&self.home.join("state.json"), &serde_json::to_vec(&next)?)?;
+        *state = next;
+        Ok(())
+    }
+
+    pub fn phase(&self, phase: &str, message: &str) -> Result<()> {
+        self.change(|s| {
+            s.phase = phase.into();
+            s.message = message.into();
+        })
+    }
+
+    pub fn candidate(&self) -> Result<Release> {
+        let s = self.state.lock().unwrap();
+        let env = s
+            .candidate
+            .as_ref()
+            .context("Zuerst nach einer Version suchen.")?;
+        verify(
+            env,
+            &BASE64_STANDARD.decode(&self.config.public_key)?,
+            &self.config.registry,
+            Utc::now().timestamp(),
+        )
+    }
+
+    pub fn reconcile_images(&self) -> Result<()> {
+        let state = self.state.lock().unwrap().clone();
+        let images = read_images(&self.root.join("images.env"))?;
+        if state.recovery.is_none() && state.current.as_ref().is_some_and(|r| images != r.images) {
+            self.change(|s| {
+                s.current = None;
+                s.previous = None;
+                s.mode = Mode::Notify;
+                s.phase = "manual_change".into();
+                s.message = "Ein manueller Image-Wechsel wurde erkannt. Automatische Installation ist bis zur erneuten Auswahl ausgeschaltet.".into();
+            })?;
+        }
+        Ok(())
+    }
+
+    pub fn status(&self) -> Value {
+        let s = self.state.lock().unwrap();
+        let candidate = s
+            .candidate
+            .as_ref()
+            .and_then(|e| BASE64_STANDARD.decode(&e.payload).ok())
+            .and_then(|b| serde_json::from_slice::<Release>(&b).ok());
+        let rollback = s
+            .current
+            .as_ref()
+            .zip(s.previous.as_ref())
+            .is_some_and(|(a, b)| a.schema == b.schema && a.images.get("db") == b.images.get("db"));
+        json!({"available":true,"manager":"docker","phase":s.phase,"message":s.message,"current":s.current,"previous":s.previous,"candidate":candidate,"downloaded":s.downloaded,"checked_at":s.checked_at,"mode":s.mode,"hour":s.hour,"rollback":rollback,"snapshot":s.snapshot,"held_sequence":s.held_sequence,"busy":self.operation.try_lock().is_err()})
+    }
+
+    pub fn recovery_failure(&self, error: &anyhow::Error) -> Result<()> {
+        let path = self.home.join("diagnostic.json");
+        let mut diagnostic = fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .unwrap_or_else(|| json!({}));
+        // Command errors contain only our fixed message, never child output or arguments.
+        diagnostic["recovery_error"] = json!(format!("{error:#}"));
+        atomic(&path, &serde_json::to_vec(&diagnostic)?)?;
+        let opening = matches!(
+            self.state.lock().unwrap().phase.as_str(),
+            "opening" | "opening_failed"
+        );
+        self.phase(
+            if opening { "opening_failed" } else { "recovery_failed" },
+            if opening { "Version übernommen. Wiederanlauf benötigt Hilfe am Host; vorhandene Daten bleiben erhalten." }
+            else { "Wiederherstellung benötigt Hilfe am Host. Zugang bleibt geschlossen; Sicherung und Daten erhalten." },
+        )
+    }
+
+    async fn command(&self, binary: &str, args: &[&str]) -> Result<String> {
+        let output = Command::new(binary)
+            .args(args)
+            .env_clear()
+            .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+            .env("HOME", &self.home)
+            .env("DOCKER_HOST", "unix:///var/run/docker.sock")
+            .env("DOCKER_CONFIG", self.home.join("docker"))
+            .env("RESTIC_PASSWORD_FILE", self.home.join("backup.key"))
+            .env("RESTIC_REPOSITORY", self.home.join("backups"))
+            .current_dir(&self.root)
+            .kill_on_drop(true)
+            .output()
+            .await?;
+        // Keep diagnostics private; never return child output through the control API.
+        if !output.status.success() && args.first() != Some(&"inspect") {
+            let mut diagnostic = String::from_utf8_lossy(&output.stderr).into_owned();
+            let mut secrets = vec![
+                self.config.token.clone(),
+                BASE64_STANDARD.encode(format!("{}:{}", self.config.username, self.config.token)),
+            ];
+            if let Ok(metadata) = root_metadata(&self.root)
+                && let Some(values) = metadata["secrets"].as_object()
+            {
+                secrets.extend(values.values().filter_map(Value::as_str).map(str::to_owned));
+            }
+            for secret in secrets {
+                if !secret.is_empty() {
+                    diagnostic = diagnostic.replace(&secret, "[redacted]");
+                }
+            }
+            let _ = atomic(
+                &self.home.join("diagnostic.json"),
+                &serde_json::to_vec(&json!({
+                    "at": Utc::now().to_rfc3339(), "program": binary,
+                    "operation": args.first(), "exit": output.status.code(),
+                    "detail": diagnostic.chars().take(8192).collect::<String>()
+                }))?,
+            );
+        }
+        ensure!(
+            output.status.success(),
+            "{binary} ist fehlgeschlagen. Speicher, Dienststatus und Zugang prüfen."
+        );
+        Ok(String::from_utf8(output.stdout)?)
+    }
+
+    async fn docker(&self, args: &[&str]) -> Result<String> {
+        self.command("docker", args).await
+    }
+
+    pub async fn verify_installation(&self) -> Result<()> {
+        let metadata = root_metadata(&self.root)?;
+        let filter = format!(
+            "label=com.docker.compose.project={}",
+            metadata["name"].as_str().unwrap()
+        );
+        let containers = self.docker(&["ps", "-aq", "--filter", &filter]).await?;
+        ensure!(
+            !containers.trim().is_empty(),
+            "Für diese Installation wurden keine Container gefunden."
+        );
+        for id in containers.split_whitespace() {
+            let directory = self
+                .docker(&[
+                    "inspect",
+                    "--format",
+                    "{{index .Config.Labels \"com.docker.compose.project.working_dir\"}}",
+                    id,
+                ])
+                .await?;
+            ensure!(
+                directory.trim() == self.root.to_str().unwrap(),
+                "Der Projektname gehört zu einer anderen Installation."
+            );
+        }
+        Ok(())
+    }
+
+    async fn verify_maintenance_protocol(&self) -> Result<()> {
+        let protocol = self
+            .compose(&[
+                "exec",
+                "-T",
+                "api",
+                "/usr/local/bin/lumen-backend",
+                "update-probe",
+                "protocol",
+            ])
+            .await
+            .context("Die Lumen-API muss die gemeinsame Update-Wartung unterstützen.")?;
+        ensure!(
+            protocol.trim() == "1",
+            "Die Lumen-API muss die gemeinsame Update-Wartung unterstützen."
+        );
+        Ok(())
+    }
+
+    async fn compose(&self, args: &[&str]) -> Result<String> {
+        let env = self.root.join(".env");
+        let images = self.root.join("images.env");
+        let meta = root_metadata(&self.root)?;
+        let mut command = vec![
+            "compose",
+            "--project-name",
+            meta["name"].as_str().unwrap(),
+            "--project-directory",
+            self.root.to_str().unwrap(),
+            "--env-file",
+            env.to_str().unwrap(),
+            "--env-file",
+            images.to_str().unwrap(),
+            "-f",
+            self.compose.to_str().unwrap(),
+        ];
+        command.extend(args);
+        self.docker(&command).await
+    }
+
+    pub async fn check(&self) -> Result<()> {
+        self.phase("checking", "Freigegebene Version wird geprüft.")?;
+        let mut response = self
+            .client
+            .get(&self.config.channel)
+            .basic_auth(&self.config.username, Some(&self.config.token))
+            .send()
+            .await?;
+        ensure!(
+            response.status().is_success(),
+            "Versionskanal ist nicht erreichbar oder die Anmeldung wurde abgewiesen."
+        );
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            ensure!(
+                bytes.len() + chunk.len() <= 65_536,
+                "Versionsantwort ist zu groß."
+            );
+            bytes.extend_from_slice(&chunk);
+        }
+        let envelope: Envelope = serde_json::from_slice(&bytes)?;
+        let release = verify(
+            &envelope,
+            &BASE64_STANDARD.decode(&self.config.public_key)?,
+            &self.config.registry,
+            Utc::now().timestamp(),
+        )?;
+        let s = self.state.lock().unwrap().clone();
+        ensure!(
+            release.sequence >= s.highest_sequence,
+            "Ein älterer Versionskanal wurde abgewiesen."
+        );
+        if release.sequence == s.highest_sequence
+            && let Some(old) = &s.candidate
+        {
+            ensure!(
+                old.payload == envelope.payload,
+                "Dieselbe Versionsnummer wurde nachträglich verändert."
+            );
+        }
+        self.change(|s| {
+            if s.candidate
+                .as_ref()
+                .is_none_or(|old| old.payload != envelope.payload)
+            {
+                s.downloaded = None;
+            }
+            s.highest_sequence = release.sequence;
+            s.candidate = Some(envelope);
+            s.checked_at = Some(Utc::now().timestamp());
+            s.phase = "ready".into();
+            s.message = if s
+                .current
+                .as_ref()
+                .is_some_and(|c| c.sequence == release.sequence)
+            {
+                "Lumen ist aktuell."
+            } else {
+                "Eine geprüfte Version ist verfügbar."
+            }
+            .into();
+        })
+    }
+
+    pub async fn download(&self) -> Result<()> {
+        let candidate = self.candidate()?;
+        self.phase(
+            "downloading",
+            "Images werden aus der privaten Registry geladen.",
+        )?;
+        let registry = self.config.registry.split('/').next().unwrap();
+        fs::create_dir_all(self.home.join("docker"))?;
+        let auth =
+            BASE64_STANDARD.encode(format!("{}:{}", self.config.username, self.config.token));
+        atomic(
+            &self.home.join("docker/config.json"),
+            &serde_json::to_vec(&json!({"auths":{registry:{"auth":auth}}}))?,
+        )?;
+        for image in candidate.images.values() {
+            self.docker(&["pull", image]).await?;
+        }
+        self.change(|s| {
+            s.downloaded = Some(candidate.sequence);
+            s.phase = "downloaded".into();
+            s.message = "Version ist heruntergeladen und bereit zur Installation.".into();
+        })
+    }
+
+    async fn backup(&self) -> Result<String> {
+        if !self.home.join("backups/config").exists() {
+            self.command("restic", &["init"]).await?;
+        }
+        self.command("restic", &["snapshots", "--json"]).await?;
+        let excluded = self.home.to_str().unwrap();
+        let socket = self.root.join("updater-api");
+        let output = self
+            .command(
+                "restic",
+                &[
+                    "backup",
+                    "--json",
+                    "--tag",
+                    "lumen-server-update",
+                    "--exclude",
+                    excluded,
+                    "--exclude",
+                    socket.to_str().unwrap(),
+                    self.root.to_str().unwrap(),
+                ],
+            )
+            .await?;
+        self.command("restic", &["check", "--read-data"]).await?;
+        output
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find_map(|row| row["snapshot_id"].as_str().map(str::to_owned))
+            .context("Sicherungsnachweis fehlt.")
+    }
+
+    async fn validate(&self, worker: bool) -> Result<()> {
+        let services = [
+            "up",
+            "-d",
+            "--wait",
+            "--wait-timeout",
+            "300",
+            "db",
+            "rest",
+            "api",
+            "code-runtime",
+        ];
+        self.compose(&services).await?;
+        self.verify_maintenance_protocol().await?;
+        self.compose(&[
+            "exec",
+            "-T",
+            "api",
+            "/usr/local/bin/lumen-backend",
+            "update-probe",
+            "health",
+        ])
+        .await?;
+        if worker {
+            self.compose(&["up", "-d", "--wait", "--wait-timeout", "300", "worker"])
+                .await?;
+        }
+        let meta = root_metadata(&self.root)?;
+        let name = meta["name"].as_str().unwrap();
+        let probe = format!("{name}-update-probe");
+        let network = format!("{name}_proxy");
+        let images = read_images(&self.root.join("images.env"))?;
+        if let Ok(label) = self
+            .docker(&[
+                "inspect",
+                "--format",
+                "{{index .Config.Labels \"org.lumen.update-probe\"}}",
+                &probe,
+            ])
+            .await
+        {
+            ensure!(
+                label.trim() == name,
+                "Ein fremder Container verwendet den Namen des Prüfcontainers."
+            );
+            self.docker(&["rm", "-f", &probe]).await?;
+        }
+        self.docker(&["run", "--rm", "--name", &probe, "--label", &format!("org.lumen.update-probe={name}"), "--network", &network,
+            "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--tmpfs", "/data", "--tmpfs", "/config", "--tmpfs", "/tmp",
+            "--env", "LUMEN_ORIGIN=http://localhost:8080", "--entrypoint", "/bin/sh", &images["web"], "-ec",
+            "/usr/local/bin/lumen-web run --config /etc/caddy/Caddyfile --adapter caddyfile >/tmp/web.log 2>&1 & pid=$!; trap 'kill $pid 2>/dev/null || true' EXIT; for n in 1 2 3 4 5 6 7 8 9 10; do if wget -q -O /tmp/page http://localhost:8080/ && grep -q 'id=\"root\"' /tmp/page && wget -q -O /dev/null http://localhost:8080/api/status; then exit 0; fi; sleep 1; done; exit 1"
+        ]).await?;
+        Ok(())
+    }
+
+    async fn reopen(&self) -> Result<()> {
+        let maintenance = self.root.join("updater-api/maintenance");
+        if maintenance.exists() {
+            fs::remove_file(maintenance)?;
+        }
+        self.compose(&[
+            "up",
+            "-d",
+            "--wait",
+            "--wait-timeout",
+            "180",
+            "worker",
+            "web",
+        ])
+        .await?;
+        Ok(())
+    }
+
+    pub async fn install(&self, sequence: u64) -> Result<()> {
+        let release = self.candidate()?;
+        let s = self.state.lock().unwrap().clone();
+        ensure!(
+            release.sequence == sequence && s.downloaded == Some(sequence),
+            "Die ausgewählte Version muss zuerst heruntergeladen werden."
+        );
+        ensure!(
+            s.current.as_ref().is_none_or(|c| c.sequence != sequence),
+            "Diese Version ist bereits installiert."
+        );
+        ensure!(
+            s.current
+                .as_ref()
+                .is_none_or(|c| release.schema >= c.schema),
+            "Ein älterer Datenvertrag benötigt eine geplante Wiederherstellung."
+        );
+        self.switch_release(release, None).await
+    }
+
+    async fn switch_release(&self, release: Release, held_sequence: Option<u64>) -> Result<()> {
+        self.verify_installation().await?;
+        self.verify_maintenance_protocol().await?;
+        let before = read_images(&self.root.join("images.env"))?;
+        self.change(|s| {
+            s.recovery = Some(Recovery {
+                images: before.clone(),
+                current: s.current.clone(),
+                snapshot: None,
+                changed: false,
+                target_sequence: release.sequence,
+            });
+        })?;
+        atomic(&self.root.join("updater-api/maintenance"), b"update\n")?;
+        self.phase(
+            "waiting",
+            "Laufende Arbeiten werden vor der Sicherung geprüft.",
+        )?;
+        self.compose(&["stop", "--timeout", "-1", "web"]).await?;
+        let active = self
+            .compose(&[
+                "exec",
+                "-T",
+                "api",
+                "/usr/local/bin/lumen-backend",
+                "update-probe",
+                "active",
+            ])
+            .await?;
+        if active.trim() != "0" {
+            self.change(|s| {
+                s.recovery = None;
+                s.phase = "opening".into();
+                s.attempted_day.clear();
+            })?;
+            self.reopen().await?;
+            return self.phase(
+                "deferred",
+                "Es laufen noch Aufgaben. Die Installation wurde verschoben.",
+            );
+        }
+        self.phase(
+            "backing_up",
+            "Dienste werden beendet und Daten verschlüsselt gesichert.",
+        )?;
+        // No stop deadline: the job worker must finish its graceful shutdown.
+        self.compose(&[
+            "stop",
+            "--timeout",
+            "-1",
+            "worker",
+            "api",
+            "code-runtime",
+            "rest",
+            "db",
+        ])
+        .await?;
+        let snapshot = self.backup().await?;
+        self.change(|s| {
+            let r = s.recovery.as_mut().unwrap();
+            r.snapshot = Some(snapshot.clone());
+            r.changed = true;
+            s.snapshot = Some(snapshot);
+        })?;
+        self.phase("installing", "Neue Version wird gestartet und geprüft.")?;
+        write_images(&self.root.join("images.env"), &release.images)?;
+        self.validate(true).await?;
+        // Persist commitment before opening writes; crash recovery must never rewind accepted data.
+        self.change(|s| {
+            s.previous = s.current.clone();
+            s.current = Some(release);
+            s.held_sequence = held_sequence;
+            s.recovery = None;
+            s.phase = "opening".into();
+            s.message = "Version geprüft. Zugang wird geöffnet.".into();
+        })?;
+        self.reopen().await?;
+        self.phase("complete", "Lumen wurde aktualisiert und ist bereit.")
+    }
+
+    pub async fn recover(&self) -> Result<()> {
+        let saved = self.state.lock().unwrap().clone();
+        let Some(recovery) = saved.recovery else {
+            if matches!(saved.phase.as_str(), "opening" | "opening_failed") {
+                // Only reopen the accepted release; never rewind data written after commitment.
+                self.compose(&["stop", "--timeout", "-1", "worker", "web"])
+                    .await?;
+                self.compose(&["rm", "--force", "worker", "web"]).await?;
+                self.reopen().await?;
+                self.phase("complete", "Lumen ist wieder erreichbar.")?;
+            }
+            return Ok(());
+        };
+        self.phase("recovering", "Bisheriger Stand wird wiederhergestellt.")?;
+        if recovery.changed {
+            // An interrupted Compose replacement leaves stale container identities and bindings.
+            // Remove the project's containers and networks, preserving all bind-mounted data.
+            self.compose(&["down", "--remove-orphans", "--timeout", "-1"])
+                .await?;
+            let snapshot = recovery
+                .snapshot
+                .context("Sicherungsnachweis fehlt. Zugang bleibt geschlossen.")?;
+            ensure!(
+                snapshot.len() == 64 && snapshot.bytes().all(|c| c.is_ascii_hexdigit()),
+                "Ungültiger Sicherungsnachweis."
+            );
+            self.command("restic", &["check"]).await?;
+            root_metadata(&self.root)?;
+            for name in ["app", "db", "keys", "backups", "caddy-data", "caddy-config"] {
+                let path = self.root.join(name);
+                match fs::symlink_metadata(&path) {
+                    Ok(metadata) => {
+                        ensure!(
+                            metadata.is_dir() && !metadata.file_type().is_symlink(),
+                            "Ungültiges Wiederherstellungsziel."
+                        );
+                        fs::remove_dir_all(path)?;
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            self.command(
+                "restic",
+                &[
+                    "restore",
+                    &format!("{snapshot}:{}", self.root.display()),
+                    "--target",
+                    self.root.to_str().unwrap(),
+                    "--verify",
+                ],
+            )
+            .await?;
+        }
+        write_images(&self.root.join("images.env"), &recovery.images)?;
+        self.validate(false).await?;
+        self.change(|s| {
+            s.current = recovery.current;
+            s.recovery = None;
+            s.phase = "opening".into();
+            if recovery.changed {
+                s.held_sequence = Some(recovery.target_sequence);
+            }
+        })?;
+        self.reopen().await?;
+        self.phase(
+            "recovered",
+            "Bisheriger Stand ist wieder aktiv. Neue Version wurde nicht übernommen.",
+        )
+    }
+
+    pub async fn rollback(&self, sequence: u64) -> Result<()> {
+        let s = self.state.lock().unwrap().clone();
+        let (current, previous) = s
+            .current
+            .as_ref()
+            .zip(s.previous.as_ref())
+            .context("Kein geprüfter vorheriger Stand verfügbar.")?;
+        ensure!(
+            previous.sequence == sequence,
+            "Die vorherige Version hat sich geändert. Bitte erneut prüfen."
+        );
+        ensure!(
+            current.schema == previous.schema
+                && current.images.get("db") == previous.images.get("db"),
+            "Datenstand ist nicht rückwärtskompatibel. Eine geplante Wiederherstellung ist erforderlich."
+        );
+        self.switch_release(previous.clone(), Some(current.sequence))
+            .await?;
+        self.phase("complete", "Vorherige Version läuft mit aktuellem Datenstand. Automatische Wiederinstallation dieser Version ist angehalten.")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn failed_commands_keep_private_redacted_diagnostics() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let root =
+            std::env::temp_dir().join(format!("lumen-update-diagnostic-{}", std::process::id()));
+        fs::create_dir_all(root.join("updater")).unwrap();
+        fs::write(root.join(".lumen-install.json"), serde_json::to_vec(&json!({
+            "format":1,"host_dir":root,"name":"synthetic","secrets":{"password":"private-password"}
+        })).unwrap()).unwrap();
+        fs::write(
+            root.join("updater/config.json"),
+            serde_json::to_vec(&Config {
+                channel: "https://example.test/release.json".into(),
+                registry: "example.test/lumen".into(),
+                username: "user".into(),
+                token: "private-token".into(),
+                public_key: BASE64_STANDARD.encode([0; 32]),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let runtime = Runtime::open(root.clone(), root.join("compose.yaml")).unwrap();
+        let error = runtime.command("/bin/sh", &["-c", "echo 'private-token private-password dXNlcjpwcml2YXRlLXRva2Vu useful-error' >&2; exit 7"]).await.unwrap_err();
+        assert!(!error.to_string().contains("useful-error"));
+        let path = root.join("updater/diagnostic.json");
+        let diagnostic = fs::read_to_string(&path).unwrap();
+        assert!(diagnostic.contains("useful-error"));
+        for secret in [
+            "private-token",
+            "private-password",
+            "dXNlcjpwcml2YXRlLXRva2Vu",
+        ] {
+            assert!(!diagnostic.contains(secret));
+        }
+        assert_eq!(
+            fs::metadata(path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        runtime.phase("opening", "").unwrap();
+        runtime
+            .recovery_failure(&anyhow::anyhow!("synthetic failure"))
+            .unwrap();
+        assert_eq!(runtime.state.lock().unwrap().phase, "opening_failed");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn manual_source_build_cannot_keep_a_false_release_claim_or_auto_policy() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let root = std::env::temp_dir().join(format!("lumen-update-drift-{}", std::process::id()));
+        fs::create_dir_all(root.join("updater")).unwrap();
+        fs::write(
+            root.join(".lumen-install.json"),
+            serde_json::to_vec(&json!({"format":1,"host_dir":root,"name":"synthetic"})).unwrap(),
+        )
+        .unwrap();
+        let config = Config {
+            channel: "https://example.test/release.json".into(),
+            registry: "example.test/lumen".into(),
+            username: "synthetic".into(),
+            token: "synthetic".into(),
+            public_key: BASE64_STANDARD.encode([0; 32]),
+        };
+        fs::write(
+            root.join("updater/config.json"),
+            serde_json::to_vec(&config).unwrap(),
+        )
+        .unwrap();
+        let mut images: Images = ROLES
+            .into_iter()
+            .map(|name| (name.into(), "example.test/lumen/image:source".into()))
+            .collect();
+        write_images(&root.join("images.env"), &images).unwrap();
+        let release = Release {
+            format: 2,
+            sequence: 7,
+            version: "7".into(),
+            revision: "a".repeat(40),
+            expires: Utc::now().timestamp() + 3600,
+            schema: 1,
+            notes: String::new(),
+            images: images.clone(),
+        };
+        let state = State {
+            current: Some(release),
+            highest_sequence: 7,
+            mode: Mode::Automatic,
+            ..State::default()
+        };
+        fs::write(
+            root.join("updater/state.json"),
+            serde_json::to_vec(&state).unwrap(),
+        )
+        .unwrap();
+        let runtime = Runtime::open(root.clone(), root.join("compose.yaml")).unwrap();
+        runtime.reconcile_images().unwrap();
+        assert!(runtime.state.lock().unwrap().current.is_some());
+        images.insert("api".into(), "example.test/lumen/image:manual".into());
+        write_images(&root.join("images.env"), &images).unwrap();
+        runtime.reconcile_images().unwrap();
+        let state = runtime.state.lock().unwrap().clone();
+        assert!(state.current.is_none());
+        assert_eq!(state.mode, Mode::Notify);
+        assert_eq!(state.highest_sequence, 7);
+        assert_eq!(read_images(&root.join("images.env")).unwrap(), images);
+        fs::remove_dir_all(root).unwrap();
+    }
+}

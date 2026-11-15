@@ -2410,6 +2410,16 @@ pub fn router(database: Database) -> Router {
             get(crate::backups_admin::system).head(not_allowed),
         )
         .route(
+            "/api/server-updates",
+            get(crate::server_updates::status)
+                .post(crate::server_updates::action)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/server-updates/policy",
+            axum::routing::put(crate::server_updates::policy),
+        )
+        .route(
             "/api/installation",
             get(crate::backups_admin::installation)
                 .put(crate::backups_admin::advance)
@@ -2712,6 +2722,10 @@ async fn boundaries(request: Request, next: Next) -> Response {
         "DELETE" => "DELETE",
         _ => "OTHER",
     };
+    // An update or a recovery holds every write; the update controls themselves stay reachable.
+    if let Some(response) = crate::server_updates::held(request.method(), request.uri().path()) {
+        return response;
+    }
     let (mut response, pool_ms) = crate::telemetry::POOL_MS
         .scope(std::cell::Cell::new(0.0), async {
             let response = next.run(request).await;

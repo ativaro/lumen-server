@@ -1,0 +1,10 @@
+images:
+  api: registry.example.invalid/lumen/server-api:tester
+  web: registry.example.invalid/lumen/server-web:tester
+  code: registry.example.invalid/lumen/code-runtime:tester
+server:
+  origin: https://lumen.example.invalid
+secrets:
+  existingSecret: lumen-test-secrets
+ingress:
+  enabled: true

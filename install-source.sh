@@ -1,4 +1,4 @@
 #!/bin/sh
 set -eu
-cd "$(dirname "$0")"
-exec python3 deploy/install.py "$@"
+root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+exec sh "$root/lumen" install "$@"

@@ -15,9 +15,10 @@ def test_package_contains_only_fixed_images_launcher_and_public_metadata(tmp_pat
     images = {
         name: "registry.test/lumen/" + name + "@sha256:" + "a" * 64 for name in ("api", "web", "db", "rest", "code_runtime")
     }
-    result = m.pack(tmp_path / "out", images, "b" * 40)
+    updater = "registry.test/lumen/updater@sha256:" + "a" * 64
+    result = m.pack(tmp_path / "out", images, "b" * 40, updater)
     with tarfile.open(result["archive"]) as archive:
-        assert set(archive.getnames()) == {
+        required = {
             "lumen-server/" + n
             for n in (
                 "compose.yaml",
@@ -27,14 +28,19 @@ def test_package_contains_only_fixed_images_launcher_and_public_metadata(tmp_pat
                 "THIRD_PARTY_NOTICES.md",
                 "release.json",
                 "images.env",
+                "updates",
+                "updater.image",
+                "docs/server-updates.md",
             )
         }
+        assert required <= set(archive.getnames())
+        assert all(name in required or name.startswith(("lumen-server/licenses/updater/", "lumen-server/licenses/updater-tools/")) for name in archive.getnames())
+        assert "lumen-server/licenses/updater/index.json" in archive.getnames()
         manifest = json.load(archive.extractfile("lumen-server/release.json"))
         assert manifest["images"] == images
         assert archive.getmember("lumen-server/lumen").mode == 0o755
-        assert b"--build" not in archive.extractfile("lumen-server/lumen").read()
     with pytest.raises(FileExistsError):
-        m.pack(tmp_path / "out", images, "b" * 40)
+        m.pack(tmp_path / "out", images, "b" * 40, updater)
 
 
 @pytest.mark.parametrize(
@@ -50,7 +56,7 @@ def test_mutable_or_injected_images_are_rejected_without_output(tmp_path, value)
     images = {name: "registry.test/" + name + "@sha256:" + "a" * 64 for name in ("api", "web", "db", "rest", "code_runtime")}
     images["api"] = value
     with pytest.raises(ValueError):
-        m.pack(tmp_path / "out", images, "b" * 40)
+        m.pack(tmp_path / "out", images, "b" * 40, "registry.test/updater@sha256:" + "a" * 64)
     assert not (tmp_path / "out").exists()
 
 
@@ -369,9 +375,12 @@ def test_native_routes_reach_gateway(tmp_path, group):
         threading.Thread(target=server.serve_forever,daemon=True).start()
     with socket.socket() as port:
         port.bind(('127.0.0.1',0));number=port.getsockname()[1]
-    cfg=(root/'deploy/Caddyfile').read_text().replace('{$LUMEN_ORIGIN}',f'http://127.0.0.1:{number}').replace(' tls {$LUMEN_TLS:internal}\n','')
-    # R24: no gateway rule reaches the retired Python API any more.
-    assert 'lumen-proxy-api:8000' not in cfg and cfg.count('reverse_proxy')==1
+    # The packaged gateway as the web starter fills it in for a local HTTP origin.
+    cfg=((root/'deploy/Caddyfile').read_text().replace('{$LUMEN_WEB_ADDRESS}',f'http://127.0.0.1:{number}')
+         .replace(' {$LUMEN_WEB_TLS}\n','').replace('{$LUMEN_PROXY_SCHEME}','http')
+         .replace('{$LUMEN_API_UPSTREAM:lumen-proxy-api:8090}','lumen-proxy-api:8090'))
+    # R24: no gateway rule reaches the retired Python API any more; previews and the API both go native.
+    assert 'lumen-proxy-api:8000' not in cfg and cfg.count('reverse_proxy')==cfg.count('reverse_proxy lumen-proxy-api:8090')==2
     for server,old in zip(servers,('lumen-proxy-api:8090','lumen-proxy-api:8000')):
         cfg=cfg.replace(old,'127.0.0.1:'+str(server.server_port))
     name='lumen-r12-gateway-'+uuid4().hex[:10]

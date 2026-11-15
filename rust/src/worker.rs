@@ -97,6 +97,13 @@ pub async fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
     if !arguments.is_empty() {
         return Err("Usage: lumen-backend worker [--once STEP|--health]".into());
     }
+    // An update candidate must become healthy without starting jobs before the update commits.
+    while crate::server_updates::maintenance() {
+        if let Err(error) = clock::heartbeat(&db).await {
+            log("worker.maintenance_heartbeat", error.1);
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
     let (stop, stopped) = watch::channel(false);
     let shared = Arc::new(Shared {
         db,

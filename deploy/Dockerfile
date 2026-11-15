@@ -13,6 +13,10 @@ RUN cargo build --release --locked --manifest-path rust/Cargo.toml && \
     cp -r "$(rustc --print sysroot)/share/doc/rust/licenses" /rust-notices/ && \
     cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" /rust-notices/
 
+# The installer checks the host before the long image builds; it is the same native program.
+FROM drive-tools AS preflight
+ENTRYPOINT ["/build/rust/target/release/lumen-backend", "container-install"]
+
 FROM node:24.18.0-bookworm@sha256:5711a0d445a1af54af9589066c646df387d1831a608226f4cd694fc59e745059 AS engine-sdk
 WORKDIR /sdk
 COPY deploy/engine-sdk/package.json deploy/engine-sdk/package-lock.json ./
@@ -61,7 +65,7 @@ RUN python /build/photo/deploy/fetch_photo_edit_models.py /opt/photo-edit-models
 FROM python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 LUMEN_DATA=/data LUMEN_OPENCODE_BIN=/usr/local/bin/opencode
 WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends ripgrep=13.0.0-4+b2 ffmpeg=7:5.1.9-0+deb12u1 libjxl-tools=0.7.0-10+deb12u1 imagemagick=8:6.9.11.60+dfsg-1.6+deb12u15 tesseract-ocr=5.3.0-2 tesseract-ocr-deu=1:4.1.0-2 tesseract-ocr-eng=1:4.1.0-2 libgl1=1.6.0-1 libegl1=1.6.0-1 libdbus-1-3=1.14.10-1~deb12u1 libxkbcommon0=1.5.0-1 fonts-liberation2=2.1.5-1 fonts-noto-core=20201225-1 && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ripgrep ffmpeg libjxl-tools imagemagick-6.q16 tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng libgl1 libegl1 libdbus-1-3 libxkbcommon0 fonts-liberation2 fonts-noto-core && mkdir -p /usr/local/share/lumen && dpkg-query -W > /usr/local/share/lumen/os-packages.txt && rm -rf /var/lib/apt/lists/*
 COPY requirements.lock requirements-hashed.txt ./
 COPY deploy/compose_qt_runtime.py /tmp/compose_qt_runtime.py
 RUN pip install --no-cache-dir --only-binary=:all: --require-hashes -r requirements-hashed.txt && LUMEN_BUILD_QT_COMPACT=1 python /tmp/compose_qt_runtime.py && rm /tmp/compose_qt_runtime.py

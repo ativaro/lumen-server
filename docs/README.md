@@ -44,12 +44,12 @@ Teststand; sie ist keine Zusage, dass ein heute laufender Server dieselbe Versio
 - [Architekturgrundlagen](../SPEC-foundation.md), [Zugriffsmatrix](access-matrix.md), [Engine-Isolation](engine-isolation.md)
 - [KI- und Suchmodell-Abhängigkeiten](dependencies.md), [Suchmodell einrichten](memory/installation.md)
 - [MCP](remote-mcp.md), [delegierte Dienste](service-access.md), [Dienstprüfungen](service-checks.md)
-- [Host-Assistent für Quellcodeinstallationen](host-console.md), [Quellcode-Updates](updates.md), [Server-Recovery](server-recovery.md)
+- [Server-Updates und private Releases](server-updates.md), [Host-Befehle](host-console.md), [Server-Recovery älterer Installationen](server-recovery.md)
 - [Staging-Desktop-Simulator](staging-desktop-simulator.md), [App-Diagnose](app-diagnostics.md)
 - [Veröffentlichung auf Forgejo](../FORGEJO.md), [Datierte Auslieferungshistorie](../PUBLICATION.md)
 
-`deploy/recovery.py` und `deploy/update.py` bedienen den älteren Quellcodeweg.
-Sie sind kein automatisch passender Restore-/Updater für das neue Containerpaket.
+`deploy/recovery.py` bedient den Export/Restore älterer Quellcodeinstallationen.
+Aktuelle Containerinstallationen verwenden den getrennten Rust-Updater.
 Vorhandene Laufzeitdaten und private Schlüssel werden nie durch eine
 Dokumentationskorrektur migriert oder zurückgesetzt.
 

@@ -1,0 +1,15 @@
+.server-updates { display: grid; gap: 24px; }
+.settings-layout .server-updates .panel { background: transparent; border: 0; border-radius: 0; padding: 0; box-shadow: none; }
+.settings-layout .server-updates .panel + .panel { border-top: 1px solid var(--line); padding-top: 24px; }
+.update-title { display: flex; align-items: flex-start; gap: 16px; }
+.update-title > svg { color: var(--accent); margin-top: 3px; flex-shrink: 0; }
+.update-title h2 { margin-top: 0; }
+.update-title p { color: var(--muted); }
+.update-notes { white-space: pre-wrap; line-height: 1.6; }
+.update-progress { display: flex; flex-wrap: wrap; gap: 12px 28px; padding-left: 20px; color: var(--muted); }
+.update-progress [aria-current="step"] { color: var(--accent); font-weight: 600; }
+.update-confirm { border-top: 1px solid var(--line); margin-top: 24px; padding-top: 16px; }
+.server-updates .inline-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.server-updates button { display: inline-flex; align-items: center; gap: 8px; }
+.server-updates select { width: min(100%, 430px); }
+.server-updates code { overflow-wrap: anywhere; }

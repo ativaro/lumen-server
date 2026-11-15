@@ -85,7 +85,6 @@ curl --disable --config "$temporary/curl.conf" --fail --silent --show-error \
     --output "$temporary/package.tar.gz" "$package_url"
 printf '%s  %s\n' "$package_sha" "$temporary/package.tar.gz" | sha256sum --check --status || fail 'Prüfsumme stimmt nicht. Installation abgebrochen.'
 tar -xzf "$temporary/package.tar.gz" -C "$temporary" --no-same-owner
-expected=(LICENSE README.md THIRD_PARTY_NOTICES.md compose.yaml images.env lumen release.json)
 for parent in "$base" "$base/releases"; do
     [[ ! -L $parent ]] || fail 'Die Paketablage darf keine symbolische Verknüpfung sein.'
     mkdir -p -- "$parent"
@@ -94,10 +93,7 @@ done
 release=$base/releases/$revision
 if [[ -e $release || -L $release ]]; then
     [[ -d $release && ! -L $release && -O $release ]] || fail 'Ungültige vorhandene Paketablage.'
-    [[ $(find "$release" -mindepth 1 -maxdepth 1 | wc -l) == 7 ]] || fail 'Vorhandene Paketablage enthält fremde Dateien.'
-    for file in "${expected[@]}"; do
-        [[ -f $release/$file && ! -L $release/$file ]] && cmp -s -- "$temporary/lumen-server/$file" "$release/$file" || fail 'Vorhandenes Paket wurde geändert; es wird nicht überschrieben.'
-    done
+    diff -qr --no-dereference -- "$temporary/lumen-server" "$release" >/dev/null || fail 'Vorhandenes Paket wurde geändert; es wird nicht überschrieben.'
 else
     # Copy on the destination filesystem before the atomic directory rename.
     staging=$(mktemp -d "$base/releases/.incoming.XXXXXXXX")
@@ -111,7 +107,7 @@ export DOCKER_CONFIG=$temporary/docker
 # Avoid Docker's implicit host keyring helper; the credentials must stay temporary.
 printf '{"auths":{"git.example.com":{"auth":"%s"}}}\n' "$(printf '%s:%s' "$account" "$token" | base64 -w0)" > "$DOCKER_CONFIG/config.json"
 unset token account
-printf '#!/bin/bash\nexec %q "${1:-status}" --directory %q "${@:2}"\n' "$release/lumen" "$directory" > "$temporary/lumen"
+printf '#!/bin/bash\nif [[ ${1:-} == updates ]]; then\n shift\n exec %q updates "${1:-status}" --directory %q "${@:2}"\nfi\nexec %q "${1:-status}" --directory %q "${@:2}"\n' "$release/lumen" "$directory" "$release/lumen" "$directory" > "$temporary/lumen"
 chmod 700 "$temporary/lumen"
 if [[ -e $base/lumen || -L $base/lumen ]]; then
     [[ -f $base/lumen && ! -L $base/lumen ]] && cmp -s -- "$temporary/lumen" "$base/lumen" || fail 'Vorhandener Starter verweist auf eine andere Installation; er wird nicht überschrieben.'

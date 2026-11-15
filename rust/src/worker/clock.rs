@@ -237,7 +237,7 @@ pub(crate) async fn recover(db: &Database) -> Result<Vec<(Uuid, String)>, ApiErr
         .collect())
 }
 
-async fn heartbeat(db: &Database) -> Result<(), ApiError> {
+pub(crate) async fn heartbeat(db: &Database) -> Result<(), ApiError> {
     let mut tx = db.worker_transaction().await?;
     let photos = if flag("LUMEN_PHOTO_PREVIEWS") {
         "photos-producer-enabled"
@@ -594,6 +594,10 @@ async fn tick(shared: &Arc<Shared>, count: u64, runtime: &mut Option<tokio::task
     }
     if count.is_multiple_of(30) {
         report("storage", super::storage::collect(&shared.db).await);
+        report(
+            "updates",
+            crate::server_updates::notify_administrators(&shared.db).await,
+        );
     }
 }
 
@@ -758,6 +762,12 @@ pub(crate) async fn once(shared: &Shared, step: &str) -> Result<Value, Box<dyn s
         }
         "photos" => json!({"created": photo_tick(db).await.map_err(failed)?}),
         "storage" => json!({"collected": super::storage::collect(db).await.map_err(failed)?}),
+        "updates" => {
+            crate::server_updates::notify_administrators(db)
+                .await
+                .map_err(failed)?;
+            json!({"notified": true})
+        }
         "reconcile" => json!({"stopped": reconcile(db).await.map_err(failed)?}),
         "stalled" => json!({"recovered": stalled(db).await.map_err(failed)?}),
         "routines" => match routine_job(json!({"operation":"tick"}), 275).await {

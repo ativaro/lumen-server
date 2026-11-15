@@ -20,6 +20,27 @@ Zum Beispiel: Du sammelst Unterlagen für einen Umbau in einem Projekt, fragst L
 
 ## Installation
 
+### Selbst bauen und mit einem Befehl starten
+
+Im geklonten Repository auf einem Linux-x86_64-Host mit Docker Engine und Docker Compose:
+
+```sh
+./lumen install --build
+```
+
+Der Installer prüft Prozessor und Kernel, zeigt den freien Docker-Speicher, baut
+alle drei Lumen-Images und richtet Datenbank, Schlüssel und Datenordner ein. Nach
+erfolgreicher Prüfung öffnet er die Ersteinrichtung unter **http://localhost:18080**.
+Auf einem Server ohne grafische Sitzung zeigt er stattdessen den privaten Link.
+Eine private Registry, Python/Node auf dem Host und manuelle `.env`-Dateien sind
+für diesen Weg nicht nötig. Daten liegen standardmäßig unter
+`~/.local/share/lumen-server/instance`; mit `--directory` ist der Ort wählbar.
+`--no-open` verhindert den Browserstart. Externe Adressen benötigen HTTPS.
+
+Für einen vorhandenen Kubernetes-Cluster gibt es denselben Einstieg mit
+`--kubernetes`; Details und weitere Betriebsbefehle stehen in der
+[Installationsanleitung](deploy/container/README.md).
+
 ### Der einfache Weg: das Containerpaket
 
 Das vorbereitete Paket enthält feste, geprüfte Container-Images. Du musst weder Python noch Node installieren und keinen Quellcode bauen.
@@ -48,6 +69,17 @@ Der Assistent fragt nach Webadresse, Datenordner und optional einer E-Mail-Adres
 **4. Lumen vorbereiten.** Der Browser führt dich durch KI-Anbieter, Speicher und Geräte. Du kannst Schritte später ergänzen. Für KI-Antworten brauchst du einen erreichbaren Anbieter und ein verfügbares Modell; Anbieterzugänge und mögliche Nutzungskosten sind von Lumen getrennt. Zusätzlicher Speicher für Tresore und Gerätesicherungen wird ausdrücklich eingerichtet.
 
 Die vollständige Anleitung einschließlich interner HTTPS-Adressen, Betreiberkonfiguration und Fehlersuche steht unter [Containerpaket installieren und betreiben](deploy/container/README.md).
+
+### Externe Tester und Kubernetes
+
+Externe Tester können die drei Lumen-Images direkt aus diesem Repository bauen,
+ohne Zugang zur internen Lumen-Registry. Das
+[Helm-Chart mit Bau-, Secret-, Ingress- und Installationsanleitung](deploy/charts/lumen-server/README.md)
+paketiert API, Worker, Web, Code, PostgreSQL und Backups für eine eigene neue
+Kubernetes-Installation. Die Standardwerte passen zu den selbst gebauten Images;
+Installationsschlüssel werden beim ersten Start erzeugt und bleiben erhalten.
+Ein anpassbares Argo-CD-Beispiel liegt ebenfalls bei.
+Bestehende Serverdaten werden dabei nicht automatisch übernommen.
 
 ### Geräte verbinden
 
@@ -210,23 +242,22 @@ Die Befehle verwenden denselben privaten Datenordner wie bei der Installation:
 ~/.local/share/lumen-server/lumen start
 ```
 
-Starten und Stoppen löscht keine Daten. Den Datenordner nicht einfach verschieben, kopieren oder einer anderen Installation zuweisen; dafür ist eine geprüfte Wiederherstellung nötig. Das erste Containerpaket ist noch kein automatischer Selbst-Updater. Vor Updates Daten und Schlüssel sichern und den vorgesehenen Wiederherstellungsweg prüfen. [Containerbetrieb](deploy/container/README.md) · [Betrieb und Updates](deploy/README.md).
+Starten und Stoppen löscht keine Daten. Den Datenordner nicht einfach verschieben, kopieren oder einer anderen Installation zuweisen; dafür ist eine geprüfte Wiederherstellung nötig. Der getrennte Rust-Updater prüft private, signierte Releases, sichert Daten und Schlüssel und installiert aus Lumen heraus. Automatische Installation ist standardmäßig ausgeschaltet. [Server-Updates einrichten](docs/server-updates.md) · [Containerbetrieb](deploy/container/README.md).
 
-### Aus dem Quellcode starten
-
-Dieser Weg ist für Entwicklung und bestehende Quellcodeinstallationen. Voraussetzung sind Linux, Docker Engine mit Compose, Python 3 und ausgehender HTTPS-Zugriff beim Build. Im privaten, geklonten Repository:
+### Quellcodeinstallation verwalten
 
 ```sh
-./install-source.sh
+./lumen status
+./lumen stop
+./lumen start
+./lumen logs
 ```
 
-Danach `https://localhost:18443` öffnen. Der einmalige Einrichtungsschlüssel steht lokal in `.env` unter `LUMEN_SETUP_TOKEN`. Diese Datei bleibt privat. Für eine eigene Domain unterstützt der Quellinstaller ebenfalls `--origin`, `--bind` und `--email`:
-
-```sh
-./install-source.sh --origin https://lumen.example.org --bind 0.0.0.0 --email admin@example.org
-```
-
-Bestehende `.env`-Dateien werden beibehalten. Für ein lokales Zertifikat im Chromium-Browser unter Linux gibt es `python3 deploy/trust_local.py`; benötigt wird `certutil` (`nss` auf Arch/CachyOS, `libnss3-tools` auf Debian/Ubuntu). Die TLS-Prüfung bleibt eingeschaltet. [Details](deploy/README.md).
+Bei einem eigenen Datenpfad jeweils `--directory /dein/pfad` ergänzen. Schlüssel
+und Daten werden bei Start/Stop beibehalten. Ein erneutes `install --build` baut
+den gewählten Quellstand; vor einem Update Daten und Schlüssel sichern. Die
+bisherigen Einstiege `./install-source.sh` und `./install.sh --from-source` führen
+zum selben Installer. Es gibt keine zweite Vorbereitung über `deploy/install.py`.
 
 <details>
 <summary>Technische Hinweise zur Desktopanbindung</summary>

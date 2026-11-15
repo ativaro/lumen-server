@@ -35,6 +35,21 @@ Archivieren/Widerruf beendet die zugehörigen Prozesse. Ein Dienstneustart start
 keine alten Befehle neu. Der Betreiber dimensioniert den festen Code-Dienst passend
 für seine gleichzeitig geöffneten Engines; keine dynamischen Projektcontainer.
 
+## Code-Dienst aus Quellen bauen
+
+Im Repository-Stamm auf einem Linux-x64-Rechner:
+
+```sh
+docker build -f deploy/Dockerfile.code-runtime -t lumen-code-runtime:local .
+```
+
+Der Build verwendet öffentliche, per Digest gepinnte Node-/Python-Images und
+denselben geprüften OpenCode-Build wie das API-Image. Die Plugin-Abhängigkeiten
+werden aus der vorhandenen Sperrdatei installiert. Eine interne Lumen-Registry,
+ein vorgebautes API-Image und Registry-Zugangsdaten sind dafür nicht erforderlich.
+Die Linux-Isolation wird erst beim Start der Engine benötigt; ein erfolgreicher
+Image-Build allein bestätigt sie noch nicht.
+
 ## Externe Builds und Tests über SSH
 
 Ein Code-Projekt kann unter **Build & Test** ein freigegebenes SSH-Ziel auswählen.

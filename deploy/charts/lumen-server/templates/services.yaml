@@ -1,0 +1,21 @@
+{{- range $name, $ports := dict "web" (dict "port" 80 "target" 8080 "component" "app") "db" (dict "port" 5432 "target" 5432 "component" "db") "backups" (dict "port" 8000 "target" 8000 "component" "backups") }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $.Release.Name }}-{{ $name }}
+  labels:
+    {{- include "lumen.labels" $ | nindent 4 }}
+spec:
+  type: ClusterIP
+  {{- if eq $name "db" }}
+  clusterIP: None
+  {{- end }}
+  selector:
+    {{- include "lumen.selector" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $ports.component }}
+  ports:
+    - name: {{ $name }}
+      port: {{ $ports.port }}
+      targetPort: {{ $ports.target }}
+{{- end }}

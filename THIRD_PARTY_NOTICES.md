@@ -29,6 +29,26 @@ system libraries are in `licenses/compose-qt/debian/`. Generated PDFs embed the
 selected permitted TrueType fonts; the Lumen EULA does not restrict those font
 licenses or rights in your own document outputs.
 
+## Rust server updater
+
+The separate `lumen-updater` uses the exact Rust dependencies in
+[`updater/Cargo.lock`](updater/Cargo.lock). Their SPDX expressions, versions and
+supplied upstream license texts are inventoried in
+[`licenses/updater/index.json`](licenses/updater/index.json). These dependencies
+retain their upstream licenses. The updater image also carries these texts under
+`/usr/share/doc/lumen-updater`.
+
+Its operational tools are security rebuilds of Docker CLI 29.9.3 and Compose
+5.7.0 (Apache-2.0), and restic 0.19.1 (BSD-2-Clause), using Go 1.27.3. The final
+image uses `scratch` and carries no Debian userspace. Exact amended locks and
+build reports are in [deploy/updater-tools](deploy/updater-tools/README.md);
+transitive module notices are in
+[licenses/updater-tools/manifest.json](licenses/updater-tools/manifest.json).
+Upstream source archives, license texts, amended locks and build information
+also accompany the image. These builds are explicitly marked `lumen.1` and are
+not unmodified upstream binaries. Sources: https://github.com/docker/cli,
+https://github.com/docker/compose and https://github.com/restic/restic.
+
 ## Python runtime
 
 | Package | Version | License |

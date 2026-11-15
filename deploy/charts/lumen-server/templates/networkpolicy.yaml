@@ -1,0 +1,25 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- range $name, $port := dict "db" 5432 "backups" 8000 }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $.Release.Name }}-{{ $name }}
+  labels:
+    {{- include "lumen.labels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "lumen.selector" $ | nindent 6 }}
+      app.kubernetes.io/component: {{ $name }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "lumen.selector" $ | nindent 14 }}
+              app.kubernetes.io/component: app
+      ports:
+        - {protocol: TCP, port: {{ $port }}}
+{{- end }}
+{{- end }}

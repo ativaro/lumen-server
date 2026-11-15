@@ -56,8 +56,11 @@ struct Prepare {
 }
 
 fn own(path: &Path, uid: u32, gid: u32) -> Result<(), Failure> {
-    // Unit tests run unprivileged, as the former tests did with `own` patched out.
-    if cfg!(test) {
+    // Unit tests run unprivileged, as the former tests did with `own` patched out; the launcher
+    // test drives the debug build the same way. Release builds always set the owners.
+    if cfg!(test)
+        || (cfg!(debug_assertions) && std::env::var_os("LUMEN_TEST_INSTALL_OWNERS").is_some())
+    {
         return Ok(());
     }
     Ok(lchown(path, Some(uid), Some(gid))?)
@@ -270,11 +273,17 @@ fn email_ok(email: &str) -> bool {
         && tld.bytes().all(|b| b.is_ascii_alphabetic())
 }
 
-/// urlsplit-equivalent for the only accepted shape: `https://host[:port][/]`. Returns the port.
-fn https_origin(origin: &str) -> Result<u16, Failure> {
-    let plain = || refuse("Eine reine HTTPS-Adresse verwenden.");
-    let Some(rest) = origin.strip_prefix("https://") else {
-        return plain();
+/// urlsplit-equivalent for the only accepted shape: `http(s)://host[:port][/]`.
+/// Returns whether it is HTTPS, the host and the port.
+fn web_origin(origin: &str) -> Result<(bool, String, u16), Failure> {
+    let plain = || refuse("Eine reine HTTP(S)-Adresse verwenden.");
+    let (secure, rest) = match (
+        origin.strip_prefix("https://"),
+        origin.strip_prefix("http://"),
+    ) {
+        (Some(rest), _) => (true, rest),
+        (None, Some(rest)) => (false, rest),
+        _ => return plain(),
     };
     if origin.chars().any(char::is_whitespace) || rest.contains(['@', '?', '#']) {
         return plain();
@@ -294,14 +303,18 @@ fn https_origin(origin: &str) -> Result<u16, Failure> {
     {
         return plain();
     }
-    let Some(port) = port else { return Ok(443) };
-    // urlsplit rejects a non-numeric or out-of-range port before Lumen's own range check.
-    match port.parse::<u32>() {
-        // `u.port or 443`: Python turns an explicit port 0 into 443.
-        Ok(0) => Ok(443),
-        Ok(value) if value <= 65535 => Ok(value as u16),
-        _ => Err(Failure::Value("Port out of range 0-65535".to_owned())),
-    }
+    let default = if secure { 443 } else { 80 };
+    let port = match port {
+        None => default,
+        // urlsplit rejects a non-numeric or out-of-range port before Lumen's own range check.
+        Some(port) => match port.parse::<u32>() {
+            // `u.port or 443`: Python turns an explicit port 0 into the default.
+            Ok(0) => default,
+            Ok(value) if value <= 65535 => value as u16,
+            _ => return Err(Failure::Value("Port out of range 0-65535".to_owned())),
+        },
+    };
+    Ok((secure, host.to_ascii_lowercase(), port))
 }
 
 fn name_ok(name: &str) -> bool {
@@ -328,7 +341,7 @@ fn prepare(state: &Path, p: Prepare) -> Result<Map<String, Value>, Failure> {
     if !p.email.is_empty() && !email_ok(&p.email) {
         return refuse("Ungültige Zertifikatsadresse.");
     }
-    let port = https_origin(&p.origin)?;
+    let (secure, host, port) = web_origin(&p.origin)?;
     if p.uid.min(p.gid) < 0 || p.uid.max(p.gid) > 2147483647 {
         return refuse("Ungültiger Besitzer.");
     }
@@ -341,6 +354,13 @@ fn prepare(state: &Path, p: Prepare) -> Result<Map<String, Value>, Failure> {
     };
     if !address.is_ipv4() {
         return refuse("Eine IPv4-Bind-Adresse verwenden.");
+    }
+    // Plain HTTP only for a browser on the same machine; nothing else ever sees it unencrypted.
+    if !secure && (!["localhost", "127.0.0.1"].contains(&host.as_str()) || !address.is_loopback()) {
+        return refuse("HTTP ist ausschließlich für localhost mit lokaler Bind-Adresse erlaubt.");
+    }
+    if !secure && !p.email.is_empty() {
+        return refuse("Eine Zertifikatsadresse benötigt HTTPS.");
     }
     if !name_ok(&p.name) {
         return refuse("Ungültiger Installationsname.");
@@ -427,6 +447,9 @@ fn prepare(state: &Path, p: Prepare) -> Result<Map<String, Value>, Failure> {
         ("COMPOSE_PROJECT_NAME", p.name.clone()),
         ("LUMEN_GUIDED_SETUP", "1".to_owned()),
     ]);
+    if !secure {
+        env.push(("LUMEN_COOKIE_SECURE", "false".to_owned()));
+    }
     let block = text("network");
     let base = match block.split_once('/') {
         Some((address, "27")) => address
@@ -473,11 +496,63 @@ fn prepare(state: &Path, p: Prepare) -> Result<Map<String, Value>, Failure> {
         }
         own(&path, owner, owner)?;
     }
+    // The update service's socket folder: root writes, the API (group 10001) only reads.
+    let control = state.join("updater-api");
+    if fs::symlink_metadata(&control).is_err() {
+        fs::DirBuilder::new().mode(0o755).create(&control)?;
+    }
+    if !real_dir(&control) {
+        return refuse("Ungültiges Updater-Verzeichnis.");
+    }
+    own(&control, 0, 10001)?;
+    fs::set_permissions(&control, fs::Permissions::from_mode(0o755))?;
     own(state, uid, gid)?;
     read(state)
 }
 
-const USAGE: &str = "usage: lumen-backend container-install {prepare,check,info,link,preflight} [--directory DIR] \
+/// After the start: the actual web page answers through Caddy. Runs in the web container's network
+/// namespace with its data mounted read-only, so the local CA (internal TLS) is trusted when present.
+fn probe(origin: &str) -> Result<(), Failure> {
+    web_origin(origin)?;
+    let mut builder = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(5))
+        .user_agent("Lumen-Installer");
+    if let Ok(pem) = fs::read("/data/caddy/pki/authorities/local/root.crt") {
+        builder = builder
+            .add_root_certificate(reqwest::Certificate::from_pem(&pem).map_err(|_| Failure::Io)?);
+    }
+    let client = builder.build().map_err(|_| Failure::Io)?;
+    let page = format!("{}/", origin.trim_end_matches('/'));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    for attempt in 0..15 {
+        let answered = runtime.block_on(async {
+            let response = client.get(&page).send().await.ok()?;
+            if response.status() != reqwest::StatusCode::OK {
+                return None;
+            }
+            let body = response.bytes().await.ok()?;
+            let head = &body[..body.len().min(65536)];
+            head.windows(15)
+                .any(|w| w == b"<div id=\"root\">")
+                .then_some(())
+        });
+        if answered.is_some() {
+            return Ok(());
+        }
+        if attempt < 14 {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    }
+    refuse(
+        "Weboberfläche ist noch nicht erreichbar; Webadresse, Zertifikat und Containerlogs prüfen.",
+    )
+}
+
+const USAGE: &str = "usage: lumen-backend container-install {prepare,check,info,link,preflight,probe} [--directory DIR] \
 [--field {name,origin}] [--host-dir DIR] [--email EMAIL] [--origin ORIGIN] [--bind BIND] [--name NAME] [--uid UID] [--gid GID]";
 
 /// `lumen-backend container-install <action> [options]`; same actions, options and exit codes as before.
@@ -521,7 +596,7 @@ pub fn main(arguments: &[String]) -> i32 {
         }
     }
     let Some(action) =
-        action.filter(|a| ["prepare", "check", "info", "link", "preflight"].contains(a))
+        action.filter(|a| ["prepare", "check", "info", "link", "preflight", "probe"].contains(a))
     else {
         return usage("argument action: invalid choice");
     };
@@ -544,6 +619,7 @@ pub fn main(arguments: &[String]) -> i32 {
     let directory = PathBuf::from(get("directory", "/install"));
     let result = match action {
         "preflight" => preflight().map(|()| None),
+        "probe" => probe(&get("origin", "https://localhost:18443")).map(|()| None),
         "prepare" => prepare(
             &directory,
             Prepare {
@@ -605,10 +681,13 @@ mod tests {
 
     #[test]
     fn origin_and_names_follow_the_former_checks() {
-        assert_eq!(https_origin("https://a.example").ok(), Some(443));
-        assert_eq!(https_origin("https://a.example:18443/").ok(), Some(18443));
+        let port = |origin: &str| web_origin(origin).ok().map(|(_, _, port)| port);
+        assert_eq!(port("https://a.example"), Some(443));
+        assert_eq!(port("https://a.example:18443/"), Some(18443));
+        assert_eq!(port("http://localhost"), Some(80));
+        assert_eq!(port("http://Localhost:18080"), Some(18080));
         for bad in [
-            "http://a",
+            "ftp://a",
             "https://u@a",
             "https://a/x",
             "https://a?x",
@@ -616,7 +695,7 @@ mod tests {
             "https:// a",
             "https://",
         ] {
-            assert!(https_origin(bad).is_err(), "{bad}");
+            assert!(web_origin(bad).is_err(), "{bad}");
         }
         assert!(name_ok("lumen-server") && !name_ok("-x") && !name_ok("Lumen") && !name_ok(""));
         assert!(
@@ -665,6 +744,41 @@ mod tests {
         );
         assert!(
             matches!(check(dir, Some("/elsewhere")), Err(Failure::Value(t)) if t.contains("verschoben"))
+        );
+        assert_eq!(
+            fs::metadata(dir.join("updater-api")).unwrap().mode() & 0o777,
+            0o755
+        );
+    }
+
+    #[test]
+    fn plain_http_is_only_for_this_machine() {
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path();
+        let mut local = prepared(dir);
+        local.origin = "http://localhost:18080".into();
+        let mut remote = prepared(dir);
+        remote.origin = "http://lumen.example".into();
+        assert!(
+            matches!(prepare(dir, remote), Err(Failure::Value(t)) if t.contains("ausschließlich für localhost"))
+        );
+        let mut wide = prepared(dir);
+        wide.origin = local.origin.clone();
+        wide.bind = "0.0.0.0".into();
+        assert!(
+            matches!(prepare(dir, wide), Err(Failure::Value(t)) if t.contains("ausschließlich für localhost"))
+        );
+        let mut certificate = prepared(dir);
+        certificate.origin = local.origin.clone();
+        certificate.email = "ops@example.org".into();
+        assert!(
+            matches!(prepare(dir, certificate), Err(Failure::Value(t)) if t.contains("benötigt HTTPS"))
+        );
+        prepare(dir, local).ok().unwrap();
+        let env = fs::read_to_string(dir.join(".env")).unwrap();
+        assert!(
+            env.contains("LUMEN_PORT=\"18080\"\n")
+                && env.contains("LUMEN_COOKIE_SECURE=\"false\"\n")
         );
     }
 

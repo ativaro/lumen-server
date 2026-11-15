@@ -243,6 +243,14 @@ class PrivateInstallerTests(unittest.TestCase):
         self.assertEqual(len(self.events("package")), 2)
         self.assert_credentials_cleaned()
 
+    def test_persistent_wrapper_keeps_nested_update_command_and_directory(self):
+        self.assert_success(self.run_installer())
+        result = subprocess.run([str(self.base / "lumen"), "updates", "check"], env=self.env,
+                                text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.events("package")[-1]["args"],
+                         ["updates", "check", "--directory", str(self.base / "instance")])
+
     def test_modified_existing_package_is_rejected_without_replacement(self):
         self.assert_success(self.run_installer())
         readme = self.release / "README.md"

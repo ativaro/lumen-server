@@ -35,6 +35,7 @@ import {CodeBuildTargets} from "./code-build-targets";
 import { Devices } from "./devices";
 import { NotificationPreferences } from "./notifications";
 import { EngineExtensions } from "./engine-extensions";
+import { ServerUpdates } from "./server-updates";
 
 type Scope = "personal" | "apps" | "server";
 type Props = {
@@ -50,6 +51,7 @@ const scopes: Record<Scope, string> = {
   server: "Server",
 };
 const sections = [
+  {id:"updates",scope:"server",title:"Updates",description:"Lumen prüfen, sichern und aktualisieren.",icon:ShieldCheck,keywords:"Version Aktualisierung Update Installation Wartungsfenster Rollback"},
   {id:"extensions",scope:"apps",title:"Fähigkeiten & Erweiterungen",description:"MCP-Verbindungen, Plugins und Skills von Lumen sehen.",icon:Sparkles,keywords:"OpenCode MCP Plugins Skills Fähigkeiten Werkzeuge Erweiterungen"},
   {id:"code-build",scope:"server",title:"Build- & Browserrechner",description:"SSH-Rechner für Code und Browser geschützt einrichten und freigeben.",icon:Monitor,keywords:"Code Build Test Browser Playwright MCP SSH Hostschlüssel Ausführungsziel"},
   { id: "photos", scope: "apps", title: "Photos", description: "Fotobibliothek aktivieren und ihr Verzeichnis festlegen.", icon: Grid2X2, keywords: "Fotos Photos Verzeichnis Ordner Bibliothek Speicherziel" },
@@ -472,6 +474,8 @@ export function SettingsPage(props: Props) {
         return <StorageUsage />;
       case "storage":
         return <StorageSettings />;
+      case "updates":
+        return <ServerUpdates active={current.id === "updates"} />;
       case "search-model":
         return <MemorySearchStatus />;
       case "administration":

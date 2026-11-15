@@ -1,0 +1,54 @@
+FROM rust:1.99.1-alpine@sha256:44819b27be4c97b0e4d7203bd2e02c4820f97700211b6a37fb4c246a2de59383 AS build
+RUN apk add --no-cache musl-dev
+WORKDIR /build
+COPY updater/Cargo.toml updater/Cargo.lock ./
+COPY updater/src ./src
+RUN cargo test --locked && cargo build --locked --release
+
+FROM golang:1.27.3-alpine@sha256:fa3d596898d9f126af7c01d14ee7597bab3f39cccf392ef36b69fe77cd681f18 AS docker
+ENV CGO_ENABLED=0 GOFLAGS=-mod=readonly
+RUN apk add --no-cache git
+ADD --checksum=sha256:23d7472c80bc7483e57655085d687c631b398837bbc92535528c4582fc17e95b https://codeload.github.com/docker/cli/tar.gz/refs/tags/v29.9.3 /source.tar.gz
+WORKDIR /source
+RUN tar -xzf /source.tar.gz --strip-components=1
+COPY deploy/updater-tools/docker/go.mod deploy/updater-tools/docker/go.sum ./
+RUN go mod download && go mod verify && go test ./cli/command/image ./cli-plugins/manager
+RUN go build -trimpath -ldflags='-s -w -X github.com/docker/cli/cli/version.Version=29.9.3-lumen.1' -o /out/docker ./cmd/docker && go version -m /out/docker > /out/build-info.txt
+
+FROM golang:1.27.3-alpine@sha256:fa3d596898d9f126af7c01d14ee7597bab3f39cccf392ef36b69fe77cd681f18 AS restic
+ENV CGO_ENABLED=0 GOFLAGS=-mod=readonly
+ADD --checksum=sha256:bb9b1a19040744d26d8a79be029d4e6b189c45ccc9d8831d7fe367d3c33df725 https://codeload.github.com/restic/restic/tar.gz/refs/tags/v0.19.1 /source.tar.gz
+WORKDIR /source
+RUN tar -xzf /source.tar.gz --strip-components=1
+COPY deploy/updater-tools/restic/go.mod deploy/updater-tools/restic/go.sum ./
+RUN go mod download && go mod verify && go test -tags=disable_grpc_modules ./internal/crypto ./internal/repository
+RUN sed -i 's/const Version = "0.19.1"/const Version = "0.19.1-lumen.1"/' internal/global/global.go && go build -tags=disable_grpc_modules -trimpath -ldflags='-s -w' -o /out/restic ./cmd/restic && go version -m /out/restic > /out/build-info.txt
+
+FROM golang:1.27.3-alpine@sha256:fa3d596898d9f126af7c01d14ee7597bab3f39cccf392ef36b69fe77cd681f18 AS compose
+ENV CGO_ENABLED=0 GOFLAGS=-mod=readonly
+ADD --checksum=sha256:98f5b7dd4a66d8a2d9289e918fa0f63e5ff9821623950e53e633571a78b30d63 https://codeload.github.com/docker/compose/tar.gz/refs/tags/v5.7.0 /source.tar.gz
+WORKDIR /source
+RUN tar -xzf /source.tar.gz --strip-components=1
+COPY deploy/updater-tools/compose/go.mod deploy/updater-tools/compose/go.sum ./
+RUN go mod download && go mod verify && go test ./pkg/api ./pkg/compose
+RUN go build -mod=readonly -trimpath -ldflags='-s -w -X github.com/docker/compose/v5/internal.Version=v5.7.0-lumen.1' -o /out/docker-compose ./cmd && go version -m /out/docker-compose > /out/build-info.txt
+
+FROM scratch
+LABEL org.lumen.modified-tools="Docker CLI 29.9.3-lumen.1; restic 0.19.1-lumen.1; Compose v5.7.0-lumen.1; security dependency rebuilds"
+COPY --from=docker /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=restic /out/restic /usr/local/bin/restic
+COPY --from=docker /out/docker /usr/local/bin/docker
+COPY --from=compose /out/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
+COPY --from=build /build/target/release/lumen-updater /usr/local/bin/lumen-updater
+COPY deploy/container/compose.yaml /opt/lumen/compose.yaml
+COPY licenses/updater /usr/share/doc/lumen-updater
+COPY licenses/updater-tools /usr/share/doc/lumen-updater/tool-notices
+COPY LICENSE THIRD_PARTY_NOTICES.md /usr/share/doc/lumen-updater/
+COPY deploy/Dockerfile.updater /usr/share/doc/lumen-updater/Dockerfile
+COPY --from=restic /source.tar.gz /usr/share/doc/lumen-updater/restic-source.tar.gz
+COPY --from=restic /out/build-info.txt /source/go.mod /source/go.sum /source/LICENSE /usr/share/doc/lumen-updater/restic/
+COPY --from=compose /source.tar.gz /usr/share/doc/lumen-updater/compose-source.tar.gz
+COPY --from=compose /out/build-info.txt /source/go.mod /source/go.sum /source/LICENSE /usr/share/doc/lumen-updater/compose/
+COPY --from=docker /source.tar.gz /usr/share/doc/lumen-updater/docker-source.tar.gz
+COPY --from=docker /out/build-info.txt /source/go.mod /source/go.sum /source/LICENSE /source/NOTICE /usr/share/doc/lumen-updater/docker/
+ENTRYPOINT ["lumen-updater"]

@@ -1,0 +1,53 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-backups
+  labels:
+    {{- include "lumen.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels:
+      {{- include "lumen.selector" . | nindent 6 }}
+      app.kubernetes.io/component: backups
+  template:
+    metadata:
+      labels:
+        {{- include "lumen.selector" . | nindent 8 }}
+        app.kubernetes.io/component: backups
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- include "lumen.placement" . | nindent 6 }}
+      containers:
+        - name: rest-server
+          image: {{ .Values.images.backups | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command: [rest-server]
+          args: [--path, /data, --listen, ":8000", --no-auth, --append-only]
+          securityContext:
+            {{- include "lumen.security" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources.backups | nindent 12 }}
+          ports:
+            - {name: rest, containerPort: 8000}
+          readinessProbe:
+            tcpSocket: {port: rest}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ .Release.Name }}-backups
+        - {name: tmp, emptyDir: {}}

@@ -1,6 +1,8 @@
 """Collect the installed distributions' notices without replacing their licenses."""
 
 import importlib.metadata as metadata
+import hashlib
+import subprocess
 import json
 import re
 import shutil
@@ -60,3 +62,29 @@ for heading, entries in (("Python runtime", rows), ("Web runtime and fonts", nod
     assert count == 1, "Expected one runtime section: " + heading
 path.write_text(text)
 print("Runtime notices collected; product notices preserved.")
+
+# Cargo metadata supplies exact pinned transitive crates, including their license files.
+
+cargo = json.loads(subprocess.check_output([
+    "cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", "x86_64-unknown-linux-musl",
+    "--manifest-path", str(root / "updater/Cargo.toml"),
+], text=True))
+crate_rows = []
+for package in sorted(cargo["packages"], key=lambda item: (item["name"], item["version"])):
+    if not package["source"]:
+        continue
+    folder = Path(package["manifest_path"]).parent
+    candidates = [p for p in folder.iterdir() if p.is_file() and p.name.lower().startswith(("license", "licence", "copying", "notice", "copyright"))]
+    if package.get("license_file"):
+        candidates.append(folder / package["license_file"])
+    files = []
+    for source in sorted(set(candidates)):
+        assert source.resolve().is_relative_to(folder.resolve())
+        target = destination / "updater" / (package["name"] + "-" + package["version"]) / source.name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+        files.append({"path": str(target.relative_to(destination / "updater")), "sha256": hashlib.sha256(target.read_bytes()).hexdigest()})
+    assert files, "Missing crate notice: " + package["name"]
+    crate_rows.append({"name": package["name"], "version": package["version"], "license": package["license"], "files": files})
+(destination / "updater/index.json").write_text(json.dumps(crate_rows, indent=2) + "\n")
+print(f"Collected updater notices: {len(crate_rows)} pinned crates.")

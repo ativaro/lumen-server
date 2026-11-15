@@ -1,6 +1,8 @@
 .venv/
 .env
 .env.*
+lumen-private.env
+lumen-values.local.yaml
 !.env.example
 .runtime/
 __pycache__/

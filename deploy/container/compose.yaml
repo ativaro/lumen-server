@@ -11,6 +11,7 @@ x-app: &app
     LUMEN_SECRET_KEY: ${LUMEN_SECRET_KEY:?}
     LUMEN_SETUP_TOKEN: ${LUMEN_SETUP_TOKEN:?}
     LUMEN_ORIGIN: ${LUMEN_ORIGIN:-https://localhost:18443}
+    LUMEN_COOKIE_SECURE: ${LUMEN_COOKIE_SECURE:-true}
     LUMEN_GUIDED_SETUP: ${LUMEN_GUIDED_SETUP:-1}
     LUMEN_SERVICE_KEY_FILE: /service-keys/key
     LUMEN_SERVICE_ORIGINS: ${LUMEN_SERVICE_ORIGINS:-}
@@ -31,6 +32,7 @@ x-app: &app
   volumes:
     - {type: bind, source: '${LUMEN_INSTALL_ROOT:?}/app', target: /data, bind: {create_host_path: false}}
     - {type: bind, source: '${LUMEN_INSTALL_ROOT:?}/keys', target: /service-keys, bind: {create_host_path: false}}
+    - {type: bind, source: '${LUMEN_INSTALL_ROOT:?}/updater-api', target: /run/lumen-updater, read_only: true, bind: {create_host_path: false}}
     - {type: volume, source: compose-scratch, target: /compose-scratch}
   depends_on:
     db: {condition: service_healthy}

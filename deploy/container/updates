@@ -1,0 +1,79 @@
+#!/bin/sh
+set -eu
+umask 077
+fail() { printf 'Lumen Updates: %s\n' "$*" >&2; exit 1; }
+package=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+action=${1:-status}; [ "$#" -eq 0 ] || shift
+source_root=
+directory="$package/instance"
+if [ -f "$package/../../deploy/Dockerfile.updater" ]; then
+ source_root=$(CDPATH= cd -- "$package/../.." && pwd -P)
+ directory="${XDG_DATA_HOME:-$HOME/.local/share}/lumen-server/instance"
+fi
+channel=https://git.example.com/api/packages/lumen/generic/lumen-server/stable/release.json
+registry=git.example.com/lumen
+key=
+sequence=
+while [ "$#" -gt 0 ]; do
+ case "$1" in
+ --directory|--public-key|--channel|--registry|--sequence)
+  [ "$#" -ge 2 ] || fail "Wert fehlt für $1."
+  case "$1" in
+   --directory) directory=$2;; --public-key) key=$2;; --channel) channel=$2;;
+   --registry) registry=$2;; --sequence) sequence=$2;;
+  esac
+  shift 2;;
+ *) fail "Unbekannte Option: $1";;
+ esac
+done
+directory=$(CDPATH= cd -- "$directory" && pwd -P)
+endpoint=$(docker context inspect --format '{{.Endpoints.docker.Host}}')
+[ "${DOCKER_HOST:-$endpoint}" = unix:///var/run/docker.sock ] || fail 'Dieser Updater benötigt den lokalen Docker-Socket /var/run/docker.sock.'
+[ -f "$directory/.lumen-install.json" ] || fail 'Zuerst Lumen installieren.'
+image_file="$directory/updater.image"
+[ -f "$image_file" ] || image_file="$package/updater.image"
+if [ ! -f "$image_file" ] && [ "$action" = configure ] && [ -n "$source_root" ]; then
+ build_image="lumen-server-updater:building-$$"
+ docker build -f "$source_root/deploy/Dockerfile.updater" -t "$build_image" "$source_root"
+ identity=$(docker image inspect --format '{{.Id}}' "$build_image")
+ image="lumen-server-updater:build-${identity#sha256:}"
+ docker tag "$identity" "$image"
+ docker image rm "$build_image" >/dev/null
+ printf '%s\n' "$image" > "$directory/updater.image"
+ image_file="$directory/updater.image"
+fi
+[ -f "$image_file" ] || fail 'Updater-Image fehlt. Ein vollständiges Releasepaket verwenden oder im Quellrepository configure starten.'
+image=$(cat "$image_file")
+printf '%s\n' "$image" | grep -Eq '^(lumen-server-updater:build-[a-f0-9]{64}|[A-Za-z0-9][A-Za-z0-9./:_-]*@sha256:[a-f0-9]{64})$' || fail 'Ungültiges Updater-Image.'
+# The installation name comes from the same already validated private metadata.
+name=$(docker run --rm --network none --read-only -v "$directory:$directory:ro" "$image" name "$directory")
+[ -n "$name" ] || fail 'Installationsname fehlt.'
+container="$name-updater"
+case "$action" in
+ configure)
+  [ -n "$key" ] && [ -f "$key" ] || fail '--public-key mit öffentlichem Ed25519-Schlüssel angeben.'
+  [ "$(docker inspect --format '{{.State.Running}}' "$container" 2>/dev/null || true)" != true ] || fail 'Der Dienst läuft bereits. Zugangsdaten nicht während des Betriebs ersetzen.'
+  key=$(realpath "$key")
+  [ -t 0 ] || fail 'Zugangsdaten im interaktiven Terminal eingeben.'
+  printf 'Forgejo-Paketbenutzer: '; IFS= read -r username
+  printf 'Lesender Paket-Token: '
+  terminal=$(stty -g); trap 'stty "$terminal"; unset token' 0
+  stty -echo; IFS= read -r token; stty "$terminal"; printf '\n'
+  printf '%s\n%s\n' "$username" "$token" | docker run --rm -i --network none --read-only --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --security-opt no-new-privileges -v "$directory:$directory" -v "$key:/run/release.pub:ro" "$image" configure "$directory" "$channel" "$registry" /run/release.pub
+  unset token
+  trap - 0
+  exec sh "$package/updates" start --directory "$directory";;
+ start)
+  [ -f "$directory/updater/config.json" ] || fail 'Zuerst updates configure ausführen.'
+  if [ "$(docker inspect --format '{{.State.Running}}' "$container" 2>/dev/null || true)" != true ]; then
+   docker rm "$container" >/dev/null 2>&1 || true
+   docker run -d --name "$container" --restart unless-stopped --read-only --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --security-opt no-new-privileges --log-opt max-size=10m --log-opt max-file=3 --tmpfs /tmp:mode=1777 -v /var/run/docker.sock:/var/run/docker.sock -v "$directory:$directory" -v "$directory/updater-api:/run/lumen-updater" "$image" serve "$directory" >/dev/null
+  fi
+  printf '%s\n' 'Update-Dienst gestartet. Verwaltung: Einstellungen → Server → Updates.';;
+ status|check|download)
+  docker exec "$container" lumen-updater call "$directory" "{\"action\":\"$action\"}";;
+ install|rollback)
+  case "$sequence" in ''|*[!0-9]*) fail '--sequence mit geprüfter Versionsnummer angeben.';; esac
+  docker exec "$container" lumen-updater call "$directory" "{\"action\":\"$action\",\"sequence\":$sequence}";;
+ *) fail 'Befehle: configure, start, status, check, download, install, rollback';;
+esac

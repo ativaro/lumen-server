@@ -1,0 +1,52 @@
+{{- if .Values.ingress.enabled }}
+{{- $url := urlParse .Values.server.origin }}
+{{- $preview := urlParse .Values.server.previewOrigin }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    {{- include "lumen.labels" . | nindent 4 }}
+  {{- with .Values.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . | quote }}
+  {{- end }}
+  {{- if or (eq $url.scheme "https") .Values.server.previewOrigin }}
+  tls:
+    - hosts:
+        {{- if eq $url.scheme "https" }}
+        - {{ $url.hostname | quote }}
+        {{- end }}
+        {{- with .Values.server.previewOrigin }}
+        - {{ printf "*.%s" $preview.hostname | quote }}
+        {{- end }}
+      {{- with .Values.ingress.tlsSecretName }}
+      secretName: {{ . | quote }}
+      {{- end }}
+  {{- end }}
+  rules:
+    - host: {{ $url.hostname | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ .Release.Name }}-web
+                port: {number: 80}
+    {{- with .Values.server.previewOrigin }}
+    - host: {{ printf "*.%s" $preview.hostname | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $.Release.Name }}-web
+                port: {number: 80}
+    {{- end }}
+{{- end }}

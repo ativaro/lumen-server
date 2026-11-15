@@ -1,0 +1,21 @@
+# Load the self-built default images into the Kubernetes nodes before syncing.
+# Override only values that differ in your installation, e.g. an external domain.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: lumen-test
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/ativaro/lumen-server.git
+    targetRevision: main
+    path: deploy/charts/lumen-server
+    helm:
+      releaseName: lumen-test
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: lumen-test
+  syncPolicy:
+    syncOptions:
+      - CreateNamespace=true

@@ -1,4 +1,9 @@
 **
+!updater/
+!updater/Cargo.toml
+!updater/Cargo.lock
+!updater/src/
+!updater/src/**
 !server/
 !server/**
 !web/

@@ -7,6 +7,7 @@ mod audio_media; // audio
 mod audio_records;
 mod audio_setup;
 pub mod container_install; // audio // audio
+pub mod server_updates; // the admin bridge to the update service and its maintenance marker
 // backups-admin
 mod automation_policy;
 mod backups_admin;

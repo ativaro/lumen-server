@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tomllib
 from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -42,7 +43,7 @@ def main():
         )
         package["licenses"] = [{"license": {"name": license}}]
         packages.append(package)
-    for filename in ("compose.yaml", "deploy/Dockerfile", "deploy/Dockerfile.web"):
+    for filename in ("compose.yaml", "deploy/container/compose.yaml", "deploy/Dockerfile", "deploy/Dockerfile.web", "deploy/Dockerfile.code-runtime", "deploy/Dockerfile.updater"):
         for image in re.findall(r"[\w./:-]+@sha256:[a-f0-9]{64}", (ROOT / filename).read_text()):
             ref = "container:" + image
             if any(p["bom-ref"] == ref for p in packages):
@@ -170,6 +171,34 @@ def main():
         packages.append(component)
         backend.append(ref)
     web_ref = bom["metadata"]["component"]["bom-ref"]
+    seen = {p["bom-ref"] for p in packages}
+    for path in (ROOT / "deploy/updater-tools").glob("*/build-info.txt"):
+        lines = path.read_text().splitlines()
+        modules = [("stdlib", re.search(r"\bgo([0-9.]+)", lines[0])[1], None)]
+        modules.extend((parts[1], parts[2], parts[3] if len(parts) > 3 else None)
+                       for line in lines if len(parts := line.split()) >= 3 and parts[0] == "dep")
+        for name, version, checksum in modules:
+            ref = f"pkg:golang/{name}@{version}"
+            if ref in seen:
+                continue
+            seen.add(ref)
+            properties = [{"name": "lumen:scope", "value": "isolated updater tool: " + path.parent.name}]
+            if checksum:
+                properties.append({"name": "lumen:go-module-integrity", "value": checksum})
+            packages.append({"type": "library", "bom-ref": ref, "name": name, "version": version,
+                "purl": ref, "licenses": [{"license": {"name": "See supplied updater-tools module notices"}}], "properties": properties})
+            backend.append(ref)
+    rust_notices = {(r["name"], r["version"]): r for r in json.loads((ROOT / "licenses/updater/index.json").read_text())}
+    for package in tomllib.loads((ROOT / "updater/Cargo.lock").read_text())["package"]:
+        if "source" not in package or (package["name"], package["version"]) not in rust_notices:
+            continue
+        name, version = package["name"], package["version"]
+        ref = f"pkg:cargo/{name}@{version}"
+        packages.append({"type": "library", "bom-ref": ref, "name": name, "version": version,
+            "purl": ref, "hashes": [{"alg": "SHA-256", "content": package["checksum"]}],
+            "licenses": [{"expression": rust_notices[(name, version)]["license"]}],
+            "properties": [{"name": "lumen:scope", "value": "isolated Rust server updater"}]})
+        backend.append(ref)
     bom["metadata"]["component"].update(
         name="lumen-server-web", licenses=[{"expression": "LicenseRef-Lumen-EULA"}]
     )
