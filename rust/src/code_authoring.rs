@@ -629,3 +629,50 @@ pub(crate) async fn run(
     tx.commit().await?;
     Ok(Json(crate::task_api::public(row.0, db.origin())).into_response())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::instructions;
+    use serde_json::json;
+
+    #[test]
+    fn general_tool_descriptions_render_like_saved_tools() {
+        let value = json!({"input": "Notizen und Termine aus meinem Projekt",
+            "output": "Ein Wochenplan und eine neue Aufgabe", "rules": ["Priorisiere offene Punkte."]});
+        assert_eq!(
+            instructions(&value.to_string()).ok().unwrap(),
+            "Eingabe: Notizen und Termine aus meinem Projekt\n\n1. Priorisiere offene Punkte.\n\nErgebnis: Ein Wochenplan und eine neue Aufgabe"
+        );
+        let rules: Vec<String> = (0..12).map(|i| format!("Prüfe Punkt {i}.")).collect();
+        let open = json!({"input": "", "output": "", "rules": rules});
+        let expected: Vec<String> = rules
+            .iter()
+            .enumerate()
+            .map(|(i, r)| format!("{}. {r}", i + 1))
+            .collect();
+        assert_eq!(
+            instructions(&open.to_string()).ok().unwrap(),
+            expected.join("\n")
+        );
+    }
+
+    #[test]
+    fn invalid_tool_values_are_rejected() {
+        for change in [
+            json!({"input": []}),
+            json!({"output": false}),
+            json!({"input": "Text\u{0}"}),
+            json!({"rules": []}),
+            json!({"rules": [""]}),
+            json!({"rules": [1]}),
+            json!({"rules": ["Text\u{0}"]}),
+            json!({"extra": 1}),
+        ] {
+            let mut value = json!({"input": "", "output": "", "rules": ["Prüfen"]});
+            for (key, item) in change.as_object().unwrap() {
+                value[key] = item.clone();
+            }
+            assert!(instructions(&value.to_string()).is_err(), "{change}");
+        }
+    }
+}
