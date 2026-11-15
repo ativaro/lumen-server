@@ -434,7 +434,7 @@ function App() {
         const value = await api<AppProfile>("/me", undefined, undefined, controller.signal);
         if (!active) return;
         if (value.user.id !== profile.user.id || value.user.desktop_app !== profile.user.desktop_app) { setProfile(null); setCsrf(""); return; }
-        setProfile(value); setConnected(true);
+        setCsrf(value.user.csrf); setProfile(value); setConnected(true);
       } catch (e) {
         if (!active) return;
         if ([401, 403].includes((e as {status?: number}).status || 0)) { setProfile(null); setCsrf(""); }
@@ -557,6 +557,7 @@ function App() {
           .then(updatedProfile => {
             if (!active) return;
             if (updatedProfile.user.id !== profile.user.id) { ended(); return; }
+            setCsrf(updatedProfile.user.csrf);
             setProfile(updatedProfile);
           }).catch(e => { failed(e); throw e; }),
       ];

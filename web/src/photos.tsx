@@ -131,6 +131,7 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
   const paginationRevision = useRef(0);
   const base = `/photos?q=${encodeURIComponent(query)}&trash=${scope === "trash"}&favorites=${scope === "favorites"}${scope === "album" && album ? "&album=" + album.id : ""}${scope === "places" && place ? "&place=" + encodeURIComponent(place.id) : ""}${scope === "discovery" && discovery?.person ? "&person=" + discovery.person : ""}${scope === "discovery" && discovery?.category ? "&category=" + discovery.category : ""}${scope === "discovery" && discovery?.year ? "&year=" + discovery.year : ""}${scope === "discovery" && discovery?.anniversary ? "&anniversary=" + discovery.anniversary : ""}${scope === "discovery" && discovery?.undated ? "&undated=true" : ""}`;
   const showFeed = !["timeline", "duplicates", "import", "discover", "people", "motifs", "collections", "places", "locked"].includes(scope) || (scope === "places" && !!place);
+  const showPlaces = scope === "places" && !place;
   const feedContext = JSON.stringify([user, base]);
   const feedIdentity = JSON.stringify([user, base, revision]);
   const currentIdentity = useRef(feedIdentity); currentIdentity.current = feedIdentity;
@@ -170,10 +171,10 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
     return () => window.removeEventListener("scroll", rememberScroll);
   }, [navigation]);
   useLayoutEffect(() => {
-    if (!restoring.current || loading || (scope === "collections" && !albums) || (scope === "places" && !places)) return;
+    if (!restoring.current || loading || (scope === "collections" && !albums) || (showPlaces && !places)) return;
     restoring.current = false;
     window.scrollTo(0, saved?.scrollY ?? 0);
-  }, [loading, feed, albums, places, scope, saved]);
+  }, [loading, feed, albums, places, scope, showPlaces, saved]);
 
   useEffect(() => {
     const c = new AbortController();
@@ -182,11 +183,21 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
     Promise.all([
       api<AlbumPage>(`/photos/albums`, undefined, undefined, c.signal),
       api<Counts>(`/photos/collections`, undefined, undefined, c.signal),
-      api<PlacePage>(`/photos/places`, undefined, undefined, c.signal),
-    ]).then(([a, n, p]) => { if (valid()) { setAlbums(a); setCounts(n); setPlaces(p); } })
+    ]).then(([a, n]) => { if (valid()) { setAlbums(a); setCounts(n); } })
       .catch(e => { if (valid()) { if (accessDenied(e)) clearProtectedPhotos(); setError(e.message); } });
     return () => c.abort();
   }, [user, revision]);
+  useEffect(() => {
+    // Places resolve every geotagged photo; read them only while their overview is open.
+    const c = new AbortController(); setPlaces(null);
+    if (!showPlaces) return () => c.abort();
+    const generation = metadataGeneration.current;
+    const valid = () => authorized() && !c.signal.aborted && generation === metadataGeneration.current && currentAuthorization.current === authorization;
+    api<PlacePage>(`/photos/places`, undefined, undefined, c.signal)
+      .then(p => { if (valid()) setPlaces(p); })
+      .catch(e => { if (valid()) { if (accessDenied(e)) clearProtectedPhotos(); setError(e.message); } });
+    return () => c.abort();
+  }, [user, revision, showPlaces]);
   useEffect(() => {
     if (!album) return;
     const c = new AbortController();
@@ -473,7 +484,8 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
       {albums && !albums.items.length && <Empty icon={FolderHeart} title={tr("Noch keine Alben")} text={tr("Erstelle ein Album und füge Fotos aus deiner Bibliothek hinzu.")}/>}
       {albums?.next_cursor && <button disabled={busy} onClick={moreAlbums}>{tr("Weitere Alben laden")}</button>}
     </>}
-    {scope === "places" && !place && <>
+    {showPlaces && <>
+      {!places && !error && <p role="status">{tr("Wird geladen …")}</p>}
       {places && places.items.length > 0 && <PhotoMap places={places.items} select={item => { setChoosingOff(); setPlace(item); setSelected(null); }}/>}
       <div className="photos-collections">{places?.items.map(item => <button className="photos-album" key={item.id} onClick={() => { setChoosingOff(); setPlace(item); setSelected(null); }}><span className="photos-tile"><img src={`/api/photos/${item.cover_id}/thumbnail`} alt="" loading="lazy"/></span><strong><MapPin size={16}/> {placeTitle(item)}</strong><small>{item.count} {tr("Fotos")}</small></button>)}</div>
       {places && !places.items.length && <Empty icon={MapPin} title={tr("Noch keine Orte")} text={tr("Erstelle Fotovorschauen, um vorhandene GPS-Koordinaten zu lesen. Fotos ohne Standort bleiben in Alle Fotos.")}/>}

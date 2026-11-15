@@ -55,10 +55,13 @@ export function VaultEntry({
     [copied, setCopied] = useState(""),
     [meta, setMeta] = useState({ modified: "", history: 0 });
   const reveals = useRef(new Map<string, Reveal>());
+  const view = useRef(0);
   useEffect(() => {
     setShown([]);
     const pending = reveals.current;
     return () => {
+      // Ends every copy started for this entry, mode or mounted view.
+      view.current++;
       for (const request of pending.values()) clearTimeout(request.timer);
       pending.clear();
     };
@@ -92,15 +95,15 @@ export function VaultEntry({
     dirty(true);
   };
   const copy = async (key: string) => {
+    const current = view.current;
     try {
-      await navigator.clipboard.writeText(
-        editing
-          ? fields[key] || ""
-          : await worker.call<string>("field", id, key),
-      );
-      setCopied(key);
+      const value = editing ? fields[key] || "" : await worker.call<string>("field", id, key);
+      // Another entry or mode is shown now: its secret must not land in the clipboard.
+      if (view.current !== current) return;
+      await navigator.clipboard.writeText(value);
+      if (view.current === current) setCopied(key);
     } catch {
-      setError(tr("Kopieren wurde vom Browser nicht erlaubt."));
+      if (view.current === current) setError(tr("Kopieren wurde vom Browser nicht erlaubt."));
     }
   };
   function hide(key: string) {

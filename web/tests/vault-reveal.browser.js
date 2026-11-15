@@ -36,6 +36,11 @@ async page => {
     check(await password.getAttribute('type') === 'password' && await fixture('masked'), 'Manual hide rejects late field result');
     await fixture('defer'); await click(show(password)); await fixture('select', 'b'); await fixture('release');
     check(await password.getAttribute('type') === 'password' && await fixture('masked'), 'Entry switch rejects late field result');
+    const copied = (await fixture('results')).copies;
+    await fixture('defer'); await click(password.locator('..').getByRole('button', {name: 'Kopieren: Passwort / Token', exact: true}));
+    check(await fixture('pending'), 'Synthetic copy read held');
+    await fixture('select', 'a'); await fixture('release');
+    check((await fixture('results')).copies === copied, 'Entry switch keeps a late secret out of the clipboard');
     await fixture('defer'); await click(show(password)); await fixture('rekey'); await fixture('release');
     check(await password.getAttribute('type') === 'password' && await fixture('masked'), 'React key change rejects late field result');
     await fixture('defer'); await click(show(password)); await fixture('lock'); await fixture('release');
