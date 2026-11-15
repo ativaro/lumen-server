@@ -1,3 +1,4 @@
+import {liveChanged} from "./live-refresh";
 import {Loading} from "./loading";
 import { desktopSessionApp, isDesktopApp, isDesktopPresentation, isMobilePresentation, readAppRoute, useAppHistory, useDesktopReferenceNavigation, type AppRoute } from "./app-routes";
 import { refreshQueue } from "./refresh-queue";
@@ -426,26 +427,7 @@ function App() {
     }
   }
   useEffect(() => {
-    if (!desktop || !profile) return;
-    const controller = new AbortController();
-    let active = true;
-    const updates = refreshQueue(async () => {
-      try {
-        const value = await api<AppProfile>("/me", undefined, undefined, controller.signal);
-        if (!active) return;
-        if (value.user.id !== profile.user.id || value.user.desktop_app !== profile.user.desktop_app) { setProfile(null); setCsrf(""); return; }
-        setCsrf(value.user.csrf); setProfile(value); setConnected(true);
-      } catch (e) {
-        if (!active) return;
-        if ([401, 403].includes((e as {status?: number}).status || 0)) { setProfile(null); setCsrf(""); }
-        else setConnected(false);
-      }
-    });
-    const timer = setInterval(updates.request, 4000);
-    return () => { active = false; updates.dispose(); controller.abort(); clearInterval(timer); };
-  }, [desktop, profile?.user.id]);
-  useEffect(() => {
-    if (!mobile || !profile) return;
+    if ((!mobile && !desktop) || !profile) return;
     let active = true;
     const controller = new AbortController();
     let photoTimer: ReturnType<typeof setTimeout> | undefined;
@@ -453,12 +435,13 @@ function App() {
     const grantKey = (value: unknown) => Array.isArray(value) && value.every(area => typeof area === "string")
       ? JSON.stringify([...new Set(value)].sort()) : undefined;
     const grants = grantKey(profile.user.capabilities);
+    let live = false;
     setMobileLive("connecting");
     const ended = () => {
       if (!active) return;
       active = false;
       controller.abort(); clearTimeout(photoTimer);
-      setConnected(false); setProfile(null); setCsrf("");
+      liveChanged(false); setConnected(false); setProfile(null); setCsrf("");
     };
     const updates = refreshQueue(async () => {
       try {
@@ -489,31 +472,32 @@ function App() {
       }, 250);
     };
     // Mobile uses opaque, permission-filtered invalidations, never the global feed.
-    const events = new EventSource("/api/mobile/events/stream");
+    const events = new EventSource(desktop ? "/api/desktop/events/stream" : "/api/mobile/events/stream");
     events.addEventListener("ready", message => {
       try {
         if (grants === undefined || grantKey(JSON.parse((message as MessageEvent).data).areas) !== grants) { events.close(); ended(); return; }
       } catch { events.close(); ended(); return; }
-      if (active) { setMobileLive("connected"); updates.request(); }
+      if (active) { live = true; liveChanged(true); setMobileLive("connected"); updates.request(); }
     });
     events.addEventListener("invalidate", message => {
       try {
         const event = JSON.parse((message as MessageEvent).data);
+        liveChanged(true, event.kind);
         if (["photos", "drive"].includes(event.area)) refreshPhotos(!(event.area === "photos" && event.kind === "photos.changed"));
       } catch { /* Invalid frames cannot grant access; ordinary reads still check it. */ }
       updates.request();
     });
-    events.addEventListener("reset", () => { refreshPhotos(); updates.request(); });
+    events.addEventListener("reset", () => { liveChanged(true, "reset"); refreshPhotos(); updates.request(); });
     // Stop displaying cached protected content before a new native access revision.
     for (const name of ["permissions", "revoked"]) events.addEventListener(name, () => { events.close(); ended(); });
-    events.onerror = () => { if (active) setMobileLive("disconnected"); };
+    events.onerror = () => { if (active) { live = false; liveChanged(false); setMobileLive("disconnected"); } };
     updates.request();
-    const timer = setInterval(updates.request, 4000);
+    const timer = setInterval(() => { if (!live) updates.request(); }, 4000);
     return () => {
-      active = false; events.close(); updates.dispose(); controller.abort();
+      active = false; liveChanged(false); events.close(); updates.dispose(); controller.abort();
       clearInterval(timer); clearTimeout(photoTimer);
     };
-  }, [mobile, profile?.user.id, page, taskLimit]);
+  }, [mobile, desktop, profile?.user.id, page, taskLimit]);
   useEffect(() => {
     if (desktop || mobile) return;
     if (!profile) {
@@ -524,6 +508,7 @@ function App() {
     let active = true;
     const controller = new AbortController();
     let events: EventSource;
+    let live = false;
     let photoTimer: ReturnType<typeof setTimeout> | undefined;
     let photoAccessChanged = false;
     const ended = () => {
@@ -584,6 +569,7 @@ function App() {
       events.onmessage = message => {
         try {
           const event = JSON.parse(message.data);
+          liveChanged(true, event.kind);
           if (typeof event.kind !== "string") return;
           if (event.kind.startsWith("task.")) {
             updates.request();
@@ -601,16 +587,19 @@ function App() {
         setPhotoReadyUser(profile.user.id);
       };
       events.onopen = () => {
+        live = true; liveChanged(true);
         window.dispatchEvent(new Event('lumen-project-files'));
         updates.request(); selectionUpdates.request(); statusUpdates.request();
         if (photoReady.current === profile.user.id) refreshPhotos();
         else initialPhotos();
       };
-      events.onerror = initialPhotos;
+      events.onerror = () => { live = false; liveChanged(false); initialPhotos(); };
       events.addEventListener("revoked", ended);
-      const timer = setInterval(() => { updates.request(); selectionUpdates.request(); statusUpdates.request(); }, 4000);
+      const timer = setInterval(() => { if (!live) { updates.request(); selectionUpdates.request(); statusUpdates.request(); } }, 4000);
+      const healthTimer = setInterval(statusUpdates.request, 60000);
       return () => {
-        active = false;
+        active = false; liveChanged(false);
+        clearInterval(healthTimer);
         updates.dispose(); selectionUpdates.dispose(); statusUpdates.dispose();
         controller.abort();
         clearInterval(timer);

@@ -206,11 +206,30 @@ pub(crate) async fn page_value(
         None
     };
     crate::notification_sources::decorate(db, tx, &mut rows).await?;
-    let mut unread:i64=sqlx::query_scalar("SELECT count(*) FROM notifications WHERE user_id=lumen_uid() AND visible_after<=now() AND NOT read AND NOT archived AND NOT resolved AND coalesce(origin->>'kind','')<>'calendar_event' AND (snoozed_until IS NULL OR snoozed_until<=now())").fetch_one(tx.connection()).await?;
-    unread += crate::notification_sources::calendar_unread(tx).await?;
+    let unread = unread(tx).await?;
     Ok(
         json!({"items":rows.into_iter().map(|r|public(SqlJson(r))).collect::<Vec<_>>(),"next":next,"unread":unread}),
     )
+}
+
+async fn unread(tx: &mut RequestTransaction) -> Result<i64, ApiError> {
+    let ordinary: i64 = sqlx::query_scalar("SELECT count(*) FROM notifications WHERE user_id=lumen_uid() AND visible_after<=now() AND NOT read AND NOT archived AND NOT resolved AND coalesce(origin->>'kind','')<>'calendar_event' AND (snoozed_until IS NULL OR snoozed_until<=now())").fetch_one(tx.connection()).await?;
+    Ok(ordinary + crate::notification_sources::calendar_unread(tx).await?)
+}
+
+pub(crate) async fn count(
+    State(db): State<Database>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = crate::notification_preferences::begin(&db, &headers, &Method::GET, &uri).await?;
+    let unread = unread(&mut tx).await?;
+    let next: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(min(greatest(visible_after,coalesce(snoozed_until,visible_after)))) FROM notifications WHERE user_id=lumen_uid() AND NOT read AND NOT archived AND NOT resolved AND greatest(visible_after,coalesce(snoozed_until,visible_after))>now()")
+        .fetch_one(tx.connection()).await?;
+    tx.commit().await?;
+    Ok(Json(
+        json!({"unread":unread,"next_change":next.map(|v|v.0)}),
+    ))
 }
 
 pub(crate) async fn single(
@@ -467,6 +486,7 @@ pub(crate) async fn change_value(
                     .bind(task).bind(snooze.map(|v|v.to_string())).execute(tx.connection()).await?;
         }
     }
+    crate::events::account(tx, "notification.changed", json!({"id":id})).await?;
     let mut rows = vec![row.0];
     crate::notification_sources::decorate(db, tx, &mut rows).await?;
     Ok(public(SqlJson(rows.remove(0))))

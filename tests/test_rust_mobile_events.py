@@ -34,6 +34,43 @@ def cursor(identity):
     return dict(event="cursor", data=dict(id=identity))
 
 
+def test_desktop_uses_same_filter_with_app_bound_endpoint_and_revocation(rust_server):
+    from test_desktop_app_session import connect
+    owner, user, device, _, desktop, _, _ = connect()
+    start = event(user, 'irrelevant', {})
+    note = owner.post('/api/documents', json={'title':'Never expose', 'body':'Private desktop note'}).json()
+    changed = event(user, 'document.changed', {'id':note['id'], 'body':'Never send'})
+    assert rust_server.get('/api/mobile/events/stream', headers=auth(desktop)).status_code == 403
+    assert rust_server.get('/api/desktop/events/stream', headers=auth(owner)).status_code == 403
+    with rust_server.stream('GET', '/api/desktop/events/stream', headers=auth(desktop), params={'after':start}) as response:
+        assert response.status_code == 200
+        lines=response.iter_lines()
+        assert decode(read_frame(lines))['data']['areas'] == ['notes']
+        frame=decode(read_frame(lines))
+        assert frame == invalidate(changed, 'document.changed', 'notes', note['id'])
+        assert 'Private desktop note' not in json.dumps(frame)
+        scopes(owner, device["id"], [])
+        assert decode(read_frame(lines))['event'] in ('permissions','revoked')
+
+
+def test_count_endpoint_preserves_time_and_state_changes(rust_server):
+    from datetime import datetime, timedelta, timezone
+    owner, user = account()
+    due = datetime.now(timezone.utc)+timedelta(minutes=1)
+    notice=owner.post('/api/notifications/reminders',json={'title':'Synthetic deadline','due':due.isoformat(),'idempotency_key':str(uuid4())}).json()
+    result=owner.get('/api/notifications/count').json()
+    assert result['unread']==0 and datetime.fromisoformat(result['next_change'])==due
+    with connection() as db:
+        db.execute("UPDATE notifications SET snoozed_until=now()-interval '1 second' WHERE id=%s",(notice['id'],))
+    assert owner.get('/api/notifications/count').json()['unread']==1
+    fresh=owner.get('/api/notifications/'+str(notice['id'])).json()
+    changed=owner.post('/api/notifications/'+str(notice['id']),json={'revision':fresh['state_revision'],'read':True})
+    assert changed.status_code==200
+    assert owner.get('/api/notifications/count').json()['unread']==0
+    with connection() as db:
+        assert db.execute("SELECT count(*) n FROM events WHERE kind='notification.changed' AND payload->>'id'=%s",(str(notice['id']),)).fetchone()['n']==1
+
+
 def native_frames(rust_server, mobile, after, areas, expected):
     """Expected frames were taken from the retired Python stream for the same scenario."""
     with rust_server.stream(

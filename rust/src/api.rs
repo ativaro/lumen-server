@@ -581,6 +581,10 @@ pub fn router(database: Database) -> Router {
             get(crate::notifications::feed).head(not_allowed),
         )
         .route(
+            "/api/notifications/count",
+            get(crate::notifications::count).head(not_allowed),
+        )
+        .route(
             "/api/notifications/{id}",
             get(crate::notifications::single)
                 .post(crate::notifications::change)
@@ -898,6 +902,10 @@ pub fn router(database: Database) -> Router {
         )
         .route(
             "/api/mobile/events/stream",
+            get(crate::mobile_events::stream).head(not_allowed),
+        )
+        .route(
+            "/api/desktop/events/stream",
             get(crate::mobile_events::stream).head(not_allowed),
         )
         .route("/api/events", get(crate::events::list).head(not_allowed))

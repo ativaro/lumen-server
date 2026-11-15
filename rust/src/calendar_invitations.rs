@@ -547,6 +547,7 @@ pub(crate) async fn import(
         payload["_responses"][person] = meta;
         let row:SqlJson<Value>=sqlx::query_scalar("UPDATE inbox_calendar_events SET payload=$2,revision=revision+1,updated=now() WHERE id=$1 RETURNING to_jsonb(inbox_calendar_events)").bind(body.id).bind(SqlJson(payload)).fetch_one(tx.connection()).await?;
         let value = events::public(&crate::drive::public_row(row), tx.session.id)?;
+        crate::events::account(&mut tx, "calendar.changed", json!({"id":calendar})).await?;
         tx.commit().await?;
         return Ok(Json(value));
     }

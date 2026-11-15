@@ -45,6 +45,15 @@ pub(crate) async fn keys(tx: &mut RequestTransaction) -> Result<Vec<String>, Api
     Ok(keys)
 }
 
+pub(crate) async fn account(
+    tx: &mut RequestTransaction,
+    kind: &str,
+    payload: Value,
+) -> Result<(), ApiError> {
+    let owner = crate::file_upload::Owner(tx.session.id, None);
+    crate::drive_edit::event(tx, &owner, kind, payload).await
+}
+
 pub(crate) async fn barrier(tx: &mut RequestTransaction) -> Result<Vec<String>, ApiError> {
     let keys = keys(tx).await?;
     for key in &keys {

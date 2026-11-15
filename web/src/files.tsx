@@ -1,3 +1,4 @@
+import {liveRefresh} from "./live-refresh";
 import {Loading} from "./loading";
 import { presentationLink } from "./app-routes";
 import { DriveCopy } from "./drive-copy";
@@ -204,8 +205,8 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
   useEffect(() => {
     if (busy || modal || pending) return;
     const c = new AbortController();
-    const timer = window.setInterval(() => { if (!document.hidden) load(c.signal).catch(e => { if (!c.signal.aborted) setError(e.message); }); }, 10000);
-    return () => { c.abort(); window.clearInterval(timer); };
+    const stop = liveRefresh(() => { if (!document.hidden) load(c.signal).catch(e => { if (!c.signal.aborted) setError(e.message); }); }, 10000, kind => kind === "reset" || /^(file|folder|drive|photos)\./.test(kind));
+    return () => { c.abort(); stop(); };
   }, [busy, modal, pending,scope,sort,filter,query,offset]);
   useEffect(() => { setChecked([]); }, [q, filter]);
   useEffect(() => {

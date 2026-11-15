@@ -1,0 +1,15 @@
+// One stream state per page. Consumers share invalidations and poll only while offline.
+let connected = false;
+const listeners = new Set<(kind?: string) => void>();
+export function invalidateLive(kind: string) { for (const listener of listeners) listener(kind); }
+export function liveChanged(value: boolean, kind?: string) {
+  const opened = value && !connected;
+  connected = value;
+  if (opened || kind) for (const listener of listeners) listener(kind);
+}
+export function liveRefresh(refresh: () => void, interval: number, accepts: (kind: string) => boolean, checkAuthority = false) {
+  const changed = (kind?: string) => { if (!kind || accepts(kind)) refresh(); };
+  listeners.add(changed);
+  const timer = setInterval(() => { if ((!connected || checkAuthority) && !document.hidden) refresh(); }, interval);
+  return () => { listeners.delete(changed); clearInterval(timer); };
+}

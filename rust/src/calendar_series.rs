@@ -110,7 +110,9 @@ async fn write(
     let (_, _, _, start, end) = Event::from_payload(&payload, id, revision)?.payload()?;
     let row: Option<SqlJson<Value>> = sqlx::query_scalar("UPDATE inbox_calendar_events SET payload=$3,starts_at=$4::text::timestamptz,ends_at=$5::text::timestamptz,revision=revision+1,updated=now() WHERE id=$1 AND calendar_id=$2 AND revision=$6 RETURNING to_jsonb(inbox_calendar_events)")
         .bind(id).bind(calendar).bind(SqlJson(payload)).bind(start).bind(end).bind(revision).fetch_optional(tx.connection()).await?;
-    Ok(crate::drive::public_row(row.ok_or(CHANGED)?))
+    let row = row.ok_or(CHANGED)?;
+    crate::events::account(tx, "calendar.changed", json!({"id":calendar})).await?;
+    Ok(crate::drive::public_row(row))
 }
 async fn result(
     tx: &mut RequestTransaction,

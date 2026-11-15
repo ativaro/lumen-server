@@ -192,6 +192,7 @@ pub(crate) async fn process(db: &Database, selected: Option<Uuid>) -> Result<boo
     let unfinished:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM inbox_sync_folders WHERE account_id=$1 AND folder=ANY($2) AND NOT complete)").bind(id).bind(&names).fetch_one(tx.connection()).await?;
     let minutes = state["minutes"].as_i64().unwrap_or(5).max(1);
     sqlx::query("UPDATE inbox_sync_state SET next_due=now()+make_interval(secs=>$2),requested=$3,last_error='',revision=revision+1 WHERE account_id=$1").bind(id).bind(if unfinished {1.0}else{minutes as f64*60.0}).bind(state["requested"]==true&&unfinished).execute(tx.connection()).await?;
+    crate::events::account(&mut tx, "inbox.changed", json!({"id":id})).await?;
     tx.commit().await?;
     Ok(true)
 }
@@ -227,6 +228,7 @@ async fn failure(
         "Postfachabgleich vorübergehend nicht möglich. Verbindung prüfen."
     };
     sqlx::query("UPDATE inbox_sync_state SET last_error=$2,next_due=now()+interval '1 minute',revision=revision+1 WHERE account_id=$1").bind(id).bind(detail).execute(tx.connection()).await?;
+    crate::events::account(&mut tx, "inbox.changed", json!({"id":id})).await?;
     tx.commit().await?;
     Ok(())
 }

@@ -345,7 +345,7 @@ def test_native_routes_reach_gateway(tmp_path, group):
             routes += [('GET','/api/source-options'),('GET','/api/sources'),('POST','/api/sources'),('DELETE','/api/sources/{i}'),
                        ('GET','/api/sources/{i}/browse'),('GET','/api/sources/{i}/content')]
         if group=='conversations':  # code-content: retired Python conversation residuals.
-            routes += [('GET','/api/events'),('GET','/api/events/stream'),('GET','/api/mobile/events/stream'),('GET','/api/provider'),
+            routes += [('GET','/api/notifications/count'),('GET','/api/events'),('GET','/api/events/stream'),('GET','/api/mobile/events/stream'),('GET','/api/desktop/events/stream'),('GET','/api/provider'),
                        ('POST','/api/provider'),('GET','/api/provider/models'),('POST','/api/provider/models'),('POST','/api/provider/setup'),
                        ('GET','/bridge/models'),('POST','/bridge/context-files/{id}'),('POST','/bridge/context/capability'),
                        ('GET','/api/context/sources'),('GET','/api/context/folders/{id}/sources'),('POST','/api/context/capability'),

@@ -1,3 +1,4 @@
+import {liveRefresh, invalidateLive} from "./live-refresh";
 import { NotificationDelivery } from "./notification-delivery";
 import { NotificationDecision } from "./notification-decision";
 import { AppIcon } from "./app-icon";
@@ -22,9 +23,23 @@ export function NotificationBell({ open }: { open:()=>void }) {
   const [unread,setUnread]=useState(0);
   useEffect(()=>{
     const controller=new AbortController();
-    const poll=()=>{if(!document.hidden) api<Inbox>("/notifications",undefined,undefined,controller.signal).then(r=>setUnread(r.unread)).catch(()=>{});};
-    poll();const timer=setInterval(poll,30000);
-    return ()=>{controller.abort();clearInterval(timer);};
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    let previous: number | null = null;
+    const poll=async()=>{if(document.hidden||controller.signal.aborted)return;
+      try {
+        const value=await api<{unread:number;next_change:string|null}>("/notifications/count",undefined,undefined,controller.signal);
+        if(controller.signal.aborted)return;
+        setUnread(value.unread);clearTimeout(deadline);
+        if(previous!==null&&previous!==value.unread)invalidateLive("notification.clock");
+        previous=value.unread;
+        const at=value.next_change?Date.parse(value.next_change):NaN;
+        if(Number.isFinite(at))deadline=setTimeout(()=>{invalidateLive("notification.clock");void poll();},Math.max(1000,Math.min(86400000,at-Date.now())));
+      }catch{if(!controller.signal.aborted)deadline=setTimeout(()=>void poll(),5000);}
+    };
+    // Shared-calendar rights can change without an account event; recheck only the lean counter.
+    void poll();const stop=liveRefresh(()=>void poll(),30000,kind=>kind!=="notification.clock"&&(/^(notification|calendar|inbox)\./.test(kind)||kind==="reset"),true);
+    document.addEventListener('visibilitychange',poll);
+    return ()=>{controller.abort();stop();clearTimeout(deadline);document.removeEventListener('visibilitychange',poll);};
   },[]);
   return <button onClick={open} aria-label={"Lumen Notification"+(unread?` · ${unread}`:"")} title="Lumen Notification" className="notification-bell">
     <AppIcon name="notification"/>{unread>0 && <span className="notification-dot"/>}
@@ -62,7 +77,7 @@ export function Notifications({ openTask, discuss, openOrigin, openObservation, 
     } catch(e) {if(run===generation.current)setError((e as Error).message);}
     finally {if(run===generation.current)setBusy(false);}
   }
-  useEffect(()=>{if(answer||decision)return;const delay=setTimeout(()=>void load(),query?150:0),timer=setInterval(()=>{if(!document.hidden&&!answer&&!decision)void load();},30000);return ()=>{generation.current++;clearTimeout(delay);clearInterval(timer);};},[filter,query,!!answer,!!decision]);
+  useEffect(()=>{if(answer||decision)return;const delay=setTimeout(()=>void load(),query?150:0),stop=liveRefresh(()=>{if(!document.hidden&&!answer&&!decision)void load();},30000,kind=>/^(notification|task|inbox|calendar)\./.test(kind)||kind==='reset');return ()=>{generation.current++;clearTimeout(delay);stop();};},[filter,query,!!answer,!!decision]);
   async function run(fn:()=>Promise<void>) {
     if(mutating.current)return;
     mutating.current=true;++generation.current;setBusy(true);setError('');

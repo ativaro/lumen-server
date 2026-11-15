@@ -1,3 +1,4 @@
+import {liveRefresh} from "./live-refresh";
 import { NoteCapture } from "./note-capture";
 import { NoteConnections } from "./note-connections";
 import { NoteColumns } from "./note-columns";
@@ -146,9 +147,9 @@ export function Documents({
         // Keep the visible content and draft; normal user actions report errors.
       } finally { pending = false; }
     };
-    const timer = setInterval(poll, 5000);
+    const stop = liveRefresh(poll, 5000, kind => kind === "reset" || /^(document|collection|knowledge)\./.test(kind));
     window.addEventListener("focus", poll);
-    return () => { active = false; clearInterval(timer); window.removeEventListener("focus", poll); };
+    return () => { active = false; stop(); window.removeEventListener("focus", poll); };
   }, [kind, collection, q]);
   useEffect(() => {
     let active = true;

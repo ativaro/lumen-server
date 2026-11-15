@@ -89,6 +89,7 @@ pub(crate) async fn change(
         sqlx::query("UPDATE notifications SET push_pending=false WHERE user_id=lumen_uid() AND push_pending AND proactive")
             .execute(tx.connection()).await?;
     }
+    crate::events::account(&mut tx, "notification.settings", json!({})).await?;
     tx.commit().await?;
     Ok(Json(
         json!({"revision":revision,"proactive_push":body.proactive_push}),
@@ -207,6 +208,7 @@ pub(crate) async fn change_delivery(
     }
     let mut value = value;
     value["revision"] = json!(revision);
+    crate::events::account(&mut tx, "notification.settings", json!({})).await?;
     tx.commit().await?;
     Ok(Json(value))
 }

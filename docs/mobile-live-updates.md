@@ -38,3 +38,5 @@ See [photo validators](mobile-photo-cache.md). Downloads reuse the existing
 authenticated Range/If-Range endpoint; this change adds no public file URLs,
 dependencies or database migration. Account ownership (`data_owner`) and
 resource permissions remain unchanged.
+
+Desktop app sessions use `/api/desktop/events/stream` with the same opaque, current-resource filter. Each endpoint rejects the other device class and browser sessions. Desktop capabilities are restricted to the bound app by authentication. Inbox sync and notification mutations publish account-owned invalidations. Native desktop session verification remains on its two-second security budget.

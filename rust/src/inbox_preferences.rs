@@ -333,6 +333,6 @@ pub(crate) async fn save(
         if i64::from(before.unwrap_or(0))!=value.revision{return Err(ApiError(StatusCode::CONFLICT,"Einstellungen inzwischen geändert. Bitte neu laden."));}
         let mut payload=value.json()?;payload.as_object_mut().ok_or_else(invalid)?.remove("revision");
         let revision:i32=sqlx::query_scalar("INSERT INTO inbox_preferences(owner_id,payload) VALUES(lumen_uid(),$1) ON CONFLICT(owner_id) DO UPDATE SET payload=excluded.payload,revision=inbox_preferences.revision+1,updated=now() RETURNING revision").bind(SqlJson(&payload)).fetch_one(tx.connection()).await?;
-        payload["revision"]=json!(revision);tx.commit().await?;Ok(payload)
+        crate::events::account(&mut tx,"inbox.settings",json!({})).await?;payload["revision"]=json!(revision);tx.commit().await?;Ok(payload)
     }).await.map(Json)
 }

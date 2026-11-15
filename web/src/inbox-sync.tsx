@@ -1,3 +1,4 @@
+import {liveRefresh} from "./live-refresh";
 import {useEffect,useRef,useState} from 'react';
 import {api} from './api';
 import {tr} from './i18n';
@@ -15,8 +16,8 @@ export function InboxSync({account,folder,visible,canCreate,apply,failed,generat
    const signature=JSON.stringify([value.revision,value.stale,value.messages?.map(row=>[row.reference_id,row.reference_revision]),value.gone]);
    if(signature!==revision.current){revision.current=signature;current.current.apply(value);}
   }catch(e){if(!c.signal.aborted){if([401,403,404].includes((e as {status:number}).status)){revision.current='';setError(tr('Abgleich pausiert'));current.current.failed(e);}else setError((e as Error).message);}}finally{pending=false;}}
-  void update();const timer=setInterval(()=>void update(),5000);document.addEventListener('visibilitychange',update);
-  return()=>{c.abort();clearInterval(timer);document.removeEventListener('visibilitychange',update);};
+  void update();const stopLive=liveRefresh(()=>void update(),5000,kind=>/^(inbox|calendar)\./.test(kind)||kind==="reset");document.addEventListener('visibilitychange',update);
+  return()=>{c.abort();stopLive();document.removeEventListener('visibilitychange',update);};
  },[account,folder,generation]);
  const title=error||state?.error||(state?.limited?tr('Ein Teil der Ordner konnte noch nicht erfasst werden.'):state?.complete?tr('Nachrichtenübersicht aktuell'):state?.folders_total?`${state.folders_done}/${state.folders_total} ${tr('Ordner abgeglichen')}`:tr('Noch nicht abgeglichen'));
  return <div className="li-sync"><span role="status" className={error||state?.error?'error':'muted'}>{title}</span></div>;

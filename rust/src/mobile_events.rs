@@ -60,6 +60,12 @@ const KINDS: &[&str] = &[
     "task.rerun",
     "task.artifact_unavailable",
     "task.handoff",
+    "notification.created",
+    "notification.changed",
+    "notification.settings",
+    "inbox.changed",
+    "inbox.settings",
+    "calendar.changed",
 ];
 const AUDIO: &[&str] = &["transcription", "speech", "radio_script", "meeting_summary"];
 const PHOTO: &[&str] = &["photo_process", "photo_analyze", "photo_edit", "photo_ocr"];
@@ -83,13 +89,20 @@ fn file_area(row: &Value) -> &'static str {
     }
 }
 
-async fn begin(db: &Database, headers: &HeaderMap) -> Result<(RequestTransaction, i32), ApiError> {
+async fn begin(
+    db: &Database,
+    headers: &HeaderMap,
+    desktop: bool,
+) -> Result<(RequestTransaction, i32), ApiError> {
     let mut tx = db.begin(headers, &Method::GET, Scope::Profile).await?;
-    let Device::Mobile(id) = tx.session.device else {
-        return Err(ApiError(
-            StatusCode::FORBIDDEN,
-            "Dieser Ereigniskanal ist für Lumen Mobile.",
-        ));
+    let id = match (&tx.session.device, desktop) {
+        (Device::Mobile(id), false) | (Device::Desktop { id, .. }, true) => *id,
+        _ => {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Dieser Ereigniskanal gehört zu einer anderen App-Sitzung.",
+            ));
+        }
     };
     // Authentication already holds this exact device and session through the transaction.
     sqlx::query("RESET ROLE").execute(tx.connection()).await?;
@@ -233,6 +246,30 @@ async fn resource(tx: &mut RequestTransaction, row: &Value) -> Result<Option<Val
     }
     let id = identity(&row["project_id"]).or_else(|| identity(&row["payload"]["id"]));
     let area = match (kind, id) {
+        ("notification.created" | "notification.changed", _) => {
+            let visible: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM notifications WHERE id=$1 AND user_id=lumen_uid())",
+            )
+            .bind(row["payload"]["id"].as_i64())
+            .fetch_one(tx.connection())
+            .await?;
+            visible.then_some("notifications")
+        }
+        ("notification.settings", _) => Some("notifications"),
+        ("inbox.changed", Some(id)) => {
+            let visible: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM mail_accounts WHERE id=$1 AND user_id=lumen_uid() AND NOT revoked)")
+                .bind(id).fetch_one(tx.connection()).await?;
+            visible.then_some("inbox")
+        }
+        ("inbox.settings", _) => Some("inbox"),
+        ("calendar.changed", Some(id)) => {
+            let visible: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM inbox_calendars WHERE id=$1)")
+                    .bind(id)
+                    .fetch_one(tx.connection())
+                    .await?;
+            visible.then_some("inbox")
+        }
         ("project.changed", Some(id)) if !row["project_id"].is_null() => {
             let exists: bool =
                 sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project_collections WHERE id=$1)")
@@ -312,8 +349,9 @@ async fn batch(
     after: i64,
     revision: Option<i32>,
     previous: Option<&Vec<String>>,
+    desktop: bool,
 ) -> Result<Batch, ApiError> {
-    let (mut tx, current) = begin(db, headers).await?;
+    let (mut tx, current) = begin(db, headers, desktop).await?;
     if revision.is_some_and(|r| r != current) {
         return Ok(Batch {
             revision: current,
@@ -426,13 +464,15 @@ struct Stream {
     wait: bool,
     done: bool,
     quiet: u8,
+    desktop: bool,
 }
 pub(crate) async fn stream(
     State(db): State<Database>,
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    begin(&db, &headers).await?.0.commit().await?;
+    let desktop = uri.path() == "/api/desktop/events/stream";
+    begin(&db, &headers, desktop).await?.0.commit().await?;
     let Query(params) =
         Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid())?;
     let after = crate::project_collections::integer(
@@ -465,6 +505,7 @@ pub(crate) async fn stream(
         wait: false,
         done: false,
         quiet: 0,
+        desktop,
     };
     let stream = futures_util::stream::unfold(state, |mut s| async move {
         if s.done {
@@ -490,17 +531,25 @@ pub(crate) async fn stream(
             if s.wait {
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
-            let result =
-                match batch(&s.db, &s.headers, s.cursor, s.revision, s.scope.as_ref()).await {
-                    Ok(result) => result,
-                    Err(error) => {
-                        s.done = true;
-                        return error
-                            .0
-                            .is_client_error()
-                            .then(|| (Ok(Event::default().event("revoked").data("{}")), s));
-                    }
-                };
+            let result = match batch(
+                &s.db,
+                &s.headers,
+                s.cursor,
+                s.revision,
+                s.scope.as_ref(),
+                s.desktop,
+            )
+            .await
+            {
+                Ok(result) => result,
+                Err(error) => {
+                    s.done = true;
+                    return error
+                        .0
+                        .is_client_error()
+                        .then(|| (Ok(Event::default().event("revoked").data("{}")), s));
+                }
+            };
             s.checked = Instant::now();
             s.wait = true;
             if s.revision.is_none() {
