@@ -543,7 +543,7 @@ pub(crate) async fn activity(
     let mut tx = begin(&db, &headers, &uri).await?;
     let id: Uuid = id.parse().map_err(|_| invalid())?;
     result(&mut tx, id, db.origin(), task_read::Columns::Full).await?;
-    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'kind',kind,'created',created,'payload',payload) FROM events WHERE data_owner=(SELECT data_owner FROM tasks WHERE id=$1) AND payload->>'id'=$1::text AND kind LIKE 'task.%' ORDER BY id DESC LIMIT 30")
+    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'kind',kind,'created',created,'payload',payload) FROM events WHERE subject=$1::text AND data_owner=(SELECT data_owner FROM tasks WHERE id=$1) AND kind LIKE 'task.%' ORDER BY id DESC LIMIT 30")
         .bind(id).fetch_all(tx.connection()).await?;
     result(&mut tx, id, db.origin(), task_read::Columns::Full).await?;
     tx.commit().await?;

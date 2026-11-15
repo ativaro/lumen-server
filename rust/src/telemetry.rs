@@ -5,6 +5,8 @@ use std::{
 
 tokio::task_local! {
     pub(crate) static POOL_MS: Cell<f64>;
+    /// Database round trips of the current request; counted only in debug builds.
+    pub(crate) static SQL_COUNT: Cell<u32>;
     pub(crate) static PHOTO_PHASES: RefCell<Vec<(&'static str, f64)>>;
 }
 
@@ -24,6 +26,38 @@ pub(crate) fn photo_phase(name: &'static str, previous: &mut Instant) {
 pub(crate) fn pool_acquired(elapsed: Duration) {
     // Streaming rechecks can outlive the response-header measurement scope.
     let _ = POOL_MS.try_with(|value| value.set(value.get() + elapsed.as_secs_f64() * 1000.0));
+}
+
+/// Debug builds count every SQLx statement or batch (one round trip each) of the request that
+/// runs it; tests read the count from the Server-Timing header. Release builds keep SQLx
+/// statement logging off and install nothing.
+#[cfg(debug_assertions)]
+pub(crate) fn install_statement_counter() {
+    use tracing::{Metadata, Subscriber, span, subscriber::Interest};
+    struct Counter;
+    impl Subscriber for Counter {
+        fn register_callsite(&self, metadata: &'static Metadata<'static>) -> Interest {
+            if metadata.target() == "sqlx::query" {
+                Interest::always()
+            } else {
+                Interest::never()
+            }
+        }
+        fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+            metadata.target() == "sqlx::query"
+        }
+        fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
+            span::Id::from_u64(1)
+        }
+        fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
+        fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
+        fn event(&self, _: &tracing::Event<'_>) {
+            let _ = SQL_COUNT.try_with(|count| count.set(count.get() + 1));
+        }
+        fn enter(&self, _: &span::Id) {}
+        fn exit(&self, _: &span::Id) {}
+    }
+    let _ = tracing::subscriber::set_global_default(Counter);
 }
 
 pub(crate) fn database_failure(error: &sqlx::Error) {
@@ -50,13 +84,17 @@ where
     T: Send + 'static,
     F: std::future::Future<Output = Result<T, crate::api::ApiError>> + Send + 'static,
 {
-    let (result, ms) = tokio::spawn(POOL_MS.scope(Cell::new(0.0), async move {
-        let result = future.await;
-        (result, POOL_MS.with(Cell::get))
-    }))
+    let (result, ms, statements) = tokio::spawn(POOL_MS.scope(
+        Cell::new(0.0),
+        SQL_COUNT.scope(Cell::new(0), async move {
+            let result = future.await;
+            (result, POOL_MS.with(Cell::get), SQL_COUNT.with(Cell::get))
+        }),
+    ))
     .await
     .map_err(|_| crate::api::ApiError::from(crate::access::Error::Database))?;
     pool_acquired(Duration::from_secs_f64(ms / 1000.0));
+    let _ = SQL_COUNT.try_with(|count| count.set(count.get() + statements));
     result
 }
 

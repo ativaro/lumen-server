@@ -160,7 +160,7 @@ pub(crate) async fn read(db: &Database, id: Uuid, generation: i32) -> Result<Val
         decisions.push(decision);
     }
     context["previous_feedback"] = json!(decisions);
-    let lower:Option<String> = sqlx::query_scalar("SELECT payload->>'preparation_revision' FROM events WHERE data_owner=$1::text::lumen_data_owner AND kind='observation.rescheduled' AND payload->>'id'=$2 AND payload->>'revision'=$3 ORDER BY id DESC LIMIT 1")
+    let lower:Option<String> = sqlx::query_scalar("SELECT payload->>'preparation_revision' FROM events WHERE data_owner=$1::text::lumen_data_owner AND kind='observation.rescheduled' AND subject=$2 AND payload->>'revision'=$3 ORDER BY id DESC LIMIT 1")
         .bind(crate::photo_publish::owner(task)?.sql()).bind(routine_id.to_string()).bind(task["routine_revision"].to_string()).fetch_optional(tx.connection()).await?.flatten();
     let revision = task["routine_revision"].as_i64().ok_or_else(invalid)?;
     let lower = lower

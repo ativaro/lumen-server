@@ -507,7 +507,7 @@ async fn observe(
             let Some(previous) = previous else {
                 return Ok(json!({"since":isoformat(now),"seen":[]}));
             };
-            let rows:Vec<(Uuid,i32)>=sqlx::query_as("SELECT d.id,d.revision FROM documents d JOIN project_collection_links l ON l.kind='note' AND l.resource_id=d.id JOIN events e ON e.payload->>'id'=d.id::text AND e.kind='document.changed' AND e.payload->>'kind'='note' AND e.payload->>'revision'='1' WHERE l.project_id=$1 AND d.kind='note' AND NOT d.deleted AND d.ai_allowed AND e.created>$2::text::timestamptz GROUP BY d.id ORDER BY min(e.id),d.id LIMIT 1001")
+            let rows:Vec<(Uuid,i32)>=sqlx::query_as("SELECT d.id,d.revision FROM documents d JOIN project_collection_links l ON l.kind='note' AND l.resource_id=d.id JOIN events e ON e.subject=d.id::text AND e.kind='document.changed' AND e.payload->>'kind'='note' AND e.payload->>'revision'='1' WHERE l.project_id=$1 AND d.kind='note' AND NOT d.deleted AND d.ai_allowed AND e.created>$2::text::timestamptz GROUP BY d.id ORDER BY min(e.id),d.id LIMIT 1001")
                 .bind(uuid(&chosen["project_id"])?).bind(previous["since"].as_str().ok_or_else(invalid)?).fetch_all(tx.connection()).await?;
             if rows.len() > 1000 {
                 return Err(ApiError(
@@ -1120,8 +1120,13 @@ async fn dispatch(
             } else {
                 ("file.%", &observed["id"])
             };
-            origin = sqlx::query_scalar("SELECT id FROM events WHERE kind LIKE $1 AND payload->>'id'=$2 ORDER BY id DESC LIMIT 1")
-                .bind(prefix).bind(id.as_str().ok_or_else(invalid)?).fetch_optional(tx.connection()).await?;
+            origin = sqlx::query_scalar(
+                "SELECT id FROM events WHERE kind LIKE $1 AND subject=$2 ORDER BY id DESC LIMIT 1",
+            )
+            .bind(prefix)
+            .bind(id.as_str().ok_or_else(invalid)?)
+            .fetch_optional(tx.connection())
+            .await?;
         }
         let parent = match origin {
             Some(event) => policy::event_origin(tx, event).await?,

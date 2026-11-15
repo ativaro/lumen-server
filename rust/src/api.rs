@@ -79,6 +79,8 @@ impl IntoResponse for Error {
 }
 
 pub fn router(database: Database) -> Router {
+    #[cfg(debug_assertions)]
+    crate::telemetry::install_statement_counter();
     Router::new()
         .route("/readyz", get(ready))
         // browsers: R20e isolated browser sessions and paired-desktop browser hosts.
@@ -2726,14 +2728,18 @@ async fn boundaries(request: Request, next: Next) -> Response {
     if let Some(response) = crate::server_updates::held(request.method(), request.uri().path()) {
         return response;
     }
-    let (mut response, pool_ms) = crate::telemetry::POOL_MS
-        .scope(std::cell::Cell::new(0.0), async {
-            let response = next.run(request).await;
-            (
-                response,
-                crate::telemetry::POOL_MS.with(std::cell::Cell::get),
-            )
-        })
+    let (mut response, pool_ms, statements) = crate::telemetry::POOL_MS
+        .scope(
+            std::cell::Cell::new(0.0),
+            crate::telemetry::SQL_COUNT.scope(std::cell::Cell::new(0), async {
+                let response = next.run(request).await;
+                (
+                    response,
+                    crate::telemetry::POOL_MS.with(std::cell::Cell::get),
+                    crate::telemetry::SQL_COUNT.with(std::cell::Cell::get),
+                )
+            }),
+        )
         .await;
     let duration_ms = started.elapsed().as_secs_f64() * 1000.0;
     let status = response.status().as_u16();
@@ -2742,9 +2748,16 @@ async fn boundaries(request: Request, next: Next) -> Response {
         "x-request-id",
         id.parse().expect("generated request ID is ASCII"),
     );
+    // Debug builds add the request's database round trips; tests hold budgets on them.
+    let sql = if cfg!(debug_assertions) {
+        format!(",sql;desc=\"{statements}\"")
+    } else {
+        let _ = statements;
+        String::new()
+    };
     headers.insert(
         "server-timing",
-        format!("app;dur={duration_ms:.3},db_pool;dur={pool_ms:.3}")
+        format!("app;dur={duration_ms:.3},db_pool;dur={pool_ms:.3}{sql}")
             .parse()
             .expect("numeric timing header"),
     );

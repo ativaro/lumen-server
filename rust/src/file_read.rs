@@ -44,7 +44,7 @@ pub(crate) async fn read(
     let value = match path {
         "/api/files/{identity}/versions" => versions(&mut request, row, bound).await?,
         "/api/files/{identity}/activity" => {
-            let rows = sqlx::query_scalar::<_,SqlJson<Value>>("SELECT jsonb_build_object('kind',kind,'created',created) FROM events WHERE data_owner=(SELECT data_owner FROM files WHERE id=$1) AND kind LIKE 'file.%' AND (payload->>'family'=$2 OR payload->>'id' IN(SELECT id::text FROM files WHERE family=$3 AND data_owner=(SELECT data_owner FROM files WHERE id=$1))) ORDER BY id DESC LIMIT 50")
+            let rows = sqlx::query_scalar::<_,SqlJson<Value>>("SELECT jsonb_build_object('kind',kind,'created',created) FROM events WHERE data_owner=(SELECT data_owner FROM files WHERE id=$1) AND kind LIKE 'file.%' AND (family=$2 OR subject=ANY(ARRAY(SELECT id::text FROM files WHERE family=$3 AND data_owner=(SELECT data_owner FROM files WHERE id=$1)))) ORDER BY id DESC LIMIT 50")
                 .bind(identity).bind(row["family"].as_str()).bind(uuid(&row,"family")?).fetch_all(request.connection()).await?;
             if bound {
                 file(&mut request, identity, expected, database.origin()).await?;

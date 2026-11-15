@@ -210,7 +210,7 @@ pub(crate) async fn capture_context(
     let id = crate::automation_policy::id(task, "id")?;
     let mut tx = db.mcp_actor(actor).await?;
     let revision = task["routine_revision"].as_i64().ok_or_else(invalid)?;
-    let boundary: Option<String> = sqlx::query_scalar("SELECT payload->>'preparation_revision' FROM events WHERE data_owner=$1::text::lumen_data_owner AND kind='observation.rescheduled' AND payload->>'id'=$2 AND payload->>'revision'=$3 ORDER BY id DESC LIMIT 1")
+    let boundary: Option<String> = sqlx::query_scalar("SELECT payload->>'preparation_revision' FROM events WHERE data_owner=$1::text::lumen_data_owner AND kind='observation.rescheduled' AND subject=$2 AND payload->>'revision'=$3 ORDER BY id DESC LIMIT 1")
         .bind(crate::file_upload::Owner(actor,None).sql()).bind(routine["id"].as_str().ok_or_else(invalid)?).bind(revision.to_string()).fetch_optional(tx.connection()).await?.flatten();
     let lower = boundary
         .map(|v| v.parse::<i64>().map_err(|_| invalid()))
@@ -1373,7 +1373,7 @@ pub(crate) async fn control(
     let saved:SqlJson<Value>=sqlx::query_scalar("UPDATE routines SET enabled=$2,next_review_at=$3::text::timestamptz,next_run=CASE WHEN $3::text IS NULL THEN next_run ELSE least(next_run,$3::text::timestamptz) END,revision=revision+1 WHERE id=$1 RETURNING to_jsonb(routines)").bind(id).bind(review.is_some()).bind(review.map(utc)).fetch_one(tx.connection()).await?;
     if review.is_some() {
         let owner = crate::file_upload::Owner(tx.session.id, None);
-        let base:Option<String>=sqlx::query_scalar("SELECT payload->>'preparation_revision' FROM events WHERE data_owner=$1::text::lumen_data_owner AND kind='observation.rescheduled' AND payload->>'id'=$2 AND payload->>'revision'=$3 ORDER BY id DESC LIMIT 1").bind(owner.sql()).bind(id.to_string()).bind(revision.to_string()).fetch_optional(tx.connection()).await?;
+        let base:Option<String>=sqlx::query_scalar("SELECT payload->>'preparation_revision' FROM events WHERE data_owner=$1::text::lumen_data_owner AND kind='observation.rescheduled' AND subject=$2 AND payload->>'revision'=$3 ORDER BY id DESC LIMIT 1").bind(owner.sql()).bind(id.to_string()).bind(revision.to_string()).fetch_optional(tx.connection()).await?;
         let base = base
             .map(|v| v.parse::<i64>().map_err(|_| invalid()))
             .transpose()?

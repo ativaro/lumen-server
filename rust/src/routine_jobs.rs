@@ -691,7 +691,7 @@ async fn source_event(tx: &mut RequestTransaction, row: &Value) -> Result<i64, A
         .as_str()
         .map(|s| s.parse::<Uuid>().map_err(|_| invalid()))
         .transpose()?;
-    Ok(sqlx::query_scalar("SELECT coalesce(max(e.id),0) FROM events e WHERE (e.project_id=$1 AND e.kind='project.changed') OR (e.kind='document.changed' AND e.payload->>'id'=ANY($2::text[])) OR (e.kind LIKE 'file.%' AND EXISTS(SELECT 1 FROM files f WHERE f.id=ANY($3::uuid[]) AND (e.payload->>'family'=f.family::text OR e.payload->>'id'=f.id::text)))")
+    Ok(sqlx::query_scalar("SELECT coalesce(max(e.id),0) FROM events e WHERE (e.project_id=$1 AND e.kind='project.changed') OR (e.kind='document.changed' AND e.subject=ANY($2::text[])) OR (e.kind LIKE 'file.%' AND EXISTS(SELECT 1 FROM files f WHERE f.id=ANY($3::uuid[]) AND (e.family=f.family::text OR e.subject=f.id::text)))")
         .bind(project).bind(strings).bind(ids).fetch_one(tx.connection()).await?)
 }
 

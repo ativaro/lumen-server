@@ -1884,6 +1884,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-stream",
  "tower-service",
+ "tracing",
  "unicode-normalization",
  "uuid",
  "zeroize",

@@ -101,7 +101,10 @@ def test_me_http_parity_and_revocation(rust_server):
         assert actual.json() == expected.json()
         assert actual.headers['cache-control'] == 'no-store'
         assert len(actual.headers['x-request-id']) == 32
-        timing = dict(part.strip().split(';dur=') for part in actual.headers['server-timing'].split(','))
+        parts = [part.strip() for part in actual.headers['server-timing'].split(',')]
+        # Debug builds add the request's round-trip count (`sql;desc="N"`); release builds do not.
+        assert all(part.startswith('sql;desc="') for part in parts[2:]) and len(parts) <= 3
+        timing = dict(part.split(';dur=') for part in parts[:2])
         assert set(timing) == {'app', 'db_pool'}
         assert 0 <= float(timing['db_pool']) <= float(timing['app'])
         for name in ['x-frame-options', 'x-content-type-options', 'referrer-policy']:

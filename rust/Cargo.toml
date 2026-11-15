@@ -50,6 +50,7 @@ hyper-util = { version = "=0.1.21", default-features = false, features = ["tokio
 tower-service = "=0.3.3"
 # Protocol traces may contain login commands; keep them out of credential-handling binaries.
 log = { version = "=0.4.35", features = ["max_level_off"] }
+tracing = { version = "=0.1.44", default-features = false }
 jsonschema = { version = "=0.60.2", default-features = false }
 mail-parser = { version = "=1.0.1", features = ["full_encoding"] }
 html5ever = "=0.39.0"

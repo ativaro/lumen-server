@@ -3,9 +3,7 @@ use std::{str::FromStr, time::Duration};
 
 use axum::http::{HeaderMap, Method, StatusCode};
 use sha2::{Digest, Sha256};
-use sqlx::{
-    ConnectOptions, PgConnection, PgPool, Postgres, Row, Transaction, postgres::PgPoolOptions,
-};
+use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction, postgres::PgPoolOptions};
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
@@ -390,11 +388,16 @@ pub(crate) struct PdfReadSlot {
     _transaction: Transaction<'static, Postgres>,
 }
 
+// A cancelled BEGIN may reach PostgreSQL before SQLx records its depth; clear it in the same reset round trip.
+// JIT off: row security inflates plan costs past jit_above_cost, and compiling then took 0.97 of 1.1 s.
+macro_rules! reset_sql {
+    () => {
+        "BEGIN; ROLLBACK; RESET ROLE; RESET ALL; SET statement_timeout='5s'; SET lock_timeout='2s'; SET idle_in_transaction_session_timeout='15s'; SET jit=off"
+    };
+}
+
 async fn reset(connection: &mut PgConnection) -> Result<(), sqlx::Error> {
-    // A cancelled BEGIN may reach PostgreSQL before SQLx records its depth; clear it in the same reset round trip.
-    // JIT off: row security inflates plan costs past jit_above_cost, and compiling then took 0.97 of 1.1 s.
-    sqlx::raw_sql("BEGIN; ROLLBACK; RESET ROLE; RESET ALL; SET statement_timeout='5s'; SET lock_timeout='2s'; SET idle_in_transaction_session_timeout='15s'; SET jit=off")
-        .execute(connection).await?;
+    sqlx::raw_sql(reset_sql!()).execute(connection).await?;
     Ok(())
 }
 
@@ -559,11 +562,18 @@ impl Database {
     }
 
     async fn transaction(&self) -> Result<Transaction<'static, Postgres>, Error> {
+        self.begin_with(None).await
+    }
+
+    async fn begin_with(
+        &self,
+        statement: Option<sqlx::SqlStr>,
+    ) -> Result<Transaction<'static, Postgres>, Error> {
         let started = std::time::Instant::now();
         let connection = self.pool.acquire().await;
         crate::telemetry::pool_acquired(started.elapsed());
         // Same owned-connection transaction as PgPool::begin, with acquisition measured separately.
-        Ok(Transaction::begin(connection?, None).await?)
+        Ok(Transaction::begin(connection?, statement).await?)
     }
 
     pub(crate) async fn source_read_guard(
@@ -611,7 +621,10 @@ impl Database {
     }
 
     async fn connect_with_limit(url: &str, origin: &str, limit: u32) -> Result<Self, Error> {
-        let options = sqlx::postgres::PgConnectOptions::from_str(url)?.disable_statement_logging();
+        let options = sqlx::postgres::PgConnectOptions::from_str(url)?;
+        // Debug builds report each statement to the round-trip counter; release builds stay silent.
+        #[cfg(not(debug_assertions))]
+        let options = sqlx::ConnectOptions::disable_statement_logging(options);
         let pool = PgPoolOptions::new()
             .max_connections(limit)
             .acquire_timeout(Duration::from_secs(2))
@@ -625,10 +638,11 @@ impl Database {
                 Ok(())
             }))
             .after_release(|connection, _| Box::pin(async move {
-                reset(connection).await?;
-                let clear: bool = sqlx::query_scalar("SELECT nullif(current_setting('lumen.user_id',true),'') IS NULL AND current_user=session_user")
+                // Reset and its proof in one round trip; a connection that still carries a user
+                // or role is closed instead of reused.
+                let row = sqlx::raw_sql(concat!(reset_sql!(), "; SELECT nullif(current_setting('lumen.user_id',true),'') IS NULL AND current_user=session_user"))
                     .fetch_one(connection).await?;
-                Ok(clear)
+                row.try_get::<bool, _>(0)
             }))
             .connect_with(options).await?;
         Ok(Self {
@@ -736,7 +750,12 @@ impl Database {
         request_csrf: Option<&str>,
         scope: Scope<'_>,
     ) -> Result<RequestTransaction, Error> {
-        self.session_transaction(self.transaction().await?, hash, request_csrf, scope)
+        // The pool role is restored in the same round trip as BEGIN.
+        use sqlx::SqlSafeStr;
+        let tx = self
+            .begin_with(Some("BEGIN; RESET ROLE".into_sql_str()))
+            .await?;
+        self.session_transaction(tx, hash, request_csrf, scope, false)
             .await
     }
 
@@ -758,6 +777,7 @@ impl Database {
                 &hash,
                 Some(single_header(headers, "x-lumen-csrf").unwrap_or("")),
                 Scope::Profile,
+                true,
             )
             .await?;
         if checked.session.id != actor {
@@ -773,10 +793,20 @@ impl Database {
         hash: &str,
         request_csrf: Option<&str>,
         scope: Scope<'_>,
+        scoped: bool,
     ) -> Result<RequestTransaction, Error> {
-        sqlx::query("RESET ROLE").execute(&mut *tx).await?;
-        let row = sqlx::query("SELECT u.id,u.name,u.email,u.admin,s.csrf,s.device_id FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires>clock_timestamp() AND u.active FOR SHARE OF u,s")
+        // A fresh transaction already reset the role together with BEGIN.
+        if scoped {
+            sqlx::query("RESET ROLE").execute(&mut *tx).await?;
+        }
+        // The inner query locks the session and user; the outer projection runs only after those
+        // locks are held, so its clock check sees any expiry that passed during a lock wait (a
+        // row marked FOR SHARE keeps the subquery from being flattened). A browser session takes
+        // no further fences and is scoped to its user in this same statement; device sessions
+        // are scoped after their fences below.
+        let row = sqlx::query("SELECT l.id,l.name,l.email,l.admin,l.csrf,l.device_id,CASE WHEN l.device_id IS NULL AND l.expires>clock_timestamp() THEN set_config('lumen.user_id',l.id::text,true)||set_config('role','lumen_app',true) END AS scoped FROM (SELECT u.id,u.name,u.email,u.admin,s.csrf,s.device_id,s.expires FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires>clock_timestamp() AND u.active FOR SHARE OF u,s) l")
             .bind(hash).fetch_optional(&mut *tx).await?.ok_or(Error::Login)?;
+        let browser_scoped = row.try_get::<Option<String>, _>("scoped")?.is_some();
         let csrf: String = row.try_get("csrf")?;
         if request_csrf.is_some_and(|value| !bool::from(value.as_bytes().ct_eq(csrf.as_bytes()))) {
             return Err(Error::Csrf);
@@ -791,7 +821,12 @@ impl Database {
             device: Device::Browser,
             capabilities: Vec::new(),
         };
-        if let Some(device_id) = row.try_get::<Option<Uuid>, _>("device_id")? {
+        let device_id = row.try_get::<Option<Uuid>, _>("device_id")?;
+        // Fail closed: a browser session whose clock check failed after the lock is not scoped.
+        if device_id.is_none() && !browser_scoped {
+            return Err(Error::Login);
+        }
+        if let Some(device_id) = device_id {
             let device = sqlx::query("SELECT kind,capabilities,permissions_revision FROM devices WHERE id=$1 AND user_id=$2 AND NOT revoked FOR SHARE")
                 .bind(device_id).bind(id).fetch_optional(&mut *tx).await?.ok_or(Error::Login)?;
             session.admin = false;
@@ -830,23 +865,19 @@ impl Database {
         {
             return Err(Error::Scope);
         }
-        // Row locking can wait across expiry; check the clock again after all fences.
-        let live: bool = sqlx::query_scalar(
-            "SELECT expires>clock_timestamp() FROM sessions WHERE token_hash=$1",
-        )
-        .bind(hash)
-        .fetch_one(&mut *tx)
-        .await?;
-        if !live {
-            return Err(Error::Login);
-        }
-        sqlx::query("SET LOCAL ROLE lumen_app")
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("SELECT set_config('lumen.user_id',$1,true)")
+        // Device fences can wait across expiry: check the clock again after them, and only then
+        // drop to the RLS role for this user. No row means the session ended while waiting, and
+        // the transaction is dropped unscoped.
+        if session.device != Device::Browser {
+            let scoped = sqlx::query("SELECT set_config('lumen.user_id',$2,true), set_config('role','lumen_app',true) FROM sessions WHERE token_hash=$1 AND expires>clock_timestamp()")
+            .bind(hash)
             .bind(id.to_string())
-            .execute(&mut *tx)
+            .fetch_optional(&mut *tx)
             .await?;
+            if scoped.is_none() {
+                return Err(Error::Login);
+            }
+        }
         Ok(RequestTransaction {
             session,
             transaction: tx,

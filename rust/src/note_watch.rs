@@ -227,7 +227,7 @@ impl Watch {
         .await
     }
     pub async fn operation(&self, call: &mut ToolCall) -> Result<Uuid, ApiError> {
-        let revision:Option<String>=sqlx::query_scalar("SELECT payload->>'preparation_revision' FROM events WHERE data_owner=ROW($1,NULL)::lumen_data_owner AND kind='observation.rescheduled' AND payload->>'id'=$2 AND payload->>'revision'=$3 ORDER BY id DESC LIMIT 1")
+        let revision:Option<String>=sqlx::query_scalar("SELECT payload->>'preparation_revision' FROM events WHERE data_owner=ROW($1,NULL)::lumen_data_owner AND kind='observation.rescheduled' AND subject=$2 AND payload->>'revision'=$3 ORDER BY id DESC LIMIT 1")
             .bind(call.request.session.id).bind(self.routine.to_string()).bind(self.revision.to_string()).fetch_optional(call.request.connection()).await?.flatten();
         let revision = revision.unwrap_or_else(|| self.revision.to_string());
         let fingerprint =
