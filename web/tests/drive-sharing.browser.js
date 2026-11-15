@@ -29,7 +29,7 @@ async page => {
     if(p==='/api/me')return route.fulfill({json:{user:{...(receiver?recipient:owner),email:'fixture@test.invalid',csrf:'fixture',admin:false},can_create:true}});
     if(p==='/api/drive/browse')return route.fulfill({json:{items:[{...file,can_write:!receiver,shared_with_me:receiver}],folders:[{...folder,can_write:!receiver,shared_with_me:receiver}],next_offset:null,matches:[]}});
     if(p==='/api/files-storage')return route.fulfill({json:{used:400,files:400,application:0,limit:10000}});
-    if(p==='/api/photos/settings')return route.fulfill({json:{libraries:[],can_create:true}});
+    if(p==='/api/photos/settings')return route.fulfill({json:{supported_mimes:['image/jpeg','image/png','image/webp','image/heic','image/heif'],libraries:[],can_create:true}});
     if(p==='/api/events/stream')return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});
     if(p==='/api/notifications')return route.fulfill({json:{items:[],unread:0,next:null}});
     if(p==='/api/conversations')return route.fulfill({json:{items:[],next:null}});

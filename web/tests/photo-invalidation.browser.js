@@ -25,7 +25,7 @@ async page => {
   const req=route.request(),url=new URL(req.url()),p=url.pathname;
   requests.push({path:p,search:url.search,method:req.method()});
   if(p==='/api/me')return route.fulfill({json:{user:{id:profileId,name:'Synthetische Photos',email:'photos@test.invalid',csrf:'photos-fixture',admin:true,...(mobile?{device_kind:'mobile',capabilities:['photos']}: {})},can_create:true}});
-  if(p==='/api/photos/settings')return route.fulfill({json:{enabled:settingsEnabled,available:settingsEnabled,libraries:[],can_create:false}});
+  if(p==='/api/photos/settings')return route.fulfill({json:{enabled:settingsEnabled,available:settingsEnabled,supported_mimes:['image/jpeg','image/png','image/webp','image/heic','image/heif'],libraries:[],can_create:false}});
   if(p.startsWith('/api/photos')&&denied)return route.fulfill({status:403,json:{detail:'Access revoked'}});
   if(p==='/api/photos')return route.fulfill({json:{items:url.searchParams.has('category')?filteredItems:items,next_cursor:null,processor_ready:true}});
   if(p==='/api/photos/collections')return route.fulfill({json:{library:112,favorites:0,trash:0}});

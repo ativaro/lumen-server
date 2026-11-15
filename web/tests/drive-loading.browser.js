@@ -29,7 +29,7 @@ async page => {
     return route.fulfill({json:{items:[file],folders:[],next_offset:null,matches:[]}});
    }
    if(path==='/api/files-storage'){await pause(120);return route.fulfill({json:{used:80,limit:10000,files:80,application:0}});}
-   if(path==='/api/photos/settings'){await pause(30);return route.fulfill({json:{libraries:[],can_create:true}});}
+   if(path==='/api/photos/settings'){await pause(30);return route.fulfill({json:{supported_mimes:['image/jpeg','image/png','image/webp','image/heic','image/heif'],libraries:[],can_create:true}});}
    if(path==='/api/health')return route.fulfill({json:{worker:true}});
    if(path==='/api/notifications')return route.fulfill({json:{items:[],unread:0,next:null}});
    if(path==='/api/provider')return route.fulfill({json:{configured:false}});

@@ -12,7 +12,7 @@ async page => {
   const req=route.request(),url=new URL(req.url()),p=url.pathname;
   if(p==='/api/events/stream')return route.fulfill({contentType:'text/event-stream',body:'retry: 300000\n: fixture\n\n'});
   if(p==='/api/me')return route.fulfill({json:{user:{id:'photos-fixture',name:'Synthetische Photos',email:'photos@test.invalid',csrf:'photos-fixture',admin:true},can_create:true}});
-  if(p==='/api/photos/settings')return route.fulfill({json:{enabled:true,available:true,libraries:[]}});
+  if(p==='/api/photos/settings')return route.fulfill({json:{enabled:true,available:true,supported_mimes:['image/jpeg','image/png','image/webp','image/heic','image/heif'],libraries:[]}});
   if(p==='/api/photos')return route.fulfill({json:{items,next_cursor:null,processor_ready:true}});
   if(p==='/api/photos/collections')return route.fulfill({json:{library:12,favorites:0,trash:0}});
   if(p==='/api/photos/albums'||p==='/api/photos/places')return route.fulfill({json:{items:[],next_cursor:null}});

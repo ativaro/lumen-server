@@ -15,7 +15,7 @@ window.fetch=async(input,options={})=>{
  if(options.signal?.aborted)throw new DOMException('Aborted','AbortError');
  const u=new URL(input,location.origin),p=u.pathname;
  if(/\/(thumbnail|preview)$/.test(p))return nativeFetch(input,options);
- if(p==='/api/photos/settings')return Response.json({enabled:true,available:true,libraries:[]});
+ if(p==='/api/photos/settings')return Response.json({enabled:true,available:true,supported_mimes:['image/jpeg','image/png','image/webp','image/heic','image/heif'],libraries:[]});
  if(denied)return Response.json({detail:'Access revoked'},{status:denied});
  if(p==='/api/photos/albums')return u.searchParams.has('after')?pause('albums',{items:[{...album,id:'late'}],next_cursor:null}):Response.json({items:[album],next_cursor:'next'});
  if(p==='/api/photos/places')return u.searchParams.has('after')?pause('places',{items:[{...place,id:'late'}],next_cursor:null}):Response.json({items:[place],next_cursor:'next'});

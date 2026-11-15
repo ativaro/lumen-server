@@ -21,7 +21,7 @@ async page => {
     if (path === '/api/me') return route.fulfill({json:{user:{id:'folder-fixture',name:'Synthetic Drive',email:'drive@test.invalid',csrf:'fixture',admin:true},can_create:true}});
     if (path === '/api/drive/browse') return route.fulfill({json:{items:files,folders,next_offset:null,matches:[]}});
     if (path === '/api/files-storage') return route.fulfill({json:{used:400,limit:100000,files:400,application:0}});
-    if (path === '/api/photos/settings') return route.fulfill({json:{libraries:[],can_create:true}});
+    if (path === '/api/photos/settings') return route.fulfill({json:{supported_mimes:['image/jpeg','image/png','image/webp','image/heic','image/heif'],libraries:[],can_create:true}});
     if (path === '/api/events/stream') return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});
     if (path === '/api/notifications') return route.fulfill({json:{items:[],unread:0,next:null}});
     if (path === '/api/conversations') return route.fulfill({json:{items:[],next:null}});

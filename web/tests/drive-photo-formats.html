@@ -1,0 +1,22 @@
+<!doctype html><html lang="de"><head><meta charset="utf-8"><title>Drive format routing</title></head><body><div id="root"></div><script type="module">
+import React from 'react';
+import {createRoot} from 'react-dom/client';
+import {Files} from '../src/files.tsx';
+import '../src/style.css';
+localStorage.setItem('lumen-language','de');
+const types=['jpeg','png','webp','heic','heif'];
+const mode=new URLSearchParams(location.search).get('mode');
+const files=[...types.map(type=>({id:type,name:'Photo.'+type,mime:'image/'+type,folder_id:'pictures'})),{id:'document',name:'Document.txt',mime:'text/plain',folder_id:null}].map(f=>({...f,family:f.id,size:100,version:1,revision:1,can_write:true,trashed:false,favorite:false,created:'2026-11-15T12:00:00Z',updated:'2026-11-15T12:00:00Z'}));
+const native=fetch.bind(window);
+window.fetch=async(input,options)=>{
+ const p=new URL(typeof input==='string'?input:input.url,location.origin).pathname;
+ if(!p.startsWith('/api/'))return native(input,options);
+ if(p==='/api/me')return Response.json({user:{id:'synthetic',capabilities:mode==='denied'?['drive']:['drive','photos']},can_create:true});
+ if(p==='/api/drive/browse')return Response.json({items:files,folders:[{id:'pictures',name:'Pictures',parent_id:null,revision:1,trashed:false,can_write:true}],matches:[],next_offset:null});
+ if(p==='/api/photos/settings')return Response.json({supported_mimes:types.map(t=>'image/'+t),libraries:[{id:'library',folder_id:'pictures',available:mode!=='inactive',enabled:true,revision:1,can_manage:true}]});
+ if(p==='/api/files-storage')return Response.json({used:600,limit:10000,files:6,application:0});
+ return Response.json([]);
+};
+window.__opened=[];
+createRoot(document.getElementById('root')).render(React.createElement(Files,{openReader:id=>window.__opened.push(['reader',id]),openPhotos:id=>window.__opened.push(['photos',id]),discuss:()=>{}}));
+</script></body></html>

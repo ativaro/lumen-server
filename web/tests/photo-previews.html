@@ -16,7 +16,7 @@ window.fetch=async(input,options={})=>{
  const u=new URL(input,location.origin),p=u.pathname;reads.push({path:p,account:window.__account,view:u.search});
  if(/^\/api\/photos\/\d+\/thumbnail$/.test(p))return realFetch(input,options);
  if(options.method&&options.method!=='GET'){posts.push(p);return Response.json({detail:'Unexpected write'},{status:500});}
- if(p==='/api/photos/settings')return Response.json({enabled:true,available:true,libraries:[]});
+ if(p==='/api/photos/settings')return Response.json({enabled:true,available:true,supported_mimes:['image/jpeg','image/png','image/webp','image/heic','image/heif'],libraries:[]});
  if(p==='/api/photos/albums'||p==='/api/photos/places')return Response.json({items:[],next_cursor:null});
  if(p==='/api/photos/collections')return Response.json({library:items.length,favorites:0,trash:0});
  if(p==='/api/photos'){
