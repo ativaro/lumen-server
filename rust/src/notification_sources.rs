@@ -131,6 +131,31 @@ pub(crate) async fn calendar_active(
         .collect())
 }
 
+/// One streamed join, independent of history length; use the same recurrence/authority check.
+pub(crate) async fn calendar_unread(tx: &mut RequestTransaction) -> Result<i64, ApiError> {
+    use futures_util::TryStreamExt;
+    let enabled: bool = sqlx::query_scalar("SELECT coalesce((SELECT (payload->>'notify_calendar')::boolean FROM inbox_preferences WHERE owner_id=lumen_uid()),false)")
+        .fetch_one(tx.connection()).await?;
+    if !enabled {
+        return Ok(0);
+    }
+    let actor = tx.session.id;
+    let mut stream = sqlx::query_as::<_, (SqlJson<Value>, SqlJson<Value>)>(
+        "SELECT n.origin,to_jsonb(e) FROM notifications n JOIN inbox_calendar_events e
+         ON e.id=CASE WHEN pg_input_is_valid(n.origin->>'item_id','uuid') THEN (n.origin->>'item_id')::uuid END
+         WHERE n.user_id=lumen_uid() AND n.origin->>'kind'='calendar_event'
+         AND n.visible_after<=now() AND NOT n.read AND NOT n.archived AND NOT n.resolved
+         AND (n.snoozed_until IS NULL OR n.snoozed_until<=now())"
+    ).fetch(tx.connection());
+    let mut count = 0;
+    while let Some((origin, event)) = stream.try_next().await? {
+        if current(&event.0, &origin.0, actor) {
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
 async fn preparations(
     tx: &mut RequestTransaction,
     tasks: &[Uuid],

@@ -6,6 +6,38 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 import test_calendar_reminders as calendars
+
+
+def test_calendar_unread_count_has_fixed_query_shape_at_large_history(rust_server, record_property):
+    import time
+    from datetime import datetime, timezone
+    owner, user, path = calendars.setup_reminders()
+    event = calendars.body(datetime.now(timezone.utc))
+    assert owner.post(path, json=event).status_code == 200
+    calendars.process(user)
+    notice = calendars.rows(user)[0]
+    timings = {}
+    for total in (0, 500, 10000):
+        with connection() as db:
+            db.execute("DELETE FROM notifications WHERE user_id=%s AND id<>%s", (user['id'], notice['id']))
+            db.execute("""INSERT INTO notifications(user_id,data_owner,title,origin)
+                SELECT user_id,data_owner,'Synthetic history',origin FROM notifications CROSS JOIN generate_series(1,%s)
+                WHERE id=%s""", (total, notice['id']))
+        started = time.perf_counter()
+        response = owner.get('/api/notifications?after=1')
+        timings[total] = time.perf_counter() - started
+        assert response.status_code == 200
+        assert response.json()['unread'] == total + 1
+        assert timings[total] < 2.0
+    record_property('calendar_unread_seconds', timings)
+    prefs = owner.get('/api/inbox/preferences').json()
+    assert owner.put('/api/inbox/preferences', json={**prefs, 'notify_calendar': False}).status_code == 200
+    assert owner.get('/api/notifications?after=1').json()['unread'] == 0
+    current_prefs = owner.get('/api/inbox/preferences').json()
+    assert owner.put('/api/inbox/preferences', json={**current_prefs, 'notify_calendar': True}).status_code == 200
+    with connection() as db:
+        db.execute('DELETE FROM inbox_calendar_events WHERE id=%s', (event['id'],))
+    assert owner.get('/api/notifications?after=1').json()['unread'] == 0
 import test_notification_center as center
 import test_notification_communication as communication
 import test_project_watch as watches

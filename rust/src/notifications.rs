@@ -207,25 +207,7 @@ pub(crate) async fn page_value(
     };
     crate::notification_sources::decorate(db, tx, &mut rows).await?;
     let mut unread:i64=sqlx::query_scalar("SELECT count(*) FROM notifications WHERE user_id=lumen_uid() AND visible_after<=now() AND NOT read AND NOT archived AND NOT resolved AND coalesce(origin->>'kind','')<>'calendar_event' AND (snoozed_until IS NULL OR snoozed_until<=now())").fetch_one(tx.connection()).await?;
-    let mut cursor = 0i64;
-    loop {
-        let chunk:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'origin',origin) FROM notifications WHERE user_id=lumen_uid() AND id>$1 AND origin->>'kind'='calendar_event' AND visible_after<=now() AND NOT read AND NOT archived AND NOT resolved AND (snoozed_until IS NULL OR snoozed_until<=now()) ORDER BY id LIMIT 500")
-            .bind(cursor).fetch_all(tx.connection()).await?;
-        if chunk.is_empty() {
-            break;
-        }
-        let chunk = chunk.into_iter().map(|r| r.0).collect::<Vec<_>>();
-        unread += crate::notification_sources::calendar_active(tx, &chunk)
-            .await?
-            .len() as i64;
-        cursor = chunk
-            .last()
-            .and_then(|r| r["id"].as_i64())
-            .ok_or_else(invalid)?;
-        if chunk.len() < 500 {
-            break;
-        }
-    }
+    unread += crate::notification_sources::calendar_unread(tx).await?;
     Ok(
         json!({"items":rows.into_iter().map(|r|public(SqlJson(r))).collect::<Vec<_>>(),"next":next,"unread":unread}),
     )
