@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 type Tx = Transaction<'static, Postgres>;
 
-/// Unchanged from the retired dispatcher: one queued task per actor and lane, oldest first.
+/// Keep resource lanes and Code entries ordered; interactive conversations are independent.
 const PENDING_TASKS: &str = "SELECT o.task_id,t.generation FROM outbox o JOIN tasks t ON t.id=o.task_id
     LEFT JOIN code_native_turns code ON code.task_id=t.id
     WHERE NOT o.queued AND t.state='queued'
@@ -19,13 +19,17 @@ const PENDING_TASKS: &str = "SELECT o.task_id,t.generation FROM outbox o JOIN ta
       WHERE active.actor_id=t.actor_id AND active.photo_background=t.photo_background
       AND (active.watch_snapshot IS NULL)=(t.watch_snapshot IS NULL)
       AND sent.queued AND active.state IN ('queued','running','waiting_approval')
-      AND CASE WHEN code.entry_id IS NULL THEN active_code.entry_id IS NULL ELSE active_code.entry_id=code.entry_id END)
+      AND CASE WHEN code.entry_id IS NULL THEN active_code.entry_id IS NULL
+        AND (t.photo_background OR t.watch_snapshot IS NOT NULL OR active.conversation_id IS NOT DISTINCT FROM t.conversation_id)
+        ELSE active_code.entry_id=code.entry_id END)
     AND NOT EXISTS(SELECT 1 FROM tasks earlier JOIN outbox waiting ON waiting.task_id=earlier.id
       LEFT JOIN code_native_turns earlier_code ON earlier_code.task_id=earlier.id
       WHERE earlier.actor_id=t.actor_id AND earlier.photo_background=t.photo_background
       AND (earlier.watch_snapshot IS NULL)=(t.watch_snapshot IS NULL)
       AND NOT waiting.queued AND earlier.state='queued'
-      AND CASE WHEN code.entry_id IS NULL THEN earlier_code.entry_id IS NULL ELSE earlier_code.entry_id=code.entry_id END
+      AND CASE WHEN code.entry_id IS NULL THEN earlier_code.entry_id IS NULL
+        AND (t.photo_background OR t.watch_snapshot IS NOT NULL OR earlier.conversation_id IS NOT DISTINCT FROM t.conversation_id)
+        ELSE earlier_code.entry_id=code.entry_id END
       AND (earlier.created,earlier.id)<(t.created,t.id))
     ORDER BY t.created,t.id FOR UPDATE OF o SKIP LOCKED LIMIT 20";
 

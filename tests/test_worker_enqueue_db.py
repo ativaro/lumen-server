@@ -43,6 +43,29 @@ def test_dispatch_enqueues_and_acknowledges_exactly_once(queued_task):
                                 "queueing_lock": queued_task["task_id"] + ":1", "args": queued_task}]
 
 
+def test_pending_approval_only_blocks_its_own_conversation(isolated_database, drive_tools):
+    with connection() as db:
+        native_worker.apply_schema(db)
+    client, _ = account()
+
+    def create():
+        response = client.post('/api/tasks', json={'prompt': 'Independent conversation', 'idempotency_key': str(uuid4())})
+        assert response.status_code == 200
+        return response.json()['id']
+
+    first = create()
+    assert native_worker.dispatch() == 1
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='waiting_approval' WHERE id=%s", (first,))
+    independent, same = create(), create()
+    with connection() as db:
+        db.execute('UPDATE tasks SET conversation_id=%s WHERE id=%s', (first, same))
+    assert native_worker.dispatch() == 1
+    with connection() as db:
+        rows = db.execute('SELECT task_id,queued FROM outbox WHERE task_id=ANY(%s::uuid[])', ([independent, same],)).fetchall()
+    assert {str(row['task_id']): row['queued'] for row in rows} == {independent: True, same: False}
+
+
 def test_parallel_dispatchers_never_enqueue_twice(queued_task):
     # No clock lock in `--once`: row locks and the queueing lock alone keep this exclusive.
     with ThreadPoolExecutor(max_workers=6) as pool:
