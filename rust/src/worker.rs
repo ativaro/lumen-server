@@ -57,6 +57,13 @@ async fn prepare(url: &str) -> Result<(), Box<dyn Error>> {
 }
 
 /// `worker` runs until SIGTERM/SIGINT. `worker --once STEP` runs one clock step and exits;
+async fn next_exit(
+    tasks: &mut [tokio::task::JoinHandle<()>],
+) -> (usize, Result<(), tokio::task::JoinError>) {
+    let (result, index, _) = futures_util::future::select_all(tasks).await;
+    (index, result)
+}
+
 /// `worker --health` checks the clock heartbeat for container health probes.
 pub async fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
     let url = required("LUMEN_DATABASE_URL")?;
@@ -119,9 +126,15 @@ pub async fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     eprintln!("lumen-backend ready mode=worker");
+    let mut failed = false;
     tokio::select! {
         _ = terminate.recv() => {},
         _ = interrupt.recv() => {},
+        (index, result) = next_exit(&mut running) => {
+            drop(running.swap_remove(index));
+            failed = true;
+            log("worker.consumer_exited", &format!("consumer {index}: {result:?}"));
+        },
     }
     // Stop claiming; running bodies may finish and acknowledge within the container grace period.
     let _ = stop.send(true);
@@ -136,5 +149,9 @@ pub async fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
         log("worker.drain_timeout", "unfinished jobs stay recoverable");
     }
     eprintln!("lumen-backend stopped mode=worker");
-    Ok(())
+    if failed {
+        Err("worker consumer exited unexpectedly".into())
+    } else {
+        Ok(())
+    }
 }
