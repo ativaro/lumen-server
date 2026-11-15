@@ -86,10 +86,19 @@ pub(crate) async fn status(
         .commit()
         .await?;
     if !socket().exists() {
-        let manager = std::env::var("LUMEN_DEPLOYMENT_MANAGER").unwrap_or_else(|_| "docker".into());
+        let manager = manager(
+            std::env::var("LUMEN_DEPLOYMENT_MANAGER").ok(),
+            std::env::var_os("KUBERNETES_SERVICE_HOST").is_some(),
+        );
         return Ok(Json(json!({"available": false, "manager": manager})));
     }
     Ok(Json(exchange(json!({"action": "status"})).await?))
+}
+
+/// Who updates an installation without the Docker update service: a Kubernetes pod (the kubelet
+/// sets KUBERNETES_SERVICE_HOST in every container) stays with its cluster manager.
+fn manager(explicit: Option<String>, kubernetes: bool) -> String {
+    explicit.unwrap_or_else(|| if kubernetes { "helm" } else { "docker" }.into())
 }
 
 #[derive(Deserialize)]
@@ -292,4 +301,16 @@ pub async fn probe(arguments: &[String]) -> Result<(), Box<dyn std::error::Error
         _ => return Err("Usage: lumen-backend update-probe protocol|health|active".into()),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::manager;
+
+    #[test]
+    fn a_cluster_installation_is_never_offered_the_docker_updater() {
+        assert_eq!(manager(None, false), "docker");
+        assert_eq!(manager(None, true), "helm");
+        assert_eq!(manager(Some("docker".into()), true), "docker");
+    }
 }
