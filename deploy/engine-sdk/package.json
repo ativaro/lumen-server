@@ -3,5 +3,8 @@
   "private": true,
   "dependencies": {
     "@opencode-ai/plugin": "1.18.34"
+  },
+  "overrides": {
+    "toml": "5.0.1"
   }
 }

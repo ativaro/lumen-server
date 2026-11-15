@@ -2,10 +2,10 @@
   "$schema": "http://cyclonedx.org/schema/bom-1.5.schema.json",
   "bomFormat": "CycloneDX",
   "specVersion": "1.5",
-  "serialNumber": "urn:uuid:004db335-7a7c-4608-982f-c1fd5471db32",
+  "serialNumber": "urn:uuid:86800ed5-9099-4be2-a7b6-a74f85f68c45",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-11-07T00:12:32.675Z",
+    "timestamp": "2026-11-15T12:30:53.564Z",
     "lifecycles": [
       {
         "phase": "pre-build"
@@ -36,7 +36,7 @@
       },
       {
         "name": "lumen:requirements-sha256",
-        "value": "c8d779afbddcd630e03058b343ed28b43e3dc641eab491ec8528bb70939ffe87"
+        "value": "849022368a6ff425ef6d5f7f7a03ac7cb363a7befbcf7701c157315923e2664a"
       }
     ]
   },
@@ -5083,868 +5083,28 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:pypi/annotated-doc@0.0.5",
-      "name": "annotated-doc",
-      "version": "0.0.5",
-      "purl": "pkg:pypi/annotated-doc@0.0.5",
+      "bom-ref": "pkg:pypi/pillow@13.0.0",
+      "name": "pillow",
+      "version": "13.0.0",
+      "purl": "pkg:pypi/pillow@13.0.0",
       "licenses": [
         {
           "license": {
-            "name": "MIT"
+            "name": "MIT-CMU"
           }
         }
       ]
     },
     {
       "type": "library",
-      "bom-ref": "pkg:pypi/annotated-types@0.8.0",
-      "name": "annotated-types",
-      "version": "0.8.0",
-      "purl": "pkg:pypi/annotated-types@0.8.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "MIT"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/anyio@4.15.1",
-      "name": "anyio",
-      "version": "4.15.1",
-      "purl": "pkg:pypi/anyio@4.15.1",
-      "licenses": [
-        {
-          "license": {
-            "name": "MIT"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/argon2-cffi@25.1.0",
-      "name": "argon2-cffi",
-      "version": "25.1.0",
-      "purl": "pkg:pypi/argon2-cffi@25.1.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "MIT"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/argon2-cffi-bindings@26.1.0",
-      "name": "argon2-cffi-bindings",
-      "version": "26.1.0",
-      "purl": "pkg:pypi/argon2-cffi-bindings@26.1.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "MIT"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/attrs@26.1.0",
-      "name": "attrs",
-      "version": "26.1.0",
-      "purl": "pkg:pypi/attrs@26.1.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "MIT"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/boto3@1.43.108",
-      "name": "boto3",
-      "version": "1.43.108",
-      "purl": "pkg:pypi/boto3@1.43.108",
+      "bom-ref": "pkg:pypi/pypdfium2@5.14.0",
+      "name": "pypdfium2",
+      "version": "5.14.0",
+      "purl": "pkg:pypi/pypdfium2@5.14.0",
       "licenses": [
         {
           "license": {
             "name": "See supplied notices"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/botocore@1.43.108",
-      "name": "botocore",
-      "version": "1.43.108",
-      "purl": "pkg:pypi/botocore@1.43.108",
-      "licenses": [
-        {
-          "license": {
-            "name": "See supplied notices"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/certifi@2026.10.19",
-      "name": "certifi",
-      "version": "2026.10.19",
-      "purl": "pkg:pypi/certifi@2026.10.19",
-      "licenses": [
-        {
-          "license": {
-            "name": "Mozilla Public License 2.0 (MPL 2.0)"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/cffi@2.1.1",
-      "name": "cffi",
-      "version": "2.1.1",
-      "purl": "pkg:pypi/cffi@2.1.1",
-      "licenses": [
-        {
-          "license": {
-            "name": "MIT-0"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/click@8.5.0",
-      "name": "click",
-      "version": "8.5.0",
-      "purl": "pkg:pypi/click@8.5.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "BSD-3-Clause"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/croniter@6.2.4",
-      "name": "croniter",
-      "version": "6.2.4",
-      "purl": "pkg:pypi/croniter@6.2.4",
-      "licenses": [
-        {
-          "license": {
-            "name": "MIT"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/cryptography@50.0.2",
-      "name": "cryptography",
-      "version": "50.0.2",
-      "purl": "pkg:pypi/cryptography@50.0.2",
-      "licenses": [
-        {
-          "license": {
-            "name": "Apache-2.0 OR BSD-3-Clause"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/defusedxml@0.7.1",
-      "name": "defusedxml",
-      "version": "0.7.1",
-      "purl": "pkg:pypi/defusedxml@0.7.1",
-      "licenses": [
-        {
-          "license": {
-            "name": "Python Software Foundation License"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/fastapi@0.142.2",
-      "name": "fastapi",
-      "version": "0.142.2",
-      "purl": "pkg:pypi/fastapi@0.142.2",
-      "licenses": [
-        {
-          "license": {
-            "name": "MIT"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/h11@0.16.0",
-      "name": "h11",
-      "version": "0.16.0",
-      "purl": "pkg:pypi/h11@0.16.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "MIT License"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/h2@4.4.1",
-      "name": "h2",
-      "version": "4.4.1",
-      "purl": "pkg:pypi/h2@4.4.1",
-      "licenses": [
-        {
-          "license": {
-            "name": "MIT"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/hpack@4.2.0",
-      "name": "hpack",
-      "version": "4.2.0",
-      "purl": "pkg:pypi/hpack@4.2.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "MIT"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/httpcore@1.0.9",
-      "name": "httpcore",
-      "version": "1.0.9",
-      "purl": "pkg:pypi/httpcore@1.0.9",
-      "licenses": [
-        {
-          "license": {
-            "name": "BSD-3-Clause"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/httpcore2@2.13.1",
-      "name": "httpcore2",
-      "version": "2.13.1",
-      "purl": "pkg:pypi/httpcore2@2.13.1",
-      "licenses": [
-        {
-          "license": {
-            "name": "BSD-3-Clause"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/httptools@0.8.0",
-      "name": "httptools",
-      "version": "0.8.0",
-      "purl": "pkg:pypi/httptools@0.8.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "MIT"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/httpx@0.28.1",
-      "name": "httpx",
-      "version": "0.28.1",
-      "purl": "pkg:pypi/httpx@0.28.1",
-      "licenses": [
-        {
-          "license": {
-            "name": "BSD License"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/httpx2@2.13.1",
-      "name": "httpx2",
-      "version": "2.13.1",
-      "purl": "pkg:pypi/httpx2@2.13.1",
-      "licenses": [
-        {
-          "license": {
-            "name": "BSD-3-Clause"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/hyperframe@6.1.0",
-      "name": "hyperframe",
-      "version": "6.1.0",
-      "purl": "pkg:pypi/hyperframe@6.1.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "MIT License"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/icalendar@7.3.0",
-      "name": "icalendar",
-      "version": "7.3.0",
-      "purl": "pkg:pypi/icalendar@7.3.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "BSD-2-Clause"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/imapclient@4.1.0",
-      "name": "imapclient",
-      "version": "4.1.0",
-      "purl": "pkg:pypi/imapclient@4.1.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "See supplied notices"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/idna@3.20",
-      "name": "idna",
-      "version": "3.20",
-      "purl": "pkg:pypi/idna@3.20",
-      "licenses": [
-        {
-          "license": {
-            "name": "BSD-3-Clause"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/jmespath@1.1.0",
-      "name": "jmespath",
-      "version": "1.1.0",
-      "purl": "pkg:pypi/jmespath@1.1.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "MIT License"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/jsonschema@4.26.0",
-      "name": "jsonschema",
-      "version": "4.26.0",
-      "purl": "pkg:pypi/jsonschema@4.26.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "MIT"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/jsonschema-specifications@2025.9.1",
-      "name": "jsonschema-specifications",
-      "version": "2025.9.1",
-      "purl": "pkg:pypi/jsonschema-specifications@2025.9.1",
-      "licenses": [
-        {
-          "license": {
-            "name": "MIT"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/mcp@2.3.0",
-      "name": "mcp",
-      "version": "2.3.0",
-      "purl": "pkg:pypi/mcp@2.3.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "MIT License"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/mcp-types@2.3.0",
-      "name": "mcp-types",
-      "version": "2.3.0",
-      "purl": "pkg:pypi/mcp-types@2.3.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "MIT License"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/opentelemetry-api@1.45.1",
-      "name": "opentelemetry-api",
-      "version": "1.45.1",
-      "purl": "pkg:pypi/opentelemetry-api@1.45.1",
-      "licenses": [
-        {
-          "license": {
-            "name": "Apache-2.0"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/opentelemetry-sdk@1.45.1",
-      "name": "opentelemetry-sdk",
-      "version": "1.45.1",
-      "purl": "pkg:pypi/opentelemetry-sdk@1.45.1",
-      "licenses": [
-        {
-          "license": {
-            "name": "Apache-2.0"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/opentelemetry-semantic-conventions@0.66b1",
-      "name": "opentelemetry-semantic-conventions",
-      "version": "0.66b1",
-      "purl": "pkg:pypi/opentelemetry-semantic-conventions@0.66b1",
-      "licenses": [
-        {
-          "license": {
-            "name": "Apache-2.0"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/psycopg@3.3.6",
-      "name": "psycopg",
-      "version": "3.3.6",
-      "purl": "pkg:pypi/psycopg@3.3.6",
-      "licenses": [
-        {
-          "license": {
-            "name": "LGPL-3.0-only"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/psycopg-binary@3.3.6",
-      "name": "psycopg-binary",
-      "version": "3.3.6",
-      "purl": "pkg:pypi/psycopg-binary@3.3.6",
-      "licenses": [
-        {
-          "license": {
-            "name": "LGPL-3.0-only"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/psycopg-pool@3.3.3",
-      "name": "psycopg-pool",
-      "version": "3.3.3",
-      "purl": "pkg:pypi/psycopg-pool@3.3.3",
-      "licenses": [
-        {
-          "license": {
-            "name": "LGPL-3.0-only"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/pycparser@3.0",
-      "name": "pycparser",
-      "version": "3.0",
-      "purl": "pkg:pypi/pycparser@3.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "BSD-3-Clause"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/pydantic@2.13.5",
-      "name": "pydantic",
-      "version": "2.13.5",
-      "purl": "pkg:pypi/pydantic@2.13.5",
-      "licenses": [
-        {
-          "license": {
-            "name": "MIT"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/pydantic-core@2.46.5",
-      "name": "pydantic-core",
-      "version": "2.46.5",
-      "purl": "pkg:pypi/pydantic-core@2.46.5",
-      "licenses": [
-        {
-          "license": {
-            "name": "MIT"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/pyjwt@2.15.1",
-      "name": "pyjwt",
-      "version": "2.15.1",
-      "purl": "pkg:pypi/pyjwt@2.15.1",
-      "licenses": [
-        {
-          "license": {
-            "name": "MIT"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/pyotp@2.10.0",
-      "name": "pyotp",
-      "version": "2.10.0",
-      "purl": "pkg:pypi/pyotp@2.10.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "MIT"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/python-dateutil@2.9.0.post0",
-      "name": "python-dateutil",
-      "version": "2.9.0.post0",
-      "purl": "pkg:pypi/python-dateutil@2.9.0.post0",
-      "licenses": [
-        {
-          "license": {
-            "name": "BSD License"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/python-dotenv@1.2.4",
-      "name": "python-dotenv",
-      "version": "1.2.4",
-      "purl": "pkg:pypi/python-dotenv@1.2.4",
-      "licenses": [
-        {
-          "license": {
-            "name": "See supplied notices"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/python-multipart@0.0.32",
-      "name": "python-multipart",
-      "version": "0.0.32",
-      "purl": "pkg:pypi/python-multipart@0.0.32",
-      "licenses": [
-        {
-          "license": {
-            "name": "Apache-2.0"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/pyyaml@6.0.3",
-      "name": "pyyaml",
-      "version": "6.0.3",
-      "purl": "pkg:pypi/pyyaml@6.0.3",
-      "licenses": [
-        {
-          "license": {
-            "name": "MIT License"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/referencing@0.37.0",
-      "name": "referencing",
-      "version": "0.37.0",
-      "purl": "pkg:pypi/referencing@0.37.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "MIT"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/rpds-py@2026.9.1",
-      "name": "rpds-py",
-      "version": "2026.9.1",
-      "purl": "pkg:pypi/rpds-py@2026.9.1",
-      "licenses": [
-        {
-          "license": {
-            "name": "MIT"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/s3transfer@0.19.2",
-      "name": "s3transfer",
-      "version": "0.19.2",
-      "purl": "pkg:pypi/s3transfer@0.19.2",
-      "licenses": [
-        {
-          "license": {
-            "name": "Apache Software License"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/six@1.17.0",
-      "name": "six",
-      "version": "1.17.0",
-      "purl": "pkg:pypi/six@1.17.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "MIT License"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/sse-starlette@3.5.0",
-      "name": "sse-starlette",
-      "version": "3.5.0",
-      "purl": "pkg:pypi/sse-starlette@3.5.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "BSD-3-Clause"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/starlette@1.7.0",
-      "name": "starlette",
-      "version": "1.7.0",
-      "purl": "pkg:pypi/starlette@1.7.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "BSD-3-Clause"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/truststore@0.10.4",
-      "name": "truststore",
-      "version": "0.10.4",
-      "purl": "pkg:pypi/truststore@0.10.4",
-      "licenses": [
-        {
-          "license": {
-            "name": "MIT"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/typing-extensions@4.16.0",
-      "name": "typing-extensions",
-      "version": "4.16.0",
-      "purl": "pkg:pypi/typing-extensions@4.16.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "PSF-2.0"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/typing-inspection@0.4.4",
-      "name": "typing-inspection",
-      "version": "0.4.4",
-      "purl": "pkg:pypi/typing-inspection@0.4.4",
-      "licenses": [
-        {
-          "license": {
-            "name": "MIT"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/tzdata@2026.5",
-      "name": "tzdata",
-      "version": "2026.5",
-      "purl": "pkg:pypi/tzdata@2026.5",
-      "licenses": [
-        {
-          "license": {
-            "name": "See supplied notices"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/urllib3@2.8.0",
-      "name": "urllib3",
-      "version": "2.8.0",
-      "purl": "pkg:pypi/urllib3@2.8.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "MIT"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/uvicorn@0.54.0",
-      "name": "uvicorn",
-      "version": "0.54.0",
-      "purl": "pkg:pypi/uvicorn@0.54.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "BSD-3-Clause"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/uvloop@0.23.0",
-      "name": "uvloop",
-      "version": "0.23.0",
-      "purl": "pkg:pypi/uvloop@0.23.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "Apache Software License"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/watchfiles@1.3.0",
-      "name": "watchfiles",
-      "version": "1.3.0",
-      "purl": "pkg:pypi/watchfiles@1.3.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "MIT License"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/websockets@17.2",
-      "name": "websockets",
-      "version": "17.2",
-      "purl": "pkg:pypi/websockets@17.2",
-      "licenses": [
-        {
-          "license": {
-            "name": "BSD-3-Clause"
           }
         }
       ]
@@ -5969,34 +5129,6 @@
       "name": "shiboken6",
       "version": "6.12.0",
       "purl": "pkg:pypi/shiboken6@6.12.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "See supplied notices"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/pillow@13.0.0",
-      "name": "pillow",
-      "version": "13.0.0",
-      "purl": "pkg:pypi/pillow@13.0.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "MIT-CMU"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/pypdfium2@5.14.0",
-      "name": "pypdfium2",
-      "version": "5.14.0",
-      "purl": "pkg:pypi/pypdfium2@5.14.0",
       "licenses": [
         {
           "license": {
@@ -6041,12 +5173,12 @@
     },
     {
       "type": "container",
-      "bom-ref": "container:node:24.18.0-bookworm@sha256:5711a0d445a1af54af9589066c646df387d1831a608226f4cd694fc59e745059",
-      "name": "node:24.18.0-bookworm",
+      "bom-ref": "container:rust:1.99.1-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd",
+      "name": "rust:1.99.1-slim-bookworm",
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "5711a0d445a1af54af9589066c646df387d1831a608226f4cd694fc59e745059"
+          "content": "f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd"
         }
       ],
       "properties": [
@@ -6058,12 +5190,12 @@
     },
     {
       "type": "container",
-      "bom-ref": "container:python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56",
-      "name": "python:3.14.7-slim-bookworm",
+      "bom-ref": "container:node:24.22.3-bookworm@sha256:9d266751ca3d7fdbe651c878ffd5ad0a42fed49a18c283509267c97f025b7496",
+      "name": "node:24.22.3-bookworm",
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56"
+          "content": "9d266751ca3d7fdbe651c878ffd5ad0a42fed49a18c283509267c97f025b7496"
         }
       ],
       "properties": [
@@ -6075,12 +5207,12 @@
     },
     {
       "type": "container",
-      "bom-ref": "container:golang:1.26.9-bookworm@sha256:d9c68c2c51161e12fd77e4c6320687c9cd86e1af1e3ad6e6cd63ff970641453c",
-      "name": "golang:1.26.9-bookworm",
+      "bom-ref": "container:python:3.14.10-slim-bookworm@sha256:3fe1a0b6c2d6b2ebb572906cdabeca75aeb558c0c17db5ffefbcf8094871c32b",
+      "name": "python:3.14.10-slim-bookworm",
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "d9c68c2c51161e12fd77e4c6320687c9cd86e1af1e3ad6e6cd63ff970641453c"
+          "content": "3fe1a0b6c2d6b2ebb572906cdabeca75aeb558c0c17db5ffefbcf8094871c32b"
         }
       ],
       "properties": [
@@ -6092,12 +5224,29 @@
     },
     {
       "type": "container",
-      "bom-ref": "container:caddy:2.11.2-alpine@sha256:834468128c7696cec0ceea6172f7d692daf645ae51983ca76e39da54a97c570d",
-      "name": "caddy:2.11.2-alpine",
+      "bom-ref": "container:golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0",
+      "name": "golang:1.26.11-bookworm",
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "834468128c7696cec0ceea6172f7d692daf645ae51983ca76e39da54a97c570d"
+          "content": "dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "base image; OS package inventory generated at release"
+        }
+      ]
+    },
+    {
+      "type": "container",
+      "bom-ref": "container:caddy:2.11.4-alpine@sha256:6aeddd44c3078b0f9a35206472a11420648a79c184603ef95957d0a20044cb2b",
+      "name": "caddy:2.11.4-alpine",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "6aeddd44c3078b0f9a35206472a11420648a79c184603ef95957d0a20044cb2b"
         }
       ],
       "properties": [
@@ -6305,10 +5454,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:golang/stdlib@1.26.9",
+      "bom-ref": "pkg:golang/stdlib@1.26.11",
       "name": "stdlib",
-      "version": "1.26.9",
-      "purl": "pkg:golang/stdlib@1.26.9",
+      "version": "1.26.11",
+      "purl": "pkg:golang/stdlib@1.26.11",
       "licenses": [
         {
           "license": {
@@ -6373,10 +5522,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:golang/golang.org/x/image@v0.43.0",
+      "bom-ref": "pkg:golang/golang.org/x/image@v0.45.0",
       "name": "golang.org/x/image",
-      "version": "v0.43.0",
-      "purl": "pkg:golang/golang.org/x/image@v0.43.0",
+      "version": "v0.45.0",
+      "purl": "pkg:golang/golang.org/x/image@v0.45.0",
       "licenses": [
         {
           "license": {
@@ -6391,7 +5540,7 @@
         },
         {
           "name": "lumen:go-module-integrity",
-          "value": "h1:FLxcP4ec2350nTfOC8ysKtqYSIFbk/QGjw1ZHNP4tsY="
+          "value": "h1:FMb1nTbH5H9vF55SriQHgFw5GnNL9Jg6L25BwXKzhB0="
         }
       ]
     },
@@ -14701,78 +13850,17 @@
       "ref": "lumen-server-source",
       "dependsOn": [
         "lumen-server-web@0.1.0",
-        "pkg:pypi/annotated-doc@0.0.5",
-        "pkg:pypi/annotated-types@0.8.0",
-        "pkg:pypi/anyio@4.15.1",
-        "pkg:pypi/argon2-cffi@25.1.0",
-        "pkg:pypi/argon2-cffi-bindings@26.1.0",
-        "pkg:pypi/attrs@26.1.0",
-        "pkg:pypi/boto3@1.43.108",
-        "pkg:pypi/botocore@1.43.108",
-        "pkg:pypi/certifi@2026.10.19",
-        "pkg:pypi/cffi@2.1.1",
-        "pkg:pypi/click@8.5.0",
-        "pkg:pypi/croniter@6.2.4",
-        "pkg:pypi/cryptography@50.0.2",
-        "pkg:pypi/defusedxml@0.7.1",
-        "pkg:pypi/fastapi@0.142.2",
-        "pkg:pypi/h11@0.16.0",
-        "pkg:pypi/h2@4.4.1",
-        "pkg:pypi/hpack@4.2.0",
-        "pkg:pypi/httpcore@1.0.9",
-        "pkg:pypi/httpcore2@2.13.1",
-        "pkg:pypi/httptools@0.8.0",
-        "pkg:pypi/httpx@0.28.1",
-        "pkg:pypi/httpx2@2.13.1",
-        "pkg:pypi/hyperframe@6.1.0",
-        "pkg:pypi/icalendar@7.3.0",
-        "pkg:pypi/imapclient@4.1.0",
-        "pkg:pypi/idna@3.20",
-        "pkg:pypi/jmespath@1.1.0",
-        "pkg:pypi/jsonschema@4.26.0",
-        "pkg:pypi/jsonschema-specifications@2025.9.1",
-        "pkg:pypi/mcp@2.3.0",
-        "pkg:pypi/mcp-types@2.3.0",
-        "pkg:pypi/opentelemetry-api@1.45.1",
-        "pkg:pypi/opentelemetry-sdk@1.45.1",
-        "pkg:pypi/opentelemetry-semantic-conventions@0.66b1",
-        "pkg:pypi/psycopg@3.3.6",
-        "pkg:pypi/psycopg-binary@3.3.6",
-        "pkg:pypi/psycopg-pool@3.3.3",
-        "pkg:pypi/pycparser@3.0",
-        "pkg:pypi/pydantic@2.13.5",
-        "pkg:pypi/pydantic-core@2.46.5",
-        "pkg:pypi/pyjwt@2.15.1",
-        "pkg:pypi/pyotp@2.10.0",
-        "pkg:pypi/python-dateutil@2.9.0.post0",
-        "pkg:pypi/python-dotenv@1.2.4",
-        "pkg:pypi/python-multipart@0.0.32",
-        "pkg:pypi/pyyaml@6.0.3",
-        "pkg:pypi/referencing@0.37.0",
-        "pkg:pypi/rpds-py@2026.9.1",
-        "pkg:pypi/s3transfer@0.19.2",
-        "pkg:pypi/six@1.17.0",
-        "pkg:pypi/sse-starlette@3.5.0",
-        "pkg:pypi/starlette@1.7.0",
-        "pkg:pypi/truststore@0.10.4",
-        "pkg:pypi/typing-extensions@4.16.0",
-        "pkg:pypi/typing-inspection@0.4.4",
-        "pkg:pypi/tzdata@2026.5",
-        "pkg:pypi/urllib3@2.8.0",
-        "pkg:pypi/uvicorn@0.54.0",
-        "pkg:pypi/uvloop@0.23.0",
-        "pkg:pypi/watchfiles@1.3.0",
-        "pkg:pypi/websockets@17.2",
-        "pkg:pypi/pyside6-essentials@6.12.0",
-        "pkg:pypi/shiboken6@6.12.0",
         "pkg:pypi/pillow@13.0.0",
         "pkg:pypi/pypdfium2@5.14.0",
+        "pkg:pypi/pyside6-essentials@6.12.0",
+        "pkg:pypi/shiboken6@6.12.0",
         "container:postgres:18.3-bookworm@sha256:80630f83606d8db77d30b3851b16a9f78be2d0d4dda6f7b82a1fdca5ebe3acba",
         "container:restic/rest-server:0.14.0@sha256:d2aff06f47eb38637dff580c3e6bce4af98f386c396a25d32eb6727ec96214a5",
-        "container:node:24.18.0-bookworm@sha256:5711a0d445a1af54af9589066c646df387d1831a608226f4cd694fc59e745059",
-        "container:python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56",
-        "container:golang:1.26.9-bookworm@sha256:d9c68c2c51161e12fd77e4c6320687c9cd86e1af1e3ad6e6cd63ff970641453c",
-        "container:caddy:2.11.2-alpine@sha256:834468128c7696cec0ceea6172f7d692daf645ae51983ca76e39da54a97c570d",
+        "container:rust:1.99.1-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd",
+        "container:node:24.22.3-bookworm@sha256:9d266751ca3d7fdbe651c878ffd5ad0a42fed49a18c283509267c97f025b7496",
+        "container:python:3.14.10-slim-bookworm@sha256:3fe1a0b6c2d6b2ebb572906cdabeca75aeb558c0c17db5ffefbcf8094871c32b",
+        "container:golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0",
+        "container:caddy:2.11.4-alpine@sha256:6aeddd44c3078b0f9a35206472a11420648a79c184603ef95957d0a20044cb2b",
         "container:rust:1.99.1-alpine@sha256:44819b27be4c97b0e4d7203bd2e02c4820f97700211b6a37fb4c246a2de59383",
         "container:golang:1.27.3-alpine@sha256:fa3d596898d9f126af7c01d14ee7597bab3f39cccf392ef36b69fe77cd681f18",
         "pkg:generic/opencode@1.18.34",
@@ -14781,10 +13869,10 @@
         "pkg:generic/llama.cpp@b11433",
         "pkg:generic/Qwen3-TTS-12Hz-1.7B-Base-Q4_K_M.gguf@ca27d74bc954b73dadab5b71ca265d87fc861a7c",
         "pkg:generic/mmproj-Qwen3-TTS-12Hz-1.7B-Base-Q8_0.gguf@ca27d74bc954b73dadab5b71ca265d87fc861a7c",
-        "pkg:golang/stdlib@1.26.9",
+        "pkg:golang/stdlib@1.26.11",
         "pkg:golang/github.com/disintegration/imaging@v1.6.2",
         "pkg:golang/github.com/rwcarlsen/goexif@v0.0.0-20190401172101-9e8deecbddbd",
-        "pkg:golang/golang.org/x/image@v0.43.0",
+        "pkg:golang/golang.org/x/image@v0.45.0",
         "pkg:golang/stdlib@1.27.3",
         "pkg:golang/dario.cat/mergo@v1.0.2",
         "pkg:golang/github.com/beorn7/perks@v1.0.1",

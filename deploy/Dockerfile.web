@@ -1,12 +1,12 @@
-FROM node:24.18.0-bookworm@sha256:5711a0d445a1af54af9589066c646df387d1831a608226f4cd694fc59e745059 AS build
+FROM node:24.22.3-bookworm@sha256:9d266751ca3d7fdbe651c878ffd5ad0a42fed49a18c283509267c97f025b7496 AS build
 WORKDIR /build
 COPY web/package*.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY web ./
 COPY deploy/code-execution.md /deploy/code-execution.md
 RUN npm run build
-FROM caddy:2.11.2-alpine@sha256:834468128c7696cec0ceea6172f7d692daf645ae51983ca76e39da54a97c570d
-RUN setcap -r /usr/bin/caddy
+FROM caddy:2.11.4-alpine@sha256:6aeddd44c3078b0f9a35206472a11420648a79c184603ef95957d0a20044cb2b
+RUN apk upgrade --no-cache && setcap -r /usr/bin/caddy
 COPY --from=build /build/dist /srv
 COPY deploy/Caddyfile /etc/caddy/Caddyfile
 COPY --chmod=755 deploy/web-entrypoint.sh /usr/local/bin/lumen-web

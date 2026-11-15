@@ -1,4 +1,4 @@
-FROM golang:1.26.9-bookworm@sha256:d9c68c2c51161e12fd77e4c6320687c9cd86e1af1e3ad6e6cd63ff970641453c AS photos-build
+FROM golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0 AS photos-build
 WORKDIR /build
 COPY media-tools/go.mod media-tools/go.sum ./
 RUN go mod download && go mod verify
@@ -26,15 +26,17 @@ RUN cargo build --release --locked --manifest-path rust/Cargo.toml && \
     cp -r "$(rustc --print sysroot)/share/doc/rust/licenses" /rust-notices/ && \
     cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" /rust-notices/
 
-FROM python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56
+FROM python:3.14.10-slim-bookworm@sha256:3fe1a0b6c2d6b2ebb572906cdabeca75aeb558c0c17db5ffefbcf8094871c32b
 ARG LUMEN_SOURCE_REVISION
 LABEL org.opencontainers.image.revision=$LUMEN_SOURCE_REVISION
 WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
     libseccomp2=2.5.4-1+deb12u1 tesseract-ocr=5.3.0-2 \
     tesseract-ocr-deu=1:4.1.0-2 tesseract-ocr-eng=1:4.1.0-2 \
     imagemagick=8:6.9.11.60+dfsg-1.6+deb12u15 libjxl-tools=0.7.0-10+deb12u1 \
     fonts-liberation2=2.1.5-1 fonts-noto-core=20201225-1 && rm -rf /var/lib/apt/lists/*
+COPY deploy/pip-requirements-hashed.txt /tmp/pip-requirements.txt
+RUN pip install --no-cache-dir --require-hashes -r /tmp/pip-requirements.txt && rm /tmp/pip-requirements.txt
 COPY requirements-hashed.txt /tmp/requirements-hashed.txt
 # Reuse the API's exact decoder pins and hashes without its application dependencies.
 RUN python -c 'from pathlib import Path; rows=[r for r in Path("/tmp/requirements-hashed.txt").read_text().splitlines() if r.startswith(("pillow==", "pypdfium2=="))]; assert len(rows)==2; Path("/tmp/reader.txt").write_text("\n".join(rows)+"\n")' && \
