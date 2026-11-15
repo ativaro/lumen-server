@@ -120,6 +120,27 @@ def test_variants_bytes_range_cache_and_binding(rust_server):
     assert rust_server.get(path, headers={**auth(owner), "If-None-Match": etag}).status_code == 404
 
 
+def test_mobile_detail_uses_the_current_photo_grant_and_original(rust_server):
+    from database import connection
+    from test_photo_cache import prepared
+
+    owner, user, mobile, device = paired_mobile()
+    stranger, _ = account()
+    photo, _, _ = prepared(owner, user)
+    path = "/api/photos/" + photo["id"]
+    grant = "/api/devices/" + device + "/data-access"
+    for areas, expected in ((["drive"], 403), (["photos"], 200)):
+        owner.put(grant, json={"areas": areas, "revision": owner.get(grant).json()["revision"]}).raise_for_status()
+        result = rust_server.get(path, headers=auth(mobile))
+        assert result.status_code == expected, result.text
+        if expected == 200:
+            assert result.json()["id"] == photo["id"] and result.json()["ready"] is True
+    assert rust_server.get(path, headers=auth(stranger)).status_code == 404
+    with connection() as db:
+        db.execute("UPDATE files SET trashed=true WHERE id=%s", (photo["id"],))
+    assert rust_server.get(path, headers=auth(mobile)).status_code == 404
+
+
 def test_batch_bytes_and_authority(rust_server):
     from test_photo_batches import parts, two
     from test_photo_cache import prepared

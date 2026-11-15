@@ -354,9 +354,6 @@ pub(crate) async fn detail(
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("photos"))
         .await?;
-    if matches!(tx.session.device, crate::access::Device::Mobile(_)) {
-        return Err(crate::access::Error::Scope.into());
-    }
     let identity = uri
         .path()
         .strip_prefix("/api/photos/")
