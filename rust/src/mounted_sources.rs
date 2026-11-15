@@ -84,7 +84,17 @@ pub(crate) async fn list(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = session(&db, &headers, &Method::GET).await?;
+    let mut tx = db.begin(&headers, &Method::GET, Scope::Profile).await?;
+    let photos = matches!(&tx.session.device, Device::Desktop { app, .. } if app == "photos");
+    if tx.session.device != Device::Browser
+        && !(photos
+            && tx
+                .project_resource_grants()
+                .await?
+                .is_some_and(|caps| caps.iter().any(|c| c == "drive")))
+    {
+        return Err(crate::access::Error::Scope.into());
+    }
     let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(
         "SELECT jsonb_build_object('id',id,'title',title) FROM sources ORDER BY title",
     )

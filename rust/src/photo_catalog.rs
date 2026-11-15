@@ -319,9 +319,8 @@ pub(crate) async fn library(
 pub(crate) async fn original(
     tx: &mut crate::access::RequestTransaction,
     identity: Uuid,
-    origin: &str,
 ) -> Result<Value, ApiError> {
-    let (row, _) = crate::file_read::file(tx, identity, None, origin).await?;
+    let row = crate::file_read::file_row(tx, identity, None).await?;
     if row["purpose"] != "user"
         || row["current"] != true
         || row["trashed"] != false
@@ -363,7 +362,7 @@ pub(crate) async fn detail(
         .strip_prefix("/api/photos/")
         .and_then(|s| Uuid::parse_str(s).ok())
         .ok_or_else(invalid)?;
-    original(&mut tx, identity, db.origin()).await?;
+    original(&mut tx, identity).await?;
     // SQL fragments are compiled constants; IDs and MIME values stay bind parameters.
     let sql = format!(
         "WITH page AS MATERIALIZED ({PROJECTION} WHERE f.id=$1 AND f.current AND f.purpose='user' AND NOT f.trashed AND f.mime=ANY($2) AND lumen_photo_contains(f.data_owner,f.folder_id){}",

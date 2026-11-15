@@ -1091,8 +1091,8 @@ function App() {
           {page === "photos" && <React.Suspense fallback={<Loading label="Fotos werden geladen …"/>}>
             <Photos key={profile.user.id} ready={!!desktop || !!mobile || photoReadyUser === profile.user.id} canCreate={canCreate} user={profile.user.id} navigation={photoNavigation} serverRevision={photoRevision + photoContentRevision} accessRevision={photoRevision}
               initialId={jump?.kind === "photo" ? jump.id : new URLSearchParams(location.search).get("photo") ?? undefined}
-              openProject={id => { setJump({id, kind: "project"}); setPage("projects"); }}
-              openDrive={(id) => { setJump(id ? { id, kind: "file" } : null); setPage("files"); }}
+              openProject={id => { if (desktop) { const link = document.createElement("a"); link.href = `/?app=projects&project=${encodeURIComponent(id)}`; link.click(); return; } setJump({id, kind: "project"}); setPage("projects"); }}
+              openDrive={(id, family) => { if (desktop) { const link = document.createElement("a"); link.href = `/?app=files${family ? "&family=" + encodeURIComponent(family) : ""}`; link.click(); return; } setJump(id ? { id, kind: "file" } : null); setPage("files"); }}
               openTask={(task) => { setSelected(task); setPage("tasks"); }} />
           </React.Suspense>}
           {page === "reader" && <div>

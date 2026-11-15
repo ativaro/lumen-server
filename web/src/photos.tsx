@@ -1,6 +1,8 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject, type ComponentProps } from "react";
 import { Compass, ScanFace, Shapes, Camera, Folder, FolderHeart, Images, LoaderCircle, LockKeyhole, MapPin, Maximize2, PanelRight, Plus, RefreshCw, Search, Star, Trash2, X } from "lucide-react";
 import { api, states, type Task } from "./api";
+import { isDesktopPresentation } from "./app-routes";
+import { Answer } from "./answer";
 import { locale, tr } from "./i18n";
 import { Empty, PageTitle } from "./ui";
 import "./photos.css";
@@ -28,7 +30,7 @@ const LockedPhotos = lazy(() => import("./photo-locked"));
 
 export type Photo = {
   mime: string; favorite: boolean; revision: number; folder_id: string | null; trashed: boolean;
-  id: string; can_write: boolean; name: string; size: number; created: string; version: number;
+  id: string; family: string; can_write: boolean; name: string; size: number; created: string; version: number;
   width: number | null; height: number | null; ready: boolean; processed_at: string | null;
   live_video_id?: string | null;
   metadata: { captured_local?: string; make?: string; model?: string; latitude?: number; longitude?: number; playback_id?:string; duration_ms?:number } | null;
@@ -48,9 +50,32 @@ export type PhotoNavigation = {
 const active = (photo: Photo | null) => ["queued", "running"].includes(photo?.task?.state ?? "");
 const imageURL = (photo: Photo, kind: string) => `/api/photos/${photo.id}/${kind}?v=${encodeURIComponent(photo.processed_at ?? "")}`;
 
+function PhotoTaskDialog({ task: initial, close }: { task: Task; close: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [task, setTask] = useState<Task | null>(initial), [error, setError] = useState("");
+  useEffect(() => { dialog.current?.showModal(); }, []);
+  useEffect(() => {
+    if (!task || ["completed", "failed", "cancelled", "interrupted"].includes(task.state)) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      api<Task>(`/tasks/${task.id}`, undefined, undefined, controller.signal)
+        .then(value => { if (!controller.signal.aborted) setTask(value); })
+        .catch(e => { if (!controller.signal.aborted) { setTask(null); setError(e.message); } });
+    }, 2000);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [task]);
+  return <dialog ref={dialog} className="photo-material-dialog" aria-label={tr("Photos-Auftrag")} onClose={close}>
+    <header><h2>{tr("Photos-Auftrag")}</h2><button type="button" aria-label={tr("Schließen")} onClick={() => dialog.current?.close()}><X/></button></header>
+    {task && <><h3>{task.title}</h3><p role="status">{tr(states[task.state] ?? task.state)}</p>
+      {task.result && <Answer text={task.result}/>}{task.error && <p role="alert">{task.error}</p>}</>}
+    {error && <p role="alert">{error}</p>}
+  </dialog>;
+}
+
 export default function Photos({ ready = true, ...props }: ComponentProps<typeof PhotosLibrary> & { ready?: boolean }) {
   const [library, setLibrary] = useState<PhotoLibraries | null>(null), [error, setError] = useState("");
   const [reload, setReload] = useState(0), [locked, setLocked] = useState(false);
+  const [task, setTask] = useState<Task | null>(null);
   useEffect(() => {
     if (!ready) return;
     const c = new AbortController();
@@ -60,7 +85,9 @@ export default function Photos({ ready = true, ...props }: ComponentProps<typeof
     return () => c.abort();
   }, [ready, props.user, props.accessRevision, reload]);
   if (!ready) return <p role="status">{tr("Fotos werden geladen …")}</p>;
-  if (library?.enabled && library.available) return <PhotosLibrary key={props.user} {...props}/>;
+  if (library?.enabled && library.available) return <><PhotosLibrary key={props.user} {...props}
+    openTask={isDesktopPresentation() ? setTask : props.openTask}/>
+    {task && <PhotoTaskDialog key={task.id} task={task} close={() => setTask(null)}/>}</>;
   return <section className="photos"><PageTitle eyebrow="Lumen" title="Photos"/>
     {error ? <><p role="alert" className="error">{error}</p><button onClick={() => setReload(n => n + 1)}>{tr("Neu laden")}</button></> : library ? <>
       <AccountPhotoSettings changed={() => setReload(n => n + 1)}/>
@@ -71,7 +98,7 @@ export default function Photos({ ready = true, ...props }: ComponentProps<typeof
 }
 
 function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision = 0, accessRevision, openDrive, openTask, openProject }: {
-  canCreate: boolean; user: string; initialId?: string; openDrive: (id?: string) => void; openTask: (task: Task) => void; openProject: (id: string) => void;
+  canCreate: boolean; user: string; initialId?: string; openDrive: (id?: string, family?: string) => void; openTask: (task: Task) => void; openProject: (id: string) => void;
   navigation: RefObject<PhotoNavigation | null>;
   serverRevision?: number;
   accessRevision: number;
@@ -383,7 +410,7 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
           {writable && !selected.trashed && <button disabled={busy} onClick={()=>moveToLocked([selected])}><LockKeyhole size={17}/>{tr("In gesperrten Ordner verschieben")}</button>}
           {writable && <button disabled={busy} onClick={() => showModal(selected.trashed ? "restore" : "trash")}><Trash2 size={17}/>{tr(selected.trashed ? "Wiederherstellen" : "In den Papierkorb")}</button>}
         </div>);
-  const links = selected && (<div className="photos-actions">{writable && !selected.trashed && <AttachPhoto key={selected.id} photo={selected} openProject={openProject}/>}<button onClick={() => openDrive(selected.id)}><Folder size={17}/>{tr("In Lumen Drive öffnen")}</button>
+  const links = selected && (<div className="photos-actions">{writable && !selected.trashed && <AttachPhoto key={selected.id} photo={selected} openProject={openProject}/>}<button onClick={() => openDrive(selected.id, selected.family)}><Folder size={17}/>{tr("In Lumen Drive öffnen")}</button>
           {!selected.trashed && <><a href={`/api/files/${selected.id}/content?preview=true`} target="_blank" rel="noreferrer">{tr("Original ansehen")}</a>
           <a href={`/api/files/${selected.id}/content`}>{tr("Original herunterladen")}</a></>}</div>);
   const details = selected && (<section className="photos-detail" aria-labelledby="photo-title">

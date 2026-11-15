@@ -89,7 +89,7 @@ def test_renewal_cannot_restore_withdrawn_or_foreign_access(change, rust_server)
     assert session_hash not in response.text and device['token'] not in response.text
 
 
-@pytest.mark.parametrize('app_name,area', [('notes','notes'),('projects','projects'),('code','code'),('compose','translate'),('audio','media'),('vault','vault_sync'),('inbox','inbox')])
+@pytest.mark.parametrize('app_name,area', [('notes','notes'),('projects','projects'),('code','code'),('compose','translate'),('audio','media'),('vault','vault_sync'),('inbox','inbox'),('photos','photos')])
 def test_each_app_renews_and_rejects_a_rotated_session(app_name, area):
     owner, user, device, native = paired()
     with connection() as db:

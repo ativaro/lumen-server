@@ -82,7 +82,7 @@ pub(crate) async fn similar(
         .and_then(|s| s.strip_suffix("/similar"))
         .and_then(|s| uuid::Uuid::parse_str(s).ok())
         .ok_or_else(invalid)?;
-    let source = original(&mut tx, identity, db.origin()).await?;
+    let source = original(&mut tx, identity).await?;
     let meta = sqlx::query_scalar::<_, SqlJson<Value>>("SELECT jsonb_build_object('metadata',metadata,'width',width,'height',height) FROM photos WHERE file_id=$1")
         .bind(identity).fetch_optional(tx.connection()).await?.map_or(Value::Null, |r| r.0);
     let prepared = meta["metadata"]["comparison_version"].as_f64() == Some(1.0);

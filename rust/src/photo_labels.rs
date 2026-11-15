@@ -63,7 +63,7 @@ pub(crate) async fn labels(
     if matches!(tx.session.device, Device::Mobile(_)) {
         return Err(Error::Scope.into());
     }
-    let original = photo_catalog::original(&mut tx, id, db.origin()).await?;
+    let original = photo_catalog::original(&mut tx, id).await?;
     let family: Uuid = serde_json::from_value(original["family"].clone()).map_err(|_| invalid())?;
     if let Some(body) = body {
         let owner=sqlx::query("SELECT (data_owner).user_id AS owner,(data_owner).project_id AS project FROM files WHERE id=$1").bind(id).fetch_one(tx.connection()).await?;

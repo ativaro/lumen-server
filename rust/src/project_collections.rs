@@ -1,6 +1,6 @@
 //! Project membership never grants access to the resources linked by a project.
 use crate::{
-    access::{Database, RequestTransaction, Scope},
+    access::{Database, Device, RequestTransaction, Scope},
     api::{ApiError, invalid},
 };
 use axum::{
@@ -25,7 +25,29 @@ pub(crate) async fn begin(
     if uri.path().starts_with("/bridge/") {
         Ok(db.begin_device(headers, "projects").await?)
     } else {
-        Ok(db.begin(headers, method, Scope::Area("projects")).await?)
+        let mut tx = db.begin(headers, method, Scope::Profile).await?;
+        if matches!(&tx.session.device, Device::Desktop { app, .. } if app == "photos") {
+            let parts: Vec<_> = uri.path().split('/').filter(|v| !v.is_empty()).collect();
+            let selector = method == Method::GET && uri.path() == "/api/project-collections";
+            let attach = method == Method::POST
+                && parts.len() == 4
+                && parts[0] == "api"
+                && parts[1] == "project-collections"
+                && parts[3] == "links";
+            if !(selector || attach)
+                || tx
+                    .project_resource_grants()
+                    .await?
+                    .is_none_or(|caps| !caps.iter().any(|c| c == "projects"))
+            {
+                return Err(crate::access::Error::Scope.into());
+            }
+        } else if tx.session.device != Device::Browser
+            && !tx.session.capabilities.iter().any(|c| c == "projects")
+        {
+            return Err(crate::access::Error::Scope.into());
+        }
+        Ok(tx)
     }
 }
 

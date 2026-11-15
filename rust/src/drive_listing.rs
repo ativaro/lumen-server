@@ -28,13 +28,35 @@ pub(crate) fn boolean(value: Option<&String>) -> Result<bool, ApiError> {
     }
 }
 
+async fn folder_reader(
+    database: &Database,
+    headers: &HeaderMap,
+) -> Result<RequestTransaction, ApiError> {
+    let mut tx = database
+        .begin(headers, &Method::GET, Scope::Profile)
+        .await?;
+    match &tx.session.device {
+        Device::Desktop { app, .. } if app == "photos" => {
+            if tx
+                .project_resource_grants()
+                .await?
+                .is_none_or(|caps| !caps.iter().any(|c| c == "drive"))
+            {
+                return Err(crate::access::Error::Scope.into());
+            }
+        }
+        Device::Browser => (),
+        Device::Mobile(_) if tx.session.capabilities.iter().any(|c| c == "drive") => (),
+        _ => return Err(crate::access::Error::Scope.into()),
+    }
+    Ok(tx)
+}
+
 pub(crate) async fn folders(
     State(database): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let mut request = database
-        .begin(&headers, &Method::GET, Scope::Area("drive"))
-        .await?;
+    let mut request = folder_reader(&database, &headers).await?;
     let result = folder_rows(&mut request, None).await?;
     request.commit().await?;
     Ok(Json(result))
@@ -125,9 +147,7 @@ pub(crate) async fn destinations(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let mut request = database
-        .begin(&headers, &Method::GET, Scope::Area("drive"))
-        .await?;
+    let mut request = folder_reader(&database, &headers).await?;
     let Query(pairs) = Query::<Vec<(String, String)>>::try_from_uri(&uri).map_err(|_| invalid())?;
     let files: Vec<Uuid> = pairs
         .iter()

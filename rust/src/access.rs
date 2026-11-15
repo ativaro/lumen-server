@@ -808,10 +808,12 @@ impl Database {
                         return Err(Error::Desktop);
                     }
                     if let Scope::File { inbox_copy } = scope {
-                        if app != "inbox" || !inbox_copy {
+                        if app != "photos" && (app != "inbox" || !inbox_copy) {
                             return Err(Error::FileScope);
                         }
-                        if !session.capabilities.iter().any(|value| value == "drive") {
+                        if app == "inbox"
+                            && !session.capabilities.iter().any(|value| value == "drive")
+                        {
                             return Err(Error::DeviceCapability);
                         }
                     }
@@ -923,7 +925,7 @@ const AREAS: &[&str] = &[
 
 fn desktop_area(app: &str) -> Option<&str> {
     match app {
-        "notes" | "projects" | "code" | "inbox" => Some(app),
+        "notes" | "projects" | "code" | "inbox" | "photos" => Some(app),
         "compose" => Some("translate"),
         "audio" => Some("media"),
         "vault" => Some("vault_sync"),

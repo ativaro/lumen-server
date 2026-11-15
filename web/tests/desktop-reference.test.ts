@@ -54,3 +54,11 @@ test("project task reminders select the to-do inside Projects", () => {
 test("calendar evidence can open its calendar without a vanished event", () => {
  assert.deepEqual(readAppRoute(new URL("https://lumen.test/?app=inbox&calendar="+id)),{page:"inbox",jump:{id,kind:"calendar"}});
 });
+
+
+test("Photos opens only its own photo reference in the scoped desktop window", () => {
+  assert.equal(desktopSessionApp("photos"),"photos");
+  assert.deepEqual(desktopReferenceRoute({app:"photos",id},"photos"),{page:"photos",jump:{id,kind:"photo"}});
+  assert.equal(desktopReferenceRoute({app:"photos",id},"notes"),null);
+  assert.equal(desktopReferenceRoute({app:"photos",id,token:"secret"},"photos"),null);
+});

@@ -18,8 +18,11 @@ export default function PhotoImport({canCreate,openTask,changed}:{canCreate:bool
   const [history,setHistory]=useState<{id:string;source_path:string;created:string}[]>([]),[report,setReport]=useState<Report|null>(null),[selected,setSelected]=useState(""),[after,setAfter]=useState(-1);
   const [error,setError]=useState(""),[busy,setBusy]=useState(false),[revision,setRevision]=useState(0);
   const writable=canCreate || folders.some(f=>f.can_write), running=!!report?.task&&["queued","running"].includes(report.task.state);
+  function optional<T>(request: Promise<T>, empty: T): Promise<T> {
+    return request.catch(e => { if (e.status === 403) return empty; throw e; });
+  }
   useEffect(()=>{const c=new AbortController();Promise.all([
-    api<Choice[]>(`/sources`,undefined,undefined,c.signal),api<PhotoFolder[]>(`/file-folders`,undefined,undefined,c.signal),api<{items:Choice[]}>(`/photos/albums`,undefined,undefined,c.signal),api<typeof history>(`/photos/imports`,undefined,undefined,c.signal),
+    optional(api<Choice[]>(`/sources`,undefined,undefined,c.signal),[]),optional(api<PhotoFolder[]>(`/file-folders`,undefined,undefined,c.signal),[]),api<{items:Choice[]}>(`/photos/albums`,undefined,undefined,c.signal),api<typeof history>(`/photos/imports`,undefined,undefined,c.signal),
     api<PhotoLibraries>(`/photos/settings`,undefined,undefined,c.signal),api<{accept:string}>(`/photos/formats`,undefined,undefined,c.signal),
   ]).then(([s,f,a,h,l,formats])=>{if(!c.signal.aborted){setSources(s);setFolders(f.filter(d=>d.can_write && l.libraries.some(lib=>inPhotoLibrary(d.id,f,lib))));setLibrary(l);setAlbums(a.items);setHistory(h);setAccept(formats.accept);}}).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>c.abort();},[revision]);
   useEffect(()=>{setReport(null);if(!selected)return;const c=new AbortController();api<Report>(`/photos/imports/${selected}?after=${after}`,undefined,undefined,c.signal).then(r=>{if(!c.signal.aborted)setReport(r);}).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>c.abort();},[selected,after]);
@@ -31,7 +34,7 @@ export default function PhotoImport({canCreate,openTask,changed}:{canCreate:bool
       void action(async()=>{for(const file of files){const body=new FormData();body.set("file",file);body.set("photos","true");if(folder)body.set("folder",folder);await api("/files",body);}changed();});
     }}/></label>}
     <p>{tr("Kopiere Bilder aus einem freigegebenen Ordner oder NAS in Photos. Die Quelle bleibt unverändert.")}</p>
-    {writable&&<form onSubmit={e=>{e.preventDefault();void action(async()=>{const r=await api<Report>("/photos/imports",{source_id:source,path,recursive,folder_id:folder||null,album_id:album||null});setAfter(-1);setSelected(r.id);setReport(r);setRevision(n=>n+1);});}}>
+    {writable&&sources.length>0&&<form onSubmit={e=>{e.preventDefault();void action(async()=>{const r=await api<Report>("/photos/imports",{source_id:source,path,recursive,folder_id:folder||null,album_id:album||null});setAfter(-1);setSelected(r.id);setReport(r);setRevision(n=>n+1);});}}>
       <fieldset disabled={busy}><legend>{tr("Importvorschau erstellen")}</legend>
         <label>{tr("Dateiquelle")}<select required value={source} onChange={e=>setSource(e.target.value)}><option value="">{tr("Quelle auswählen")}</option>{sources.map(s=><option key={s.id} value={s.id}>{s.title}</option>)}</select></label>
         {!sources.length&&<p>{tr("Noch keine Quelle freigegeben. Die Serververwaltung kann einen Ordner oder NAS unter Lumen Drive verbinden.")}</p>}

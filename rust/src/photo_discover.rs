@@ -122,7 +122,7 @@ pub(crate) async fn read(
     }
     if let Some(id) = uri.path().strip_prefix("/api/photos/discover/photo/") {
         let id = Uuid::parse_str(id).map_err(|_| invalid())?;
-        original(&mut tx, id, db.origin()).await?;
+        original(&mut tx, id).await?;
         let analysis=sqlx::query_scalar::<_,SqlJson<Value>>("SELECT jsonb_build_object('model',model,'categories',categories,'analyzed_at',analyzed_at,'revision',revision) FROM photo_analysis WHERE file_id=$1")
             .bind(id).fetch_optional(tx.connection()).await?.map_or(Value::Null,public_row);
         let faces=sqlx::query_scalar::<_,SqlJson<Value>>("SELECT jsonb_build_object('id',x.id,'person_id',x.person_id,'box',x.box,'hidden',x.hidden,'name',p.name,'revision',p.revision) FROM photo_faces x JOIN photo_people p ON p.id=x.person_id WHERE x.file_id=$1 ORDER BY x.id")
@@ -250,7 +250,7 @@ pub(crate) async fn edit(
         if current != revision {
             return Err(FACE);
         }
-        original(&mut tx, file, db.origin()).await?;
+        original(&mut tx, file).await?;
         if uri.path().ends_with("/visibility") {
             let hidden = drive_edit::boolean(&body, "hidden", None)?;
             sqlx::query("UPDATE photo_faces SET hidden=$1 WHERE id=$2")
@@ -308,10 +308,10 @@ pub(crate) async fn edit(
                 return Err(invalid());
             }
         }
-        original(&mut tx, id, db.origin()).await?;
+        original(&mut tx, id).await?;
         let row=sqlx::query("SELECT (data_owner).user_id AS owner,(data_owner).project_id AS project FROM files WHERE id=$1").bind(id).fetch_one(tx.connection()).await?;
         lock(&mut tx, &Owner::row(&row)?).await?;
-        original(&mut tx, id, db.origin()).await?;
+        original(&mut tx, id).await?;
         let categories = categories
             .iter()
             .map(|v| json!({"category":v,"manual":true}))

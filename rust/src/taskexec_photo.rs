@@ -48,7 +48,7 @@ async fn original(
     file: Uuid,
 ) -> Result<(Value, crate::file_storage::Location), Failure> {
     let mut tx = db.mcp_actor(actor).await?;
-    let row = crate::photo_catalog::original(&mut tx, file, db.origin())
+    let row = crate::photo_catalog::original(&mut tx, file)
         .await
         .map_err(other)?;
     if crate::photo_publish::owner(&row).map_err(other)?.sql() != owner.sql() {

@@ -92,7 +92,7 @@ pub(crate) async fn variants(
         .and_then(|s| s.strip_suffix("/variants"))
         .and_then(|s| Uuid::parse_str(s).ok())
         .ok_or_else(invalid)?;
-    original(&mut tx, id, db.origin()).await?;
+    original(&mut tx, id).await?;
     let sql = format!(
         "WITH RECURSIVE descendants(id,depth) AS (SELECT $2::uuid,0 UNION ALL SELECT v.file_id,d.depth+1 FROM photo_variants v JOIN descendants d ON v.source_id=d.id JOIN files source ON source.id=$2 WHERE v.data_owner=source.data_owner AND d.depth<16) SELECT jsonb_build_object('file_id',v.file_id,'source_id',v.source_id,'task_id',v.task_id,'recipe',v.recipe,'created',v.created,'name',f.name,'current',f.current,'trashed',f.trashed) FROM photo_variants v JOIN descendants d ON d.id=v.file_id JOIN files f ON f.id=v.file_id JOIN files source ON source.id=$2 WHERE v.data_owner=source.data_owner AND {ELIGIBLE} ORDER BY v.created DESC LIMIT 100"
     );
@@ -124,7 +124,7 @@ pub(crate) async fn latest_text(
         .and_then(|s| s.strip_suffix("/text"))
         .and_then(|s| Uuid::parse_str(s).ok())
         .ok_or_else(invalid)?;
-    original(&mut tx, id, db.origin()).await?;
+    original(&mut tx, id).await?;
     let sql = format!(
         "SELECT to_jsonb(t) FROM tasks t JOIN files f ON f.id=t.media_file AND f.data_owner=t.data_owner WHERE t.media_file=$2 AND t.kind='photo_ocr' AND {ELIGIBLE} ORDER BY t.created DESC LIMIT 1"
     );

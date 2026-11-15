@@ -235,7 +235,7 @@ pub(crate) async fn change(
 ) -> Result<Json<Value>, ApiError> {
     let uri = request.uri().clone();
     let method = request.method().clone();
-    let scope = (!uri.path().starts_with("/bridge/")).then_some(Scope::Area("projects"));
+    let scope = (!uri.path().starts_with("/bridge/")).then_some(Scope::Profile);
     let (headers, value, slot) =
         crate::notes::input(&db, request, 16 * 1024, scope, "projects").await?;
     let id = Uuid::parse_str(&identity).map_err(|_| invalid())?;
@@ -245,6 +245,10 @@ pub(crate) async fn change(
     crate::telemetry::owned_request(async move {
         let _slot = slot;
         let mut tx = project_collections::begin(&db, &headers, &method, &uri).await?;
+        if matches!(&tx.session.device, crate::access::Device::Desktop { app, .. } if app == "photos") {
+            if body.kind != "file" { return Err(crate::access::Error::Scope.into()); }
+            crate::file_read::authorize(&mut tx, body.resource_id, false).await?;
+        }
         let row = apply(
             &mut tx,
             id,

@@ -293,7 +293,6 @@ async fn owner(
             &intent.kind,
             intent.media_file.ok_or_else(invalid)?,
             intent.photo_recipe.as_ref(),
-            origin,
         )
         .await;
     }

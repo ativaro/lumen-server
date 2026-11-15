@@ -127,8 +127,9 @@ async fn actor(
     let tx = database
         .begin(headers, &Method::POST, Scope::Profile)
         .await?;
-    // Desktop app sessions use their owning app's staged upload route, never generic /files.
+    // Photos uses the shared multipart uploader, fenced to a photo-library destination below.
     match &tx.session.device {
+        Device::Desktop { app, .. } if app == "photos" => (),
         Device::Desktop { .. } | Device::Paired(_) => {
             return Err(crate::access::Error::FileScope.into());
         }
@@ -350,6 +351,9 @@ pub(crate) async fn is_photo(
     )
 }
 pub(crate) async fn mobile_lock(tx: &mut RequestTransaction, photos: bool) -> Result<(), ApiError> {
+    if matches!(&tx.session.device, Device::Desktop { app, .. } if app == "photos") && !photos {
+        return Err(crate::access::Error::FileScope.into());
+    }
     if let Device::Mobile(id) = tx.session.device {
         let area = if photos { "photos" } else { "drive" };
         if !tx.session.capabilities.iter().any(|v| v == area) {
@@ -592,7 +596,10 @@ async fn publish_in_tx(
         body.folder = Some(photo_folder(&mut tx, &owner, body.folder).await?);
     }
     let inside = is_photo(&mut tx, &owner, body.folder).await?;
-    if matches!(tx.session.device, Device::Mobile(_)) {
+    if matches!(
+        tx.session.device,
+        Device::Mobile(_) | Device::Desktop { .. }
+    ) {
         photo_area = inside;
     }
     if !body.photos

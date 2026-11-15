@@ -34,6 +34,9 @@ pub(crate) fn reader(
         Device::Worker => ("legacy", None, None),
         Device::Mobile(id) => ("mobile", Some(*id), Some(request.session.csrf.clone())),
         Device::Paired(id) => ("native", Some(*id), None),
+        Device::Desktop { id, app } if app == "photos" => {
+            ("photos", Some(*id), Some(request.session.csrf.clone()))
+        }
         Device::Desktop { id, app } if app == "compose" => {
             ("compose", Some(*id), Some(request.session.csrf.clone()))
         }

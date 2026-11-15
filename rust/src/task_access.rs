@@ -35,10 +35,10 @@ pub(crate) async fn reader(
     if !(details
         && matches!(
             app.as_str(),
-            "projects" | "code" | "audio" | "compose" | "inbox"
+            "projects" | "code" | "audio" | "compose" | "inbox" | "photos"
         )
         || history && matches!(app.as_str(), "projects" | "code" | "audio" | "inbox")
-        || activity && matches!(app.as_str(), "projects" | "code" | "audio")
+        || activity && matches!(app.as_str(), "projects" | "code" | "audio" | "photos")
         || latest && app == "projects")
     {
         return Err(denied());
@@ -71,6 +71,7 @@ pub(crate) async fn app_reader(
         "audio" => "SELECT lumen_audio_device($1,NULL)",
         "inbox" => "SELECT lumen_lock_inbox_task($1)",
         "compose" => return task_read::check_reader_area(tx, origin, "tasks").await,
+        "photos" => "SELECT lumen_lock_desktop_device($1,'tasks')",
         _ => return Err(denied()),
     };
     sqlx::query(query)
@@ -104,6 +105,28 @@ pub(crate) async fn bound(
     let app = app.clone();
     app_reader(tx, device, &app, origin).await?;
     match app.as_str() {
+        "photos" => {
+            let row = sqlx::query("SELECT media_file,photo_import_id FROM tasks WHERE id=$1 AND actor_id=lumen_uid() AND kind IN ('photo_process','photo_ocr','photo_analyze','photo_edit','photo_import') AND target='server' AND NOT tools_enabled")
+                .bind(id).fetch_optional(tx.connection()).await?.ok_or_else(denied)?;
+            if let Some(file) = row.try_get::<Option<Uuid>, _>("media_file")? {
+                crate::photo_catalog::original(tx, file).await?;
+            } else if let Some(import) = row.try_get::<Option<Uuid>, _>("photo_import_id")? {
+                crate::photo_submit::manifest(tx, import).await?;
+            } else {
+                return Err(denied());
+            }
+            let csrf = tx.session.csrf.clone();
+            return sqlx::query_scalar(
+                "SELECT lumen_lock_desktop_task_result($1,$2,'photos',$3,$4,'tasks')",
+            )
+            .bind(id)
+            .bind(origin)
+            .bind(device)
+            .bind(csrf)
+            .fetch_one(tx.connection())
+            .await
+            .map_err(|e| task_read::policy(e, task_read::DENIED));
+        }
         "projects" => {
             let project:Option<Uuid>=sqlx::query_scalar("SELECT p.project_id FROM tasks t JOIN project_chat_contexts p ON p.task_id=t.id WHERE t.id=$1 AND t.actor_id=lumen_uid()")
                 .bind(id).fetch_optional(tx.connection()).await?;

@@ -148,7 +148,10 @@ pub(crate) async fn mobile(
     owner: &Owner,
     folder: Option<Uuid>,
 ) -> Result<(), ApiError> {
-    if matches!(tx.session.device, Device::Mobile(_)) {
+    if matches!(
+        tx.session.device,
+        Device::Mobile(_) | Device::Desktop { .. }
+    ) {
         let photos = file_upload::is_photo(tx, owner, folder).await?;
         file_upload::mobile_lock(tx, photos).await?;
     }

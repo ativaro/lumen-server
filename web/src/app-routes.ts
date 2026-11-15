@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 
 const pages = new Set(["home", "apps", "code", "projects", "files", "reader", "translate", "inbox", "household", "calendar", "vault", "note", "memory", "notifications", "photos", "settings", "conversations", "tasks", "backups", "devices", "media", "routines", "desktop-system"]);
 export type AppRoute = { page: string; jump: { id: string; kind: string; task?:string;occurrence?:string;page?:number;offset?:number } | null };
-const referenceApps: Record<string, string> = { notes: "note", projects: "projects", code: "code", audio: "media", inbox:"inbox" };
+const referenceApps: Record<string, string> = { notes: "note", projects: "projects", code: "code", audio: "media", inbox:"inbox", photos:"photos" };
 export function desktopReferenceRoute(value: unknown, app: string | undefined): AppRoute | null {
   if (!app || !Object.hasOwn(referenceApps, app) || !value || typeof value !== "object" || Array.isArray(value)) return null;
   const ref = value as Record<string, unknown>;
@@ -11,7 +11,7 @@ export function desktopReferenceRoute(value: unknown, app: string | undefined): 
   if (keys !== (hasTask && ["projects","inbox"].includes(app) ? "app,id,item_id" : "app,id") ||
       ref.app !== referenceApps[app] || typeof ref.id !== "string" || !uuid.test(ref.id) ||
       hasTask && (typeof ref.item_id !== "string" || !uuid.test(ref.item_id))) return null;
-  return { page: ref.app as string, jump: { id: ref.id, kind: app==="inbox"?(hasTask?"calendar_event":"inbox_message"):app === "projects" ? "project" : app === "notes" ? "note" : app === "audio" ? "record" : "code", ...(hasTask ? {task:ref.item_id as string} : {}) } };
+  return { page: ref.app as string, jump: { id: ref.id, kind: app==="inbox"?(hasTask?"calendar_event":"inbox_message"):app === "projects" ? "project" : app === "notes" ? "note" : app === "audio" ? "record" : app === "photos" ? "photo" : "code", ...(hasTask ? {task:ref.item_id as string} : {}) } };
 }
 
 declare global { interface Window { __lumenOpenReference?: (value: unknown) => boolean | null; __lumenNativeAppLinks?: unknown } }
@@ -35,7 +35,7 @@ export function desktopSessionApp(page: string): string | undefined {
   if (page === "note") return "notes";
   if (page === "translate") return "compose";
   if (page === "media") return "audio";
-  if (["projects", "code", "vault", "inbox"].includes(page)) return page;
+  if (["projects", "code", "vault", "inbox", "photos"].includes(page)) return page;
 }
 export function readAppRoute(url = new URL(location.href)): AppRoute {
   const query = url.searchParams;

@@ -30,7 +30,12 @@ pub(crate) async fn reader(
 ) -> Result<(), ApiError> {
     if let Device::Desktop { id, ref app } = tx.session.device {
         let app = app.clone();
-        if action != "cancel" || !matches!(app.as_str(), "projects" | "code" | "audio" | "inbox") {
+        if action != "cancel"
+            || !matches!(
+                app.as_str(),
+                "projects" | "code" | "audio" | "inbox" | "photos"
+            )
+        {
             return Err(denied());
         }
         crate::task_access::app_reader(tx, id, &app, origin).await

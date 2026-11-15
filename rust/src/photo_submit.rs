@@ -116,7 +116,9 @@ async fn replay(
     if hash != fingerprint(request) {
         return Err(CONFLICT);
     }
-    Ok(Some(row.try_get("id")?))
+    let id = row.try_get("id")?;
+    bind_desktop(tx, id, request.origin).await?;
+    Ok(Some(id))
 }
 
 pub(crate) fn limit(name: &str, default: i64) -> Result<i64, ApiError> {
@@ -171,7 +173,6 @@ pub(crate) async fn task_source(
     kind: &str,
     id: Uuid,
     recipe: Option<&Value>,
-    origin: &str,
 ) -> Result<Owner, ApiError> {
     let job = match kind {
         "photo_process" => PhotoJob::Preview,
@@ -187,7 +188,7 @@ pub(crate) async fn task_source(
             .await
             .map_err(|e| task_read::policy(e, task_read::DENIED))?;
     }
-    let row = source(tx, id, origin).await?;
+    let row = source(tx, id).await?;
     if job != PhotoJob::Preview && row.try_get::<&str, _>("mime")?.starts_with("video/") {
         return Err(ApiError(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -273,6 +274,7 @@ async fn submit(tx: &mut RequestTransaction, request: Submission<'_>) -> Result<
     if created.is_none() {
         return replay(tx, &request).await?.ok_or(CONFLICT);
     }
+    bind_desktop(tx, id, origin).await?;
     // Browser/Mobile tasks stay unbound; the same result-reader fences are checked before commit.
     task_read::result_area(tx, id, origin, "tasks").await?;
     sqlx::query("INSERT INTO outbox(task_id) VALUES($1)")
@@ -281,6 +283,28 @@ async fn submit(tx: &mut RequestTransaction, request: Submission<'_>) -> Result<
         .await?;
     drive_edit::event(tx, owner, "task.created", json!({"id":id})).await?;
     Ok(id)
+}
+
+async fn bind_desktop(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+    origin: &str,
+) -> Result<(), ApiError> {
+    if let Device::Desktop { id, app } = &tx.session.device {
+        if app != "photos" {
+            return Err(Error::Scope.into());
+        }
+        let (device, csrf) = (*id, tx.session.csrf.clone());
+        sqlx::query("SELECT lumen_bind_desktop_task($1,$2,$3,$4)")
+            .bind(task)
+            .bind(device)
+            .bind(csrf)
+            .bind(origin)
+            .execute(tx.connection())
+            .await
+            .map_err(|e| task_read::policy(e, task_read::DENIED))?;
+    }
+    Ok(())
 }
 
 /// Mobile producers keep their reviewed admission: live `photos` and `tasks` grants, checked
@@ -295,6 +319,18 @@ pub(crate) async fn mobile_grants(
     origin: &str,
     areas: &[&str],
 ) -> Result<(), ApiError> {
+    if let Device::Desktop { id, app } = &tx.session.device {
+        let (id, app) = (*id, app.clone());
+        if app != "photos"
+            || tx
+                .project_resource_grants()
+                .await?
+                .is_none_or(|caps| !areas.iter().all(|area| caps.iter().any(|cap| cap == area)))
+        {
+            return Err(Error::Scope.into());
+        }
+        return crate::task_access::app_reader(tx, id, &app, origin).await;
+    }
     let Device::Mobile(device) = tx.session.device else {
         return Ok(());
     };
@@ -309,12 +345,8 @@ pub(crate) async fn mobile_grants(
     task_read::check_reader_area(tx, origin, "tasks").await
 }
 
-async fn source(
-    tx: &mut RequestTransaction,
-    id: Uuid,
-    origin: &str,
-) -> Result<sqlx::postgres::PgRow, ApiError> {
-    photo_catalog::original(tx, id, origin).await?;
+async fn source(tx: &mut RequestTransaction, id: Uuid) -> Result<sqlx::postgres::PgRow, ApiError> {
+    photo_catalog::original(tx, id).await?;
     let row=sqlx::query("SELECT (data_owner).user_id AS owner,(data_owner).project_id AS project,lumen_data_role(data_owner) IN ('manager','editor') AS can_write FROM files WHERE id=$1").bind(id).fetch_one(tx.connection()).await?;
     if !row.try_get::<bool, _>("can_write")? {
         return Err(WRITE);
@@ -431,7 +463,7 @@ pub(crate) async fn create(
     if !prepare {
         task_read::check_reader_area(&mut tx, db.origin(), "tasks").await?;
     }
-    let row = source(&mut tx, id, db.origin()).await?;
+    let row = source(&mut tx, id).await?;
     let owner = Owner::row(&row)?;
     if job != PhotoJob::Preview && row.try_get::<&str, _>("mime")?.starts_with("video/") {
         return Err(ApiError(
@@ -693,7 +725,7 @@ pub(crate) async fn compare(
             .fetch_all(tx.connection())
             .await?;
         for photo in chosen {
-            let row = source(&mut tx, photo, db.origin()).await?;
+            let row = source(&mut tx, photo).await?;
             let owner = Owner::row(&row)?;
             let name: &str = row.try_get("name")?;
             let key = format!("{prefix}{photo}");
@@ -735,7 +767,7 @@ pub(crate) async fn background(
     analysis: bool,
 ) -> Result<bool, ApiError> {
     let mut tx = db.begin_photo_background(id, actor).await?;
-    let row = source(&mut tx, id, db.origin()).await?;
+    let row = source(&mut tx, id).await?;
     if !row.try_get::<&str, _>("mime")?.starts_with("image/") {
         return Ok(false);
     }

@@ -111,7 +111,10 @@ pub(crate) async fn authorize(
 ) -> Result<(), ApiError> {
     match &request.session.device {
         Device::Browser => {}
-        Device::Mobile(_) => {
+        Device::Mobile(_) | Device::Desktop { .. }
+            if matches!(&request.session.device, Device::Mobile(_))
+                || matches!(&request.session.device, Device::Desktop { app, .. } if app == "photos") =>
+        {
             let row = sqlx::query("SELECT purpose,lumen_photo_contains(data_owner,folder_id) AS photo FROM files WHERE id=$1")
                 .bind(identity).fetch_optional(request.connection()).await?.ok_or(MISSING)?;
             let purpose: &str = row.try_get("purpose")?;
@@ -201,18 +204,27 @@ pub(crate) async fn same_binding(
     Ok(())
 }
 
+pub(crate) async fn file_row(
+    request: &mut RequestTransaction,
+    identity: Uuid,
+    expected: Option<Uuid>,
+) -> Result<Value, ApiError> {
+    let row: Value = sqlx::query_scalar::<_,SqlJson<Value>>("SELECT to_jsonb(f)||jsonb_build_object('can_write',coalesce(lumen_data_role(data_owner) IN ('manager','editor'),false) OR family IN(SELECT family FROM lumen_drive_shared_families(true))) FROM files f WHERE id=$1 AND (purpose!='photo_locked' OR EXISTS(SELECT 1 FROM photo_locked_assets WHERE id=$1))")
+        .bind(identity).fetch_optional(request.connection()).await?.ok_or(MISSING)?.0;
+    same_binding(request, identity, expected).await?;
+    if expected.is_none() && row["purpose"] == "task_result" {
+        return Err(AMBIGUOUS);
+    }
+    Ok(row)
+}
+
 pub(crate) async fn file(
     request: &mut RequestTransaction,
     identity: Uuid,
     expected: Option<Uuid>,
     origin: &str,
 ) -> Result<(Value, bool), ApiError> {
-    let mut row: Value = sqlx::query_scalar::<_,SqlJson<Value>>("SELECT to_jsonb(f)||jsonb_build_object('can_write',coalesce(lumen_data_role(data_owner) IN ('manager','editor'),false) OR family IN(SELECT family FROM lumen_drive_shared_families(true))) FROM files f WHERE id=$1 AND (purpose!='photo_locked' OR EXISTS(SELECT 1 FROM photo_locked_assets WHERE id=$1))")
-        .bind(identity).fetch_optional(request.connection()).await?.ok_or(MISSING)?.0;
-    same_binding(request, identity, expected).await?;
-    if expected.is_none() && row["purpose"] == "task_result" {
-        return Err(AMBIGUOUS);
-    }
+    let mut row = file_row(request, identity, expected).await?;
     let mut bound = false;
     if let Some(task) = expected {
         sqlx::query("SAVEPOINT file_reader")
