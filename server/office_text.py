@@ -198,15 +198,3 @@ def iter_text(stream, suffix):
                     )
                     if value.strip():
                         yield f"{name} · {'Table row' if row else 'Paragraph'} {index}: {value}\n"
-
-
-def extract(stream, suffix, limit):
-    output = []
-    used = 0
-    for value in iter_text(stream, suffix):
-        if used + len(value) > limit:
-            output.append(value[: max(0, limit - used)])
-            return "".join(output).rstrip("\n"), True
-        output.append(value)
-        used += len(value)
-    return "".join(output).rstrip("\n"), False
