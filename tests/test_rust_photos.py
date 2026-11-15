@@ -239,7 +239,9 @@ def test_photo_library_settings_reads_follow_membership_and_revisions(rust_serve
         return actual
 
     assert rust_server.get(path).status_code == 401
-    assert compare(owner).json()["can_create"]
+    initial = compare(owner).json()
+    assert initial["can_create"]
+    assert {"image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"} <= set(initial["supported_mimes"])
     upload(owner, private_owner(user))
     assert not compare(owner).json()["can_create"]
     shared = shared_library(owner, other)

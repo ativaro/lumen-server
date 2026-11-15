@@ -24,7 +24,6 @@ type SearchHit = {id:string;matches:{snippet:string;open_url:string;location:Rec
 type Preparation = {enabled:boolean;states:{state:string;count:number;bytes:number}[];account_budget:number};
 type Activity = { kind: string; created: string };
 const imageFile = (f: FileRow) => /^image\/(png|jpeg|webp|gif)$/.test(f.mime);
-const photoFile = (f: FileRow) => !f.trashed && ["image/jpeg", "image/png"].includes(f.mime);
 const textFile = (f: FileRow) => ["text/plain", "text/markdown", "application/json", "text/csv"].includes(f.mime) && f.size <= 60000;
 const bytes = (n: number) => n < 1024 ? n + " B" : n < 1024 ** 2 ? (n / 1024).toFixed(1) + " KB" : n < 1024 ** 3 ? (n / 1024 ** 2).toFixed(1) + " MB" : (n / 1024 ** 3).toFixed(1) + " GB";
 const date = (s: string) => new Date(s).toLocaleDateString(locale(), { day: "2-digit", month: "short" });
@@ -78,6 +77,8 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
 }) {
   const [account, setAccount] = useState<Profile | null>(null);
   const [photoLibraries, setPhotoLibraries] = useState<PhotoLibrary[]>([]);
+  const [photoMimes, setPhotoMimes] = useState<string[]>([]);
+  const photoFile = (f: FileRow) => !f.trashed && photoMimes.includes(f.mime);
   const photoInLibrary = (f: FileRow) => photoFile(f) && !f.trashed && inPhotoLibrary(f.folder_id, folders, photoLibraries.find(library => inPhotoLibrary(f.folder_id, folders, library)) ?? null);
   const [files, setFiles] = useState<FileRow[]>([]), [trash, setTrash] = useState<FileRow[]>([]);
   const [linkedFiles,setLinkedFiles]=useState<FileRow[]>([]);
@@ -178,7 +179,7 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
       profileRequest,
       api<Inventory>("/drive/browse?"+params,undefined,undefined,signal),
       api<{used: number; limit: number; files: number; application: number}>("/files-storage", undefined, undefined, signal),
-      profileRequest.then(profile => !profile.user.capabilities || profile.user.capabilities.includes("photos") ? api<{libraries: PhotoLibrary[]}>("/photos/settings", undefined, undefined, signal) : {libraries: []}),
+      profileRequest.then(profile => !profile.user.capabilities || profile.user.capabilities.includes("photos") ? api<{libraries: PhotoLibrary[]; supported_mimes: string[]}>("/photos/settings", undefined, undefined, signal) : {libraries: [], supported_mimes: []}),
     ] as const;
     const [profile, page, stored, library] = await Promise.all(requests).finally(() => Promise.allSettled(requests));
     const focus=selectedRef.current;
@@ -189,7 +190,7 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
     }
     if (signal?.aborted || sequence!==loadSequence.current) return;
     setTrashCount(page.trash_count);
-    setPhotoLibraries(library.libraries); setAccount(profile);
+    setPhotoLibraries(library.libraries); setPhotoMimes(library.supported_mimes); setAccount(profile);
     setFiles(page.items.filter(f=>!f.trashed)); setTrash(page.items.filter(f=>f.trashed)); setFolders(page.folders);
     setNextOffset(page.next_offset);setHits(page.matches);setUsage(stored);setLoaded(true);
     setSelected(old=>old?.id===focus?.id?focused:old);

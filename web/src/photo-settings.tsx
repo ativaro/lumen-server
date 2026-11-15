@@ -4,7 +4,7 @@ import { tr } from "./i18n";
 import "./photo-settings.css";
 
 export type PhotoLibrary = { id: string | null; can_manage: boolean; enabled: boolean; auto_analysis: boolean; folder_id: string | null; revision: number; available: boolean };
-export type PhotoLibraries = { libraries: PhotoLibrary[]; can_create: boolean; enabled: boolean; available: boolean };
+export type PhotoLibraries = { libraries: PhotoLibrary[]; supported_mimes: string[]; can_create: boolean; enabled: boolean; available: boolean };
 export type PhotoFolder = { id: string; name: string; parent_id: string | null; trashed?: boolean; can_write?: boolean };
 export function inPhotoLibrary(folder: string | null, folders: PhotoFolder[], library: PhotoLibrary | null): boolean {
   if (!library?.enabled || !library.available) return false;

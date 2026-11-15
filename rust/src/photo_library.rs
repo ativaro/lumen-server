@@ -65,7 +65,7 @@ pub(crate) async fn settings(
         "available":values.iter().any(|v|v["enabled"]==true && v["available"]==true),
         "folder_id":null,"revision":0,"can_create":can_create,
         "unavailable_count":values.iter().filter(|v|v["enabled"]==true && v["available"]==false).count(),
-        "libraries":values}),
+        "libraries":values,"supported_mimes":crate::photo_catalog::mimes()}),
     ))
 }
 
