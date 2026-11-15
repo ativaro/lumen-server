@@ -1,5 +1,5 @@
 """Live receipt-bound document tools and real current/copy source authority."""
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import HTTPException
@@ -7,11 +7,21 @@ from psycopg.types.json import Jsonb
 from test_auth import account
 from test_reader_office import documents
 from document_fixtures import pdf
-from rust_tool_fixture import running, invoke, receipt
+from rust_tool_fixture import running, receipt
+from rust_tool_fixture import drive_tools as drive_tools
 from rust_tool_fixture import document_barrier as document_barrier
 from database import connection
 from file_fixtures import immutable_file
 import native_tool as rust_tools
+
+pytestmark = pytest.mark.usefixtures('drive_tools')
+
+
+def invoke(task, name, arguments):
+    """Use the shipped isolated mode with a persisted receipt, without a debug dispatcher."""
+    # The dispatcher canonicalizes UUID arguments before building the child's attachment.
+    arguments = {**arguments, 'id': str(UUID(arguments['id']))}
+    return rust_tools.execute(task, name, arguments, receipt(task, name, arguments))
 
 
 @pytest.mark.parametrize('format', ['docx','xlsx','pptx','odt','ods','odp','pdf','txt'])

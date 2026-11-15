@@ -239,16 +239,15 @@ def isolated_database(monkeypatch):
 
 @pytest.fixture
 def vault_storage(monkeypatch, tmp_path):
-    """Explicit disposable destination for legacy transport contracts; policy tested separately."""
+    """A disposable destination on the runner's separate source-object filesystem."""
     import json
+    import tempfile
+    import shutil
     from uuid import uuid4
     from database import migrate, connection
     from service_keys import cipher
-    import object_store as storage
-
     migrate()
-    root = tmp_path / "vault-storage"
-    root.mkdir()
+    root = Path(tempfile.mkdtemp(prefix="vault-fixture-", dir=os.environ.get("LUMEN_TEST_SOURCE_OBJECTS")))
     (root / ".lumen-storage").write_text("fixture")
     monkeypatch.setenv(
         "LUMEN_STORAGE_ROOTS", json.dumps({"vault-fixture": {"path": str(root), "marker": "fixture"}})
@@ -264,11 +263,12 @@ def vault_storage(monkeypatch, tmp_path):
             "INSERT INTO storage_classes VALUES('vault',%s) ON CONFLICT(name) DO UPDATE SET target_id=excluded.target_id",
             (identity,),
         )
-    # Contract tests use a tiny temporary folder, not a physical extra disk.
-    monkeypatch.setattr(storage, "dedicated", lambda row: row)
-    yield identity
-    with connection() as db:
-        if old:
-            db.execute("UPDATE storage_classes SET target_id=%s WHERE name='vault'", (old["target_id"],))
-        else:
-            db.execute("DELETE FROM storage_classes WHERE name='vault'")
+    try:
+        yield identity
+    finally:
+        with connection() as db:
+            if old:
+                db.execute("UPDATE storage_classes SET target_id=%s WHERE name='vault'", (old["target_id"],))
+            else:
+                db.execute("DELETE FROM storage_classes WHERE name='vault'")
+        shutil.rmtree(root)
