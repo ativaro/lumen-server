@@ -13,3 +13,7 @@
 .server-updates button { display: inline-flex; align-items: center; gap: 8px; }
 .server-updates select { width: min(100%, 430px); }
 .server-updates code { overflow-wrap: anywhere; }
+/* Panorama section spacing between the policy fields, their note and the save action. */
+.settings-layout .server-updates .form-panel { display: grid; gap: 16px; align-content: start; }
+.server-updates .form-panel > h2, .server-updates .form-panel > p { margin: 0; }
+.server-updates .form-panel > button { justify-self: start; }
