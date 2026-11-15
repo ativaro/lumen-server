@@ -800,7 +800,7 @@ function App() {
           <details className="account-menu">
             <summary aria-label={tr("Konto")}>
               <span className="avatar">
-                {profile.user.name.slice(0, 2).toUpperCase()}
+                {Array.from(new Intl.Segmenter(undefined,{granularity:"grapheme"}).segment(profile.user.name.trim()),part=>part.segment).slice(0,2).join("").toLocaleUpperCase()||"?"}
               </span>
             </summary>
             <div className="account-popover">

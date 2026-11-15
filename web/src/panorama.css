@@ -6,7 +6,7 @@
 .panorama .server-nav .brand > span:last-child { color: inherit; font-size: 18px; letter-spacing: .2px; }
 .panorama .nav-tools { order: 2; margin-left: auto; flex-shrink: 0; gap: 8px; }
 .panorama .main { display: grid; flex: 1; grid-template-columns: 190px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; min-height: 0; margin: 0; width: 100%; }
-.panorama .content { width: 100%; max-width: 1700px; min-width: 0; padding: 26px 28px; margin: 0 auto; }
+.panorama .content { width: 100%; max-width: 1700px; min-width: 0; padding: 24px; margin: 0 auto; background:var(--surface); }
 /* Collection apps use the browser window; reading and dialog widths stay local. */
 .panorama:not(.embedded-app):is([data-page=files], [data-page=photos], [data-page=vault], [data-page=code], [data-page=backups], [data-page=projects], [data-page=inbox], [data-page=media]) .content { max-width: none; }
 @media (min-width: 1101px) {
@@ -28,7 +28,7 @@
 .panorama-rail-footer { margin-top: auto; padding-top: 12px; border-top: 1px solid var(--line); }
 .panorama-rail-footer button { font-size: 12px; color: var(--muted); }
 .panorama .page-title { margin: 0 0 24px; gap: 16px; }
-.panorama .page-title h1 { font-size: 28px; line-height: 1.25; letter-spacing: -.7px; margin-top: 8px; }
+.panorama .page-title h1 { font-size: 26px; font-weight:500; line-height: 1.3; letter-spacing: -.55px; margin-top: 4px; }
 .panorama .eyebrow { color: var(--muted); font-size: 11px; letter-spacing: 1.3px; }
 .panorama h2 { font-size: 20px; }
 .panorama h3 { font-size: 15px; }
@@ -109,7 +109,6 @@
   .panorama .panorama-rail { display: none; border-right: 0; border-bottom: 1px solid var(--line); max-height: 50dvh; overflow: auto; }
   .panorama .content { padding: 18px 14px; }
   .panorama.conversations-active .content { flex: 1; min-height: 0; }
-  .panorama .page-title h1 { font-size: 25px; }
   .panorama .page-title { flex-wrap: wrap; }
   .panorama .knowledge-layout, .panorama[data-page=media] .inbox-layout { grid-template-columns: minmax(0, 1fr); }
   .panorama .knowledge-navigation { grid-column: 1; }
@@ -128,7 +127,7 @@
 
 /* One shared header keeps primary navigation beside the brand and account tools. */
 .panorama { font-size: 14px; line-height: 1.55; }
-/* Tastenleiste: theme-aware keys and a native light-dismiss app picker. */
+/* Shared navigation surfaces and a native light-dismiss app picker. */
 .panorama .header-navigation { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; order: 1; }
 .panorama .header-navigation > .panorama-apps { display: flex; gap: 7px; flex: 1; width: 0; min-width: 0; padding: 0; }
 .panorama .header-navigation .panorama-apps button { width: var(--app-button-width, max-content); height: 44px; justify-content: center; }
@@ -137,20 +136,16 @@
 .panorama .app-navigation-popover nav button {
   flex-shrink: 0; gap: 8px; min-height: 44px; padding: 9px 13px; font: inherit; font-size: 14px;
   white-space: nowrap; color: var(--text); border: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
-  border-radius: var(--radius); background: var(--key-face);
-  box-shadow: inset 0 1px 0 var(--key-highlight), 0 var(--key-depth) 0 var(--key-shadow), 0 calc(var(--key-depth) * 2) 5px color-mix(in srgb, var(--key-shadow) 55%, transparent);
-  transition: transform 100ms ease, box-shadow 100ms ease; position: relative;
+  border-radius: calc(var(--radius) * .7); background: transparent;
+  box-shadow:none; position:relative; transition:none;
 }
 .panorama .server-nav :is(.panorama-apps button, .panorama-menu, .nav-tools > button, .account-menu summary):hover,
-.panorama .app-navigation-popover nav button:hover { background: color-mix(in srgb, var(--key-face) 93%, var(--text)); }
+.panorama .app-navigation-popover nav button:hover { background:var(--soft); }
 .panorama .server-nav :is(.panorama-apps button, .panorama-menu, .nav-tools > button, .account-menu summary):is(:active, [aria-current], [aria-expanded=true]),
 .panorama .server-nav .account-menu[open] summary,
 .panorama .app-navigation-popover nav button:is(:active, [aria-current]) {
-  transform: translateY(var(--key-depth)); background: var(--key-inset);
-  box-shadow: inset 0 2px 4px var(--key-shadow), inset 0 -1px 0 var(--key-highlight);
-  border-color: color-mix(in srgb, var(--line) 70%, var(--accent));
+  background:var(--soft); border-color:var(--line);
 }
-.panorama .header-navigation .panorama-apps button[aria-current]::after { content: ""; position: absolute; bottom: 4px; left: calc(50% - 8px); width: 16px; height: 2px; background: var(--accent); border-radius: 2px; }
 .panorama .header-navigation .panorama-apps .lumen-app-icon { width: 23px; height: 23px; }
 .panorama .server-nav .panorama-menu { display: inline-flex; width: 44px; padding: 9px; }
 .panorama .server-nav .nav-tools > button { min-height: 44px; height: 44px; width: 44px; padding: 9px; border-radius: var(--radius); }
@@ -158,7 +153,7 @@
 .panorama .server-nav .account-menu summary { min-height: 44px; height: 44px; width: 44px; padding: 0; border-radius: 50%; }
 .panorama .server-nav .account-menu .avatar { background: transparent; border: 0; width: 100%; height: 100%; }
 .panorama .server-nav .language-switch { font-size: 12px; min-height: 44px; padding: 8px 3px; border: 0; background: transparent; }
-.panorama .app-navigation-popover { position: fixed; inset: 76px 20px auto auto; margin: 0; width: min(370px, calc(100vw - 32px)); max-height: calc(100dvh - 100px); overflow: auto; padding: 18px; color: var(--text); background: var(--window); border: 1px solid var(--line); border-radius: calc(var(--radius) + 3px); box-shadow: 0 14px 38px var(--key-shadow); }
+.panorama .app-navigation-popover { position: fixed; inset: 76px 20px auto auto; margin: 0; width: min(370px, calc(100vw - 32px)); max-height: calc(100dvh - 100px); overflow: auto; padding: 18px; color: var(--text); background: var(--window); border: 1px solid var(--line); border-radius: var(--radius); box-shadow:none; }
 .panorama .app-navigation-popover::backdrop { background: transparent; }
 .panorama .app-navigation-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
 .panorama .app-navigation-heading button { width: 36px; height: 36px; border-radius: var(--radius); }
@@ -168,12 +163,10 @@
 .panorama .app-navigation-context { margin-top: 20px; padding-top: 12px; border-top: 1px solid var(--line); }
 .panorama .app-navigation-context h3 { font-size: 13px; }
 .panorama .app-navigation-context button { width: 100%; justify-content: flex-start; text-align: left; white-space: normal; }
-@media(prefers-reduced-motion:reduce) { .panorama .server-nav button, .panorama .server-nav summary, .panorama .app-navigation-popover button { transition: none; } }
 .panorama .main { grid-template-columns: minmax(0, 1fr); }
 .panorama.with-context .main { grid-template-columns: 220px minmax(0, 1fr); }
 .panorama .panorama-rail { display: none; }
 .panorama.with-context .panorama-rail { display: flex; }
-.panorama .page-title h1 { font-size: 26px; }
 .panorama .page-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
 .panorama .panorama-local { display: flex; gap: 8px; margin-bottom: 16px; }
 .panorama .panorama-local button { min-height: 36px; padding: 8px 12px; border-radius: calc(var(--radius) * .7); }

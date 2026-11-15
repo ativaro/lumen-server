@@ -2797,7 +2797,7 @@ input[type="range"] { accent-color:var(--accent); }
 .voice-transcript .user-message { padding:10px 12px; margin:0 0 12px; }
 .voice-transcript .answer { padding:0; font-size:14px; }
 .voice-orb { display:block; width:38px; height:38px; margin:12px auto; border-radius:50%; background:radial-gradient(circle at 35% 30%, #d8fffc, #7ddbd2 50%, #265d6c); box-shadow:0 0 22px #8ce8df50; animation:voice-pulse 1.3s ease-in-out infinite alternate; }
-@keyframes voice-pulse { to { transform:scale(1.12); box-shadow:0 0 32px #8ce8df90; } }
+@keyframes voice-pulse { to { transform:scale(1.12); } }
 @media (prefers-reduced-motion:reduce) { .voice-orb { animation:none; } }
 
 .device-snapshot{margin-top:1.5rem;padding-top:1.5rem;border-top:1px solid var(--line)}

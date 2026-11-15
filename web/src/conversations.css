@@ -10,10 +10,10 @@
 .conversations-active .content { display: flex; flex-direction: column; min-height: 0; padding: 16px 24px; overflow: hidden; }
 .panorama.conversations-active .content { background: var(--surface); }
 .conversations-active .page-title { flex-shrink: 0; margin: 0 0 16px; }
-.panorama.conversations-active .page-title h1, .conversations-active .page-title h1 { margin: 0; font-size: 21px; letter-spacing: -.4px; }
+.panorama.conversations-active .page-title h1, .conversations-active .page-title h1 { margin: 0; font-size: 26px; font-weight:500; letter-spacing: -.55px; }
 .conversations-active .page-title .eyebrow:empty { display: none; }
 .conversations-active .page-title > div:first-child { min-width: 0; }
-.conversations-active .page-title h1 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conversations-active .page-title h1 { overflow-wrap:anywhere; }
 .conversations-active .statusbar { padding: 8px 24px; }
 .conversations-active .notice { flex-shrink: 0; max-height: 20%; overflow: auto; }
 .conversation-layout {
@@ -39,10 +39,10 @@
 .conversation-transcript > div { max-width: 800px; margin-inline: auto; }
 .conversation-message-row { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin: 0 0 24px; }
 .conversation-message-row--user { align-items: flex-end; }
-.conversation-main .conversation-message { width: fit-content; max-width: 92%; margin: 0; padding: 14px 16px; border-radius: 18px 18px 18px 5px; background: var(--soft, var(--surface)); color: var(--text); font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
-.conversation-main .conversation-message.conversation-message--user { max-width: 82%; border-radius: 18px 18px 5px 18px; background: color-mix(in srgb, var(--accent) 12%, var(--soft, var(--surface))); white-space: pre-wrap; }
+.conversation-main .conversation-message { width:100%; max-width:100%; margin:0; padding:0; background:transparent; color:var(--text); font-size:14px; line-height:1.6; overflow-wrap:anywhere; }
+.conversation-main .conversation-message.conversation-message--user { width:fit-content; max-width:82%; padding:14px 16px; border:1px solid var(--line); border-radius:var(--radius); background:var(--window); white-space:pre-wrap; }
 .conversation-message .answer { margin: 0; font-size: inherit; line-height: inherit; }
-/* Text sizes the bubble; the transcript supplies responsive table width. */
+/* The transcript supplies responsive table width. */
 .conversation-message .answer-cards { container-type: normal; }
 .conversation-message .answer > :first-child, .conversation-message > p { margin-top: 0; }
 .conversation-message .answer > :last-child, .conversation-message > p:last-child { margin-bottom: 0; }
@@ -69,11 +69,11 @@
 .conversation-more > div > button, .conversation-more > div > a { justify-content: flex-start; padding: 10px; font-size: 12px; text-align: left; white-space: normal; }
 .conversation-composer { flex-shrink: 0; padding: 12px 0 0; width: 100%; max-width: 800px; align-self: center; }
 .conversation-composer .composer { margin: 0; }
-.conversation-composer form.composer { gap: 8px; padding: 8px 8px 8px 14px; border-radius: 22px; align-items: flex-end; }
+.conversation-composer form.composer { gap: 8px; padding:12px; border-radius:var(--radius); align-items:flex-end; }
 .conversation-composer .composer > .lumen-halo { margin: 8px 4px 8px 0; flex-shrink: 0; }
 .conversation-composer .composer textarea { min-width: 0; min-height: 40px; max-height: 160px; resize: none; font-size: 14px; line-height: 1.5; }
-.conversation-composer form.composer .send { width: 40px; height: 40px; min-width: 40px; border-radius: 50%; }
-.conversation-composer .composer-send-label { display: none; }
+.conversation-composer form.composer .send { width:auto; min-height:40px; padding:8px 12px; border-radius:calc(var(--radius) * .7); }
+.conversation-composer .composer-send-label { display:inline; }
 .conversation-composer .persona-picker { margin: 8px 0 0; }
 .conversation-composer .persona-picker label { margin: 0; gap: 8px; justify-content: flex-start; flex-direction: row; font-size: 11px; }
 .conversation-main > .muted { padding: 12px; }
