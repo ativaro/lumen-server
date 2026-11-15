@@ -68,7 +68,8 @@ def container(image, token):
     name = "lumen-runtime-test-" + uuid4().hex[:12]
     subprocess.run(["docker", "run", "-d", "--rm", "--name", name, "--network", "host", "--read-only",
                     "--tmpfs", "/tmp:rw,exec,mode=1777,size=512m",
-                    "--tmpfs", "/code-projects:rw,exec,uid=10001,gid=10001,mode=0700,size=1g",
+                    # Module-scoped API tests retain multiple private engine profiles until teardown.
+                    "--tmpfs", "/code-projects:rw,exec,uid=10001,gid=10001,mode=0700,size=2g",
                     "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                     "-e", "LUMEN_CODE_RUNTIME_TOKEN=" + token, "-e", f"LUMEN_CODE_RUNTIME_PORT={port}", image],
                    check=True, capture_output=True)
