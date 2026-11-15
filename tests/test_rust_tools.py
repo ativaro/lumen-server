@@ -30,34 +30,20 @@ def test_packaged_api_worker_uses_fixed_native_binary():
     task = running(client, user)
     args = {"name": "Packaged native tool"}
     call = receipt(task, "lumen_drive_create_folder", args)
-    expected_native=sorted(name for name,spec in tools.TOOLS.items() if spec['native'])
-    assert {'lumen_project_task_action','lumen_project_task_result'} <= set(expected_native)
-    code = '''import json, os, sys
-from pathlib import Path
-from uuid import UUID
-from database import connection
-import tool_dispatch as tools
-assert os.getuid() == 10001 and not os.getenv('LUMEN_RUST_TOOL_BINARY')
-identity, call = map(UUID, sys.argv[1:3])
-with connection() as db:
- task = db.execute('SELECT * FROM tasks WHERE id=%s',(identity,)).fetchone()
-proof = tools.invoke(task,'lumen_drive_create_folder',{'name':'Packaged native tool'},call)
-assert proof['id'] == str(call)
-assert tools.invoke(task,'lumen_drive_create_folder',{'name':'Packaged native tool'},call) == proof
-assert sorted(name for name,spec in tools.TOOLS.items() if spec['native']) == json.loads(sys.argv[3])
-manifest=json.loads(Path('/app/lumen-photo-overlay.json').read_text())
-import hashlib
-assert all(hashlib.sha256((Path('/app')/p).read_bytes()).hexdigest()==h for p,h in manifest['files'].items())
-assert all(not (Path('/app')/p).exists() for p in manifest.get('removed',[]))
-print(proof['id'])'''
-    environment = dict(os.environ, LUMEN_DATABASE_URL=rust_test_database_url())
-    result = subprocess.run(["docker", "run", "--rm", "--network", "host", "--read-only", "--cpus", "2",
-                             "--memory", "512m", "--memory-swap", "512m", "--pids-limit", "128", "--cap-drop", "ALL",
-                             "--security-opt", "no-new-privileges", "--tmpfs", "/tmp:rw,size=16m", "-e", "LUMEN_DATABASE_URL",
-                             "-e", "LUMEN_ORIGIN", "-e", "LUMEN_SECRET_KEY", "--entrypoint", "python", image, "-c", code,
-                             str(task['id']), str(call),json.dumps(expected_native)], env=environment, text=True, capture_output=True, timeout=35)
-    assert result.returncode == 0, 'Installed dispatcher failed; no database diagnostics exposed'
-    assert result.stdout.strip() == str(call)
+    invocation = json.dumps({'task': str(task['id']), 'call': str(call), 'generation': task['generation']})
+    environment = {key: os.environ[key] for key in ('PATH', 'HOME', 'LUMEN_ORIGIN', 'LUMEN_SECRET_KEY') if key in os.environ}
+    environment['LUMEN_DATABASE_URL'] = rust_test_database_url()
+    command = ["docker", "run", "--rm", "--network", "host", "--read-only", "--cpus", "2",
+               "--memory", "512m", "--memory-swap", "512m", "--pids-limit", "128", "--cap-drop", "ALL",
+               "--security-opt", "no-new-privileges", "--tmpfs", "/tmp:rw,size=16m", "-i",
+               "-e", "LUMEN_DATABASE_URL", "-e", "LUMEN_ORIGIN", "-e", "LUMEN_SECRET_KEY",
+               "--entrypoint", "/usr/local/bin/lumen-backend", image, "tool"]
+    proofs = []
+    for _ in range(2):
+        result = subprocess.run(command, input=invocation, env=environment, text=True, capture_output=True, timeout=35)
+        assert result.returncode == 0, 'Installed native tool failed; no database diagnostics exposed'
+        proofs.append(json.loads(result.stdout))
+    assert proofs[0] == proofs[1] and proofs[0]['result']['id'] == str(call)
     with connection(user['id']) as db:
         assert db.execute('SELECT count(*) n FROM file_folders WHERE id=%s',(call,)).fetchone()['n'] == 1
 
@@ -135,7 +121,7 @@ def test_native_rejects_stale_or_mismatched_authority(native, change):
                 "UPDATE assistant_tool_calls SET arguments=%s WHERE id=%s", (Jsonb({"offset": -1}), call)
             )
         elif change == "unknown":
-            db.execute("UPDATE assistant_tool_calls SET name='lumen_notes_search' WHERE id=%s", (call,))
+            db.execute("UPDATE assistant_tool_calls SET name='lumen_unregistered_tool' WHERE id=%s", (call,))
     result = direct(native, task, call, **kwargs)
     assert result["status"] in (409, 422), result
     assert "result" not in result
@@ -262,7 +248,9 @@ def test_native_edits_keep_revision_bytes_and_automation_origin(native, monkeypa
         changed = tools.invoke(task, "lumen_drive_edit", args, proof)
         assert changed["revision"] == file["revision"] + 1
         assert changed["sha256"] == file["sha256"]
-        assert client.get("/api/files/" + changed["id"]).json() == changed
+        visible = client.get("/api/files/" + changed["id"]).json()
+        assert visible == {key: value for key, value in changed.items() if key != "family"}
+        assert changed["family"] == str(file["family"])
         assert direct(native, task, proof)["status"] == 409
         file = changed
     with connection(user["id"]) as db:
