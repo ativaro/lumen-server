@@ -38,6 +38,8 @@ struct Job {
     base: u64,
     metadata: u64,
     pumping: Arc<AtomicBool>,
+    /// Start order: listings are chronological, as the Python runner's were.
+    order: u64,
 }
 
 impl Job {
@@ -73,6 +75,8 @@ fn discard(path: &Path) {
 
 struct State {
     items: BTreeMap<String, Job>,
+    /// The next job's start order.
+    next: u64,
     policy: Value,
     /// A workload-wide byte budget for process output, on the project data volume.
     budget: u64,
@@ -183,12 +187,16 @@ impl Jobs {
             .create(logs)?;
         let mut state = State {
             items: BTreeMap::new(),
+            next: 0,
             policy,
             budget,
             used: 0,
             metadata: 0,
         };
-        for entry in std::fs::read_dir(logs)?.flatten() {
+        // Restored jobs keep their start order by the age of their records.
+        let mut entries: Vec<_> = std::fs::read_dir(logs)?.flatten().collect();
+        entries.sort_by_key(|entry| entry.metadata().and_then(|m| m.modified()).ok());
+        for entry in entries {
             let name = entry.file_name().to_string_lossy().into_owned();
             let Some(identity) = name.strip_suffix(".job.json") else {
                 continue;
@@ -224,6 +232,8 @@ impl Jobs {
                 evidence::save(&receipt, &interrupted)?;
             }
             let size = std::fs::metadata(&log)?.len();
+            let order = state.next;
+            state.next += 1;
             state.items.insert(
                 identity.to_owned(),
                 Job {
@@ -236,6 +246,7 @@ impl Jobs {
                     base: 0,
                     metadata: super::python(&saved).len() as u64 + 1024,
                     pumping: Arc::default(),
+                    order,
                 },
             );
         }
@@ -327,6 +338,8 @@ impl Jobs {
         };
         let pumping = Arc::new(AtomicBool::new(true));
         let output = child.stdout.take();
+        let order = state.next;
+        state.next += 1;
         state.items.insert(
             identity.clone(),
             Job {
@@ -339,6 +352,7 @@ impl Jobs {
                 base: 0,
                 metadata,
                 pumping: pumping.clone(),
+                order,
             },
         );
         drop(state);
@@ -408,7 +422,9 @@ impl Jobs {
 
     pub(crate) fn listing(&self) -> Value {
         let mut state = self.state();
-        json!({"items":state.items.iter_mut().map(|(identity, item)| json!({
+        let mut items: Vec<_> = state.items.iter_mut().collect();
+        items.sort_by_key(|(_, item)| item.order);
+        json!({"items":items.into_iter().map(|(identity, item)| json!({
             "id":identity,
             "command":item.title.as_ref().unwrap_or(&item.command),
             "title":item.title,
@@ -604,6 +620,44 @@ mod tests {
             (Some(125), "err\n18301\n")
         );
         assert!(!second.active());
+    }
+
+    #[test]
+    fn listings_stay_in_start_order_also_after_a_restart() {
+        let root = tempfile::tempdir().expect("root");
+        let first = jobs(root.path(), 1 << 20);
+        let work = root.path().join("working");
+        let started: Vec<String> = (0..6)
+            .map(|n| {
+                first
+                    .start(&format!("exit {n}"), &work, None)
+                    .expect("start")
+            })
+            .collect();
+        for identity in &started {
+            finished(&first, identity);
+        }
+        let ids = |listing: Value| -> Vec<String> {
+            listing["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| i["id"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(ids(first.listing()), started);
+        // A later process orders restored jobs by the age of their records.
+        let base = std::time::SystemTime::now() - std::time::Duration::from_secs(600);
+        for (n, identity) in started.iter().enumerate() {
+            let record = std::fs::File::options()
+                .write(true)
+                .open(first.logs.join(format!("{identity}.job.json")))
+                .expect("record");
+            record
+                .set_modified(base + std::time::Duration::from_secs(n as u64))
+                .expect("mtime");
+        }
+        assert_eq!(ids(jobs(root.path(), 1 << 20).listing()), started);
     }
 
     #[test]
