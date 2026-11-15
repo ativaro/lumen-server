@@ -1,0 +1,40 @@
+async page => {
+ const origin=new URL(page.url()).origin;
+ await page.goto('about:blank');await page.unrouteAll({behavior:'wait'});
+ await page.goto(origin+'/tests/api-deadline.html');await page.waitForFunction(()=>!!window.__api);
+ return page.evaluate(async()=>{
+  const assert=(value,message)=>{if(!value)throw Error(message);};
+  const timers=new Map();let serial=0;const calls=[];
+  window.setTimeout=(fn,delay)=>{timers.set(++serial,{fn,delay});return serial;};window.clearTimeout=id=>timers.delete(id);
+  window.fetch=(url,options)=>{
+   calls.push({url,method:options.method,signal:options.signal,headers:options.headers});
+   if(url.endsWith('/success'))return Promise.resolve(Response.json({ok:true}));
+   if(url.endsWith('/denied'))return Promise.resolve(Response.json({detail:'Denied'},{status:403}));
+   if(url.endsWith('/body'))return Promise.resolve({ok:true,status:200,json:()=>new Promise(()=>{})});
+   return new Promise(()=>{}); // Deliberately ignores abort; the public promise must still settle.
+  };
+  const expire=async expected=>{await Promise.resolve();await Promise.resolve();assert([...timers.values()].some(t=>t.delay===expected),'Missing finite deadline');for(const t of [...timers.values()])if(t.delay===expected)t.fn();};
+  for(const path of ['/hang','/body']){
+   const result=window.__api(path).then(()=>null,error=>error);
+   await expire(30000);const error=await result;
+   assert(error?.name==='TimeoutError','Unbounded '+path);assert(timers.size===0,'Deadline timer leaked');
+  }
+  const write=window.__api('/write',{idempotency_key:'same-key'}).then(()=>null,error=>error);
+  await expire(30000);assert((await write)?.name==='TimeoutError','Write stayed pending');
+  assert(calls.filter(c=>c.url.endsWith('/write')).length===1,'Timed-out write was replayed');
+  const controller=new AbortController(), cancelled=window.__api('/cancel',undefined,undefined,controller.signal).then(()=>null,error=>error);
+  await Promise.resolve();controller.abort();assert((await cancelled)?.name==='AbortError','Caller cancellation lost');
+  const already=new AbortController();already.abort();const before=calls.length;
+  await window.__api('/pre-aborted',undefined,undefined,already.signal).then(()=>{throw Error('Pre-abort succeeded');},()=>{});
+  await window.__api('/pre-aborted-write',{idempotency_key:'not-sent'},undefined,already.signal).then(()=>{throw Error('Pre-aborted write succeeded');},()=>{});
+  assert(calls.length===before,'Pre-aborted request reached fetch');
+  assert((await window.__api('/success')).ok===true&&timers.size===0,'Successful request failed or leaked its deadline');
+  await window.__api('/denied').then(()=>{throw Error('Authority error lost');},error=>assert(error.status===403,'403 was changed'));
+  const form=new FormData();form.append('file',new Blob(['x']),'synthetic.txt');
+  const transfer=window.__api('/upload',form).then(()=>null,error=>error);await expire(180000);
+  assert((await transfer)?.name==='TimeoutError','Transfer lacks finite timeout');
+  assert(calls.every(c=>c.headers['X-Lumen-CSRF']==='synthetic-csrf'),'CSRF binding changed');
+  assert(timers.size===0,'Request cleanup leaked timers');
+  return {passed:true,fetchDeadline:true,bodyDeadline:true,noMutationReplay:true,callerAbort:true,preAbort:true,finiteTransferDeadline:true,csrfRetained:true};
+ });
+}

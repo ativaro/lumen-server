@@ -19,6 +19,23 @@ export async function api<T = any>(
   finally { invalidateReads(); }
 }
 async function request<T>(path: string, body: unknown, method: string, signal?: AbortSignal): Promise<T> {
+  signal?.throwIfAborted();
+  const controller = new AbortController();
+  const cancel = () => controller.abort(signal?.reason);
+  signal?.addEventListener("abort", cancel, { once: true });
+  const interrupted = new Promise<never>((_, reject) => {
+    const rejectAbort = () => reject(controller.signal.reason);
+    controller.signal.addEventListener("abort", rejectAbort, { once: true });
+  });
+  const timer = setTimeout(() => controller.abort(new DOMException(
+    tr("Die Anfrage dauert zu lange. Bitte prüfe den Status, bevor du sie erneut ausführst."), "TimeoutError")), body instanceof FormData ? 180000 : 30000);
+  try {
+    return await Promise.race([requestBody<T>(path, body, method, controller.signal), interrupted]);
+  } finally {
+    clearTimeout(timer); signal?.removeEventListener("abort", cancel);
+  }
+}
+async function requestBody<T>(path: string, body: unknown, method: string, signal: AbortSignal): Promise<T> {
   const form = body instanceof FormData;
   const response = await fetch("/api" + path, {
     signal,
@@ -34,6 +51,7 @@ async function request<T>(path: string, body: unknown, method: string, signal?: 
   const data = await response.json().catch(() => ({
     detail: tr("Der Server hat keine gültige Antwort gesendet."),
   }));
+  signal.throwIfAborted();
   if (!response.ok)
     throw Object.assign(
       new Error(
