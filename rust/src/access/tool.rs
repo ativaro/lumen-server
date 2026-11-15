@@ -18,6 +18,7 @@ pub(crate) struct ToolCall {
     pub arguments: Value,
     pub destination: String,
     task: Option<Uuid>,
+    generation: Option<i32>,
 }
 
 impl Database {
@@ -244,6 +245,7 @@ impl Database {
             arguments,
             destination,
             task: None,
+            generation: None,
         })
     }
 
@@ -300,24 +302,6 @@ impl Database {
         let row = sqlx::query("SELECT c.name,c.arguments,t.data_owner::text AS destination,t.tool_device_id,t.routine_id,t.manual_run,t.routine_revision,t.tools_enabled,coalesce(t.engine_trace->'automation_origin','[]'::jsonb) AS automation_origin FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id WHERE c.id=$1 AND t.id=$2 AND c.actor_id=$3 AND t.actor_id=$3 AND c.data_owner=t.data_owner AND c.state='started' AND t.state='running' AND t.generation=$4 AND t.lease_until>clock_timestamp() FOR SHARE OF t,c")
             .bind(call).bind(task).bind(actor).bind(generation).fetch_optional(&mut *tx).await?.ok_or(INACTIVE)?;
         let tool: String = row.try_get("name")?;
-        let (capability, private, mobile_areas) = specification(&tool)?;
-        if let Some(routine) = row.try_get::<Option<Uuid>, _>("routine_id")? {
-            if !row.try_get::<bool, _>("tools_enabled")? {
-                return Err(Error::Scope.into());
-            }
-            let allowed = sqlx::query(
-                "SELECT id FROM routines WHERE id=$1 AND (enabled OR $2) AND revision=$3 FOR SHARE",
-            )
-            .bind(routine)
-            .bind(row.try_get::<bool, _>("manual_run")?)
-            .bind(row.try_get::<Option<i32>, _>("routine_revision")?)
-            .fetch_optional(&mut *tx)
-            .await?
-            .is_some();
-            if !allowed {
-                return Err(INACTIVE);
-            }
-        }
         let mut session = Session {
             id: actor,
             name,
@@ -327,30 +311,8 @@ impl Database {
             device: Device::Worker,
             capabilities: vec![],
         };
-        if let Some(device) = row.try_get::<Option<Uuid>, _>("tool_device_id")? {
-            tool_device(
-                &mut tx,
-                &mut session,
-                device,
-                capability,
-                mobile_areas,
-                true,
-            )
-            .await?;
-        }
+        task_authority(&mut tx, &row, &mut session, &tool).await?;
         let destination: String = row.try_get("destination")?;
-        let allowed: bool = sqlx::query_scalar("SELECT coalesce(lumen_data_role($1::text::lumen_data_owner) IN ('manager','editor'),false)")
-            .bind(&destination).fetch_one(&mut *tx).await?;
-        if !allowed {
-            return Err(Error::Scope.into());
-        }
-        if private {
-            let private: bool = sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM lumen_data_members($1::text::lumen_data_owner) WHERE user_id<>lumen_uid())")
-                .bind(&destination).fetch_one(&mut *tx).await?;
-            if !private {
-                return Err(Error::Scope.into());
-            }
-        }
         let live: bool =
             sqlx::query_scalar("SELECT lease_until>clock_timestamp() FROM tasks WHERE id=$1")
                 .bind(task)
@@ -378,6 +340,7 @@ impl Database {
             arguments,
             destination,
             task: Some(task),
+            generation: Some(generation),
         })
     }
 }
@@ -411,6 +374,10 @@ impl ToolCall {
     }
     pub(crate) fn task_id(&self) -> Option<Uuid> {
         self.task
+    }
+    /// The exact task run a proposal made through this call belongs to.
+    pub(crate) fn run(&self) -> Option<(Uuid, i32)> {
+        self.task.zip(self.generation)
     }
     pub(crate) async fn document_attachment(
         &mut self,
@@ -632,6 +599,82 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         "lumen_household_entries" | "lumen_household_save" => ("household", false, &["household"]),
         _ => return Err(crate::api::invalid()),
     })
+}
+
+/// What a task run must still hold to use `tool`: an open routine, its device grants and a
+/// writable (for private tools: unshared) destination. `row` carries the task columns.
+async fn task_authority(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    row: &sqlx::postgres::PgRow,
+    session: &mut Session,
+    tool: &str,
+) -> Result<(), ApiError> {
+    let (capability, private, mobile_areas) = specification(tool)?;
+    if let Some(routine) = row.try_get::<Option<Uuid>, _>("routine_id")? {
+        if !row.try_get::<bool, _>("tools_enabled")? {
+            return Err(Error::Scope.into());
+        }
+        let allowed = sqlx::query(
+            "SELECT id FROM routines WHERE id=$1 AND (enabled OR $2) AND revision=$3 FOR SHARE",
+        )
+        .bind(routine)
+        .bind(row.try_get::<bool, _>("manual_run")?)
+        .bind(row.try_get::<Option<i32>, _>("routine_revision")?)
+        .fetch_optional(&mut **tx)
+        .await?
+        .is_some();
+        if !allowed {
+            return Err(INACTIVE);
+        }
+    }
+    if let Some(device) = row.try_get::<Option<Uuid>, _>("tool_device_id")? {
+        tool_device(tx, session, device, capability, mobile_areas, true).await?;
+    }
+    let destination: String = row.try_get("destination")?;
+    let allowed: bool = sqlx::query_scalar("SELECT coalesce(lumen_data_role($1::text::lumen_data_owner) IN ('manager','editor'),false)")
+        .bind(&destination).fetch_one(&mut **tx).await?;
+    if !allowed {
+        return Err(Error::Scope.into());
+    }
+    if private {
+        let private: bool = sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM lumen_data_members($1::text::lumen_data_owner) WHERE user_id<>lumen_uid())")
+            .bind(&destination).fetch_one(&mut **tx).await?;
+        if !private {
+            return Err(Error::Scope.into());
+        }
+    }
+    Ok(())
+}
+
+/// A Vault consent stays bound to the run that proposed it: the task keeps that generation
+/// and still holds the authority it needed for `lumen_vault_request`. Errors abort `tx`.
+pub(crate) async fn vault_task(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+    generation: i32,
+) -> Result<(), ApiError> {
+    let row = sqlx::query("SELECT data_owner::text AS destination,tool_device_id,routine_id,manual_run,routine_revision,tools_enabled FROM tasks WHERE id=$1 AND actor_id=lumen_uid() AND generation=$2 AND state IN ('running','waiting_approval','completed') FOR SHARE")
+        .bind(task)
+        .bind(generation)
+        .fetch_optional(&mut *tx.transaction)
+        .await?
+        .ok_or(INACTIVE)?;
+    let mut session = Session {
+        id: tx.session.id,
+        name: String::new(),
+        email: String::new(),
+        admin: false,
+        csrf: String::new(),
+        device: Device::Worker,
+        capabilities: vec![],
+    };
+    task_authority(
+        &mut tx.transaction,
+        &row,
+        &mut session,
+        "lumen_vault_request",
+    )
+    .await
 }
 
 async fn tool_device(

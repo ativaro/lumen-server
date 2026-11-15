@@ -286,6 +286,7 @@ pub(crate) async fn renew(
         entry,
         action,
         "Die bestehende MCP-Verbindung für diese Anmeldung erneut freigeben.",
+        None,
     )
     .await
     .map_err(|e| match e.1 {

@@ -374,9 +374,13 @@ def test_live_approval_is_rechecked_between_steps(peers, monkeypatch, revoke):
     response = approve(client, proposal["id"], login(peer.origin, allow_plaintext=True))
     assert response.status_code == 200, response.text
     result = response.json()
+    assert [r["path"] for r in peer.requests] == ["/write-one"]
+    if revoke == "catalogue":
+        # Revoked scope authority cannot receive the reply of the step that already ran.
+        assert result == {"state": "uncertain", "result": None}
+        return
     assert result["state"] == "uncertain" and result["result"]["error"] == "plan_stopped"
     assert result["result"]["steps"] == [{"http_status": 200, "untrusted_content": True, "data": {"ok": True}}]
-    assert [r["path"] for r in peer.requests] == ["/write-one"]
 
 
 def test_parallel_confirmation_sends_only_once(peers, monkeypatch):
@@ -471,3 +475,61 @@ def test_only_new_committed_intents_emit_notification(monkeypatch):
         assert list(listener.notifies(timeout=0.2)) == []
 
 
+
+
+def test_consent_stays_bound_to_the_proposing_task_run(peers, monkeypatch):
+    """A rerun, a cancellation or a revoked device grant ends a pending consent before any
+    network I/O, and a reply that arrives after the run lost its authority is never stored."""
+    peer = peers()
+    client, user, _, entry = setup(monkeypatch, peer.origin)
+    device = client.post("/api/devices", json={"name": "Synthetic Vault desktop",
+                                               "capabilities": ["tasks", "vault_sync"]}).json()
+    arguments = dict(scope="personal", entry_id=entry["id"], method="POST", path="/api/items",
+                     reason="Create one item", body={"name": "sample"})
+
+    def propose(device_id=None):
+        task = running(client, user, device=device_id)
+        return task, tool(client, user, "lumen_vault_request", arguments, task)
+
+    def change(sql, *values):
+        with connection() as db:
+            db.execute(sql, values)
+
+    task, pending = propose()
+    change("UPDATE tasks SET generation=generation+1 WHERE id=%s", task["id"])
+    assert approve(client, pending["id"], token(peer.origin)).status_code == 409
+    task, pending = propose()
+    change("UPDATE tasks SET state='cancelled' WHERE id=%s", task["id"])
+    assert approve(client, pending["id"], token(peer.origin)).status_code == 409
+    task, pending = propose(device["id"])
+    change("UPDATE devices SET capabilities=ARRAY['tasks'] WHERE id=%s", device["id"])
+    refused = approve(client, pending["id"], token(peer.origin))
+    assert refused.status_code == 409 and "Auftrag" in refused.json()["detail"]
+    assert peer.requests == []
+
+    # A finished run keeps the consent its user still has to give.
+    change("UPDATE devices SET capabilities=ARRAY['tasks','vault_sync'] WHERE id=%s", device["id"])
+    task, pending = propose(device["id"])
+    change("UPDATE tasks SET state='completed' WHERE id=%s", task["id"])
+    assert approve(client, pending["id"], token(peer.origin)).json()["state"] == "completed"
+    assert len(peer.requests) == 1
+
+
+def test_reply_after_the_run_lost_its_authority_is_not_stored(peers, monkeypatch):
+    plain = peers(tls=False)
+    client, user, _, entry = setup(monkeypatch, plain.origin, kind="login")
+    task = running(client, user)
+
+    def rerun_while_sending(request):
+        with connection() as db:
+            db.execute("UPDATE tasks SET generation=generation+1 WHERE id=%s", (task["id"],))
+        return 200, [], {"saved": True}
+    plain.handler = rerun_while_sending
+    proposal = tool(client, user, "lumen_vault_http_request",
+                    dict(scope="personal", entry_id=entry["id"], reason="One write",
+                         requests=[dict(method="POST", path="/write", body={})]), task)
+    response = approve(client, proposal["id"], login(plain.origin, allow_plaintext=True))
+    assert response.status_code == 200, response.text
+    assert response.json() == {"state": "uncertain", "result": None}
+    assert [r["path"] for r in plain.requests] == ["/write"]
+    assert "saved" not in stored(user)

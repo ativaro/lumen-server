@@ -80,7 +80,9 @@ fn origin(value: &str, allow_http: bool) -> Result<(), ApiError> {
     if !(parsed.scheme() == "https" || allow_http && parsed.scheme() == "http")
         || parsed.host_str().is_none_or(str::is_empty)
         || authority.contains(['/', '?', '#', '@'])
-        || value.chars().any(char::is_whitespace)
+        || value
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_ascii_control())
     {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
@@ -103,6 +105,35 @@ fn entry_kinds(action: &Value) -> &'static [&'static str] {
     } else {
         &["token"]
     }
+}
+
+/// The proposing task run still holds its Vault authority. Only MCP renewals from a
+/// browser carry no task. Checked in a savepoint so a refused lock leaves `tx` usable.
+async fn bound(tx: &mut RequestTransaction, row: &Value) -> Result<bool, ApiError> {
+    let run = row["task_id"]
+        .as_str()
+        .and_then(|s| s.parse::<Uuid>().ok())
+        .zip(
+            row["task_generation"]
+                .as_i64()
+                .and_then(|g| i32::try_from(g).ok()),
+        );
+    let Some((task, generation)) = run else {
+        return Ok(row["task_id"].is_null() && row["action"]["kind"] == "mcp");
+    };
+    sqlx::query("SAVEPOINT vault_task")
+        .execute(tx.connection())
+        .await?;
+    let held = crate::access::vault_task(tx, task, generation)
+        .await
+        .is_ok();
+    let end = if held {
+        "RELEASE SAVEPOINT vault_task"
+    } else {
+        "ROLLBACK TO SAVEPOINT vault_task"
+    };
+    sqlx::query(end).execute(tx.connection()).await?;
+    Ok(held)
 }
 
 /// Published entry of the request's exact catalogue version, unchanged origin and kind.
@@ -152,6 +183,7 @@ pub(crate) async fn propose(
     entry_id: &str,
     action: Value,
     reason: &str,
+    run: Option<(Uuid, i32)>,
 ) -> Result<(), ApiError> {
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("vault-use:{}", tx.session.id))
@@ -167,6 +199,8 @@ pub(crate) async fn propose(
             || old["entry_id"] != entry_id
             || old["action"] != action
             || old["reason"] != reason
+            || old["task_id"] != json!(run.map(|r| r.0))
+            || old["task_generation"] != json!(run.map(|r| r.1))
         {
             return Err(ApiError(
                 StatusCode::CONFLICT,
@@ -216,7 +250,7 @@ pub(crate) async fn propose(
     }
     let version: Uuid =
         serde_json::from_value(catalogue["version_id"].clone()).map_err(|_| invalid())?;
-    sqlx::query("INSERT INTO vault_use_requests(id,user_id,scope,version_id,entry_id,title,origin,action,reason) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+    sqlx::query("INSERT INTO vault_use_requests(id,user_id,scope,version_id,entry_id,title,origin,action,reason,task_id,task_generation) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)")
         .bind(id)
         .bind(tx.session.id)
         .bind(scope)
@@ -226,6 +260,8 @@ pub(crate) async fn propose(
         .bind(entry_origin)
         .bind(SqlJson(&action))
         .bind(reason)
+        .bind(run.map(|r| r.0))
+        .bind(run.map(|r| r.1))
         .execute(tx.connection())
         .await?;
     // Delivered only on commit; idempotent retries above emit no hint.
@@ -421,7 +457,17 @@ pub(crate) async fn tool(call: &mut ToolCall, operation: Option<Uuid>) -> Result
             scope(&scope_name)?;
             title(&entry)?;
             title(&reason)?;
-            propose(&mut call.request, id, &scope_name, &entry, action, &reason).await?;
+            let run = call.run();
+            propose(
+                &mut call.request,
+                id,
+                &scope_name,
+                &entry,
+                action,
+                &reason,
+                run,
+            )
+            .await?;
             status(&mut call.request, id).await
         }
         "lumen_vault_mcp_propose" => {
@@ -429,6 +475,7 @@ pub(crate) async fn tool(call: &mut ToolCall, operation: Option<Uuid>) -> Result
             let args: McpPropose = arguments(call)?;
             title(&args.entry_id)?;
             title(&args.reason)?;
+            let run = call.run();
             let tx = &mut call.request;
             let connection = args.connection_id.unwrap_or(id);
             let action = crate::mcp_vault::proposal(
@@ -440,7 +487,16 @@ pub(crate) async fn tool(call: &mut ToolCall, operation: Option<Uuid>) -> Result
                 args.connection_id.is_some(),
             )
             .await?;
-            propose(tx, id, "personal", &args.entry_id, action, &args.reason).await?;
+            propose(
+                tx,
+                id,
+                "personal",
+                &args.entry_id,
+                action,
+                &args.reason,
+                run,
+            )
+            .await?;
             status(tx, id).await
         }
         _ => Err(invalid()),
@@ -668,6 +724,10 @@ fn reflected(text: &str, payload: &[u8]) -> bool {
             .map(|b| format!("{b:02x}"))
             .collect::<String>()
             .into_bytes(),
+        raw.iter()
+            .map(|b| format!("{b:02X}"))
+            .collect::<String>()
+            .into_bytes(),
         plan::quote(text).into_bytes(),
     ];
     forms
@@ -772,6 +832,7 @@ impl plan::Transport for Live<'_> {
                 .await?;
             let ok = live
                 && published(&mut tx, self.row).await?
+                && bound(&mut tx, self.row).await?
                 && approved(&mut tx, self.row["origin"].as_str().unwrap_or_default()).await?;
             tx.commit().await?;
             Ok(ok)
@@ -832,6 +893,12 @@ pub(crate) async fn approve(
             StatusCode::CONFLICT,
             "Anfrage abgelaufen, abgelehnt oder bereits verwendet.",
         ))?;
+    if !bound(&mut tx, &row).await? {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Der anfragende Auftrag ist nicht mehr aktiv. Bitte neu anfordern.",
+        ));
+    }
     let scope = row["scope"].as_str().ok_or_else(invalid)?;
     if json!(current(&mut tx, scope, false).await?) != row["version_id"] {
         return Err(ApiError(
@@ -889,7 +956,9 @@ pub(crate) async fn approve(
                 let mut tx = browser(&db, &headers, &Method::POST, ALL)
                     .await
                     .map_err(|_| Stop)?;
-                if !published(&mut tx, &row).await.map_err(|_| Stop)? {
+                if !published(&mut tx, &row).await.map_err(|_| Stop)?
+                    || !bound(&mut tx, &row).await.map_err(|_| Stop)?
+                {
                     return Err(Stop);
                 }
                 sqlx::query("SET LOCAL idle_in_transaction_session_timeout='30s'")
@@ -948,6 +1017,22 @@ pub(crate) async fn approve(
         ),
     };
     let mut tx = db.mcp_actor(actor).await?;
+    // The action may have run, but revoked task or scope authority cannot receive its reply.
+    sqlx::query("SAVEPOINT vault_scope")
+        .execute(tx.connection())
+        .await?;
+    let scoped = published(&mut tx, &row).await.unwrap_or(false);
+    let end = if scoped {
+        "RELEASE SAVEPOINT vault_scope"
+    } else {
+        "ROLLBACK TO SAVEPOINT vault_scope"
+    };
+    sqlx::query(end).execute(tx.connection()).await?;
+    let (state, result) = if scoped && bound(&mut tx, &row).await? {
+        (state, result)
+    } else {
+        ("uncertain", Value::Null)
+    };
     sqlx::query("UPDATE vault_use_requests SET state=$2,result=$3 WHERE id=$1")
         .bind(id)
         .bind(state)
@@ -956,4 +1041,37 @@ pub(crate) async fn approve(
         .await?;
     tx.commit().await?;
     Ok(Json(json!({"state": state, "result": result})))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn reflections_cover_every_finite_encoding() {
+        let secret = "s3cr\u{e9}t";
+        for form in [
+            secret,
+            "czNjcsOpdA==",
+            "73336372c3a974",
+            "73336372C3A974",
+            &super::plan::quote(secret),
+        ] {
+            assert!(
+                super::reflected(secret, format!("x{form}y").as_bytes()),
+                "{form}"
+            );
+        }
+        assert!(!super::reflected(secret, b"unrelated reply"));
+    }
+
+    #[test]
+    fn origins_refuse_ascii_controls() {
+        for value in [
+            "https://a.example\u{1}",
+            "https://a.example\u{7f}",
+            "https://a.\u{0}example",
+        ] {
+            assert!(super::origin(value, false).is_err(), "{value:?}");
+        }
+        assert!(super::origin("https://a.example", false).is_ok());
+    }
 }
