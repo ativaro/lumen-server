@@ -9,6 +9,7 @@ from test_auth import account
 from test_desktop_app_scopes import app_ticket
 from test_desktop_app_session import paired, web, EXCHANGE
 import native_worker
+from rust_tool_fixture import running
 
 BLOB = bytes.fromhex('03d9a29a67fb4bb501000400') + b'synthetic opaque ciphertext'
 ORIGIN = 'https://vault-fixture.example'
@@ -46,15 +47,19 @@ def catalogue(vault, monkeypatch):
     entry = dict(id=str(uuid4()), title='Synthetic API', kind='token', origin=ORIGIN)
     body = dict(scope='personal', version_id=identity, entries=[entry])
     vault.client.put('/api/vault/assistant/catalogue', json=body).raise_for_status()
-    # A model proposal as the native tool stores it; the administrator approved the target.
+    # A model proposal as the native tool stores it, bound to the finished task run that made
+    # it; the administrator approved the target.
     pending = dict(id=uuid4())
     action = dict(id='vault', title='Vault', method='GET', path='/status', body=None)
+    task = running(vault.owner, vault.user)
     with connection() as db:
+        db.execute("UPDATE tasks SET state='completed' WHERE id=%s", (task['id'],))
         db.execute("INSERT INTO service_origins(origin,purpose,approved_by) VALUES(%s,'service',%s) ON CONFLICT DO NOTHING",
                    (ORIGIN, vault.user['id']))
-        db.execute('INSERT INTO vault_use_requests(id,user_id,scope,version_id,entry_id,title,origin,action,reason) '
-                   "VALUES(%s,%s,'personal',%s,%s,%s,%s,%s,'Read synthetic status')",
-                   (pending['id'], vault.user['id'], identity, entry['id'], entry['title'], ORIGIN, Jsonb(action)))
+        db.execute('INSERT INTO vault_use_requests(id,user_id,scope,version_id,entry_id,title,origin,action,reason,task_id,task_generation) '
+                   "VALUES(%s,%s,'personal',%s,%s,%s,%s,%s,'Read synthetic status',%s,%s)",
+                   (pending['id'], vault.user['id'], identity, entry['id'], entry['title'], ORIGIN, Jsonb(action),
+                    task['id'], task['generation']))
     return body, pending
 
 
