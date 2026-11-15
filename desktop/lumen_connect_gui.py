@@ -254,15 +254,18 @@ class PairingDialog(QDialog):
                 "Systemstatus und Geräteinformationen ohne weitere Rückfragen",
                 "System status and device information without further prompts",
             ),
-            "projects": t("Projekte synchronisieren", "Synchronize projects"),
+            "projects": t("Serverprojekte nutzen", "Use server projects"),
             "preferences_sync": t("Persönliche Einstellungen synchronisieren", "Synchronize personal preferences"),
             "drive": t("Lumen Drive synchronisieren", "Synchronize Lumen Drive"),
-            "notes": t("Notizen synchronisieren", "Synchronize notes"),
+            "notes": t("Lumen Notes verwenden", "Use Lumen Notes"),
+            "code": t("Lumen Code verwenden", "Use Lumen Code"),
+            "media": t("Lumen Audio Studio verwenden", "Use Lumen Audio Studio"),
+            "translate": t("Lumen Compose verwenden", "Use Lumen Compose"),
             "approvals": t("Serveränderungen am Desktop freigeben", "Approve server changes on desktop"),
             "device_control": t("Andere Servergeräte von diesem Desktop verwalten", "Manage other server devices from this desktop"),
             "manage": t("Lumen-Dienste und Updates verwalten", "Manage Lumen services and updates"),
             "wake": t("Geräte im lokalen Netzwerk aufwecken", "Wake devices on the local network"),
-            "vault_sync": t("Verschlüsselten Tresor abgleichen", "Encrypted vault synchronization"),
+            "vault_sync": t("Lumen Vault verwenden", "Use Lumen Vault"),
             "services": t("Freigegebene Dienstzugänge", "Delegated service access"),
             "inbox": t("Mailkonten lesen und Entwürfe vorschlagen", "Read mail and propose drafts"),
             "household": t("Haushaltseinträge lesen und bearbeiten", "Read and edit household entries"),
@@ -289,8 +292,8 @@ class PairingDialog(QDialog):
             ],
         )
         self.permissions.setText(t(
-            "Wähle die erlaubten Serverfunktionen. Deine lokalen Daten bleiben erhalten. Den Datenabgleich richtest du danach ausdrücklich unter Einstellungen → Server & Synchronisation ein. Die Kopplung lädt keine lokalen Notizen, Erinnerungen oder Projekte hoch. KI-Freigaben bleiben getrennt.",
-            "Choose the allowed server features. Your local data is preserved. Set up data sync explicitly afterwards under Settings → Server & Synchronization. Pairing does not upload local notes, memories or projects. AI permissions remain separate."))
+            "Wähle die erlaubten Serverfunktionen. Deine lokalen Daten bleiben erhalten. Den Datenabgleich richtest du danach ausdrücklich unter Einstellungen → Server & Verbindung ein. Notes, Projekte, Code, Audio Studio, Vault und Inbox verwendest du direkt auf dem Server. Die Kopplung lädt keine lokalen Erinnerungen hoch. KI-Freigaben bleiben getrennt.",
+            "Choose the allowed server features. Your local data is preserved. Set up data sync explicitly afterwards under Settings → Server & Connection. Notes, Projects, Code, Audio Studio, Vault and Inbox run directly on the server. Pairing does not upload local memories. AI permissions remain separate."))
         for key in selected:
             if key not in rights:
                 continue
@@ -314,7 +317,7 @@ class PairingDialog(QDialog):
     def connected(self, data):
         self.title.setText(t("Dein Desktop ist verbunden.", "Your desktop is connected."))
         self.status.setText(
-            t("Die Verbindung läuft im Hintergrund. Datenabgleich unter Einstellungen → Server & Synchronisation einrichten.", "The connection runs in the background. Set up data sync under Settings → Server & Synchronization.")
+            t("Die Server-Apps sind verbunden. Einen zusätzlichen Abgleich lokaler Daten richtest du unter Einstellungen → Server & Verbindung ein.", "Your server apps are connected. Configure any additional local data sync under Settings → Server & Connection.")
             if data["watching"]
             else t(
                 "Verbunden. Der Hintergrunddienst konnte nicht gestartet werden.",
@@ -322,7 +325,7 @@ class PairingDialog(QDialog):
             )
         )
         if data.get("sync_errors"):
-            self.status.setText(t("Verbunden. Prüfung unter Einstellungen → Server & Synchronisation erforderlich: ", "Connected. Review Settings → Server & Synchronization: ") + ", ".join(data["sync_errors"]))
+            self.status.setText(t("Verbunden. Prüfung unter Einstellungen → Server & Verbindung erforderlich: ", "Connected. Review Settings → Server & Connection: ") + ", ".join(data["sync_errors"]))
         self.rights_scroll.hide()
         self.approve.clicked.disconnect()
         self.approve.setText(t("Abgleich einrichten", "Set up synchronization"))
@@ -360,13 +363,19 @@ class ArtifactDialog(QDialog):
         self.config = client.read_config()
         self.worker = None
         self.action = None
+        self._receive_generation = 0
+        self._receive_active = self._receive_waiting = self._receive_closing = False
+        self._receive_operation = None
+        self.finished.connect(self._receive_finished)
         self.setWindowTitle(t("Lumen · Datei vom Server", "Lumen · File from server"))
         self.resize(520, 320)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(28, 24, 28, 24)
+        layout.setContentsMargins(24, 24, 24, 24)
         layout.setSpacing(16)
-        self.heading = label(t("Auf diesem Desktop öffnen?", "Open on this desktop?"), 22)
-        layout.addWidget(self.heading)
+        from desktop_design import AppHeader
+        header = AppHeader(t("Auf diesem Desktop öffnen?", "Open on this desktop?"), parent=self)
+        self.heading = header.title
+        layout.addWidget(header)
         self.details = label(self.config["server"])
         layout.addWidget(self.details)
         self.notice = label(
@@ -414,24 +423,116 @@ class ArtifactDialog(QDialog):
         self.open.setEnabled(action["state"] == "pending")
 
     def accepted_request(self):
+        if self._receive_active or not self.action or self.action.get("state") != "pending":
+            return
+        self._receive_active = True
+        self._receive_generation += 1
+        self.open.setEnabled(False)
+        self.decline.setEnabled(False)
+        self.decline.setText(t("Schließen", "Close"))
         self.status.setText(t("Datei wird geprüft …", "Verifying file …"))
-        self.work(lambda: client.receive_artifact(self.config, self.action), self.opened)
+        try:
+            from interop_dialogs import run_job
+            config, action = dict(self.config), dict(self.action)
+            self._receive_operation = dict(
+                generation=self._receive_generation, identity=self.identity, revision=action["revision"],
+                config=config, details=self.details.text(), inputs=self._receive_inputs(config),
+            )
+            self._receive_waiting = True
+            try:
+                result = run_job(
+                    self, t("Lumen · Datei empfangen", "Lumen · Receive file"),
+                    lambda job: client.receive_artifact(config, action, job=job),
+                )
+            finally:
+                self._receive_waiting = False
+            if result is None:
+                self._receive_notice(t("Empfang abgebrochen. Eine neue Anfrage kannst du im Server senden.",
+                                       "Reception cancelled. You can send a new request on the server."))
+            else:
+                self.opened(result)
+        except Exception:
+            self._receive_notice(t("Empfang nicht bestätigt. Prüfe die Anfrage im Server; es wird nichts erneut geöffnet.",
+                                   "Reception not confirmed. Check the request on the server; nothing will be reopened."))
+        finally:
+            if self._receive_closing:
+                QDialog.reject(self)
+
+    @staticmethod
+    def _receive_file(path, limit):
+        import hashlib
+        import stat
+        def identity(info):
+            return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_mode)
+        path = Path(path)
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK), "rb") as stream:
+            before = os.fstat(stream.fileno())
+            if not stat.S_ISREG(before.st_mode) or before.st_size > limit:
+                raise ValueError("Connection file is not a bounded regular file")
+            data = stream.read(limit + 1)
+            after = os.fstat(stream.fileno())
+        if len(data) > limit or identity(before) != identity(after) or identity(after) != identity(path.stat()):
+            raise ValueError("Connection file changed")
+        return (str(path), identity(after), hashlib.sha256(data).hexdigest()), data
+
+    def _receive_inputs(self, config):
+        stamp, raw = self._receive_file(client.CONFIG, 64 * 1024)
+        current = json.loads(raw)
+        if current != config:
+            raise ValueError("Connection changed")
+        ca = self._receive_file(current["ca_file"], 1024 * 1024)[0] if current.get("ca_file") else None
+        return client.connection_scope(current), stamp, ca
+
+    def _receive_current(self, operation):
+        try:
+            return bool(
+                operation and self._receive_operation is operation and not self._receive_closing
+                and self.isVisible() and self._receive_generation == operation["generation"]
+                and self.identity == operation["identity"] and self.action["id"] == operation["identity"]
+                and self.action["revision"] == operation["revision"] and self.config == operation["config"]
+                and self.details.text() == operation["details"]
+                and self._receive_inputs(operation["config"]) == operation["inputs"]
+            )
+        except Exception:
+            return False
+
+    def _receive_notice(self, message):
+        if not self._receive_closing:
+            self.status.setText(message)
+            self.open.setEnabled(False)
+            self.decline.setEnabled(True)
+
+    def _receive_finished(self, result):
+        if self._receive_active:
+            self._receive_closing = True
+            self._receive_generation += 1
 
     def opened(self, result):
         from PySide6.QtCore import QUrl
         from PySide6.QtGui import QDesktopServices
 
-        opened = QDesktopServices.openUrl(QUrl.fromLocalFile(result["path"]))
-        self.work(
-            lambda: client.request(
-                self.config,
-                "/bridge/actions/" + self.identity,
-                dict(state="completed" if opened else "failed", revision=result["revision"]),
-            ),
-            lambda _: self.accept(),
-        )
+        operation = self._receive_operation
+        try:
+            if not self._receive_current(operation):
+                raise ValueError("Reception no longer current")
+            opened = QDesktopServices.openUrl(QUrl.fromLocalFile(result["path"]))
+            if not self._receive_current(operation):
+                raise ValueError("Reception changed during URL dispatch")
+            self.work(
+                lambda: client.request(
+                    operation["config"], "/bridge/actions/" + operation["identity"],
+                    dict(state="completed" if opened else "failed", revision=result["revision"]),
+                ),
+                lambda _: self.accept(),
+            )
+        except Exception:
+            self._receive_notice(t("Anfrage oder Verbindung geändert. Die Datei wird nicht erneut geöffnet.",
+                                   "Request or connection changed. The file will not be reopened."))
 
     def declined(self):
+        if self._receive_active:
+            self.reject()
+            return
         if self.action and self.action["state"] == "pending":
             self.work(
                 lambda: client.request(
@@ -445,10 +546,21 @@ class ArtifactDialog(QDialog):
             self.reject()
 
     def reject(self):
+        if self._receive_active:
+            self._receive_closing = True
+            self._receive_generation += 1
+            if self._receive_waiting:
+                return
         if not self.worker or not self.worker.isRunning():
             super().reject()
 
     def closeEvent(self, event):
+        if self._receive_active:
+            self._receive_closing = True
+            self._receive_generation += 1
+            if self._receive_waiting:
+                event.ignore()
+                return
         if self.worker and self.worker.isRunning():
             event.ignore()
         else:
@@ -806,11 +918,14 @@ class ConnectionDialog(QDialog):
 
         self.worker = None
         self.setWindowTitle(t("Lumen · Serververbindung", "Lumen · Server connection"))
-        self.resize(650, 560)
+        from window_geometry import fit
+        fit(self,(960,780))
+        from desktop_design import AppHeader, PAGE_MARGIN, PAGE_SPACING
+
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(28, 24, 28, 24)
-        layout.setSpacing(16)
-        layout.addWidget(label("Lumen Server", 22))
+        layout.setContentsMargins(PAGE_MARGIN, PAGE_MARGIN, PAGE_MARGIN, PAGE_MARGIN)
+        layout.setSpacing(PAGE_SPACING)
+        layout.addWidget(AppHeader("Lumen Server"))
         self.identity = label("")
         layout.addWidget(self.identity)
         self.status = label("")
@@ -826,6 +941,7 @@ class ConnectionDialog(QDialog):
             area.setWidgetResizable(True)
             page = QWidget()
             rows = QVBoxLayout(page)
+            rows.setContentsMargins(PAGE_MARGIN, PAGE_SPACING, PAGE_MARGIN, PAGE_SPACING)
             content = label("")
             content.setTextInteractionFlags(Qt.TextSelectableByMouse)
             rows.addWidget(content)
@@ -838,8 +954,10 @@ class ConnectionDialog(QDialog):
 
             sync_area = QScrollArea()
             sync_area.setWidgetResizable(True)
-            sync_area.setWidget(widget(self))
-            tabs.addTab(sync_area, t("Synchronisation", "Synchronization"))
+            sync_page = widget(self)
+            sync_page.layout().setContentsMargins(PAGE_MARGIN, PAGE_SPACING, PAGE_MARGIN, PAGE_SPACING)
+            sync_area.setWidget(sync_page)
+            tabs.addTab(sync_area, t("Lokaler Datenabgleich", "Local data sync"))
         except ImportError:
             pass  # Standalone connector without the native apps.
         layout.addWidget(tabs, 1)
@@ -854,6 +972,12 @@ class ConnectionDialog(QDialog):
                 )
             )
         )
+        self.browser_access_button = QCheckBox(t("Browsersteuerung auf diesem Desktop", "Browser control on this desktop"))
+        self.browser_access_button.clicked.connect(self.change_browser_access)
+        layout.addWidget(self.browser_access_button)
+        layout.addWidget(label(t(
+            "Lumen darf eigene Browsersitzungen auf diesem Rechner öffnen. Persönliche Browserprofile bleiben getrennt. Die erste Einrichtung lädt den Browser herunter.",
+            "Lumen may open separate browser sessions on this computer. Personal browser profiles stay separate. Initial setup downloads the browser.")))
         controls = QHBoxLayout()
         self.refresh_button = QPushButton(t("Aktualisieren", "Refresh"))
         self.refresh_button.clicked.connect(self.refresh)
@@ -896,8 +1020,9 @@ class ConnectionDialog(QDialog):
             return
         capabilities = set(self.worker.result.get("capabilities", []))
         groups = [
+            ({"code", "media", "inbox"}, t("Server-Apps Code, Audio Studio und Inbox", "Code, Audio Studio and Inbox server apps")),
             ({"notes", "memory", "memory_sync", "preferences_sync", "projects", "drive", "vault_sync"},
-             t("Abgleich und Zugriff auf freigegebene Notizen, Gedächtnis, Projekte, Drive, Einstellungen und Tresor", "Synchronization and access to shared notes, memory, projects, Drive, preferences and vault")),
+             t("Abgleich und Zugriff auf freigegebene Notizen, Gedächtnis, Projekte, Drive, Einstellungen und Lumen Vault", "Synchronization and access to shared notes, memory, projects, Drive, preferences and Lumen Vault")),
             ({"backup"}, t("Neue Sicherungen und Zugriff auf bisherige Serversicherungen über diese Verbindung", "New backups and access to previous server backups through this connection")),
             ({"tasks", "artifacts", "notifications", "desktop", "approvals"}, t("Servergespräche, Ergebnisse, Benachrichtigungen und Desktop-Übergaben", "Server conversations, results, notifications and desktop handoffs")),
             ({"manage", "wake", "system_read", "device_control", "services", "inbox", "household"}, t("Geräteverwaltung, Systemabfragen und weitere freigegebene Serverdienste", "Device management, system queries and other granted server services")),
@@ -908,8 +1033,8 @@ class ConnectionDialog(QDialog):
         dialog.setTextFormat(Qt.PlainText)
         dialog.setText(self.config["server"] + "\n\n" + t("Das fällt für diesen Desktop weg:", "This desktop loses:") + "\n" + lost)
         dialog.setInformativeText(t(
-            "Lokale Originale und dein Tresor bleiben erhalten. Kontodaten und Sicherungen bleiben auf dem Server; das Gerät wird dort als getrennt / verwaist angezeigt. Über die Sicherungen entscheidest du anschließend im Server. Bereits gestartete Serveraufträge und Automationen laufen weiter. Ein neuer Server erhält keine automatische vollständige Datenübernahme.",
-            "Local originals and your vault are preserved. Account data and backups stay on the server; the device remains visible as disconnected / orphaned. Decide what to do with backups on the server afterwards. Existing server jobs and automations continue. Connecting another server does not migrate all your data."))
+            "Lokale Originale bleiben erhalten. Kontodaten und Sicherungen bleiben auf dem Server; das Gerät wird dort als getrennt / verwaist angezeigt. Über die Sicherungen entscheidest du anschließend im Server. Bereits gestartete Serveraufträge und Automationen laufen weiter. Ein neuer Server erhält keine automatische vollständige Datenübernahme.",
+            "Local originals are preserved. Account data and backups stay on the server; the device remains visible as disconnected / orphaned. Decide what to do with backups on the server afterwards. Existing server jobs and automations continue. Connecting another server does not migrate all your data."))
         cancel = dialog.addButton(t("Abbrechen", "Cancel"), QMessageBox.RejectRole)
         proceed = dialog.addButton(t("Trennen und Daten behalten", "Disconnect and keep data"), QMessageBox.AcceptRole)
         dialog.setDefaultButton(cancel)
@@ -936,13 +1061,41 @@ class ConnectionDialog(QDialog):
         self.disconnect_pending = None
         self.status.setText(t("Daten behalten. Im Server unter Geräte über die Sicherungen entscheiden.", "Data preserved. Decide what to do with backups under Devices on the server."))
         self.system_access_button.setEnabled(False)
+        self.browser_access_button.setEnabled(False)
         for content in self.sections.values():
             content.clear()
+
+    def change_browser_access(self):
+        from browser_connector import set_access
+        if self.worker and self.worker.isRunning():return
+        enabled=self.browser_access_button.isChecked()
+        self.browser_access_button.setEnabled(False)
+        self.system_access_button.setEnabled(False)
+        self.disconnect_button.setEnabled(False)
+        self.refresh_button.setEnabled(False)
+        self.status.setText(t("Browser wird eingerichtet …", "Setting up browser …") if enabled else t("Browsersteuerung wird ausgeschaltet …", "Disabling browser control …"))
+        def setup():
+            try:set_access(enabled)
+            except ValueError as error:return str(error)
+        self.worker=Worker(setup,self)
+        def finished():
+            self.browser_access_button.setEnabled(True)
+            self.system_access_button.setEnabled(True)
+            self.disconnect_button.setEnabled(True)
+            self.refresh_button.setEnabled(True)
+            if self.worker.error or self.worker.result:
+                self.status.setText(self.worker.error or self.worker.result)
+                self.browser_access_button.setChecked(client.read_config().get('browser_access') is True)
+            else:self.refresh()
+        self.worker.finished.connect(finished)
+        self.worker.start()
 
     def change_system_access(self):
         enabled = self.system_access_button.isChecked()
         self.refresh_button.setEnabled(False)
         self.system_access_button.setEnabled(False)
+        self.browser_access_button.setEnabled(False)
+        self.disconnect_button.setEnabled(False)
         self.worker = Worker(lambda: client.set_system_access(enabled), self)
         self.worker.finished.connect(self.system_access_changed)
         self.worker.start()
@@ -952,6 +1105,8 @@ class ConnectionDialog(QDialog):
             self.status.setText(self.worker.error)
             self.system_access_button.setChecked(client.system_access_allowed(self.config))
             self.system_access_button.setEnabled(True)
+            self.browser_access_button.setEnabled(True)
+            self.disconnect_button.setEnabled(True)
             self.refresh_button.setEnabled(True)
         else:
             self.refresh()
@@ -982,13 +1137,17 @@ class ConnectionDialog(QDialog):
                 t("Systemabfragen: zuerst verbinden", "System queries: connect first")
             )
             self.system_access_button.setEnabled(False)
+            self.browser_access_button.setEnabled(False)
             return
         self.system_access_button.setEnabled(True)
+        self.browser_access_button.setEnabled(True)
+        self.browser_access_button.setChecked(self.config.get("browser_access") is True)
         self.disconnect_button.setEnabled(False)
         self.system_access_button.setChecked(client.system_access_allowed(self.config))
         self.identity.setText(self.config["server"])
         self.status.setText(t("Verbindung wird geprüft …", "Checking connection …"))
         self.refresh_button.setEnabled(False)
+        self.browser_access_button.setEnabled(False)
 
         def connection_status():
             client.initialize_system_access(self.config)
@@ -1001,6 +1160,7 @@ class ConnectionDialog(QDialog):
     def loaded(self):
         self.refresh_button.setEnabled(True)
         self.disconnect_button.setEnabled(True)
+        self.browser_access_button.setEnabled(True)
         if self.worker.error:
             self.status.setText(
                 t(
@@ -1012,6 +1172,7 @@ class ConnectionDialog(QDialog):
                 content.clear()
             return
         data = self.worker.result
+        self.browser_access_button.setChecked(self.config.get("browser_access") is True and "browser" in data["capabilities"])
         self.system_access_button.setChecked(
             client.system_access_allowed(self.config) and "system_read" in data["capabilities"]
         )
@@ -1086,8 +1247,8 @@ class ConnectionDialog(QDialog):
                 + str(memory["memory_synced_at"] or t("Noch nicht bestätigt", "Not acknowledged yet"))
                 + "\n\n"
                 + t(
-                    "Persönliche Notizen bleiben getrennt. Freigaben verwaltest du im Server; lokal kannst du Erinnerungen in Lumen Wissen ausschließen.",
-                    "Personal notes remain separate. Manage sharing on the server; exclude memories locally in Lumen Knowledge.",
+                    'Persönliche Notizen bleiben getrennt. Freigaben verwaltest du im Server; lokal kannst du Erinnerungen in den Gedächtniseinstellungen ausschließen.',
+                    'Personal notes remain separate. Manage sharing on the server; exclude memories locally in the memory settings.',
                 )
             )
             if memory
@@ -1108,6 +1269,13 @@ class ConnectionDialog(QDialog):
 def main():
     from appearance import apply_design, DEFAULT_DESIGN
 
+    arguments = sys.argv[1:]
+    delivery = None
+    if len(arguments) >= 2 and arguments[0] == "--config-dir":
+        client.ROOT = Path(arguments[1]); client.CONFIG = client.ROOT / "connection.json"
+        arguments = arguments[2:]
+    if len(arguments) >= 2 and arguments[0] == "--delivery":
+        delivery = arguments[1]; arguments = arguments[2:]
     app = QApplication(sys.argv[:1])
     app.setApplicationName("Lumen Server Connection")
     apply_design(app, QSettings("Lumen", "Assistant").value("appearance", DEFAULT_DESIGN))
@@ -1117,12 +1285,14 @@ def main():
         "--launch": LaunchDialog,
         "--snapshot": SnapshotDialog,
     }
+    if delivery is not None and (len(arguments) != 2 or arguments[0] not in dialogs or not client.accept_delivery(delivery, arguments[0], arguments[1])):
+        return 0
     dialog = (
-        dialogs[sys.argv[1]](sys.argv[2])
-        if len(sys.argv) == 3 and sys.argv[1] in dialogs
+        dialogs[arguments[0]](arguments[1])
+        if len(arguments) == 2 and arguments[0] in dialogs
         else ConnectionDialog()
-        if sys.argv[1:] == ["--status"]
-        else PairingDialog(sys.argv[1] if len(sys.argv) == 2 else "")
+        if arguments == ["--status"]
+        else PairingDialog(arguments[0] if len(arguments) == 1 else "")
     )
     dialog.show()
     return app.exec()

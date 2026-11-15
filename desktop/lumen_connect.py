@@ -460,9 +460,13 @@ def memory_stamp():
     return hashlib.sha256(json.dumps([scope,rows], sort_keys=True).encode()).hexdigest() if scope or rows else ""
 
 
-def receive_artifact(config, action):
+def receive_artifact(config, action, *, job=None):
     """Claim once and download one authenticated immutable object into a private cache."""
     import hashlib
+
+    def check():
+        if job is not None:
+            job.check()
 
     extensions = {
         "text/plain": ".txt",
@@ -477,16 +481,26 @@ def receive_artifact(config, action):
         raise ValueError("Dateityp oder Größe ist nicht freigegeben.")
     identity = str(UUID(action["id"]))
     file_id = str(UUID(action["file_id"]))
-    claimed = request(
-        config, "/bridge/actions/" + identity, dict(state="claimed", revision=action["revision"])
-    )
-    if claimed.get("replayed"):
-        raise ValueError("Diese Anfrage wurde bereits übernommen. Bitte neu senden.")
-    folder = ROOT / "received"
-    folder.mkdir(mode=0o700, exist_ok=True)
-    target = folder / (file_id + extensions[action["mime"]])
+    action_revision = action["revision"]
     temporary = None
+    fresh_claim = False
     try:
+        check()
+        claimed = request(
+            config, "/bridge/actions/" + identity, dict(state="claimed", revision=action_revision)
+        )
+        replayed = claimed.get("replayed")
+        if not replayed:
+            revision = claimed["revision"]
+            if type(revision) is not int or type(action_revision) is not int or revision != action_revision + 1:
+                raise ValueError("Die Übernahme wurde nicht bestätigt.")
+            fresh_claim = True
+        check()
+        if replayed:
+            raise ValueError("Diese Anfrage wurde bereits übernommen. Bitte neu senden.")
+        folder = ROOT / "received"
+        folder.mkdir(mode=0o700, exist_ok=True)
+        target = folder / (file_id + extensions[action["mime"]])
         opener = urllib.request.build_opener(
             urllib.request.HTTPSHandler(context=tls_context(config)), NoRedirect()
         )
@@ -494,31 +508,49 @@ def receive_artifact(config, action):
             config["server"] + "/bridge/artifacts/" + file_id,
             headers={"Authorization": "Bearer " + config["token"]},
         )
-        fd, temporary = tempfile.mkstemp(dir=folder, prefix=".receive-")
         digest = hashlib.sha256()
         count = 0
-        with os.fdopen(fd, "wb") as out, opener.open(req, timeout=20) as response:
-            while chunk := response.read(128 * 1024):
-                count += len(chunk)
-                if count > action["size"]:
-                    raise ValueError("Die Datei wurde verändert.")
-                digest.update(chunk)
-                out.write(chunk)
-            out.flush()
-            os.fsync(out.fileno())
+        check()
+        fd, temporary = tempfile.mkstemp(dir=folder, prefix=".receive-")
+        with os.fdopen(fd, "wb") as out:
+            check()
+            with opener.open(req, timeout=20) as response:
+                check()
+                while True:
+                    check()
+                    chunk = response.read(128 * 1024)
+                    check()
+                    if not chunk:
+                        break
+                    count += len(chunk)
+                    if count > action["size"]:
+                        raise ValueError("Die Datei wurde verändert.")
+                    digest.update(chunk)
+                    check()
+                    out.write(chunk)
+                check()
+                out.flush()
+                check()
+                os.fsync(out.fileno())
+        check()
         if count != action["size"] or digest.hexdigest() != action["sha256"]:
             raise ValueError("Die Datei wurde verändert.")
+        check()
         latest = request(config, "/bridge/actions/" + identity)
-        if latest.get("state") != "claimed" or latest.get("revision") != claimed["revision"]:
+        check()
+        if latest.get("state") != "claimed" or latest.get("revision") != revision:
             raise ValueError("Die Freigabe ist nicht mehr aktuell.")
+        check()
         os.replace(temporary, target)
         temporary = None
-        return dict(path=str(target), revision=claimed["revision"], id=identity)
+        check()
+        return dict(path=str(target), revision=revision, id=identity)
     except Exception:
-        try:
-            request(config, "/bridge/actions/" + identity, dict(state="failed", revision=claimed["revision"]))
-        except (OSError, ValueError):
-            pass
+        if fresh_claim:
+            try:
+                request(config, "/bridge/actions/" + identity, dict(state="failed", revision=revision))
+            except (OSError, ValueError):
+                pass
         raise
     finally:
         if temporary:
@@ -757,6 +789,21 @@ def management_request(config, identity):
     )
 
 
+_delivery_children = {}
+
+
+def accept_delivery(key, option, identity):
+    """A started child claims its durable intent once, before showing a dialog or acting."""
+    scope = connection_scope(read_config())
+    with closing(sqlite3.connect(ROOT / "memory.sqlite3")) as db, db:
+        row = db.execute("SELECT option, identity FROM desktop_request_starts WHERE id=? AND scope=?", (key, scope)).fetchone()
+        if row != (option, identity):
+            return False
+        accepted = db.execute("INSERT OR IGNORE INTO desktop_requests VALUES (?)", (key,)).rowcount == 1
+        db.execute("DELETE FROM desktop_request_starts WHERE id=?", (key,))
+        return accepted
+
+
 def desktop_requests(config, tasks=()):
     try:
         requests = request(config, "/bridge/actions")
@@ -764,73 +811,50 @@ def desktop_requests(config, tasks=()):
         if error.code == 404:
             return
         raise
+    scope = connection_scope(config)
+    desired = []
+    for action in requests:
+        identity = str(UUID(action["id"]))
+        option = {"management": "--management", "wake": "--wake", "system_snapshot": "--snapshot"}.get(action.get("app"), "--launch" if action.get("app") else "--artifact")
+        desired.append((identity, option, identity))
+    for task in tasks:
+        if task["kind"] == "assistant":
+            identity = str(UUID(task["id"]))
+            desired.append((identity + ":" + str(int(task["generation"])), "--handoff", identity))
+    immediate = []
     with closing(sqlite3.connect(ROOT / "memory.sqlite3")) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS desktop_requests(id TEXT PRIMARY KEY)")
-        pending = []
-        for action in requests:
-            identity = str(UUID(action["id"]))
-            if db.execute("INSERT OR IGNORE INTO desktop_requests VALUES (?)", (identity,)).rowcount:
-                pending.append(
-                    (
-                        "--management"
-                        if action.get("app") == "management"
-                        else "--wake"
-                        if action.get("app") == "wake"
-                        else "--snapshot"
-                        if action.get("app") == "system_snapshot"
-                        else "--launch"
-                        if action.get("app")
-                        else "--artifact",
-                        identity,
-                    )
-                )
-        for task in tasks:
-            identity = str(UUID(task["id"]))
-            key = identity + ":" + str(int(task["generation"]))
-            if (
-                task["kind"] == "assistant"
-                and db.execute("INSERT OR IGNORE INTO desktop_requests VALUES (?)", (key,)).rowcount
-            ):
-                pending.append(("--handoff", identity))
-    for option, identity in pending:
-        if option == "--snapshot":
-            # No GUI fallback: legacy connections require one explicit consent upgrade.
-            try:
-                snapshot_request(config, identity)
-            except (OSError, ValueError, KeyError, subprocess.SubprocessError):
-                print("Systemabfrage nicht abgeschlossen; Freigabe und Verbindung prüfen.", file=sys.stderr)
+        db.execute("CREATE TABLE IF NOT EXISTS desktop_request_starts(id TEXT PRIMARY KEY, option TEXT NOT NULL, identity TEXT NOT NULL, scope TEXT NOT NULL)")
+        for key, option, identity in desired:
+            if option in ("--wake", "--snapshot"):
+                # These server-claimed operations already expose uncertain execution; never repeat a wake packet.
+                if db.execute("INSERT OR IGNORE INTO desktop_requests VALUES (?)", (key,)).rowcount:
+                    immediate.append((option, identity))
+            else:
+                db.execute("INSERT OR IGNORE INTO desktop_request_starts SELECT ?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM desktop_requests WHERE id=?)", (key, option, identity, scope, key))
+        pending = db.execute("SELECT id,option,identity FROM desktop_request_starts WHERE scope=? ORDER BY rowid", (scope,)).fetchall()
+    (ROOT / "memory.sqlite3").chmod(0o600)
+    for key, option, identity in pending:
+        previous = _delivery_children.get(key)
+        if previous is not None and previous.poll() is None:
             continue
         if option == "--management":
-            subprocess.Popen(
-                [
-                    sys.executable,
-                    str(Path(__file__).resolve()),
-                    "--config-dir",
-                    str(ROOT),
-                    "manage-action",
-                    identity,
-                ],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            continue
-        if option == "--wake":
-            try:
+            arguments = [sys.executable, str(Path(__file__).resolve()), "--config-dir", str(ROOT), "manage-action", identity, "--delivery", key]
+        else:
+            arguments = [sys.executable, str(Path(__file__).with_name("lumen_connect_gui.py")), "--config-dir", str(ROOT), "--delivery", key, option, identity]
+        # Only the child acknowledges; a crash here leaves a retryable intent, and duplicate children cannot both claim it.
+        _delivery_children[key] = subprocess.Popen(arguments, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for key in list(_delivery_children):
+        if _delivery_children[key].poll() is not None:
+            del _delivery_children[key]
+    for option, identity in immediate:
+        try:
+            if option == "--snapshot":
+                snapshot_request(config, identity)
+            else:
                 wake_request(config, identity)
-            except (OSError, ValueError, KeyError, subprocess.SubprocessError):
-                print(
-                    "Wake-on-LAN konnte nicht bestätigt werden; kein automatischer Wiederholungsversuch.",
-                    file=sys.stderr,
-                )
-            continue
-        # Record delivery before launching: a crash never silently repeats an opening.
-        subprocess.Popen(
-            [sys.executable, str(Path(__file__).with_name("lumen_connect_gui.py")), option, identity],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            print("Systemanfrage nicht abgeschlossen; Freigabe und Verbindung prüfen. Kein ungeprüfter Wiederholungsversuch.", file=sys.stderr)
 
 
 def restic(config, args):
@@ -863,7 +887,7 @@ def sync_data():
     if not helper.exists():
         helper = Path.home()/".local/share/lumen/files/sync_settings.py"
     if not helper.exists():
-        sync_notes(); sync_notes("memory_sync.py"); sync_projects(); sync_drive(); sync_vault()
+        sync_memory(); sync_drive()
         return
     _DATA_PROCESS = subprocess.Popen([sys.executable, str(helper)], stdin=subprocess.PIPE,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -873,39 +897,9 @@ def sync_data():
     except (BrokenPipeError, OSError): pass
 
 
-def sync_vault():
-    """Ciphertext-only, independently of Vault windows and unlock state."""
-    data = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
-    root = data / "lumen-vault-lab"
-    if not (root / "sync-auto.json").exists():
-        return
-    helper = Path(__file__).with_name("vault_sync.py")
-    if not helper.exists():
-        helper = data / "lumen/files/vault_sync.py"
-    if not helper.exists():
-        return
-    try:
-        result = subprocess.run(
-            [sys.executable, str(helper)],
-            input=json.dumps({"op": "auto-poll", "root": str(root)}),
-            text=True,
-            capture_output=True,
-            timeout=45,
-        )
-        if result.returncode:
-            print(
-                "Tresorabgleich nicht abgeschlossen; Status im nativen Serverabgleich prüfen.",
-                file=sys.stderr,
-            )
-    except (OSError, subprocess.TimeoutExpired):
-        print("Tresorabgleich unterbrochen; nächster Durchlauf prüft den Ausgang.", file=sys.stderr)
-
-
 _NOTES_PROCESSES = {}
-_PROJECTS_PROCESS = None
 _DRIVE_PROCESS = None
 _DRIVE_NEXT = 0
-_PROJECTS_NEXT = 0
 
 
 def sync_drive():
@@ -928,33 +922,9 @@ def sync_drive():
         )
 
 
-def sync_projects():
-    """Only explicitly activated project scopes; separate from device heartbeats."""
-    global _PROJECTS_PROCESS, _PROJECTS_NEXT
-    if time.monotonic() < _PROJECTS_NEXT:
-        return
-    if _PROJECTS_PROCESS is not None and _PROJECTS_PROCESS.poll() is None:
-        return
-    data = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
-    root = Path(os.environ.get("LUMEN_TOOLS_DATA", data / "lumen-tools"))
-    helper = Path(__file__).with_name("projects_sync.py")
-    if not helper.exists():
-        helper = data / "lumen/files/projects_sync.py"
-    if not helper.exists() or not (root / "workbench/server-sync.json").exists():
-        return
-    _PROJECTS_NEXT = time.monotonic() + 60
-    _PROJECTS_PROCESS = subprocess.Popen(
-        [sys.executable, str(helper)],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-
-
-def sync_notes(helper_name="wissen_sync.py"):
-    """The existing opted-in notebook synchronizer runs separately from heartbeats."""
-    if helper_name not in ("wissen_sync.py", "memory_sync.py"):
-        raise ValueError("Invalid notebook synchronizer")
+def sync_memory():
+    """Keep the opted-in memory helper; User Notes are owned by the Server app."""
+    helper_name="memory_sync.py"
     process = _NOTES_PROCESSES.get(helper_name)
     if process is not None and process.poll() is None:
         return
@@ -987,6 +957,7 @@ def main():
     sub.add_parser("sync")
     sub.add_parser("watch")
     management = sub.add_parser("manage-action")
+    management.add_argument("--delivery")
     management.add_argument("id", type=UUID)
     sub.add_parser("mcp-config")
     sub.add_parser("backup-init")
@@ -1047,12 +1018,17 @@ def main():
         return
     cfg = read_config()
     if args.command == "manage-action":
+        if args.delivery and not accept_delivery(args.delivery, "--management", str(args.id)):
+            return
         management_request(cfg, str(args.id))
     elif args.command == "sync":
         print(json.dumps(synchronize(cfg)))
     elif args.command == "watch":
+        from browser_connector import watch as watch_browser
+        import threading
+        threading.Thread(target=watch_browser, args=(sys.modules[__name__],), daemon=True).start()
         while True:
-            # Custom connector profiles must never sync the default personal vault.
+            # Custom connector profiles must never sync the default personal data.
             if not args.config_dir:
                 sync_data()
             try:
