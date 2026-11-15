@@ -71,6 +71,39 @@ def test_count_endpoint_preserves_time_and_state_changes(rust_server):
         assert db.execute("SELECT count(*) n FROM events WHERE kind='notification.changed' AND payload->>'id'=%s",(str(notice['id']),)).fetchone()['n']==1
 
 
+def test_notification_stream_delivers_owned_numeric_ids_and_filters_foreign_or_ungranted(rust_server):
+    from datetime import datetime, timedelta, timezone
+    owner, user, mobile, device = paired_mobile()
+    foreign, _ = account()
+    def remind(client):
+        result = client.post('/api/notifications/reminders', json={
+            'title': 'Synthetic private reminder', 'due': (datetime.now(timezone.utc)+timedelta(minutes=1)).isoformat(),
+            'idempotency_key': str(uuid4())})
+        assert result.status_code == 200
+        return result.json()
+    other = remind(foreign)
+    start = event(user, 'irrelevant', {})
+    with rust_server.stream('GET', '/api/mobile/events/stream', headers=auth(mobile), params={'after': start}) as response:
+        assert response.status_code == 200
+        lines = response.iter_lines()
+        assert decode(read_frame(lines))['event'] == 'ready'
+        notice = remind(owner)
+        created = decode(read_frame(lines))
+        assert created['event'] == 'invalidate' and created['data']['area'] == 'notifications'
+        assert created['data']['kind'] == 'notification.created'
+        assert 'Synthetic private reminder' not in json.dumps(created)
+        fresh = owner.get('/api/notifications/'+str(notice['id'])).json()
+        assert owner.post('/api/notifications/'+str(notice['id']),json={'revision':fresh['state_revision'],'read':True}).status_code == 200
+        changed = decode(read_frame(lines))
+        assert changed['event'] == 'invalidate' and changed['data']['kind'] == 'notification.changed'
+        last = event(user, 'notification.changed', {'id': other['id']})
+        assert decode(read_frame(lines)) == cursor(last)
+    scopes(owner, device, ['notes'])
+    start = event(user, 'irrelevant', {})
+    last = event(user, 'notification.changed', {'id': notice['id']})
+    native_frames(rust_server, mobile, start, ['notes'], [cursor(last)])
+
+
 def native_frames(rust_server, mobile, after, areas, expected):
     """Expected frames were taken from the retired Python stream for the same scenario."""
     with rust_server.stream(

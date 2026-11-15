@@ -113,6 +113,7 @@ pub(crate) async fn remind_value(
         .bind(body.idempotency_key).fetch_one(tx.connection()).await?;
     let id = row.0["id"].as_i64().ok_or_else(invalid)?;
     crate::notification_delivery::schedule(tx, id, "reminder", due, &prefs).await?;
+    crate::events::account(tx, "notification.created", json!({"id":id})).await?;
     let row = sqlx::query_scalar("SELECT to_jsonb(n) FROM notifications n WHERE id=$1")
         .bind(id)
         .fetch_one(tx.connection())

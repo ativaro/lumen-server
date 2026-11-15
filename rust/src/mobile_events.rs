@@ -250,7 +250,11 @@ async fn resource(tx: &mut RequestTransaction, row: &Value) -> Result<Option<Val
             let visible: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM notifications WHERE id=$1 AND user_id=lumen_uid())",
             )
-            .bind(row["payload"]["id"].as_i64())
+            .bind(
+                row["payload"]["id"]
+                    .as_str()
+                    .and_then(|id| id.parse::<i64>().ok()),
+            )
             .fetch_one(tx.connection())
             .await?;
             visible.then_some("notifications")
