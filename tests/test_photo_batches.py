@@ -56,6 +56,28 @@ def test_batch_uses_real_bytes_and_keeps_foreign_files_private(monkeypatch,tmp_p
     assert a.get('/api/photos/thumbnails?'+'&'.join('ids='+first['id'] for _ in range(33))).status_code==422
 
 
+def test_batch_validators_recheck_authority_and_never_reuse_mismatched_bytes(monkeypatch,tmp_path):
+    import hashlib
+    from email.parser import BytesParser
+    from email import policy
+    monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
+    owner,user=account();other,_=account()
+    first,second,payload=two(owner,user)
+    digest=hashlib.sha256(payload).hexdigest()
+    query=[('ids',first['id']),('ids',second['id'])]
+    response=owner.get('/api/photos/thumbnails',params=query)
+    message=BytesParser(policy=policy.default).parsebytes(b'Content-Type: '+response.headers['content-type'].encode()+b'\r\n\r\n'+response.content)
+    assert all(part['ETag']=='"'+digest+'"' for part in message.iter_parts())
+    validators=[('etag',row['id']+':'+digest) for row in (first,second)]
+    cached=owner.get('/api/photos/thumbnails',params=query+validators)
+    message=BytesParser(policy=policy.default).parsebytes(b'Content-Type: '+cached.headers['content-type'].encode()+b'\r\n\r\n'+cached.content)
+    assert all(part['X-Lumen-Not-Modified']=='1' and part.get_payload(decode=True)==b'' for part in message.iter_parts())
+    assert other.get('/api/photos/thumbnails',params=query+validators).status_code==404
+    changed=owner.get('/api/photos/thumbnails',params=query+[('etag',first['id']+':'+'0'*64)])
+    assert parts(changed.headers['content-type'],changed.content)[first['id']]==payload
+    assert owner.get('/api/photos/thumbnails',params=query+validators+validators).status_code==422
+
+
 
 
 def test_mobile_area_and_hidden_task_binding_are_not_bypassed(monkeypatch,tmp_path):

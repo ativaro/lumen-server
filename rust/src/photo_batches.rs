@@ -134,6 +134,20 @@ pub(crate) async fn batch(
             "Bitte jedes Foto nur einmal auswählen.",
         ));
     }
+    let mut validators = HashMap::new();
+    for (_, value) in params.iter().filter(|(key, _)| key == "etag") {
+        let (id, digest) = value.split_once(':').ok_or_else(invalid)?;
+        let id = Uuid::parse_str(id).map_err(|_| invalid())?;
+        if !ids.contains(&id)
+            || digest.len() != 64
+            || !digest
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            || validators.insert(id, digest.to_owned()).is_some()
+        {
+            return Err(invalid());
+        }
+    }
     let slot = BATCHES.try_acquire().map_err(|_| {
         ApiError(
             StatusCode::TOO_MANY_REQUESTS,
@@ -154,6 +168,7 @@ pub(crate) async fn batch(
             v.row["size"].as_u64().ok_or(DAMAGED)?,
             v.row["sha256"].as_str().ok_or(DAMAGED)?.to_owned(),
             v.row["mime"].as_str().ok_or(DAMAGED)?.to_owned(),
+            validators.get(&id) == v.row["sha256"].as_str().map(|v| v.to_owned()).as_ref(),
         ));
     }
     let boundary = format!("lumen-{}", Uuid::new_v4().simple());
@@ -179,13 +194,14 @@ pub(crate) async fn batch(
             let delivery=async{
                 loop{
                     while pool.len()<8 {
-                        let Some((id,loc,size,sha,mime))=pending.next() else{break};
-                        pool.spawn(async move{(id,bytes(loc,size,sha,&mime).await,mime)});
+                        let Some((id,loc,size,sha,mime,unchanged))=pending.next() else{break};
+                        pool.spawn(async move{let data=if unchanged{Ok(Vec::new())}else{bytes(loc,size,sha.clone(),&mime).await};(id,data,mime,sha,unchanged)});
                     }
                     let Some(read)=pool.join_next().await else{break};
-                    let (id,result,mime)=read.map_err(|_|DAMAGED)?;
+                    let (id,result,mime,sha,unchanged)=read.map_err(|_|DAMAGED)?;
                     let data=match result{Ok(data)=>data,Err(e)=>{errors[id.to_string()]=json!(e.0.as_u16());continue}};
-                    let header=format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{id}\"; filename=\"thumbnail\"\r\nContent-Type: {mime}\r\n\r\n");
+                    let validator=if unchanged{"X-Lumen-Not-Modified: 1\r\n"}else{""};
+                    let header=format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{id}\"; filename=\"thumbnail\"\r\nContent-Type: {mime}\r\nETag: \"{sha}\"\r\n{validator}\r\n");
                     if header.len()+data.len()+2+frame.data.len()>CHUNK{stream.flush(&mut frame).await?;}
                     frame.ids.push(id);frame.data.extend(header.bytes());
                     let mut rest=data.as_slice();
