@@ -376,6 +376,7 @@ async fn asset_file(service: &Service, path: &str) -> Result<Response, Failure> 
         Some("css") => "text/css; charset=utf-8",
         Some("woff2") => "font/woff2",
         Some("woff") => "font/woff",
+        Some("txt") => "text/plain; charset=utf-8",
         _ => return Err(fail(StatusCode::NOT_FOUND, "not_found")),
     };
     let root = service
@@ -419,11 +420,19 @@ async fn security(request: Request, next: Next) -> Response {
     response
 }
 
+async fn readiness(State(service): State<Arc<Service>>) -> StatusCode {
+    if asset_file(&service, "index.html").await.is_ok() {
+        StatusCode::NO_CONTENT
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    }
+}
+
 fn router(service: Arc<Service>) -> Router {
     Router::new()
         .route("/", get(index))
         .route("/assets/{*path}", get(asset))
-        .route("/readyz", get(|| async { StatusCode::NO_CONTENT }))
+        .route("/readyz", get(readiness))
         .route("/api/session", get(session).post(login).delete(logout))
         .route("/api/report", get(report))
         .layer(DefaultBodyLimit::max(4096))
@@ -638,6 +647,11 @@ mod tests {
                 .unwrap()
                 .status(),
             StatusCode::UNAUTHORIZED
+        );
+        fs::remove_file(directory.path().join("index.html")).unwrap();
+        assert_eq!(
+            http.get(request("/readyz")).send().await.unwrap().status(),
+            StatusCode::SERVICE_UNAVAILABLE
         );
         task.abort();
     }

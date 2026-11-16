@@ -1,0 +1,158 @@
+{{- if .Values.diagnostics.enabled }}
+{{- $origin := required "diagnostics.origin is required" .Values.diagnostics.origin }}
+{{- $url := urlParse $origin }}
+{{- if or (ne $url.scheme "https") (eq $origin .Values.server.origin) }}
+{{- fail "diagnostics requires its own HTTPS origin" }}
+{{- end }}
+{{- $secret := required "diagnostics.existingSecret is required" .Values.diagnostics.existingSecret }}
+{{- $name := printf "%s-diagnostics" .Release.Name }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    resourceNames: [{{ default (printf "%s-app-0" .Release.Name) .Values.diagnostics.appPod | quote }}, {{ default (printf "%s-db-0" .Release.Name) .Values.diagnostics.databasePod | quote }}]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+subjects:
+  - {kind: ServiceAccount, name: {{ $name }}, namespace: {{ .Release.Namespace | quote }}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $name }}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+spec:
+  replicas: 1
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels: {app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: diagnostics}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: diagnostics}
+    spec:
+      serviceAccountName: {{ $name }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- include "lumen.placement" . | nindent 6 }}
+      initContainers:
+        - name: web-assets
+          image: {{ .Values.images.web | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command: [sh, -ec, "cp -R /opt/lumen-diagnostics/web/. /diagnostic-web/"]
+          securityContext:
+            {{- include "lumen.security" . | nindent 12 }}
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {cpu: 250m, memory: 64Mi}
+          volumeMounts:
+            - {name: web, mountPath: /diagnostic-web}
+      containers:
+        - name: diagnostics
+          image: {{ .Values.images.api | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command: [/usr/local/bin/lumen-backend, diagnostics, serve, /run/lumen-diagnostics]
+          ports: [{name: http, containerPort: 8095}]
+          securityContext:
+            {{- include "lumen.security" . | nindent 12 }}
+          resources:
+            requests: {cpu: 25m, memory: 32Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          startupProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 15
+            failureThreshold: 3
+          volumeMounts:
+            - {name: web, mountPath: /usr/share/lumen-diagnostics, readOnly: true}
+            - {name: config, mountPath: /run/lumen-diagnostics, readOnly: true}
+      volumes:
+        - name: web
+          emptyDir: {sizeLimit: 8Mi}
+        - name: config
+          secret: {secretName: {{ $secret | quote }}, defaultMode: 0440}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+spec:
+  type: ClusterIP
+  selector: {app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: diagnostics}
+  ports: [{name: http, port: 8095, targetPort: http}]
+{{- if .Values.networkPolicy.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-database
+spec:
+  podSelector:
+    matchLabels:
+      {{- if .Values.diagnostics.databaseSelector }}
+      {{- toYaml .Values.diagnostics.databaseSelector | nindent 6 }}
+      {{- else }}
+      {{- include "lumen.selector" . | nindent 6 }}
+      app.kubernetes.io/component: db
+      {{- end }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: diagnostics}
+      ports: [{protocol: TCP, port: 5432}]
+{{- end }}
+{{- if .Values.ingress.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $name }}
+  {{- with .Values.diagnostics.ingressAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . | quote }}
+  {{- end }}
+  tls:
+    - hosts: [{{ $url.hostname | quote }}]
+      {{- with .Values.diagnostics.tlsSecretName }}
+      secretName: {{ . | quote }}
+      {{- end }}
+  rules:
+    - host: {{ $url.hostname | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service: {name: {{ $name }}, port: {number: 8095}}
+{{- end }}
+{{- end }}

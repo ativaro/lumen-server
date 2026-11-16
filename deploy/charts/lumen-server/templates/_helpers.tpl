@@ -61,6 +61,10 @@ capabilities:
   value: /data
 - name: LUMEN_ORIGIN
   value: {{ .Values.server.origin | quote }}
+{{- if .Values.diagnostics.enabled }}
+- name: LUMEN_DIAGNOSTICS_ORIGIN
+  value: {{ .Values.diagnostics.origin | quote }}
+{{- end }}
 {{- with .Values.server.previewOrigin }}
 - name: LUMEN_CODE_PREVIEW_ORIGIN
   value: {{ . | quote }}

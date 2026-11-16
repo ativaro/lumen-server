@@ -70,13 +70,21 @@ Die normale Settings-Ansicht erhält den getrennten Ursprung aus
 abweichen. Desktop und Mobile bieten außerdem eine lokal gerenderte Ansicht und
 einen expliziten Link zum eigenen Diagnosezugang ohne Serveranmeldung.
 
+Die Helm-Option `diagnostics.enabled` richtet dafür eine eigene Deployment,
+ServiceAccount und HTTPS-Ingress ein. `diagnostics.origin` und
+`diagnostics.existingSecret` sind erforderlich. Der Dienst erhält ausschließlich
+die eigene Konfiguration, seinen kurzlebigen Kubernetes-Zugang und statische
+Webdateien aus dem geprüften Webimage, keine App-Volumes oder App-Zugangsdaten.
+Das Webimage hält diese Dateien außerhalb seines öffentlichen `/srv`-Verzeichnisses.
+Die Role erlaubt nur GET auf die beiden konfigurierten Pods. Der eigene Dienst
+wird beim Anhalten der normalen App weder skaliert noch über deren Ingress geführt.
+
 ## Noch offene Umsetzung
 
 Dieser Stand ist eine lesende Diagnose, keine abgeschlossene Reparaturfunktion.
 Ein Neustart-Aktuator ist nicht implementiert. Der bestehende Wartungsmarker
 hält bereits laufende Worker nicht durchgehend an; darauf darf deshalb noch
 keine Neustartfreigabe aufbauen. Der sichere Unterbrechungsnachweis, echte
-Container-Ausfalltests, Speicherprüfung und die Staging-/Prod-Einrichtung des
-eigenen Diensts sind noch offen. Die Nativeinstiege sind getestet, aber nicht
+Container-Ausfalltests und Speicherprüfung sind noch offen. Die Nativeinstiege sind getestet, aber nicht
 als Desktop-Update oder TestFlight-Version veröffentlicht. Aktuelle Ergebnisse
 stehen ausschließlich im vorhandenen `acceptance.md` des Entwicklungsroots.

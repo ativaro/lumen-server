@@ -4,10 +4,11 @@ COPY web/package*.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY web ./
 COPY deploy/code-execution.md /deploy/code-execution.md
-RUN npm run build
+RUN npm run build && npm run build:diagnostics
 FROM caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
 RUN apk upgrade --no-cache && setcap -r /usr/bin/caddy
 COPY --from=build /build/dist /srv
+COPY --from=build /build/dist-recovery /opt/lumen-diagnostics/web
 COPY deploy/Caddyfile /etc/caddy/Caddyfile
 COPY --chmod=755 deploy/web-entrypoint.sh /usr/local/bin/lumen-web
 RUN sed -i 's/\r$//' /usr/local/bin/lumen-web && /bin/sh -n /usr/local/bin/lumen-web

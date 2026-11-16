@@ -8,6 +8,17 @@ images:
 imagePullPolicy: IfNotPresent
 imagePullSecrets: []
 
+# Own lifecycle and HTTPS origin; existingSecret contains only config.json and optional database-url.
+diagnostics:
+  enabled: false
+  origin: ""
+  existingSecret: ""
+  appPod: ""
+  databasePod: ""
+  databaseSelector: {}
+  ingressAnnotations: {}
+  tlsSecretName: ""
+
 server:
   origin: http://localhost:18080
   # Separate HTTPS origin for private Code previews, e.g. https://preview.example.org.

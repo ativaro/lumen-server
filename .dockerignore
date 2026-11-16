@@ -17,8 +17,12 @@ web/public/pdfjs/
 !web/package.json
 !web/package-lock.json
 !web/index.html
+!web/mobile-vault.html
+!web/inbox-offline.html
+!web/recovery.html
 !web/tsconfig.json
 !web/vite.config.ts
+!web/vite.recovery.config.ts
 !deploy/
 !deploy/**
 !requirements.lock
