@@ -123,6 +123,7 @@ pub fn router(database: Database) -> Router {
             "/api/health",
             get(crate::access::auth_sessions::health).head(not_allowed),
         )
+        .route("/api/diagnostics", get(crate::diagnostics::app::report).head(not_allowed))
         .route(
             "/api/auth/setup",
             axum::routing::post(crate::access::auth_sessions::setup),

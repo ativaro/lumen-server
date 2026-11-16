@@ -7,7 +7,7 @@ Documentation reconciled with the published source on 24 October 2026. This is a
 ## Enforced boundaries
 
 - HttpOnly/Secure/SameSite session cookies, origin checks on mutating browser API routes, per-session CSRF, Argon2 password hashes, login rate limits. Invitation tokens are hashed, expire and can be consumed once. The initial setup token is kept in the private server environment and compared directly; creating the first administrator closes the initial setup route. Optional TOTP rejects replayed time steps; recovery revokes sessions and devices.
-- PostgreSQL RLS under a separate non-owner, non-bypass role governs resource access. Account-wide queries retain each resource's existing permissions; projects are collections, not a global access context. User activity, task generation, device capabilities and source rights are rechecked during AI execution. Historical SQL `workspaces`/`workspace_id` remain internal storage/ACL boundaries to preserve data and rights; they are not a model-selectable or user-selectable product context.
+- PostgreSQL RLS under a separate non-owner, non-bypass role governs resource access. Account-wide queries retain each resource's existing permissions; projects are collections, not a global access context. User activity, task generation, device capabilities and source rights are rechecked during AI execution. Historical migration text is not a description of the current Rust API or its authorization model.
 - Pairing credentials are never model arguments. Bridge/MCP and backup credentials are distinct, hashed in the database and independently checked per request. A backup token cannot call MCP or read memories.
 - The `memory` device capability exposes a read mirror of confirmed personal memories through `/bridge/sync`. The separate opt-in `memory_sync` capability replicates personal memories, revisions and deletion markers through `/bridge/memories` protocol 2, including unconfirmed entries. Its public identity is the account, not a storage selector. Synchronization does not grant AI consent: incoming content changes clear confirmation, and `confirmed` is not an accepted write parameter. Neither path automatically includes shared content or ordinary notes. Notification acknowledgement uses a separate per-device cursor.
 - Files use server-generated UUID storage paths. User-supplied names are display metadata. Uploads are bounded, quota checked and original active documents are downloaded as attachments; inline previews are restricted and sandboxed.
@@ -18,6 +18,18 @@ Documentation reconciled with the published source on 24 October 2026. This is a
 - Model responses render through React/ReactMarkdown without raw HTML or remote image embedding. Ordinary answers do not execute generated HTML/JavaScript. Explicitly created Code apps execute in separate opaque-origin sandboxed frames with a constrained message bridge; this is a distinct executable surface.
 
 ## Limits requiring further work before broader exposure
+
+The independent diagnostic entry (`lumen-backend diagnostics`) is a separate Rust
+process with an operator-generated 256-bit key, short-lived in-memory sessions,
+host-only Secure cookies on HTTPS, strict Origin/CSRF checks and login limits.
+It must have a different HTTPS origin and lifecycle from the ordinary app. It
+does not initialize the ordinary app database or model engine. Optional runtime
+observation needs only GET access to the two configured Kubernetes pods; no
+exec, logs, cluster-wide discovery, Secret access or write permissions are needed.
+An optional separate database connection executes only a fixed `SELECT 1`.
+Reports expose fixed technical status codes rather than application records or
+raw runtime logs. This implementation has no restart actuator; unknown work or
+runtime state never authorizes a restart. See [the diagnostic contract](docs/diagnostics.md).
 
 The optional Rust server updater is a separate privileged host component. Only it
 receives the Docker socket; API, worker and Code containers do not. The API bridge
