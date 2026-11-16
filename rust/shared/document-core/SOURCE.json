@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "source": {
+    "repository": "lumen-desktop",
+    "path": "native/document-core",
+    "revision": "45e03ef54d70abb472e81974b3c9a621dcf3747c"
+  },
+  "files": {
+    "Cargo.lock": "3bc7e82aff55dc8bfa570fc36f929296cdbc5392c5c46d8b4ff68cb803ff4e13",
+    "Cargo.toml": "1a651c19ff09d554a59e0eabe02b37017aba390f2a3aae4a445569d01fb21d0c",
+    "README.md": "362b7dfc2ab9cfe1956713881719e4a62ad161e7f4906131e2d13560294e140b",
+    "src/blocks.rs": "285d5cbaa477e33ddfd596636a07e0903dafd0b681d0d3c3548051bca0075177",
+    "src/calculator.rs": "314fada77ce3face0f1e2dc2b7459c9721d7927a3356ea7198f23a72d4beb52c",
+    "src/json.rs": "cfd2127c0540f4d67d4d2b170bfcb4cb34b0ee154b9a1daa2e8e3d5898e278a4",
+    "src/lib.rs": "26cd9d25b7726e2b4332a4f514bfb837bbdb4971349d3ce8c4b776c0e274d1ff",
+    "src/main.rs": "f971ba9d80fe9a96a299b5d049aa1b0009f2939ce1801ab6b9045209af2bf5bc",
+    "src/office.rs": "582589b20242bb10e64b207e384edf12dbd51daa9e620d8438a73eabfe829d0f",
+    "src/pdf.rs": "004b90d112f55176331f1013abaccbde1b881141bb0733c4ca7373f803a8bcdb",
+    "src/render.rs": "8c6682b453acfa193067398030e82ef1690fbbd7c758c0cc6387e5b58d8f891c",
+    "src/search.rs": "696691c3f10f567c79eb9ffe6bc529d1202120c48148df89ec577216a348ae2d",
+    "src/security.rs": "3aac4ad994894d97e9dfe3833d6e10aa5d6faef922bb84f093abf85f31797d1f",
+    "src/text.rs": "b5b79f01766431c14118c628630b47359a9a4f1a8532729b3ad356ccf2ab8425",
+    "src/translate.rs": "33bba6c8267772141e0646803f5daa834af74b54e069823cec21e2cc2bd320b4",
+    "src/type1.rs": "6f91f21bf92d0717241b65df9b8bea50183366b655550eb12a6ba1aee29d55a1",
+    "src/write.rs": "ecfdad6855864ca05859be9bad80723aa780c65f4f7377ac74ab1a5f6ee4f6d3"
+  }
+}

@@ -5097,20 +5097,6 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:pypi/pypdfium2@5.14.0",
-      "name": "pypdfium2",
-      "version": "5.14.0",
-      "purl": "pkg:pypi/pypdfium2@5.14.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "See supplied notices"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
       "bom-ref": "pkg:pypi/pyside6-essentials@6.12.0",
       "name": "pyside6-essentials",
       "version": "6.12.0",
@@ -13851,7 +13837,6 @@
       "dependsOn": [
         "lumen-server-web@0.1.0",
         "pkg:pypi/pillow@13.0.0",
-        "pkg:pypi/pypdfium2@5.14.0",
         "pkg:pypi/pyside6-essentials@6.12.0",
         "pkg:pypi/shiboken6@6.12.0",
         "container:postgres:18.3-bookworm@sha256:80630f83606d8db77d30b3851b16a9f78be2d0d4dda6f7b82a1fdca5ebe3acba",

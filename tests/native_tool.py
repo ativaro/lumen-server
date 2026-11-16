@@ -239,6 +239,8 @@ def _run(name, invocation, *, mode="tool"):
             "LUMEN_CODE_RUNTIME_TOKEN_FILE",
             "LUMEN_WHISPER_BIN",
             "LUMEN_TTS_BIN",
+            "LUMEN_DOCUMENT_BIN",
+            "LUMEN_READER_SANDBOX",
             "TMPDIR",
         )
         if key in os.environ
@@ -250,9 +252,9 @@ def _run(name, invocation, *, mode="tool"):
         env["LUMEN_ORIGIN"] = origin()
     if mode in ("photo-publish", "photo-import", "document-read", "pdf-export", "text-transform", "compose-pdf", "note-create", "inbox-draft"):
         invocation = {**invocation, "parent": os.getpid()}
-    if mode in ("document-read", "pdf-export", "compose-pdf") or name == "lumen_inbox_attachment_read":
-        env.update(LUMEN_READER_PYTHON=os.getenv("LUMEN_READER_PYTHON", sys.executable if mode in ("pdf-export", "compose-pdf") else str(Path(sys.prefix)/"bin/python")),
-                   LUMEN_READER_WORKER=os.getenv("LUMEN_READER_WORKER", str(Path(__file__).resolve().parents[1] / "server/resource_portion_worker.py")))
+    if mode in ("pdf-export", "compose-pdf"):
+        env.update(LUMEN_COMPOSE_PYTHON=os.getenv("LUMEN_COMPOSE_PYTHON", sys.executable),
+                   LUMEN_COMPOSE_PACKAGE=os.getenv("LUMEN_COMPOSE_PACKAGE", str(Path(__file__).resolve().parents[1])))
     if mode == "photo-import":
         env.update(LUMEN_PHOTO_AI_PYTHON=os.getenv("LUMEN_PHOTO_AI_PYTHON", "/opt/photo-ai/bin/python"),
                    LUMEN_PHOTO_BIN=str(Path(os.getenv("LUMEN_PHOTO_BIN", "/usr/local/bin/lumen-media")).resolve()))
@@ -299,3 +301,12 @@ def _run(name, invocation, *, mode="tool"):
     ):
         raise HTTPException(reply["status"], reply["detail"])
     raise RuntimeError("Invalid native tool response")
+
+
+def reader_launcher(path, before=""):
+    """A launcher for LUMEN_READER_SANDBOX: runs `before` (Python source) outside the kernel boundary,
+    then becomes the real launcher (`lumen-backend isolate <request>`), so the reader itself stays isolated."""
+    backend = os.environ.get("LUMEN_RUST_TOOL_BINARY", "/usr/local/bin/lumen-backend")
+    path.write_text(f"#!{sys.executable}\nimport os,sys\n{before}\nos.execv({backend!r},[{backend!r},*sys.argv[1:]])\n")
+    path.chmod(0o755)
+    return path

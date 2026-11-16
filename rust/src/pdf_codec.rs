@@ -184,16 +184,14 @@ pub async fn process(root: &Path, request: &Value) -> Result<Output, ApiError> {
     let mut output = tempfile::tempfile_in(&work).map_err(|_| FAILED)?;
     let errors = tempfile::tempfile_in(&work).map_err(|_| FAILED)?;
     let python = PathBuf::from(
-        std::env::var_os("LUMEN_READER_PYTHON").unwrap_or_else(|| "/usr/local/bin/python3".into()),
+        std::env::var_os("LUMEN_COMPOSE_PYTHON").unwrap_or_else(|| "/usr/local/bin/python3".into()),
     );
-    let reader = PathBuf::from(
-        std::env::var_os("LUMEN_READER_WORKER")
-            .unwrap_or_else(|| "/app/server/resource_portion_worker.py".into()),
-    );
-    if !python.is_absolute() || !reader.is_absolute() {
+    // The folder that holds the `server` package of the PDF workshop.
+    let package =
+        PathBuf::from(std::env::var_os("LUMEN_COMPOSE_PACKAGE").unwrap_or_else(|| "/app".into()));
+    if !python.is_absolute() || !package.is_absolute() {
         return Err(FAILED);
     }
-    let package = reader.parent().and_then(Path::parent).ok_or(FAILED)?;
     let bootstrap = format!(
         "import sys;sys.path.insert(0,{});from server.compose_pdf_process import child;child()",
         serde_json::to_string(&package).map_err(|_| FAILED)?

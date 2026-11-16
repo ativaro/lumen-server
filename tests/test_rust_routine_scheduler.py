@@ -4,8 +4,6 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid5
 import time
-import sys
-from pathlib import Path
 
 import pytest
 from database import connection
@@ -20,15 +18,7 @@ from rust_tool_fixture import finish_routine_jobs as finish_sources
 
 
 @pytest.fixture
-def source_runtime(monkeypatch):
-    monkeypatch.setenv("LUMEN_READER_PYTHON", str(Path(sys.prefix) / "bin/python"))
-    monkeypatch.setenv(
-        "LUMEN_READER_WORKER", str(Path(__file__).resolve().parents[1] / "server/resource_portion_worker.py")
-    )
-
-
-@pytest.fixture
-def clock(source_runtime, probe):
+def clock(probe):
     from native_worker import apply_schema
 
     with connection() as db:

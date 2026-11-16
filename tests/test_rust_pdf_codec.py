@@ -11,8 +11,8 @@ from test_compose_pdf_jobs import ready as ready, environment as environment
 
 
 def run(root, request, **overrides):
-    env={**os.environ,'LUMEN_READER_PYTHON':os.getenv('LUMEN_READER_PYTHON','/usr/bin/python3'),
-        'LUMEN_READER_WORKER':str(Path(__file__).resolve().parents[1]/'server/resource_portion_worker.py'),**overrides}
+    env={**os.environ,'LUMEN_COMPOSE_PYTHON':os.getenv('LUMEN_COMPOSE_PYTHON','/usr/bin/python3'),
+        'LUMEN_COMPOSE_PACKAGE':str(Path(__file__).resolve().parents[1]),**overrides}
     result=subprocess.run([env['LUMEN_RUST_TOOL_BINARY'],'pdf-codec',str(root),str(os.getpid())],
         input=json.dumps(request).encode(),capture_output=True,env=env,timeout=30,check=True)
     return json.loads(result.stdout)
@@ -102,8 +102,8 @@ def test_native_pdf_parent_death_stops_the_actual_ocr_descendants(ready, tmp_pat
         wrapper=tmp_path/'owned-pdf-parent.py'
         marker=tmp_path/'codec-pid'
         outcome=tmp_path/'codec-outcome.json'
-        env={**os.environ,'LUMEN_READER_PYTHON':os.getenv('LUMEN_READER_PYTHON','/usr/bin/python3'),
-            'LUMEN_READER_WORKER':str(Path(__file__).resolve().parents[1]/'server/resource_portion_worker.py')}
+        env={**os.environ,'LUMEN_COMPOSE_PYTHON':os.getenv('LUMEN_COMPOSE_PYTHON','/usr/bin/python3'),
+            'LUMEN_COMPOSE_PACKAGE':str(Path(__file__).resolve().parents[1])}
         wrapper.write_text('import subprocess,os,json\nfrom pathlib import Path\n'
             'p=subprocess.Popen('+repr([env['LUMEN_RUST_TOOL_BINARY'],'pdf-codec',str(root)])+'+[str(os.getpid())],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)\n'
             'Path('+repr(str(marker))+').write_text(str(p.pid))\n'
@@ -162,7 +162,7 @@ def test_native_pdf_fails_closed_before_returning_a_result(ready, invalid):
             source.chmod(0o600)
             source.write_bytes(b'')
         elif invalid=='interpreter':
-            overrides['LUMEN_READER_PYTHON']='/bin/false'
+            overrides['LUMEN_COMPOSE_PYTHON']='/bin/false'
         else:
             request['command']='forbidden'
         reply=run(root,request,**overrides)

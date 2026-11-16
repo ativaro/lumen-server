@@ -50,11 +50,9 @@ def ocr_text(text_writer, page, image, dpi):
                 [
                     sys.executable,
                     "-I",
-                    str(Path(__file__).parents[1] / "resource_portion_worker.py"),
-                    "ocr",
+                    str(Path(__file__).parents[1] / "compose_pdf_ocr.py"),
                     folder,
                     str(os.getpid()),
-                    "tsv",
                 ],
                 stdout=output,
                 stderr=subprocess.DEVNULL,

@@ -12,18 +12,21 @@ from test_auth import account
 from test_rust_api import rust_server as rust_server, auth
 from test_mobile_scopes import paired_mobile
 from test_mobile_context_picker import grants, file, note
+from native_tool import reader_launcher
 
 
 @pytest.fixture(autouse=True)
-def reader_paths(monkeypatch, tmp_path):
-    python = str(Path(sys.prefix) / "bin/python")
-    worker = tmp_path / "reader.py"
-    original = Path(__file__).parents[1] / "server/resource_portion_worker.py"
-    worker.write_text("import runpy\nrunpy.run_path(" + repr(str(original)) + ", run_name='__main__')\n")
-    monkeypatch.setattr(sys, "executable", python)
-    monkeypatch.setenv("LUMEN_READER_PYTHON", python)
-    monkeypatch.setenv("LUMEN_READER_WORKER", str(worker))
-    return worker
+def interpreter(monkeypatch):
+    monkeypatch.setattr(sys, "executable", str(Path(sys.prefix) / "bin/python"))
+
+
+@pytest.fixture
+def slow_reader(monkeypatch, tmp_path):
+    """Requested before `rust_server`: the server keeps the environment it started with."""
+    marker = tmp_path / "started"
+    before = "from pathlib import Path\nimport time\nPath(" + repr(str(marker)) + ").touch()\ntime.sleep(.8)"
+    monkeypatch.setenv("LUMEN_READER_SANDBOX", str(reader_launcher(tmp_path / "launcher.py", before=before)))
+    return marker
 
 
 def request(client, owner, ref, operation="preview", **params):
@@ -183,20 +186,14 @@ def test_native_mobile_artifacts_require_their_own_area(rust_server):
     assert reply.status_code == 200 and reply.json()["text"] == "Selected source", reply.text
 
 
-def test_native_source_revoke_during_decode_has_no_result(rust_server, reader_paths):
+def test_native_source_revoke_during_decode_has_no_result(slow_reader, rust_server):
     import time
     from concurrent.futures import ThreadPoolExecutor
 
     owner, user, mobile, device = paired_mobile()
     source = file(owner, "Slow.txt")
     grants(owner, device, ["tasks", "drive"])
-    marker = reader_paths.with_name("started")
-    reader_paths.write_text(
-        "from pathlib import Path\nimport time\nPath("
-        + repr(str(marker))
-        + ").touch()\ntime.sleep(.8)\n"
-        + reader_paths.read_text()
-    )
+    marker = slow_reader
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(request, rust_server, mobile, source)
         deadline = time.monotonic() + 3

@@ -12,6 +12,7 @@ from test_reader_office import documents
 from document_fixtures import pdf
 from database import connection
 import native_worker
+from native_tool import reader_launcher
 from file_fixtures import immutable_file
 from photo_fixtures import private_owner
 
@@ -87,11 +88,9 @@ def test_native_unicode_continuation_and_wrong_digest(reader):
 @pytest.fixture
 def cached_reader(ready, monkeypatch, request, tmp_path):
     monkeypatch.setattr(sys, 'executable', str(Path(sys.prefix)/'bin/python'))
-    worker = Path(__file__).resolve().parents[1]/'server/resource_portion_worker.py'
-    wrapper = tmp_path/'owned-document-worker.py'
-    wrapper.write_text('import runpy\nrunpy.run_path('+repr(str(worker))+', run_name="__main__")\n')
-    monkeypatch.setenv('LUMEN_READER_PYTHON', str(Path(sys.prefix)/'bin/python'))
-    monkeypatch.setenv('LUMEN_READER_WORKER', str(wrapper))
+    # An owned launcher: a test removes it to prove that a read needed no reader at all.
+    wrapper = reader_launcher(tmp_path/'owned-document-worker.py')
+    monkeypatch.setenv('LUMEN_READER_SANDBOX', str(wrapper))
     return request.getfixturevalue('rust_server'), ready['owner'], wrapper
 
 
@@ -170,15 +169,11 @@ def test_native_reader_shares_the_existing_two_global_spool_admissions(reader):
 
 @pytest.fixture
 def blocked_reader(ready, monkeypatch, request, tmp_path):
-    original = Path(__file__).resolve().parents[1]/'server/resource_portion_worker.py'
     started, release = tmp_path/'started', tmp_path/'release'
-    wrapper = tmp_path/'owned-reader-barrier.py'
-    wrapper.write_text('from pathlib import Path\nimport time,runpy\n'
+    monkeypatch.setenv('LUMEN_READER_SANDBOX', str(reader_launcher(tmp_path/'owned-reader-barrier.py',
+        before='from pathlib import Path\nimport time\n'
         'Path('+repr(str(started))+').write_text("ready")\n'
-        'while not Path('+repr(str(release))+').exists(): time.sleep(.01)\n'
-        'runpy.run_path('+repr(str(original))+',run_name="__main__")\n')
-    monkeypatch.setenv('LUMEN_READER_PYTHON', str(Path(sys.prefix)/'bin/python'))
-    monkeypatch.setenv('LUMEN_READER_WORKER', str(wrapper))
+        'while not Path('+repr(str(release))+').exists(): time.sleep(.01)')))
     return request.getfixturevalue('rust_server'), ready['owner'], started, release
 
 

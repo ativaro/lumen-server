@@ -344,11 +344,15 @@ and inventory cases pass; these changes are not installed yet.
 
 The native `/bridge/drive/documents/read` transport now streams explicit originals
 (up to 512 MiB) to the existing dedicated scratch volume, admits two decoder
-requests, and rechecks paired-device authority before and after extraction. It
-uses the existing credential-free `resource_portion_worker.py` sandbox; the
-library runtime is not claimed to be rewritten or removed. The operator supplies
-`LUMEN_READER_PYTHON` and `LUMEN_READER_WORKER` as absolute paths (defaults:
-`/usr/local/bin/python3`, `/app/server/resource_portion_worker.py`). The packaged image carries the isolated decoder, hash-locked Pillow/PDFium,
+requests, and rechecks paired-device authority before and after extraction. The
+reader is `lumen-document`, the document core shared with the desktop (unchanged
+copy of a pinned Desktop revision in `shared/document-core`, updated and checked by
+`../scripts/update_document_core.py`; its own `Cargo.lock`, notices in
+`../licenses/document-core`). It runs behind `lumen-backend isolate` without
+network or credentials and reports located text blocks as JSON lines; offset,
+budget and bookmark stay in `src/document_read.rs`. `LUMEN_DOCUMENT_BIN` names the
+program (default `/usr/local/bin/lumen-document`). No Python takes part in reading.
+The packaged image carries the reader,
 Tesseract (German/English) and HEIC/JXL libraries. Fifteen real formats plus
 parallel OCR, protected/corrupt PDFs and device revocation passed over HTTP
 with a read-only root and a 512 MiB limit.

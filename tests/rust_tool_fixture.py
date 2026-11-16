@@ -31,11 +31,8 @@ def drive_tools(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def native_routines(isolated_database, drive_tools, monkeypatch, request):
-    import sys
     from threading import Lock
     import native_tool as rust_tools
-    monkeypatch.setenv("LUMEN_READER_PYTHON", str(Path(sys.prefix) / "bin/python"))
-    monkeypatch.setenv("LUMEN_READER_WORKER", str(Path(__file__).resolve().parents[1] / "server/resource_portion_worker.py"))
     for name in ("peer", "imap_server"):
         if name in request.fixturenames:
             request.getfixturevalue(name)
@@ -113,16 +110,12 @@ def document_invoke(task, name, arguments, call_id=None):
 
 @pytest.fixture
 def document_barrier(monkeypatch,tmp_path):
-    import sys
-    original=Path(__file__).resolve().parents[1]/'server/resource_portion_worker.py'
+    from native_tool import reader_launcher
     started,release=tmp_path/'started',tmp_path/'release'
-    worker=tmp_path/'owned-tool-reader-barrier.py'
-    worker.write_text('from pathlib import Path\nimport time,runpy\n'
+    monkeypatch.setenv('LUMEN_READER_SANDBOX',str(reader_launcher(tmp_path/'owned-tool-reader-barrier.py',
+        before='from pathlib import Path\nimport time\n'
         'Path('+repr(str(started))+').write_text("ready")\n'
-        'while not Path('+repr(str(release))+').exists(): time.sleep(.01)\n'
-        'runpy.run_path('+repr(str(original))+',run_name="__main__")\n')
-    monkeypatch.setenv('LUMEN_READER_PYTHON',str(Path(sys.prefix)/'bin/python'))
-    monkeypatch.setenv('LUMEN_READER_WORKER',str(worker))
+        'while not Path('+repr(str(release))+').exists(): time.sleep(.01)')))
     return started,release
 
 

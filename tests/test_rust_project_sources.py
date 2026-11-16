@@ -70,23 +70,18 @@ def test_native_project_conversation_preview_keeps_provenance(reader):
 
 def test_source_revoked_during_decode_is_not_published(ready,monkeypatch,request,tmp_path):
     from concurrent.futures import ThreadPoolExecutor
-    from pathlib import Path
     from time import monotonic,sleep
-    import sys
+    from native_tool import reader_launcher
     owner,user=ready['owner'],ready['user']
     project=collection(owner)['id']
     file=immutable_file(uuid4(),user['data_owner'],user,'delayed.txt',b'Never publish after revoke.','text/plain')
     link(owner,project,'file',file['id'])
     entered,release=tmp_path/'entered',tmp_path/'release'
-    original=Path(__file__).resolve().parents[1]/'server/resource_portion_worker.py'
-    barrier=tmp_path/'barrier.py'
-    barrier.write_text('import os,runpy,time\nfrom pathlib import Path\n'
+    barrier=reader_launcher(tmp_path/'barrier.py',before='import time\nfrom pathlib import Path\n'
         'assert not any(k.startswith("LUMEN_") for k in os.environ)\n'
         +f'Path({str(entered)!r}).write_text("ready")\n'
-        +f'while not Path({str(release)!r}).exists():time.sleep(.01)\n'
-        +f'runpy.run_path({str(original)!r},run_name="__main__")\n')
-    monkeypatch.setenv('LUMEN_READER_PYTHON',str(Path(sys.prefix)/'bin/python'))
-    monkeypatch.setenv('LUMEN_READER_WORKER',str(barrier))
+        +f'while not Path({str(release)!r}).exists():time.sleep(.01)')
+    monkeypatch.setenv('LUMEN_READER_SANDBOX',str(barrier))
     rust=request.getfixturevalue('rust_server')
     path='/api/project-collections/'+project+'/source-preview'
     with ThreadPoolExecutor(max_workers=1) as pool:

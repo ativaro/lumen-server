@@ -1,4 +1,3 @@
-import os
 """A paired executor receives only the selected, still-authorized source context."""
 
 from concurrent.futures import ThreadPoolExecutor
@@ -122,9 +121,8 @@ def test_native_round_trip_keeps_old_artifacts_and_rejects_old_executor(reader):
 
 
 def test_native_claim_releases_device_lock_during_file_read(ready, monkeypatch, request, tmp_path):
-    import sys
     import time
-    from pathlib import Path
+    from native_tool import reader_launcher
 
     owner, user = ready["owner"], ready["user"]
     device, headers = destination(owner)
@@ -139,17 +137,15 @@ def test_native_claim_releases_device_lock_during_file_read(ready, monkeypatch, 
         ),
     ).json()
     entered, release = tmp_path / "entered", tmp_path / "release"
-    original = Path(__file__).resolve().parents[1] / "server/resource_portion_worker.py"
-    barrier = tmp_path / "barrier.py"
-    barrier.write_text(
-        "import os,runpy,time\nfrom pathlib import Path\nassert not any(k.startswith('LUMEN_') for k in os.environ)\n"
-        + f"Path({str(entered)!r}).touch()\nwhile not Path({str(release)!r}).exists():time.sleep(.01)\nrunpy.run_path({str(original)!r},run_name='__main__')\n"
+    barrier = reader_launcher(
+        tmp_path / "barrier.py",
+        before="import time\nfrom pathlib import Path\nassert not any(k.startswith('LUMEN_') for k in os.environ)\n"
+        + f"Path({str(entered)!r}).touch()\nwhile not Path({str(release)!r}).exists():time.sleep(.01)",
     )
-    monkeypatch.setenv("LUMEN_READER_PYTHON", str(Path(sys.prefix) / "bin/python"))
-    monkeypatch.setenv("LUMEN_READER_WORKER", str(barrier))
+    monkeypatch.setenv("LUMEN_READER_SANDBOX", str(barrier))
     native = request.getfixturevalue("rust_server")
-    # Pairing already started the native owner; it reads its document reader at start.
-    native.rust_env.update(LUMEN_READER_PYTHON=os.environ["LUMEN_READER_PYTHON"], LUMEN_READER_WORKER=str(barrier))
+    # Pairing already started the native owner; it reads its reader launcher at start.
+    native.rust_env.update(LUMEN_READER_SANDBOX=str(barrier))
     native.rust_restart()
     with ThreadPoolExecutor(max_workers=1) as pool:
         pending = pool.submit(

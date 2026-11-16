@@ -20,8 +20,8 @@ from file_fixtures import immutable_file
 def export_ready(ready,monkeypatch,request,tmp_path):
     with connection() as db:
         db.execute("INSERT INTO storage_classes(name,target_id) VALUES('data',%s) ON CONFLICT(name) DO UPDATE SET target_id=excluded.target_id",(ready['target'],))
-    monkeypatch.setenv('LUMEN_READER_PYTHON',sys.executable)
-    monkeypatch.setenv('LUMEN_READER_WORKER',str(Path(__file__).resolve().parents[1]/'server/resource_portion_worker.py'))
+    monkeypatch.setenv('LUMEN_COMPOSE_PYTHON',sys.executable)
+    monkeypatch.setenv('LUMEN_COMPOSE_PACKAGE',str(Path(__file__).resolve().parents[1]))
     rows=[]
     for name,pages in [('FIRST',2),('SECOND',1)]:
         path=tmp_path/(name+'.pdf')

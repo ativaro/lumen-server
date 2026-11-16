@@ -89,11 +89,11 @@ def native_presence_routes(monkeypatch, request):
     from fastapi.testclient import TestClient
 
     import native_tool as rust_tools
-    # Native runs read sources through the same isolated reader as production. Set before any native
-    # owner starts, so a server a test started itself is not restarted by its first routed request.
+    # The PDF workshop of a native server started by a test finds its interpreter and package. Set before any
+    # native owner starts, so a server a test started itself is not restarted by its first routed request.
     import sys
-    monkeypatch.setenv("LUMEN_READER_PYTHON", os.getenv("LUMEN_READER_PYTHON", str(Path(sys.prefix) / "bin/python")))
-    monkeypatch.setenv("LUMEN_READER_WORKER", os.getenv("LUMEN_READER_WORKER", str(Path(__file__).resolve().parents[1] / "server/resource_portion_worker.py")))
+    monkeypatch.setenv("LUMEN_COMPOSE_PYTHON", os.getenv("LUMEN_COMPOSE_PYTHON", str(Path(sys.prefix) / "bin/python")))
+    monkeypatch.setenv("LUMEN_COMPOSE_PACKAGE", os.getenv("LUMEN_COMPOSE_PACKAGE", str(Path(__file__).resolve().parents[1])))
     original_tool = rust_tools._run
     original = TestClient.request
     native = None

@@ -1,6 +1,5 @@
 """Task file sources use the common native reader and release DB locks before decoding."""
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 import time
 from uuid import uuid4
 
@@ -28,19 +27,15 @@ def test_native_unknown_file_copy_is_explicitly_metadata_only(reader):
 
 
 def test_native_file_revoked_during_copy_is_not_attached(ready,monkeypatch,request,tmp_path):
-    import sys
+    from native_tool import reader_launcher
     owner,user=ready["owner"],ready["user"]
     file=immutable_file(uuid4(),user["data_owner"],user,"delayed-task.txt",b"Never attach after revoke.","text/plain")
     entered,release=tmp_path/"entered",tmp_path/"release"
-    original=Path(__file__).resolve().parents[1]/"server/resource_portion_worker.py"
-    barrier=tmp_path/"barrier.py"
-    barrier.write_text("import os,runpy,time\nfrom pathlib import Path\n"
+    barrier=reader_launcher(tmp_path/"barrier.py",before="import time\nfrom pathlib import Path\n"
         "assert not any(k.startswith('LUMEN_') for k in os.environ)\n"
         +f"Path({str(entered)!r}).write_text('ready')\n"
-        +f"while not Path({str(release)!r}).exists():time.sleep(.01)\n"
-        +f"runpy.run_path({str(original)!r},run_name='__main__')\n")
-    monkeypatch.setenv("LUMEN_READER_PYTHON",str(Path(sys.prefix)/"bin/python"))
-    monkeypatch.setenv("LUMEN_READER_WORKER",str(barrier))
+        +f"while not Path({str(release)!r}).exists():time.sleep(.01)")
+    monkeypatch.setenv("LUMEN_READER_SANDBOX",str(barrier))
     native=request.getfixturevalue("rust_server")
     ref={"id":str(file["id"]),"kind":"file","revision":file["version"],"mode":"copy"}
     with ThreadPoolExecutor(max_workers=1) as pool:

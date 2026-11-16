@@ -1,6 +1,4 @@
 """Actual private native producer/worker, durable queue wire format and publication fences."""
-import sys
-from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -76,15 +74,12 @@ def test_native_index_publication_rechecks_actual_source_and_consent(isolated_da
     from time import monotonic, sleep
     _, user = account()
     row = immutable_file(uuid4(), user['data_owner'], user, 'Real.txt', b'Source must remain unpublished')
-    original = Path(__file__).resolve().parents[1]/'server/resource_portion_worker.py'
+    from native_tool import reader_launcher
     started, release = tmp_path/'started', tmp_path/'release'
-    worker = tmp_path/'owned-index-barrier.py'
-    worker.write_text('from pathlib import Path\nimport time,runpy\n'
+    monkeypatch.setenv('LUMEN_READER_SANDBOX', str(reader_launcher(tmp_path/'owned-index-barrier.py',
+        before='from pathlib import Path\nimport time\n'
         'Path('+repr(str(started))+').write_text("ready")\n'
-        'while not Path('+repr(str(release))+').exists(): time.sleep(.01)\n'
-        'runpy.run_path('+repr(str(original))+',run_name="__main__")\n')
-    monkeypatch.setenv('LUMEN_READER_PYTHON', str(Path(sys.prefix)/'bin/python'))
-    monkeypatch.setenv('LUMEN_READER_WORKER', str(worker))
+        'while not Path('+repr(str(release))+').exists(): time.sleep(.01)')))
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(native, 'prepare', file_id=str(row['id']))
         try:

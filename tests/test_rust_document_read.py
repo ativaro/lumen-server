@@ -15,6 +15,7 @@ from test_project_sync import paired
 from test_reader_office import documents
 from document_fixtures import pdf
 from test_rust_api import rust_server as rust_server, auth
+from native_tool import reader_launcher
 from test_compose_pdf_jobs import ready as ready
 from test_desktop_app_tasks import environment as environment
 
@@ -34,8 +35,6 @@ def image_bytes():
 def reader(ready, monkeypatch, request):
     python = str(Path(sys.prefix) / "bin/python")
     monkeypatch.setattr(sys, "executable", python)
-    monkeypatch.setenv("LUMEN_READER_PYTHON", python)
-    monkeypatch.setenv("LUMEN_READER_WORKER", str(Path(__file__).resolve().parents[1] / "server/resource_portion_worker.py"))
     native, device = paired(ready["owner"], ["drive"])
     rust = request.getfixturevalue("rust_server")
     return rust, native, device, ready
@@ -84,17 +83,12 @@ def test_bridge_reader_authority_errors_and_unicode_pagination(reader):
 
 
 def test_bridge_reader_rechecks_revocation_after_real_decoder(ready, monkeypatch, request, tmp_path):
-    python = str(Path(sys.prefix) / "bin/python")
-    worker = Path(__file__).resolve().parents[1] / "server/resource_portion_worker.py"
     entered, release = tmp_path / "entered", tmp_path / "release"
-    barrier = tmp_path / "reader-barrier.py"
-    barrier.write_text("import os,runpy,time\nfrom pathlib import Path\n"
-                       "assert not any(k.startswith('LUMEN_') for k in os.environ)\n"
-                       f"Path({str(entered)!r}).write_text('ready')\n"
-                       f"while not Path({str(release)!r}).exists():time.sleep(.01)\n"
-                       f"runpy.run_path({str(worker)!r},run_name='__main__')\n")
-    monkeypatch.setenv("LUMEN_READER_PYTHON", python)
-    monkeypatch.setenv("LUMEN_READER_WORKER", str(barrier))
+    barrier = reader_launcher(tmp_path / "reader-barrier.py", before="import time\nfrom pathlib import Path\n"
+                              "assert not any(k.startswith('LUMEN_') for k in os.environ)\n"
+                              f"Path({str(entered)!r}).write_text('ready')\n"
+                              f"while not Path({str(release)!r}).exists():time.sleep(.01)")
+    monkeypatch.setenv("LUMEN_READER_SANDBOX", str(barrier))
     native, device = paired(ready["owner"], ["drive"])
     rust = request.getfixturevalue("rust_server")
     with ThreadPoolExecutor(max_workers=1) as threads:
@@ -115,14 +109,14 @@ def test_bridge_reader_rechecks_revocation_after_real_decoder(ready, monkeypatch
 
 
 def test_bridge_reader_bounded_slots_and_process_death(ready, monkeypatch, request, tmp_path):
-    worker = tmp_path / "reader-blocked.py"
-    worker.write_text("import ctypes,os,signal,sys,time\nfrom pathlib import Path\n"
-                      "assert ctypes.CDLL(None).prctl(1,signal.SIGKILL,0,0,0)==0\n"
-                      "assert os.getppid()==int(sys.argv[7])\n"
-                      "Path(sys.argv[4],'child').write_text(str(os.getpid()))\n"
-                      "time.sleep(60)\n")
-    monkeypatch.setenv("LUMEN_READER_PYTHON", str(Path(sys.prefix) / "bin/python"))
-    monkeypatch.setenv("LUMEN_READER_WORKER", str(worker))
+    # The launcher is started as `<launcher> isolate <request JSON>`; the request names the server and the folder.
+    worker = reader_launcher(tmp_path / "reader-blocked.py", before="import ctypes,json,signal,time\nfrom pathlib import Path\n"
+                             "request=json.loads(sys.argv[2])\n"
+                             "assert ctypes.CDLL(None).prctl(1,signal.SIGKILL,0,0,0)==0\n"
+                             "assert os.getppid()==request['parent']\n"
+                             "Path(request['root'],'child').write_text(str(os.getpid()))\n"
+                             "time.sleep(60)")
+    monkeypatch.setenv("LUMEN_READER_SANDBOX", str(worker))
     native, _ = paired(ready["owner"], ["drive"])
     rust = request.getfixturevalue("rust_server")
     path = "/bridge/drive/documents/read?format=txt"
@@ -154,8 +148,7 @@ def test_bridge_reader_bounded_slots_and_process_death(ready, monkeypatch, reque
             import httpx
             with pytest.raises(httpx.TransportError):
                 result.result(timeout=5)
-    original = Path(__file__).resolve().parents[1] / "server/resource_portion_worker.py"
-    worker.write_text(f"import runpy\nrunpy.run_path({str(original)!r},run_name='__main__')\n")
+    reader_launcher(worker)
     orphan = ready["scratch"] / "lumen-rust-reader-foreign"
     orphan.mkdir()
     (orphan / "lease").write_text("unrelated")

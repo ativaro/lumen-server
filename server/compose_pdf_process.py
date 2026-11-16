@@ -85,7 +85,7 @@ def child():
         if len(list(Path('/proc/self/task').iterdir())) != 1:
             raise RuntimeError('PDF-Isolation benötigt einen einzelnen Startthread.')
         restrict(str(work), sys.executable, 0, network=False,
-                 read_only=[*map(str,sources),str(Path(__file__).with_name('resource_portion_worker.py')), str(Path(__file__).with_name('__init__.py')),
+                 read_only=[*map(str,sources),str(Path(__file__).with_name('compose_pdf_ocr.py')), str(Path(__file__).with_name('__init__.py')),
                             *map(str, package.glob('*.py'))])
         _limit(resource.RLIMIT_AS, 1536 * 1024**2)
         _limit(resource.RLIMIT_CPU, 90)

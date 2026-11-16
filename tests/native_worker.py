@@ -8,7 +8,6 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 QUEUE_SCHEMA = (ROOT / "rust/src/worker/procrastinate_schema.sql").read_text()
@@ -33,9 +32,6 @@ def environment(extra=None):
     value["LUMEN_DATABASE_URL"] = database_url(value["LUMEN_DATABASE_URL"])
     value.setdefault("LUMEN_ORIGIN", origin())
     value.setdefault("PYTHONPATH", str(ROOT))
-    # The isolated document reader child, as the retired Python dispatcher configured it.
-    value.setdefault("LUMEN_READER_PYTHON", str(Path(sys.prefix) / "bin/python"))
-    value.setdefault("LUMEN_READER_WORKER", str(ROOT / "server/resource_portion_worker.py"))
     return value
 
 

@@ -57,7 +57,6 @@ https://github.com/docker/compose and https://github.com/restic/restic.
 | pyside6-essentials | 6.12.0 | LGPL-3.0-only (selected runtime) |
 | shiboken6 | 6.12.0 | LGPL-3.0-only |
 | pillow | 13.0.0 | MIT-CMU and bundled dependency notices |
-| pypdfium2 / PDFium | 5.14.0 | Apache-2.0 OR BSD-3-Clause and bundled dependency notices |
 
 ## Web runtime and fonts
 
@@ -474,7 +473,11 @@ archive is included at `licenses/rust/sources/fernet-0.2.2.crate`; its license
 applies to those files. Base64, percent-encoding, tempfile and tokio-stream
 retain their original notices and exact resolved versions in the manifest.
 Exact resolved versions, declared expressions and original notice texts
-are supplied in `licenses/rust/manifest.json` and the referenced files. Rust
+are supplied in `licenses/rust/manifest.json` and the referenced files. The
+document reader `lumen-document` is built from the document core of the Lumen
+desktop (`rust/shared/document-core`) with its own lock; its dependencies (all MIT,
+Apache-2.0, BSD, Zlib, 0BSD, Unicode-3.0 or Unlicense alternatives) and their
+original notice texts are supplied in `licenses/document-core/manifest.json`. Rust
 standard-library notices are copied from the pinned Rust 1.99.1 build image.
 The Lumen EULA does not replace any of these third-party licenses.
 

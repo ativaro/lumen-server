@@ -25,8 +25,6 @@ def _dispatch(task, operation, *, whole=False, **fields):
     if whole:
         env["LUMEN_TEST_WHOLE_RESULTS"] = "1"
     env.setdefault("LUMEN_ORIGIN", origin())
-    root = Path(__file__).resolve().parents[1]
-    env.setdefault("LUMEN_READER_WORKER", str(root / "server/resource_portion_worker.py"))
     request = dict(task=str(task["id"]), operation=operation, **fields)
     if task.get("generation") is not None:
         request["generation"] = task["generation"]

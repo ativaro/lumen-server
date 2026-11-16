@@ -41,8 +41,9 @@ def ready(environment, monkeypatch, tmp_path):
     document(source)
     raw = source.read_bytes()
     monkeypatch.setattr(sys, 'executable', sys.executable if os.getenv('LUMEN_TEST_INSTALLED_PHOTOS') == '1' else '/usr/bin/python3')
-    # The native worker starts the isolated PDF reader with the same interpreter.
-    monkeypatch.setenv('LUMEN_READER_PYTHON', sys.executable)
+    # The native worker starts the PDF workshop with the same interpreter, from this checkout.
+    monkeypatch.setenv('LUMEN_COMPOSE_PYTHON', sys.executable)
+    monkeypatch.setenv('LUMEN_COMPOSE_PACKAGE', str(Path(__file__).resolve().parents[1]))
     yield dict(user=user, device=device, client=client, actor=actor, raw=raw, original=source, target=target_id,
                scratch=scratch, native=native, owner=owner)
     assert source.read_bytes() == raw

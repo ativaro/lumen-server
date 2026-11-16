@@ -22,6 +22,7 @@ COPY server/plugins/lumen-continuity.mjs ./server/plugins/lumen-continuity.mjs
 # code-runtime: the scripts the project runtime sends to a build machine, which only provides Python.
 COPY server/code_ssh_agent.py server/code_transfer.py server/code_git_actions.py server/code_pull_requests.py ./server/
 RUN cargo build --release --locked --manifest-path rust/Cargo.toml && \
+    cargo build --release --locked --manifest-path rust/shared/document-core/Cargo.toml --bin lumen-document && \
     mkdir /rust-notices && \
     cp -r "$(rustc --print sysroot)/share/doc/rust/licenses" /rust-notices/ && \
     cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" /rust-notices/
@@ -39,21 +40,22 @@ COPY deploy/pip-requirements-hashed.txt /tmp/pip-requirements.txt
 RUN pip install --no-cache-dir --require-hashes -r /tmp/pip-requirements.txt && rm /tmp/pip-requirements.txt
 COPY requirements-hashed.txt /tmp/requirements-hashed.txt
 # Reuse the API's exact decoder pins and hashes without its application dependencies.
-RUN python -c 'from pathlib import Path; rows=[r for r in Path("/tmp/requirements-hashed.txt").read_text().splitlines() if r.startswith(("pillow==", "pypdfium2=="))]; assert len(rows)==2; Path("/tmp/reader.txt").write_text("\n".join(rows)+"\n")' && \
+RUN python -c 'from pathlib import Path; rows=[r for r in Path("/tmp/requirements-hashed.txt").read_text().splitlines() if r.startswith("pillow==")]; assert len(rows)==1; Path("/tmp/reader.txt").write_text("\n".join(rows)+"\n")' && \
     pip install --no-cache-dir --only-binary=:all: --no-deps --require-hashes -r /tmp/reader.txt && \
     pip check && rm /tmp/requirements-hashed.txt /tmp/reader.txt
-COPY server/__init__.py server/resource_portion_worker.py server/document_reader.py \
-    server/office_text.py server/sandbox.py server/photo_decode.py \
+COPY server/__init__.py server/sandbox.py server/photo_decode.py \
     server/photo_formats.py server/photo_exec.py /app/server/
 COPY server/skills /app/server/skills
 COPY licenses/python/pillow /usr/share/lumen/licenses/python/pillow
-COPY licenses/python/pypdfium2 /usr/share/lumen/licenses/python/pypdfium2
 COPY --from=photos-build /lumen-media /usr/local/bin/lumen-media
 COPY licenses/media-tools /usr/share/lumen/licenses/media-tools
 COPY --from=build /build/rust/target/release/lumen-backend /usr/local/bin/lumen-backend
+# The document core shared with the desktop: the reader child behind `isolate`.
+COPY --from=build /build/rust/shared/document-core/target/release/lumen-document /usr/local/bin/lumen-document
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /rust-notices /usr/share/lumen/licenses/rust-standard-library
 COPY licenses/rust /usr/share/lumen/licenses/rust
+COPY licenses/document-core /usr/share/lumen/licenses/document-core
 COPY LICENSE THIRD_PARTY_NOTICES.md /usr/share/lumen/
 ENV LUMEN_RUST_LISTEN=0.0.0.0:8090 PYTHONDONTWRITEBYTECODE=1
 USER 10001:10001

@@ -1,4 +1,4 @@
-//! Explicit native originals are decoded in the existing credential-free sandbox.
+//! Explicit native originals are read by the shared document core in a credential-free isolated child.
 use std::{
     fs::File,
     io::{Read, Seek},
@@ -15,7 +15,10 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::{io::AsyncWriteExt, process::Command};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    process::Command,
+};
 use tokio_stream::StreamExt;
 
 use crate::{access::Database, api::ApiError};
@@ -23,6 +26,9 @@ use crate::{access::Database, api::ApiError};
 const SOURCE_LIMIT: u64 = 512 * 1024 * 1024;
 const MAX_TEXT: usize = 60000;
 const TIMEOUT: Duration = Duration::from_secs(150);
+const SLICE: Duration = Duration::from_secs(15);
+/// One block of the reader; a page or a text block is far smaller.
+const LINE_LIMIT: u64 = 4 * 1024 * 1024;
 const SCRATCH_PREFIX: &str = "lumen-rust-reader-";
 
 #[cfg(test)]
@@ -154,6 +160,167 @@ pub(crate) fn detail(code: &str) -> &'static str {
     }
 }
 
+/// One read as the model receives it: the wanted characters of the reader's blocks from `offset` on.
+/// Offsets count characters over all blocks of the document; `base` is where the first block starts.
+struct Portion {
+    offset: u64,
+    skipped: u64,
+    used: u64,
+    text: String,
+    blocks: Vec<Value>,
+}
+
+impl Portion {
+    fn new(offset: u64, base: u64) -> Self {
+        Self {
+            offset,
+            skipped: base,
+            used: 0,
+            text: String::new(),
+            blocks: Vec::new(),
+        }
+    }
+
+    fn next(&self) -> u64 {
+        self.offset + self.used
+    }
+
+    /// Takes one block. `Some(base)` when the budget ended inside it: the offset this block began at.
+    fn push(&mut self, part: &str, location: &Value, method: &str) -> Option<u64> {
+        let base = if self.used > 0 {
+            self.next()
+        } else {
+            self.skipped
+        };
+        let length = part.chars().count() as u64;
+        if self.skipped + length <= self.offset {
+            self.skipped += length;
+            return None;
+        }
+        let from = (self.offset - self.skipped.min(self.offset)) as usize;
+        self.skipped = self.offset;
+        let start = part
+            .char_indices()
+            .nth(from)
+            .map_or(part.len(), |(at, _)| at);
+        let part = &part[start..];
+        let (length, available) = (length - from as u64, MAX_TEXT as u64 - self.used);
+        let taken = length.min(available);
+        let end = part
+            .char_indices()
+            .nth(taken as usize)
+            .map_or(part.len(), |(at, _)| at);
+        self.text.push_str(&part[..end]);
+        if taken > 0 {
+            let merged = method == "office"
+                && self.blocks.last().is_some_and(|last| {
+                    last["method"] == "office" && last["location"] == *location
+                });
+            if merged {
+                self.blocks.last_mut().expect("merged block")["end"] = json!(self.next() + taken);
+            } else {
+                self.blocks.push(json!({"location":location,"method":method,
+                    "start":self.next(),"end":self.next() + taken}));
+            }
+        }
+        self.used += taken;
+        (length > available).then_some(base)
+    }
+}
+
+#[cfg(test)]
+mod portion_tests {
+    use super::*;
+
+    #[test]
+    fn offsets_blocks_and_budget_follow_the_document() {
+        let page = |n: u64| json!({"page": n});
+        let mut first = Portion::new(3, 0);
+        assert_eq!(first.push("abc", &page(1), "text"), None);
+        assert_eq!(first.push("dé€f", &page(2), "text"), None);
+        assert_eq!((first.text.as_str(), first.next()), ("dé€f", 7));
+        assert_eq!(
+            first.blocks,
+            [json!({"location":page(2),"method":"text","start":3,"end":7})]
+        );
+        // A resumed read starts inside the block its bookmark names.
+        let mut resumed = Portion::new(5, 3);
+        assert_eq!(resumed.push("dé€f", &page(2), "text"), None);
+        assert_eq!(
+            (resumed.text.as_str(), resumed.blocks[0]["start"].as_u64()),
+            ("€f", Some(5))
+        );
+        // Neighbouring office lines of one sheet are one block; the budget ends inside the long one.
+        let sheet = json!({"sheet": "A"});
+        let mut office = Portion::new(0, 0);
+        assert_eq!(office.push("A!A1: x\n", &sheet, "office"), None);
+        assert_eq!(
+            office.push(&"y".repeat(MAX_TEXT), &sheet, "office"),
+            Some(8)
+        );
+        assert_eq!(office.text.chars().count(), MAX_TEXT);
+        assert_eq!(
+            office.blocks,
+            [json!({"location":sheet,"method":"office","start":0,"end":MAX_TEXT})]
+        );
+    }
+}
+
+fn program() -> Option<PathBuf> {
+    let path = PathBuf::from(
+        std::env::var_os("LUMEN_DOCUMENT_BIN")
+            .unwrap_or_else(|| "/usr/local/bin/lumen-document".into()),
+    );
+    (path.is_absolute() && path.is_file()).then_some(path)
+}
+
+fn code(name: &str) -> &'static str {
+    match name {
+        "password_required" => "password_required",
+        "resource_limit" => "resource_limit",
+        "parser_unavailable" => "parser_unavailable",
+        _ => "parse_failed",
+    }
+}
+
+/// The page view the reader left in its folder: a JPEG within the model's picture budget.
+fn view(folder: &Path, page: u32, size: &Value) -> Result<Value, &'static str> {
+    use base64::Engine;
+    use rustix::fs::{Mode, OFlags, open};
+    // The folder was writable for the reader: no link is followed and only a plain file is read.
+    let file = open(
+        folder.join("view.jpg"),
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::empty(),
+    )
+    .map_err(|_| "parse_failed")?;
+    let file = File::from(file);
+    let mut bytes = Vec::new();
+    if !file.metadata().is_ok_and(|meta| meta.is_file())
+        || file.take(90001).read_to_end(&mut bytes).is_err()
+        || bytes.len() > 90000
+        || !bytes.starts_with(b"\xff\xd8")
+    {
+        return Err("parse_failed");
+    }
+    let side = |name: &str| size[name].as_u64().filter(|v| (1..=1600).contains(v));
+    let (Some(width), Some(height)) = (side("width"), side("height")) else {
+        return Err("parse_failed");
+    };
+    Ok(json!({
+        "text": format!("Visual source view, page/image {page}. Read only what is visible. \
+    The text layer was not inspected in this view. Do not infer that extraction failed or no text exists; \
+    read without page to inspect textual content."),
+        "next_offset": null, "truncated": false,
+        "blocks": [{"location":{"page":page},"method":"image","width":width,"height":height}],
+        "coverage": {"text_extraction_performed": false},
+        "_image": {"mime_type":"image/jpeg","data":base64::engine::general_purpose::STANDARD.encode(bytes)},
+    }))
+}
+
+/// Reads with `lumen-document`, the document core shared with the desktop, behind `isolate`: no
+/// network, no credentials, only its own folder writable. Its blocks arrive as JSON lines; the
+/// portion protocol (offset, budget, bookmark) stays here.
 pub(crate) async fn decode(
     mut source: File,
     format: &str,
@@ -175,117 +342,155 @@ pub(crate) async fn decode(
     }
     let unavailable = |_| "parser_unavailable";
     let (scratch, _lease) = scratch(root).map_err(unavailable)?;
-    let mut output = tempfile::tempfile_in(scratch.path()).map_err(unavailable)?;
     source.rewind().map_err(unavailable)?;
-    let python = PathBuf::from(
-        std::env::var_os("LUMEN_READER_PYTHON").unwrap_or_else(|| "/usr/local/bin/python3".into()),
-    );
-    let worker = PathBuf::from(
-        std::env::var_os("LUMEN_READER_WORKER")
-            .unwrap_or_else(|| "/app/server/resource_portion_worker.py".into()),
-    );
-    if !python.is_absolute() || !worker.is_absolute() {
+    let binary = program().ok_or("parser_unavailable")?;
+    let (Some(binary), Some(folder)) = (binary.to_str(), scratch.path().to_str()) else {
         return Err("parser_unavailable");
-    }
-    let mut child = Command::new(python)
-        .arg("-I")
-        .arg(worker)
-        .arg("0")
-        .arg(format)
-        .arg(offset.to_string())
-        .arg(scratch.path())
-        .arg(page.map_or_else(|| "-".into(), |p| p.to_string()))
-        .arg(
-            serde_json::to_string(&resume.unwrap_or_else(|| json!({})))
-                .map_err(|_| "parse_failed")?,
+    };
+    let (first, base) = resume.as_ref().map_or((0, 0), |v| {
+        (
+            v["page"].as_u64().unwrap_or(0),
+            v["base"].as_u64().unwrap_or(0),
         )
-        .arg(std::process::id().to_string())
-        .stdin(source)
-        .stdout(output.try_clone().map_err(unavailable)?)
-        .stderr(Stdio::null())
+    });
+    let (mode, position) = match page {
+        Some(page) => ("view", page.to_string()),
+        None => ("blocks", first.to_string()),
+    };
+    let request = lumen_isolate::arguments(&json!({
+        "root": folder,
+        "binary": binary,
+        "argv": [binary, mode, format, folder, position],
+        "env": {"HOME": folder, "TMPDIR": folder, "MAGICK_TEMPORARY_PATH": folder,
+            "LANG": "C.UTF-8", "PATH": "/usr/bin:/bin"},
+        "parent": std::process::id(),
+        "chdir": true,
+        "limits": {"memory": 1536u64 << 20, "file": 32u64 << 20, "cpu": 120},
+        "scope": {"read_only": ["/etc/fonts", "/etc/ImageMagick-6", "/etc/ImageMagick-7"]},
+    }));
+    // The reader starts behind the kernel boundary of `isolate`; tests name another launcher.
+    let launcher = match std::env::var_os("LUMEN_READER_SANDBOX") {
+        Some(program) => PathBuf::from(program),
+        None => std::env::current_exe().map_err(unavailable)?,
+    };
+    let mut child = Command::new(launcher)
+        .args(request)
         .env_clear()
-        .env("LANG", "C.UTF-8")
+        .stdin(source)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0)
         .kill_on_drop(true)
         .spawn()
         .map_err(unavailable)?;
-    let start = Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait().map_err(unavailable)? {
-            break status;
+    // Text recognition and picture tools are the reader's children; none outlives this read.
+    let _group = crate::taskexec_audio::Group::of(&child);
+    let mut output = BufReader::new(child.stdout.take().ok_or("parser_unavailable")?);
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    let started = Instant::now();
+    let mut coverage = json!({"text_extraction_performed": page.is_none() && format != "wav"});
+    let mut portion = Portion::new(offset, base);
+    let (mut size, mut cut, mut failure) = (Value::Null, None, None);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let read = tokio::time::timeout_at(
+            deadline,
+            (&mut output).take(LINE_LIMIT).read_until(b'\n', &mut line),
+        )
+        .await
+        .map_err(|_| "resource_limit")?
+        .map_err(|_| "parse_failed")?;
+        if read == 0 {
+            break;
         }
-        if start.elapsed() >= TIMEOUT {
-            let _ = child.kill().await;
-            return Err("resource_limit");
-        }
-        if output.metadata().map_err(unavailable)?.len() > 300000 {
-            let _ = child.kill().await;
+        if line.last() != Some(&b'\n') {
             return Err("parse_failed");
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
-    if status.code().is_none() {
-        return Err("resource_limit");
+        let value: Value = serde_json::from_slice(&line).map_err(|_| "parse_failed")?;
+        if let Some(name) = value["error"].as_str() {
+            failure = Some(code(name));
+            break;
+        }
+        if page.is_some() {
+            size = value;
+        } else if let Some(info) = value["info"].as_object() {
+            for (key, fact) in info {
+                coverage[key] = fact.clone();
+            }
+            if format == "pdf" {
+                coverage["pages_without_text"] = json!([]);
+                coverage["pages_unreadable"] = json!([]);
+            }
+        } else if let Some(blank) = value["blank"].as_u64().or(value["unread"].as_u64()) {
+            // A page the core could neither read nor draw is named apart from an empty one.
+            let list = if value["unread"].is_null() {
+                "pages_without_text"
+            } else {
+                "pages_unreadable"
+            };
+            coverage[list]
+                .as_array_mut()
+                .ok_or("parse_failed")?
+                .push(json!(blank));
+        } else {
+            let (Some(part), Some(method)) = (value["text"].as_str(), value["method"].as_str())
+            else {
+                return Err("parse_failed");
+            };
+            if part.contains('\0') {
+                return Err("parse_failed");
+            }
+            let location = &value["location"];
+            let at = location["page"].as_u64();
+            if let Some(base) = portion.push(part, location, method) {
+                cut = Some(at.map(|at| json!({"page": at - 1, "base": base})));
+                break;
+            }
+            // A long PDF is read in slices of time: the bookmark continues with the next page.
+            if let Some(at) = at
+                && portion.used > 0
+                && started.elapsed() >= SLICE
+                && coverage["pages"].as_u64().is_some_and(|pages| at < pages)
+            {
+                cut = Some(Some(json!({"page": at, "base": portion.next()})));
+                break;
+            }
+        }
     }
-    if !status.success() {
-        return Err("parse_failed");
+    if cut.is_none() {
+        let status = tokio::time::timeout_at(deadline, child.wait())
+            .await
+            .map_err(|_| "resource_limit")?
+            .map_err(unavailable)?;
+        if let Some(failure) = failure {
+            return Err(failure);
+        }
+        match status.code() {
+            Some(0) => {}
+            None => return Err("resource_limit"),
+            // The launcher could not set up the kernel boundary or start the reader.
+            Some(126) => return Err("isolation_unavailable"),
+            Some(_) => return Err("parse_failed"),
+        }
     }
-    output.rewind().map_err(unavailable)?;
-    let mut raw = Vec::new();
-    output
-        .take(300001)
-        .read_to_end(&mut raw)
-        .map_err(unavailable)?;
-    if raw.len() > 300000 {
-        return Err("parse_failed");
+    if let Some(page) = page {
+        return view(scratch.path(), page, &size);
     }
-    let value: Value = serde_json::from_slice(&raw).map_err(|_| "parse_failed")?;
-    if let Some(code) = value["error"].as_str() {
-        return Err(match code {
-            "password_required" => "password_required",
-            "resource_limit" => "resource_limit",
-            "parser_unavailable" => "parser_unavailable",
-            "no_content" => "no_content",
-            "isolation_unavailable" => "isolation_unavailable",
-            _ => "parse_failed",
+    if cut.is_none() && format != "text" && offset == 0 && portion.text.trim().is_empty() {
+        // Nothing readable is not the same as nothing written.
+        let unread = coverage["pages_unreadable"].as_array();
+        return Err(if unread.is_some_and(|pages| !pages.is_empty()) {
+            "parse_failed"
+        } else {
+            "no_content"
         });
     }
-    let text = value["text"].as_str().ok_or("parse_failed")?;
-    let length = text.chars().count();
-    let end = offset.checked_add(length as u64).ok_or("parse_failed")?;
-    if length > MAX_TEXT
-        || text.contains('\0')
-        || value.get("next_offset").is_none()
-        || (!value["next_offset"].is_null()
-            && (length == 0 || value["next_offset"].as_u64() != offset.checked_add(length as u64)))
-    {
-        return Err("parse_failed");
-    }
-    let mut result = json!({"text":text,"next_offset":value["next_offset"],"truncated":!value["next_offset"].is_null(),
-        "blocks":value.get("blocks").cloned().unwrap_or_else(|| json!([])),
-        "coverage":value.get("coverage").cloned().unwrap_or_else(|| json!({}))});
-    if let Some(bookmark) = value.get("_resume").filter(|v| !v.is_null()) {
-        if format != "pdf"
-            || bookmark.as_object().is_none_or(|v| v.len() != 2)
-            || bookmark["page"].as_u64().is_none()
-            || bookmark["base"].as_u64().is_none_or(|v| v > end)
-        {
-            return Err("parse_failed");
-        }
-        result["_resume"] = bookmark.clone();
-    }
-    if let Some(image) = value.get("_image") {
-        use base64::Engine;
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(image["data"].as_str().ok_or("parse_failed")?)
-            .map_err(|_| "parse_failed")?;
-        if page.is_none()
-            || image["mime_type"] != "image/jpeg"
-            || bytes.len() > 90000
-            || !bytes.starts_with(b"\xff\xd8")
-        {
-            return Err("parse_failed");
-        }
-        result["_image"] = image.clone();
+    let next = cut.is_some().then(|| portion.next());
+    let mut result = json!({"text":portion.text,"next_offset":next,"truncated":next.is_some(),
+        "blocks":portion.blocks,"coverage":coverage});
+    if let Some(Some(bookmark)) = cut {
+        result["_resume"] = bookmark;
     }
     Ok(result)
 }

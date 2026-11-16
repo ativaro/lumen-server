@@ -47,3 +47,4 @@ web/*.tsbuildinfo
 !rust/
 !rust/**
 rust/target/
+rust/shared/*/target/

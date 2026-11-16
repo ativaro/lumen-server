@@ -9,6 +9,7 @@ COPY server/migrations ./server/migrations
 COPY server/plugins/lumen-continuity.mjs ./server/plugins/lumen-continuity.mjs
 COPY server/code_ssh_agent.py server/code_transfer.py server/code_git_actions.py server/code_pull_requests.py ./server/
 RUN cargo build --release --locked --manifest-path rust/Cargo.toml && \
+    cargo build --release --locked --manifest-path rust/shared/document-core/Cargo.toml --bin lumen-document && \
     mkdir /rust-notices && \
     cp -r "$(rustc --print sysroot)/share/doc/rust/licenses" /rust-notices/ && \
     cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" /rust-notices/
@@ -74,6 +75,7 @@ RUN pip install --no-cache-dir --require-hashes -r /tmp/pip-requirements.txt && 
 COPY deploy/compose_qt_runtime.py /tmp/compose_qt_runtime.py
 RUN pip install --no-cache-dir --only-binary=:all: --require-hashes -r requirements-hashed.txt && LUMEN_BUILD_QT_COMPACT=1 python /tmp/compose_qt_runtime.py && rm /tmp/compose_qt_runtime.py
 COPY --from=drive-tools /build/rust/target/release/lumen-backend /usr/local/bin/lumen-backend
+COPY --from=drive-tools /build/rust/shared/document-core/target/release/lumen-document /usr/local/bin/lumen-document
 COPY --from=drive-tools /rust-notices /app/licenses/rust-standard-library
 COPY --from=engine-build /engine-output/opencode /usr/local/bin/opencode
 COPY --from=engine-sdk /sdk /usr/local/lib/lumen-engine-sdk
@@ -88,8 +90,8 @@ COPY --from=speech-build /build/out/bin/whisper-cli /usr/local/bin/whisper-cli
 COPY --from=speech-build /build/whisper.cpp-1.9.4/LICENSE /app/licenses/whisper.cpp/LICENSE
 COPY --from=voice-build /build/voice/bin/llama-tts /usr/local/bin/llama-tts
 # Only the sandboxed helper programs the native owner starts; no Python server ships.
-COPY --chown=lumen:lumen server/__init__.py server/sandbox.py server/resource_portion_worker.py server/document_reader.py \
-    server/office_text.py server/photo_decode.py server/photo_formats.py server/photo_exec.py server/photo_video_exec.py \
+COPY --chown=lumen:lumen server/__init__.py server/sandbox.py server/compose_pdf_ocr.py \
+    server/photo_decode.py server/photo_formats.py server/photo_exec.py server/photo_video_exec.py \
     server/photo_inference.py server/photo_edit_inference.py server/photo_models.py \
     server/photo_edit_models.py server/photo_categories.py server/compose_pdf_process.py ./server/
 COPY --chown=lumen:lumen server/photo_edit_vendor ./server/photo_edit_vendor
