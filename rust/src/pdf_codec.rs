@@ -231,7 +231,10 @@ pub async fn process(root: &Path, request: &Value) -> Result<Output, ApiError> {
             "root": folder,
             "binary": reader,
             "argv": [reader, command],
-            "env": {"HOME": folder, "TMPDIR": folder, "LANG": "C.UTF-8", "PATH": "/usr/bin:/bin"},
+            // Recognition inherits this: without the thread limit Tesseract starts one thread per
+            // processor of the node and stalls under the container's processor quota.
+            "env": {"HOME": folder, "TMPDIR": folder, "LANG": "C.UTF-8", "PATH": "/usr/bin:/bin",
+                "OMP_THREAD_LIMIT": "2"},
             "parent": std::process::id(),
             "chdir": true,
             "limits": {"memory": 1536u64 << 20, "file": LIMIT, "cpu": 90},
