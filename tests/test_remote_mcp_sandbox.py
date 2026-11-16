@@ -1,6 +1,7 @@
 """Explicit remote MCP ports do not broaden ordinary or offline engine isolation."""
 
 import json
+import os
 from pathlib import Path
 import socket
 import subprocess
@@ -8,6 +9,7 @@ import sys
 
 import pytest
 
+from native_worker import binary
 from server.sandbox import restrict
 
 
@@ -43,27 +45,30 @@ else:raise AssertionError('Foreign service port became reachable')
         assert result.returncode == 0, result.stderr
 
 
-def test_sandbox_cli_forwards_valid_remote_port_to_actual_kernel_policy(tmp_path):
+def test_engine_launcher_forwards_a_valid_remote_port_to_the_kernel_policy(tmp_path):
     with socket.socket() as tool, socket.socket() as remote, socket.socket() as foreign:
         for listener in (tool, remote, foreign):
             listener.bind(("127.0.0.1", 0))
             listener.listen()
         remote_port, foreign_port = remote.getsockname()[1], foreign.getsockname()[1]
-        binary = tmp_path / "synthetic-engine"
-        binary.write_text("#!/usr/bin/python3\nimport socket\n"
+        engine = tmp_path / "synthetic-engine"
+        engine.write_text("#!/usr/bin/python3\nimport socket\n"
                           f"socket.create_connection(('127.0.0.1',{remote_port}),timeout=1).close()\n"
                           f"try:socket.create_connection(('127.0.0.1',{foreign_port}),timeout=1)\n"
                           "except PermissionError:pass\nelse:raise AssertionError('Foreign port allowed')\n"
                           "print('configured port only')\n")
-        binary.chmod(0o700)
-        runner = Path(__file__).parents[1] / "server/sandbox.py"
-        result = subprocess.run([sys.executable, str(runner), str(tmp_path), str(binary), "19283", str(tool.getsockname()[1]), json.dumps([remote_port])], capture_output=True, text=True, timeout=20)
+        engine.chmod(0o700)
+        spec = dict(root=str(tmp_path), binary=str(engine), argv=[str(engine)], parent=os.getpid(),
+                    scope=dict(network=True, port=19283, tool_port=tool.getsockname()[1], remote_ports=[remote_port]))
+        result = subprocess.run([str(binary()), "isolate", json.dumps(spec)], capture_output=True, text=True, timeout=20)
         assert result.returncode == 0, result.stderr
         assert result.stdout.strip() == "configured port only"
 
 
-@pytest.mark.parametrize("extra", ["[] trailing", "[true]", "[8123.0]", "[0]", "[65536]", json.dumps(list(range(1, 18)))])
-def test_sandbox_cli_rejects_malformed_remote_port_argument(tmp_path, extra):
-    runner = Path(__file__).parents[1] / "server/sandbox.py"
-    result = subprocess.run([sys.executable, str(runner), str(tmp_path), "/nonexistent-fixture-engine", "19283", "19284", extra], capture_output=True, text=True, timeout=10)
-    assert result.returncode == 126 and not result.stdout and not result.stderr
+@pytest.mark.parametrize("ports", [[True], [8123.0], [0], [65536], ["8123"], list(range(1, 18)), "8123"])
+def test_engine_launcher_rejects_malformed_remote_ports(tmp_path, ports):
+    marker = tmp_path / "ran"
+    spec = dict(root=str(tmp_path), binary="/usr/bin/touch", argv=["touch", str(marker)],
+                scope=dict(network=True, port=19283, tool_port=19284, remote_ports=ports))
+    result = subprocess.run([str(binary()), "isolate", json.dumps(spec)], capture_output=True, text=True, timeout=10)
+    assert result.returncode == 126 and not result.stdout and not result.stderr and not marker.exists()

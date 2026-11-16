@@ -740,33 +740,48 @@ impl Projects {
                 ("LANG", "C.UTF-8".into()),
             ];
             let mut state = self.state();
+            let mut workload_port = None;
             if external {
                 let broker = self.workload_in(&mut state, repo, &mode)?;
+                workload_port = Some(broker.port);
                 environment.push((
                     "LUMEN_CODE_WORKLOAD_URL",
                     format!("http://127.0.0.1:{}", broker.port),
                 ));
                 environment.push(("LUMEN_CODE_WORKLOAD_TOKEN", broker.token.clone()));
             }
-            let optional = |port: u16| {
-                if port == 0 {
-                    String::new()
-                } else {
-                    port.to_string()
-                }
+            // The engine starts behind the kernel boundary of `isolate`: its profile is the only
+            // writable folder, the project only for a build. Tests name another launcher.
+            let launcher = match std::env::var_os("LUMEN_CODE_ENGINE") {
+                Some(program) => PathBuf::from(program),
+                None => std::env::current_exe()?,
             };
-            // The engine starts behind the kernel sandbox of the launcher; that launcher stays the proven
-            // Python shim until a native one can express the same Landlock rules on every supported kernel.
-            let launcher = std::env::var("LUMEN_CODE_ENGINE")
-                .unwrap_or_else(|_| format!("{runner}/code_engine.py"));
-            let python = std::env::var("LUMEN_CODE_PYTHON").unwrap_or_else(|_| "python".into());
-            let child = Command::new(python)
-                .args([
-                    &launcher,
-                    &repo.root.display().to_string(),
-                    &port.to_string(),
-                ])
-                .args([optional(opening.broker_port), optional(opening.model_port)])
+            let text = |path: &Path| {
+                path.to_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| std::io::Error::other("project path"))
+            };
+            let working = text(&repo.root.join("working"))?;
+            let remote = [opening.broker_port, opening.model_port]
+                .into_iter()
+                .filter(|port| *port != 0)
+                .collect::<Vec<_>>();
+            let spec = json!({
+                "root": text(&profile)?,
+                "binary": "/usr/local/bin/opencode",
+                "argv": ["opencode", "serve", "--hostname", "127.0.0.1", "--port", port.to_string()],
+                "scope": {
+                    "network": true,
+                    "port": port,
+                    "read_only": [runner, working],
+                    "project_paths": if mode == "build" { vec![&working] } else { vec![] },
+                    "tool_port": workload_port.or((opening.broker_port != 0).then_some(opening.broker_port)),
+                    "remote_ports": remote,
+                    "native_pipes": true,
+                },
+            });
+            let child = Command::new(launcher)
+                .args(lumen_isolate::arguments(&spec))
                 .current_dir(&repo.working)
                 .env_clear()
                 .envs(environment)

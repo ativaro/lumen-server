@@ -1,5 +1,7 @@
-"""Linux engine boundary. No fallback to an unrestricted process (Landlock ABI >= 6).
+"""Kernel boundary for the Python helpers that still restrict themselves (documents, PDF, photos).
 
+Native programs start behind `lumen-backend isolate` (rust/isolate), which applies the same rules;
+both follow tests/test_rust_isolate.py. No fallback to an unrestricted process (Landlock ABI >= 6).
 UAPI: https://docs.kernel.org/userspace-api/landlock.html
 Called in a fresh single-threaded child, before exec; never preexec_fn in the API.
 """
@@ -7,14 +9,11 @@ Called in a fresh single-threaded child, before exec; never preexec_fn in the AP
 import ctypes as C
 import ctypes.util
 import errno
-import json
 import os
 from pathlib import Path
 import platform
 import resource
-import re
 import socket
-import sys
 
 
 class Rules(C.Structure):
@@ -211,28 +210,3 @@ def restrict(root, binary, port, read_only=(), network=True, tool_port=None, rem
         seccomp.seccomp_release(context)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     resource.setrlimit(resource.RLIMIT_NOFILE, (1024, 1024))
-
-
-def bound_to_parent(declared, actual):
-    """The engine lives only as long as the process that started it.
-
-    A container's main process is PID 1: it is a valid parent, and its death ends the whole container.
-    Any other declared parent that is no longer the actual parent has already died.
-    """
-    return declared.isdecimal() and int(declared) >= 1 and actual == int(declared)
-
-
-if __name__ == "__main__":
-    try:
-        parent = os.environ.pop('LUMEN_ENGINE_PARENT_PID', None)
-        if parent is not None:
-            if C.CDLL(None, use_errno=True).prctl(1, 9, 0, 0, 0) != 0 or not bound_to_parent(parent, os.getppid()):
-                raise RuntimeError('Engine parent unavailable')
-        root, binary, port, *tool_ports = sys.argv[1:]
-        if len(tool_ports) > 2 or any(not re.fullmatch(r"[1-9][0-9]{0,4}", p) or int(p) > 65535 for p in [port, *tool_ports[:1]]):
-            raise ValueError("Invalid engine TCP ports")
-        restrict(root, binary, int(port), tool_port=int(tool_ports[0]) if tool_ports else None,
-                 remote_ports=json.loads(tool_ports[1]) if len(tool_ports) == 2 else ())
-        os.execve(binary, [binary, "serve", "--hostname", "127.0.0.1", "--port", port], os.environ)
-    except Exception:
-        sys.exit(126)

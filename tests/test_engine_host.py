@@ -130,8 +130,8 @@ def test_native_engine_rejects_linked_account_before_writing(runtime,monkeypatch
 
 
 def test_native_host_preserves_isolation_failure_and_cleans_profile(runtime,monkeypatch,tmp_path):
-    launcher=tmp_path/'unavailable-sandbox.py'
-    launcher.write_text('raise SystemExit(126)\n')
+    launcher=tmp_path/'unavailable-isolation'
+    launcher.write_text('#!/bin/sh\nexit 126\n');launcher.chmod(0o700)
     monkeypatch.setenv('LUMEN_ENGINE_SANDBOX',str(launcher))
     process,value,root=host(runtime,monkeypatch)
     process.wait(timeout=3)

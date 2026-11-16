@@ -1,8 +1,7 @@
 //! taskexec: local speech recognition and synthesis of a task. The pinned engines run as
-//! isolated children without network behind the shared Landlock/seccomp launcher
-//! (`server/speech_exec.py`, `server/voice_exec.py`: launcher only, no domain logic). This
-//! body owns everything around them: consent, the one-at-a-time slot, private scratch,
-//! format limits, deadlines and the result.
+//! isolated children without network behind the shared Landlock/seccomp launcher (`isolate`).
+//! This body owns everything around them: their arguments and budgets, consent, the
+//! one-at-a-time slot, private scratch, format limits, deadlines and the result.
 use crate::{
     access::Database,
     file_upload::Owner,
@@ -158,24 +157,22 @@ impl Drop for Group {
 }
 
 /// Run one isolated engine child to its end under the task's live consent.
+/// A path as the isolation request carries it.
+fn text(path: &Path) -> Result<String, Failure> {
+    path.to_str().map(str::to_owned).ok_or(Failure::Other)
+}
+
 async fn engine(
-    module: &str,
-    arguments: &[&std::ffi::OsStr],
-    directory: &Path,
+    request: serde_json::Value,
     log: Stdio,
     guard: &impl Guard,
     deadline: impl Fn() -> Option<&'static str>,
     failed: &'static str,
 ) -> Result<(), Failure> {
-    let python = std::env::var_os("LUMEN_EXECUTOR_PYTHON").unwrap_or_else(|| "python".into());
-    let mut child = tokio::process::Command::new(python)
-        .args(["-m", module])
-        .args(arguments)
-        .arg(std::process::id().to_string())
+    // One offline native program behind `isolate`: no network, only this job folder writable.
+    let mut child = tokio::process::Command::new(std::env::current_exe().map_err(other)?)
+        .args(lumen_isolate::arguments(&request))
         .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("LANG", "C.UTF-8")
-        .env("HOME", directory)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(log)
@@ -368,15 +365,19 @@ pub(crate) async fn recognize(
         .progress("Sprache wird auf deinem Server erkannt …")
         .await?;
     let started = Instant::now();
+    let (root, program, weights) = (text(directory)?, text(binary.as_ref())?, text(&model)?);
     engine(
-        "server.speech_exec",
-        &[
-            directory.as_os_str(),
-            binary.as_os_str(),
-            model.as_os_str(),
-            language.as_ref(),
-        ],
-        directory,
+        serde_json::json!({
+            "root": root,
+            "binary": program,
+            "argv": [program, "-m", weights, "-f", text(&directory.join("audio.wav"))?, "-l", language,
+                     "-t", "4", "-ng", "-oj", "-of", text(&directory.join("transcript"))?],
+            "env": {"HOME": root, "LANG": "C.UTF-8", "OMP_NUM_THREADS": "4"},
+            "parent": std::process::id(),
+            "chdir": true,
+            "limits": {"memory": 2u64 << 30, "file": 4u64 << 20, "cpu": 1800},
+            "scope": {"read_only": [weights]},
+        }),
         Stdio::null(),
         guard,
         || {
@@ -570,13 +571,24 @@ pub(crate) async fn render(
             .map_err(other)?;
         let log = std::fs::File::create(directory.0.join("engine.log")).map_err(other)?;
         let chunk = Instant::now();
-        let mut arguments = vec![directory.0.as_os_str(), binary.as_os_str()];
-        arguments.extend(paths.iter().map(|path| path.as_os_str()));
-        arguments.push(language.as_ref());
+        let [weights, projector] = paths.as_slice() else {
+            return Err(Failure::Other);
+        };
+        let (root, program) = (text(&directory.0)?, text(binary.as_ref())?);
+        let (weights, projector) = (text(weights)?, text(projector)?);
         engine(
-            "server.voice_exec",
-            &arguments,
-            &directory.0,
+            serde_json::json!({
+                "root": root,
+                "binary": program,
+                "argv": [program, "-m", weights, "-mm", projector, "-f", text(&directory.0.join("text.txt"))?,
+                         "--tts-lang", language, "-t", "4", "-c", "2048", "-n", "256", "-ngl", "0",
+                         "--no-mmproj-offload", "--seed", "123", "-o", text(&directory.0.join("audio.wav"))?],
+                "env": {"HOME": root, "LANG": "C.UTF-8", "OMP_NUM_THREADS": "4"},
+                "parent": std::process::id(),
+                "chdir": true,
+                "limits": {"memory": 7u64 << 30, "file": 4u64 << 20, "cpu": 300},
+                "scope": {"read_only": [weights, projector]},
+            }),
             log.into(),
             guard,
             || {

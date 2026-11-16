@@ -254,8 +254,7 @@ def _run(name, invocation, *, mode="tool"):
         env.update(LUMEN_READER_PYTHON=os.getenv("LUMEN_READER_PYTHON", sys.executable if mode in ("pdf-export", "compose-pdf") else str(Path(sys.prefix)/"bin/python")),
                    LUMEN_READER_WORKER=os.getenv("LUMEN_READER_WORKER", str(Path(__file__).resolve().parents[1] / "server/resource_portion_worker.py")))
     if mode == "photo-import":
-        env.update(LUMEN_CODEC_PYTHON=sys.executable,
-                   LUMEN_PHOTO_AI_PYTHON=os.getenv("LUMEN_PHOTO_AI_PYTHON", "/opt/photo-ai/bin/python"),
+        env.update(LUMEN_PHOTO_AI_PYTHON=os.getenv("LUMEN_PHOTO_AI_PYTHON", "/opt/photo-ai/bin/python"),
                    LUMEN_PHOTO_BIN=str(Path(os.getenv("LUMEN_PHOTO_BIN", "/usr/local/bin/lumen-media")).resolve()))
         if "LUMEN_SOURCE_ROOTS" in os.environ:
             env["LUMEN_SOURCE_ROOTS"] = os.environ["LUMEN_SOURCE_ROOTS"]

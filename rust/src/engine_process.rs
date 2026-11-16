@@ -327,10 +327,11 @@ impl Engine {
         );
         let encoded =
             serde_json::to_string(&config(cfg, root.path(), runtime)?).map_err(|_| FAILED)?;
-        let python = std::env::var_os("LUMEN_ENGINE_PYTHON")
-            .unwrap_or_else(|| "/usr/local/bin/python".into());
-        let launcher = std::env::var_os("LUMEN_ENGINE_SANDBOX")
-            .unwrap_or_else(|| "/app/server/sandbox.py".into());
+        // The engine starts behind the kernel boundary of `isolate`; tests name another launcher.
+        let launcher = match std::env::var_os("LUMEN_ENGINE_SANDBOX") {
+            Some(program) => PathBuf::from(program),
+            None => std::env::current_exe().map_err(|_| FAILED)?,
+        };
         let client = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -339,18 +340,20 @@ impl Engine {
             .build()
             .map_err(|_| FAILED)?;
         drop(listener);
-        let mut command = Command::new(python);
-        command
-            .arg(launcher)
-            .arg(root.path())
-            .arg(binary)
-            .arg(port.to_string());
+        let mut scope = json!({"network": true, "port": port});
         if let Some(native) = runtime.and_then(|r| r.native.as_ref()) {
-            command.arg(native.port.to_string());
-            if !native.remote_ports.is_empty() {
-                command.arg(serde_json::to_string(&native.remote_ports).map_err(|_| FAILED)?);
-            }
+            scope["tool_port"] = json!(native.port);
+            scope["remote_ports"] = json!(native.remote_ports);
         }
+        let program = binary.to_str().ok_or(FAILED)?;
+        let mut command = Command::new(launcher);
+        command.args(lumen_isolate::arguments(&json!({
+            "root": root.path().to_str().ok_or(FAILED)?,
+            "binary": program,
+            "argv": [program, "serve", "--hostname", "127.0.0.1", "--port", port.to_string()],
+            "parent": std::process::id(),
+            "scope": scope,
+        })));
         let child = command
             .current_dir(root.path())
             .env_clear()
@@ -366,7 +369,6 @@ impl Engine {
             .env("XDG_STATE_HOME", root.path().join("state"))
             .env("OPENCODE_CONFIG_CONTENT", encoded)
             .env("OPENCODE_SERVER_PASSWORD", &password)
-            .env("LUMEN_ENGINE_PARENT_PID", std::process::id().to_string())
             .env("OPENCODE_DISABLE_PROJECT_CONFIG", "true")
             .env("OPENCODE_DISABLE_AUTOUPDATE", "true")
             .stdin(Stdio::null())

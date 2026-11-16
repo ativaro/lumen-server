@@ -90,9 +90,8 @@ COPY --from=voice-build /build/voice/bin/llama-tts /usr/local/bin/llama-tts
 # Only the sandboxed helper programs the native owner starts; no Python server ships.
 COPY --chown=lumen:lumen server/__init__.py server/sandbox.py server/resource_portion_worker.py server/document_reader.py \
     server/office_text.py server/photo_decode.py server/photo_formats.py server/photo_exec.py server/photo_video_exec.py \
-    server/photo_ocr_exec.py server/photo_inference.py server/photo_edit_inference.py server/photo_models.py \
-    server/photo_edit_models.py server/photo_categories.py server/speech_exec.py server/voice_exec.py \
-    server/compose_pdf_process.py ./server/
+    server/photo_inference.py server/photo_edit_inference.py server/photo_models.py \
+    server/photo_edit_models.py server/photo_categories.py server/compose_pdf_process.py ./server/
 COPY --chown=lumen:lumen server/photo_edit_vendor ./server/photo_edit_vendor
 COPY --chown=lumen:lumen server/compose_pdf_core ./server/compose_pdf_core
 COPY --chown=lumen:lumen server/photo-data ./server/photo-data

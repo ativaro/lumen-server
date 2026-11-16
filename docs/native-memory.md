@@ -49,7 +49,7 @@ ausdrücklich konfigurierten Ports persönlicher Remote-MCP-Verbindungen;
 das temporäre Profil enden mit dem Lauf.
 
 Der native Skill-Lader verwendet OpenCodes normalen Ripgrep-Unterprozess.
-`server/sandbox.py` erlaubt dafür ausschließlich in diesem nativen Pfad bereits
+Der Starter (`lumen-backend isolate`) erlaubt dafür ausschließlich in diesem nativen Pfad bereits
 verbundene AF_UNIX-SOCK_STREAM-Paare als Prozess-Pipes, optional mit CLOEXEC/NONBLOCK.
 Datagramm-/SEQPACKET-Paare und die normale Erzeugung von Unix-Sockets bleiben
 gesperrt. Diese engere Grenze ist ab Landlock ABI 6 möglich und wurde auf dem

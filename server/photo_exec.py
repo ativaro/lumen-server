@@ -1,4 +1,4 @@
-"""Offline decoder child, restricted to one job directory and fixed binary."""
+"""Native codec child of the Python decoders: it inherits their sandbox and gets its own budgets."""
 
 import ctypes
 import os
@@ -21,28 +21,21 @@ if __name__ == "__main__":
     try:
         if ctypes.CDLL(None).prctl(1, signal.SIGKILL, 0, 0, 0) != 0 or os.getppid() != int(parent):
             sys.exit(126)
-        if mode == "codec":
-            # Invoked inside photo_decode/photo_video_exec: inherit their Landlock,
-            # seccomp and resource limits without reopening the source parent folder.
-            if binary not in ("/usr/bin/convert", "/usr/bin/djxl", "/usr/bin/ffmpeg", "/usr/bin/ffprobe"):
-                sys.exit(126)
-        else:
-            from .sandbox import restrict
-            restrict(root, binary, 0, network=False)
+        # Invoked inside photo_decode/photo_video_exec: inherit their Landlock,
+        # seccomp and resource limits without reopening the source parent folder.
+        if mode != "codec" or binary not in ("/usr/bin/convert", "/usr/bin/djxl", "/usr/bin/ffmpeg", "/usr/bin/ffprobe"):
+            sys.exit(126)
         memory = 2 * 1024**3
         current = resource.getrlimit(resource.RLIMIT_AS)[1]
         if current != resource.RLIM_INFINITY:
             memory = min(memory, current)
         resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
-        limit = 64 if mode in ('edit','ocr') else 8
-        if mode == 'codec':
-            limit = 512 if binary in ('/usr/bin/convert','/usr/bin/djxl') else 128
-        limit *= 1024**2
+        limit = (512 if binary in ('/usr/bin/convert','/usr/bin/djxl') else 128) * 1024**2
         current = resource.getrlimit(resource.RLIMIT_FSIZE)[1]
         if current != resource.RLIM_INFINITY:
             limit = min(limit, current)
         resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
-        cpu = 900 if mode == "codec" else 60
+        cpu = 900
         current = resource.getrlimit(resource.RLIMIT_CPU)[1]
         if current != resource.RLIM_INFINITY:
             cpu = min(cpu, current)
@@ -50,7 +43,7 @@ if __name__ == "__main__":
         os.chdir(root)
         os.execve(
             binary,
-            [binary, *arguments] if mode == "codec" else [binary, os.path.join(root, "variant.png" if mode == "enhanced" else "original"), root],
+            [binary, *arguments],
             {"HOME": root, "LANG": "C.UTF-8", "GOMAXPROCS": "2", "GOMEMLIMIT": "512MiB"},
         )
     except Exception:

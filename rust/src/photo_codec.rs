@@ -1,4 +1,5 @@
-//! Internal worker command; the existing offline decoder launchers retain their sandbox and budgets.
+//! Internal worker command. Native programs start behind `isolate`; the Python decoders keep their
+//! own launchers with the same sandbox and budgets.
 use rustix::process::{Signal, getppid, set_parent_process_death_signal};
 use std::{
     env,
@@ -82,7 +83,6 @@ impl Job<'_> {
         }
     }
     async fn work(&self) -> Result<(), i32> {
-        let python = program("LUMEN_CODEC_PYTHON")?;
         let ai = program("LUMEN_PHOTO_AI_PYTHON")?;
         let media = program("LUMEN_PHOTO_BIN")?;
         let dir = self.root.to_str().ok_or(CONFIG)?;
@@ -169,19 +169,34 @@ impl Job<'_> {
         if self.kind == "ocr" {
             File::create_new(self.root.join("ocr.request")).map_err(|_| CONFIG)?;
         }
+        // Offline renderer, restricted to this job folder and its fixed binary.
+        let launcher = env::current_exe().map_err(|_| CONFIG)?;
+        let media = media.to_str().ok_or(CONFIG)?;
+        let source = if self.kind == "enhanced" {
+            "variant.png"
+        } else {
+            "original"
+        };
+        let megabytes: u64 = if matches!(self.kind, "edit" | "ocr") {
+            64
+        } else {
+            8
+        };
+        let request = lumen_isolate::arguments(&serde_json::json!({
+            "root": dir,
+            "binary": media,
+            "argv": [media, self.root.join(source).to_str().ok_or(CONFIG)?, dir],
+            "env": {"HOME": dir, "LANG": "C.UTF-8", "GOMAXPROCS": "2", "GOMEMLIMIT": "512MiB"},
+            "parent": std::process::id(),
+            "chdir": true,
+            "limits": {"memory": 2u64 << 30, "file": megabytes << 20, "cpu": 60},
+        }));
         let render = self
             .step(
                 "render",
                 "metadata.json",
-                &python,
-                &[
-                    "-m",
-                    "server.photo_exec",
-                    dir,
-                    media.to_str().ok_or(CONFIG)?,
-                    parent,
-                    self.kind,
-                ],
+                &launcher,
+                &[&request[0], &request[1]],
                 90,
                 12,
             )
@@ -245,18 +260,24 @@ impl Job<'_> {
         )
         .await?;
         if self.kind == "ocr" {
+            // Offline Tesseract with bounded CPU and memory.
             let ocr = program("LUMEN_PHOTO_OCR_BIN")?;
+            let ocr = ocr.to_str().ok_or(CONFIG)?;
+            let picture = self.root.join("ocr.png");
+            let request = lumen_isolate::arguments(&serde_json::json!({
+                "root": dir,
+                "binary": ocr,
+                "argv": [ocr, picture.to_str().ok_or(CONFIG)?, "stdout", "-l", "deu+eng", "--psm", "3"],
+                "env": {"HOME": dir, "LANG": "C.UTF-8", "OMP_THREAD_LIMIT": "2"},
+                "parent": std::process::id(),
+                "chdir": true,
+                "limits": {"memory": 1u64 << 30, "file": 1u64 << 20, "cpu": 120},
+            }));
             self.step(
                 "ocr",
                 "text.txt",
-                &python,
-                &[
-                    "-m",
-                    "server.photo_ocr_exec",
-                    dir,
-                    ocr.to_str().ok_or(CONFIG)?,
-                    parent,
-                ],
+                &launcher,
+                &[&request[0], &request[1]],
                 150,
                 14,
             )

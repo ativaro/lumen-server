@@ -32,7 +32,6 @@ def environment(extra=None):
     value = {**os.environ, **(extra or {})}
     value["LUMEN_DATABASE_URL"] = database_url(value["LUMEN_DATABASE_URL"])
     value.setdefault("LUMEN_ORIGIN", origin())
-    value.setdefault("LUMEN_EXECUTOR_PYTHON", sys.executable)
     value.setdefault("PYTHONPATH", str(ROOT))
     # The isolated document reader child, as the retired Python dispatcher configured it.
     value.setdefault("LUMEN_READER_PYTHON", str(Path(sys.prefix) / "bin/python"))

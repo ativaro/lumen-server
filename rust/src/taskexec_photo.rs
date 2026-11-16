@@ -70,13 +70,6 @@ fn program(variable: &str, default: &str) -> Result<PathBuf, Failure> {
     std::path::absolute(std::env::var_os(variable).unwrap_or_else(|| default.into())).map_err(other)
 }
 
-/// The interpreter of the isolated codec launcher.
-fn python() -> std::ffi::OsString {
-    std::env::var_os("LUMEN_CODEC_PYTHON")
-        .or_else(|| std::env::var_os("LUMEN_EXECUTOR_PYTHON"))
-        .unwrap_or_else(|| "/usr/local/bin/python3".into())
-}
-
 /// A regular file of bounded size, never a link the codec may have left behind.
 fn output(directory: &Path, name: &str, limit: u64) -> Option<Vec<u8>> {
     let path = directory.join(name);
@@ -123,7 +116,6 @@ impl<G: Guard> Photo<'_, G> {
             .arg(mode)
             .arg(mime)
             .env_clear()
-            .env("LUMEN_CODEC_PYTHON", python())
             .env(
                 "LUMEN_PHOTO_AI_PYTHON",
                 std::env::var_os("LUMEN_PHOTO_AI_PYTHON")
@@ -420,7 +412,6 @@ impl<G: Guard> Photo<'_, G> {
                 let job = json!({"parent":std::process::id(),"task":identity,"generation":task["generation"]});
                 // An import has no deadline of its own; its lease and consent bound it.
                 let env = [
-                    ("LUMEN_CODEC_PYTHON", python()),
                     (
                         "LUMEN_PHOTO_AI_PYTHON",
                         std::env::var_os("LUMEN_PHOTO_AI_PYTHON")

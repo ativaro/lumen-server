@@ -1,4 +1,6 @@
-"""A stand-in for the sandboxed OpenCode engine: same start arguments, a few of its HTTP routes."""
+#!/usr/bin/env python3
+"""A stand-in for the isolated OpenCode engine: it takes the launcher's place and receives the same
+isolation request (`isolate <spec JSON>`), then answers a few of the engine's HTTP routes."""
 import base64
 import json
 import os
@@ -44,7 +46,7 @@ class Handler(BaseHTTPRequestHandler):
         if path.endswith("/message") and self.command == "POST":
             return self.reply({"echo": json.loads(body), "config": json.loads(os.environ["OPENCODE_CONFIG_CONTENT"]),
                                "env": {k: os.environ.get(k) for k in ("SHELL", "LUMEN_CODE_MODE", "HOME", "LUMEN_CODE_WORKLOAD_URL", "LUMEN_CODE_WORKLOAD_TOKEN", "PORT", "LUMEN_CODE_RUNTIME_TOKEN")},
-                               "argv": sys.argv[1:], "path": self.path})
+                               "start": START, "path": self.path})
         if path in ("/permission", "/question") and self.command == "GET":
             return self.reply([{"id": "perm1", "sessionID": "ses_fake1"}])
         if path.startswith("/permission/") and self.command == "POST":
@@ -69,4 +71,6 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    ThreadingHTTPServer(("127.0.0.1", int(sys.argv[2])), Handler).serve_forever()
+    assert sys.argv[1] == "isolate" and len(sys.argv) == 3
+    START = json.loads(sys.argv[2])
+    ThreadingHTTPServer(("127.0.0.1", START["scope"]["port"]), Handler).serve_forever()

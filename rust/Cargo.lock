@@ -1856,6 +1856,7 @@ dependencies = [
  "jiff",
  "jsonschema",
  "log",
+ "lumen-isolate",
  "mail-parser",
  "md-5",
  "object_store",
@@ -1888,6 +1889,16 @@ dependencies = [
  "unicode-normalization",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "lumen-isolate"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rustix",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

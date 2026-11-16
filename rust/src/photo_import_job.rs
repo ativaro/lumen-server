@@ -83,11 +83,7 @@ async fn codec(
         .arg("preview")
         .arg(mime)
         .env_clear();
-    for key in [
-        "LUMEN_CODEC_PYTHON",
-        "LUMEN_PHOTO_AI_PYTHON",
-        "LUMEN_PHOTO_BIN",
-    ] {
+    for key in ["LUMEN_PHOTO_AI_PYTHON", "LUMEN_PHOTO_BIN"] {
         let value = std::env::var_os(key).ok_or(FAILED)?;
         if !Path::new(&value).is_absolute() {
             return Err(FAILED);

@@ -8,12 +8,20 @@ use tokio::{
     sync::oneshot,
 };
 
-const USAGE: &str = "Usage: lumen-backend api | migrate | worker [--once STEP|--health] | tool | engine-start | engine-response | tool-host | learning-session | memory-learning | task-context | observation-result | paired-tasks | note-create | photo-codec DIR PARENT MODE MIME | photo-publish | photo-import | document-read | pdf-codec DIR PARENT | pdf-export | text-transform | compose-pdf | memory-install DIR | code-runtime [--health] | container-install ACTION | update-probe protocol|health|active | diagnostics init PRIVATE_DIR HTTPS_ORIGIN LUMEN_ORIGIN | diagnostics serve PRIVATE_DIR\nLUMEN_RUST_LISTEN defaults to 127.0.0.1:8090.\nAPI and internal worker modes require LUMEN_DATABASE_URL and LUMEN_ORIGIN. The worker owns the clock and every queue. Diagnostics uses its own private configuration, without app database or model initialization.";
+const USAGE: &str = "Usage: lumen-backend api | migrate | worker [--once STEP|--health] | tool | engine-start | engine-response | isolate SPEC | tool-host | learning-session | memory-learning | task-context | observation-result | paired-tasks | note-create | photo-codec DIR PARENT MODE MIME | photo-publish | photo-import | document-read | pdf-codec DIR PARENT | pdf-export | text-transform | compose-pdf | memory-install DIR | code-runtime [--health] | container-install ACTION | update-probe protocol|health|active | diagnostics init PRIVATE_DIR HTTPS_ORIGIN LUMEN_ORIGIN | diagnostics serve PRIVATE_DIR\nLUMEN_RUST_LISTEN defaults to 127.0.0.1:8090.\nAPI and internal worker modes require LUMEN_DATABASE_URL and LUMEN_ORIGIN. The worker owns the clock and every queue. Diagnostics uses its own private configuration, without app database or model initialization.";
+
+fn main() -> Result<(), Box<dyn Error>> {
+    // isolate: restrict this still single-threaded process, then become the helper program.
+    let arguments: Vec<_> = env::args().skip(1).collect();
+    if arguments.first().is_some_and(|mode| mode == "isolate") {
+        std::process::exit(lumen_isolate::main(&arguments[1..]));
+    }
+    serve(arguments)
+}
 
 #[tokio::main(worker_threads = 2)]
-async fn main() -> Result<(), Box<dyn Error>> {
+async fn serve(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let arguments: Vec<_> = env::args().skip(1).collect();
     if arguments.first().is_some_and(|mode| mode == "diagnostics") {
         return lumen_backend::diagnostics::server::run(&arguments[1..]).await;
     }

@@ -27,7 +27,7 @@ def runtime(tmp_path):
     # The engine itself is replaced by a stand-in with the same start arguments; the kernel sandbox of the real
     # launcher has its own tests.
     env = dict(PATH=os.environ["PATH"], LUMEN_CODE_ROOT=str(root), LUMEN_CODE_RUNTIME_TOKEN=TOKEN,
-               LUMEN_CODE_RUNTIME_PORT=str(port), LUMEN_CODE_PYTHON=sys.executable,
+               LUMEN_CODE_RUNTIME_PORT=str(port),
                LUMEN_CODE_ENGINE=str(Path(__file__).with_name("fake_code_engine.py")))
     process = subprocess.Popen([os.environ["LUMEN_RUST_TOOL_BINARY"], "code-runtime"], env=env)
     client = httpx.Client(base_url=f"http://127.0.0.1:{port}", headers={"Authorization": "Bearer " + TOKEN}, timeout=30)
@@ -366,7 +366,13 @@ def test_engine_conversations_stay_inside_their_project_and_profile(runtime):
     assert answer["env"]["LUMEN_CODE_MODE"] == "plan" and answer["env"]["LUMEN_CODE_WORKLOAD_URL"] is None
     # The engine never inherits the runtime's own capability.
     assert answer["env"]["LUMEN_CODE_RUNTIME_TOKEN"] is None
-    assert "/profiles/" in answer["env"]["HOME"] and answer["argv"][0].endswith(base.split("/")[3])
+    # The isolation request: the profile is the only writable folder, the project read-only outside a build.
+    start, folder = answer["start"], base.split("/")[3]
+    assert start["root"] == answer["env"]["HOME"] and f"/{folder}/profiles/" in start["root"]
+    scope = start["scope"]
+    assert scope["read_only"][1].endswith(f"/{folder}/working") and scope["project_paths"] == []
+    assert scope["network"] is True and scope["native_pipes"] is True and scope["tool_port"] is None
+    assert start["argv"][:2] == ["opencode", "serve"] and str(scope["port"]) == start["argv"][-1]
     for method, path, body, status in (
         ("POST", "/engine/session", {"permission": {}}, 422),
         ("POST", "/engine/session", {"system": "x", "title": "t"}, 422),

@@ -38,7 +38,9 @@ def imports(path):
 
 def test_the_image_ships_exactly_the_helper_programs_and_their_imports():
     names = shipped()
-    assert {"sandbox", "photo_decode", "speech_exec", "voice_exec", "compose_pdf_process"} <= names
+    assert {"sandbox", "photo_decode", "compose_pdf_process"} <= names
+    # Native programs start behind `lumen-backend isolate`; their Python launchers are gone.
+    assert not {"speech_exec", "voice_exec", "photo_ocr_exec", "code_engine"} & names
     # Every Python program the native owner starts is shipped.
     source = "\n".join(path.read_text() for path in (ROOT / "rust/src").rglob("*.rs"))
     started = set(re.findall(r'"server\.(\w+)"', source)) | set(re.findall(r"server/(\w+)\.py", source))

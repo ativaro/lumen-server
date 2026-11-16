@@ -5,8 +5,9 @@ import os
 from pathlib import Path
 import struct
 import subprocess
-import sys
 import zlib
+
+from native_worker import binary
 
 
 SOURCE = Path(__file__).resolve().parents[1]
@@ -53,9 +54,11 @@ def test_48mp_original_over_64_mib_builds_bounded_previews_without_mutation(tmp_
     width, height = dimensions(directory / 'preview-source.png')
     assert width > 0 and height > 0 and width * height <= 8000000
 
-    result = subprocess.run([sys.executable, '-m', 'server.photo_exec', str(directory), str(MEDIA),
-                             str(os.getpid()), 'preview'], cwd=SOURCE, env={'LANG': 'C.UTF-8'},
-                            capture_output=True, text=True, timeout=90)
+    # The worker's own renderer start (photo_codec.rs): the fixed binary behind `lumen-backend isolate`.
+    spec = dict(root=str(directory), binary=str(MEDIA), argv=[str(MEDIA), str(original), str(directory)],
+                env={'HOME': str(directory), 'LANG': 'C.UTF-8', 'GOMAXPROCS': '2', 'GOMEMLIMIT': '512MiB'},
+                parent=os.getpid(), chdir=True, limits=dict(memory=2 << 30, file=8 << 20, cpu=60))
+    result = subprocess.run([str(binary()), 'isolate', json.dumps(spec)], capture_output=True, text=True, timeout=90)
     assert result.returncode == 0, result.stdout + result.stderr
     metadata = json.loads(result.stdout)
     assert (metadata['width'], metadata['height'], metadata['format']) == (8000, 6000, 'jpeg')

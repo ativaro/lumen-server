@@ -45,7 +45,7 @@ def test_the_container_probe_and_the_capability(runtime):
     assert inside(runtime, "/usr/local/bin/lumen-backend code-runtime --health && echo ready").strip() == "ready"
     assert httpx.get(str(runtime.base_url) + "/health").status_code == 403
     # Nothing of the retired Python runner ships; the launcher and its sandbox do.
-    assert inside(runtime, "ls /runner").split() == ["code_engine.py", "plugins", "sandbox.py", "skills"]
+    assert inside(runtime, "ls /runner").split() == ["plugins", "skills"]
     assert inside(runtime, "readlink /usr/local/bin/lumen-code-shell").strip() == "lumen-backend"
 
 
