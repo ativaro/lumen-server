@@ -1,4 +1,5 @@
-"""Native supervision of the actual unchanged offline Qt/PDF decoder."""
+"""Native supervision of the offline document core (`lumen-document`) behind `isolate`."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -7,48 +8,39 @@ import tempfile
 import sys
 
 import pytest
+from native_worker import binary
 from test_compose_pdf_jobs import ready as ready, environment as environment
-
-
-def run(root, request, **overrides):
-    env={**os.environ,'LUMEN_COMPOSE_PYTHON':os.getenv('LUMEN_COMPOSE_PYTHON','/usr/bin/python3'),
-        'LUMEN_COMPOSE_PACKAGE':str(Path(__file__).resolve().parents[1]),**overrides}
-    result=subprocess.run([env['LUMEN_RUST_TOOL_BINARY'],'pdf-codec',str(root),str(os.getpid())],
-        input=json.dumps(request).encode(),capture_output=True,env=env,timeout=30,check=True)
-    return json.loads(result.stdout)
+from test_pdf_workshop import folder, run
 
 
 def directory(ready, root, name='source.pdf'):
-    (root/'work').mkdir(mode=0o700)
-    source=root/name
-    source.write_bytes(ready['raw'])
-    source.chmod(0o400)
-    return source
+    return folder(root,ready['raw'],name)
 
 
 def test_native_pdf_inspection_uses_the_existing_real_layout_reader(ready):
-    from server.compose_pdf_process import run as previous
-    expected=previous('inspect',ready['original'],ready['scratch'],lambda:None)
     with tempfile.TemporaryDirectory(dir=ready['scratch']) as name:
         root=Path(name)
         source=directory(ready,root)
         reply=run(root,{'action':'inspect'})
         assert reply['result']['profile']=='compose-pdf-offline/1',reply
-        assert reply['result']['report']==expected
+        report=reply['result']['report']
+        # What the fixture is known to contain: two pages, each with the one line "Hello".
+        assert 'path' not in report and report['fingerprint']==hashlib.sha256(ready['raw']).hexdigest()
+        assert report['pages']==2 and report['characters']==10
+        assert [(row['id'],row['page'],row['parts']) for row in report['segments']]==[('0',0,['Hello']),('1',1,['Hello'])]
         assert source.read_bytes()==ready['raw']
 
 
 @pytest.mark.parametrize('forged_path', [False, True])
 def test_native_pdf_layout_write_remains_bound_to_its_source_manifest(ready, forged_path):
-    from server.compose_pdf_process import run as previous
     from pypdf import PdfReader
-    manifest=previous('inspect',ready['original'],ready['scratch'],lambda:None)
-    translations={row['id']:['Hallo'] for row in manifest['segments']}
-    if forged_path:
-        manifest={**manifest,'path':'/not/allowed'}
     with tempfile.TemporaryDirectory(dir=ready['scratch']) as name:
         root=Path(name)
         source=directory(ready,root)
+        manifest=run(root,{'action':'inspect'})['result']['report']
+        translations={row['id']:['Hallo'] for row in manifest['segments']}
+        if forged_path:
+            manifest={**manifest,'path':'/not/allowed'}
         reply=run(root,{'action':'write','manifest':manifest,'translations':translations})
         if forged_path:
             assert reply['status']==422,reply
@@ -60,14 +52,12 @@ def test_native_pdf_layout_write_remains_bound_to_its_source_manifest(ready, for
 
 @pytest.mark.parametrize('redacted', [False, True])
 def test_native_pdf_exports_real_pages_and_preserves_pinned_sources(ready, redacted):
-    from server.compose_pdf_process import run as previous
     page={'source':0,'page':1,'rotation':90,'boxes':[[.1,.1,.3,.3]] if redacted else []}
-    expected=previous('export',[ready['original']],ready['scratch'],lambda:None,pages=[page])
     with tempfile.TemporaryDirectory(dir=ready['scratch']) as name:
         root=Path(name)
         source=directory(ready,root,'source00.pdf')
         reply=run(root,{'action':'export','pages':[page],'ocr':False,'dpi':200})
-        assert reply['result']['report']==expected['report'],reply
+        assert reply['result']['report']=={'pages':1,'ocr':False,'originals_unchanged':True,'redacted':redacted},reply
         assert (root/'work/result.pdf').read_bytes().startswith(b'%PDF-')
         assert source.read_bytes()==ready['raw']
 
@@ -102,14 +92,12 @@ def test_native_pdf_parent_death_stops_the_actual_ocr_descendants(ready, tmp_pat
         wrapper=tmp_path/'owned-pdf-parent.py'
         marker=tmp_path/'codec-pid'
         outcome=tmp_path/'codec-outcome.json'
-        env={**os.environ,'LUMEN_COMPOSE_PYTHON':os.getenv('LUMEN_COMPOSE_PYTHON','/usr/bin/python3'),
-            'LUMEN_COMPOSE_PACKAGE':str(Path(__file__).resolve().parents[1])}
         wrapper.write_text('import subprocess,os,json\nfrom pathlib import Path\n'
-            'p=subprocess.Popen('+repr([env['LUMEN_RUST_TOOL_BINARY'],'pdf-codec',str(root)])+'+[str(os.getpid())],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)\n'
+            'p=subprocess.Popen('+repr([str(binary()),'pdf-codec',str(root)])+'+[str(os.getpid())],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)\n'
             'Path('+repr(str(marker))+').write_text(str(p.pid))\n'
             'out,_=p.communicate('+repr(json.dumps(request).encode())+')\n'
             'Path('+repr(str(outcome))+').write_bytes(out)\n')
-        parent=subprocess.Popen([str(Path(sys.prefix)/'bin/python'),'-I',str(wrapper)],env=env)
+        parent=subprocess.Popen([str(Path(sys.prefix)/'bin/python'),'-I',str(wrapper)])
         observed=[]
         try:
             deadline=monotonic()+10
@@ -146,7 +134,7 @@ def test_native_pdf_parent_death_stops_the_actual_ocr_descendants(ready, tmp_pat
                 parent.wait(timeout=3)
 
 
-@pytest.mark.parametrize('invalid', ['permissions','symlink','empty','interpreter','shape'])
+@pytest.mark.parametrize('invalid', ['permissions','symlink','empty','program','shape'])
 def test_native_pdf_fails_closed_before_returning_a_result(ready, invalid):
     with tempfile.TemporaryDirectory(dir=ready['scratch']) as name:
         root=Path(name)
@@ -161,8 +149,8 @@ def test_native_pdf_fails_closed_before_returning_a_result(ready, invalid):
         elif invalid=='empty':
             source.chmod(0o600)
             source.write_bytes(b'')
-        elif invalid=='interpreter':
-            overrides['LUMEN_COMPOSE_PYTHON']='/bin/false'
+        elif invalid=='program':
+            overrides['LUMEN_DOCUMENT_BIN']='/bin/false'
         else:
             request['command']='forbidden'
         reply=run(root,request,**overrides)

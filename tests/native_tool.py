@@ -252,9 +252,6 @@ def _run(name, invocation, *, mode="tool"):
         env["LUMEN_ORIGIN"] = origin()
     if mode in ("photo-publish", "photo-import", "document-read", "pdf-export", "text-transform", "compose-pdf", "note-create", "inbox-draft"):
         invocation = {**invocation, "parent": os.getpid()}
-    if mode in ("pdf-export", "compose-pdf"):
-        env.update(LUMEN_COMPOSE_PYTHON=os.getenv("LUMEN_COMPOSE_PYTHON", sys.executable),
-                   LUMEN_COMPOSE_PACKAGE=os.getenv("LUMEN_COMPOSE_PACKAGE", str(Path(__file__).resolve().parents[1])))
     if mode == "photo-import":
         env.update(LUMEN_PHOTO_AI_PYTHON=os.getenv("LUMEN_PHOTO_AI_PYTHON", "/opt/photo-ai/bin/python"),
                    LUMEN_PHOTO_BIN=str(Path(os.getenv("LUMEN_PHOTO_BIN", "/usr/local/bin/lumen-media")).resolve()))

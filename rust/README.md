@@ -352,6 +352,9 @@ copy of a pinned Desktop revision in `shared/document-core`, updated and checked
 network or credentials and reports located text blocks as JSON lines; offset,
 budget and bookmark stay in `src/document_read.rs`. `LUMEN_DOCUMENT_BIN` names the
 program (default `/usr/local/bin/lumen-document`). No Python takes part in reading.
+The PDF workshop (`src/pdf_codec.rs`: inspect, write a translated copy, export with
+rotation, redaction and recognition) uses the same program with `pdf-translate` and
+`pdf-export`; the Python/Qt workshop and PySide6 are removed.
 The packaged image carries the reader,
 Tesseract (German/English) and HEIC/JXL libraries. Fifteen real formats plus
 parallel OCR, protected/corrupt PDFs and device revocation passed over HTTP

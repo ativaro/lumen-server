@@ -34,7 +34,7 @@ Provider-Mehrfachbatches, Installation, Desktop-Grenzen und Staging-Abnahme sind
 eigene offene Releaseprüfungen. Der vorhandene Textweg bleibt davon unabhängig.
 Der PDF-Weg benötigt den separaten freigegebenen Verarbeitungsspeicher
 `LUMEN_COMPOSE_SCRATCH` und App-Speicher; kein lokaler Ersatz wird angelegt.
-Grenzen und Prüfstand: [Compose-PDF-Kern](../server/compose_pdf_core/README.md).
+Der PDF-Weg läuft im Dokumentkern: [`lumen-document`](../rust/shared/document-core/README.md).
 Der Reader verwendet PDF.js und verändert durch das Lesen kein PDF-Layout.
 
 ## Reader

@@ -266,7 +266,8 @@ mod portion_tests {
     }
 }
 
-fn program() -> Option<PathBuf> {
+/// The document core's program, `lumen-document`.
+pub(crate) fn program() -> Option<PathBuf> {
     let path = PathBuf::from(
         std::env::var_os("LUMEN_DOCUMENT_BIN")
             .unwrap_or_else(|| "/usr/local/bin/lumen-document".into()),

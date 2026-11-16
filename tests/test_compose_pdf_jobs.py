@@ -1,10 +1,8 @@
 """Typed PDF jobs use real isolated PostgreSQL, file reservations and queue execution."""
 import hashlib
 import json
-import os
 from pathlib import Path
 import shutil
-import sys
 from uuid import uuid4
 
 import pytest
@@ -15,7 +13,7 @@ import object_store as storage
 import native_worker as task_execution
 from database import connection
 from service_keys import cipher
-from test_compose_pdf_core import document
+from test_pdf_workshop import document
 from test_desktop_app_tasks import environment as environment
 
 
@@ -40,10 +38,6 @@ def ready(environment, monkeypatch, tmp_path):
     source = tmp_path / 'original.pdf'
     document(source)
     raw = source.read_bytes()
-    monkeypatch.setattr(sys, 'executable', sys.executable if os.getenv('LUMEN_TEST_INSTALLED_PHOTOS') == '1' else '/usr/bin/python3')
-    # The native worker starts the PDF workshop with the same interpreter, from this checkout.
-    monkeypatch.setenv('LUMEN_COMPOSE_PYTHON', sys.executable)
-    monkeypatch.setenv('LUMEN_COMPOSE_PACKAGE', str(Path(__file__).resolve().parents[1]))
     yield dict(user=user, device=device, client=client, actor=actor, raw=raw, original=source, target=target_id,
                scratch=scratch, native=native, owner=owner)
     assert source.read_bytes() == raw

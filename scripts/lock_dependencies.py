@@ -6,7 +6,7 @@ from packaging.utils import canonicalize_name
 from pathlib import Path
 
 # Only the isolated helper programs import Python packages in the images.
-roots = ["pillow", "pyside6-essentials"]
+roots = ["pillow"]
 # Test client, fixtures and oracles; never installed in an image.
 test_roots = ["boto3", "fastapi", "psycopg[binary,pool]", "argon2-cffi", "httpx", "cryptography", "python-multipart",
               "mcp", "croniter", "pyotp", "icalendar", "defusedxml", "pypdfium2"]

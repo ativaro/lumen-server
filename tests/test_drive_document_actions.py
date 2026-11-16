@@ -2,7 +2,6 @@
 
 from uuid import uuid4
 
-from server import compose_pdf_process
 from database import connection
 from file_fixtures import immutable_file
 from test_auth import account
@@ -54,7 +53,7 @@ def test_copy_replay_changed_destination_and_read_only_source_share(ready):
     assert client.get(f"/api/files/{file['id']}/content").content == ready["raw"]
 
 
-def test_export_replay_and_changed_source_before_publish(ready, monkeypatch):
+def test_export_replay_and_changed_request(ready):
     client = ready["owner"]
     file = source(ready)
     body = dict(
@@ -66,21 +65,16 @@ def test_export_replay_and_changed_source_before_publish(ready, monkeypatch):
     response = client.post("/api/drive/documents/export", json=body)
     assert response.status_code == 200, response.text
     assert response.json()["report"]["pages"] == 2
-    monkeypatch.setattr(
-        compose_pdf_process, "run", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("Export repeated"))
-    )
+
+    def published():
+        with connection() as db:
+            return db.execute("SELECT count(*) AS n FROM files").fetchone()["n"]
+
+    before = published()
+    # The replay answers from the stored export: nothing is exported or published a second time.
     assert client.post("/api/drive/documents/export", json=body).json() == response.json()
     assert (
         client.post("/api/drive/documents/export", json={**body, "name": "Different.pdf"}).status_code == 409
     )
-
-    def revoked(*args, **kwargs):
-        with connection() as db:
-            db.execute("UPDATE files SET trashed=true WHERE id=%s", (file["id"],))
-        return dict(pdf=ready["raw"], report={})
-
-    monkeypatch.setattr(compose_pdf_process, "run", revoked)
-    cancelled = {**body, "operation_id": str(uuid4()), "name": "Must-not-publish.pdf"}
-    assert client.post("/api/drive/documents/export", json=cancelled).status_code == 409
-    with connection() as db:
-        assert not db.execute("SELECT 1 FROM files WHERE id=%s", (cancelled["operation_id"],)).fetchone()
+    assert published() == before
+    # A source that changes while the export runs: test_native_export_source_change_during_real_ocr_withholds_result.

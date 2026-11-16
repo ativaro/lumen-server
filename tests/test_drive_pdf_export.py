@@ -1,20 +1,25 @@
 """Shared Files recipes, independently reopened PDF bytes, no original changes."""
 
 import hashlib
-import sys
+from io import BytesIO
 from uuid import uuid4
 
-import pytest
 import pypdfium2 as pdfium
 from pydantic import ValidationError
+from pypdf import PdfReader
 
-from server.compose_pdf_process import run
-from test_compose_pdf_core import document
+from test_pdf_workshop import document, folder, run
 
 
-@pytest.fixture(autouse=True)
-def qt_runtime(monkeypatch):
-    monkeypatch.setattr(sys, "executable", "/usr/bin/python3")
+def export(tmp_path, sources, pages, ocr=False):
+    """The recipe through `lumen-backend pdf-codec`, as the native owner runs it: its report and PDF bytes."""
+    root = tmp_path / "private"
+    root.mkdir(mode=0o700)
+    for position, source in enumerate(sources):
+        folder(root, source.read_bytes(), f"source{position:02}.pdf")
+    reply = run(root, dict(action="export", pages=pages, ocr=ocr, dpi=200))
+    assert "result" in reply, reply
+    return dict(report=reply["result"]["report"], pdf=(root / "work/result.pdf").read_bytes())
 
 
 def text(raw):
@@ -27,11 +32,9 @@ def test_merge_extract_reorder_rotation_and_no_original_mutation(tmp_path):
     document(first, text=b"FIRST", pages=2)
     document(second, text=b"SECOND", pages=1)
     hashes = [hashlib.sha256(p.read_bytes()).hexdigest() for p in (first, second)]
-    result = run(
-        "export",
-        [first, second],
+    result = export(
         tmp_path,
-        lambda: None,
+        [first, second],
         pages=[dict(source=s, page=p, rotation=r, boxes=[]) for s, p, r in [(1, 1, 90), (0, 2, 0)]],
     )
     assert result["report"]["pages"] == 2
@@ -44,22 +47,18 @@ def test_merge_extract_reorder_rotation_and_no_original_mutation(tmp_path):
 def test_redaction_rebuilds_every_page_without_hidden_original_objects(tmp_path):
     original = tmp_path / "secret.pdf"
     document(original, text=b"SUPERSECRET42", pages=2)
-    result = run(
-        "export",
-        [original],
+    result = export(
         tmp_path,
-        lambda: None,
-        timeout=10,
+        [original],
         pages=[dict(source=0, page=i, rotation=0, boxes=[[0, 0, 1, 1]] if i == 1 else []) for i in (1, 2)],
     )
     assert result["report"]["redacted"]
     assert text(result["pdf"]).strip() == ""
     assert b"SUPERSECRET42" not in result["pdf"] and b"example.invalid" not in result["pdf"]
-    from server.compose_pdf_core.lumen_pdf import Document
-
-    doc = Document(result["pdf"])
-    assert not doc.catalog.get("Names") and not doc.catalog.get("Metadata")
-    assert all(not p.get("Annots") for p in doc.pages)
+    doc = PdfReader(BytesIO(result["pdf"]))
+    catalog = doc.trailer["/Root"]
+    assert not catalog.get("/Names") and not catalog.get("/Metadata")
+    assert all(not p.get("/Annots") for p in doc.pages)
     # One unredacted output page may still visually show the text; no original text objects survive.
     assert "SUPERSECRET42" in text(original.read_bytes())
 
@@ -67,11 +66,9 @@ def test_redaction_rebuilds_every_page_without_hidden_original_objects(tmp_path)
 def test_local_searchable_ocr_on_sanitized_export(tmp_path):
     original = tmp_path / "scan.pdf"
     document(original, text=b"Invoice ALPINE 12345", pages=1)
-    result = run(
-        "export",
-        [original],
+    result = export(
         tmp_path,
-        lambda: None,
+        [original],
         ocr=True,
         pages=[dict(source=0, page=1, rotation=0, boxes=[[0, 0.8, 0.02, 0.9]])],
     )

@@ -68,12 +68,11 @@ RUN python /build/photo/deploy/fetch_photo_edit_models.py /opt/photo-edit-models
 FROM python:3.14.10-slim-bookworm@sha256:3fe1a0b6c2d6b2ebb572906cdabeca75aeb558c0c17db5ffefbcf8094871c32b
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 LUMEN_DATA=/data LUMEN_OPENCODE_BIN=/usr/local/bin/opencode
 WORKDIR /app
-RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends ripgrep ffmpeg libjxl-tools imagemagick-6.q16 tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng libgl1 libegl1 libdbus-1-3 libxkbcommon0 fonts-liberation2 fonts-noto-core && mkdir -p /usr/local/share/lumen && dpkg-query -W > /usr/local/share/lumen/os-packages.txt && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends ripgrep ffmpeg libjxl-tools imagemagick-6.q16 tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng fonts-liberation2 fonts-noto-core && mkdir -p /usr/local/share/lumen && dpkg-query -W > /usr/local/share/lumen/os-packages.txt && rm -rf /var/lib/apt/lists/*
 COPY requirements.lock requirements-hashed.txt ./
 COPY deploy/pip-requirements-hashed.txt /tmp/pip-requirements.txt
 RUN pip install --no-cache-dir --require-hashes -r /tmp/pip-requirements.txt && rm /tmp/pip-requirements.txt
-COPY deploy/compose_qt_runtime.py /tmp/compose_qt_runtime.py
-RUN pip install --no-cache-dir --only-binary=:all: --require-hashes -r requirements-hashed.txt && LUMEN_BUILD_QT_COMPACT=1 python /tmp/compose_qt_runtime.py && rm /tmp/compose_qt_runtime.py
+RUN pip install --no-cache-dir --only-binary=:all: --require-hashes -r requirements-hashed.txt
 COPY --from=drive-tools /build/rust/target/release/lumen-backend /usr/local/bin/lumen-backend
 COPY --from=drive-tools /build/rust/shared/document-core/target/release/lumen-document /usr/local/bin/lumen-document
 COPY --from=drive-tools /rust-notices /app/licenses/rust-standard-library
@@ -90,20 +89,15 @@ COPY --from=speech-build /build/out/bin/whisper-cli /usr/local/bin/whisper-cli
 COPY --from=speech-build /build/whisper.cpp-1.9.4/LICENSE /app/licenses/whisper.cpp/LICENSE
 COPY --from=voice-build /build/voice/bin/llama-tts /usr/local/bin/llama-tts
 # Only the sandboxed helper programs the native owner starts; no Python server ships.
-COPY --chown=lumen:lumen server/__init__.py server/sandbox.py server/compose_pdf_ocr.py \
+COPY --chown=lumen:lumen server/__init__.py server/sandbox.py \
     server/photo_decode.py server/photo_formats.py server/photo_exec.py server/photo_video_exec.py \
     server/photo_inference.py server/photo_edit_inference.py server/photo_models.py \
-    server/photo_edit_models.py server/photo_categories.py server/compose_pdf_process.py ./server/
+    server/photo_edit_models.py server/photo_categories.py ./server/
 COPY --chown=lumen:lumen server/photo_edit_vendor ./server/photo_edit_vendor
-COPY --chown=lumen:lumen server/compose_pdf_core ./server/compose_pdf_core
 COPY --chown=lumen:lumen server/photo-data ./server/photo-data
 COPY --chown=lumen:lumen server/skills ./server/skills
 COPY LICENSE THIRD_PARTY_NOTICES.md ./
 COPY licenses ./licenses
-COPY deploy/Dockerfile deploy/compose_qt_runtime.py requirements.lock requirements-hashed.txt /app/licenses/qt/build/
-ADD --checksum=sha256:a951bd163c7b80fc6b8c88d7668fb56abf91c152373e13c10666763238131307 --chmod=0644 https://download.qt.io/official_releases/qt/6.12/6.12.0/submodules/qtbase-everywhere-src-6.12.0.tar.xz /app/licenses/qt/sources/qtbase-everywhere-src-6.12.0.tar.xz
-ADD --checksum=sha256:099c1a597cf33c1b000e11cf68a0b82d216fb802bf81726efc720394f10c7751 --chmod=0644 https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.12.0-src/pyside-setup-everywhere-src-6.12.0.tar.xz /app/licenses/qt/sources/pyside-setup-everywhere-src-6.12.0.tar.xz
-RUN chmod 755 /app/licenses/qt /app/licenses/qt/sources /app/licenses/qt/build
 USER 10001:10001
 ENV LUMEN_RUST_LISTEN=0.0.0.0:8090
 EXPOSE 8090

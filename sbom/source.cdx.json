@@ -5096,34 +5096,6 @@
       ]
     },
     {
-      "type": "library",
-      "bom-ref": "pkg:pypi/pyside6-essentials@6.12.0",
-      "name": "pyside6-essentials",
-      "version": "6.12.0",
-      "purl": "pkg:pypi/pyside6-essentials@6.12.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "See supplied notices"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/shiboken6@6.12.0",
-      "name": "shiboken6",
-      "version": "6.12.0",
-      "purl": "pkg:pypi/shiboken6@6.12.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "See supplied notices"
-          }
-        }
-      ]
-    },
-    {
       "type": "container",
       "bom-ref": "container:postgres:18.3-bookworm@sha256:80630f83606d8db77d30b3851b16a9f78be2d0d4dda6f7b82a1fdca5ebe3acba",
       "name": "postgres:18.3-bookworm",
@@ -13837,8 +13809,6 @@
       "dependsOn": [
         "lumen-server-web@0.1.0",
         "pkg:pypi/pillow@13.0.0",
-        "pkg:pypi/pyside6-essentials@6.12.0",
-        "pkg:pypi/shiboken6@6.12.0",
         "container:postgres:18.3-bookworm@sha256:80630f83606d8db77d30b3851b16a9f78be2d0d4dda6f7b82a1fdca5ebe3acba",
         "container:restic/rest-server:0.14.0@sha256:d2aff06f47eb38637dff580c3e6bce4af98f386c396a25d32eb6727ec96214a5",
         "container:rust:1.99.1-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd",

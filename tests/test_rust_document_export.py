@@ -2,14 +2,13 @@
 import hashlib
 import json
 import os
-import sys
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
 import pypdfium2 as pdfium
 from test_compose_pdf_jobs import ready as ready, environment as environment
-from test_compose_pdf_core import document
+from test_pdf_workshop import document
 from test_rust_api import rust_server as rust_server, auth
 from rust_tool_fixture import running,invoke
 from database import connection
@@ -17,11 +16,9 @@ from file_fixtures import immutable_file
 
 
 @pytest.fixture
-def export_ready(ready,monkeypatch,request,tmp_path):
+def export_ready(ready,request,tmp_path):
     with connection() as db:
         db.execute("INSERT INTO storage_classes(name,target_id) VALUES('data',%s) ON CONFLICT(name) DO UPDATE SET target_id=excluded.target_id",(ready['target'],))
-    monkeypatch.setenv('LUMEN_COMPOSE_PYTHON',sys.executable)
-    monkeypatch.setenv('LUMEN_COMPOSE_PACKAGE',str(Path(__file__).resolve().parents[1]))
     rows=[]
     for name,pages in [('FIRST',2),('SECOND',1)]:
         path=tmp_path/(name+'.pdf')

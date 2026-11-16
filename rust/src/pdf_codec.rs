@@ -1,4 +1,5 @@
-//! Existing offline Qt/PDF child; no credentials, provider calls or publication authority.
+//! The PDF workshop: the shared document core as an offline child behind `isolate`; no credentials,
+//! provider calls or publication authority.
 use crate::api::{ApiError, invalid};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
@@ -6,7 +7,7 @@ use sha2::{Digest, Sha256};
 use std::{
     fs::File,
     io::{Read, Seek, Write},
-    path::{Path, PathBuf},
+    path::Path,
     process::Stdio,
     time::Duration,
 };
@@ -14,6 +15,8 @@ use tokio::process::Command;
 
 const LIMIT: u64 = 64 * 1024 * 1024;
 const JSON_LIMIT: u64 = 4 * 1024 * 1024;
+const NOTICE: &str =
+    "Text in Bildern bleibt unverändert. Längere Übersetzungen können kleinere Schrift benötigen.";
 const FAILED: ApiError = ApiError(
     StatusCode::UNPROCESSABLE_ENTITY,
     "PDF-Verarbeitung oder sichere Isolation nicht verfügbar. Es wurde kein Original geändert.",
@@ -155,26 +158,61 @@ pub async fn process(root: &Path, request: &Value) -> Result<Output, ApiError> {
         }
         copies.push((path.clone(), digest(&path).await?));
     }
-    phase.0 = "bootstrap";
-    let fonts = work.join("fonts.conf");
-    // This directory is private, and the trusted launcher creates the fixed filename only once.
-    let mut font_file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&fonts)
-        .map_err(|_| FAILED)?;
-    write!(
-        font_file,
-        "<fontconfig><dir>/usr/share/fonts</dir><cachedir>{}</cachedir></fontconfig>",
-        work.join("font-cache")
-            .display()
-            .to_string()
-            .replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-    )
-    .map_err(|_| FAILED)?;
-    let raw = serde_json::to_vec(request).map_err(|_| invalid())?;
+    phase.0 = "request";
+    // The document core does the work: `pdf-translate` inspects and writes, `pdf-export` copies,
+    // redacts and recognises. It sees its work folder and, read-only, the private source copies.
+    let reader = crate::document_read::program().ok_or(FAILED)?;
+    let text = |path: &Path| path.to_str().map(str::to_owned).ok_or(FAILED);
+    let target = work.join("result.pdf");
+    let (command, order) = match action {
+        "inspect" => (
+            "pdf-translate",
+            json!({"action":"inspect","path":text(&copies[0].0)?}),
+        ),
+        "write" => {
+            let mut manifest = request["manifest"].clone();
+            manifest["path"] = json!(text(&copies[0].0)?);
+            (
+                "pdf-translate",
+                json!({"action":"write","manifest":manifest,"translations":request["translations"],
+                    "output":text(&target)?}),
+            )
+        }
+        _ => {
+            use std::os::unix::fs::MetadataExt;
+            let mut pages = Vec::new();
+            for item in request["pages"].as_array().ok_or_else(invalid)? {
+                let source = item["source"]
+                    .as_u64()
+                    .and_then(|index| copies.get(index as usize))
+                    .ok_or_else(invalid)?;
+                let page = item["page"]
+                    .as_u64()
+                    .filter(|page| *page >= 1)
+                    .ok_or_else(invalid)?;
+                // What the core compares before and after: the copy must stay the file it was given.
+                let meta = source.0.metadata().map_err(|_| FAILED)?;
+                let stamp = [
+                    meta.dev() as i64,
+                    meta.ino() as i64,
+                    meta.size() as i64,
+                    meta.mtime() * 1_000_000_000 + meta.mtime_nsec(),
+                    meta.ctime() * 1_000_000_000 + meta.ctime_nsec(),
+                ];
+                pages.push(
+                    json!({"path":text(&source.0)?,"page":page - 1,"rotation":item["rotation"],
+                    "boxes":item["boxes"],"stamp":stamp}),
+                );
+            }
+            let recognise = request["ocr"].as_bool().ok_or_else(invalid)?;
+            (
+                "pdf-export",
+                json!({"pages":pages,"target":text(&target)?,"dpi":request["dpi"],
+                    "ocr":recognise.then_some("deu+eng")}),
+            )
+        }
+    };
+    let raw = serde_json::to_vec(&order).map_err(|_| invalid())?;
     if raw.len() as u64 > JSON_LIMIT {
         return Err(invalid());
     }
@@ -182,41 +220,31 @@ pub async fn process(root: &Path, request: &Value) -> Result<Output, ApiError> {
     input.write_all(&raw).map_err(|_| FAILED)?;
     input.rewind().map_err(|_| FAILED)?;
     let mut output = tempfile::tempfile_in(&work).map_err(|_| FAILED)?;
-    let errors = tempfile::tempfile_in(&work).map_err(|_| FAILED)?;
-    let python = PathBuf::from(
-        std::env::var_os("LUMEN_COMPOSE_PYTHON").unwrap_or_else(|| "/usr/local/bin/python3".into()),
-    );
-    // The folder that holds the `server` package of the PDF workshop.
-    let package =
-        PathBuf::from(std::env::var_os("LUMEN_COMPOSE_PACKAGE").unwrap_or_else(|| "/app".into()));
-    if !python.is_absolute() || !package.is_absolute() {
-        return Err(FAILED);
+    let (reader, folder) = (text(&reader)?, text(&work)?);
+    let mut readable: Vec<String> = vec!["/etc/fonts".into()];
+    for (path, _) in &copies {
+        readable.push(text(path)?);
     }
-    let bootstrap = format!(
-        "import sys;sys.path.insert(0,{});from server.compose_pdf_process import child;child()",
-        serde_json::to_string(&package).map_err(|_| FAILED)?
-    );
-    let mut command = Command::new(python);
-    command
-        .args(["-I", "-B", "-c", &bootstrap])
-        .arg(root)
-        .arg(std::process::id().to_string())
+    let mut child = Command::new(std::env::current_exe().map_err(|_| FAILED)?);
+    child
+        .args(lumen_isolate::arguments(&json!({
+            "root": folder,
+            "binary": reader,
+            "argv": [reader, command],
+            "env": {"HOME": folder, "TMPDIR": folder, "LANG": "C.UTF-8", "PATH": "/usr/bin:/bin"},
+            "parent": std::process::id(),
+            "chdir": true,
+            "limits": {"memory": 1536u64 << 20, "file": LIMIT, "cpu": 90},
+            "scope": {"read_only": readable},
+        })))
         .stdin(input)
         .stdout(output.try_clone().map_err(|_| FAILED)?)
-        .stderr(Stdio::from(errors))
+        .stderr(Stdio::null())
         .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("LANG", "C.UTF-8")
-        .env("HOME", &work)
-        .env("TMPDIR", &work)
-        .env("XDG_CACHE_HOME", &work)
-        .env("QT_QPA_PLATFORM", "offscreen")
-        .env("FONTCONFIG_FILE", fonts)
-        .env("FONTCONFIG_PATH", &work)
         .kill_on_drop(true);
-    command.process_group(0);
+    child.process_group(0);
     phase.0 = "child";
-    let mut child = command.spawn().map_err(|_| FAILED)?;
+    let mut child = child.spawn().map_err(|_| FAILED)?;
     let mut group = Group(Some(
         rustix::process::Pid::from_raw(child.id().ok_or(FAILED)? as i32).ok_or(FAILED)?,
     ));
@@ -230,19 +258,27 @@ pub async fn process(root: &Path, request: &Value) -> Result<Output, ApiError> {
         return Err(FAILED);
     }
     phase.0 = "report";
-    output.rewind().map_err(|_| FAILED)?;
-    let mut raw = Vec::new();
-    output
-        .take(JSON_LIMIT + 1)
-        .read_to_end(&mut raw)
-        .map_err(|_| FAILED)?;
-    if raw.len() as u64 > JSON_LIMIT {
-        return Err(FAILED);
-    }
-    let report: Value = serde_json::from_slice(&raw).map_err(|_| FAILED)?;
-    if !report.is_object() || report.get("path").is_some() {
-        return Err(FAILED);
-    }
+    let report = if action == "export" {
+        // Its output is progress, one line per page; the report states what was asked and done.
+        let pages = order["pages"].as_array().ok_or(FAILED)?;
+        json!({"pages":pages.len(),"ocr":request["ocr"],"originals_unchanged":true,
+            "redacted":pages.iter().any(|page| page["boxes"].as_array().is_some_and(|boxes| !boxes.is_empty()))})
+    } else {
+        output.rewind().map_err(|_| FAILED)?;
+        let mut raw = Vec::new();
+        output
+            .take(JSON_LIMIT + 1)
+            .read_to_end(&mut raw)
+            .map_err(|_| FAILED)?;
+        if raw.len() as u64 > JSON_LIMIT {
+            return Err(FAILED);
+        }
+        let mut report: Value = serde_json::from_slice(&raw).map_err(|_| FAILED)?;
+        let fields = report.as_object_mut().ok_or(FAILED)?;
+        fields.remove("path");
+        fields.insert("notice".into(), json!(NOTICE));
+        report
+    };
     phase.0 = "source_verification";
     for (path, hash) in copies {
         if digest(&path).await? != hash {
