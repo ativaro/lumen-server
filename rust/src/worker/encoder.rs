@@ -593,7 +593,7 @@ async fn serve(home: PathBuf, data: PathBuf, stopped: watch::Receiver<bool>) -> 
         std::fs::remove_file(&path).map_err(failed)?;
     }
     let (source, threads) = (home.clone(), crate::memory_encoder::threads());
-    let model = tokio::task::spawn_blocking(move || Encoder::load(&source, threads))
+    let model = tokio::task::spawn_blocking(move || crate::memory_encoder::load(&source, threads))
         .await
         .map_err(failed)??;
     // Resolve the private directory by fd, including long configured data paths.

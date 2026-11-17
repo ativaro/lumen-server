@@ -347,8 +347,10 @@ The native `/bridge/drive/documents/read` transport now streams explicit origina
 requests, and rechecks paired-device authority before and after extraction. The
 reader is `lumen-document`, the document core shared with the desktop (unchanged
 copy of a pinned Desktop revision in `shared/document-core`, updated and checked by
-`../scripts/update_document_core.py`; its own `Cargo.lock`, notices in
-`../licenses/document-core`). It runs behind `lumen-backend isolate` without
+`../scripts/update_shared_crates.py`; its own `Cargo.lock`, notices in
+`../licenses/document-core`). The memory search's sentence encoder is shared the same way
+(`shared/sentence-encoder`, a library of this crate bound by `Cargo.lock`; `src/memory_encoder.rs`
+only names the bundle's files and checks them). It runs behind `lumen-backend isolate` without
 network or credentials and reports located text blocks as JSON lines; offset,
 budget and bookmark stay in `src/document_read.rs`. `LUMEN_DOCUMENT_BIN` names the
 program (default `/usr/local/bin/lumen-document`). No Python takes part in reading.

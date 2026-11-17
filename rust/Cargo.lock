@@ -1857,10 +1857,10 @@ dependencies = [
  "jsonschema",
  "log",
  "lumen-isolate",
+ "lumen-sentence-encoder",
  "mail-parser",
  "md-5",
  "object_store",
- "ort",
  "percent-encoding",
  "pkcs1",
  "quick-xml",
@@ -1880,7 +1880,6 @@ dependencies = [
  "subtle",
  "tar",
  "tempfile",
- "tokenizers",
  "tokio",
  "tokio-rustls",
  "tokio-stream",
@@ -1899,6 +1898,14 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "lumen-sentence-encoder"
+version = "0.1.0"
+dependencies = [
+ "ort",
+ "tokenizers",
 ]
 
 [[package]]

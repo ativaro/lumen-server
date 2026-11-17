@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "source": {
+    "repository": "lumen-desktop",
+    "path": "native/sentence-encoder",
+    "revision": "9485d81926f2a9209208dd386f91cb5e261abbb0"
+  },
+  "files": {
+    "Cargo.toml": "6d40cdc7770e698a6ce61e2c3af5259cdbbf99b60b60b6b12d12663a4f32fcd9",
+    "README.md": "2d5d97631a4ce33e35071b54536fec0570cba6496f58c4ecc53ec45e31a9fdde",
+    "src/lib.rs": "c3e4de23b8ab81dc80703ad7f1fed13dda9c141e03a5d0ddf6c2128526175088"
+  }
+}

@@ -62,9 +62,9 @@ icalendar = { version = "=0.17.17", default-features = false, features = ["parse
 rrule = { version = "=0.14.0", default-features = false }
 argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "password-hash", "zeroize"] }
 zeroize = "=1.9.1"
-# encoder: in-process memory encoder; ONNX Runtime is loaded from the bundled library.
-ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-30"] }
-tokenizers = { version = "=0.23.2", default-features = false, features = ["fancy-regex"] }
+# encoder: the sentence encoder shared with the desktop (ONNX Runtime from the bundled library, `ort`
+# and `tokenizers` at the versions rust/Cargo.lock binds).
+lumen-sentence-encoder = { path = "shared/sentence-encoder" }
 tar = { version = "=0.4.46", default-features = false }
 
 [dev-dependencies]
