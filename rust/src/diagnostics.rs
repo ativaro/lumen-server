@@ -308,7 +308,8 @@ mod tests {
         tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut request = [0; 2048];
-            stream.read(&mut request).await.unwrap();
+            // One read is enough: the stand-in answers the first request whatever it says.
+            let _ = stream.read(&mut request).await.unwrap();
             stream
                 .write_all(
                     format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")

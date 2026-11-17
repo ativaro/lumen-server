@@ -732,6 +732,11 @@ mod tests {
                 else {
                     return seen;
                 };
+                // A second registration means the connection was removed between two polls (a withdrawn
+                // grant); the real Desktop's next request is then refused by the API, so this one stops.
+                if command["reset"] == true && !seen.is_empty() {
+                    return seen;
+                }
                 let Some(method) = command["method"].as_str() else {
                     continue;
                 };

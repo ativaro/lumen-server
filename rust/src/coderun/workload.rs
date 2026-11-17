@@ -385,7 +385,10 @@ impl Jobs {
             (group, item.pumping.clone())
         };
         if let Some(group) = group {
-            let _ = kill_process(group, Signal::TERM);
+            // The whole group: children the command started in the background end with it.
+            if kill_process_group(group, Signal::TERM).is_err() {
+                let _ = kill_process(group, Signal::TERM);
+            }
             let deadline = Instant::now() + Duration::from_secs(5);
             while self.exit(identity).is_none() {
                 if Instant::now() > deadline {

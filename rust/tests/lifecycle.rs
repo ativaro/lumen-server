@@ -14,20 +14,34 @@ impl Drop for Running {
     }
 }
 
-fn start(mode: &str) -> (Running, String) {
+/// The API with a test database: `LUMEN_TEST_DATABASE_URL` names an empty PostgreSQL database the API may
+/// migrate. Without it the tests that need a running API are skipped (the worker serves no HTTP).
+fn database() -> Option<String> {
+    let url = std::env::var("LUMEN_TEST_DATABASE_URL").ok();
+    if url.is_none() {
+        eprintln!("LUMEN_TEST_DATABASE_URL is not set: skipped");
+    }
+    url
+}
+
+fn start(database: &str) -> (Running, String) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap().to_string();
     drop(listener);
+    let data = tempfile::tempdir().unwrap();
     let mut process = Running(
         Command::new(env!("CARGO_BIN_EXE_lumen-backend"))
-            .arg(mode)
+            .arg("api")
             .env("LUMEN_RUST_LISTEN", &address)
+            .env("LUMEN_DATABASE_URL", database)
+            .env("LUMEN_ORIGIN", "http://localhost")
+            .env("LUMEN_DATA", data.keep())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .unwrap(),
     );
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(30);
     while TcpStream::connect(&address).is_err() {
         assert!(
             process.0.try_wait().unwrap().is_none(),
@@ -55,12 +69,13 @@ fn request(address: &str, path: &str) -> String {
 }
 
 #[test]
-fn worker_is_ready_and_signals_release_the_listener() {
-    for mode in ["worker"] {
+fn api_is_ready_and_signals_release_the_listener() {
+    let Some(database) = database() else { return };
+    {
         for signal in ["-TERM", "-INT"] {
-            let (mut process, address) = start(mode);
+            let (mut process, address) = start(&database);
             assert!(request(&address, "/readyz").starts_with("HTTP/1.1 204"));
-            assert!(request(&address, "/api/drive/browse").starts_with("HTTP/1.1 404"));
+            assert!(request(&address, "/api/me").starts_with("HTTP/1.1 401"));
             assert!(
                 Command::new("kill")
                     .args([signal, &process.0.id().to_string()])
@@ -107,7 +122,8 @@ fn invalid_mode_or_listen_address_fails_without_starting() {
 
 #[test]
 fn incomplete_http_request_cannot_keep_the_process_alive() {
-    let (mut process, address) = start("worker");
+    let Some(database) = database() else { return };
+    let (mut process, address) = start(&database);
     let mut slow = TcpStream::connect(&address).unwrap();
     slow.write_all(b"GET /readyz HTTP/1.1\r\nHost:").unwrap();
     thread::sleep(Duration::from_millis(30));

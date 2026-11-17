@@ -948,8 +948,11 @@ mod tests {
             message(registry.remove(identity, 2)),
             "Der Buildrechner wurde inzwischen geändert."
         );
+        let config = settings["config"].as_str().expect("config");
+        let before = std::fs::read_to_string(config).expect("config");
         assert_eq!(registry.remove(identity, 1).expect("remove"), owner);
-        assert!(std::fs::read_to_string(settings["config"].as_str().expect("config")).is_err());
+        // Closed: the descriptor's path is gone or, reused by another thread meanwhile, names another file.
+        assert!(std::fs::read_to_string(config).map_or(true, |after| after != before));
         assert!(matches!(registry.read(identity), Err(Failure::Missing)));
     }
 
