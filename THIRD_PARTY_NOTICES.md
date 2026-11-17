@@ -548,3 +548,5 @@ tool contracts. Their exact dependencies and original notices are included in
 the Rust manifest. stop-token 0.7.0 omits a separate license file upstream;
 its original license declaration, source archive and selected Apache-2.0
 license text are supplied without changing the upstream terms.
+
+Project output presentation files use zip 2.6.1 (MIT), already used by the shared document core. The backend lock also includes its arbitrary/derive_arbitrary dependencies. Exact versions, original notices and their hashes are in `licenses/rust/manifest.json`.
