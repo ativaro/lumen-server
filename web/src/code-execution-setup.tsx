@@ -6,8 +6,8 @@ import {api} from './api';
 import guide from '../../deploy/code-execution.md?raw';
 
 type Probe={target:string;ready:boolean;checks:Record<string,boolean>;free_bytes:number;tools:string[]};
-export const codeTargetChecks:Record<string,string>={python:'Python 3.11 oder neuer',shell:'Shell verfügbar',directory:'Buildordner vorhanden',owner:'Buildordner gehört dem SSH-Konto',private:'Buildordner ist privat',writable:'Buildordner ist beschreibbar'};
-const help:Record<string,string>={python:'Installiere Python 3.11 oder neuer auf dem Buildrechner.',shell:'Stelle eine Shell für das SSH-Konto bereit.',directory:'Lege den freigegebenen Buildordner an.',owner:'Ordne den Buildordner dem SSH-Konto zu.',private:'Beschränke den Buildordner auf sein SSH-Konto (0700).',writable:'Gib dem SSH-Konto Schreibrechte im Buildordner.'};
+export const codeTargetChecks:Record<string,string>={system:'Linux auf x86_64 oder ARM64',shell:'Shell verfügbar',directory:'Buildordner vorhanden',owner:'Buildordner gehört dem SSH-Konto',private:'Buildordner ist privat',writable:'Buildordner ist beschreibbar'};
+const help:Record<string,string>={system:'Lumen braucht einen Buildrechner mit Linux auf x86_64 oder ARM64 (aarch64) und sha256sum.',shell:'Stelle eine Shell für das SSH-Konto bereit.',directory:'Lege den freigegebenen Buildordner an.',owner:'Ordne den Buildordner dem SSH-Konto zu.',private:'Beschränke den Buildordner auf sein SSH-Konto (0700).',writable:'Gib dem SSH-Konto Schreibrechte im Buildordner.'};
 export function CodeExecutionSetup({dialog,reload,base,items}:{dialog:RefObject<HTMLDialogElement|null>;reload:()=>Promise<void>;base:string;items:{id:string;title:string}[]}){
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[target,setTarget]=useState(''),[probe,setProbe]=useState<Probe|null>(null);
  const [manage,setManage]=useState(false);

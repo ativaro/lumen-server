@@ -2,11 +2,32 @@
 import json
 import os
 import subprocess
+import base64
+import types
 import uuid
+import httpx
 import pytest
-from server import code_pull_requests as pr
-from server.code_git_actions import command
 from test_code_external_execution import ssh_target, shell
+from test_code_git_actions import command
+
+
+def credentials(origin, repository):
+    """The operator's own Git credential for the synthetic repositories, as Basic authorization."""
+    result = subprocess.run(['git', 'credential', 'fill'], input='url=' + origin + '/' + repository + '.git\n\n', text=True,
+                            capture_output=True, timeout=20, env=os.environ | {'GIT_TERMINAL_PROMPT': '0'}, check=True)
+    fields = dict(line.split('=', 1) for line in result.stdout.splitlines() if '=' in line)
+    return 'Basic ' + base64.b64encode((fields['username'] + ':' + fields['password']).encode()).decode()
+
+
+def request(url, authorization, method='GET', body=None):
+    """Set-up requests of the test itself; the agent makes its own."""
+    reply = httpx.request(method, url, json=body, timeout=25, follow_redirects=False,
+                          headers={'Authorization': authorization, 'Accept': 'application/json'})
+    reply.raise_for_status()
+    return reply.json() if reply.content else None
+
+
+pr = types.SimpleNamespace(credentials=credentials, request=request)
 
 
 @pytest.mark.skipif(not os.environ.get('LUMEN_GIT_LIVE_PROVIDER'), reason='Explicit live synthetic Git qualification only')

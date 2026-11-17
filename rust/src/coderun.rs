@@ -11,8 +11,8 @@ pub(crate) mod shell;
 pub(crate) mod ssh;
 pub(crate) mod stdio;
 pub(crate) mod targets;
-pub(crate) mod transfer;
 pub(crate) mod workload;
+pub(crate) use lumen_code_agent::transfer;
 
 /// What a project operation can end with; the HTTP boundary turns it into a status and a German text.
 #[derive(Debug)]
@@ -48,6 +48,14 @@ impl From<std::io::Error> for Failure {
             Self::Missing
         } else {
             Self::Io(error)
+        }
+    }
+}
+impl From<transfer::Failure> for Failure {
+    fn from(error: transfer::Failure) -> Self {
+        match error {
+            transfer::Failure::Value(detail) => Self::Value(detail),
+            transfer::Failure::Io(error) => error.into(),
         }
     }
 }

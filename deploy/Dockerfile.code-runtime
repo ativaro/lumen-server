@@ -3,6 +3,10 @@
 # Self-contained: external builds need no internal registry.
 FROM rust:1.99.1-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd AS runtime-build
 WORKDIR /build
+# code-agent: the program the runtime uploads to SSH build machines, static for both their architectures;
+# musl and rust-lld, no C compiler.
+RUN rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
 COPY LICENSE ./LICENSE
 COPY rust ./rust
 COPY server/media_models.json server/persona_catalog.json server/tool_contract.json server/native_skills.json \
@@ -10,9 +14,9 @@ COPY server/media_models.json server/persona_catalog.json server/tool_contract.j
 COPY server/skills ./server/skills
 COPY server/migrations ./server/migrations
 COPY server/plugins/lumen-continuity.mjs ./server/plugins/lumen-continuity.mjs
-# The scripts the runtime sends to a build machine, which only provides Python.
-COPY server/code_ssh_agent.py server/code_transfer.py server/code_git_actions.py server/code_pull_requests.py ./server/
 RUN cargo build --release --locked --manifest-path rust/Cargo.toml && \
+    cargo build --release --locked --manifest-path rust/code-agent/Cargo.toml \
+        --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl && \
     mkdir /rust-notices && \
     cp -r "$(rustc --print sysroot)/share/doc/rust/licenses" /rust-notices/ && \
     cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" /rust-notices/
@@ -47,6 +51,9 @@ COPY LICENSE THIRD_PARTY_NOTICES.md /app/
 COPY licenses /app/licenses
 COPY --from=runtime-build /rust-notices /app/licenses/rust-standard-library
 COPY --from=runtime-build /build/rust/target/release/lumen-backend /usr/local/bin/lumen-backend
+# `code-ssh-command` uploads the matching one to a build machine (LUMEN_CODE_AGENT_DIR, this default).
+COPY --from=runtime-build /build/rust/code-agent/target/x86_64-unknown-linux-musl/release/lumen-code-agent /usr/local/lib/lumen/code-agent/x86_64/
+COPY --from=runtime-build /build/rust/code-agent/target/aarch64-unknown-linux-musl/release/lumen-code-agent /usr/local/lib/lumen/code-agent/aarch64/
 # The engine's shell is the same program under another name.
 RUN ln -sf lumen-backend /usr/local/bin/lumen-code-shell
 COPY server/skills/lumen-code /runner/skills/lumen-code

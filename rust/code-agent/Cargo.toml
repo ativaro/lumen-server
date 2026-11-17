@@ -1,0 +1,43 @@
+[package]
+name = "lumen-code-agent"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license-file = "../../LICENSE"
+publish = false
+description = "The program Lumen runs on an SSH build machine, and the project transfer format it shares with lumen-backend"
+
+# A program of its own with its own Cargo.lock: built static for Linux on x86_64 and aarch64 (musl,
+# rust-lld, no C compiler) and uploaded to the build machine. lumen-backend uses only the transfer
+# library (`default-features = false`); the TLS stack of the pull-request requests stays out of it.
+[features]
+default = ["agent"]
+agent = ["dep:base64", "dep:rustls", "dep:rustls-native-certs", "dep:rustls-rustcrypto", "dep:tempfile"]
+
+[dependencies]
+rustix = { version = "=1.1.5", features = ["fs", "process", "rand"] }
+serde_json = "=1.0.154"
+sha2 = "=0.11.1"
+tar = { version = "=0.4.46", default-features = false }
+base64 = { version = "=0.22.1", optional = true }
+rustls = { version = "=0.23.46", default-features = false, features = ["std", "tls12"], optional = true }
+rustls-native-certs = { version = "=0.8.5", optional = true }
+# Pure Rust cryptography: ring and aws-lc need a C compiler for each target.
+rustls-rustcrypto = { version = "=0.1.0-pre.0", optional = true }
+tempfile = { version = "=3.27.0", optional = true }
+
+[dev-dependencies]
+tempfile = "=3.27.0"
+
+[[bin]]
+name = "lumen-code-agent"
+required-features = ["agent"]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+codegen-units = 1
+lto = true
+panic = "abort"
+strip = true

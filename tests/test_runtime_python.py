@@ -1,4 +1,4 @@
-"""The shipped backend image carries no Python program of the server."""
+"""The shipped images carry no Python program of the server, and the native programs start none."""
 import ast
 import re
 from pathlib import Path
@@ -56,19 +56,28 @@ def test_the_image_ships_no_python_program():
     # No Python package is installed into the image's own interpreter.
     assert not (ROOT / "requirements.lock").read_text().split()
     assert "==" not in (ROOT / "requirements-hashed.txt").read_text()
-    # The native owner starts no Python program of the server tree and names no photo interpreter.
-    source = "\n".join(path.read_text() for path in (ROOT / "rust/src").rglob("*.rs"))
+    # The native programs start and embed no Python: no program of the server tree, no interpreter, no
+    # script for the build machines (`lumen-code-agent` runs there instead).
+    sources = [path for path in (ROOT / "rust").rglob("*.rs") if "target" not in path.parts]
+    # Comments may name retired programs or the sandbox the isolation tests compare with.
+    source = re.sub(r"//.*", "", "\n".join(path.read_text() for path in sources))
     started = set(re.findall(r'"server\.(\w+)"', source)) | set(re.findall(r"server/(\w+)\.py", source))
     started |= set(re.findall(r"from server\.(\w+) import", source))
-    # The scripts the project runtime sends to build hosts, which only provide Python.
-    assert started == {"code_git_actions", "code_pull_requests", "code_ssh_agent", "code_transfer"}
+    assert not started
+    assert not re.findall(r"include_(?:str|bytes)!\([^)]*\.py\"", source)
+    assert not re.findall(r'Command::new\("python|"python3?",\s*"-|python3? -[cIu]\b', source)
     assert "LUMEN_PHOTO_AI_PYTHON" not in source
-    # What remains under server/ besides those scripts is the sandbox the isolation tests compare with.
-    remaining = {path.stem for path in SERVER.glob("*.py")} - started - {"__init__"}
+    for name in ("code_ssh_agent", "code_transfer", "code_git_actions", "code_pull_requests"):
+        assert not (SERVER / (name + ".py")).exists()
+    # What remains under server/ is the sandbox the isolation tests compare with.
+    remaining = {path.stem for path in SERVER.glob("*.py")} - {"__init__"}
     assert remaining == {"sandbox"}
-    for name in sorted(started | remaining):
+    for name in sorted(remaining):
         _, external = imports(SERVER / (name + ".py"))
         assert not external & FORBIDDEN, (name, external & FORBIDDEN)
+    # No image build copies a Python program of the server tree.
+    for recipe in ("Dockerfile", "Dockerfile.rust", "Dockerfile.code-runtime"):
+        assert not re.search(r"server/\w+\.py", (ROOT / "deploy" / recipe).read_text()), recipe
     final = (ROOT / "deploy/Dockerfile").read_text()
     assert "uvicorn" not in final and "COPY --chown=lumen:lumen server ./server" not in final
     assert not re.search(r"compose_|pyside|\bqt", final, re.I)

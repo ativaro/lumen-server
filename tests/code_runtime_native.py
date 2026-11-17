@@ -16,7 +16,7 @@ def runtime(root, *, port=8033, engine=True, env=None):
     token = os.environ["LUMEN_CODE_RUNTIME_TOKEN"]
     settings = dict(PATH=os.environ["PATH"], LUMEN_CODE_ROOT=str(root), LUMEN_CODE_RUNTIME_TOKEN=token,
                     LUMEN_CODE_RUNTIME_PORT=str(port))
-    for name in ("LUMEN_CODE_SSH_TARGETS", "LUMEN_CODE_LOG_BYTES", "LUMEN_CODE_LOG_RETENTION_DAYS",
+    for name in ("LUMEN_CODE_SSH_TARGETS", "LUMEN_CODE_AGENT_DIR", "LUMEN_CODE_LOG_BYTES", "LUMEN_CODE_LOG_RETENTION_DAYS",
                  "LUMEN_CODE_GIT_MEMORY_BYTES"):
         if name in os.environ:
             settings[name] = os.environ[name]

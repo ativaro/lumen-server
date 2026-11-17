@@ -4,8 +4,9 @@
 ergänzt die SHA-256 aller nicht zurückgezogenen Wheels genau dieser Versionen.
 Beide sind derzeit leer: In den Interpreter der Images wird kein Python-Paket mehr
 installiert. Die Fotomodelle (Analyse und Bearbeitung) laufen im Rust-Programm
-`lumen-photo-ai` mit eigenem `rust/photo-ai/Cargo.lock`; die Hinweistexte seiner
-Crates prüft und erneuert `scripts/photo_ai_notices.py`. Nur der Image-Bau
+`lumen-photo-ai` mit eigenem `rust/photo-ai/Cargo.lock`; ebenso das Programm für
+SSH-Buildrechner `lumen-code-agent` (`rust/code-agent/Cargo.lock`). Die Hinweistexte
+ihrer Crates prüft und erneuert `scripts/program_notices.py`. Nur der Image-Bau
 verwendet noch eine gehashte Python-Umgebung
 (`deploy/photo-export-requirements-hashed.txt`, Versionen in
 `deploy/photo-export-requirements.lock`), um die Modelle in einer Baustufe nach

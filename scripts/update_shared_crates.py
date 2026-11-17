@@ -59,8 +59,12 @@ def notices(vendor, lock):
             continue
         folder, package = found[row['name'], row['version']]
         rows = []
+        names = ('LICENSE', 'LICENCE', 'COPYING', 'NOTICE', 'UNLICENSE', 'COPYRIGHT')
+        # A few packages state their terms only in AUTHORS (r-efi).
+        if not any(path.name.upper().startswith(names) for path in folder.iterdir()):
+            names = ('AUTHORS',)
         for path in sorted(folder.iterdir()):
-            if path.is_file() and path.name.upper().startswith(('LICENSE', 'LICENCE', 'COPYING', 'NOTICE', 'UNLICENSE', 'COPYRIGHT')):
+            if path.is_file() and path.name.upper().startswith(names):
                 data = path.read_bytes()
                 texts[digest(data) + '.txt'] = data
                 rows.append({'upstream_path': path.name, 'file': digest(data) + '.txt', 'sha256': digest(data)})

@@ -1,9 +1,38 @@
+"""Git actions of `lumen-code-agent git <payload>` in a project folder, and over real SSH."""
 import json
+import os
+import shlex
 import subprocess
 from pathlib import Path
 import pytest
-from server.code_git_actions import command, git, info, run
-from test_code_external_execution import ssh_target, shell
+from test_code_external_execution import AGENT, ssh_target, shell
+
+
+def command(payload):
+    """The shell command the runtime sends; the agent on the target names itself in LUMEN_CODE_AGENT."""
+    return '"$LUMEN_CODE_AGENT" git ' + shlex.quote(json.dumps(payload))
+
+
+def environment():
+    """No Git configuration of the person running the tests."""
+    return {"PATH": os.environ["PATH"], "HOME": os.getcwd(), "GIT_CONFIG_NOSYSTEM": "1", "LUMEN_CODE_AGENT": str(AGENT)}
+
+
+def run(payload):
+    result = subprocess.run([AGENT, "git", json.dumps(payload)], capture_output=True, text=True, env=environment())
+    value = json.loads(result.stdout)
+    if result.returncode:
+        raise ValueError(value["error"])
+    return value
+
+
+def info():
+    return run({"operation": "inspect"})
+
+
+def git(*args):
+    return subprocess.run(["git", *args], check=True, capture_output=True, text=True, env=environment()).stdout.strip()
+
 
 @pytest.fixture
 def working(tmp_path,monkeypatch):
@@ -53,19 +82,26 @@ def test_report_does_not_reveal_embedded_git_credentials(working):
 
 def test_no_parent_repository_is_used(working):
     git('init','--initial-branch=main'); child=working/'child';child.mkdir()
-    result=subprocess.run(command({'operation':'inspect'}),cwd=child,shell=True,text=True,capture_output=True)
+    result=subprocess.run(command({'operation':'inspect'}),cwd=child,shell=True,text=True,capture_output=True,env=environment())
     assert result.returncode==0 and json.loads(result.stdout)=={'available':False}
 
-def test_script_transport_cannot_inject_shell(working):
-    result=subprocess.run(command(dict(operation='branch',branch="x; touch INJECTED",expected_head='')),shell=True,capture_output=True,text=True)
+def test_shell_transport_cannot_inject_shell(working):
+    result=subprocess.run(command(dict(operation='branch',branch="x; touch INJECTED",expected_head='')),shell=True,capture_output=True,text=True,env=environment())
     assert result.returncode==1 and not (working/'INJECTED').exists()
-    with pytest.raises(ValueError):command({'operation':'inspect','shell':'unexpected'})
+    assert json.loads(result.stdout)['error'].startswith('Git konnte Vorgang nicht abschließen')
+    with pytest.raises(ValueError, match='Unbekannte'):run({'operation':'format'})
 
 
-def test_project_modules_cannot_shadow_git_control_script(working):
-    (working/'json.py').write_text('raise RuntimeError("Project module executed")')
-    result=subprocess.run(command({'operation':'inspect'}),shell=True,capture_output=True,text=True)
-    assert result.returncode==0 and json.loads(result.stdout)=={'available':False}
+def test_project_files_cannot_take_over_the_git_action(working):
+    # Nothing in the project folder runs: no hooks, no fsmonitor, no `ext::` transport.
+    git('init','--initial-branch=main');commit()
+    for name in ('pre-commit','post-index-change','reference-transaction'):
+        hook=working/'.git/hooks'/name;hook.write_text('#!/bin/sh\ntouch "$GIT_DIR/../HOOKED"\n');hook.chmod(0o755)
+    git('config','core.fsmonitor','touch MONITORED; false')
+    Path('file.txt').write_text('changed')
+    review=run({'operation':'review'})
+    run(dict(operation='commit',branch=review['branch'],expected_head=review['head'],tree=review['tree'],message='Hooks stay off'))
+    assert not (working/'HOOKED').exists() and not (working/'MONITORED').exists()
 
 
 def test_real_ssh_branch_returns_git_metadata_with_project(ssh_target):

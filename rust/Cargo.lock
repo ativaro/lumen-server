@@ -2149,6 +2149,7 @@ dependencies = [
  "jsonschema",
  "jxl-oxide",
  "log",
+ "lumen-code-agent",
  "lumen-isolate",
  "lumen-sentence-encoder",
  "mail-parser",
@@ -2186,6 +2187,16 @@ dependencies = [
  "zeroize",
  "zune-core",
  "zune-jpeg",
+]
+
+[[package]]
+name = "lumen-code-agent"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "serde_json",
+ "sha2 0.11.1",
+ "tar",
 ]
 
 [[package]]
