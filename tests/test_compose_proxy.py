@@ -16,6 +16,10 @@ def test_compose_runs_one_native_owner_behind_the_gateway(name):
     assert api["command"] == ["/usr/local/bin/lumen-backend", "api"]
     assert services["worker"]["command"] == ["/usr/local/bin/lumen-backend", "worker"]
     assert api["environment"]["LUMEN_RUST_LISTEN"] == "0.0.0.0:8090"
+    # The images carry no Python; health checks are the native program too.
+    assert api["healthcheck"]["test"] == ["CMD", "/usr/local/bin/lumen-backend", "probe", "http://127.0.0.1:8090/readyz",
+                                          "--status", "204"]
+    assert "python" not in (ROOT / name).read_text().lower()
     # The native owner believes X-Forwarded-For from exactly the gateway's address
     # (tests/test_rust_auth.py proves that a spoofed header from anyone else is ignored).
     assert api["environment"]["FORWARDED_ALLOW_IPS"] == web["networks"]["proxy"]["ipv4_address"]

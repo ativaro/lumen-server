@@ -16,9 +16,6 @@ spec:
       labels:
         {{- include "lumen.selector" . | nindent 8 }}
         app.kubernetes.io/component: app
-      annotations:
-        checksum/init: {{ .Files.Get "files/init.py" | sha256sum }}
-        checksum/credentials: {{ .Files.Get "files/credentials.py" | sha256sum }}
     spec:
       automountServiceAccountToken: false
       {{- if not .Values.secrets.existingSecret }}
@@ -37,11 +34,11 @@ spec:
       {{- end }}
       {{- include "lumen.placement" . | nindent 6 }}
       initContainers:
+        # Installation keys (once), private folders, the database wait.
         - name: initialize
           image: {{ .Values.images.api | quote }}
           imagePullPolicy: {{ .Values.imagePullPolicy }}
-          workingDir: /app
-          command: [python, -c, "import runpy; runpy.run_path('/chart/init.py', run_name='__main__')"]
+          command: [/usr/local/bin/lumen-backend, chart-init]
           securityContext:
             {{- include "lumen.security" . | nindent 12 }}
           resources:
@@ -57,7 +54,6 @@ spec:
             {{- end }}
           volumeMounts:
             - {name: app, mountPath: /state}
-            - {name: init, mountPath: /chart, readOnly: true}
             - {name: init-tmp, mountPath: /tmp}
             - {name: compose-scratch, mountPath: /compose-scratch}
             {{- if not .Values.secrets.existingSecret }}
@@ -175,9 +171,6 @@ spec:
         - name: app
           persistentVolumeClaim:
             claimName: {{ .Release.Name }}-app
-        - name: init
-          configMap:
-            name: {{ .Release.Name }}-init
         {{- if not .Values.secrets.existingSecret }}
         - name: init-api
           projected:

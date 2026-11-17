@@ -78,7 +78,7 @@ def test_native_backend_package_resolves_with_private_shared_scratch(tmp_path,mo
     assert native['read_only'] and native['cap_drop']==['ALL']
     assert native['command']==['/usr/local/bin/lumen-backend','api']
     assert native['environment']['LUMEN_RUST_LISTEN']=='0.0.0.0:8090'
-    assert '8090/readyz' in native['healthcheck']['test'][-1]
+    assert native['healthcheck']['test']==['CMD','/usr/local/bin/lumen-backend','probe','http://127.0.0.1:8090/readyz','--status','204']
     mounts=[]
     for name in ('api','worker'):
         service=services[name]
