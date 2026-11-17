@@ -3,11 +3,11 @@
   "source": {
     "repository": "lumen-desktop",
     "path": "native/sentence-encoder",
-    "revision": "9485d81926f2a9209208dd386f91cb5e261abbb0"
+    "revision": "af4d9149798c74a61a7a8826a015bcae700897c1"
   },
   "files": {
     "Cargo.toml": "6d40cdc7770e698a6ce61e2c3af5259cdbbf99b60b60b6b12d12663a4f32fcd9",
-    "README.md": "2d5d97631a4ce33e35071b54536fec0570cba6496f58c4ecc53ec45e31a9fdde",
-    "src/lib.rs": "c3e4de23b8ab81dc80703ad7f1fed13dda9c141e03a5d0ddf6c2128526175088"
+    "README.md": "04d409fc5aa7be278e353ba50db47245cdce7136f9709faf0bf2f62981bb2671",
+    "src/lib.rs": "195ba9240cb26734e7f19c49f80769fdc41b3711fa5f7fca8498192d80723e9c"
   }
 }

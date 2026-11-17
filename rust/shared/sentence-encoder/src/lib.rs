@@ -34,6 +34,12 @@ impl Encoder {
         runtime: &Path,
         threads: usize,
     ) -> Result<Encoder, String> {
+        // ONNX Runtime 1.30 writes a device identifier and an upload queue below HOME as soon as
+        // its environment exists, whatever `with_telemetry` says. Only this variable stops it, and
+        // it has to be in the process environment before the library is loaded.
+        if std::env::var_os("ORT_DISABLE_TELEMETRY").is_none_or(|value| value != "1") {
+            return Err("ORT_DISABLE_TELEMETRY=1 is required".into());
+        }
         static ENVIRONMENT: std::sync::Mutex<Option<ort::environment::Environment>> =
             std::sync::Mutex::new(None);
         let environment = {

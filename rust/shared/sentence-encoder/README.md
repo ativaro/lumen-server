@@ -14,6 +14,10 @@ with numpy: on its 56 reference texts (134 windows) the vectors are bit-identica
 Callers verify the checksums of model, tokenizer and library before `Encoder::load`; the crate reads
 the files as they are.
 
+The process needs `ORT_DISABLE_TELEMETRY=1` in its environment, or `Encoder::load` refuses: ONNX
+Runtime 1.30 otherwise writes a device identifier and an upload queue to
+`~/.cache/Microsoft/DeveloperTools/.onnxruntime`, even with telemetry switched off through its API.
+
 ## Checks
 
 ```bash
@@ -22,7 +26,7 @@ cargo clippy --locked --offline --release --all-targets -- -D warnings
 cargo test --locked --offline --release
 ```
 
-With `LUMEN_TEST_MEMORY_HOME` pointing at an installed memory search (`model/` and `runtime/`), the
+With `ORT_DISABLE_TELEMETRY=1` and `LUMEN_TEST_MEMORY_HOME` pointing at an installed memory search (`model/` and `runtime/`), the
 tests also run the model and compare its vectors with kept reference vectors.
 
 ## Frozen sources
