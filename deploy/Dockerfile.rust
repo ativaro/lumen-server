@@ -59,7 +59,7 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
     tesseract-ocr-deu=1:4.1.0-2 tesseract-ocr-eng=1:4.1.0-2 \
     imagemagick=8:6.9.11.60+dfsg-1.6+deb12u15 libjxl-tools=0.7.0-10+deb12u1 \
     libavif-bin=0.11.1-1+deb12u1 \
-    fonts-liberation2=2.1.5-1 fonts-noto-core=20201225-1 && rm -rf /var/lib/apt/lists/*
+    fonts-liberation2=2.1.5-1 fonts-dejavu-core=2.37-6 fonts-noto-core=20201225-1 && rm -rf /var/lib/apt/lists/*
 COPY server/skills /app/server/skills
 COPY --from=photos-build /lumen-media /usr/local/bin/lumen-media
 # photo_raster.rs starts the image's codec programs by these paths, next to ImageMagick's convert.
