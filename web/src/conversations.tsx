@@ -7,7 +7,7 @@ import { api, states, Task } from "./api";
 export { Answer } from "./answer";
 import { Answer } from "./answer";
 
-export function ConversationMessages({ task, children }: { task: Task; children?: ReactNode }) {
+export function ConversationMessages({ task, children, result }: { task: Task; children?: ReactNode; result?:ReactNode }) {
   const [copied, setCopied] = useState(false), [error, setError] = useState("");
   useEffect(() => { setCopied(false); setError(""); }, [task.id, task.result]);
   const active = !["completed", "failed", "cancelled", "interrupted"].includes(task.state);
@@ -21,7 +21,7 @@ export function ConversationMessages({ task, children }: { task: Task; children?
     <div className="conversation-message-row conversation-message-row--assistant">
       <div className="conversation-speaker"><LumenHalo active={active}/><strong>Lumen</strong>{time}</div>
       <div className="conversation-message conversation-message--assistant">
-        {task.result ? <Answer text={task.result}/> : <p className="muted" role="status">{tr(active ? "Antwort wird vorbereitet …" : states[task.state] ?? task.state)}</p>}
+        {result??(task.result ? <Answer text={task.result}/> : <p className="muted" role="status">{tr(active ? "Antwort wird vorbereitet …" : states[task.state] ?? task.state)}</p>)}
         {task.error && <p className="error" role="alert">{tr(task.error)}</p>}
       </div>
       {task.result && task.state !== "completed" && <small className="conversation-response-state" role="status">{tr(states[task.state] ?? task.state)}</small>}

@@ -4,6 +4,7 @@ import {api,type Task} from './api';
 import {tr} from './i18n';
 import type {Project} from './project-collections';
 import {ConversationPage} from './conversation-page';
+import {ProjectOutput} from './project-output';
 
 export function ProjectConversation({task,changed,close,dirty,project,createdTask,regenerate,previewSource}:{task:Task;changed:(task:Task)=>void;close:()=>void;dirty:(value:boolean)=>void;project:Project;createdTask:(id:string)=>void;regenerate:()=>void;previewSource:(source:{id:string;kind:'file'|'note'|'conversation';revision:number})=>void}) {
   const [prompt,setPrompt]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');
@@ -71,7 +72,7 @@ export function ProjectConversation({task,changed,close,dirty,project,createdTas
     {status?.forTask===task.id&&(status.outdated||status.added>0)&&<aside className="lpn-source-notice" role="status"><strong>{tr(status.outdated?'Quellenstand geändert':'Neue Quellen verfügbar')}</strong><p>{status.changed>0&&`${status.changed} ${tr('Quellen geändert')}. `}{status.unavailable>0&&`${status.unavailable} ${tr('Quellen nicht mehr verfügbar')}. `}{status.added>0&&`${status.added} ${tr('Quellen hinzugekommen')}. `}{tr('Diese Antwort bleibt auf ihrem bisherigen Quellenstand.')}</p><button disabled={active||saving} onClick={()=>{if(!prompt.trim()||confirm(tr('Ungespeicherte Änderungen verwerfen?')))regenerate();}}>{tr('Mit aktueller Auswahl neu erstellen')}</button></aside>}
     {statusError&&<p className="muted" role="status">{tr('Quellenstand konnte nicht geprüft werden.')} {statusError}<button onClick={()=>setStatusRetry(n=>n+1)}>{tr('Erneut prüfen')}</button></p>}
     {!active&&task.result&&<div className="lpn-result-actions"><span className="muted">{tr(project.role!=='reader'&&!project.archived?'Im Projekt gespeichert':'Privates Gespräch')}</span><button disabled={saving||savedNote} onClick={()=>void saveResult()}><FileText size={16}/>{tr(savedNote?'In Notes gespeichert':'In Notes speichern')}</button>{project.role!=='reader'&&!project.archived&&<button disabled={saving} onClick={()=>{setTaskTitle('');setTaskEditor(true);}}><ListChecks size={16}/>{tr('Aufgabe erstellen')}</button>}</div>}
-    <ConversationPage selected={task} draft={prompt} fileAnswer={(next,sent)=>{changed(next);setPrompt(current=>current.trim()===sent?'':current);}} select={next=>{if(next)changed(next);}} diagnose={()=>{}} writable={task.can_write===true} canCreate={false} refresh={async()=>{}} savedTool={()=>{}} projectOnly>
+    <ConversationPage selected={task} resultView={task.state==='completed'&&!!task.project_context?.format} result={task.state==='completed'&&task.project_context?.format?<ProjectOutput key={task.id} project={project.id} turn={task.id} previewSource={previewSource}/>:undefined} draft={prompt} fileAnswer={(next,sent)=>{changed(next);setPrompt(current=>current.trim()===sent?'':current);}} select={next=>{if(next)changed(next);}} diagnose={()=>{}} writable={task.can_write===true} canCreate={false} refresh={async()=>{}} savedTool={()=>{}} projectOnly>
       {({stopping,stop}) =>
       <form className="lpj-composer" onSubmit={e=>{e.preventDefault();void send();}}>
         <label className="sr-only" htmlFor="project-followup">{tr('Frage zum Projekt')}</label>

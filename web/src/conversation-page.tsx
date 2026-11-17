@@ -18,7 +18,9 @@ export function isConversation(task: Task) {
   return task.kind === "assistant" && !task.project_item_id && !task.routine_id && !task.watch_snapshot;
 }
 
-export function ConversationPage({ selected, select, diagnose, writable, canCreate = writable, refresh, savedTool, children, projectOnly=false, fileUpdatesVisible=true, draft='', fileAnswer }: {
+export function ConversationPage({ selected, select, diagnose, writable, canCreate = writable, refresh, savedTool, children, projectOnly=false, fileUpdatesVisible=true, draft='', fileAnswer, result, resultView=false }: {
+  resultView?:boolean;
+  result?:ReactNode;
   projectOnly?: boolean;
   fileUpdatesVisible?:boolean;
   draft?:string;
@@ -35,7 +37,7 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
   const [stopping, setStopping] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const [steps, setSteps] = useState(() => window.matchMedia("(min-width: 1001px)").matches);
+  const [steps, setSteps] = useState(() => !resultView&&window.matchMedia("(min-width: 1001px)").matches);
   useEffect(() => {
     const wide = window.matchMedia("(min-width: 1001px)");
     const resized = () => { if (!wide.matches) setSteps(false); };
@@ -96,12 +98,13 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
     finally { if (selectedId.current === id) setStopping(false); }
   }
   return <>
-    <PageTitle eyebrow="" title={selected?.conversation_title ?? selected?.title ?? tr("Neues Gespräch")}>
+    {!resultView&&<PageTitle eyebrow="" title={selected?.conversation_title ?? selected?.title ?? tr("Neues Gespräch")}>
       {selected&&!projectOnly&&<BrowserControl kind="conversation" context={selected.conversation_id||selected.id} disabled={!writable}/>}
       <button aria-label={tr("Arbeitsschritte")} aria-expanded={steps} aria-controls="conversation-steps" onClick={() => setSteps(value => !value)}><ListTree size={17}/>{tr("Arbeitsschritte")}</button>
       {!projectOnly&&<button onClick={() => select(null)} disabled={!canCreate}><Plus size={17}/>{tr("Neues Gespräch")}</button>}
-    </PageTitle>
-    <div className={"conversation-layout" + (steps ? "" : " steps-hidden")}>
+    </PageTitle>}
+    {resultView&&<div className="lpo-controls"><button aria-expanded={steps} aria-controls="conversation-steps" onClick={()=>setSteps(s=>!s)}><ListTree size={17}/>{tr("Arbeitsschritte")}</button></div>}
+    <div className={"conversation-layout" + (steps ? "" : " steps-hidden")+(resultView?" lpo-result-layout":"")}>
       <section className="conversation-main" aria-label={tr("Gespräch")}>
         <div className="conversation-scroll">
         <div className="conversation-transcript" ref={transcript} tabIndex={0} aria-label={tr("Gesprächsverlauf")}
@@ -111,9 +114,9 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
           }}>
         <div ref={content}>
         {selected ? <>
-          <ConversationHistory key={"history-" + selected.id} task={selected} dialog/>
+          {resultView?<details><summary>{tr("Gesprächsverlauf und Auftrag")}</summary><ConversationHistory key={"history-" + selected.id} task={selected} dialog/><p>{selected.prompt}</p></details>:<ConversationHistory key={"history-" + selected.id} task={selected} dialog/>}
           <div className="conversation-current-turn" ref={turn}>
-          <ConversationMessages key={"messages-" + selected.id} task={selected}>
+          {resultView?result:<ConversationMessages key={"messages-" + selected.id} task={selected} result={result}>
           <details className="conversation-materials"><summary><FileText size={15}/>{tr("Quellen")}</summary>
             {selected.inbox_context&&<p><a href={selected.inbox_context.url}>{selected.inbox_context.title} · {tr("In Lumen Inbox öffnen")}</a></p>}
             {!!selected.attachments?.length && <section><h3>{tr("Verwendeter Kontext")}</h3>
@@ -134,7 +137,7 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
             }}>{tr("Als Werkzeug speichern")}</button>}
             </div>
           </details>}
-          </ConversationMessages>
+          </ConversationMessages>}
           {!projectOnly&&<TaskChanges key={"changes-" + selected.id} taskId={selected.id} writable={writable}/>}
           {error && <p className="error" role="alert">{error}</p>}
           <div ref={latest}/>
@@ -142,7 +145,7 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
         </> : <Empty icon={MessageCircle} title={tr("Was möchtest du besprechen?")} text={tr("Stelle eine Frage oder knüpfe links an ein Gespräch an.")}/>}
         </div>
         </div>
-        {newerBelow && <button className="conversation-latest" onClick={goToLatest} aria-label={tr("Zur neuesten Nachricht")}><ArrowDown size={16}/>{tr("Zur neuesten Nachricht")}</button>}
+        {!resultView && newerBelow && <button className="conversation-latest" onClick={goToLatest} aria-label={tr("Zur neuesten Nachricht")}><ArrowDown size={16}/>{tr("Zur neuesten Nachricht")}</button>}
         </div>
         {fileUpdatesVisible && writable && !active && selected?.project_context && <ProjectFileUpdates key={selected.id} task={selected} select={fileAnswer??select} draft={draft} embedded={projectOnly}/>}
         {writable && <div className="conversation-composer">{typeof children === "function" ? children({ active, stopping, stop }) : children}</div>}
