@@ -385,10 +385,9 @@ impl Jobs {
             (group, item.pumping.clone())
         };
         if let Some(group) = group {
-            // The whole group: children the command started in the background end with it.
-            if kill_process_group(group, Signal::TERM).is_err() {
-                let _ = kill_process(group, Signal::TERM);
-            }
+            // TERM to the leader only: `code-ssh-command` uses it to stop the job on the build machine and
+            // return its partial result; anything still alive after five seconds gets KILL with the group.
+            let _ = kill_process(group, Signal::TERM);
             let deadline = Instant::now() + Duration::from_secs(5);
             while self.exit(identity).is_none() {
                 if Instant::now() > deadline {
@@ -686,7 +685,12 @@ mod tests {
         assert!(text(&tail).ends_with("end\n") && total <= 200005);
 
         let sleeper = jobs
-            .start("sleep 60 & wait", &root.path().join("working"), None)
+            // A leader that ends its children on TERM, as the job leaders do.
+            .start(
+                "trap 'trap - TERM; kill 0' TERM; sleep 60 & wait",
+                &root.path().join("working"),
+                None,
+            )
             .expect("sleep");
         assert!(jobs.active());
         let started = Instant::now();
