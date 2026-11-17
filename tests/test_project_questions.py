@@ -45,7 +45,7 @@ def test_question_rechecks_project_source_revision_and_ai_consent(isolated_datab
     assert client.post(url,json=body).status_code==409
     stranger,_=account()
     assert stranger.post(url,json=body).status_code==404
-    unlinked=client.post('/api/documents',json={'title':'Other source','body':'Not linked'}).json()
+    unlinked=client.post('/api/documents',json={'title':'Other source','body':'Not linked','ai_allowed':True}).json()
     body['sources']=[dict(id=unlinked['id'],kind='note',revision=unlinked['revision'])]
     assert client.post(url,json=body).status_code==409
     with connection(user['id']) as db: assert db.execute('SELECT count(*) AS n FROM tasks').fetchone()['n']==0
