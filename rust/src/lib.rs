@@ -7,6 +7,8 @@ mod audio_media; // audio
 mod audio_records;
 mod audio_setup;
 pub mod container_install; // audio // audio
+pub mod chart_init; // chart: the init container of the Helm chart
+pub mod http_probe; // health checks of the images and the chart test
 pub mod server_updates; // the admin bridge to the update service and its maintenance marker
 // backups-admin
 mod automation_policy;

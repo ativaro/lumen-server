@@ -1,14 +1,11 @@
 """Generate the source/build inventory from locks. Container OS packages are a separate artifact."""
 
-import hashlib
-from importlib.metadata import distribution
 import json
 from pathlib import Path
 import re
 import subprocess
 import sys
 import tomllib
-from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -20,29 +17,7 @@ def main():
     bom = json.loads(raw)
     packages = bom["components"]
     dependencies = bom.setdefault("dependencies", [])
-    requirements = (ROOT / "requirements.lock").read_text().splitlines()
-    hashed = (ROOT / "requirements-hashed.txt").read_text()
-    assert {line.split()[0] for line in hashed.splitlines() if "==" in line} == set(requirements), (
-        "Hash lock is out of date"
-    )
     backend = []
-    for row in requirements:
-        name, version = row.split("==")
-        dist = distribution(name)
-        assert dist.version == version, "Installed runtime differs from lock: " + name
-        ref = "pkg:pypi/" + quote(name) + "@" + quote(version)
-        backend.append(ref)
-        package = {"type": "library", "bom-ref": ref, "name": name, "version": version, "purl": ref}
-        license = dist.metadata.get("License-Expression") or next(
-            (
-                x.split(" :: ")[-1]
-                for x in dist.metadata.get_all("Classifier", [])
-                if x.startswith("License ::")
-            ),
-            "See supplied notices",
-        )
-        package["licenses"] = [{"license": {"name": license}}]
-        packages.append(package)
     for filename in ("compose.yaml", "deploy/container/compose.yaml", "deploy/Dockerfile", "deploy/Dockerfile.web", "deploy/Dockerfile.code-runtime", "deploy/Dockerfile.updater"):
         for image in re.findall(r"[\w./:-]+@sha256:[a-f0-9]{64}", (ROOT / filename).read_text()):
             ref = "container:" + image
@@ -216,7 +191,6 @@ def main():
             "name": "lumen:scope",
             "value": "Source dependencies, browser bundle inputs, OpenCode and pinned base images. Not a complete container OS SBOM.",
         },
-        {"name": "lumen:requirements-sha256", "value": hashlib.sha256(hashed.encode()).hexdigest()},
     ]
     dependencies.append({"ref": root_ref, "dependsOn": [web_ref, *backend]})
     refs = [p["bom-ref"] for p in packages]

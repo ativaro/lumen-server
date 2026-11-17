@@ -10,7 +10,7 @@ window.fetch=async(input,init={})=>{
  if(method==='GET')return Response.json({items:item?[item]:[],owners:[{id:owner,name:'Staging-Benutzer',email:'qa@test.invalid'}]});
  const value=JSON.parse(String(init.body));
  if(url.pathname.endsWith('/code-build-targets')&&method==='POST'){item={...value,id:'build-'+'1'.repeat(24),revision:1,enabled:false,public_key:'ssh-ed25519 synthetic-public-key',fingerprint:'SHA256:synthetic'};return Response.json(item);}
- if(url.pathname.endsWith('/check'))return Response.json({report:{ready:true,checks:{python:true,owner:true,private:true},tools:['python3','git'],free_bytes:32*1024**3},target:item});
+ if(url.pathname.endsWith('/check'))return Response.json({report:{ready:true,checks:{system:true,owner:true,private:true},tools:['python3','git'],free_bytes:32*1024**3},target:item});
  if(url.pathname.endsWith('/activate')){item={...item,enabled:true,revision:2};return Response.json({target:item});}
  if(method==='DELETE'){item=null;return Response.json({removed:true});}
  return Response.json({detail:'Unexpected fixture call'},{status:400});

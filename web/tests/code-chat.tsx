@@ -47,7 +47,7 @@ window.fetch=async(input,init={})=>{
  if(path.endsWith('/events'))return new Response(new ReadableStream({start(controller){streams.add(controller);controller.enqueue(new TextEncoder().encode(': ready\n\n'));init.signal?.addEventListener('abort',()=>{if(streams.delete(controller))controller.close();},{once:true});}}),{headers:{'Content-Type':'text/event-stream'}});
  if(path.includes('/message/'))return Response.json(messages.find(m=>m.info.id===path.split('/').at(-1)));
  if(path.endsWith('/runtime/status'))return Response.json({head:'a'.repeat(40),changes:false,preview_port:null,mode:'build',execution:execution()});
- if(path.endsWith('/runtime/execution/check'))return probeCase==='host'?Response.json({detail:'Hostschlüssel nicht bestätigt'},{status:409}):Response.json({target:'qa-builder',ready:probeCase==='ready',checks:{python:probeCase==='ready',shell:true,directory:true,owner:true,private:true,writable:true},free_bytes:32*1024**3,tools:['git','python3']});
+ if(path.endsWith('/runtime/execution/check'))return probeCase==='host'?Response.json({detail:'Hostschlüssel nicht bestätigt'},{status:409}):Response.json({target:'qa-builder',ready:probeCase==='ready',checks:{system:probeCase==='ready',shell:true,directory:true,owner:true,private:true,writable:true},free_bytes:32*1024**3,tools:['git','python3']});
  if(path.endsWith('/runtime/execution')){if(method==='POST')activeTarget=JSON.parse(String(init.body)).target;return Response.json(execution());}
  if(path.endsWith('/runtime/open'))return openFailures-->0?new Response('upstream disconnected',{status:502}):Response.json({ready:true});
  if(path.endsWith('/runtime/preview'))return Response.json({url:location.origin+'/tests/code-chat.html?preview-content'});

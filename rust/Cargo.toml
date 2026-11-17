@@ -23,6 +23,8 @@ base64 = "=0.22.1"
 fernet = { version = "=0.2.2", default-features = false, features = ["rustcrypto"] }
 # isolate: the kernel boundary for helper programs; the only place with system calls of its own.
 lumen-isolate = { path = "isolate" }
+# code-agent: the project transfer format shared with the program that runs on SSH build machines.
+lumen-code-agent = { path = "code-agent", default-features = false }
 rustix = { version = "=1.1.5", features = ["fs", "process", "system", "time"] }
 object_store = { version = "=0.14.1", default-features = false, features = ["aws-base", "reqwest", "ring"] }
 tokio-stream = "=0.1.19"

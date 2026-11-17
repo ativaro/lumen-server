@@ -47,20 +47,32 @@ const FIELDS: [&str; 12] = [
     "enabled",
     "revision",
 ];
+/// Build tools a target may report for the projects it builds.
 const TOOLS: [&str; 9] = [
     "python3", "git", "node", "npm", "pnpm", "cargo", "go", "java", "dotnet",
 ];
-const PROBE: &str = r#"import json,os,shutil,stat,sys
-from pathlib import Path
-p=Path(sys.argv[1])
-try:
- s=p.stat()
- checks=dict(python=sys.version_info>=(3,11),shell=Path('/bin/sh').is_file(),directory=p.is_dir() and not p.is_symlink(),owner=s.st_uid==os.getuid() and os.getuid()!=0,private=stat.S_IMODE(s.st_mode)&0o077==0,writable=os.access(p,os.W_OK))
- free=shutil.disk_usage(p).free
-except OSError:
- checks=dict(python=sys.version_info>=(3,11),shell=Path('/bin/sh').is_file(),directory=False,owner=False,private=False,writable=False)
- free=0
-print(json.dumps(dict(checks=checks,free_bytes=free,tools=[n for n in ('python3','git','node','npm','pnpm','cargo','go','java','dotnet') if shutil.which(n)])))
+const CHECKS: [&str; 6] = [
+    "system",
+    "shell",
+    "directory",
+    "owner",
+    "private",
+    "writable",
+];
+/// One line per passed check, `free=<KiB>` and `tool=<name>`. Arguments: build folder, then the tools.
+/// `system` is what the agent needs: Linux on one of its architectures and `sha256sum` to check it.
+const PROBE: &str = r#"set -f; r=$1; shift
+for n; do command -v "$n" >/dev/null 2>&1 && echo "tool=$n"; done
+case $(uname -s)/$(uname -m) in Linux/x86_64|Linux/aarch64) command -v sha256sum >/dev/null 2>&1 && echo system;; esac
+[ -f /bin/sh ] && echo shell
+if [ -d "$r" ] && [ ! -L "$r" ]; then
+echo directory
+[ -w "$r" ] && echo writable
+df -Pk "$r" | awk 'NR==2{print "free=" $4}'
+set -- $(ls -ldn "$r")
+[ "$3" = "$(id -u)" ] && [ "$3" != 0 ] && echo owner
+case $1 in d???--[-S]--[-T]*) echo private;; esac
+fi
 "#;
 
 fn value(detail: &str) -> Failure {
@@ -722,11 +734,15 @@ fn public(stored: &Value) -> Value {
 pub(crate) fn probe_target(target: &Value, identity: &str) -> Outcome<Value> {
     const SLOW: &str = "Die SSH-Prüfung hat zu lange gedauert. Prüfe die Verbindung.";
     const INVALID: &str = "Das SSH-Ziel hat keine gültige Prüfantwort gesendet.";
-    let command = format!(
-        "python3 -c {} {}",
-        super::quote(PROBE),
-        super::quote(target["root"].as_str().unwrap_or_default())
-    );
+    let mut words = vec![
+        "sh",
+        "-c",
+        PROBE,
+        "lumen-probe",
+        target["root"].as_str().unwrap_or_default(),
+    ];
+    words.extend(TOOLS);
+    let command = super::join(&words);
     let (reader, writer) = std::io::pipe()?;
     let mut child = Command::new("ssh")
         .args(arguments(target))
@@ -790,40 +806,45 @@ pub(crate) fn probe_target(target: &Value, identity: &str) -> Outcome<Value> {
             } else if message.contains("Permission denied") {
                 "Der SSH-Zugang wurde abgelehnt. Prüfe das freigegebene Konto und seinen Schlüssel."
             } else {
-                "Die Verbindung oder Python-Prüfung ist fehlgeschlagen. Prüfe das SSH-Ziel und Python 3.11."
+                "Die Verbindung oder die Systemprüfung ist fehlgeschlagen. Prüfe das SSH-Ziel."
             },
         ));
     }
-    let result: Value = serde_json::from_slice(&output).map_err(|_| value(INVALID))?;
-    let checks = result["checks"].as_object().ok_or_else(|| value(INVALID))?;
-    let expected = [
-        "python",
-        "shell",
-        "directory",
-        "owner",
-        "private",
-        "writable",
-    ];
-    let valid = checks.len() == expected.len()
-        && expected
-            .iter()
-            .all(|name| checks.get(*name).is_some_and(Value::is_boolean))
-        && result["free_bytes"].is_u64()
-        && result["tools"].as_array().is_some_and(|tools| {
-            tools
-                .iter()
-                .all(|tool| tool.as_str().is_some_and(|tool| TOOLS.contains(&tool)))
-        })
-        && result.as_object().is_some_and(|fields| fields.len() == 3);
-    if !valid {
-        return Err(value(INVALID));
+    report(identity, &output)
+}
+
+/// The readiness of a target from the lines its probe printed.
+fn report(identity: &str, output: &[u8]) -> Outcome<Value> {
+    const INVALID: &str = "Das SSH-Ziel hat keine gültige Prüfantwort gesendet.";
+    let (mut checks, mut free, mut tools) = (Map::new(), 0u64, Vec::new());
+    for name in CHECKS {
+        checks.insert(name.into(), json!(false));
+    }
+    for line in std::str::from_utf8(output)
+        .map_err(|_| value(INVALID))?
+        .lines()
+    {
+        if let Some(size) = line.strip_prefix("free=") {
+            free = size
+                .parse::<u64>()
+                .map_err(|_| value(INVALID))?
+                .saturating_mul(1024);
+        } else if let Some(tool) = line.strip_prefix("tool=")
+            && TOOLS.contains(&tool)
+        {
+            tools.push(tool.to_owned());
+        } else if CHECKS.contains(&line) {
+            checks.insert(line.into(), json!(true));
+        } else {
+            return Err(value(INVALID));
+        }
     }
     Ok(json!({
         "target":identity,
         "ready":checks.values().all(|value| value == true),
-        "checks":result["checks"],
-        "free_bytes":result["free_bytes"],
-        "tools":result["tools"],
+        "checks":checks,
+        "free_bytes":free,
+        "tools":tools,
     }))
 }
 
@@ -927,8 +948,11 @@ mod tests {
             message(registry.remove(identity, 2)),
             "Der Buildrechner wurde inzwischen geändert."
         );
+        let config = settings["config"].as_str().expect("config");
+        let before = std::fs::read_to_string(config).expect("config");
         assert_eq!(registry.remove(identity, 1).expect("remove"), owner);
-        assert!(std::fs::read_to_string(settings["config"].as_str().expect("config")).is_err());
+        // Closed: the descriptor's path is gone or, reused by another thread meanwhile, names another file.
+        assert!(std::fs::read_to_string(config).map_or(true, |after| after != before));
         assert!(matches!(registry.read(identity), Err(Failure::Missing)));
     }
 
@@ -973,6 +997,63 @@ mod tests {
                 .map(String::as_str),
             Some("h")
         );
+    }
+
+    #[test]
+    fn the_probe_reports_each_check_of_the_build_folder() {
+        let folder = tempfile::tempdir().expect("folder");
+        let mode = |mode| {
+            std::fs::set_permissions(
+                folder.path(),
+                std::os::unix::fs::PermissionsExt::from_mode(mode),
+            )
+            .expect("mode")
+        };
+        mode(0o700);
+        let probe = |path: &Path| {
+            let output = Command::new("sh")
+                .args(["-c", PROBE, "lumen-probe"])
+                .arg(path)
+                .args(["git", "lumen-no-such-tool"])
+                .output()
+                .expect("sh");
+            report("builder", &output.stdout)
+        };
+        let ready = probe(folder.path()).expect("probe");
+        assert_eq!(ready["checks"]["directory"], true);
+        assert_eq!(ready["checks"]["private"], true);
+        assert_eq!(ready["checks"]["writable"], true);
+        assert_eq!(ready["checks"]["shell"], true);
+        // The agent is built for Linux on x86_64 and aarch64.
+        assert_eq!(
+            ready["checks"]["system"],
+            cfg!(any(target_arch = "x86_64", target_arch = "aarch64"))
+        );
+        assert_eq!(
+            ready["checks"]["owner"],
+            rustix::process::getuid().as_raw() != 0
+        );
+        assert!(ready["free_bytes"].as_u64().is_some_and(|free| free > 0));
+        assert_eq!(ready["tools"], json!(["git"]));
+        std::fs::set_permissions(
+            folder.path(),
+            std::os::unix::fs::PermissionsExt::from_mode(0o750),
+        )
+        .expect("mode");
+        let shared = probe(folder.path()).expect("shared");
+        assert_eq!(
+            (shared["ready"].clone(), shared["checks"]["private"].clone()),
+            (json!(false), json!(false))
+        );
+        let missing = probe(&folder.path().join("missing")).expect("missing");
+        assert_eq!(missing["checks"]["directory"], false);
+        assert_eq!(missing["free_bytes"], 0);
+        for invalid in [&b"system\nsurprise\n"[..], b"free=many\n", b"\xff\n"] {
+            assert!(report("builder", invalid).is_err());
+        }
+        assert_eq!(report("builder", b"tool=git\ntool=other\n").ok(), None);
+        // The login shell may be fish, which reads `\\` and `\'` inside single quotes.
+        assert!(!PROBE.contains("\\\\") && !PROBE.contains("\\'"));
     }
 
     #[test]

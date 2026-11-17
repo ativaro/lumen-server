@@ -1,27 +1,25 @@
 # Abhängigkeiten, Prüfsummen und Inventar
 
-`requirements.lock` enthält die Python-Laufzeitversionen. `requirements-hashed.txt`
-ergänzt die SHA-256 aller nicht zurückgezogenen Wheels genau dieser Versionen.
-Beide sind derzeit leer: In den Interpreter der Images wird kein Python-Paket mehr
-installiert. Die Fotomodelle (Analyse und Bearbeitung) laufen im Rust-Programm
-`lumen-photo-ai` mit eigenem `rust/photo-ai/Cargo.lock`; die Hinweistexte seiner
-Crates prüft und erneuert `scripts/photo_ai_notices.py`. Nur der Image-Bau
+Die Server-Images enthalten kein Python: Ihre letzte Stufe beginnt mit
+`debian:bookworm-slim`, und es gibt keine Python-Laufzeitsperre mehr
+(`requirements.lock` und `requirements-hashed.txt` sind entfallen). Die Fotomodelle (Analyse und Bearbeitung) laufen im Rust-Programm
+`lumen-photo-ai` mit eigenem `rust/photo-ai/Cargo.lock`; ebenso das Programm für
+SSH-Buildrechner `lumen-code-agent` (`rust/code-agent/Cargo.lock`). Die Hinweistexte
+ihrer Crates prüft und erneuert `scripts/program_notices.py`. Nur der Image-Bau
 verwendet noch eine gehashte Python-Umgebung
 (`deploy/photo-export-requirements-hashed.txt`, Versionen in
 `deploy/photo-export-requirements.lock`), um die Modelle in einer Baustufe nach
 ONNX zu überführen; sie gelangt nicht ins Image.
-Docker installiert ausschließlich Wheels mit `--require-hashes`; ein unbemerkter
-Austausch eines Pakets lässt den Build scheitern. Neue Versionen werden nie beim
-Hashlauf aufgelöst. Nach einer bewussten Versionsänderung:
+Docker installiert in den Baustufen ausschließlich Wheels mit `--require-hashes`; ein
+unbemerkter Austausch eines Pakets lässt den Build scheitern. Nach einer bewussten
+Versionsänderung:
 
 ```sh
-.venv/bin/python scripts/hash_dependencies.py
 .venv/bin/python scripts/notices.py
 .venv/bin/python scripts/sbom.py
 ```
 
-Der erste Hashbezug vertraut der TLS-gesicherten PyPI-Veröffentlichung; Änderungen
-müssen vor Commit geprüft werden. Node verwendet das versions-/integritätsgebundene
+Node verwendet das versions-/integritätsgebundene
 `package-lock.json` mit `npm ci`. Basisimages sind per Digest fixiert. Die Engine
 wird inzwischen durch `deploy/engine/build-engine.py` aus festgelegter OpenCode-
 Revision mit überprüften Quell-, Patch-, Bun- und SDK-Hashes gebaut; die resultierenden

@@ -82,8 +82,12 @@ pub(crate) async fn hash(password: Zeroizing<String>) -> Result<String, ApiError
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Both tests use the process-wide slots; one of them holds both on purpose, so they never overlap.
+    static SLOTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     #[tokio::test]
     async fn busy_work_fails_before_spawning_or_retaining_password() {
+        let _serial = SLOTS.lock().await;
         let first = slots().clone().acquire_owned().await.unwrap();
         let second = slots().clone().acquire_owned().await.unwrap();
         let result = verify(
@@ -108,6 +112,7 @@ mod tests {
 
     #[tokio::test]
     async fn new_hashes_keep_the_existing_phc_parameters() {
+        let _serial = SLOTS.lock().await;
         let encoded = hash(Zeroizing::new("a sufficiently long test phrase".into()))
             .await
             .unwrap_or_else(|_| panic!("hash"));

@@ -56,12 +56,18 @@ fn initialize(path: &Path) -> Result<(), ApiError> {
     {
         return Err(unavailable());
     }
-    flock(&fd, FlockOperation::NonBlockingLockExclusive).map_err(|_| {
-        ApiError(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Dienstschlüssel wird gerade eingerichtet. Bitte erneut versuchen.",
-        )
-    })?;
+    // A process another thread forks shares the lock until it execs; that hold is brief, a real one is not.
+    let mut attempts = 0;
+    while flock(&fd, FlockOperation::NonBlockingLockExclusive).is_err() {
+        attempts += 1;
+        if attempts == 50 {
+            return Err(ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Dienstschlüssel wird gerade eingerichtet. Bitte erneut versuchen.",
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
     match std::fs::symlink_metadata(path) {
         Ok(_) => {
             key(path)?;

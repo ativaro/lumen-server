@@ -90,6 +90,7 @@ impl Broker {
                 .stderr(writer)
                 .process_group(0);
             for name in [
+                "LUMEN_CODE_AGENT_DIR",
                 "LUMEN_CODE_ROOT",
                 "LUMEN_CODE_RUNTIME_TOKEN",
                 "LUMEN_CODE_RUNTIME_TOKEN_FILE",

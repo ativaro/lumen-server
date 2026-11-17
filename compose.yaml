@@ -70,7 +70,7 @@ services:
       proxy: {ipv4_address: 172.30.94.3, aliases: [lumen-proxy-api]}
     command: [/usr/local/bin/lumen-backend, api]
     healthcheck:
-      test: [CMD, python, -c, "import urllib.request; r=urllib.request.urlopen('http://127.0.0.1:8090/readyz',timeout=2); assert r.status==204"]
+      test: [CMD, /usr/local/bin/lumen-backend, probe, "http://127.0.0.1:8090/readyz", --status, "204"]
       interval: 5s
       timeout: 3s
       retries: 12

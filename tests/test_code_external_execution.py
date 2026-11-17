@@ -1,131 +1,23 @@
-"""File integrity and the external execution boundary, without a local workload."""
+"""The external execution boundary over a real loopback SSH server, without a local workload.
 
-import io
+The target runs `lumen-code-agent` from `LUMEN_CODE_AGENT_DIR` (`<dir>/<arch>/lumen-code-agent`, the static
+programs of `rust/code-agent`, built with `cargo build --release --target <arch>-unknown-linux-musl`). The
+transfer format itself is tested in that crate."""
+
+import hashlib
 import json
 import os
+import platform
+import struct
 import subprocess
-import tarfile
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 import pytest
 
-from server import code_transfer as transfer
-
-
-def archive(root):
-    output = io.BytesIO()
-    manifest = transfer.snapshot(root, output)
-    output.seek(0)
-    return output, manifest
-
-
-def test_round_trip_binary_executable_empty_folder_and_link(tmp_path):
-    source = tmp_path / "source"
-    source.mkdir()
-    (source / "empty").mkdir()
-    (source / "bin").mkdir()
-    (source / "bin" / "run").write_bytes(bytes(range(256)) * 64)
-    (source / "bin" / "run").chmod(0o755)
-    (source / "alias").symlink_to("bin/run")
-    stream, manifest = archive(source)
-    result = tmp_path / "result"
-    result.mkdir()
-    transfer.unpack(stream, result)
-    assert archive(result)[1] == manifest
-    assert (result / "empty").is_dir()
-    assert (result / "alias").read_bytes() == bytes(range(256)) * 64
-
-
-@pytest.mark.parametrize(
-    "name,kind,target",
-    [
-        ("../escape", "file", ""),
-        ("/escape", "file", ""),
-        ("alias", "symlink", "/etc"),
-        ("alias", "symlink", "../../outside"),
-        ("alias", "hardlink", "file"),
-    ],
-)
-def test_untrusted_tar_cannot_escape_or_link_host_files(tmp_path, name, kind, target):
-    stream = io.BytesIO()
-    with tarfile.open(fileobj=stream, mode="w") as output:
-        info = tarfile.TarInfo(name)
-        if kind == "symlink":
-            info.type = tarfile.SYMTYPE
-            info.linkname = target
-        if kind == "hardlink":
-            info.type = tarfile.LNKTYPE
-            info.linkname = target
-        output.addfile(info)
-    stream.seek(0)
-    with pytest.raises(ValueError):
-        transfer.unpack(stream, tmp_path)
-
-
-def test_result_preserves_concurrent_edits_and_returns_new_files_and_deletions(tmp_path):
-    source = tmp_path / "working"
-    source.mkdir()
-    (source / "edit.txt").write_text("before")
-    (source / "deleted.txt").write_text("remove")
-    stream, before = archive(source)
-    result = tmp_path / "result"
-    result.mkdir()
-    transfer.unpack(stream, result)
-    (result / "edit.txt").write_text("remote")
-    (result / "created.bin").write_bytes(b"\0binary")
-    (result / "deleted.txt").unlink()
-    after = archive(result)[1]
-    (source / "edit.txt").write_text("local concurrent edit")
-    assert transfer.receive(source, result, before, after, "job") == ["edit.txt"]
-    assert (source / "edit.txt").read_text() == "local concurrent edit"
-    assert (source / ".lumen-results/job/edit.txt").read_text() == "remote"
-    assert (source / "created.bin").read_bytes() == b"\0binary"
-    assert not (source / "deleted.txt").exists()
-
-
-def test_returned_empty_directories_are_preserved(tmp_path):
-    source=tmp_path/'working';source.mkdir()
-    stream,before=archive(source)
-    result=tmp_path/'result';result.mkdir();transfer.unpack(stream,result)
-    (result/'new'/'empty').mkdir(parents=True)
-    assert transfer.receive(source,result,before,archive(result)[1],'empty')==[]
-    assert (source/'new'/'empty').is_dir()
-
-
-def test_directory_deletion_preserves_new_local_children(tmp_path):
-    source=tmp_path/'working';(source/'old').mkdir(parents=True)
-    (source/'old'/'remove').write_text('unchanged')
-    stream,before=archive(source)
-    result=tmp_path/'result';result.mkdir();transfer.unpack(stream,result)
-    (result/'old'/'remove').unlink();(result/'old').rmdir()
-    (source/'old'/'keep').write_text('new local work')
-    assert transfer.receive(source,result,before,archive(result)[1],'directory')==['old']
-    assert (source/'old'/'keep').read_text()=='new local work'
-
-
-def test_file_and_directory_type_changes_round_trip(tmp_path):
-    source=tmp_path/'working';source.mkdir();(source/'entry').write_text('before')
-    stream,before=archive(source)
-    result=tmp_path/'result';result.mkdir();transfer.unpack(stream,result)
-    (result/'entry').unlink();(result/'entry'/'empty').mkdir(parents=True)
-    after=archive(result)[1]
-    assert transfer.receive(source,result,before,after,'directory')==[]
-    assert (source/'entry'/'empty').is_dir()
-    (result/'entry'/'empty').rmdir();(result/'entry').rmdir();(result/'entry').write_text('after')
-    assert transfer.receive(source,result,after,archive(result)[1],'file')==[]
-    assert (source/'entry').read_text()=='after'
-
-
-def test_new_directory_conflicting_with_local_file_keeps_both(tmp_path):
-    source=tmp_path/'working';source.mkdir();stream,before=archive(source)
-    result=tmp_path/'result';result.mkdir();transfer.unpack(stream,result)
-    (result/'entry').mkdir();(result/'entry'/'file').write_text('remote')
-    (source/'entry').write_text('local')
-    conflicts=transfer.receive(source,result,before,archive(result)[1],'conflict')
-    assert set(conflicts)=={'entry','entry/file'}
-    assert (source/'entry').read_text()=='local'
-    assert (source/'.lumen-results/conflict/entry/file').read_text()=='remote'
+AGENTS = Path(os.environ.get("LUMEN_CODE_AGENT_DIR", "/usr/local/lib/lumen/code-agent"))
+AGENT = AGENTS / platform.machine() / "lumen-code-agent"
 
 
 def project(tmp_path, monkeypatch):
@@ -218,6 +110,7 @@ def shell(repo, command, *, cancel=False):
 
 def test_real_ssh_command_failure_artifacts_and_follow_up(ssh_target):
     repo = ssh_target
+    remote = repo.root.parents[1] / "remote"
     (repo.working / "input").write_text("original")
     code, output = shell(repo, 'printf "live-output\\n"; cat input > result; printf changed > input; exit 7')
     assert (code, output) == (7, b"live-output\n")
@@ -227,15 +120,86 @@ def test_real_ssh_command_failure_artifacts_and_follow_up(ssh_target):
     assert code == 0, output
     assert output == b"changed"
     assert (repo.working / "artifact").read_text() == "followup"
-    cached=list((repo.root.parents[1] / 'remote').glob('lumen-project-*'))
+    cached=list(remote.glob('lumen-project-*'))
     assert len(cached)==1 and (cached[0]/'.lumen-cache').read_text()=='lumen-ssh-cache-v1'
     assert (cached[0]/'working/artifact').read_text()=='followup'
+    # The agent was uploaded once, under its SHA-256 in a private folder of the build folder.
+    digest = hashlib.sha256(AGENT.read_bytes()).hexdigest()
+    folder = remote / ".lumen-code-agent"
+    assert [path.name for path in folder.iterdir()] == [digest]
+    assert folder.stat().st_mode & 0o777 == 0o700 and (folder / digest).stat().st_mode & 0o777 == 0o700
+    # A copy changed on the target is replaced, never started.
+    (folder / digest).write_bytes(b"#!/bin/sh\necho tampered\n")
+    code, output = shell(repo, "printf again")
+    assert (code, output) == (0, b"again")
+    assert (folder / digest).read_bytes() == AGENT.read_bytes()
 
 
 def test_real_ssh_cancellation_returns_partial_files_and_stops_job(ssh_target):
     code, output = shell(ssh_target, "printf before > partial; sleep 60; printf BAD > partial", cancel=True)
     assert code == 130, output
     assert (ssh_target.working / "partial").read_text() == "before"
+
+
+def test_transfer_limits_hold_in_both_directions(ssh_target):
+    def fresh():
+        """Another project of the same owner, with a cache of its own."""
+        root = ssh_target.root.parent / str(uuid4())
+        (root / "working").mkdir(parents=True)
+        (root / "working" / "input").write_text("keep")
+        return SimpleNamespace(root=root, working=root / "working")
+
+    # A project beyond 512 MiB is not sent (a sparse file: its size counts, not its blocks).
+    repo = fresh()
+    with (repo.working / "large.bin").open("wb") as large:
+        large.truncate(512 * 1024 * 1024 + 1)
+    code, output = shell(repo, "printf BAD > input")
+    assert code == 125 and b"failed" in output
+    assert not list((ssh_target.root.parents[1] / "remote").glob("*/working/large.bin"))
+    # Results beyond the size or file budget are not returned, and nothing of them is applied.
+    for command in ("printf partial > input; truncate -s 600M big",
+                    "printf partial > input; mkdir many; cd many; seq 1 100001 | xargs touch"):
+        repo = fresh()
+        code, output = shell(repo, command)
+        assert code == 125 and b"failed" in output, (command, output)
+        assert [path.name for path in repo.working.iterdir()] == ["input"]
+        assert (repo.working / "input").read_text() == "keep"
+
+
+def frames(stream):
+    """The agent's frames up to the end or a failure."""
+    while kind := stream.read(1):
+        data = stream.read(struct.unpack("!I", stream.read(4))[0])
+        yield kind, data
+        if kind in (b"E", b"F"):
+            return
+
+
+@pytest.mark.parametrize("problem", ["header", "root", "key", "manifest", "archive"])
+def test_the_agent_refuses_oversized_or_foreign_input(tmp_path, problem):
+    root = tmp_path / "builds"
+    root.mkdir(mode=0o700)
+    header = dict(root=str(root), cache="a" * 64, command="printf BAD > ran", directory="", ports={})
+    if problem == "root":
+        root.chmod(0o755)
+    if problem == "key":
+        header["cache"] = "../" + "a" * 61
+    raw = json.dumps(header).encode()
+    data = struct.pack("!I", 65537) if problem == "header" else struct.pack("!I", len(raw)) + raw
+    agent = subprocess.Popen([AGENT], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env={"PATH": "/usr/bin:/bin"})
+    agent.stdin.write(data)
+    agent.stdin.flush()
+    received = []
+    for kind, value in frames(agent.stdout):
+        received.append(kind)
+        if kind == b"B":
+            assert json.loads(value) == {}
+            agent.stdin.write(struct.pack("!I", 16 * 1024 * 1024 + 1) if problem == "manifest"
+                              else struct.pack("!I", 2) + b"{}" + struct.pack("!Q", 576 * 1024 * 1024 + 1))
+            agent.stdin.flush()
+    assert agent.wait(timeout=10) == 125 and received[-1] == b"F"
+    assert received == ([b"B", b"F"] if problem in ("manifest", "archive") else [b"F"])
+    assert not list(root.glob("*/working/ran"))
 
 
 def test_host_key_mismatch_fails_closed_without_file_changes(ssh_target):

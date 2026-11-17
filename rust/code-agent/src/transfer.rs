@@ -1,5 +1,5 @@
-//! Bounded project snapshots. Links are never followed while crossing a machine boundary.
-use super::{Failure, Outcome};
+//! Bounded project snapshots, the format both ends of an SSH run read and write. Links are never
+//! followed while crossing a machine boundary.
 use rustix::{
     fd::{AsFd, OwnedFd},
     fs::{
@@ -17,8 +17,32 @@ use std::{
     path::Path,
 };
 
-pub(crate) const MAX_BYTES: u64 = 512 * 1024 * 1024;
-pub(crate) const MAX_FILES: usize = 100000;
+/// A rejected value (a path, an archive entry, a budget) or a failed system call.
+#[derive(Debug)]
+pub enum Failure {
+    Value(String),
+    Io(std::io::Error),
+}
+pub type Outcome<T> = Result<T, Failure>;
+
+impl Failure {
+    pub fn value(detail: &str) -> Self {
+        Self::Value(detail.into())
+    }
+}
+impl From<std::io::Error> for Failure {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+impl From<Errno> for Failure {
+    fn from(error: Errno) -> Self {
+        Self::Io(error.into())
+    }
+}
+
+pub const MAX_BYTES: u64 = 512 * 1024 * 1024;
+pub const MAX_FILES: usize = 100000;
 const BUDGET: &str = "Project exceeds file transfer budget";
 const DIRECTORY: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
@@ -35,10 +59,10 @@ const CREATED: OFlags = OFlags::WRONLY
     .union(OFlags::CLOEXEC);
 
 /// Path relative to the project root -> `{"directory":true}`, `{"link":target}` or `{"sha256":…,"mode":…}`.
-pub(crate) type Manifest = BTreeMap<String, Value>;
+pub type Manifest = BTreeMap<String, Value>;
 
 /// The components of a normalised relative path.
-pub(crate) fn components(name: &str) -> Option<Vec<&str>> {
+pub fn components(name: &str) -> Option<Vec<&str>> {
     let parts = name.split('/').collect::<Vec<_>>();
     (!name.is_empty()
         && !name.contains('\0')
@@ -46,12 +70,12 @@ pub(crate) fn components(name: &str) -> Option<Vec<&str>> {
     .then_some(parts)
 }
 
-pub(crate) fn parts(name: &str) -> Outcome<Vec<&str>> {
+pub fn parts(name: &str) -> Outcome<Vec<&str>> {
     components(name).ok_or_else(|| Failure::value("Invalid project path"))
 }
 
 /// The folder that holds `name`, reached without following a link, and the last component.
-pub(crate) fn parent<'a>(root: &Path, name: &'a str, create: bool) -> Outcome<(OwnedFd, &'a str)> {
+pub fn parent<'a>(root: &Path, name: &'a str, create: bool) -> Outcome<(OwnedFd, &'a str)> {
     let parts = parts(name)?;
     let mut folder = open(root, DIRECTORY, Mode::empty())?;
     for component in &parts[..parts.len() - 1] {
@@ -67,7 +91,7 @@ pub(crate) fn parent<'a>(root: &Path, name: &'a str, create: bool) -> Outcome<(O
 }
 
 /// A link may only point inside the project.
-pub(crate) fn link(name: &str, target: &str) -> Outcome<()> {
+pub fn link(name: &str, target: &str) -> Outcome<()> {
     let external = || Failure::value("External project symlink");
     if target.is_empty() || target.starts_with('/') || target.contains('\0') {
         return Err(external());
@@ -97,7 +121,14 @@ fn text(name: &std::ffi::CStr) -> Outcome<&str> {
 
 fn digest(source: &mut File) -> Outcome<String> {
     let mut hash = Sha256::new();
-    super::hash_from(source, &mut hash)?;
+    let mut buffer = vec![0; 65536];
+    loop {
+        let size = source.read(&mut buffer)?;
+        if size == 0 {
+            break;
+        }
+        hash.update(&buffer[..size]);
+    }
     Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
@@ -224,7 +255,7 @@ impl<W: Write> Walk<'_, W> {
 }
 
 /// Write the project tree as a tar archive and return its manifest.
-pub(crate) fn snapshot<W: Write>(
+pub fn snapshot<W: Write>(
     root: &Path,
     output: W,
     include_git: bool,
@@ -247,14 +278,14 @@ pub(crate) fn snapshot<W: Write>(
 }
 
 /// What an archive entry is, with its checked name.
-pub(crate) enum Member {
+pub enum Member {
     Directory,
     File,
     Link(String),
 }
 
 /// Name without the directory slash, kind and mode of an entry; other entry kinds are refused by the caller.
-pub(crate) fn member<R: Read>(entry: &tar::Entry<R>) -> Outcome<(String, Option<Member>, u32)> {
+pub fn member<R: Read>(entry: &tar::Entry<R>) -> Outcome<(String, Option<Member>, u32)> {
     let path = entry.path()?;
     let name = path
         .to_str()
@@ -275,7 +306,7 @@ pub(crate) fn member<R: Read>(entry: &tar::Entry<R>) -> Outcome<(String, Option<
 }
 
 /// Create one directory; an existing one must be a real directory.
-pub(crate) fn directory(folder: &impl AsFd, leaf: &str) -> Outcome<()> {
+pub fn directory(folder: &impl AsFd, leaf: &str) -> Outcome<()> {
     match mkdirat(folder, leaf, Mode::from_raw_mode(0o700)) {
         Ok(()) => Ok(()),
         Err(Errno::EXIST) => {
@@ -287,12 +318,7 @@ pub(crate) fn directory(folder: &impl AsFd, leaf: &str) -> Outcome<()> {
 }
 
 /// Create one new file from a stream; an existing entry is never replaced.
-pub(crate) fn file(
-    folder: &impl AsFd,
-    leaf: &str,
-    source: &mut impl Read,
-    mode: u32,
-) -> Outcome<()> {
+pub fn file(folder: &impl AsFd, leaf: &str, source: &mut impl Read, mode: u32) -> Outcome<()> {
     let mut target = File::from(openat(folder, leaf, CREATED, Mode::from_raw_mode(0o600))?);
     std::io::copy(source, &mut target)?;
     fchmod(&target, Mode::from_raw_mode(mode))?;
@@ -300,7 +326,7 @@ pub(crate) fn file(
 }
 
 /// Unpack a snapshot into `root`; every parent is opened without following links.
-pub(crate) fn unpack(source: impl Read, root: &Path) -> Outcome<()> {
+pub fn unpack(source: impl Read, root: &Path) -> Outcome<()> {
     let (mut size, mut count, mut seen) = (0u64, 0usize, HashSet::new());
     let mut archive = tar::Archive::new(source);
     for entry in archive.entries()? {
@@ -330,11 +356,10 @@ pub(crate) fn unpack(source: impl Read, root: &Path) -> Outcome<()> {
 }
 
 /// The manifest entry of what is at `name` now; `{"unavailable":true}` behind a link or a file.
-pub(crate) fn stamp(root: &Path, name: &str) -> Outcome<Option<Value>> {
+pub fn stamp(root: &Path, name: &str) -> Outcome<Option<Value>> {
     let read = || -> Result<Value, Errno> {
         let (folder, leaf) = match parent(root, name, false) {
             Ok(found) => found,
-            Err(Failure::Missing) => return Err(Errno::NOENT),
             Err(Failure::Io(error)) => {
                 return Err(Errno::from_raw_os_error(error.raw_os_error().unwrap_or(5)));
             }
@@ -406,8 +431,10 @@ fn returned_entry(
         remove(true)?;
     }
     let mut suffix = [0u8; 16];
-    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut suffix)
-        .map_err(|_| Failure::value("random source unavailable"))?;
+    if rustix::rand::getrandom(&mut suffix, rustix::rand::GetRandomFlags::empty())? != suffix.len()
+    {
+        return Err(Failure::value("random source unavailable"));
+    }
     let temporary = format!(
         ".lumen-transfer-{}",
         suffix
@@ -439,7 +466,7 @@ fn returned_entry(
 }
 
 /// Take over the entries a remote run changed; local edits and both sides of a conflict are kept.
-pub(crate) fn receive(
+pub fn receive(
     root: &Path,
     result: &Path,
     before: &Manifest,
@@ -506,13 +533,13 @@ pub(crate) fn receive(
         let record = format!(".lumen-results/{identity}/deleted.json");
         let (folder, leaf) = parent(root, &record, true)?;
         let mut output = File::from(openat(&folder, leaf, CREATED, Mode::from_raw_mode(0o600))?);
-        output.write_all(super::python(&json!(deleted)).as_bytes())?;
+        output.write_all(json!(deleted).to_string().as_bytes())?;
     }
     Ok(conflicts)
 }
 
 /// The changed entries of `after` together with the folders that hold them.
-pub(crate) fn delta_manifest(before: &Manifest, after: &Manifest) -> Manifest {
+pub fn delta_manifest(before: &Manifest, after: &Manifest) -> Manifest {
     let mut names = after
         .iter()
         .filter(|(name, value)| before.get(*name) != Some(value))
@@ -537,7 +564,6 @@ pub(crate) fn delta_manifest(before: &Manifest, after: &Manifest) -> Manifest {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::coderun::evidence;
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     fn tree() -> tempfile::TempDir {
@@ -576,10 +602,6 @@ mod tests {
         let mut again = Vec::new();
         snapshot(root.path(), &mut again, false, None, false).expect("again");
         assert_eq!(again, archive);
-        assert_eq!(
-            evidence::fingerprint(&manifest),
-            evidence::current(target.path()).expect("current")
-        );
         assert!(
             snapshot(root.path(), Vec::new(), true, None, true)
                 .expect("git")
@@ -655,6 +677,112 @@ mod tests {
         assert_eq!(
             std::fs::read(root.path().join(".lumen-results/second/run.sh")).expect("returned"),
             b"remote\n"
+        );
+    }
+
+    /// The manifest of a tree and a copy of it, as a run starts from.
+    fn copied(source: &Path) -> (Manifest, tempfile::TempDir) {
+        let mut archive = Vec::new();
+        let manifest = snapshot(source, &mut archive, true, None, false).expect("snapshot");
+        let copy = tempfile::tempdir().expect("copy");
+        unpack(archive.as_slice(), copy.path()).expect("unpack");
+        (manifest, copy)
+    }
+
+    fn manifest(root: &Path) -> Manifest {
+        snapshot(root, std::io::sink(), true, None, true).expect("manifest")
+    }
+
+    #[test]
+    fn untrusted_archives_cannot_escape_or_link_host_files() {
+        for (name, kind, target) in [
+            ("../escape", tar::EntryType::Regular, ""),
+            ("/escape", tar::EntryType::Regular, ""),
+            ("alias", tar::EntryType::Symlink, "/etc"),
+            ("alias", tar::EntryType::Symlink, "../../outside"),
+            ("alias", tar::EntryType::Link, "file"),
+        ] {
+            let mut entry = header(kind, 0o644, 0);
+            // Written byte by byte: the builder refuses such names itself.
+            entry.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
+            entry.as_old_mut().linkname[..target.len()].copy_from_slice(target.as_bytes());
+            entry.set_cksum();
+            let mut archive = entry.as_bytes().to_vec();
+            archive.extend([0u8; 1024]);
+            let root = tempfile::tempdir().expect("root");
+            assert!(unpack(archive.as_slice(), root.path()).is_err(), "{name}");
+            assert_eq!(
+                std::fs::read_dir(root.path()).expect("root").count(),
+                0,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn returned_folders_keep_new_local_children_and_type_changes() {
+        let source = tempfile::tempdir().expect("source");
+        std::fs::create_dir(source.path().join("old")).expect("old");
+        std::fs::write(source.path().join("old/remove"), b"unchanged").expect("file");
+        std::fs::write(source.path().join("entry"), b"before").expect("entry");
+        let (before, result) = copied(source.path());
+        std::fs::remove_dir_all(result.path().join("old")).expect("remote delete");
+        std::fs::create_dir_all(result.path().join("new/empty")).expect("remote folder");
+        std::fs::remove_file(result.path().join("entry")).expect("remote type change");
+        std::fs::create_dir_all(result.path().join("entry/empty")).expect("remote folder");
+        std::fs::write(source.path().join("old/keep"), b"new local work").expect("local");
+        let after = manifest(result.path());
+        assert_eq!(
+            receive(source.path(), result.path(), &before, &after, "folders").expect("receive"),
+            ["old"]
+        );
+        assert_eq!(
+            std::fs::read(source.path().join("old/keep")).expect("kept"),
+            b"new local work"
+        );
+        assert!(
+            source.path().join("new/empty").is_dir() && source.path().join("entry/empty").is_dir()
+        );
+        // And back from a folder to a file.
+        std::fs::remove_dir_all(result.path().join("entry")).expect("remote");
+        std::fs::write(result.path().join("entry"), b"after").expect("remote file");
+        let last = manifest(result.path());
+        assert!(
+            receive(source.path(), result.path(), &after, &last, "file")
+                .expect("file")
+                .is_empty()
+        );
+        assert_eq!(
+            std::fs::read(source.path().join("entry")).expect("entry"),
+            b"after"
+        );
+    }
+
+    #[test]
+    fn a_new_folder_next_to_a_new_local_file_keeps_both() {
+        let source = tempfile::tempdir().expect("source");
+        let (before, result) = copied(source.path());
+        std::fs::create_dir(result.path().join("entry")).expect("remote folder");
+        std::fs::write(result.path().join("entry/file"), b"remote").expect("remote file");
+        std::fs::write(source.path().join("entry"), b"local").expect("local file");
+        let mut conflicts = receive(
+            source.path(),
+            result.path(),
+            &before,
+            &manifest(result.path()),
+            "conflict",
+        )
+        .expect("receive");
+        conflicts.sort();
+        assert_eq!(conflicts, ["entry", "entry/file"]);
+        assert_eq!(
+            std::fs::read(source.path().join("entry")).expect("local"),
+            b"local"
+        );
+        assert_eq!(
+            std::fs::read(source.path().join(".lumen-results/conflict/entry/file"))
+                .expect("remote"),
+            b"remote"
         );
     }
 }

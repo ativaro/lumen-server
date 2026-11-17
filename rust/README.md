@@ -18,6 +18,7 @@ route `/api/*` or the entire Drive area to this candidate.
 cargo fmt --manifest-path rust/Cargo.toml --check
 cargo clippy --locked --manifest-path rust/Cargo.toml --all-targets -- -D warnings
 cargo test --locked --manifest-path rust/Cargo.toml
+# rust/tests/lifecycle.rs starts the API only with LUMEN_TEST_DATABASE_URL (an empty test database)
 # api needs the existing isolated test DB URL and origin in its environment
 cargo run --locked --manifest-path rust/Cargo.toml -- api
 ```

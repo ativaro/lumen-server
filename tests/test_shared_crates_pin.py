@@ -10,8 +10,9 @@ def test_shared_crate_copies_and_notices_match_their_pins():
     assert all(len(pin["source"]["revision"]) == 40 for pin in pins.values())
 
 
-def test_photo_analysis_notices_cover_its_lock(monkeypatch):
-    """`lumen-photo-ai` has its own Cargo.lock; licenses/photo-ai names every locked package with its notice texts."""
+def test_program_notices_cover_their_locks(monkeypatch):
+    """`lumen-photo-ai` and `lumen-code-agent` have their own Cargo.lock; licenses/<program> names every locked
+    package with its notice texts."""
     scripts = Path(__file__).resolve().parents[1] / "scripts"
     monkeypatch.syspath_prepend(str(scripts))
-    runpy.run_path(str(scripts / "photo_ai_notices.py"))["main"]()
+    runpy.run_path(str(scripts / "program_notices.py"))["main"]()

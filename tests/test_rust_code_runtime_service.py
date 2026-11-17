@@ -405,7 +405,7 @@ def test_engine_conversations_stay_inside_their_project_and_profile(runtime):
     assert len(runtime.get(base + "/engine/session", params={"limit": 1}).json()) == 1
 
 
-from test_code_external_execution import ssh_target as ssh_target  # noqa: E402  a real loopback sshd
+from test_code_external_execution import AGENTS, ssh_target as ssh_target  # noqa: E402  a real loopback sshd
 
 
 @pytest.fixture
@@ -415,7 +415,8 @@ def ssh_runtime(ssh_target, tmp_path):
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     env = dict(PATH=os.environ["PATH"], LUMEN_CODE_ROOT=str(tmp_path), LUMEN_CODE_RUNTIME_TOKEN=TOKEN,
-               LUMEN_CODE_RUNTIME_PORT=str(port), LUMEN_CODE_SSH_TARGETS=os.environ["LUMEN_CODE_SSH_TARGETS"])
+               LUMEN_CODE_RUNTIME_PORT=str(port), LUMEN_CODE_SSH_TARGETS=os.environ["LUMEN_CODE_SSH_TARGETS"],
+               LUMEN_CODE_AGENT_DIR=str(AGENTS))
     process = subprocess.Popen([os.environ["LUMEN_RUST_TOOL_BINARY"], "code-runtime"], env=env)
     client = httpx.Client(base_url=f"http://127.0.0.1:{port}", headers={"Authorization": "Bearer " + TOKEN}, timeout=40)
     client.owner = ssh_target.root.parent.name

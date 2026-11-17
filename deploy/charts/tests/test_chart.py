@@ -117,13 +117,23 @@ class ChartTests(unittest.TestCase):
         self.assertEqual(containers['code-runtime']['livenessProbe']['exec']['command'],
                          [native, 'code-runtime', '--health'])
         self.assertEqual([c['name'] for c in pod['initContainers']], ['initialize', 'migrate'])
+        self.assertEqual(pod['initContainers'][0]['command'], [native, 'chart-init'])
         self.assertEqual(pod['initContainers'][1]['command'], [native, 'migrate'])
-        # Only the chart's own credential and folder preparation is a script; no server code runs in Python.
-        commands = [c.get('command') or [] for c in pod['containers']]
-        commands += [probe['exec']['command'] for c in pod['containers']
+        test = next(d for d in self.documents() if d['kind'] == 'Pod')
+        self.assertEqual([c['command'] for c in test['spec']['containers']], [
+            [native, 'probe', 'http://lumen-test-web/', '--status', '200', '--contains', '<div id="root">'],
+            [native, 'probe', 'http://lumen-test-web/api/me', '--status', '401']])
+        # No container, init container, probe or test of the chart starts Python, and no script ships with it.
+        every = pod['initContainers'] + pod['containers'] + test['spec']['containers']
+        commands = [(c.get('command') or []) + (c.get('args') or []) for c in every]
+        commands += [probe['exec']['command'] for c in every
                      for probe in (c.get('livenessProbe'), c.get('readinessProbe'), c.get('startupProbe'))
                      if probe and 'exec' in probe]
-        self.assertFalse(any(command[:1] == ['python'] for command in commands))
+        self.assertFalse([word for command in commands for word in command if 'python' in word.lower()])
+        self.assertFalse(any(command[0] != native for command in commands if command))
+        self.assertFalse(any(d['kind'] == 'ConfigMap' for d in self.documents()))
+        self.assertNotIn('python', render(VALUES).stdout.lower())
+        self.assertFalse(list((CHART / 'files').glob('*')))
         scratch = next(v for v in pod['volumes'] if v['name'] == 'compose-scratch')
         self.assertEqual(scratch['emptyDir']['medium'], 'Memory')
 

@@ -36,7 +36,7 @@ window.fetch=async(input,init={})=>{
  if(path.endsWith('/runtime/models'))return Response.json({selected:'synthetic/model',provider:'synthetic',items:[{id:'synthetic/model',name:'Testmodell'},{id:'synthetic/alternative',name:'Alternatives Testmodell'}]});
  if(path.endsWith('/runtime/evidence'))return Response.json({current:'a'.repeat(64)});
  if(path.endsWith('/runtime/status'))return Response.json({head:'a'.repeat(40),changes:false,preview_port:null,mode:serverMode});
- if(path.endsWith('/runtime/execution/check'))return Response.json({target:'builder',ready:true,checks:{python:true,shell:true,directory:true,owner:true,private:true,writable:true},free_bytes:34359738368,tools:['python3','git','node','npm']});
+ if(path.endsWith('/runtime/execution/check'))return Response.json({target:'builder',ready:true,checks:{system:true,shell:true,directory:true,owner:true,private:true,writable:true},free_bytes:34359738368,tools:['python3','git','node','npm']});
  if(path.endsWith('/runtime/execution')){if(init.method==='POST')target=JSON.parse(String(init.body)).target;return Response.json({target,available:!!target,items:[{id:'builder',title:'Prüfrechner',kind:'ssh'}]});}
  if(path.endsWith('/runtime/open'))return Response.json({ready:true});
  if(path.endsWith('/events'))return new Response(new ReadableStream({start(controller){streams.add(controller);controller.enqueue(new TextEncoder().encode('data: {"type":"ready"}\n\n'));init.signal?.addEventListener('abort',()=>{streams.delete(controller);try{controller.close();}catch{}},{once:true});}}),{headers:{'Content-Type':'text/event-stream'}});

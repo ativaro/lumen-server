@@ -1,5 +1,5 @@
 {
-  "cargo_lock_sha256": "8c75642af1a642b36f405e896fbbd2e0d318daf7684926e5604f609a9c8681ea",
+  "cargo_lock_sha256": "a1f80860d2035af3128610bbebe4fac1d80c1968d1674ae948a833bae4f9dc46",
   "target": "x86_64-unknown-linux-gnu",
   "scope": "Resolved Rust dependencies including test-only and optional packages; original notice texts. Standard-library notices are copied from the pinned compiler image during build.",
   "packages": [

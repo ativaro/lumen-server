@@ -1,4 +1,3 @@
--r requirements.lock
 # Test client, fixtures and oracles only; the images do not install these.
 -r requirements-test.lock
 pytest==9.1.1

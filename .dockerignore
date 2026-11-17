@@ -47,3 +47,4 @@ web/*.tsbuildinfo
 rust/target/
 rust/shared/*/target/
 rust/photo-ai/target/
+rust/code-agent/target/

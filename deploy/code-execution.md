@@ -54,7 +54,7 @@ Image-Build allein bestätigt sie noch nicht.
 
 Ein Code-Projekt kann unter **Build & Test** ein freigegebenes SSH-Ziel auswählen.
 Normale OpenCode-Shellbefehle und die Prozessansicht verwenden dasselbe Ziel.
-Die Einrichtungsansicht prüft ein bereits freigegebenes Ziel über echtes SSH: Python,
+Die Einrichtungsansicht prüft ein bereits freigegebenes Ziel über echtes SSH: System,
 Shell, Eigentümer/Rechte des Buildordners, freien Speicher und vorhandene Werkzeuge.
 Die Prüfung schreibt keine Projektdateien und ändert das gewählte Ziel erst nach
 „Dieses Ziel für das Projekt verwenden“. Ein erfolgreicher Test ist eine Momentaufnahme;
@@ -68,8 +68,14 @@ Lumen-Nutzer ein. Dieser Benutzer darf ausschließlich die dafür vorgesehene
 Buildumgebung erreichen: Projektbefehle haben dessen volle Rechte. Keine privaten
 Dateien, Serververwaltungsschlüssel oder produktiven Zugänge dort hinterlegen.
 Der eigene Build-Datenträger braucht eine passende Speicher-/Prozessbegrenzung.
-Auf dem Ziel werden OpenSSH, Python 3.11+ und `/bin/sh` benötigt; keine Docker-
-Laufzeit, kein Lumen-Dienst und kein dauerhaft installierter Agent.
+Auf dem Ziel werden Linux auf x86_64 oder ARM64 (aarch64), OpenSSH, `/bin/sh` mit
+den üblichen Werkzeugen (`uname`, `ls`, `sha256sum`) und für Git-Aktionen `git`
+benötigt; kein Python, keine Docker-Laufzeit, kein Lumen-Dienst und keine Installation
+mit Administratorrechten. Lumen überträgt sein statisches Hilfsprogramm
+`lumen-code-agent` beim ersten Befehl in `<Buildordner>/.lumen-code-agent/`, benannt
+nach seiner SHA-256, und startet es nur, wenn diese Prüfsumme vor jedem Start stimmt.
+Fremde Systeme oder Architekturen werden mit einer Meldung abgelehnt. Beim Hochladen
+einer neuen Fassung entfernt Lumen dort Kopien, die älter als eine Woche sind.
 
 Im **Code-Dienst**, ausschließlich dort, `LUMEN_CODE_SSH_TARGETS` auf eine private
 JSON-Datei setzen. Schlüssel und SSH-Konfiguration schreibgeschützt außerhalb von

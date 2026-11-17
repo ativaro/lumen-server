@@ -73,7 +73,8 @@ nennt die zu deinem Release und Namespace passenden Befehle.
 
 ## Automatische Schlüssel und dauerhafte Daten
 
-Bei einer neuen Installation erzeugt ausschließlich der Init-Container zufällige
+Bei einer neuen Installation erzeugt ausschließlich der Init-Container
+(`lumen-backend chart-init`) zufällige
 Werte für `LUMEN_SECRET_KEY`, `LUMEN_SETUP_TOKEN` und `LUMEN_DB_PASSWORD` und speichert
 sie als Kubernetes-Secret `<Release>-secret`. Er liest bei weiteren Starts oder
 Upgrades dieselben Werte. Es gibt keine gemeinsamen Standardpasswörter und keine
