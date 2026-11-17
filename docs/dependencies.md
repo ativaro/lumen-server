@@ -2,6 +2,9 @@
 
 `requirements.lock` enthält die Python-Laufzeitversionen. `requirements-hashed.txt`
 ergänzt die SHA-256 aller nicht zurückgezogenen Wheels genau dieser Versionen.
+Beide sind derzeit leer: In den Interpreter der Images wird kein Python-Paket mehr
+installiert; die Foto-KI bringt ihre eigene, gehashte Umgebung mit
+(`deploy/photo-ai-requirements-hashed.txt`).
 Docker installiert ausschließlich Wheels mit `--require-hashes`; ein unbemerkter
 Austausch eines Pakets lässt den Build scheitern. Neue Versionen werden nie beim
 Hashlauf aufgelöst. Nach einer bewussten Versionsänderung:

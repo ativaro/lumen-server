@@ -47,8 +47,9 @@ def test_the_image_ships_exactly_the_helper_programs_and_their_imports():
     # The PDF workshop is the native document core: its Python engine and Qt runtime left with it.
     assert not {name for name in names if name.startswith("compose_")}
     assert not [*SERVER.glob("compose_*"), *(ROOT / "deploy").glob("compose_*")]
-    locked = {line.split("==")[0] for line in (ROOT / "requirements.lock").read_text().split()}
-    assert locked == {"pillow"}, locked
+    # No Python package is installed into the image's own interpreter; the photo AI brings its environment.
+    assert not (ROOT / "requirements.lock").read_text().split()
+    assert "==" not in (ROOT / "requirements-hashed.txt").read_text()
     # Every Python program the native owner starts is shipped.
     source = "\n".join(path.read_text() for path in (ROOT / "rust/src").rglob("*.rs"))
     started = set(re.findall(r'"server\.(\w+)"', source)) | set(re.findall(r"server/(\w+)\.py", source))

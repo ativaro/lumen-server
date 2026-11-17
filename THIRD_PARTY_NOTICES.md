@@ -49,7 +49,6 @@ https://github.com/docker/compose and https://github.com/restic/restic.
 | Package | Version | License |
 |---|---|---|
 | procrastinate (queue schema vendored in `rust/src/worker/procrastinate_schema.sql`, no Python package) | 3.10.0 | MIT License |
-| pillow | 13.0.0 | MIT-CMU and bundled dependency notices |
 
 ## Web runtime and fonts
 

@@ -5,11 +5,12 @@ from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from pathlib import Path
 
-# Only the isolated helper programs import Python packages in the images.
-roots = ["pillow"]
+# No Python package is installed into the images' interpreter; the photo AI has its own lock
+# (deploy/photo-ai-requirements.lock).
+roots = []
 # Test client, fixtures and oracles; never installed in an image.
 test_roots = ["boto3", "fastapi", "psycopg[binary,pool]", "argon2-cffi", "httpx", "cryptography", "python-multipart",
-              "mcp", "croniter", "pyotp", "icalendar", "defusedxml", "pypdfium2"]
+              "mcp", "croniter", "pyotp", "icalendar", "defusedxml", "pypdfium2", "pillow"]
 
 
 def closure(names):
