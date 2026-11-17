@@ -72,7 +72,7 @@ RUN python /build/photo/deploy/fetch_photo_edit_models.py /opt/photo-edit-models
 FROM python:3.14.10-slim-bookworm@sha256:3fe1a0b6c2d6b2ebb572906cdabeca75aeb558c0c17db5ffefbcf8094871c32b
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 LUMEN_DATA=/data LUMEN_OPENCODE_BIN=/usr/local/bin/opencode
 WORKDIR /app
-RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends ripgrep ffmpeg libjxl-tools imagemagick-6.q16 tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng fonts-liberation2 fonts-noto-core && mkdir -p /usr/local/share/lumen && dpkg-query -W > /usr/local/share/lumen/os-packages.txt && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends ripgrep ffmpeg libjxl-tools libavif-bin=0.11.1-1+deb12u1 imagemagick-6.q16 tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng fonts-liberation2 fonts-noto-core && mkdir -p /usr/local/share/lumen && dpkg-query -W > /usr/local/share/lumen/os-packages.txt && rm -rf /var/lib/apt/lists/*
 COPY requirements.lock requirements-hashed.txt ./
 COPY deploy/pip-requirements-hashed.txt /tmp/pip-requirements.txt
 RUN pip install --no-cache-dir --require-hashes -r /tmp/pip-requirements.txt && rm /tmp/pip-requirements.txt

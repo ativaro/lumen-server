@@ -7,11 +7,13 @@ JPEG XL by jxl-oxide; embedded ICC profiles are converted with moxcms. Exact
 versions, license expressions and original notice texts of these crates are in
 `licenses/rust/manifest.json`.
 
-Photos additionally invokes ImageMagick `convert` (HEIC/HEIF and AVIF input,
-WebP delivery) and FFmpeg/FFprobe (video) as separate, offline native programs.
-Their Debian packages and dependencies retain their original copyright/license
-files under `/usr/share/doc/` in the image. Exact package versions are pinned
-in `deploy/Dockerfile.rust`. `libjxl-tools` stays for the document reader.
+Photos additionally invokes ImageMagick `convert` (HEIC/HEIF input, WebP
+delivery), libavif's `avifdec` (AVIF input; Debian package `libavif-bin`
+0.11.1, BSD-2-Clause) and FFmpeg/FFprobe (video) as separate, offline native
+programs. Their Debian packages and dependencies retain their original
+copyright/license files under `/usr/share/doc/` in the image. Exact package
+versions are pinned in `deploy/Dockerfile.rust`. `libjxl-tools` stays for the
+document reader.
 
 Camera RAW is developed by the separate programs `dcraw_emu` and `raw-identify`
 of LibRaw 0.22.1 (LGPL 2.1 or CDDL 1.0; LGPL 2.1 is used here). The image build
@@ -22,7 +24,8 @@ demosaic pack is part of that archive. The programs stay replaceable: build
 the two targets from a modified archive and put them at `/usr/bin/dcraw_emu`
 and `/usr/bin/raw-identify`.
 
-No pillow-heif or pillow-jxl-plugin wheel is part of the distributed runtime.
+No Pillow, pillow-heif or pillow-jxl-plugin wheel decodes photos; Pillow remains
+only inside the separate photo AI environment (`/opt/photo-ai`).
 Only normalized SDR stand-image previews are claimed. Originals, animation,
 additional pages and original high-bit-depth/HDR data remain in the source file.
 

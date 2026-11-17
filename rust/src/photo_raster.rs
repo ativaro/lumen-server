@@ -3,8 +3,9 @@
 //!
 //! `lumen-backend photo-raster <dir> <mime> <preview|edit|analysis|delivery>`
 //!
-//! Stills decode here. HEIC/HEIF/AVIF, camera RAW and the WebP delivery use the image's programs
-//! (ImageMagick, LibRaw); each runs as a child behind its own `isolate` request, bound to this process.
+//! Stills decode here. HEIC/HEIF, AVIF, camera RAW and the WebP delivery use the image's programs
+//! (ImageMagick, libavif's avifdec, LibRaw); each runs as a child behind its own `isolate` request,
+//! bound to this process.
 //! A raster has at most 8 megapixels, is upright, sRGB and 8 bit; `<mode>-source.json` names the
 //! original's size and format. Sizes, orientation and bit depth follow Pillow, whose rasters the
 //! renderer and the photo AI were qualified with.
@@ -18,6 +19,7 @@ use std::{error::Error, fs::File, io::BufReader, path::Path, process::Stdio};
 type Failure = Box<dyn Error + Send + Sync>;
 
 const CONVERT: &str = "/usr/bin/convert";
+const AVIFDEC: &str = "/usr/bin/avifdec";
 
 fn text(path: &Path) -> Result<&str, Failure> {
     path.to_str().ok_or("Invalid path".into())
@@ -346,8 +348,8 @@ fn srgb(image: DynamicImage, profile: Option<&ColorProfile>) -> Result<DynamicIm
 }
 
 /// Editing needs known colours: an unprofiled PNG must not declare another transfer curve or other
-/// primaries. Only the PNG ImageMagick wrote from HEIC/AVIF (`converted`) may name the sRGB primaries
-/// without the sRGB chunk.
+/// primaries. Only the PNG a codec program wrote from HEIC/AVIF (`converted`) may name the sRGB
+/// primaries without the sRGB chunk.
 fn qualified(path: &Path, converted: bool) -> Result<(), Failure> {
     let reader = png::Decoder::new(BufReader::new(File::open(path)?)).read_info()?;
     let info = reader.info();
@@ -372,6 +374,33 @@ fn qualified(path: &Path, converted: bool) -> Result<(), Failure> {
     Ok(())
 }
 
+/// The turn an AVIF asks for with its `irot` (quarter turns anti-clockwise) and `imir` (0 mirrors
+/// top-to-bottom, 1 left-to-right) properties, as avifdec lists them; libavif's own EXIF mapping.
+fn avif_orientation(listing: &[u8]) -> Orientation {
+    let listing = String::from_utf8_lossy(listing);
+    let number = |label: &str| {
+        let line = listing
+            .lines()
+            .find_map(|line| line.trim_start().strip_prefix(label))?;
+        line.chars().find_map(|letter| letter.to_digit(10))
+    };
+    let exif = match (number("* irot (Rotation)"), number("* imir (Mirror)")) {
+        (Some(1), None) => 8,
+        (Some(1), Some(0)) => 5,
+        (Some(1), Some(_)) => 7,
+        (Some(2), None) => 3,
+        (Some(2), Some(0)) => 2,
+        (Some(2), Some(_)) => 4,
+        (Some(3), None) => 6,
+        (Some(3), Some(0)) => 7,
+        (Some(3), Some(_)) => 5,
+        (_, None) => 1,
+        (_, Some(0)) => 4,
+        (_, Some(_)) => 2,
+    };
+    Orientation::from_exif(exif).unwrap_or(Orientation::NoTransforms)
+}
+
 /// LibRaw's picture size from `raw-identify -v` ("Image size:  W x H").
 fn raw_size(listing: &[u8]) -> Option<(u32, u32)> {
     let listing = String::from_utf8_lossy(listing);
@@ -386,6 +415,7 @@ fn raster(root: &Path, mime: &str, mode: &str) -> Result<(), Failure> {
     let dir = text(root)?;
     let original = format!("{dir}/original");
     let (mut source, mut produced, mut sensor) = (original.clone(), None, None);
+    let mut turn = Orientation::NoTransforms;
     if mime.starts_with("image/x-") {
         // Camera RAW: half size, camera white balance, sRGB, 8 bit; as rawpy's postprocess did.
         sensor = Some(
@@ -406,13 +436,23 @@ fn raster(root: &Path, mime: &str, mode: &str) -> Result<(), Failure> {
         // `dcraw_emu` ends successfully even without a picture; the missing file fails below.
         tool(root, &[&program, matrix, &output].concat())?;
         produced = Some("raw");
-    } else if let Some(coder) = match mime {
-        "image/heic" | "image/heif" => Some("heic"),
-        "image/avif" => Some("avif"),
-        _ => None,
-    } {
+    } else if mime == "image/avif" {
+        // libavif's own program keeps alpha and the profile. Up to 0.11 it leaves the picture as
+        // stored and only names the turn; later versions were not qualified for turned pictures.
         source = format!("{dir}/heif-source.png");
-        let (input, output) = (format!("{coder}:{original}[0]"), format!("png:{source}"));
+        turn = avif_orientation(&tool(
+            root,
+            &[AVIFDEC, "--jobs", "2", "-d", "8", &original, &source],
+        )?);
+        if turn != Orientation::NoTransforms
+            && !tool(root, &[AVIFDEC, "--version"])?.starts_with(b"Version: 0.")
+        {
+            return Err("This avifdec is not qualified for turned pictures".into());
+        }
+        produced = Some("avif");
+    } else if matches!(mime, "image/heic" | "image/heif") {
+        source = format!("{dir}/heif-source.png");
+        let (input, output) = (format!("heic:{original}[0]"), format!("png:{source}"));
         let colours: &[&str] = if mode == "edit" {
             &["-colorspace", "sRGB"]
         } else {
@@ -427,7 +467,7 @@ fn raster(root: &Path, mime: &str, mode: &str) -> Result<(), Failure> {
             ]
             .concat(),
         )?;
-        produced = Some(if coder == "avif" { "avif" } else { "heif" });
+        produced = Some("heif");
     }
     let (width, height, format, mut image, mut profile, orientation);
     if mime == "image/jxl" {
@@ -475,9 +515,10 @@ fn raster(root: &Path, mime: &str, mode: &str) -> Result<(), Failure> {
         if mode == "edit" && profile.is_none() && kind == Some(ImageFormat::Png) {
             qualified(Path::new(&source), produced.is_some())?;
         }
-        // Converted pictures arrive upright; their EXIF describes the stored original.
+        // Converted pictures arrive upright (AVIF: with its named turn); their EXIF describes the
+        // stored original.
         orientation = match produced {
-            Some(_) => Orientation::NoTransforms,
+            Some(_) => turn,
             None => decoder.orientation()?,
         };
         let cmyk = profile
@@ -627,6 +668,29 @@ mod tests {
         let mut same = [1, 2, 3, 4];
         compensate(&mut same, 4, &[0, 0, 0, 255]);
         assert_eq!(same, [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn avif_turns_follow_libavif() {
+        let listing = |text: &str| avif_orientation(text.as_bytes());
+        let both = " * Transformations:\n    * irot (Rotation)      : 1\n    * imir (Mirror)        : Mode 0 (top-to-bottom)\n";
+        assert_eq!(listing(both), Orientation::Rotate90FlipH);
+        assert_eq!(
+            listing("    * irot (Rotation)      : 3\n"),
+            Orientation::Rotate90
+        );
+        assert_eq!(
+            listing("    * irot (Rotation)      : 1\n"),
+            Orientation::Rotate270
+        );
+        assert_eq!(
+            listing("    * imir (Mirror)        : Mode 1 (left-to-right)\n"),
+            Orientation::FlipHorizontal
+        );
+        assert_eq!(
+            listing(" * Transformations: None\n * Bit Depth      : 8\n"),
+            Orientation::NoTransforms
+        );
     }
 
     #[test]

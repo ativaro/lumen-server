@@ -169,6 +169,28 @@ else:assert image.getpixel((0,0))!=(255,135,75),image.getpixel((0,0))
     assert result.returncode == 0, result.stderr.decode()
 
 
+def test_avif_keeps_transparency(tmp_path):
+    make = '''from PIL import Image
+import sys
+image=Image.new('RGBA',(96,64),(30,95,160,255));image.paste((200,40,40,0),(0,0,48,64))
+image.save(sys.argv[1],format='AVIF')
+'''
+    subprocess.run([DECODER, '-c', make, str(tmp_path / 'original')], check=True, capture_output=True)
+    result = raster(tmp_path, 'image/avif')
+    assert result.returncode == 0, result.stderr
+    assert json.loads((tmp_path / 'preview-source.json').read_text()) == {'width': 96, 'height': 64, 'format': 'avif'}
+    check = '''from PIL import Image
+import sys
+image=Image.open(sys.argv[1])
+assert image.mode=='RGBA' and image.size==(96,64),(image.mode,image.size)
+low,high=image.getchannel('A').getextrema()
+assert low<=8 and high>=247,(low,high)
+assert image.getpixel((90,32))[3]>=247 and image.getpixel((5,32))[3]<=8
+'''
+    result = subprocess.run([DECODER, '-c', check, str(tmp_path / 'preview-source.png')], capture_output=True)
+    assert result.returncode == 0, result.stderr.decode()
+
+
 @pytest.mark.parametrize('format,extension,mime', [
     ('GIF','gif','image/gif'),('BMP','bmp','image/bmp'),('TIFF','tiff','image/tiff'),
     ('WEBP','webp','image/webp'),('HEIF','heic','image/heic'),('AVIF','avif','image/avif'),('JXL','jxl','image/jxl'),

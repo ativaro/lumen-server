@@ -2,8 +2,9 @@
 
 Photos format processing decodes stills in the Rust backend (`image` 0.25.10 with zune-jpeg,
 png, gif, tiff and image-webp, jxl-oxide 0.12.6 for JPEG XL and moxcms 0.8.1 for ICC colour;
-see "Rust backend") and uses the separately executed programs ImageMagick, FFmpeg and LibRaw's
-`dcraw_emu`/`raw-identify` (LibRaw 0.22.1, LGPL 2.1, built from the supplied source). See
+see "Rust backend") and uses the separately executed programs ImageMagick, FFmpeg, libavif's
+`avifdec` (Debian `libavif-bin` 0.11.1, BSD-2-Clause) and LibRaw's `dcraw_emu`/`raw-identify`
+(LibRaw 0.22.1, LGPL 2.1, built from the supplied source). See
 [versions, license texts, matching sources and replacement details](licenses/photo-formats/README.md).
 
 Lumen-owned code uses the [Lumen EULA](LICENSE). Dependencies retain their own licenses; the EULA does not replace them. Their installed license texts are supplied in `licenses/` and in the original package distributions.

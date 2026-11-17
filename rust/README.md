@@ -393,9 +393,10 @@ The working raster is native: `lumen-backend photo-raster DIR MIME MODE`
 (`src/photo_raster.rs`) runs behind `isolate` in the job directory. It decodes
 JPEG, PNG, GIF, BMP, TIFF, WebP (`image`) and JPEG XL (jxl-oxide), converts
 embedded ICC profiles to sRGB (moxcms), applies the EXIF orientation and bounds
-the raster to 8 megapixels. HEIC/HEIF/AVIF and the WebP delivery go through
-ImageMagick's `convert`, camera RAW through LibRaw's `dcraw_emu` and
-`raw-identify`, each as a child behind its own `isolate` request. Video posters
+the raster to 8 megapixels. HEIC/HEIF and the WebP delivery go through
+ImageMagick's `convert`, AVIF through libavif's `avifdec` (alpha and profile
+kept; its `irot`/`imir` turn is applied here), camera RAW through LibRaw's
+`dcraw_emu` and `raw-identify`, each as a child behind its own `isolate` request. Video posters
 and playback files come from ffprobe/ffmpeg, started by `photo_codec.rs` the
 same way. Python remains only for the photo AI (`server/photo_inference.py`,
 `server/photo_edit_inference.py`), which reads the native raster.

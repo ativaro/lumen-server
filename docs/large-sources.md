@@ -22,9 +22,9 @@ beim XML-Lesen freigegeben; DTDs, XML-Entitäten, Makroausführung, externe Bezi
 und Formelberechnung bleiben ausgeschlossen. Komplexe Quellen können das echte
 Arbeitsbudget überschreiten; sie erhalten dann einen Fehler statt eines Serverabsturzes.
 
-Photos erstellt für große Originale eine Arbeitskopie mit höchstens 8 MP. JPEG
-nutzt reduzierte Dekodierung vor dem vollständigen Pixelaufbau; PNG wird im
-abgeschirmten Prozess verkleinert. Der bestehende Go-Prozessor erzeugt weiterhin
+Photos erstellt für große Originale eine Arbeitskopie mit höchstens 8 MP: der
+native Rasterschritt (`lumen-backend photo-raster`) dekodiert und verkleinert sie
+im abgeschirmten Prozess. Der bestehende Go-Prozessor erzeugt weiterhin
 320-/2048-Pixel-Vorschauen. Originalbytes, Auflösung, Orientierung und Metadaten
 bleiben erhalten. Der frühere 40-MP-/64-MiB-Ausschluss für Vorschauen entfällt. Der Ordner-/NAS-Import verwendet denselben reservierten temporären Speicher und übernimmt auch größere Originale; Dateistempel werden vor und nach der Kopie geprüft.
 Personen-/Motiverkennung verwendet dieselbe Vorbereitung. Vollauflösende und
@@ -36,7 +36,6 @@ und temporäre Originale werden beim Verlassen des Auftrags entfernt. Kopieren
 bewahrt eine freie Diskreserve, kontrolliert sie während der Übertragung und
 veröffentlicht nur Inhalte derselben unveränderten freigegebenen Fassung.
 
-Die Reduktionsmöglichkeiten entsprechen der [Pillow-Dokumentation für JPEG](https://pillow.readthedocs.io/en/stable/handbook/image-file-formats.html#jpeg)
-und [thumbnail](https://pillow.readthedocs.io/en/stable/reference/Image.html#PIL.Image.Image.thumbnail).
-Es gibt keine neue Abhängigkeit; Pillow ist Bestandteil der vorhandenen lokalen
-Photo-Laufzeit. Keine Datenbankmigration und keine automatische Änderung von Originalen.
+Die Zielgröße folgt weiterhin Pillows [thumbnail](https://pillow.readthedocs.io/en/stable/reference/Image.html#PIL.Image.Image.thumbnail),
+mit dem die Arbeitskopien qualifiziert wurden; verkleinert wird mit Lanczos3.
+Keine Datenbankmigration und keine automatische Änderung von Originalen.
