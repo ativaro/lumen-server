@@ -32,7 +32,7 @@ impl Format {
         self == Self::Research
     }
 
-    pub(crate) fn instruction(self, length: Length) -> String {
+    fn shape(self) -> serde_json::Value {
         let section = serde_json::json!({"heading":"...","text":"...","sources":[1]});
         let slide =
             serde_json::json!({"title":"...","bullets":["..."],"narration":"...","sources":[1]});
@@ -57,7 +57,40 @@ impl Format {
             Self::Audio => serde_json::json!({"language":"de","sections":[section]}),
             Self::Video => serde_json::json!({"language":"de","scenes":[slide]}),
         };
-        let shape = serde_json::json!({"format":self,"title":"...","summary":"...","citations":[{"kind":"note","id":"UUID of an actually read permitted source","revision":1,"title":"..."}],"content":content});
+        serde_json::json!({"format":self,"title":"...","summary":"...","citations":[{"kind":"note","id":"UUID of an actually read permitted source","revision":1,"title":"..."}],"content":content})
+    }
+
+    pub(crate) fn schema(self) -> serde_json::Value {
+        use serde_json::{Value, json};
+        fn schema(value: &Value, key: &str) -> Value {
+            if key == "parent" {
+                return json!({"type":["string","null"]});
+            }
+            match value {
+                Value::Object(values) => {
+                    json!({"type":"object","additionalProperties":false,"required":values.keys().collect::<Vec<_>>(),"properties":values.iter().map(|(k,v)|(k.clone(),schema(v,k))).collect::<serde_json::Map<_,_>>()})
+                }
+                Value::Array(values) => {
+                    json!({"type":"array","minItems":1,"items":schema(&values[0],key)})
+                }
+                Value::Number(_) => json!({"type":"integer","minimum":if key=="correct"{0}else{1}}),
+                _ => json!({"type":"string"}),
+            }
+        }
+        let mut result = schema(&self.shape(), "");
+        result["properties"]["format"] = json!({"const":self});
+        let local = json!({"type":"object","additionalProperties":false,"required":["kind","id","revision","title"],"properties":{"kind":{"enum":["file","note","conversation"]},"id":{"type":"string"},"revision":{"type":"integer","minimum":1},"title":{"type":"string"}}});
+        let web = json!({"type":"object","additionalProperties":false,"required":["kind","url","title"],"properties":{"kind":{"const":"web"},"url":{"type":"string"},"title":{"type":"string"}}});
+        result["properties"]["citations"]["items"] = if self.research() {
+            json!({"oneOf":[local,web]})
+        } else {
+            local
+        };
+        result
+    }
+
+    pub(crate) fn instruction(self, length: Length) -> String {
+        let shape = self.shape();
         let detail = match length {
             Length::Short => "Be concise.",
             Length::Standard => "Use balanced detail.",
@@ -78,6 +111,16 @@ pub(crate) fn instruction(metadata: &serde_json::Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_schema_rejects_model_added_quiz_title() {
+        let mut value = Format::Quiz.shape();
+        let schema = Format::Quiz.schema();
+        assert!(jsonschema::is_valid(&schema, &value));
+        value["content"]["quiz_title"] = serde_json::json!("Unrequested duplicate title");
+        assert!(!jsonschema::is_valid(&schema, &value));
+        let map = Format::Mindmap.shape();
+        assert!(jsonschema::is_valid(&Format::Mindmap.schema(), &map));
+    }
     #[test]
     fn closed_formats_request_structured_source_bound_results() {
         assert!(serde_json::from_str::<Format>("\"shell\"").is_err());

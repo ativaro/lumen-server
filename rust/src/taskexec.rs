@@ -504,8 +504,26 @@ impl Body {
                 ))
             }
             _ => {
+                let output_schema = if task["project_chat"] == true {
+                    let mut tx = self.actor().await?;
+                    let scope = crate::project_chat::lookup(&mut tx, self.id)
+                        .await
+                        .map_err(hidden)?;
+                    tx.commit().await?;
+                    scope
+                        .and_then(|v| {
+                            serde_json::from_value::<crate::project_output::Format>(
+                                v["metadata"]["format"].clone(),
+                            )
+                            .ok()
+                        })
+                        .map(|f| f.schema())
+                } else {
+                    None
+                };
                 let run = Run {
                     task: self.id,
+                    structured_schema: output_schema.as_ref(),
                     actor: self.actor,
                     generation: Some(self.generation),
                     title: task["title"].as_str().unwrap_or(""),
