@@ -20,6 +20,8 @@ async page=>{
     writes.push({p,body:req.postDataJSON()});await held;if(scenario==="error")return route.fulfill({status:409,json:{detail:"Previous A failed"}});Object.assign(project,req.postDataJSON(),{revision:2});data=project;
    }else data={project,links:[],next_offset:null};
   }
+  const sourceProject=projects.find(v=>p==='/api/project-collections/'+v.id+'/question-sources');
+  if(sourceProject)data={project:sourceProject,items:[],next_offset:null};
   return route.fulfill({json:data});
  });
  await page.addInitScript(()=>localStorage.setItem('lumen-language','de'));
@@ -28,7 +30,7 @@ async page=>{
  const article=page.locator('article[aria-label="Projektinhalt"]');
  await page.getByRole('button',{name:'Review B',exact:true}).click();await article.getByRole('heading',{name:'Review B',exact:true}).waitFor();
  await page.getByRole('button',{name:'Alle Projekte',exact:true}).click();await page.getByRole('button',{name:'Review A',exact:true}).click();await article.getByRole('heading',{name:'Review A',exact:true}).waitFor();
- await article.getByRole('button',{name:'In den Papierkorb',exact:true}).click();
+ await article.locator('.lpn-project-menu > summary').click();await article.getByRole('button',{name:'In den Papierkorb',exact:true}).click();
  const request=page.waitForRequest(req=>req.method()==='PUT'&&new URL(req.url()).pathname.endsWith(ids[0]));
  await page.getByRole('dialog',{name:'Lumen Projekte · Papierkorb',exact:true}).getByRole('button',{name:'In den Papierkorb',exact:true}).click();await request;
  await page.goBack();await page.goBack();

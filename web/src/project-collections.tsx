@@ -5,34 +5,29 @@ import { tr, locale } from "./i18n";
 import { PageTitle } from "./ui";
 import "./projects.css";
 import "./project-collections.css";
-import { ProjectJournal, assignable, resultKinds, type JournalView } from "./project-journal";
+import { ProjectJournal, projectResourceKinds, type QuestionOptions, type JournalView } from "./project-journal";
 import { ProjectMembers } from "./project-members";
 import { ProjectTrash } from "./project-trash";
-import {ProjectConversation} from "./project-conversation";
-import {ProjectAnalysis} from "./project-analysis";
 import {isDesktopPresentation} from "./app-routes";
 
 export type Project = { id: string; title: string; notes: string; archived: boolean; revision: number; role: string; updated?: string };
 export type ResourceKind = "file" | "note" | "conversation" | "task" | "project_task" | "folder" | "url";
-type Resource = { id: string; title: string; url?: string; kind?: string; task_kind?: string; archived?: boolean; state?: string; done?: boolean; revision?: number };
+type Resource = { id: string; title: string; url?: string; kind?: string; task_kind?: string; format?:string; archived?: boolean; state?: string; done?: boolean; revision?: number };
 export type ProjectReference = { created?: string; kind: ResourceKind; resource_id: string; available: boolean; resource: Resource | null };
 type Detail = { project: Project; links: ProjectReference[]; next_offset: number | null };
 type Page<T> = { items: T[]; next_offset: number | null };
 const names: Record<ResourceKind, string> = { file: "Datei", note: "Notiz", conversation: "Gespräch", task: "Auftrag", project_task: "Geplante Aufgabe", folder:"Drive-Ordner", url:"Weblink" };
 
-export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, openResource, openQuestion, beforeQuestion=()=>true }: {
-  openQuestion: (task:Task)=>void;
-  beforeQuestion?:()=>boolean;
+export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, openResource }: {
   initialId?: string; initialTask?:string; onSelect: (id: string) => void; onDirty: (dirty: boolean) => void;
   openResource: (kind: ResourceKind|"inbox"|"calendar"|"inbox_task", id: string) => Promise<void>;
 }) {
   const embedded=isDesktopPresentation();
-  const [analysisPurpose,setAnalysisPurpose]=useState<"analysis"|"research"|null>(null),[analysisDirty,setAnalysisDirty]=useState(false);
   const [chat,setChat]=useState<Task|null>(null),[chatDirty,setChatDirty]=useState(false);
   const updateChat=useCallback((next:Task)=>setChat(current=>current?.id===next.id&&current.revision>next.revision?current:next),[]);
   const questionRequest = useRef<{project:string;question:string;id:string}|null>(null);
   const [trash, setTrash] = useState<Project | null>(null);
-  const [question,setQuestion] = useState("");
+  const [question,setQuestion] = useState(""),[outputFocus,setOutputFocus]=useState("");
   const [view,setView] = useState<JournalView>(initialTask?"tasks":"journal");
   const [taskFocus,setTaskFocus]=useState(initialTask),[tasksDirty,setTasksDirty]=useState(false);
   const [members,setMembers] = useState(false),[membersDirty,setMembersDirty] = useState(false);
@@ -45,17 +40,17 @@ export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, 
   const [webLink,setWebLink] = useState({id:crypto.randomUUID(),title:"",url:""});
   const [folder,setFolder] = useState<Resource|null>(null),[folderFiles,setFolderFiles] = useState<{id:string;title:string;revision:number;reason:string}[]>([]),[folderNext,setFolderNext] = useState<number|null>(null);
   const folderDialog=useRef<HTMLDialogElement>(null),folderRequest=useRef<AbortController|null>(null);
-  const [pickView,setPickView] = useState<JournalView>("journal");
   const [resources, setResources] = useState<Resource[]>([]), [resourceNext, setResourceNext] = useState<number | null>(null);
   const editor = useRef<HTMLDialogElement>(null), picker = useRef<HTMLDialogElement>(null);
   const listRequest = useRef<AbortController | null>(null), detailRequest = useRef<AbortController | null>(null), resourceRequest = useRef<AbortController | null>(null);
   const [loading, setLoading] = useState(true), [searching, setSearching] = useState(false);
   const writable = !!data && data.project.role !== "reader";
   const editable = writable && !data?.project.archived;
+  const unavailable=useCallback((message:string)=>{setData(null);setChat(null);setMembers(false);setPicking(false);setTrash(null);setProjects(rows=>rows.filter(row=>row.id!==selected));setError(message);},[selected]);
 
   useEffect(() => { setSelected(initialId || ""); }, [initialId]);
-  useEffect(() => { onDirty(Boolean(draft || tasksDirty || chatDirty || question.trim() || membersDirty || analysisDirty || picking&&kind==="url"&&(webLink.title||webLink.url))); return () => onDirty(false); }, [draft, tasksDirty, chatDirty, question, membersDirty,analysisDirty, picking, kind, webLink, onDirty]);
-  useEffect(() => { setQuestion(""); setChat(null); setView(initialTask?"tasks":"journal"); setTaskFocus(initialTask); setTrash(null); setFolder(null); setPicking(false); setWebLink({id:crypto.randomUUID(),title:"",url:""}); }, [selected,initialTask]);
+  useEffect(() => { onDirty(Boolean(draft || tasksDirty || chatDirty || question.trim() || outputFocus.trim() || membersDirty || picking&&kind==="url"&&(webLink.title||webLink.url))); return () => onDirty(false); }, [draft, tasksDirty, chatDirty, question, outputFocus, membersDirty, picking, kind, webLink, onDirty]);
+  useEffect(() => { setQuestion(""); setOutputFocus(""); setChat(null); setView(initialTask?"tasks":"journal"); setTaskFocus(initialTask); setTrash(null); setFolder(null); setPicking(false); setWebLink({id:crypto.randomUUID(),title:"",url:""}); }, [selected,initialTask]);
   useEffect(()=>{
     if(!folder){folderDialog.current?.close();return;}
     folderDialog.current?.showModal();setFolderFiles([]);setFolderNext(null);
@@ -73,21 +68,21 @@ export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, 
     return () => { clearTimeout(timer); controller.abort(); };
   }, [query, refresh]);
   useEffect(() => {
-    setData(null); if (!selected) return;
+    setData(current=>current?.project.id===selected?current:null); if (!selected) return;
     const controller = new AbortController(); detailRequest.current = controller;
     void api<Detail>("/project-collections/" + selected, undefined, undefined, controller.signal).then(result => {
       if (!controller.signal.aborted) setData(result);
-    }).catch(e => { if (!controller.signal.aborted) setError(e.message); });
+    }).catch(e => { if (!controller.signal.aborted) {if([401,403,404].includes(e.status))unavailable(e.message);else setError(e.message);} });
     return () => controller.abort();
-  }, [selected, refresh]);
+  }, [selected, refresh, unavailable]);
   useEffect(() => {
     if (!picking) return;
     const controller = new AbortController(); resourceRequest.current = controller; setSearching(true); setResources([]); setResourceNext(null);
-    const timer = setTimeout(() => { void api<Page<Resource>>(`/project-collections/resources/search?kind=${kind}&category=${pickView === "results" ? "results" : "all"}&query=${encodeURIComponent(term)}`, undefined, undefined, controller.signal).then(result => {
+    const timer = setTimeout(() => { void api<Page<Resource>>(`/project-collections/resources/search?kind=${kind}&category=all&query=${encodeURIComponent(term)}`, undefined, undefined, controller.signal).then(result => {
       if (!controller.signal.aborted) { setResources(result.items); setResourceNext(result.next_offset); }
     }).catch(e => { if (!controller.signal.aborted) setError(e.message); }).finally(() => { if (!controller.signal.aborted) setSearching(false); }); }, 150);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [picking, kind, term, pickView]);
+  }, [picking, kind, term]);
 
   async function action(fn: () => Promise<void>) {
     if (busy) return; setBusy(true); setError("");
@@ -110,7 +105,7 @@ export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, 
   async function moreResources() {
     const request = resourceRequest.current;
     if (!request || request.signal.aborted || resourceNext === null) return;
-    const result = await api<Page<Resource>>(`/project-collections/resources/search?kind=${kind}&category=${pickView === "results" ? "results" : "all"}&query=${encodeURIComponent(term)}&offset=${resourceNext}`, undefined, undefined, request.signal);
+    const result = await api<Page<Resource>>(`/project-collections/resources/search?kind=${kind}&category=all&query=${encodeURIComponent(term)}&offset=${resourceNext}`, undefined, undefined, request.signal);
     if (!request.signal.aborted) { setResources(old => [...old, ...result.items]); setResourceNext(result.next_offset); }
   }
   function refreshTasks() {
@@ -120,18 +115,21 @@ export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, 
       if(request===detailRequest.current&&!request?.signal.aborted)setData(fresh);
     }).catch(e=>{if(request===detailRequest.current&&!request?.signal.aborted)setError(e.message);});
   }
-  async function sendQuestion(override?:string) {
-    if(!data||busy||!(override??question).trim()||!beforeQuestion())return;
+  async function sendQuestion(override?:string,options?:QuestionOptions) {
+    if(!data||busy||!(override??question).trim())return;
     const request=detailRequest.current, project=data.project, text=(override??question).trim();
+    const signature=JSON.stringify({text,options});
     let submission=questionRequest.current;
-    if(!submission||submission.project!==project.id||submission.question!==text) {
-      submission={project:project.id,question:text,id:crypto.randomUUID()};questionRequest.current=submission;
+    if(!submission||submission.project!==project.id||submission.question!==signature) {
+      submission={project:project.id,question:signature,id:crypto.randomUUID()};questionRequest.current=submission;
     }
     setBusy(true);setError("");
     try {
-      const result=await api<{task:Task}>(`/project-collections/${project.id}/questions`,{request_id:submission.id,revision:project.revision,question:text,project_chat:true,sources:[]});
+      const result=await api<{task:Task;linked:boolean}>(`/project-collections/${project.id}/questions`,{request_id:submission.id,revision:project.revision,question:text,project_chat:true,sources:[],...options});
       if(request!==detailRequest.current||request?.signal.aborted)return;
-      setQuestion("");questionRequest.current=null;if(embedded)setChat(result.task);else openQuestion(result.task);
+      if(result.task.project_context)setData(current=>current?.project.id===project.id?{...current,project:{...current.project,revision:result.task.project_context!.revision}}:current);
+      refreshTasks();
+      setQuestion("");if(options?.format)setOutputFocus("");questionRequest.current=null;setChat(result.task);setView("journal");
     }catch(error){if(request===detailRequest.current&&!request?.signal.aborted)setError((error as Error).message);}
     finally{setBusy(false);}
   }
@@ -158,17 +156,18 @@ export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, 
   }
   async function changeLink(ref: Pick<ProjectReference, "kind" | "resource_id">, remove = false) {
     if (!data) return;
-    if (!remove && (!picking || !editable || !assignable[pickView].includes(ref.kind) ||
-      !resources.some(r => r.id === ref.resource_id && r.kind === ref.kind && (pickView !== "results" || resultKinds.includes(r.task_kind || ""))))) return;
+    if (!remove && (!picking || !editable || !projectResourceKinds.includes(ref.kind) ||
+      !resources.some(r => r.id === ref.resource_id && r.kind === ref.kind))) return;
     await api(`/project-collections/${data.project.id}/links`, { revision: data.project.revision, kind: ref.kind, resource_id: ref.resource_id }, remove ? "DELETE" : "POST");
     setPicking(false); setRefresh(x => x + 1);
   }
   function openReference(ref: ProjectReference) {
-    if(tasksDirty&&!confirm(tr("Ungespeicherte Änderungen verwerfen?")))return;
+    if((tasksDirty||chatDirty)&&!confirm(tr("Ungespeicherte Änderungen verwerfen?")))return;
     if(ref.kind==="project_task"&&ref.resource?.kind==="manual"){setTaskFocus(ref.resource_id);setView("tasks");return;}
-    if (!ref.available || !ref.resource || embedded&&!["project_task","conversation"].includes(ref.kind)) return;
-    if(ref.kind==="conversation"&&(embedded||["analysis","research"].includes(ref.resource.kind||""))) { void action(async()=>setChat(await api<Task>("/conversations/"+ref.resource_id))); }
+    if (!ref.available || !ref.resource || embedded&&!["project_task","conversation","folder"].includes(ref.kind)) return;
+    if(ref.kind==="conversation") { void action(async()=>{setChat(await api<Task>("/conversations/"+ref.resource_id));setView("journal");}); }
     else if (ref.kind === "folder") setFolder(ref.resource);
+    else if(ref.kind === "url" && /^https?:\/\//.test(ref.resource.url||""))window.open(ref.resource.url,"_blank","noopener,noreferrer");
     else if (ref.kind !== "url") {
       const id = ref.kind === "file" ? ref.resource.id : ref.resource_id;
       void action(() => openResource(ref.kind, id));
@@ -190,7 +189,7 @@ export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, 
   function closeEditor() { if (!busy && confirm(tr("Ungespeicherte Änderungen verwerfen?"))) setDraft(null); }
 
   function selectProject(id: string) {
-    if ((question.trim()||chatDirty||tasksDirty) && !confirm(tr("Ungespeicherte Änderungen verwerfen?"))) return;
+    if ((question.trim()||outputFocus.trim()||chatDirty||tasksDirty) && !confirm(tr("Ungespeicherte Änderungen verwerfen?"))) return;
     setSelected(id); onSelect(id); setError("");
   }
   const visible = projects.filter(p => p.archived === archived);
@@ -223,19 +222,20 @@ export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, 
       {next !== null && <button disabled={busy || loading} onClick={() => void action(moreProjects)}>{tr("Weitere Projekte")}</button>}
       {!!visible.length && <section className="lpc-recent" aria-label={tr("Zuletzt bearbeitet")}>
         <header><h2>{tr("Zuletzt bearbeitet")}</h2><span>{tr("Deine Projekte im Blick")}</span></header>
-        {visible.slice(0,3).map(p => <button key={p.id} onClick={() => selectProject(p.id)}><FolderOpen size={18}/><span><strong>{p.title}</strong><small>{tr("Projektjournal öffnen")}</small></span><time dateTime={p.updated}>{updated(p.updated)}</time><ArrowRight size={16}/></button>)}
+        {visible.slice(0,3).map(p => <button key={p.id} onClick={() => selectProject(p.id)}><FolderOpen size={18}/><span><strong>{p.title}</strong><small>{tr("Projekt öffnen")}</small></span><time dateTime={p.updated}>{updated(p.updated)}</time><ArrowRight size={16}/></button>)}
       </section>}
     </section> : <div className="lpc-detail">
       <button className="lpc-back" onClick={() => selectProject("")}><ArrowLeft size={17}/>{tr("Alle Projekte")}</button>
       <article aria-label={tr("Projektinhalt")}>
         {!data ? <p className="muted">{tr(error ? "Projekt konnte nicht geladen werden." : "Projekt wird geladen …")}</p> : <>
-          {chat?<ProjectConversation task={chat} changed={updateChat} dirty={setChatDirty} close={()=>{setChat(null);setRefresh(value=>value+1);}}/>:<ProjectJournal key={data.project.id} project={data.project} links={data.links} hasMore={data.next_offset !== null}
-            busy={busy||tasksDirty} editable={editable} question={question} setQuestion={setQuestion} view={view} setView={next=>{if(tasksDirty&&!confirm(tr("Ungespeicherte Änderungen verwerfen?")))return;setView(next);}}
-            createdTask={id=>{setTasksDirty(false);setTaskFocus(id);setView("tasks");refreshTasks();}} startAnalysis={setAnalysisPurpose} members={()=>setMembers(true)} initialTask={taskFocus} onTasksDirty={setTasksDirty} tasksChanged={refreshTasks}
-            ask={text => void sendQuestion(text)}
+          {<ProjectJournal key={data.project.id} project={data.project} unavailable={unavailable} links={data.links} hasMore={data.next_offset !== null}
+            busy={busy||tasksDirty} editable={editable} question={question} setQuestion={setQuestion} focus={outputFocus} setFocus={setOutputFocus} view={view} setView={next=>{if((tasksDirty||chatDirty)&&!confirm(tr("Ungespeicherte Änderungen verwerfen?")))return;setView(next);}}
+            createdTask={id=>{setTasksDirty(false);setTaskFocus(id);setView("tasks");refreshTasks();}} members={()=>setMembers(true)} initialTask={taskFocus} onTasksDirty={setTasksDirty} tasksChanged={refreshTasks}
+            ask={(text,options) => void sendQuestion(text,options)}
+            chat={chat} changedChat={updateChat} chatDirty={setChatDirty} closeChat={()=>{setChat(null);setRefresh(value=>value+1);}}
             edit={() => { setCreating(false); setDraft({...data.project}); }}
             archive={() => { setError(""); setTrash({...data.project}); }}
-            pick={nextKind => { resourceRequest.current?.abort(); setResources([]); setResourceNext(null); setPickView(view); setKind(nextKind && assignable[view].includes(nextKind) ? nextKind : assignable[view][0]); setTerm(""); setSearching(true); setPicking(true); }}
+            pick={nextKind => { resourceRequest.current?.abort(); setResources([]); setResourceNext(null); setKind(nextKind ?? "file"); setTerm(""); setSearching(true); setPicking(true); }}
             openExternal={(kind,id)=>{if(!tasksDirty||confirm(tr("Ungespeicherte Änderungen verwerfen?")))void action(()=>openResource(kind,id));}}
             open={openReference}
             unlink={ref => void action(() => changeLink(ref,true))} more={() => void action(moreLinks)}/>}
@@ -244,7 +244,6 @@ export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, 
       </article>
     </div>}
     {members && <ProjectMembers projectId={selected} close={()=>setMembers(false)} changed={()=>setRefresh(x=>x+1)} onDirty={setMembersDirty}/>}
-    {analysisPurpose&&data&&<ProjectAnalysis project={data.project} purpose={analysisPurpose} dirty={setAnalysisDirty} close={()=>setAnalysisPurpose(null)} started={task=>{setAnalysisPurpose(null);setAnalysisDirty(false);setChat(task);setView("results");}}/>}
     <dialog ref={editor} className="lp-editor" aria-label={tr(creating ? "Neues Projekt" : "Projekt bearbeiten")} onCancel={e => { e.preventDefault(); closeEditor(); }}>
       {draft && <form onSubmit={e => { e.preventDefault(); void action(save); }}><header><h2>{tr(creating ? "Neues Projekt" : "Projekt bearbeiten")}</h2></header>
         <label>{tr("Name")}<input autoFocus required maxLength={160} value={draft.title} disabled={busy} onChange={e => setDraft({ ...draft, title:e.target.value })}/></label>
@@ -261,7 +260,7 @@ export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, 
       cancel={() => setTrash(null)} submit={() => void action(archiveProject)}/>
     <dialog ref={picker} className="lp-editor" aria-label={tr("Inhalt zuordnen")} onCancel={e => { if (busy) e.preventDefault(); else setPicking(false); }}>
       <div className="lp-detail-body"><header className="lpc-heading"><h2>{tr("Inhalt zuordnen")}</h2><button disabled={busy} aria-label={tr("Schließen")} onClick={() => setPicking(false)}><X size={18}/></button></header>
-        <label>{tr("Art")}<select value={kind} disabled={busy} onChange={e => { resourceRequest.current?.abort(); setResources([]); setResourceNext(null); setSearching(true); setKind(e.target.value as ResourceKind); }}>{assignable[pickView].map(key => <option key={key} value={key}>{tr(names[key])}</option>)}</select></label>
+        <label>{tr("Art")}<select value={kind} disabled={busy} onChange={e => { resourceRequest.current?.abort(); setResources([]); setResourceNext(null); setSearching(true); setKind(e.target.value as ResourceKind); }}>{projectResourceKinds.map(key => <option key={key} value={key}>{tr(names[key])}</option>)}</select></label>
         {kind==="url"&&<form onSubmit={event=>{event.preventDefault();void action(addWebLink);}}>
           <label>{tr("Titel")}<input required maxLength={200} value={webLink.title} onChange={event=>setWebLink(old=>({...old,title:event.target.value}))}/></label>
           <label>URL<input type="url" required maxLength={4096} value={webLink.url} onChange={event=>setWebLink(old=>({...old,url:event.target.value}))}/></label>
@@ -270,7 +269,7 @@ export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, 
         </form>}
         <input type="search" aria-label={tr("Inhalte suchen")} placeholder={tr("Inhalte suchen …")} value={term} onChange={e => setTerm(e.target.value)}/>
         {error && <p role="alert" className="error">{error}</p>}
-        {resources.filter(r => r.kind === kind && (pickView !== "results" || resultKinds.includes(r.task_kind || ""))).map(resource => <button className="lp-resource" key={resource.id} disabled={busy || data?.links.some(ref => ref.kind === kind && (ref.kind === "file" ? ref.resource?.id : ref.resource_id) === resource.id)} onClick={() => void action(() => changeLink({kind, resource_id:resource.id}))}><Plus size={16}/><span>{resource.title}</span></button>)}
+        {resources.filter(r => r.kind === kind).map(resource => <button className="lp-resource" key={resource.id} disabled={busy || data?.links.some(ref => ref.kind === kind && (ref.kind === "file" ? ref.resource?.id : ref.resource_id) === resource.id)} onClick={() => void action(() => changeLink({kind, resource_id:resource.id}))}><Plus size={16}/><span>{resource.title}</span></button>)}
         {searching && <p className="muted" role="status">{tr("Inhalte werden gesucht …")}</p>}
         {!searching && !resources.length && <p className="muted">{tr("Keine passenden Inhalte gefunden.")}</p>}
         {resourceNext !== null && <button disabled={busy || searching} onClick={() => void action(moreResources)}>{tr("Weitere Inhalte")}</button>}

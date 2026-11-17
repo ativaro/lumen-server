@@ -1,75 +1,116 @@
-import {useEffect} from "react";
-import { ArrowUp, FileText, Link, MessageSquare, X } from "lucide-react";
-import {states} from "./api";
-import { tr, locale } from "./i18n";
-import type { Project, ProjectReference, ResourceKind } from "./project-collections";
-import {isDesktopPresentation} from "./app-routes";
+import {useEffect,useRef,useState} from 'react';
+import {ArrowUp,BookOpen,Check,ChevronDown,FileText,Link,MessageSquare,Plus,Search,Sparkles,X} from 'lucide-react';
+import {api,states,type Task} from './api';
+import {tr} from './i18n';
+import type {Project,ProjectReference,ResourceKind} from './project-collections';
 import {ProjectTasks} from './project-tasks';
 import {ProjectAttention} from './project-watch';
+import {ProjectConversation} from './project-conversation';
+import {isDesktopPresentation} from './app-routes';
+import './project-notebook.css';
 
-export type JournalView = "journal" | "material" | "conversations" | "results" | "tasks" | "watch";
-const labels: Record<ResourceKind,string> = {file:"Datei",note:"Notiz",conversation:"Gespräch",task:"Auftrag",project_task:"Geplante Aufgabe",folder:"Drive-Ordner",url:"Weblink"};
-const tabs: [JournalView,string][] = [["journal","Projektjournal"],["material","Quellen"],["conversations","Gespräche"],["results","Analysen & Recherchen"],["tasks","Aufgaben"],["watch","Mitdenken"]];
-export const resultKinds = ["analysis","research","summary","photo_analyze"];
-export const assignable: Record<JournalView, ResourceKind[]> = {
-  journal: ["file","note","conversation","task","project_task","folder","url"], material: ["file","note","folder","url"],
-  conversations: ["conversation"], results: ["project_task","task"], tasks: [], watch: [],
+export type JournalView='journal'|'results'|'tasks'|'watch';
+export const resultKinds=['analysis','research','summary','photo_analyze'];
+export const projectResourceKinds:ResourceKind[]=['file','note','conversation','folder','url'];
+export type ProjectSource={id:string;kind:'file'|'note'|'conversation';revision:number;title:string|null;eligible:boolean;reason:string};
+export type QuestionOptions={sources:Pick<ProjectSource,'id'|'kind'|'revision'>[];selected_sources:boolean;format?:string;length?:'short'|'standard'|'detailed';purpose?:'analysis'|'research'};
+const formats=[
+ ['summary','Zusammenfassung','Das Wesentliche mit Belegen'],['comparison','Vergleich','Gemeinsamkeiten und Unterschiede'],['research','Recherche','Öffentliche Quellen prüfen'],
+ ['audio','Audio-Entwurf','Sprechfertiges Manuskript'],['mindmap','Mindmap','Themen und Zusammenhänge'],['report','Bericht','Erkenntnisse und nächste Schritte'],
+ ['table','Tabelle','Fakten übersichtlich ordnen'],['flashcards','Lernkarten','Fragen und Antworten'],['quiz','Quiz','Wissen selbst überprüfen'],
+ ['slides','Präsentationsentwurf','Folien und Sprechernotizen'],['infographic','Infografik-Entwurf','Inhalte und Bildaufbau'],['video','Video-Entwurf','Szenen und Sprechertext'],
+] as const;
+const sourceKey=(s:Pick<ProjectSource,'kind'|'id'|'revision'>)=>s.kind+':'+s.id+'@'+s.revision;
+const labels:Record<ResourceKind,string>={file:'Datei',note:'Notiz',conversation:'Gespräch',task:'Auftrag',project_task:'Aufgabe',folder:'Drive-Ordner',url:'Weblink'};
+
+type Props={
+ unavailable:(message:string)=>void;project:Project;links:ProjectReference[];hasMore:boolean;busy:boolean;editable:boolean;
+ focus:string;setFocus:(value:string)=>void;question:string;setQuestion:(value:string)=>void;ask:(text?:string,options?:QuestionOptions)=>void;edit:()=>void;archive:()=>void;
+ view:JournalView;setView:(value:JournalView)=>void;pick:(kind?:ResourceKind)=>void;
+ open:(ref:ProjectReference)=>void;unlink:(ref:ProjectReference)=>void;more:()=>void;
+ createdTask:(id:string)=>void;initialTask?:string;onTasksDirty:(value:boolean)=>void;tasksChanged:()=>void;
+ openExternal?:(kind:'inbox'|'calendar'|'inbox_task',id:string)=>void;members:()=>void;
+ chat:Task|null;changedChat:(task:Task)=>void;closeChat:()=>void;chatDirty:(value:boolean)=>void;
 };
-const analysis = (r:ProjectReference) => r.available && ["task","project_task","conversation"].includes(r.kind) && resultKinds.includes(r.resource?.kind || "");
-const stamp = (value?:string) => value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString(locale(),{dateStyle:"medium",timeStyle:"short"}) : "";
-
-export function ProjectJournal({project,links,hasMore,busy,editable,question,setQuestion,view,setView,ask,edit,archive,pick,open,unlink,more,initialTask,onTasksDirty,tasksChanged,members,startAnalysis,openExternal,createdTask}: {
-  project:Project;links:ProjectReference[];hasMore:boolean;busy:boolean;editable:boolean;
-  question:string;setQuestion:(value:string)=>void;ask:(text?:string)=>void;edit:()=>void;archive:()=>void;
-  view:JournalView;setView:(value:JournalView)=>void;
-  pick:(kind?:ResourceKind)=>void;open:(ref:ProjectReference)=>void;unlink:(ref:ProjectReference)=>void;more:()=>void;
-  createdTask:(id:string)=>void;initialTask?:string;onTasksDirty:(value:boolean)=>void;tasksChanged:()=>void;
-  openExternal?:(kind:"inbox"|"calendar"|"inbox_task",id:string)=>void;
-  members:()=>void;startAnalysis:(purpose:"analysis"|"research")=>void;
-}) {
-  const embedded=isDesktopPresentation();
-  useEffect(()=>{const params=new URLSearchParams(location.search);if(params.has("watch_proposal")||params.has('watch'))setView("watch")},[project.id]);
-  const available=links.filter(r=>r.available);
-  const tasks=available.filter(r=>r.kind==='project_task'&&r.resource?.kind==='manual');
-  const pending=tasks.filter(r=>!r.resource?.done&&!r.resource?.archived);
-  const shown=links.filter(r=>view==="journal" || view==="material"&&(["file","note","folder","url"].includes(r.kind)||analysis(r)&&r.resource?.state==="completed") || view==="conversations"&&r.kind==="conversation" || view==="results"&&analysis(r) || view==="tasks"&&["task","project_task"].includes(r.kind));
-  function entry(ref:ProjectReference,timeline=false) {
-    const type=ref.resource?.kind==="manual"?"Aufgabe":ref.resource?.kind==="research"?"Recherche":analysis(ref)?"Analyse":labels[ref.kind];
-    return <div className={timeline?"lpj-entry":"lpc-reference"} key={ref.kind+ref.resource_id}>
-      {timeline&&<time dateTime={ref.created}>{stamp(ref.created)}</time>}
-      <div className={timeline?"lpj-entry-body":"lpj-resource-body"}>
-        {timeline&&<small className="lpj-eyebrow">{tr(type)} · {tr("Zugeordnet")}</small>}
-        {ref.kind==="url"&&ref.available&&/^https?:\/\//.test(ref.resource?.url||"")?<a className="lp-resource" href={ref.resource!.url} target="_blank" rel="noopener noreferrer"><span><strong>{ref.resource!.title}</strong><small>{tr("Weblink · Inhalt nicht automatisch gelesen")}</small></span></a>:<button className="lp-resource" disabled={!ref.available||busy||embedded&&!["project_task","conversation"].includes(ref.kind)} title={embedded&&!["project_task","conversation"].includes(ref.kind)?tr("Das Öffnen dieses Inhalts ist in diesem Desktopfenster noch nicht verfügbar."):undefined} onClick={()=>open(ref)}><span><strong>{ref.resource?.title||tr("Inhalt nicht mehr verfügbar")}</strong><small>{ref.available ? [tr(type), ref.resource?.done?tr("Erledigt"):ref.resource?.state?tr(states[ref.resource.state]||ref.resource.state):""].filter(Boolean).join(" · "):tr("Quelle fehlt oder Zugriff wurde entzogen")}</small></span></button>}
-        {editable&&<button className="lpj-unlink" disabled={busy} aria-label={tr("Zuordnung entfernen")} title={tr("Nur diese Zuordnung entfernen; Original behalten")} onClick={()=>unlink(ref)}><X size={14}/></button>}
-      </div>
-    </div>;
-  }
-  return <>
-    <header className="lpc-heading"><div><small className="lpj-eyebrow">{tr("LUMEN PROJEKTE")}</small><h1>{project.title}</h1></div>{project.role!=="reader"&&<div className="lpj-project-actions">{project.role==='manager'&&<button disabled={busy} onClick={members}>{tr('Projektmitglieder')}</button>}<button disabled={busy||project.archived} onClick={edit}>{tr("Bearbeiten")}</button><button disabled={busy||!!question.trim()} onClick={archive}>{tr(project.archived?"Wiederherstellen":"In den Papierkorb")}</button></div>}</header>
-    {project.archived&&<p className="muted">{tr("Im Papierkorb – Originalinhalte bleiben erhalten.")}</p>}
-    <nav className="lpj-tabs" aria-label={tr("Projektansichten")}>{tabs.map(([key,title])=><button key={key} aria-current={view===key?"page":undefined} onClick={()=>setView(key)}>{tr(title)}</button>)}</nav>
-    {view==='watch'?<ProjectAttention plan={text=>ask(text)} projectId={project.id} disabled={!editable} onDirty={onTasksDirty}
-      createdTask={createdTask} openExternal={openExternal} openFile={id=>open({kind:'file',resource_id:id,available:true,resource:{id,title:''}})}
-      openNote={id=>open({kind:'note',resource_id:id,available:true,resource:{id,title:''}})}
-      openProjectTask={id=>open({kind:'project_task',resource_id:id,available:true,resource:{id,title:'',kind:'manual'}})}/>:view==='tasks'?<ProjectTasks project={project} initialTask={initialTask} onDirty={onTasksDirty} changed={tasksChanged}/>:<div className="lpj-layout">
-      <section className="lpj-main" aria-label={tr("Projektverlauf")}>
-        {view==="journal"&&<div className="lpj-overview"><small className="lpj-eyebrow">{tr("PROJEKTSTAND")}{project.updated?" · "+stamp(project.updated):""}</small>
-          <h3>{tr(project.notes?"Was wir festgehalten haben":"Ein Ort für alles, was dazugehört.")}</h3>
-          <p className="lp-notes">{project.notes||tr("Füge Quellen, Gespräche und Aufgaben hinzu. Hier bleiben ihre Zusammenhänge sichtbar.")}</p>
-          <div className="lpj-counts"><span>{links.length}{hasMore?"+":""} {tr("zugeordnete Inhalte")}</span><span>{tasks.length} {tr("geladene Aufgaben")}</span><span>{available.filter(analysis).length} {tr("Analysen & Recherchen")}</span></div>
-        </div>}
-        <div className="lpj-section-heading"><h3>{tr(view==="journal"?"Zugeordnete Inhalte":tabs.find(([key])=>key===view)![1])}</h3>{editable&&<button disabled={busy} onClick={()=>pick(view==="material"?"file":view==="conversations"?"conversation":view==="results"?"project_task":undefined)}><Link size={15}/>{tr("Inhalt zuordnen")}</button>}</div>
-        {view==="results"&&<><p className="muted">{tr("Recherchiere ein Thema oder vergleiche Projektquellen. Ergebnisse bleiben hier und werden als Projektquelle nutzbar.")}</p>{editable&&<div className="lpj-result-actions"><button className="primary" disabled={busy} onClick={()=>startAnalysis('research')}>{tr('Recherche starten')}</button><button disabled={busy} onClick={()=>startAnalysis('analysis')}>{tr('Quellen analysieren oder vergleichen')}</button></div>}</>}
-        {shown.slice().sort((a,b)=>(b.created||"").localeCompare(a.created||"")).map(ref=>entry(ref,view==="journal"))}
-        {!shown.length&&<p className="muted">{tr("Noch nichts zugeordnet.")}</p>}
-        {hasMore&&<button disabled={busy} onClick={more}>{tr("Weitere Inhalte")}</button>}
-      </section>
-      <aside className="lpj-aside" aria-label={tr("Weiterdenken mit Lumen")}>
-        <h3>{tr("Weiterdenken mit Lumen")}</h3><p>{tr(editable?"Stelle Fragen zu diesem Projekt. Lumen nutzt seine freigegebenen Quellen; das Gespräch bleibt dem Projekt zugeordnet.":"Stelle Fragen zu diesem Projekt. Lumen nutzt seine freigegebenen Quellen. Ohne Bearbeitungsrecht bleibt das Gespräch privat und wird hier nicht zugeordnet.")}</p>
-        <form className="lpj-composer" onSubmit={e=>{e.preventDefault();ask();}}><label className="sr-only" htmlFor="project-question">{tr("Frage zum Projekt")}</label><textarea id="project-question" value={question} maxLength={12000} rows={4} disabled={busy} onChange={e=>setQuestion(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();if(!busy&&question.trim())ask();}}} placeholder={tr("Was möchtest du über dein Projekt wissen?")}/><button disabled={busy||!question.trim()} type="submit"><ArrowUp size={15}/>{tr(busy?"Frage wird gesendet …":"Frage senden")}</button></form>
-        {embedded&&<p className="muted">{tr("Verknüpfte Inhalte bleiben erhalten. Das Öffnen anderer Lumen-Apps ist in diesem Desktopfenster noch nicht verfügbar.")}</p>}<div className="lpj-integrations"><h3>{tr("Aus Lumen hinzufügen")}</h3><p>{tr("Originale und ihre Freigaben bleiben erhalten.")}</p>{editable&&<>{assignable[view].includes("file")&&<button disabled={busy} onClick={()=>pick("file")}><FileText size={16}/>{tr("Lumen Drive · Dateien")}</button>}{assignable[view].includes("note")&&<button disabled={busy} onClick={()=>pick("note")}><FileText size={16}/>{tr("Lumen Notes · Notizen")}</button>}{assignable[view].includes("conversation")&&<button disabled={busy} onClick={()=>pick("conversation")}><MessageSquare size={16}/>{tr("Lumen · Gespräche")}</button>}</>}</div>
-        <div className="lpj-next"><h3>{tr("Offene Aufgaben")}</h3>{pending.slice(0,5).map(ref=><button className="lp-resource" disabled={busy} key={ref.kind+ref.resource_id} onClick={()=>open(ref)}>{ref.resource?.title}</button>)}{!pending.length&&<p>{tr(hasMore?"Weitere Inhalte laden, um zusätzliche Aufgaben zu sehen.":"Noch keine offenen Aufgaben.")}</p>}<button onClick={()=>setView("tasks")}>{tr("Alle Aufgaben ansehen")}</button></div>
-      </aside>
-    </div>}
-  </>;
+export function ProjectJournal(p:Props){
+ const {project,links,busy,editable,question,setQuestion,focus,setFocus,view,setView,chat}=p;
+ const [sources,setSources]=useState<ProjectSource[]>([]),[next,setNext]=useState<number|null>(null),[revision,setRevision]=useState(project.revision);
+ const [selection,setSelection]=useState<string[]|null>(null),[loading,setLoading]=useState(true),[error,setError]=useState(''),[retry,setRetry]=useState(0),[search,setSearch]=useState('');
+ const [format,setFormat]=useState('summary'),[length,setLength]=useState<'short'|'standard'|'detailed'>('standard'),[extra,setExtra]=useState(false);
+ const [preview,setPreview]=useState<ProjectSource|null>(null),[content,setContent]=useState<{text:string;truncated?:boolean;content_status?:string}|null>(null),[previewError,setPreviewError]=useState('');
+ const [sourceOpen,setSourceOpen]=useState(()=>matchMedia('(min-width:651px)').matches);
+ const dialog=useRef<HTMLDialogElement>(null),sourceRequest=useRef<AbortController|null>(null);
+ useEffect(()=>{const wide=matchMedia('(min-width:651px)');const resize=()=>setSourceOpen(wide.matches);wide.addEventListener('change',resize);return()=>wide.removeEventListener('change',resize);},[]);
+ useEffect(()=>{const params=new URLSearchParams(location.search);if(params.has('watch_proposal')||params.has('watch'))setView('watch');},[project.id]);
+ useEffect(()=>{
+  const c=new AbortController();sourceRequest.current=c;setLoading(true);setError('');
+  void api<{project:Project;items:ProjectSource[];next_offset:number|null}>(`/project-collections/${project.id}/question-sources`,undefined,undefined,c.signal).then(r=>{
+   if(c.signal.aborted)return;setSources(r.items);setNext(r.next_offset);setRevision(r.project.revision);
+  }).catch(e=>{if(!c.signal.aborted){if([401,403,404].includes(e.status)){setSources([]);p.unavailable(e.message);}else setError(e.message);}}).finally(()=>{if(!c.signal.aborted)setLoading(false);});
+  return()=>c.abort();
+ },[project.id,project.revision,retry]);
+ useEffect(()=>{let timer:ReturnType<typeof setTimeout>;const refresh=()=>{if(document.hidden)return;clearTimeout(timer);timer=setTimeout(()=>setRetry(n=>n+1),200);};window.addEventListener('lumen-project-files',refresh);window.addEventListener('focus',refresh);return()=>{clearTimeout(timer);window.removeEventListener('lumen-project-files',refresh);window.removeEventListener('focus',refresh);};},[]);
+ useEffect(()=>{
+  if(!preview){dialog.current?.close();return;}dialog.current?.showModal();setContent(null);setPreviewError('');
+  const c=new AbortController();
+  void api<{text:string;truncated?:boolean;content_status?:string}>(`/project-collections/${project.id}/source-preview`,{id:preview.id,kind:preview.kind,revision:preview.revision},undefined,c.signal).then(r=>{if(!c.signal.aborted)setContent(r);}).catch(e=>{if(!c.signal.aborted)setPreviewError(e.message);});
+  return()=>c.abort();
+ },[preview,project.id,project.revision,retry]);
+ const chosen=sources.filter(s=>s.eligible&&(selection===null||selection.includes(sourceKey(s))));
+ const invalidSelection=selection!==null&&selection.some(k=>!sources.some(s=>s.eligible&&sourceKey(s)===k));
+ const options:QuestionOptions={sources:selection===null?[]:chosen.map(({id,kind,revision})=>({id,kind,revision})),selected_sources:selection!==null};
+ const conversations=links.filter(r=>r.available&&r.kind==='conversation');
+ const results=links.filter(r=>r.available&&['conversation','task','project_task'].includes(r.kind)&&resultKinds.includes(r.resource?.kind||''));
+ const selectedFormat=formats.find(f=>f[0]===format)!;
+ const ready=!busy&&!loading&&!invalidSelection;
+ async function moreSources(){
+  const c=sourceRequest.current;if(!c||c.signal.aborted||next===null||loading)return;setLoading(true);setError('');
+  try{const r=await api<{project:Project;items:ProjectSource[];next_offset:number|null}>(`/project-collections/${project.id}/question-sources?offset=${next}`,undefined,undefined,c.signal);
+   if(c.signal.aborted)return;if(r.project.revision!==revision){setRetry(n=>n+1);throw Error(tr('Quellen wurden geändert. Bitte Auswahl prüfen.'));}
+   setSources(old=>[...old,...r.items]);setNext(r.next_offset);
+  }catch(e){if(!c.signal.aborted)setError((e as Error).message);}finally{if(!c.signal.aborted)setLoading(false);}
+ }
+ function toggle(s:ProjectSource){
+  if(selection===null&&chosen.length>20){setError(tr('Bitte zuerst die Gesamtauswahl aufheben und dann bis zu 20 Quellen markieren.'));return;}
+  const k=sourceKey(s),current=selection??chosen.map(sourceKey);
+  if(!current.includes(k)&&current.length>=20){setError(tr('Bitte höchstens 20 Quellen gezielt auswählen.'));return;}
+  setSelection(current.includes(k)?current.filter(v=>v!==k):[...current,k]);
+ }
+ function submit(output=false){
+  if(!ready||selection!==null&&chosen.length>20)return;
+  if(output)p.ask(focus.trim()||tr('Arbeite die wichtigsten Erkenntnisse und offenen Fragen des Projekts heraus.'),{...options,format,length,purpose:format==='research'?'research':'analysis'});
+  else p.ask(undefined,options);
+ }
+ function resource(ref:ProjectReference){return <div className="lpn-resource" key={ref.kind+ref.resource_id}><button disabled={busy||!ref.available} onClick={()=>p.open(ref)}><MessageSquare size={16}/><span><strong>{ref.resource?.title||tr('Inhalt nicht mehr verfügbar')}</strong><small>{ref.resource?.format&&<>{tr(formats.find(f=>f[0]===ref.resource?.format)?.[1]||ref.resource.format)} · </>}{tr(ref.resource?.state?states[ref.resource.state]||ref.resource.state:labels[ref.kind])}</small></span></button>{editable&&<button title={tr('Nur Zuordnung entfernen; Original behalten')} aria-label={tr('Zuordnung entfernen')} disabled={busy} onClick={()=>p.unlink(ref)}><X size={14}/></button>}</div>;}
+ return <>
+  <header className="lpc-heading"><div><small className="lpj-eyebrow">{tr('LUMEN PROJEKTE')}</small><h1>{project.title}</h1></div><details className="lpn-project-menu"><summary>{tr('Projekt verwalten')}</summary><div>{project.role==='manager'&&<button disabled={busy} onClick={p.members}>{tr('Projektmitglieder')}</button>}{project.role!=='reader'&&<><button disabled={busy||project.archived} onClick={p.edit}>{tr('Bearbeiten')}</button><button disabled={busy||!!question.trim()} onClick={p.archive}>{tr(project.archived?'Wiederherstellen':'In den Papierkorb')}</button></>}<button onClick={()=>setView('watch')}>{tr('Mitdenken')}</button></div></details></header>
+  {project.archived&&<p className="muted">{tr('Im Papierkorb – Originalinhalte bleiben erhalten.')}</p>}
+  <div className="lpn-layout">
+   <aside className="lpn-sources" aria-label={tr('Projektquellen')}><details open={sourceOpen} onToggle={e=>setSourceOpen(e.currentTarget.open)}><summary><BookOpen size={17}/><strong>{tr('Quellen')}</strong><span>{sources.length}{next!==null?'+':''}</span></summary><div className="lpn-source-content">
+    {editable&&<details className="lpn-add"><summary><Plus size={16}/>{tr('Quelle hinzufügen')}</summary><div>{(['file','note','conversation','folder','url'] as const).map(kind=><button key={kind} disabled={busy} onClick={event=>{event.currentTarget.closest('details')!.open=false;p.pick(kind);}}>{tr(labels[kind])}</button>)}</div></details>}
+    <label className="lpn-search"><Search size={15}/><input type="search" aria-label={tr('Quellen filtern')} placeholder={tr('Quellen suchen …')} value={search} onChange={e=>setSearch(e.target.value)}/></label>
+    <label className="lpn-source-all"><input type="checkbox" checked={selection===null} onChange={e=>setSelection(e.target.checked?null:[])}/>{tr('Alle freigegebenen Quellen')}</label>
+    <p className="lpn-caption">{tr(selection===null?'Lumen kann passende Quellen lesen.':'Nur markierte Quellen für neue Antworten verwenden.')}</p>
+    {sources.filter(s=>!search||s.title?.toLocaleLowerCase().includes(search.toLocaleLowerCase())).map(s=><div className="lpn-source" key={sourceKey(s)}><input type="checkbox" aria-label={tr('Für Antworten verwenden')+': '+(s.title||tr('Quelle'))} disabled={!s.eligible||loading} checked={s.eligible&&(selection===null||selection.includes(sourceKey(s)))} onChange={()=>toggle(s)}/><button disabled={!s.eligible} onClick={()=>setPreview(s)}><FileText size={16}/><span><strong>{s.title||tr('Inhalt nicht mehr verfügbar')}</strong><small>{tr(labels[s.kind])}{s.revision!=null?' · '+tr('Version')+' '+s.revision:''}</small>{!s.eligible&&<small>{tr(s.reason)}</small>}</span></button></div>)}
+    {loading&&<div className="lpn-skeleton" role="status" aria-label={tr('Quellen werden geladen …')}><span/><span/><span/></div>}
+    {!loading&&!sources.length&&<p className="muted">{tr('Füge eine Datei, Notiz oder ein Gespräch hinzu.')}</p>}
+    {next!==null&&<button disabled={loading} onClick={()=>void moreSources()}>{tr('Weitere Quellen')}</button>}
+    {error&&<p className="error" role="alert">{error}<button onClick={()=>setRetry(n=>n+1)}>{tr('Erneut laden')}</button></p>}
+    {invalidSelection&&<p role="alert">{tr('Eine gewählte Quelle fehlt oder ist gesperrt. Bitte Auswahl prüfen.')}<button onClick={()=>setSelection(chosen.map(sourceKey))}>{tr('Auswahl aktualisieren')}</button></p>}
+    {links.filter(r=>['folder','url'].includes(r.kind)).map(r=><div key={r.kind+r.resource_id} className="lpn-reference"><button disabled={!r.available||busy} onClick={()=>p.open(r)}>{r.resource?.title||tr('Nicht verfügbar')}<small>{tr(r.kind==='url'?'Weblink · noch nicht als Text eingelesen':'Drive-Ordner · Dateien als Quellen')}</small></button>{editable&&<button aria-label={tr('Zuordnung entfernen')} disabled={busy} onClick={()=>p.unlink(r)}><X size={14}/></button>}</div>)}
+   </div></details></aside>
+   <div className="lpn-main"><nav className="lpj-tabs" aria-label={tr('Projektansichten')}>{([['journal','Gespräch'],['results','Ausarbeitungen'],['tasks','Aufgaben']] as const).map(([id,title])=><button key={id} aria-current={view===id?'page':undefined} onClick={()=>setView(id)}>{tr(title)}</button>)}{view==='watch'&&<button aria-current="page">{tr('Mitdenken')}</button>}</nav>
+    {view==='tasks'?<ProjectTasks project={project} initialTask={p.initialTask} onDirty={p.onTasksDirty} changed={p.tasksChanged}/>:view==='watch'?<ProjectAttention plan={text=>p.ask(text,options)} projectId={project.id} disabled={!editable} onDirty={p.onTasksDirty} createdTask={p.createdTask} openExternal={p.openExternal} openFile={id=>p.open({kind:'file',resource_id:id,available:true,resource:{id,title:''}})} openNote={id=>p.open({kind:'note',resource_id:id,available:true,resource:{id,title:''}})} openProjectTask={id=>p.open({kind:'project_task',resource_id:id,available:true,resource:{id,title:'',kind:'manual'}})}/>:view==='results'?<section aria-label={tr('Ausarbeitungen')} className="lpn-studio"><div className="lpn-intro"><small className="lpj-eyebrow">{tr('AUS DEINEN QUELLEN')}</small><h2>{tr('Mach mehr daraus.')}</h2><p>{tr('Zusammenfassen, vergleichen oder neue Zusammenhänge entdecken. Jede Ausarbeitung bleibt mit ihren Quellen im Projekt.')}</p></div>
+      <div className="lpn-formats">{formats.filter((_,i)=>extra||i<6).map(([id,title,description])=><button key={id} aria-pressed={format===id} onClick={()=>setFormat(id)}><Sparkles size={19}/><strong>{tr(title)}</strong><small>{tr(description)}</small></button>)}</div><button className="lpn-more" aria-expanded={extra} onClick={()=>setExtra(!extra)}>{tr(extra?'Weniger Formate':'Weitere Formate')}<ChevronDown size={15}/></button>
+      <form className="lpn-output-form" onSubmit={e=>{e.preventDefault();submit(true);}}><label>{tr('Worauf soll Lumen achten?')}<textarea rows={3} required={format==='research'} maxLength={11000} value={focus} onChange={e=>setFocus(e.target.value)} placeholder={tr('Optional: Schwerpunkt, Zielgruppe oder offene Frage …')}/></label><div><label>{tr('Umfang')}<select value={length} onChange={e=>setLength(e.target.value as typeof length)}><option value="short">{tr('Kurz')}</option><option value="standard">{tr('Ausgewogen')}</option><option value="detailed">{tr('Ausführlich')}</option></select></label><span className="muted">{selection===null?tr('Alle freigegebenen Quellen'):chosen.length+' '+tr('Quellen ausgewählt')}</span><button className="primary" disabled={!ready||!editable}>{tr(busy?'Wird gestartet …':selectedFormat[1]+' erstellen')}</button></div></form>
+      {['audio','video','slides','infographic'].includes(format)&&<p className="lpn-caption">{tr('Dieses Format erstellt einen bearbeitbaren Entwurf mit Quellenbelegen. Eine fertige Medien-Datei wird hier noch nicht erzeugt.')} {format==='audio'&&<a href="/?app=media">{tr('Audio Studio öffnen')}</a>}</p>}
+      <h3>{tr('Im Projekt gespeichert')}</h3>{results.map(resource)}{!results.length&&<p className="muted">{tr('Deine erste Ausarbeitung erscheint hier automatisch.')}</p>}{p.hasMore&&<button disabled={busy} onClick={p.more}>{tr('Weitere Inhalte')}</button>}
+    </section>:<section className="lpn-conversation" aria-label={tr('Mit dem Projekt sprechen')}>
+      {chat?<ProjectConversation task={chat} changed={p.changedChat} close={p.closeChat} dirty={p.chatDirty} project={project} createdTask={p.createdTask} previewSource={source=>setPreview({...source,title:sources.find(s=>s.id===source.id&&s.kind===source.kind)?.title||tr('Quelle'),eligible:true,reason:''})} regenerate={()=>{if(!ready)return;const output=chat.project_context?.format;p.ask(output?tr("Erstelle diese Ausarbeitung mit dem aktuellen ausgewählten Quellenstand neu."):tr("Prüfe und aktualisiere die bisherige Antwort anhand des aktuellen ausgewählten Quellenstands."),{...options,...(output?{format:output,length:chat.project_context?.length,purpose:output==='research'?'research':'analysis'}:{})});}}/>:<><div className="lpn-intro"><small className="lpj-eyebrow">{tr('DEIN PROJEKT VERSTEHEN')}</small><h2>{tr('Was möchtest du herausfinden?')}</h2><p>{project.notes||tr('Frag Lumen nach deinen Quellen. Aussagen bleiben mit ihren Belegen nachvollziehbar.')}</p></div><div className="lpn-suggestions">{['Was sind die wichtigsten Erkenntnisse?','Wo widersprechen sich die Quellen?','Welche Fragen bleiben offen?'].map(text=><button key={text} disabled={!ready} onClick={()=>p.ask(tr(text),options)}>{tr(text)}</button>)}</div><h3>{tr('Bisherige Gespräche')}</h3>{conversations.map(resource)}{!conversations.length&&<p className="muted">{tr('Hier beginnt dein erstes Gespräch zu diesem Projekt.')}</p>}{p.hasMore&&<button disabled={busy} onClick={p.more}>{tr('Weitere Inhalte')}</button>}
+      <form className="lpj-composer" onSubmit={e=>{e.preventDefault();submit();}}><label className="sr-only" htmlFor="project-question">{tr('Frage zum Projekt')}</label><textarea id="project-question" rows={4} maxLength={12000} disabled={busy} value={question} onChange={e=>setQuestion(e.target.value)} placeholder={tr('Frag etwas zu deinen Quellen …')} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();submit();}}}/><div><small>{selection===null?tr('Alle freigegebenen Quellen'):chosen.length+' '+tr('Quellen ausgewählt')}</small><button disabled={!ready||!question.trim()} type="submit"><ArrowUp size={16}/>{tr(busy?'Wird gesendet …':'Senden')}</button></div></form></>}
+    </section>}
+   </div>
+  </div>
+  <dialog ref={dialog} className="lp-editor lpn-preview" aria-label={tr('Quelle ansehen')} onCancel={()=>setPreview(null)}><header><h2>{preview?.title}</h2><button aria-label={tr('Schließen')} onClick={()=>setPreview(null)}><X size={18}/></button></header><p className="muted">{preview&&tr(labels[preview.kind])} · {tr('Version')} {preview?.revision}</p>{previewError?<p className="error" role="alert">{previewError}</p>:content?<><pre>{content.text||tr('Kein Textinhalt. Öffne das Original, um die Datei anzusehen.')}</pre>{content.truncated&&<p>{tr('Die Vorschau zeigt einen Ausschnitt.')}</p>}{content.content_status==='metadata_only'&&<p>{tr('Bisher wurden nur Dateieigenschaften gelesen.')}</p>}</>:<p role="status">{tr('Quelle wird gelesen …')}</p>}{preview&&<button disabled={isDesktopPresentation()&&preview.kind!=='conversation'} title={isDesktopPresentation()?tr('Die Quellenvorschau ist hier verfügbar. Das Original öffnest du in der passenden Lumen-App.'):undefined} onClick={()=>{p.open({kind:preview.kind,resource_id:preview.id,available:true,resource:{id:preview.id,title:preview.title||'',revision:preview.revision}});setPreview(null);}}><Link size={15}/>{tr('Original öffnen')}</button>}<button onClick={()=>setPreview(null)}><Check size={15}/>{tr('Fertig')}</button></dialog>
+ </>;
 }

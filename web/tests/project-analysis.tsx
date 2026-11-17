@@ -17,10 +17,13 @@ window.fetch=async(input,init={})=>{
  if(!path.startsWith('/api/'))return original(input,init);
  if(path==='/api/project-collections')return Response.json({items:[project],next_offset:null});
  if(path==='/api/project-collections/'+project.id)return Response.json({project,links,next_offset:null});
+ if(path.endsWith('/source-status'))return Response.json({changed:0,unavailable:0,added:0,outdated:false});
+ if(path.endsWith('/file-updates'))return Response.json({files:[]});
+ if(path.endsWith('/source-preview'))return Response.json({text:'Synthetische Quelle für die isolierte UI-Prüfung.'});
  if(path.endsWith('/question-sources'))return Response.json({project,items:sources,next_offset:null});
  if(path.endsWith('/questions')){
   if(fail)return Response.json({detail:'Simulierte Verbindungsunterbrechung – bitte erneut starten.'},{status:503});
-  const body=JSON.parse(String(init.body));task={id:'11111111-1111-4111-8111-111111111115',conversation_id:'11111111-1111-4111-8111-111111111115',conversation_title:body.question,kind:'assistant',state:'completed',title:body.question,prompt:body.question,result:'## Vergleich\n\nDas Angebot und deine Anforderungen sind gegenübergestellt.\n\n- **Leistung:** Arbeitsplatte und Montage.\n- **Offen:** Liefertermin bestätigen.\n\nQuelle: Angebot Schreinerei.pdf, Version 1; Meine Anforderungen, Version 3.',revision:2,attachments:[],can_write:true,created:new Date().toISOString(),project_context:{...project,purpose:body.purpose}};
+  const body=JSON.parse(String(init.body));task={id:'11111111-1111-4111-8111-111111111115',conversation_id:'11111111-1111-4111-8111-111111111115',conversation_title:body.question,kind:'assistant',state:'completed',title:body.question,prompt:body.question,result:'## Vergleich\n\nDas Angebot und deine Anforderungen sind gegenübergestellt.\n\n- **Leistung:** Arbeitsplatte und Montage.\n- **Offen:** Liefertermin bestätigen.\n\nQuelle: Angebot Schreinerei.pdf, Version 1; Meine Anforderungen, Version 3.',revision:2,attachments:[],can_write:true,created:new Date().toISOString(),project_context:{...project,purpose:body.purpose,format:body.format,length:body.length}};
   links.push({kind:'conversation',resource_id:task.id,available:true,resource:{id:task.id,title:body.question,kind:body.purpose,state:'completed'}});
   return Response.json({task,linked:true});
  }
@@ -31,6 +34,6 @@ window.fetch=async(input,init={})=>{
 };
 function Fixture(){
  useLanguage();const [id,setId]=useState(project.id),[narrow,setNarrow]=useState(false);
- return <main style={{padding:24,maxWidth:narrow?420:1600,margin:'auto'}}><header className="inline-actions"><strong>Isolierte Projektprüfung</strong><button onClick={()=>{fail=!fail;}}>Verbindung umschalten</button><button onClick={()=>setNarrow(v=>!v)}>Schmale Ansicht</button><label>Theme <select aria-label="Theme" onChange={e=>document.documentElement.dataset.theme=e.target.value}>{['graphite','glass','atelier','midnight'].map(t=><option key={t}>{t}</option>)}</select></label><LanguageSwitch/></header><ProjectCollections initialId={id} onSelect={setId} onDirty={()=>{}} openQuestion={()=>{throw Error('Unexpected global conversation');}} openResource={async()=>{}}/></main>;
+ return <main style={{padding:24,maxWidth:narrow?420:1600,margin:'auto'}}><header className="inline-actions"><strong>Isolierte Projektprüfung</strong><button onClick={()=>{fail=!fail;}}>Verbindung umschalten</button><button onClick={()=>setNarrow(v=>!v)}>Schmale Ansicht</button><label>Theme <select aria-label="Theme" onChange={e=>document.documentElement.dataset.theme=e.target.value}>{['graphite','glass','atelier','midnight'].map(t=><option key={t}>{t}</option>)}</select></label><LanguageSwitch/></header><ProjectCollections initialId={id} onSelect={setId} onDirty={()=>{}} openResource={async()=>{}}/></main>;
 }
 createRoot(document.getElementById('root')!).render(<Fixture/>);

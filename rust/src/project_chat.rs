@@ -335,7 +335,8 @@ pub(crate) async fn inherit(
         }
     }
     let current = project_collections::current(tx, project).await?;
-    let metadata = json!({"title":current["title"],"notes":current["notes"],"purpose":parent["metadata"]["purpose"].as_str().unwrap_or("conversation")});
+    let mut metadata = json!({"title":current["title"],"notes":current["notes"],"purpose":parent["metadata"]["purpose"].as_str().unwrap_or("conversation")});
+    if !parent["metadata"]["format"].is_null(){metadata["format"]=parent["metadata"]["format"].clone();metadata["length"]=parent["metadata"]["length"].clone();}
     sqlx::query("INSERT INTO project_chat_contexts(task_id,project_id,project_revision,metadata,sources,selected,initial_files) VALUES($1,$2,$3,$4,$5,$6,$7)").bind(id).bind(project).bind(current["revision"].as_i64().ok_or_else(invalid)? as i32).bind(Json(metadata)).bind(Json(sources)).bind(selected).bind((!initial.is_null()).then_some(Json(initial))).execute(tx.connection()).await?;
     if let Device::Desktop { id: device, .. } = tx.session.device {
         let revision: i32 = sqlx::query_scalar("SELECT lumen_lock_project_chat_device($1,NULL)")

@@ -166,6 +166,8 @@ pub(crate) async fn apply(
 struct Create {
     id: Uuid,
     title: String,
+    #[serde(default)]
+    notes: Option<String>,
 }
 
 pub(crate) async fn create(
@@ -188,7 +190,7 @@ pub(crate) async fn create(
     crate::telemetry::owned_request(async move {
         let _slot = slot;
         let mut tx = project_collections::begin(&db, &headers, &method, &uri).await?;
-        crate::project_items::insert(
+        crate::project_items::insert_with_notes(
             &mut tx,
             project,
             &crate::project_items::Create {
@@ -197,6 +199,7 @@ pub(crate) async fn create(
                 kind: "manual".into(),
                 title: body.title,
             },
+            body.notes.as_deref(),
         )
         .await?;
         let row = values(&mut tx, project, Some(body.id), None)

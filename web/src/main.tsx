@@ -1157,8 +1157,6 @@ function App() {
           </div>}
           {page === "projects" && <>
             {(!plannedProjectTask || plannedProjectTask.id) && <ProjectCollections key={referenceRevision} initialId={jump?.kind === "project" ? jump.id : undefined} initialTask={jump?.kind==="project"?jump.task:undefined} onSelect={id => setJump({id,kind:"project"})} onDirty={setUnsaved}
-              beforeQuestion={()=>!(prompt.trim()||attachments.length)||confirm(tr("Vorhandenen Gesprächsentwurf durch diese Projektfrage ersetzen?"))}
-              openQuestion={task=>{go("conversations",true);setUnsaved(false);setPrompt("");setAttachments([]);setSelected(task);}}
               openResource={async (kind: ResourceKind|"inbox"|"calendar"|"inbox_task", id: string) => {
                 if (kind === "inbox" || kind === "calendar" || kind === "inbox_task") {
                   if(go("inbox"))setJump({id,kind:kind==="inbox"?"inbox_message":kind==="inbox_task"?"inbox_task":"calendar"});
@@ -1175,7 +1173,7 @@ function App() {
                   if (go("files")) { setJump({id,kind:"file"}); }
                 }
               }}/>}
-            {plannedProjectTask && !plannedProjectTask.id && <button onClick={() => { if (!unsaved || confirm(tr("Ungespeicherte Änderungen verwerfen?"))) setPlannedProjectTask(null); }}>{tr("Zurück zum Projektjournal")}</button>}
+            {plannedProjectTask && !plannedProjectTask.id && <button onClick={() => { if (!unsaved || confirm(tr("Ungespeicherte Änderungen verwerfen?"))) setPlannedProjectTask(null); }}>{tr("Zurück zum Projekt")}</button>}
             {plannedProjectTask && <Projects key={plannedProjectTask.id} initialId={plannedProjectTask.id}
               taskOnlyClose={plannedProjectTask.id ? () => setPlannedProjectTask(null) : undefined}
               project={plannedProjectTask.project}

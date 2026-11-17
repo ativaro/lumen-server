@@ -79,7 +79,7 @@ export type WatchUsage = { input: number; output: number; reasoning: number; cac
 export type Task = {
   engine_trace?: { watch_usage?: Record<string, WatchUsage | null> } | null;
   inbox_context?: {title:string;url:string};
-  project_context?: {id:string;title:string;revision:number;purpose?:"conversation"|"analysis"|"research"}|null;
+  project_context?: {id:string;title:string;revision:number;purpose?:"conversation"|"analysis"|"research";format?:string|null;length?:"short"|"standard"|"detailed"}|null;
   actor_id?: string;
   can_write?: boolean;
   updated?: string;

@@ -11,6 +11,7 @@ async page=>{
  const file="55555555-5555-4555-8555-555555555555",fileVersion="66666666-6666-4666-8666-666666666666";
  const project={id:"11111111-1111-4111-8111-111111111111",title:"Prüfprojekt",notes:"",goal:"Material vor Beginn bereitstellen",revision:2,attachments:[],depends:[],done:false,archived:false};
  await page.route(/\/api\/projects\/[^/]+$/,route=>route.fulfill({json:{project,files:[{id:fileVersion,anchor_id:file,name:"Konditionen.txt"}],items:[{id:task,title:"Freigabe einholen",kind:"manual",archived:false}],notes:[{id:note,title:"Lieferzusage",ai_allowed:true}]}}));
+ await page.route('**/api/project-collections/*/question-sources',route=>route.fulfill({json:{project,items:[],next_offset:null}}));
  await page.route('**/api/projects/*/items/*',async route=>{savedGoal=route.request().postDataJSON();await route.fulfill({json:{...project,...savedGoal,revision:3}});});
  const routine={id:'44444444-4444-4444-8444-444444444444',revision:1,enabled:false,source_ids:[note],prompt:'Prüfe das Projektziel.',timezone:'Europe/Zurich',quiet_start:22,quiet_end:7,project_error:''};
  await page.route('**/api/projects/*/watch',async route=>{
@@ -19,7 +20,8 @@ async page=>{
  });
  await page.route('**/api/projects/*/suggestions',route=>route.fulfill({json:[{routine_id:routine.id,key:task+':approval',title:'Freigabe fehlt',detail:'Vor Beginn benötigt.',next_step:'Freigabe prüfen.',revision:1,feedback:'open',snoozed_until:null,evidence:[{id:task,kind:'project_task',revision:2,quote:'Die Freigabe fehlt.'},{id:note,kind:'note',revision:1,quote:'Lieferung zugesagt.'},{id:fileVersion,kind:'file',revision:2,quote:'Fee: 25 CHF.'},{id:account,kind:'inbox',revision:5,quote:'Eine neue Frist.'},{id:calendar,kind:'calendar',revision:6,quote:'Termin verschoben.'}]}]}));
  await page.goto(origin+'/tests/project-watch.html');
- await page.getByRole('button',{name:'Mitdenken',exact:true}).click();
+ await page.locator('.lpn-project-menu > summary').click();
+ await page.locator('.lpn-project-menu').getByRole('button',{name:'Mitdenken',exact:true}).click();
  if(optionReads)throw Error('Closed source pickers must not load external catalogues');
  await page.getByRole('button',{name:'Projektziel ändern',exact:true}).click();
  await page.getByRole('textbox',{name:'Projektziel',exact:true}).fill('Material und Freigabe vor Beginn bereitstellen');
@@ -86,7 +88,8 @@ async page=>{
  await page.waitForFunction(()=>!new URL(location.href).searchParams.has('watch_proposal'));
  if(saved?.prompt!=='Prüfe die aktualisierte Lieferzusage.'||saved?.interval_minutes!==30||new URL(page.url()).searchParams.has('watch_proposal'))throw Error('Reviewed proposal not saved or URL not consumed');
  await page.goto(origin+'/tests/project-watch.html?presentation=desktop');
- await page.getByRole('button',{name:'Mitdenken',exact:true}).click();
+ await page.locator('.lpn-project-menu > summary').click();
+ await page.locator('.lpn-project-menu').getByRole('button',{name:'Mitdenken',exact:true}).click();
  await page.getByRole('textbox',{name:'Worauf soll Lumen achten?'}).waitFor();
  if(await page.getByRole('button',{name:'Auswahl prüfen',exact:true}).isDisabled())throw Error('Desktop cannot review its selected observation');
  return {passed:true,modelPlanning:true,proposalReview:true,selectedNoteAndTask:true,selectedFile:true,fileVersionOpened:true,promptSaved:true,evidenceNavigation:true,paused:true,desktop:true,widths:layouts};

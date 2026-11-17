@@ -79,14 +79,13 @@ pub(crate) async fn choose(
     .map(Json)
 }
 
-async fn offers(
+pub(crate) async fn authorize(
     tx: &mut RequestTransaction,
     origin: &str,
     project: Uuid,
     turn: Uuid,
-    decision: Option<Choice>,
-    settled: bool,
-) -> Result<Value, ApiError> {
+    mutating: bool,
+) -> Result<(Value, Option<Vec<String>>), ApiError> {
     let task:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t JOIN project_chat_contexts p ON p.task_id=t.id WHERE t.id=$1 AND p.project_id=$2 AND t.actor_id=lumen_uid()").bind(turn).bind(project).fetch_optional(tx.connection()).await?;
     let task = task
         .ok_or(ApiError(
@@ -94,7 +93,7 @@ async fn offers(
             "Projektgespräch nicht gefunden.",
         ))?
         .0;
-    let _collection = if decision.is_some() {
+    let _collection = if mutating {
         project_collections::editable_or_current(tx, project).await?
     } else {
         project_collections::current(tx, project).await?
@@ -144,6 +143,19 @@ async fn offers(
             ));
         }
     }
+    Ok((task, grants))
+}
+
+async fn offers(
+    tx: &mut RequestTransaction,
+    origin: &str,
+    project: Uuid,
+    turn: Uuid,
+    decision: Option<Choice>,
+    settled: bool,
+) -> Result<Value, ApiError> {
+    let (task,grants)=authorize(tx,origin,project,turn,decision.is_some()).await?;
+    let allowed = |area: &str| grants.as_ref().is_none_or(|v| v.iter().any(|a| a == area));
     let actor = tx.session.id;
     let conversation = task["conversation_id"]
         .as_str()

@@ -74,7 +74,7 @@ async page=>{
  }
  await page.getByRole('combobox',{name:'Sprache / Language'}).selectOption('en');assert(await page.getByText('Project conversation: Lumen Gartenplanung',{exact:true}).isVisible(),'English context missing');
  await page.getByRole('combobox',{name:'Sprache / Language'}).selectOption('de');
- await page.getByRole('button',{name:'Zurück zum Projektjournal',exact:true}).click();
+ await page.getByRole('button',{name:'Gesprächsübersicht',exact:true}).click();
  await page.getByRole('button',{name:/Welche Quellen sind vorhanden/}).click();
  await page.getByRole('cell',{name:'Gartenangebot.pdf',exact:true}).waitFor();
  assert(!blocked.length,'Escaped scoped APIs: '+JSON.stringify(blocked));assert(!errors.length,errors.join('\n'));

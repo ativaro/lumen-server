@@ -987,6 +987,9 @@ fn project_instruction(scope: &Value) -> String {
         );
     }
     text.push('}');
+    if let Some(output) = crate::project_output::instruction(&scope["metadata"]) {
+        text += &output;
+    }
     if scope["metadata"]["purpose"] == "research" {
         text += "\nThis is a requested public research task. Use lumen_web_search for public topic discovery, then lumen_web_read to verify relevant HTTPS sources and follow returned source links. Cite actual retrieved pages; never claim a search or source read that did not happen. Keep public queries free of private source contents. ";
     }

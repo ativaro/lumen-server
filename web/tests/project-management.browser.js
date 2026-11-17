@@ -22,6 +22,7 @@ async page => {
     if (path === '/api/me') data={user:{id:'fixture',name:'Alex',email:'projects@test.invalid',csrf:'fixture',admin:true},can_create:true};
     if (path === '/api/conversations') data={items:[],next:null};
     if (path === '/api/project-collections') data={items:[project],next_offset:null};
+    if(path.endsWith('/question-sources'))data={project,items:[],next_offset:null};
     if (path === '/api/project-collections/'+id) {
       if (method === 'PUT') {
         const body=request.postDataJSON();
@@ -44,6 +45,7 @@ async page => {
   const content = page.locator('.lpc-detail>article');
   await content.getByRole('heading',{name:project.title,exact:true}).waitFor();
   await page.evaluate(()=>document.documentElement.dataset.theme='graphite');
+  await content.locator('.lpn-project-menu > summary').click();
   const before=writes.length;
   if (phase === 'after') {
   await content.getByRole('button',{name:'In den Papierkorb',exact:true}).click();

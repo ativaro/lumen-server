@@ -1634,6 +1634,10 @@ pub fn router(database: Database) -> Router {
                 .head(not_allowed),
         )
         .route(
+            "/api/project-collections/{project}/conversations/{turn}/source-status",
+            get(crate::project_output_status::read).head(not_allowed),
+        )
+        .route(
             "/api/project-collections/{project}/questions",
             axum::routing::post(crate::project_question::ask),
         )

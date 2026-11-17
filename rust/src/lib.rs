@@ -284,6 +284,8 @@ mod service_jobs;
 mod service_origins;
 
 mod project_question;
+mod project_output;
+mod project_output_status;
 
 mod conversation_context;
 mod conversation_read;

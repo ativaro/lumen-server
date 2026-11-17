@@ -197,7 +197,7 @@ pub(crate) async fn resolve(
         (
             "conversation",
             "tasks",
-            "SELECT DISTINCT ON (conversation_id) conversation_id,jsonb_build_object('id',id,'conversation_id',conversation_id,'title',title,'state',state,'revision',revision,'kind',coalesce((SELECT CASE WHEN metadata->>'purpose' IN ('analysis','research') THEN metadata->>'purpose' ELSE 'assistant' END FROM project_chat_contexts WHERE task_id=tasks.id),'assistant')) FROM tasks WHERE conversation_id=ANY($1) AND kind='assistant' AND NOT dismissed ORDER BY conversation_id,created DESC,id DESC",
+            "SELECT DISTINCT ON (conversation_id) conversation_id,jsonb_build_object('id',id,'conversation_id',conversation_id,'title',title,'state',state,'revision',revision,'kind',coalesce((SELECT CASE WHEN metadata->>'purpose' IN ('analysis','research') THEN metadata->>'purpose' ELSE 'assistant' END FROM project_chat_contexts WHERE task_id=tasks.id),'assistant')) || coalesce((SELECT jsonb_build_object('format',metadata->'format') FROM project_chat_contexts WHERE task_id=tasks.id AND metadata->>'format' IS NOT NULL),'{}'::jsonb) FROM tasks WHERE conversation_id=ANY($1) AND kind='assistant' AND NOT dismissed ORDER BY conversation_id,created DESC,id DESC",
         ),
         (
             "project_task",

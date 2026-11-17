@@ -1,14 +1,26 @@
-import {useEffect,useRef,useState} from 'react';
-import {ArrowLeft,ArrowUp,Square} from 'lucide-react';
+import {useEffect,useRef,useState,type MouseEvent} from 'react';
+import {ArrowLeft,ArrowUp,Square,FileText,ListChecks,X} from 'lucide-react';
 import {api,type Task} from './api';
 import {tr} from './i18n';
+import type {Project} from './project-collections';
 import {ConversationPage} from './conversation-page';
 
-export function ProjectConversation({task,changed,close,dirty}:{task:Task;changed:(task:Task)=>void;close:()=>void;dirty:(value:boolean)=>void}) {
+export function ProjectConversation({task,changed,close,dirty,project,createdTask,regenerate,previewSource}:{task:Task;changed:(task:Task)=>void;close:()=>void;dirty:(value:boolean)=>void;project:Project;createdTask:(id:string)=>void;regenerate:()=>void;previewSource:(source:{id:string;kind:'file'|'note'|'conversation';revision:number})=>void}) {
   const [prompt,setPrompt]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');
+  const [status,setStatus]=useState<{changed:number;unavailable:number;added:number;outdated:boolean;forTask?:string;sources?:{id:string;kind:'file'|'note'|'conversation';revision:number}[]}|null>(null),[statusError,setStatusError]=useState(''),[statusRetry,setStatusRetry]=useState(0);
+  const [savedNote,setSavedNote]=useState(false),[saving,setSaving]=useState(false),[taskEditor,setTaskEditor]=useState(false),[taskTitle,setTaskTitle]=useState('');
+  const resultIntent=useRef({task:task.id,note:crypto.randomUUID(),item:crypto.randomUUID()}),taskDialog=useRef<HTMLDialogElement>(null),resultPending=useRef(false);
   const pending=useRef(false),submission=useRef<{parent:string;prompt:string;id:string}|null>(null);
   const active=!['completed','failed','cancelled','interrupted'].includes(task.state);
-  useEffect(()=>{dirty(Boolean(prompt.trim()));return()=>dirty(false);},[prompt,dirty]);
+  useEffect(()=>{dirty(Boolean(prompt.trim()||taskEditor));return()=>dirty(false);},[prompt,taskEditor,dirty]);
+  useEffect(()=>{if(resultIntent.current.task!==task.id){resultIntent.current={task:task.id,note:crypto.randomUUID(),item:crypto.randomUUID()};setSavedNote(false);setTaskEditor(false);}},[task.id]);
+  useEffect(()=>{if(taskEditor)taskDialog.current?.showModal();else taskDialog.current?.close();},[taskEditor]);
+  useEffect(()=>{
+    if(active){setStatus(null);return;}const c=new AbortController();let fetching=false;
+    const load=async()=>{if(document.hidden||fetching)return;fetching=true;try{const value=await api<NonNullable<typeof status>>(`/project-collections/${project.id}/conversations/${task.id}/source-status`,undefined,undefined,c.signal);if(!c.signal.aborted){setStatus({...value,forTask:task.id});setStatusError('');}}catch(e){if(!c.signal.aborted){setStatus(null);setStatusError((e as Error).message);}}finally{fetching=false;}};
+    void load();window.addEventListener('focus',load);window.addEventListener('lumen-project-files',load);
+    return()=>{c.abort();window.removeEventListener('focus',load);window.removeEventListener('lumen-project-files',load);};
+  },[task.id,active,project.id,project.revision,statusRetry]);
   useEffect(()=>{
     if(!active)return;
     const controller=new AbortController();let fetching=false;
@@ -20,7 +32,7 @@ export function ProjectConversation({task,changed,close,dirty}:{task:Task;change
     }
     void load();const timer=window.setInterval(load,1500);
     return()=>{controller.abort();clearInterval(timer);};
-  },[task.id,task.revision,active,changed]);
+  },[task.id,active,changed]);
   async function send(){
     if(pending.current||active||!prompt.trim())return;
     const text=prompt.trim();let request=submission.current;
@@ -30,9 +42,35 @@ export function ProjectConversation({task,changed,close,dirty}:{task:Task;change
     catch(e){setError((e as Error).message);}
     finally{pending.current=false;setBusy(false);}
   }
-  return <section className="lpj-chat" aria-label={tr('Projektgespräch')}>
-    <button className="lpc-back" disabled={busy} onClick={()=>{if(!prompt.trim()||confirm(tr('Ungespeicherte Änderungen verwerfen?')))close();}}><ArrowLeft size={17}/>{tr('Zurück zum Projektjournal')}</button>
+  async function saveResult(toTask=false){
+    if(resultPending.current||active||!task.result)return;
+    resultPending.current=true;setSaving(true);setError('');
+    const source=`${location.origin}/?app=conversations&task=${task.id}`;
+    try{
+      if(toTask){
+        const row=await api<{id:string}>(`/project-collections/${project.id}/tasks`,{id:resultIntent.current.item,title:taskTitle.trim(),notes:`${task.title}\n\nQuelle: ${source}\nProjekt: ${project.title}`});
+        setTaskEditor(false);createdTask(row.id);
+      }else{
+        await api('/documents',{operation_id:resultIntent.current.note,kind:'note',title:task.title,body:`${task.result}\n\nQuelle: [${project.title}](${source}) · Gespräch ${task.conversation_id||task.id}`,ai_allowed:false});
+        setSavedNote(true);
+      }
+    }catch(e){setError((e as Error).message);}finally{resultPending.current=false;setSaving(false);}
+  }
+  function citation(event:MouseEvent<HTMLElement>){
+    if(event.defaultPrevented||event.button!==0||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;
+    const link=(event.target as HTMLElement).closest('a[href]');if(!link)return;
+    const url=new URL(link.getAttribute('href')!,location.href);if(url.origin!==location.origin)return;
+    const app=url.searchParams.get('app'),kind=app==='note'?'note':app==='files'?'file':app==='conversations'?'conversation':null;
+    const id=url.searchParams.get('document')||url.searchParams.get('file')||url.searchParams.get('task');
+    const source=(status?.forTask===task.id?status.sources:[])?.find(s=>s.kind===kind&&s.id===id);
+    if(source){event.preventDefault();previewSource(source);}
+  }
+  return <section className="lpj-chat" aria-label={tr('Projektgespräch')} onClick={citation}>
+    <button className="lpc-back" disabled={busy} onClick={()=>{if(!prompt.trim()||confirm(tr('Ungespeicherte Änderungen verwerfen?')))close();}}><ArrowLeft size={17}/>{tr('Gesprächsübersicht')}</button>
     <p className="muted">{tr(task.project_context?.purpose==='analysis'?'Analyse':task.project_context?.purpose==='research'?'Recherche':'Projektgespräch')}: {task.project_context?.title}</p>
+    {status?.forTask===task.id&&(status.outdated||status.added>0)&&<aside className="lpn-source-notice" role="status"><strong>{tr(status.outdated?'Quellenstand geändert':'Neue Quellen verfügbar')}</strong><p>{status.changed>0&&`${status.changed} ${tr('Quellen geändert')}. `}{status.unavailable>0&&`${status.unavailable} ${tr('Quellen nicht mehr verfügbar')}. `}{status.added>0&&`${status.added} ${tr('Quellen hinzugekommen')}. `}{tr('Diese Antwort bleibt auf ihrem bisherigen Quellenstand.')}</p><button disabled={active||saving} onClick={()=>{if(!prompt.trim()||confirm(tr('Ungespeicherte Änderungen verwerfen?')))regenerate();}}>{tr('Mit aktueller Auswahl neu erstellen')}</button></aside>}
+    {statusError&&<p className="muted" role="status">{tr('Quellenstand konnte nicht geprüft werden.')} {statusError}<button onClick={()=>setStatusRetry(n=>n+1)}>{tr('Erneut prüfen')}</button></p>}
+    {!active&&task.result&&<div className="lpn-result-actions"><span className="muted">{tr(project.role!=='reader'&&!project.archived?'Im Projekt gespeichert':'Privates Gespräch')}</span><button disabled={saving||savedNote} onClick={()=>void saveResult()}><FileText size={16}/>{tr(savedNote?'In Notes gespeichert':'In Notes speichern')}</button>{project.role!=='reader'&&!project.archived&&<button disabled={saving} onClick={()=>{setTaskTitle('');setTaskEditor(true);}}><ListChecks size={16}/>{tr('Aufgabe erstellen')}</button>}</div>}
     <ConversationPage selected={task} draft={prompt} fileAnswer={(next,sent)=>{changed(next);setPrompt(current=>current.trim()===sent?'':current);}} select={next=>{if(next)changed(next);}} diagnose={()=>{}} writable={task.can_write===true} canCreate={false} refresh={async()=>{}} savedTool={()=>{}} projectOnly>
       {({stopping,stop}) =>
       <form className="lpj-composer" onSubmit={e=>{e.preventDefault();void send();}}>
@@ -44,5 +82,6 @@ export function ProjectConversation({task,changed,close,dirty}:{task:Task;change
       }
     </ConversationPage>
     {error&&<p role="alert" className="error">{error}</p>}
+    <dialog ref={taskDialog} className="lp-editor" aria-label={tr('Aufgabe aus Ergebnis')} onCancel={e=>{if(saving)e.preventDefault();else setTaskEditor(false);}}><form onSubmit={e=>{e.preventDefault();void saveResult(true);}}><header><h2>{tr('Was möchtest du als Nächstes tun?')}</h2><button type="button" aria-label={tr('Schließen')} disabled={saving} onClick={()=>setTaskEditor(false)}><X size={18}/></button></header><label>{tr('Aufgabe')}<input autoFocus required maxLength={160} value={taskTitle} disabled={saving} onChange={e=>setTaskTitle(e.target.value)}/></label><p className="muted">{tr('Die Aufgabe verweist auf dieses Ergebnis. Erinnerung oder Code-Aktion kannst du anschließend ergänzen.')}</p><button className="primary" disabled={saving||!taskTitle.trim()}>{tr('Aufgabe erstellen')}</button>{error&&<p role="alert" className="error">{error}</p>}</form></dialog>
   </section>;
 }

@@ -26,6 +26,12 @@ struct Question {
     #[serde(default)]
     sources: Vec<Source>,
     project_chat: bool,
+    #[serde(default)]
+    selected_sources: bool,
+    #[serde(default)]
+    format: Option<crate::project_output::Format>,
+    #[serde(default)]
+    length: crate::project_output::Length,
     #[serde(default = "conversation")]
     purpose: String,
 }
@@ -73,6 +79,11 @@ pub(crate) async fn ask(
             "Bitte eine Frage eingeben.",
         ));
     }
+    if let Some(format) = body.format {
+        if !body.project_chat || (format.research() != (body.purpose == "research")) || body.purpose == "conversation" {
+            return Err(invalid());
+        }
+    }
     if body.purpose != "conversation" && !body.project_chat {
         return Err(ApiError(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -117,7 +128,9 @@ pub(crate) async fn ask(
             source.id
         ));
     }
-    let prompt = if body.project_chat {
+    let prompt = if body.project_chat && body.format.is_some() {
+        question.to_owned()
+    } else if body.project_chat {
         format!(
             "{}{}",
             match body.purpose.as_str() {
@@ -172,25 +185,27 @@ pub(crate) async fn ask(
         }
         let mut context=Value::Null;
         if body.project_chat {
-            let existing:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('project_id',project_id,'project_revision',project_revision,'metadata',metadata) FROM project_chat_contexts WHERE task_id=$1").bind(task).fetch_optional(tx.connection()).await?;
+            let existing:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('project_id',project_id,'project_revision',project_revision,'metadata',metadata,'selected',selected) FROM project_chat_contexts WHERE task_id=$1").bind(task).fetch_optional(tx.connection()).await?;
             let scope=if let Some(scope)=existing {
-                if scope.0["metadata"]["purpose"].as_str().unwrap_or("conversation")!=body.purpose{return Err(ApiError(StatusCode::CONFLICT,"Der Projektauftrag wurde bereits mit einem anderen Zweck angelegt."));}
+                if scope.0["selected"]!=json!(body.selected_sources || !body.sources.is_empty()) || scope.0["metadata"]["purpose"].as_str().unwrap_or("conversation")!=body.purpose || scope.0["metadata"]["format"]!=json!(body.format) || (body.format.is_some() && scope.0["metadata"]["length"]!=json!(body.length)){return Err(ApiError(StatusCode::CONFLICT,"Der Projektauftrag wurde bereits mit einem anderen Zweck angelegt."));}
                 scope.0
             }else{
                 let page=crate::project_questions::page(&mut tx,project,0,5000).await?;
                 if !page["next_offset"].is_null(){return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE,"Maximal 5.000 Projektquellen pro Gespräch."));}
-                let selected=!body.sources.is_empty();let mut sources=vec![];let mut initial=HashMap::new();
+                let selected=body.selected_sources || !body.sources.is_empty();let mut sources=vec![];let mut initial=HashMap::new();
                 for source in page["items"].as_array().ok_or_else(invalid)? {
                     if source["kind"]=="file" && source["eligible"]==true && selected {initial.insert(source["id"].as_str().ok_or_else(invalid)?.to_owned(),source["revision"].clone());}
                     if !selected || body.sources.iter().any(|r|source["id"]==json!(r.id) && source["kind"]==r.kind) {sources.push(source.clone());}
                 }
                 if selected && (sources.len()!=body.sources.len() || sources.iter().any(|s|s["eligible"]!=true || !body.sources.iter().any(|r|s["id"]==json!(r.id) && s["kind"]==r.kind && s["revision"]==r.revision))){return Err(ApiError(StatusCode::CONFLICT,"Die gewählte Projektquelle wurde geändert oder entzogen."));}
-                let metadata=json!({"title":page["project"]["title"],"notes":page["project"]["notes"],"purpose":body.purpose});
+                let mut metadata=json!({"title":page["project"]["title"],"notes":page["project"]["notes"],"purpose":body.purpose});
+                if body.format.is_some(){metadata["format"]=json!(body.format);metadata["length"]=json!(body.length);}
                 sqlx::query("INSERT INTO project_chat_contexts(task_id,project_id,project_revision,metadata,sources,selected,initial_files) VALUES($1,$2,$3,$4,$5,$6,$7)").bind(task).bind(project).bind(page["project"]["revision"].as_i64().ok_or_else(invalid)? as i32).bind(SqlJson(&metadata)).bind(SqlJson(sources)).bind(selected).bind(selected.then_some(SqlJson(initial))).execute(tx.connection()).await?;
                 json!({"project_id":project,"project_revision":page["project"]["revision"],"metadata":metadata})
             };
             context=json!({"id":scope["project_id"],"revision":scope["project_revision"],"title":scope["metadata"]["title"],"notes":scope["metadata"]["notes"],"purpose":scope["metadata"]["purpose"]});
         }
+        if body.format.is_some(){context["format"]=json!(body.format);context["length"]=json!(body.length);}
         if let Some((device,permissions))=desktop {
             sqlx::query("SELECT lumen_bind_project_chat_task($1,$2,$3,$4)").bind(task).bind(device).bind(permissions).bind(db.origin()).execute(tx.connection()).await.map_err(|e|crate::task_read::policy(e,crate::task_read::DENIED))?;
         }
