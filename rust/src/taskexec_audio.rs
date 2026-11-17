@@ -25,14 +25,19 @@ fn other<E>(_: E) -> Failure {
 }
 
 /// A private job directory that disappears with the run.
-struct Scratch(PathBuf);
+pub(crate) struct Scratch(PathBuf);
+impl Scratch {
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
-fn scratch(kind: &str, task: Uuid) -> Result<Scratch, Failure> {
+pub(crate) fn scratch(kind: &str, task: Uuid) -> Result<Scratch, Failure> {
     use std::os::unix::fs::DirBuilderExt;
     let root = std::path::absolute(media_catalog::jobs(kind)).map_err(other)?;
     let mut private = std::fs::DirBuilder::new();
@@ -162,7 +167,7 @@ fn text(path: &Path) -> Result<String, Failure> {
     path.to_str().map(str::to_owned).ok_or(Failure::Other)
 }
 
-async fn engine(
+pub(crate) async fn engine(
     request: serde_json::Value,
     log: Stdio,
     guard: &impl Guard,

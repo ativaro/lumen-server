@@ -70,13 +70,20 @@ struct Reader {
     recording: bool,
     // devices2: `GET /bridge/artifacts/{id}`, a task result or a claimed one-file desktop request.
     artifact: bool,
+    project_output: Option<(Uuid, Uuid)>,
 }
 impl Reader {
     async fn inspect(
         &self,
         storage: bool,
     ) -> Result<(Value, bool, Option<Uuid>, Option<Location>), ApiError> {
-        let mut request = if self.inbox_attachment.is_some() {
+        let mut request = if let Some((project, turn)) = self.project_output {
+            let uri = format!("/api/project-collections/{project}/outputs/{turn}/content")
+                .parse()
+                .map_err(|_| invalid())?;
+            crate::project_collections::begin(&self.database, &self.headers, &Method::GET, &uri)
+                .await?
+        } else if self.inbox_attachment.is_some() {
             self.database
                 .begin(&self.headers, &Method::GET, Scope::Area("inbox"))
                 .await?
@@ -107,6 +114,32 @@ impl Reader {
                 )
                 .await?
         };
+        if let Some((project, turn)) = self.project_output {
+            let (task, _) = crate::project_file_updates::authorize(
+                &mut request,
+                self.database.origin(),
+                project,
+                turn,
+                false,
+            )
+            .await?;
+            if task["state"] != "completed"
+                || task["artifact_id"] != serde_json::json!(self.identity)
+            {
+                return Err(CHANGED);
+            }
+            let document = crate::project_outputs::document(&mut request, turn).await?;
+            crate::project_outputs::evidence(&mut request, project, &document, false).await?;
+            let row:Option<sqlx::types::Json<Value>>=sqlx::query_scalar("SELECT to_jsonb(f) FROM files f WHERE id=$1 AND purpose='task_result' AND author_id=lumen_uid() AND NOT trashed AND current").bind(self.identity).fetch_optional(request.connection()).await?;
+            let row = row.ok_or(CHANGED)?.0;
+            let location = if storage {
+                Some(request.file_storage(self.identity).await?)
+            } else {
+                None
+            };
+            request.commit().await?;
+            return Ok((row, false, None, location));
+        }
         if self.recording {
             let binding = file_read::binding(&mut request, self.identity).await?;
             let origin = self.database.origin();
@@ -480,6 +513,7 @@ pub(crate) async fn download(
         inbox_attachment: None,
         recording: false,
         artifact: route.as_str() == "/bridge/artifacts/{identity}",
+        project_output: None,
     };
     serve(reader, preview).await
 }
@@ -502,6 +536,7 @@ pub(crate) async fn recording(
         inbox_attachment: None,
         recording: true,
         artifact: false,
+        project_output: None,
     };
     serve(reader, true).await
 }
@@ -533,6 +568,7 @@ pub(crate) async fn inbox_attachment(
             inbox_attachment: Some((draft, preview)),
             recording: false,
             artifact: false,
+            project_output: None,
         },
         preview,
     )
@@ -560,6 +596,7 @@ pub(crate) async fn photo(
             inbox_attachment: None,
             recording: false,
             artifact: false,
+            project_output: None,
         },
         true,
     )
@@ -590,6 +627,7 @@ pub(crate) async fn note_asset(
             inbox_attachment: None,
             recording: false,
             artifact: false,
+            project_output: None,
         },
         false,
     )
@@ -619,6 +657,7 @@ pub(crate) async fn locked_photo(
             inbox_attachment: None,
             recording: false,
             artifact: false,
+            project_output: None,
         },
         false,
     )
@@ -698,6 +737,7 @@ async fn serve(reader: Reader, preview: bool) -> Result<Response, ApiError> {
     };
     let mime = row["mime"].as_str().ok_or(DAMAGED)?;
     let inline = reader.pdf.is_some()
+        || preview && reader.project_output.is_some() && mime == "image/svg+xml"
         || preview
             && matches!(
                 mime,
@@ -821,6 +861,7 @@ pub(crate) async fn compose_pdf(
             inbox_attachment: None,
             recording: false,
             artifact: false,
+            project_output: None,
         },
         true,
     )
@@ -873,4 +914,47 @@ mod tests {
                 .partial
         );
     }
+}
+
+/// The same bounded streaming path, with project/device/source authority rechecked per read.
+pub(crate) async fn project_output(
+    State(database): State<Database>,
+    Path((project, turn)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Result<Response, ApiError> {
+    let mut tx = crate::project_collections::begin(&database, &headers, &Method::GET, &uri).await?;
+    let (task, _) =
+        crate::project_file_updates::authorize(&mut tx, database.origin(), project, turn, false)
+            .await?;
+    let identity = task["artifact_id"]
+        .as_str()
+        .and_then(|s| s.parse().ok())
+        .ok_or(CHANGED)?;
+    tx.commit().await?;
+    let Query(params) =
+        Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid())?;
+    let preview = match params.get("preview").map(String::as_str) {
+        None | Some("false") => false,
+        Some("true") => true,
+        _ => return Err(invalid()),
+    };
+    serve(
+        Reader {
+            database,
+            headers,
+            identity,
+            bridge: false,
+            photo: None,
+            locked_header: None,
+            pdf: None,
+            note_asset: None,
+            inbox_attachment: None,
+            recording: false,
+            artifact: false,
+            project_output: Some((project, turn)),
+        },
+        preview,
+    )
+    .await
 }

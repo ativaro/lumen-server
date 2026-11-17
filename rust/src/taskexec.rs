@@ -782,11 +782,26 @@ impl Body {
             return Err(shown("Ergebnis ist zu groß."));
         }
         let task = self.row();
+        let prepared = crate::project_outputs::prepare(&self.db, &task, result, self).await?;
+        let result = prepared.as_ref().map(|p| p.text.as_str()).unwrap_or(result);
         let quiet = task["photo_background"] == true || task["inbox_notice"] == true;
         let mut tx = self.actor().await?;
         guard(&self.db, &mut tx, self.id, &task)
             .await
             .map_err(hidden)?;
+        if let Some(prepared) = &prepared {
+            let scope = crate::project_chat::lookup(&mut tx, self.id)
+                .await
+                .map_err(hidden)?
+                .ok_or(Failure::Other)?;
+            let project = scope["project_id"]
+                .as_str()
+                .and_then(|s| s.parse().ok())
+                .ok_or(Failure::Other)?;
+            crate::project_outputs::evidence(&mut tx, project, &prepared.document, true)
+                .await
+                .map_err(hidden)?;
+        }
         let routine = if task["routine_id"].is_null() {
             None
         } else {
@@ -810,9 +825,38 @@ impl Body {
                 .execute(tx.connection())
                 .await?;
             let audio = self.audio.lock().ok().and_then(|mut kept| kept.take());
-            let stored = match &audio {
-                Some(audio) => artifact(&self.db, &mut tx, &task, audio, true).await,
-                None => artifact(&self.db, &mut tx, &task, result.as_bytes(), false).await,
+            let stored = if let Some(prepared) = &prepared {
+                artifact(
+                    &self.db,
+                    &mut tx,
+                    &task,
+                    &prepared.artifact.bytes,
+                    prepared.artifact.kind,
+                )
+                .await
+            } else {
+                match &audio {
+                    Some(audio) => {
+                        artifact(
+                            &self.db,
+                            &mut tx,
+                            &task,
+                            audio,
+                            crate::project_output_render::FileKind::Wav,
+                        )
+                        .await
+                    }
+                    None => {
+                        artifact(
+                            &self.db,
+                            &mut tx,
+                            &task,
+                            result.as_bytes(),
+                            crate::project_output_render::FileKind::Markdown,
+                        )
+                        .await
+                    }
+                }
             };
             match stored {
                 Ok(id) => {
@@ -827,6 +871,7 @@ impl Body {
                     if task["kind"] == "assistant"
                         && routine.is_none()
                         && audio.is_none()
+                        && prepared.is_none()
                         && matches!(
                             error.0,
                             StatusCode::SERVICE_UNAVAILABLE | StatusCode::INSUFFICIENT_STORAGE
@@ -847,6 +892,16 @@ impl Body {
                 }
                 Err(error) => return Err(hidden(error)),
             }
+        }
+        if let Some(prepared) = &prepared {
+            sqlx::query(
+                "INSERT INTO project_outputs(task_id,generation,document) VALUES($1,$2,$3)",
+            )
+            .bind(self.id)
+            .bind(self.generation)
+            .bind(SqlJson(&prepared.document))
+            .execute(tx.connection())
+            .await?;
         }
         if let Some(routine) = &routine {
             let evaluation = self.evaluation.lock().ok().and_then(|mut kept| kept.take());
@@ -1039,7 +1094,7 @@ async fn artifact(
     tx: &mut RequestTransaction,
     task: &Value,
     result: &[u8],
-    audio: bool,
+    kind: crate::project_output_render::FileKind,
 ) -> Result<Uuid, ApiError> {
     use sha2::{Digest, Sha256};
     let id = uuid(&task["id"])?;
@@ -1075,7 +1130,7 @@ async fn artifact(
             Err(crate::file_storage::DAMAGED)
         };
     }
-    crate::photo_publish::result_file(db, tx, task, result, audio).await
+    crate::photo_publish::result_file(db, tx, task, result, kind).await
 }
 
 async fn stored(db: &Database, id: Uuid) -> Result<Option<Value>, ApiError> {

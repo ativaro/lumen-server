@@ -79,10 +79,21 @@ pub(crate) async fn ask(
             "Bitte eine Frage eingeben.",
         ));
     }
-    if let Some(format) = body.format {
-        if !body.project_chat || (format.research() != (body.purpose == "research")) || body.purpose == "conversation" {
-            return Err(invalid());
-        }
+    if body.selected_sources
+        && body.sources.is_empty()
+        && body.format.is_some_and(|f| !f.research())
+    {
+        return Err(ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Wähle mindestens eine freigegebene Quelle für die Ausarbeitung.",
+        ));
+    }
+    if let Some(format) = body.format
+        && (!body.project_chat
+            || (format.research() != (body.purpose == "research"))
+            || body.purpose == "conversation")
+    {
+        return Err(invalid());
     }
     if body.purpose != "conversation" && !body.project_chat {
         return Err(ApiError(

@@ -7,12 +7,14 @@ from test_project_chat import setup, raw
 from test_rust_api import auth, rust_server as rust_server
 
 
-def test_output_persists_format_replays_and_keeps_explicit_empty_sources(rust_server):
+def test_output_persists_format_replays_and_selected_source_boundary(rust_server):
     owner,user,project,note=setup()
     path='/api/project-collections/'+project['id']+'/questions'
     value={'request_id':str(uuid4()),'revision':project['revision'],'question':'Compare only the selected sources.',
            'project_chat':True,'purpose':'analysis','format':'comparison','length':'short',
-           'selected_sources':True,'sources':[]}
+           'selected_sources':True,'sources':[{'id':note['id'],'kind':'note','revision':note['revision']}]}
+    empty=rust_server.post(path,headers=auth(owner),json={**value,'sources':[]})
+    assert empty.status_code==422,empty.text
     first=rust_server.post(path,headers=auth(owner),json=value)
     assert first.status_code==200,first.text
     task=first.json()['task']
@@ -23,7 +25,8 @@ def test_output_persists_format_replays_and_keeps_explicit_empty_sources(rust_se
     assert replay.json()['task']['id']==task['id']
     with connection() as db:
         context=db.execute('SELECT metadata,sources,selected FROM project_chat_contexts WHERE task_id=%s',(task['id'],)).fetchone()
-        assert context['selected'] is True and context['sources']==[]
+        assert context['selected'] is True and len(context['sources'])==1
+        assert str(context['sources'][0]['id'])==note['id']
         assert context['metadata']['format']=='comparison'
         assert db.execute('SELECT count(*) AS n FROM outbox WHERE task_id=%s',(task['id'],)).fetchone()['n']==1
     loaded=rust_server.get('/api/tasks/'+task['id'],headers=auth(owner))
@@ -32,7 +35,7 @@ def test_output_persists_format_replays_and_keeps_explicit_empty_sources(rust_se
     conflict=rust_server.post(path,headers=auth(owner),json={**value,'format':'report'})
     assert conflict.status_code==409,conflict.text
     assert raw(task['id'])['prompt']=='Compare only the selected sources.'
-    scope_change=rust_server.post(path,headers=auth(owner),json={**value,'selected_sources':False})
+    scope_change=rust_server.post(path,headers=auth(owner),json={**value,'selected_sources':False,'sources':[]})
     assert scope_change.status_code==409,scope_change.text
 
 
@@ -124,7 +127,7 @@ def test_output_worker_uses_real_source_tools_and_keeps_internal_format_out_of_c
     task=started.json()['task']
     steps=iter([{'action':'tool','tool':'lumen_project_read','arguments':{'project_id':project['id']}},
         {'action':'tool','tool':'lumen_project_source_read','arguments':{'id':note['id'],'kind':'note','revision':note['revision']}},
-        {'action':'answer','text':'## Report\n\nMeasured value 37. [1](?app=note&document='+note['id']+')'}])
+        {'action':'answer','text':json.dumps({'format':'report','title':'Report','summary':'Measured value 37.','citations':[{'kind':'note','id':note['id'],'revision':note['revision'],'title':'Project decision'}],'content':{'sections':[{'heading':'Evidence','text':'Measured value 37.','sources':[1]}]}})}])
     observed=[]
     def respond(task,context,*args):
         observed.append(context)
@@ -138,6 +141,6 @@ def test_output_worker_uses_real_source_tools_and_keeps_internal_format_out_of_c
     assert 'Measured value 37.' in completed.json()['result']
     assert len(observed)==3
     context=json.dumps(observed,ensure_ascii=False)
-    assert 'Write a structured report' in context and 'permitted source snapshots' in context
+    assert 'exactly one JSON object' in context and 'permitted source snapshots' in context
     tools=owner.get('/api/tasks/'+task['id']+'/tools').json()
     assert [tool['name'] for tool in tools]==['lumen_project_read','lumen_project_source_read']

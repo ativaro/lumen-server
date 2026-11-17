@@ -528,6 +528,11 @@ pub(crate) async fn photo_tick(db: &Database) -> Result<bool, ApiError> {
 async fn cleanup(shared: &Shared, rows: Vec<(Uuid, String)>) {
     // r24: every body that keeps scratch is native; nothing is left to the bridged body.
     for (id, kind) in &rows {
+        // Formatted project turns use the ordinary assistant queue.
+        if kind == "assistant" {
+            crate::taskexec_audio::cleanup("project-output-jobs", *id);
+            crate::taskexec_audio::cleanup("voice-jobs", *id);
+        }
         match kind.as_str() {
             "transcription" => crate::taskexec_audio::cleanup("speech-jobs", *id),
             "speech" => crate::taskexec_audio::cleanup("voice-jobs", *id),

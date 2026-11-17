@@ -1633,6 +1633,9 @@ pub fn router(database: Database) -> Router {
                 .put(crate::project_tasks::edit)
                 .head(not_allowed),
         )
+        .route("/api/project-collections/{project}/outputs/{turn}", get(crate::project_outputs::read).head(not_allowed))
+        .route("/api/project-collections/{project}/outputs/{turn}/check", axum::routing::post(crate::project_outputs::check))
+        .route("/api/project-collections/{project}/outputs/{turn}/content", get(crate::file_content::project_output).head(not_allowed))
         .route(
             "/api/project-collections/{project}/conversations/{turn}/source-status",
             get(crate::project_output_status::read).head(not_allowed),

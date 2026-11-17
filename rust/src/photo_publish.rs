@@ -387,7 +387,15 @@ async fn artifact(
     result: &str,
     root: &OwnedFd,
 ) -> Result<Uuid, ApiError> {
-    content(db, tx, task, result.as_bytes(), false, root).await
+    content(
+        db,
+        tx,
+        task,
+        result.as_bytes(),
+        crate::project_output_render::FileKind::Markdown,
+        root,
+    )
+    .await
 }
 
 /// The task's one result file: its report, or the audio of a rendering.
@@ -396,7 +404,7 @@ async fn content(
     tx: &mut RequestTransaction,
     task: &Value,
     result: &[u8],
-    audio: bool,
+    kind: crate::project_output_render::FileKind,
     root: &OwnedFd,
 ) -> Result<Uuid, ApiError> {
     let task_id = Uuid::parse_str(task["id"].as_str().ok_or(DAMAGED)?).map_err(|_| DAMAGED)?;
@@ -411,7 +419,7 @@ async fn content(
         format!("lumen-result:{task_id}{suffix}").as_bytes(),
     );
     let owner = owner(task)?;
-    if result.len() > if audio { 64 } else { 2 } * 1024 * 1024 {
+    if result.len() > kind.limit() {
         return Err(DAMAGED);
     }
     let fd = openat(
@@ -441,15 +449,19 @@ async fn content(
     store(db, tx, &target, id, &out.file, true).await?;
     let name = format!(
         "Lumen-{}-{task_id}{}.{}",
-        if audio { "Audio" } else { "Bericht" },
+        match kind {
+            crate::project_output_render::FileKind::Markdown => "Bericht",
+            crate::project_output_render::FileKind::Wav => "Audio",
+            _ => "Ausarbeitung",
+        },
         if generation > 1 {
             format!("-g{generation}")
         } else {
             String::new()
         },
-        if audio { "wav" } else { "md" }
+        kind.extension()
     );
-    sqlx::query("INSERT INTO files(id,data_owner,author_id,name,mime,size,sha256,family,storage_target,purpose) VALUES($1,$2::text::lumen_data_owner,$3,$4,$8,$5,$6,$1,$7,'task_result')").bind(id).bind(owner.sql()).bind(tx.session.id).bind(name).bind(out.size).bind(out.sha).bind(&target).bind(if audio { "audio/wav" } else { "text/markdown" }).execute(tx.connection()).await?;
+    sqlx::query("INSERT INTO files(id,data_owner,author_id,name,mime,size,sha256,family,storage_target,purpose) VALUES($1,$2::text::lumen_data_owner,$3,$4,$8,$5,$6,$1,$7,'task_result')").bind(id).bind(owner.sql()).bind(tx.session.id).bind(name).bind(out.size).bind(out.sha).bind(&target).bind(kind.mime()).execute(tx.connection()).await?;
     tx.retire_photo_marker(&target, id, id).await?;
     Ok(id)
 }
@@ -459,7 +471,14 @@ pub(crate) async fn text_result(
     task: &Value,
     result: &str,
 ) -> Result<Uuid, ApiError> {
-    result_file(db, tx, task, result.as_bytes(), false).await
+    result_file(
+        db,
+        tx,
+        task,
+        result.as_bytes(),
+        crate::project_output_render::FileKind::Markdown,
+    )
+    .await
 }
 
 pub(crate) async fn result_file(
@@ -467,7 +486,7 @@ pub(crate) async fn result_file(
     tx: &mut RequestTransaction,
     task: &Value,
     result: &[u8],
-    audio: bool,
+    kind: crate::project_output_render::FileKind,
 ) -> Result<Uuid, ApiError> {
     let directory = tempfile::tempdir().map_err(crate::file_write::io_error)?;
     let root = open(
@@ -476,7 +495,7 @@ pub(crate) async fn result_file(
         Mode::empty(),
     )
     .map_err(|e| crate::file_write::io_error(e.into()))?;
-    content(db, tx, task, result, audio, &root).await
+    content(db, tx, task, result, kind, &root).await
 }
 
 fn cleanup_input(input: &Input, root: &OwnedFd) -> Result<(), ApiError> {
