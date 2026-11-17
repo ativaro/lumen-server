@@ -44,11 +44,11 @@ also accompany the image. These builds are explicitly marked `lumen.1` and are
 not unmodified upstream binaries. Sources: https://github.com/docker/cli,
 https://github.com/docker/compose and https://github.com/restic/restic.
 
-## Python runtime
+## Vendored queue schema
 
 | Package | Version | License |
 |---|---|---|
-| procrastinate (queue schema vendored in `rust/src/worker/procrastinate_schema.sql`, no Python package) | 3.10.0 | MIT License |
+| procrastinate (queue schema vendored in `rust/src/worker/procrastinate_schema.sql`, no Python package; notice in `licenses/procrastinate/`) | 3.10.0 | MIT License |
 
 ## Web runtime and fonts
 

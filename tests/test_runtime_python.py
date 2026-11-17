@@ -53,9 +53,13 @@ def test_the_image_ships_no_python_program():
     # The PDF workshop is the native document core: its Python engine and Qt runtime left with it.
     assert not {name for name in names if name.startswith("compose_")}
     assert not [*SERVER.glob("compose_*"), *(ROOT / "deploy").glob("compose_*")]
-    # No Python package is installed into the image's own interpreter.
-    assert not (ROOT / "requirements.lock").read_text().split()
-    assert "==" not in (ROOT / "requirements-hashed.txt").read_text()
+    # The backend images have no interpreter at all: their final stages start from Debian, no pip runs there, and
+    # the system Python's lock files are gone. Python exists only in build stages (model export, engine build).
+    for recipe in ("Dockerfile", "Dockerfile.rust"):
+        text = (ROOT / "deploy" / recipe).read_text()
+        last = text[text.rindex("\nFROM "):]
+        assert last.startswith("\nFROM debian:bookworm-slim@sha256:") and "pip install" not in last, recipe
+    assert not (ROOT / "requirements.lock").exists() and not (ROOT / "requirements-hashed.txt").exists()
     # The native programs start and embed no Python: no program of the server tree, no interpreter, no
     # script for the build machines (`lumen-code-agent` runs there instead).
     sources = [path for path in (ROOT / "rust").rglob("*.rs") if "target" not in path.parts]

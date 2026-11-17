@@ -90,12 +90,11 @@ RUN python /build/photo/deploy/fetch_photo_edit_models.py /opt/photo-edit-models
     /build/photo/env/bin/python /build/photo/deploy/convert_photo_edit.py /opt/photo-edit-models && \
     rm /opt/photo-edit-models/*.pth
 
-FROM python:3.14.10-slim-bookworm@sha256:3fe1a0b6c2d6b2ebb572906cdabeca75aeb558c0c17db5ffefbcf8094871c32b
+# R08: no Python ships. Debian 12 with the packages the programs need; Python only exists in build stages.
+FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc
 ENV LUMEN_DATA=/data LUMEN_OPENCODE_BIN=/usr/local/bin/opencode
 WORKDIR /app
-RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends ripgrep ffmpeg libjxl-tools libavif-bin=0.11.1-1+deb12u1 imagemagick-6.q16 tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng fonts-liberation2 fonts-noto-core && mkdir -p /usr/local/share/lumen && dpkg-query -W > /usr/local/share/lumen/os-packages.txt && rm -rf /var/lib/apt/lists/*
-COPY deploy/pip-requirements-hashed.txt /tmp/pip-requirements.txt
-RUN pip install --no-cache-dir --require-hashes -r /tmp/pip-requirements.txt && rm /tmp/pip-requirements.txt
+RUN printf 'path-exclude=/usr/share/gcc/python/*\npath-exclude=/usr/share/gdb/auto-load/*\n' > /etc/dpkg/dpkg.cfg.d/lumen-no-python && rm -rf /usr/share/gcc/python /usr/share/gdb/auto-load && apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends ca-certificates netbase tzdata ripgrep ffmpeg libjxl-tools libavif-bin=0.11.1-1+deb12u1 imagemagick-6.q16 tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng fonts-liberation2 fonts-noto-core && mkdir -p /usr/local/share/lumen && dpkg-query -W > /usr/local/share/lumen/os-packages.txt && rm -rf /var/lib/apt/lists/*
 COPY --from=drive-tools /build/rust/target/release/lumen-backend /usr/local/bin/lumen-backend
 COPY --from=drive-tools /build/rust/shared/document-core/target/release/lumen-document /usr/local/bin/lumen-document
 COPY --from=drive-tools /build/rust/photo-ai/target/release/lumen-photo-ai /usr/local/bin/lumen-photo-ai

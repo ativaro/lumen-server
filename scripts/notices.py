@@ -1,6 +1,5 @@
 """Collect the installed distributions' notices without replacing their licenses."""
 
-import importlib.metadata as metadata
 import hashlib
 import subprocess
 import json
@@ -11,26 +10,6 @@ from pathlib import Path
 root = Path(__file__).resolve().parents[1]
 destination = root / "licenses"
 destination.mkdir(exist_ok=True)
-existing = {(name.split('/')[0].strip(), version.strip()): (name.strip(), license.strip())
-            for name, version, license in re.findall(r'^\| ([^|]+) \| ([^|]+) \| ([^|]+) \|$',
-                (root / "THIRD_PARTY_NOTICES.md").read_text(), re.M)}
-rows = []
-for line in (root / "requirements.lock").read_text().splitlines():
-    name, version = line.split("==")
-    d = metadata.distribution(name)
-    license = d.metadata.get("License-Expression") or next(
-        (x.split(" :: ")[-1] for x in d.metadata.get_all("Classifier", []) if x.startswith("License ::")),
-        "See supplied notices",
-    )
-    assert d.version == version, "Installed runtime differs from lock: " + name
-    # Keep qualified bundled-license annotations for an unchanged package version.
-    label, license = existing.get((name, version), (name, license))
-    rows.append(f"| {label} | {version} | {license} |")
-    for f in d.files or []:
-        if "dist-info" in str(f) and ("license" in str(f).lower() or "copying" in str(f).lower()):
-            output = destination / "python" / name / str(f).split(".dist-info/")[-1]
-            output.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(d.locate_file(f), output)
 lock = json.loads((root / "web/package-lock.json").read_text())
 node_rows = []
 for location, package in lock["packages"].items():
@@ -56,7 +35,7 @@ if pdf.is_dir():
 # Product-specific notices are maintained in the same document and must survive regeneration.
 path = root / "THIRD_PARTY_NOTICES.md"
 text = path.read_text()
-for heading, entries in (("Python runtime", rows), ("Web runtime and fonts", node_rows)):
+for heading, entries in (("Web runtime and fonts", node_rows),):
     section = "## " + heading + "\n\n| Package | Version | License |\n|---|---|---|\n" + "\n".join(entries) + "\n\n"
     text, count = re.subn(r"(?ms)^## " + re.escape(heading) + r"\n.*?(?=^## |\Z)", lambda _: section, text)
     assert count == 1, "Expected one runtime section: " + heading
