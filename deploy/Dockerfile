@@ -1,5 +1,9 @@
 FROM rust:1.99.1-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd AS drive-tools
 WORKDIR /build
+# photo-ai: dlib 20.0.1 is compiled from its source archive (licenses/photos/dlib-provenance.json).
+RUN apt-get update && apt-get install -y --no-install-recommends g++ && rm -rf /var/lib/apt/lists/*
+ADD --checksum=sha256:7cb2a09467de032332c743bc967007f016598c66c9c9ebc54a5b66d3d9e46d54 \
+    https://files.pythonhosted.org/packages/25/1e/17570a07f9db19014f5df9cc5de2b4acfb47834e9921e019372b51d7cc03/dlib-20.0.1.tar.gz /tmp/dlib-20.0.1.tar.gz
 COPY LICENSE ./LICENSE
 COPY rust ./rust
 COPY server/media_models.json server/persona_catalog.json server/tool_contract.json server/native_skills.json \
@@ -10,6 +14,8 @@ COPY server/plugins/lumen-continuity.mjs ./server/plugins/lumen-continuity.mjs
 COPY server/code_ssh_agent.py server/code_transfer.py server/code_git_actions.py server/code_pull_requests.py ./server/
 RUN cargo build --release --locked --manifest-path rust/Cargo.toml && \
     cargo build --release --locked --manifest-path rust/shared/document-core/Cargo.toml --bin lumen-document && \
+    tar -xzf /tmp/dlib-20.0.1.tar.gz -C /tmp && \
+    LUMEN_DLIB_SOURCE=/tmp/dlib-20.0.1 cargo build --release --locked --manifest-path rust/photo-ai/Cargo.toml && \
     mkdir /rust-notices && \
     cp -r "$(rustc --print sysroot)/share/doc/rust/licenses" /rust-notices/ && \
     cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" /rust-notices/
@@ -48,6 +54,16 @@ FROM speech-build AS voice-build
 COPY deploy/fetch_voice.py server/media_models.json /tmp/
 RUN python /tmp/fetch_voice.py && cmake -S /build/llama.cpp-b11433 -B /build/voice -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_APP=OFF -DLLAMA_OPENSSL=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF && cmake --build /build/voice --target llama-tts -j 4
 
+# ONNX Runtime 1.30.0 (MIT) for the photo analysis: the unmodified library and its notices from the
+# pinned wheel, the pin of rust/src/memory_install.rs.
+FROM python:3.14.10-slim-bookworm@sha256:3fe1a0b6c2d6b2ebb572906cdabeca75aeb558c0c17db5ffefbcf8094871c32b AS onnxruntime
+ADD --checksum=sha256:8b611d24db2954545ce6bd9acd4670183cb368e4642450de7a9ab6474eb374ec \
+    https://files.pythonhosted.org/packages/f1/38/8138eed225c5bc6ddfc05879ecac7dacc63c34b9b6f99be72839c1f6dc49/onnxruntime-1.30.0-cp314-cp314-manylinux_2_28_x86_64.whl /tmp/onnxruntime.whl
+RUN mkdir /opt/onnxruntime && cd /opt/onnxruntime && \
+    python -m zipfile -e /tmp/onnxruntime.whl /tmp/wheel && \
+    cp /tmp/wheel/onnxruntime/capi/libonnxruntime.so.1.30.0 /tmp/wheel/onnxruntime/LICENSE /tmp/wheel/onnxruntime/ThirdPartyNotices.txt . && \
+    echo "c902c70b3003c0e99fada202f37478c515ae9bba7944c2b2abd0017bae0c82ed  libonnxruntime.so.1.30.0" | sha256sum -c
+
 # Camera RAW: LibRaw's own programs, built from the source archive supplied with the licenses.
 FROM speech-build AS libraw-build
 RUN apt-get update && apt-get install -y --no-install-recommends pkg-config zlib1g-dev libjpeg62-turbo-dev && rm -rf /var/lib/apt/lists/*
@@ -58,14 +74,18 @@ FROM speech-build AS photo-ai-build
 RUN python -m venv /opt/photo-ai
 COPY deploy/photo-ai-requirements-hashed.txt /tmp/photo-ai-requirements.txt
 COPY deploy/pip-requirements-hashed.txt /tmp/pip-requirements.txt
-COPY deploy/photo-ai-build-requirements.txt /tmp/photo-ai-build-requirements.txt
 RUN /opt/photo-ai/bin/pip install --no-cache-dir --require-hashes -r /tmp/pip-requirements.txt
-RUN /opt/photo-ai/bin/pip install --no-cache-dir --require-hashes -r /tmp/photo-ai-build-requirements.txt
-RUN /opt/photo-ai/bin/pip install --no-cache-dir --no-build-isolation --require-hashes --extra-index-url https://download.pytorch.org/whl/cpu -r /tmp/photo-ai-requirements.txt
-COPY server/__init__.py server/photo_models.py /build/photo/server/
-COPY deploy/fetch_photo_models.py /build/photo/deploy/
-RUN python /build/photo/deploy/fetch_photo_models.py /opt/photo-models
-COPY server/photo_edit_models.py /build/photo/server/
+RUN /opt/photo-ai/bin/pip install --no-cache-dir --require-hashes --extra-index-url https://download.pytorch.org/whl/cpu -r /tmp/photo-ai-requirements.txt
+# Photo analysis models: dlib's two files as fetched; the CLIP weights only as the input of the ONNX
+# export and of the prompts' text features. The exporter's own packages stay in this stage.
+COPY deploy/photo-ai-export-requirements.txt /tmp/photo-ai-export-requirements.txt
+RUN /opt/photo-ai/bin/pip install --no-cache-dir --no-deps --require-hashes --target /build/photo/export -r /tmp/photo-ai-export-requirements.txt
+COPY deploy/fetch_photo_models.py deploy/convert_photo_clip.py /build/photo/deploy/
+COPY rust/photo-ai/src/categories.json /build/photo/categories.json
+RUN python /build/photo/deploy/fetch_photo_models.py /opt/photo-models && \
+    PYTHONPATH=/build/photo/export /opt/photo-ai/bin/python /build/photo/deploy/convert_photo_clip.py /opt/photo-models /build/photo/categories.json && \
+    rm /opt/photo-models/open_clip_model.safetensors
+COPY server/__init__.py server/photo_edit_models.py /build/photo/server/
 COPY deploy/fetch_photo_edit_models.py /build/photo/deploy/
 RUN python /build/photo/deploy/fetch_photo_edit_models.py /opt/photo-edit-models
 
@@ -77,6 +97,8 @@ COPY deploy/pip-requirements-hashed.txt /tmp/pip-requirements.txt
 RUN pip install --no-cache-dir --require-hashes -r /tmp/pip-requirements.txt && rm /tmp/pip-requirements.txt
 COPY --from=drive-tools /build/rust/target/release/lumen-backend /usr/local/bin/lumen-backend
 COPY --from=drive-tools /build/rust/shared/document-core/target/release/lumen-document /usr/local/bin/lumen-document
+COPY --from=drive-tools /build/rust/photo-ai/target/release/lumen-photo-ai /usr/local/bin/lumen-photo-ai
+COPY --from=onnxruntime /opt/onnxruntime /opt/onnxruntime
 COPY --from=drive-tools /rust-notices /app/licenses/rust-standard-library
 COPY --from=engine-build /engine-output/opencode /usr/local/bin/opencode
 COPY --from=engine-sdk /sdk /usr/local/lib/lumen-engine-sdk
@@ -85,6 +107,8 @@ RUN useradd --uid 10001 --create-home lumen && mkdir /data /service-keys && chow
 COPY --from=photo-ai-build /opt/photo-ai /opt/photo-ai
 COPY --from=memory-build --chown=10001:10001 /opt/lumen-memory /opt/lumen-memory
 COPY --from=photo-ai-build /opt/photo-models /opt/photo-models
+# The exported encoder must give PyTorch's features in this image.
+RUN ORT_DISABLE_TELEMETRY=1 LUMEN_ONNX_RUNTIME=/opt/onnxruntime/libonnxruntime.so.1.30.0 lumen-photo-ai check /opt/photo-models
 COPY --from=photo-ai-build /opt/photo-edit-models /opt/photo-edit-models
 COPY --from=photos-build /lumen-media /usr/local/bin/lumen-media
 # photo_raster.rs starts the image's codec programs by these paths, next to ImageMagick's convert.
@@ -92,10 +116,9 @@ COPY --from=libraw-build /tmp/LibRaw-0.22.1/bin/dcraw_emu /tmp/LibRaw-0.22.1/bin
 COPY --from=speech-build /build/out/bin/whisper-cli /usr/local/bin/whisper-cli
 COPY --from=speech-build /build/whisper.cpp-1.9.4/LICENSE /app/licenses/whisper.cpp/LICENSE
 COPY --from=voice-build /build/voice/bin/llama-tts /usr/local/bin/llama-tts
-# Only the sandboxed helper programs the native owner starts; no Python server ships.
+# Only the sandboxed photo editing helper the native owner starts; no Python server ships.
 COPY --chown=lumen:lumen server/__init__.py server/sandbox.py \
-    server/photo_inference.py server/photo_edit_inference.py server/photo_models.py \
-    server/photo_edit_models.py server/photo_categories.py ./server/
+    server/photo_edit_inference.py server/photo_edit_models.py ./server/
 COPY --chown=lumen:lumen server/photo_edit_vendor ./server/photo_edit_vendor
 COPY --chown=lumen:lumen server/photo-data ./server/photo-data
 COPY --chown=lumen:lumen server/skills ./server/skills

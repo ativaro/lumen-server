@@ -398,8 +398,33 @@ ImageMagick's `convert`, AVIF through libavif's `avifdec` (alpha and profile
 kept; its `irot`/`imir` turn is applied here), camera RAW through LibRaw's
 `dcraw_emu` and `raw-identify`, each as a child behind its own `isolate` request. Video posters
 and playback files come from ffprobe/ffmpeg, started by `photo_codec.rs` the
-same way. Python remains only for the photo AI (`server/photo_inference.py`,
-`server/photo_edit_inference.py`), which reads the native raster.
+same way.
+
+The photo analysis is the separate program `lumen-photo-ai` (`rust/photo-ai`, its
+own `Cargo.lock`): `lumen-photo-ai analysis DIR MODELS` reads the raster
+`analysis-source.png`, scales it as Pillow's `thumbnail((1600, 1600))` did, finds
+faces with dlib 20.0.1 (frontal detector on the picture enlarged once, 5-point
+landmarks, the 128 numbers of the face ResNet; the same numbers as dlib's Python
+binding gave) and scores the picture's CLIP ViT-B/32 image features against the
+text features of the ten fixed prompts (`src/categories.json`). The image encoder
+runs on ONNX Runtime, whose library `LUMEN_ONNX_RUNTIME` names
+(`/opt/onnxruntime/libonnxruntime.so.1.30.0` in the image), with two threads; the
+program insists on `ORT_DISABLE_TELEMETRY=1`, without which that library writes a
+device identifier and an upload queue below `HOME`.
+`photo_codec.rs` starts it behind `isolate`: offline, job folder writable, models
+and library read-only, 6 GiB address space, 150 processor seconds. dlib's two
+model files are pinned by checksum in the program. `clip-image.onnx` and
+`clip.json` (prompts, their text features, the export's checksum and reference
+features) are made at image build time by `deploy/convert_photo_clip.py` from the
+pinned LAION weights; the program verifies the export against `clip.json`, and
+`lumen-photo-ai check MODELS` compares it numerically with the features PyTorch
+gave at build time. dlib is C++: the crate's only unsafe code is the one call
+into the shim `src/dlib.cpp`. Building the crate needs a C++ compiler and
+`LUMEN_DLIB_SOURCE`, the folder of the unpacked `dlib-20.0.1.tar.gz`
+(`licenses/photos/dlib-provenance.json`); nothing is downloaded during the build.
+
+Python remains only for the photo editing models (`server/photo_edit_inference.py`),
+which read the native raster.
 
 For host-side photo tests build with `cargo build --locked --manifest-path rust/Cargo.toml`
 and set `LUMEN_RUST_TOOL_BINARY` to the absolute path of the resulting executable.

@@ -1,0 +1,24 @@
+[package]
+name = "lumen-photo-ai"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+license-file = "../../LICENSE"
+description = "Lumen's photo analysis: faces with dlib, categories with the CLIP image encoder"
+
+# A program of its own with its own Cargo.lock: it parses untrusted pictures with C++ (dlib), so
+# lumen-backend starts it behind `isolate` and stays free of C++ itself.
+[dependencies]
+# Same version and features as rust/shared/sentence-encoder: the image's one ONNX Runtime library.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-30"] }
+png = "=0.18.1"
+sha2 = "=0.11.1"
+serde_json = { version = "=1.0.154", features = ["float_roundtrip"] }
+
+[build-dependencies]
+cc = "=1.11.2"
+
+[profile.release]
+panic = "abort"
+strip = true

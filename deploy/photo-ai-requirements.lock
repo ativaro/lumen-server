@@ -1,6 +1,5 @@
 anyio==4.15.1
 click==8.5.0
-dlib==20.0.1
 filelock==4.2.1
 fsspec==2026.7.0
 ftfy==6.3.1

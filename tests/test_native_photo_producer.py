@@ -19,12 +19,13 @@ def produce(*, analysis=False):
     import sys
     import tempfile
     import native_worker
+    from photo_fixtures import ANALYSIS_MODELS
     with tempfile.TemporaryDirectory() as models:
-        for name in ("shape_predictor_5_face_landmarks.dat", "dlib_face_recognition_resnet_model_v1.dat",
-                     "open_clip_model.safetensors"):
+        for name in ANALYSIS_MODELS:
             Path(models, name).touch()
         return native_worker.step("photos", {
-            "LUMEN_PHOTO_AI_PYTHON": sys.executable if analysis else "/nonexistent/python",
+            "LUMEN_PHOTO_AI_BIN": sys.executable if analysis else "/nonexistent/lumen-photo-ai",
+            "LUMEN_ONNX_RUNTIME": sys.executable,
             "LUMEN_PHOTO_MODELS": models})["created"]
 
 

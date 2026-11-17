@@ -522,16 +522,7 @@ pub(crate) async fn photo_tick(db: &Database) -> Result<bool, ApiError> {
     {
         return Ok(false);
     }
-    let models = env_path("LUMEN_PHOTO_MODELS", "/opt/photo-models");
-    let analysis = env_path("LUMEN_PHOTO_AI_PYTHON", "/opt/photo-ai/bin/python").is_file()
-        && [
-            "shape_predictor_5_face_landmarks.dat",
-            "dlib_face_recognition_resnet_model_v1.dat",
-            "open_clip_model.safetensors",
-        ]
-        .iter()
-        .all(|name| models.join(name).is_file());
-    crate::photo_producer::produce(db, analysis).await
+    crate::photo_producer::produce(db, crate::photo_catalog::models_ready(false)).await
 }
 
 async fn cleanup(shared: &Shared, rows: Vec<(Uuid, String)>) {

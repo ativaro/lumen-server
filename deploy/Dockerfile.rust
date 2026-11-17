@@ -7,6 +7,10 @@ RUN go test ./... && CGO_ENABLED=0 go build -trimpath -ldflags=-s -o /lumen-medi
 
 FROM rust:1.99.1-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd AS build
 WORKDIR /build
+# photo-ai: dlib 20.0.1 is compiled from its source archive (licenses/photos/dlib-provenance.json).
+RUN apt-get update && apt-get install -y --no-install-recommends g++ && rm -rf /var/lib/apt/lists/*
+ADD --checksum=sha256:7cb2a09467de032332c743bc967007f016598c66c9c9ebc54a5b66d3d9e46d54 \
+    https://files.pythonhosted.org/packages/25/1e/17570a07f9db19014f5df9cc5de2b4acfb47834e9921e019372b51d7cc03/dlib-20.0.1.tar.gz /tmp/dlib-20.0.1.tar.gz
 COPY LICENSE ./LICENSE
 COPY rust ./rust
 COPY server/media_models.json ./server/media_models.json
@@ -23,9 +27,21 @@ COPY server/plugins/lumen-continuity.mjs ./server/plugins/lumen-continuity.mjs
 COPY server/code_ssh_agent.py server/code_transfer.py server/code_git_actions.py server/code_pull_requests.py ./server/
 RUN cargo build --release --locked --manifest-path rust/Cargo.toml && \
     cargo build --release --locked --manifest-path rust/shared/document-core/Cargo.toml --bin lumen-document && \
+    tar -xzf /tmp/dlib-20.0.1.tar.gz -C /tmp && \
+    LUMEN_DLIB_SOURCE=/tmp/dlib-20.0.1 cargo build --release --locked --manifest-path rust/photo-ai/Cargo.toml && \
     mkdir /rust-notices && \
     cp -r "$(rustc --print sysroot)/share/doc/rust/licenses" /rust-notices/ && \
     cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" /rust-notices/
+
+# ONNX Runtime 1.30.0 (MIT) for the photo analysis: the unmodified library and its notices from the
+# pinned wheel, the pin of rust/src/memory_install.rs.
+FROM python:3.14.10-slim-bookworm@sha256:3fe1a0b6c2d6b2ebb572906cdabeca75aeb558c0c17db5ffefbcf8094871c32b AS onnxruntime
+ADD --checksum=sha256:8b611d24db2954545ce6bd9acd4670183cb368e4642450de7a9ab6474eb374ec \
+    https://files.pythonhosted.org/packages/f1/38/8138eed225c5bc6ddfc05879ecac7dacc63c34b9b6f99be72839c1f6dc49/onnxruntime-1.30.0-cp314-cp314-manylinux_2_28_x86_64.whl /tmp/onnxruntime.whl
+RUN mkdir /opt/onnxruntime && cd /opt/onnxruntime && \
+    python -m zipfile -e /tmp/onnxruntime.whl /tmp/wheel && \
+    cp /tmp/wheel/onnxruntime/capi/libonnxruntime.so.1.30.0 /tmp/wheel/onnxruntime/LICENSE /tmp/wheel/onnxruntime/ThirdPartyNotices.txt . && \
+    echo "c902c70b3003c0e99fada202f37478c515ae9bba7944c2b2abd0017bae0c82ed  libonnxruntime.so.1.30.0" | sha256sum -c
 
 # Camera RAW: LibRaw's own programs, built from the source archive supplied with the licenses.
 FROM python:3.14.10-slim-bookworm@sha256:3fe1a0b6c2d6b2ebb572906cdabeca75aeb558c0c17db5ffefbcf8094871c32b AS libraw-build
@@ -57,10 +73,15 @@ COPY licenses/media-tools /usr/share/lumen/licenses/media-tools
 COPY --from=build /build/rust/target/release/lumen-backend /usr/local/bin/lumen-backend
 # The document core shared with the desktop: the reader child behind `isolate`.
 COPY --from=build /build/rust/shared/document-core/target/release/lumen-document /usr/local/bin/lumen-document
+# The photo analysis program and its ONNX Runtime library; this image carries no photo models.
+COPY --from=build /build/rust/photo-ai/target/release/lumen-photo-ai /usr/local/bin/lumen-photo-ai
+COPY --from=onnxruntime /opt/onnxruntime /opt/onnxruntime
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /rust-notices /usr/share/lumen/licenses/rust-standard-library
 COPY licenses/rust /usr/share/lumen/licenses/rust
 COPY licenses/document-core /usr/share/lumen/licenses/document-core
+COPY licenses/photo-ai /usr/share/lumen/licenses/photo-ai
+COPY licenses/photos /usr/share/lumen/licenses/photos
 COPY LICENSE THIRD_PARTY_NOTICES.md /usr/share/lumen/
 ENV LUMEN_RUST_LISTEN=0.0.0.0:8090 PYTHONDONTWRITEBYTECODE=1
 USER 10001:10001

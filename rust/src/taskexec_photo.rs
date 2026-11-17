@@ -122,6 +122,17 @@ impl<G: Guard> Photo<'_, G> {
                     .unwrap_or_else(|| "/opt/photo-ai/bin/python".into()),
             )
             .env(
+                "LUMEN_PHOTO_AI_BIN",
+                program("LUMEN_PHOTO_AI_BIN", "/usr/local/bin/lumen-photo-ai")?,
+            )
+            .env(
+                "LUMEN_ONNX_RUNTIME",
+                program(
+                    "LUMEN_ONNX_RUNTIME",
+                    "/opt/onnxruntime/libonnxruntime.so.1.30.0",
+                )?,
+            )
+            .env(
                 "LUMEN_PHOTO_BIN",
                 program("LUMEN_PHOTO_BIN", "/usr/local/bin/lumen-media")?,
             )

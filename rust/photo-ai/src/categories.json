@@ -1,0 +1,12 @@
+[
+  ["pet", "a photo of a pet, like a dog or a cat"],
+  ["vehicle", "a photo of a vehicle, like a car or a motorcycle"],
+  ["food", "a photo of food, a meal or a dish"],
+  ["landscape", "a photo of a landscape, mountains or nature scenery"],
+  ["night", "a photo taken at night with a dark sky"],
+  ["wedding", "a photo of a wedding ceremony or a bride and groom"],
+  ["document", "a photo of a document, a book or printed text"],
+  ["receipt", "a photo of a paper receipt or an invoice"],
+  ["portrait", "a portrait photo of a person, head and shoulders"],
+  ["screenshot", "a screenshot of a computer or phone screen"]
+]

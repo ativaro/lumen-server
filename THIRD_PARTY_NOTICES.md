@@ -313,14 +313,29 @@ memory contents are included in this repository.
 - Motif taxonomy, prompt text, secondary-pet precision rule and person interaction
   design ported from Pictus `9c5321023afccfe9f37b02437e3e92ed9e7720b6`
   (`ai/pictus_ai.py`, `web/src/tabs/{Explore,Things,People}Tab.tsx`).
-- dlib 20.0.1: Boost Software License 1.0. Davis King's 5-point landmark and face
-  ResNet v1 weights: upstream CC0/public-domain statement, frozen at
+- Photo analysis is the separate program `lumen-photo-ai` (`rust/photo-ai`). Its
+  locked crates (all MIT, Apache-2.0, ISC, Zlib, 0BSD, Unlicense or Unicode-3.0)
+  and their original notice texts are in `licenses/photo-ai/manifest.json`.
+- dlib 20.0.1: Boost Software License 1.0, compiled into `lumen-photo-ai` from the
+  unchanged source archive named in `licenses/photos/dlib-provenance.json`.
+  Davis King's 5-point landmark and face ResNet v1 weights: upstream
+  CC0/public-domain statement, frozen at
   `fd81b6308a6a73d4ce08859eb2f4b628a21e27a2`. License/model provenance copied into
   `licenses/photos/`; the restricted 68-point weights are not included.
-- OpenCLIP 3.3.0: MIT. LAION CLIP ViT-B/32 laion2B-s34B-b79K model card declares
-  MIT, frozen at `1a25a446712ba5ee05982a381eed697ef9b435cf`.
-  Card retained at `licenses/photos/clip-model-card.md`.
-- The isolated Python environment retains dependency licenses in each installed
+- ONNX Runtime 1.30.0: MIT. The unmodified library from the pinned onnxruntime
+  wheel is installed at `/opt/onnxruntime` with its original LICENSE and
+  ThirdPartyNotices.txt; the license text is also at
+  `licenses/photos/onnxruntime-LICENSE`.
+- LAION CLIP ViT-B/32 laion2B-s34B-b79K: model card declares MIT, frozen at
+  `1a25a446712ba5ee05982a381eed697ef9b435cf`; card retained at
+  `licenses/photos/clip-model-card.md`. The image build converts the image
+  encoder of these weights to ONNX and computes the text features of the fixed
+  prompts with OpenCLIP 3.3.0 (MIT) and the ONNX exporter's packages onnx 1.23.2
+  (Apache-2.0), protobuf 7.36.2 (BSD-3-Clause) and ml_dtypes 0.7.0 (Apache-2.0),
+  pinned in `deploy/photo-ai-export-requirements.txt`; those three are not
+  installed in the image. The weights file itself does not ship.
+- The isolated Python environment (`/opt/photo-ai`) now serves the photo editing
+  models and that conversion; it retains dependency licenses in each installed
   distribution. CPU Torch/Torchvision and all dependencies are pinned and hashed
   in `deploy/photo-ai-requirements-hashed.txt`. No model download at runtime.
 

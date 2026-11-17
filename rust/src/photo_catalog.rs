@@ -92,10 +92,9 @@ pub(crate) fn ocr_ready() -> bool {
     std::path::Path::new(&binary).is_file()
 }
 
+/// Analysis: the native program, its library and models. Editing: the Python environment and weights.
 pub(crate) fn models_ready(editing: bool) -> bool {
     use std::path::PathBuf;
-    let python = std::env::var_os("LUMEN_PHOTO_AI_PYTHON")
-        .unwrap_or_else(|| "/opt/photo-ai/bin/python".into());
     let (variable, fallback, names): (&str, &str, &[&str]) = if editing {
         (
             "LUMEN_PHOTO_EDIT_MODELS",
@@ -113,12 +112,27 @@ pub(crate) fn models_ready(editing: bool) -> bool {
             &[
                 "shape_predictor_5_face_landmarks.dat",
                 "dlib_face_recognition_resnet_model_v1.dat",
-                "open_clip_model.safetensors",
+                "clip-image.onnx",
+                "clip.json",
             ],
         )
     };
-    let root = PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| fallback.into()));
-    PathBuf::from(python).is_file() && names.iter().all(|name| root.join(name).is_file())
+    let path = |variable: &str, fallback: &str| {
+        PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| fallback.into()))
+    };
+    let programs = if editing {
+        vec![path("LUMEN_PHOTO_AI_PYTHON", "/opt/photo-ai/bin/python")]
+    } else {
+        vec![
+            path("LUMEN_PHOTO_AI_BIN", "/usr/local/bin/lumen-photo-ai"),
+            path(
+                "LUMEN_ONNX_RUNTIME",
+                "/opt/onnxruntime/libonnxruntime.so.1.30.0",
+            ),
+        ]
+    };
+    let root = path(variable, fallback);
+    programs.iter().all(|path| path.is_file()) && names.iter().all(|name| root.join(name).is_file())
 }
 
 pub(crate) async fn editing(
@@ -377,4 +391,15 @@ pub(crate) async fn detail(
     let mut value = crate::file_read::public(row.0);
     value["processor_ready"] = json!(processor_ready());
     Ok(Json(value))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_analysis_program_scores_the_categories_accepted_here() {
+        let scored: Vec<(String, String)> =
+            serde_json::from_str(include_str!("../photo-ai/src/categories.json")).unwrap();
+        let keys: Vec<&str> = scored.iter().map(|(key, _)| key.as_str()).collect();
+        assert_eq!(keys, super::CATEGORIES);
+    }
 }

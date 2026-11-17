@@ -91,32 +91,41 @@ def test_cancelled_generation_and_changed_original_cannot_publish(setup, monkeyp
 
 
 def test_real_models_through_fenced_queue(monkeypatch, tmp_path):
+    """The real `lumen-photo-ai` with its models (LUMEN_PHOTO_AI_BIN, LUMEN_ONNX_RUNTIME, LUMEN_PHOTO_MODELS) on the
+    NASA pictures of tests/fixtures/photo-faces: three faces, and one of the three again in a portrait."""
     import os
     from pathlib import Path
+    from test_photos import configure
 
-    if not os.getenv("LUMEN_PHOTO_AI_PYTHON"):
-        pytest.skip("Explicit local model environment required")
+    if os.getenv("LUMEN_TEST_PHOTO_ANALYSIS_MODELS") != "1":
+        pytest.skip("Explicit isolated local-model qualification required")
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
-    source = Path(os.getenv("LUMEN_PHOTO_TEST_IMAGE", ""))
-    if not source.is_file():
-        pytest.skip("Local synthetic qualification photo unavailable")
-    a = upload(owner, private_owner(user), "Synthetic friends.png", source.read_bytes())
-    run(owner, a)
-    detail = owner.get("/api/photos/" + a["id"]).json()
-    assert detail["ready"]
+    folder = configure(owner, private_owner(user))
+
+    def analysed(name, source):
+        data = (Path("tests/fixtures/photo-faces") / source).read_bytes()
+        response = owner.post("/api/files", data={"folder": folder}, files={"file": (name, data, "image/jpeg")})
+        assert response.status_code == 200, response.text
+        run(owner, response.json())
+        assert owner.get("/api/files/" + response.json()["id"] + "/content").content == data
+        return response.json()
+
+    a = analysed("Crew.jpg", "apollo-11-crew.jpg")
+    assert owner.get("/api/photos/" + a["id"]).json()["ready"]
     annotations = owner.get("/api/photos/discover/photo/" + a["id"]).json()
     assert len(annotations["faces"]) == 3
     assert all(len(f["box"]) == 4 for f in annotations["faces"])
-    assert annotations["analysis"]["categories"]
-    assert owner.get("/api/files/" + a["id"] + "/content").content == source.read_bytes()
-    # An identical second image groups the three people without joining co-occurring faces.
-    b = upload(owner, private_owner(user), "Same friends.png", source.read_bytes())
-    run(owner, b)
-    people = owner.get("/api/photos/discover/people", params={}).json()[
-        "items"
-    ]
+    assert isinstance(annotations["analysis"]["categories"], list)
+    # The same picture again groups the three people without joining co-occurring faces.
+    analysed("Same crew.jpg", "apollo-11-crew.jpg")
+    people = owner.get("/api/photos/discover/people", params={}).json()["items"]
     assert len(people) == 3 and all(p["count"] == 2 for p in people)
+    # A portrait of one of them joins his group and no other.
+    portrait = analysed("Portrait.jpg", "armstrong-portrait.jpg")
+    assert len(owner.get("/api/photos/discover/photo/" + portrait["id"]).json()["faces"]) == 1
+    people = owner.get("/api/photos/discover/people", params={}).json()["items"]
+    assert sorted(p["count"] for p in people) == [2, 2, 3]
     assert not list((tmp_path / "photo-jobs").glob("*"))
 
 

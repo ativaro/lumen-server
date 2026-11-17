@@ -1,0 +1,33 @@
+{
+  "license": "NASA photographs, works of the United States government: not subject to copyright in the United States (17 U.S.C. 105). NASA Images and Media Usage Guidelines: https://www.nasa.gov/nasa-brand-center/images-and-media/ . The pictures show Neil A. Armstrong, Michael Collins and Edwin E. Aldrin Jr.; they are test inputs only, do not suggest any endorsement and are not included in the application image.",
+  "files": {
+    "apollo-11-crew.jpg": {
+      "nasa_id": "8903695",
+      "title": "Saturn Apollo Program",
+      "center": "MSFC",
+      "date": "1969-03-30",
+      "source_url": "https://images-assets.nasa.gov/image/8903695/8903695~orig.jpg",
+      "source_sha256": "535c8478166800139d1b33695f96337bdae677c708aab2cf760fc556885ada43",
+      "derivation": "Pillow: thumbnail((900, 900)), JPEG quality 85, metadata dropped",
+      "sha256": "fe24c4d07e5397dfe3890fb281b2897fa897a408c53080d8f3b9ee361559dbdf",
+      "size": [
+        900,
+        694
+      ]
+    },
+    "armstrong-portrait.jpg": {
+      "nasa_id": "9018112",
+      "title": "Saturn Apollo Program",
+      "center": "MSFC",
+      "date": "1969-01-09",
+      "source_url": "https://images-assets.nasa.gov/image/9018112/9018112~orig.jpg",
+      "source_sha256": "567a5f195b834db79211a87b88c4a786707438b72510bac2d993c5c8849c0b2c",
+      "derivation": "Pillow: thumbnail((640, 640)), JPEG quality 85, metadata dropped",
+      "sha256": "10cd4c049427e0d9fd3bc5f3e009966553ee56757a73a314b5b43bed53810af4",
+      "size": [
+        570,
+        640
+      ]
+    }
+  }
+}

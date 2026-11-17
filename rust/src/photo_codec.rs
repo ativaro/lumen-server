@@ -1,5 +1,6 @@
-//! Internal worker command. Every step is a child with its own budgets: native programs and the
-//! raster step behind `isolate`, the photo AI through its Python launcher with the same sandbox.
+//! Internal worker command. Every step is a child with its own budgets: native programs, the
+//! raster step and the photo analysis (`lumen-photo-ai`) behind `isolate`, the photo editing
+//! models through their Python launcher with the same sandbox.
 use rustix::process::{Signal, getppid, set_parent_process_death_signal};
 use serde_json::{Value, json};
 use std::{
@@ -75,8 +76,6 @@ impl Job<'_> {
             .env("PYTHONDONTWRITEBYTECODE", "1")
             .env("OMP_NUM_THREADS", "2")
             .env("OPENBLAS_NUM_THREADS", "1")
-            .env("HF_HUB_OFFLINE", "1")
-            .env("TRANSFORMERS_OFFLINE", "1")
             .stdin(Stdio::null())
             .stdout(log)
             .stderr(Stdio::null())
@@ -92,13 +91,29 @@ impl Job<'_> {
             }
         }
     }
-    /// A native program behind `isolate`: offline, restricted to this job folder and bound to this
-    /// process. `limits` are address space, file size and processor seconds.
+    /// `isolated` without readable paths beside the job folder.
     async fn native(
         &self,
         output: &str,
         argv: &[&str],
         env: Value,
+        limits: [u64; 3],
+        seconds: u64,
+        error: i32,
+    ) -> Result<(), i32> {
+        self.isolated(output, argv, env, &[], limits, seconds, error)
+            .await
+    }
+    /// A native program behind `isolate`: offline, restricted to this job folder (and reading
+    /// `read_only`) and bound to this process. `limits` are address space, file size and
+    /// processor seconds.
+    #[allow(clippy::too_many_arguments)]
+    async fn isolated(
+        &self,
+        output: &str,
+        argv: &[&str],
+        env: Value,
+        read_only: &[&str],
         limits: [u64; 3],
         seconds: u64,
         error: i32,
@@ -114,6 +129,7 @@ impl Job<'_> {
             "parent": std::process::id(),
             "chdir": true,
             "limits": {"memory": limits[0], "file": limits[1], "cpu": limits[2]},
+            "scope": {"read_only": read_only},
         }));
         let launcher = Path::new(self.launcher);
         self.run(
@@ -287,21 +303,25 @@ impl Job<'_> {
         let media = program("LUMEN_PHOTO_BIN")?;
         let (dir, parent) = (self.dir, std::process::id().to_string());
         if self.kind == "analysis" {
-            let ai = program("LUMEN_PHOTO_AI_PYTHON")?;
+            // Faces (dlib) and categories (CLIP image encoder on ONNX Runtime) of the raster.
+            let ai = program("LUMEN_PHOTO_AI_BIN")?;
             let models = program("LUMEN_PHOTO_MODELS")?;
+            let runtime = program("LUMEN_ONNX_RUNTIME")?;
+            let (ai, models, runtime) = (
+                ai.to_str().ok_or(CONFIG)?,
+                models.to_str().ok_or(CONFIG)?,
+                runtime.to_str().ok_or(CONFIG)?,
+            );
             self.stage("analysis_source")?;
             self.raster("decode.log", "analysis", 16).await?;
             self.stage("analysis")?;
-            self.run(
+            self.isolated(
                 "result.json",
-                &ai,
-                &[
-                    "-m",
-                    "server.photo_inference",
-                    dir,
-                    models.to_str().ok_or(CONFIG)?,
-                    &parent,
-                ],
+                &[ai, "analysis", dir, models],
+                // ONNX Runtime 1.30 otherwise keeps a device identifier and an upload queue in HOME.
+                json!({"LUMEN_ONNX_RUNTIME": runtime, "ORT_DISABLE_TELEMETRY": "1"}),
+                &[models, runtime],
+                [6 << 30, 1 << 20, 150],
                 180,
                 16,
             )

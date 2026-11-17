@@ -24,8 +24,8 @@ def private_database(isolated_database, monkeypatch, tmp_path):
     from test_rust_access import rust_test_database_url
     monkeypatch.setenv("LUMEN_DATABASE_URL", rust_test_database_url())
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
-    # The native clock reads runtime readiness from the configured files: no analysis runtime here.
-    monkeypatch.setenv("LUMEN_PHOTO_AI_PYTHON", str(tmp_path / "no-photo-ai-python"))
+    # The native clock reads analysis readiness from the configured files: no analysis program here.
+    monkeypatch.setenv("LUMEN_PHOTO_AI_BIN", str(tmp_path / "no-lumen-photo-ai"))
 
 
 def tick():
