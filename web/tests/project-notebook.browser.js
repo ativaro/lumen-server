@@ -71,7 +71,7 @@ async page => {
  const output=writes.filter(w=>w.path.endsWith('/questions')).at(-1).body;assert(output.format==='comparison'&&output.purpose==='analysis'&&output.sources[0].id===noteId&&output.sources[0].revision===1,'Output lost format or exact source boundary');
  await article.getByRole('button',{name:'Aufgabe erstellen',exact:true}).click();const taskDialog=page.getByRole('dialog',{name:'Aufgabe aus Ergebnis'});await taskDialog.getByRole('textbox',{name:'Aufgabe',exact:true}).fill('Offene Frage klären');await taskDialog.getByRole('button',{name:'Aufgabe erstellen',exact:true}).click();
  await article.getByRole('textbox',{name:'Titel',exact:true}).waitFor();assert(items.length===1&&items[0].notes.includes('app=conversations&task='),'Result task lost its provenance');
- await article.getByRole('navigation',{name:'Projektansichten',exact:true}).getByRole('button',{name:'Gespräch',exact:true}).click();await article.getByRole('button',{name:'Gesprächsübersicht',exact:true}).click();
+ await article.getByRole('navigation',{name:'Projektansichten',exact:true}).getByRole('button',{name:'Gespräch',exact:true}).click();const back=article.getByRole('button',{name:/^(Gesprächsübersicht|Alle Ausarbeitungen)$/,exact:true});if(await back.count())await back.click();
  await page.screenshot({path:'output/playwright/project-notebook/conversation-graphit.png',fullPage:true,animations:'disabled'});
  const sizes=[];for(const width of [1056,736,390,320]){
   await page.setViewportSize({width,height:900});

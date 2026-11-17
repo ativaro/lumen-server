@@ -92,7 +92,7 @@ async page => {
    for(const width of [1440,390,320]){await page.setViewportSize({width,height:1000});assert(!await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),'Overflow '+format+' '+width);if(theme==='graphite'&&width===390){await page.evaluate(()=>window.scrollTo(0,0));await page.screenshot({path:'output/playwright/project-notebook/output-'+format+'-mobile.png',fullPage:true,animations:'disabled'});}}
    await page.setViewportSize({width:1440,height:1000});await page.evaluate(()=>{document.activeElement?.blur();window.scrollTo(0,0);});await page.screenshot({path:'output/playwright/project-notebook/output-'+format+'-'+theme+'.png',fullPage:true,animations:'disabled'});
   }
-  checked.push(format);await article.getByRole('button',{name:'Gesprächsübersicht',exact:true}).click();
+  checked.push(format);await article.getByRole('button',{name:'Alle Ausarbeitungen',exact:true}).click();
  }
  assert(errors.length===0,'Runtime errors: '+errors.join('; '));return {passed:true,checked,backend:'mocked; independent native worker/export proof required',themes:4,widths:[1440,390,320]};
 }

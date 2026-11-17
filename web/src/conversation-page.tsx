@@ -114,7 +114,7 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
           }}>
         <div ref={content}>
         {selected ? <>
-          {resultView?<details><summary>{tr("Gesprächsverlauf und Auftrag")}</summary><ConversationHistory key={"history-" + selected.id} task={selected} dialog/><p>{selected.prompt}</p></details>:<ConversationHistory key={"history-" + selected.id} task={selected} dialog/>}
+          {!resultView&&<ConversationHistory key={"history-" + selected.id} task={selected} dialog/>}
           <div className="conversation-current-turn" ref={turn}>
           {resultView?result:<ConversationMessages key={"messages-" + selected.id} task={selected} result={result}>
           <details className="conversation-materials"><summary><FileText size={15}/>{tr("Quellen")}</summary>
@@ -138,6 +138,7 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
             </div>
           </details>}
           </ConversationMessages>}
+          {resultView&&<details><summary>{tr("Gesprächsverlauf und Auftrag")}</summary><ConversationHistory key={"history-" + selected.id} task={selected} dialog/><p>{selected.prompt}</p></details>}
           {!projectOnly&&<TaskChanges key={"changes-" + selected.id} taskId={selected.id} writable={writable}/>}
           {error && <p className="error" role="alert">{error}</p>}
           <div ref={latest}/>
