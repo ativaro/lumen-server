@@ -108,6 +108,11 @@ pub(crate) fn instruction(metadata: &serde_json::Value) -> Option<String> {
     Some(format.instruction(length))
 }
 
+pub(crate) fn conforms(schema: &serde_json::Value, raw: &str) -> bool {
+    raw.len() <= 2 * 1024 * 1024
+        && serde_json::from_str(raw).is_ok_and(|value| jsonschema::is_valid(schema, &value))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
