@@ -313,8 +313,8 @@ memory contents are included in this repository.
 - Motif taxonomy, prompt text, secondary-pet precision rule and person interaction
   design ported from Pictus `9c5321023afccfe9f37b02437e3e92ed9e7720b6`
   (`ai/pictus_ai.py`, `web/src/tabs/{Explore,Things,People}Tab.tsx`).
-- Photo analysis is the separate program `lumen-photo-ai` (`rust/photo-ai`). Its
-  locked crates (all MIT, Apache-2.0, ISC, Zlib, 0BSD, Unlicense or Unicode-3.0)
+- Photo analysis and the photo editing models are the separate program
+  `lumen-photo-ai` (`rust/photo-ai`). Its locked crates (all MIT, Apache-2.0, ISC, Zlib, 0BSD, Unlicense or Unicode-3.0)
   and their original notice texts are in `licenses/photo-ai/manifest.json`.
 - dlib 20.0.1: Boost Software License 1.0, compiled into `lumen-photo-ai` from the
   unchanged source archive named in `licenses/photos/dlib-provenance.json`.
@@ -330,14 +330,12 @@ memory contents are included in this repository.
   `1a25a446712ba5ee05982a381eed697ef9b435cf`; card retained at
   `licenses/photos/clip-model-card.md`. The image build converts the image
   encoder of these weights to ONNX and computes the text features of the fixed
-  prompts with OpenCLIP 3.3.0 (MIT) and the ONNX exporter's packages onnx 1.23.2
-  (Apache-2.0), protobuf 7.36.2 (BSD-3-Clause) and ml_dtypes 0.7.0 (Apache-2.0),
-  pinned in `deploy/photo-ai-export-requirements.txt`; those three are not
-  installed in the image. The weights file itself does not ship.
-- The isolated Python environment (`/opt/photo-ai`) now serves the photo editing
-  models and that conversion; it retains dependency licenses in each installed
-  distribution. CPU Torch/Torchvision and all dependencies are pinned and hashed
-  in `deploy/photo-ai-requirements-hashed.txt`. No model download at runtime.
+  prompts with OpenCLIP 3.3.0 (MIT). The weights file itself does not ship.
+- No Python environment ships for the photo models. The image build converts the
+  models in a build stage with CPU PyTorch/Torchvision, OpenCLIP, Pillow, onnx
+  and their dependencies, pinned and hashed in
+  `deploy/photo-export-requirements-hashed.txt`; none of them is installed in
+  the image. No model download at runtime.
 
 ## Offline photo locality names
 
@@ -355,7 +353,8 @@ These names describe nearby localities, not addresses or verified boundaries.
   https://github.com/xuebinqin/U-2-Net, source revision
   `ac7e1c817ecab7c7dff5ce6b1abba61cd213ff29`, Apache-2.0. Original general
   `u2net.pth` linked by the authors' README; no separate portrait/human dataset
-  checkpoint is included. The unchanged architecture is vendored with attribution.
+  checkpoint is included. The unchanged architecture is vendored with attribution
+  in `deploy/photo_edit_vendor/` for the image build.
 - Real-ESRGAN SRVGGNetCompact from
   https://github.com/xinntao/Real-ESRGAN, revision
   `a4abfb2979a7bbff3f69f58f58ae324608821e27`, BSD-3-Clause. The official v0.2.5.0
@@ -364,9 +363,12 @@ These names describe nearby localities, not addresses or verified boundaries.
   Qualcomm's model distribution also identifies this trained model as BSD-3-Clause:
   https://huggingface.co/qualcomm/Real-ESRGAN-General-x4v3/blob/main/LICENSE.
 - Source licenses are retained in `licenses/photo-edit/`; exact weight sizes,
-  download sources and hashes are in `deploy/fetch_photo_edit_models.py` and
-  `server/photo_edit_models.py`. No model downloading at runtime. Runtime uses
-  the already pinned CPU PyTorch/Pillow environment from photo discovery.
+  download sources and hashes are in `deploy/fetch_photo_edit_models.py`. The
+  image build exports both networks with these weights to ONNX
+  (`deploy/convert_photo_edit.py`: `u2net.onnx`; `realesr.onnx` with the
+  parameters of both Real-ESRGAN checkpoints); the image carries the exports,
+  not the checkpoint files or the architecture sources. They run in
+  `lumen-photo-ai` on ONNX Runtime. No model downloading at runtime.
 
 ## Local photo text recognition
 

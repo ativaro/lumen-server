@@ -41,7 +41,8 @@ Modellnamen und SHA256 werden zusätzlich zum Rezept festgehalten. Kein Upload,
 kein Nachladen zur Laufzeit. Quellprojekte, Revisionen, Lizenzen und gepinnte
 Gewichte stehen in THIRD_PARTY_NOTICES.md und deploy/fetch_photo_edit_models.py.
 Die Architekturdateien sind aus den jeweiligen Projekten übernommen, nicht neu
-nachgebaut. Vorhandene CPU-PyTorch-/Pillow-Umgebung wird wiederverwendet.
+nachgebaut; der Image-Bau überführt sie mit den Gewichten nach ONNX, ausgeführt
+werden sie von `lumen-photo-ai` auf ONNX Runtime, ohne Python.
 
 Grenzen: JPEG/PNG bis 8 MP Eingabe, höchstens 40 MP Ausgabe, 15 Minuten pro
 Modelllauf. CPU mit zwei Threads, getrenntem Prozess, Dateisystemgrenzen und ohne

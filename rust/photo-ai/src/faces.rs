@@ -2,7 +2,7 @@
 //! once, 5-point landmarks, 128 numbers of the ResNet face model. The crate's only unsafe code: the
 //! one call into C++, which no safe wrapper offers at this dlib version without a build-time download.
 #![allow(unsafe_code)]
-use crate::pillow::Rgb;
+use crate::pillow::Picture;
 use std::{
     ffi::{CString, c_char, c_int},
     os::unix::ffi::OsStrExt,
@@ -31,14 +31,14 @@ pub struct Face {
 }
 
 /// At most `LIMIT` faces in detection order.
-pub fn detect(image: &Rgb, landmarks: &Path, encoder: &Path) -> Result<Vec<Face>, String> {
+pub fn detect(image: &Picture, landmarks: &Path, encoder: &Path) -> Result<Vec<Face>, String> {
     let name = |path: &Path| CString::new(path.as_os_str().as_bytes()).map_err(|e| e.to_string());
     let (landmarks, encoder) = (name(landmarks)?, name(encoder)?);
     let (width, height) = (
         c_int::try_from(image.width).map_err(|e| e.to_string())?,
         c_int::try_from(image.height).map_err(|e| e.to_string())?,
     );
-    if image.data.len() != image.width * image.height * 3 {
+    if image.channels != 3 || image.data.len() != image.width * image.height * 3 {
         return Err("Invalid picture".into());
     }
     let mut boxes = vec![[0i64; 4]; LIMIT];

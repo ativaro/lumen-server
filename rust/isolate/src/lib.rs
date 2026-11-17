@@ -2,7 +2,7 @@
 //! right before it becomes that program. No fallback to an unrestricted process (Landlock ABI >= 6).
 //!
 //! `lumen-backend isolate <spec JSON>` — the caller describes the scope; this program never widens it.
-//! Same rules as `server/sandbox.py`, which stays only for the Python helpers that still import it.
+//! Same rules as `server/sandbox.py`, which no longer ships and remains as the tests' comparison.
 //! UAPI: https://docs.kernel.org/userspace-api/landlock.html
 use rustix::process::Resource;
 use serde::Deserialize;

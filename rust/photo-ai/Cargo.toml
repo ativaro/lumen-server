@@ -5,10 +5,10 @@ edition = "2024"
 rust-version = "1.99"
 publish = false
 license-file = "../../LICENSE"
-description = "Lumen's photo analysis: faces with dlib, categories with the CLIP image encoder"
+description = "Lumen's photo models: faces with dlib, categories with CLIP, cutout with U²-Net, upscale with Real-ESRGAN"
 
-# A program of its own with its own Cargo.lock: it parses untrusted pictures with C++ (dlib), so
-# lumen-backend starts it behind `isolate` and stays free of C++ itself.
+# A program of its own with its own Cargo.lock: it runs models on untrusted pictures, with C++ (dlib)
+# and ONNX Runtime, so lumen-backend starts it behind `isolate` and stays free of C++ itself.
 [dependencies]
 # Same version and features as rust/shared/sentence-encoder: the image's one ONNX Runtime library.
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-30"] }

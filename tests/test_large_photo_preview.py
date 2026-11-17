@@ -13,7 +13,8 @@ from photo_fixtures import raster
 
 SOURCE = Path(__file__).resolve().parents[1]
 MEDIA = Path(os.environ.get('LUMEN_PHOTO_BIN', SOURCE / 'media-tools' / '.test-lumen-media'))
-PYTHON = os.environ.get('LUMEN_PHOTO_AI_PYTHON', '/usr/bin/python')
+# A Python with Pillow builds and reads the pictures; the steps under test are native.
+PYTHON = os.environ.get('LUMEN_TEST_PILLOW_PYTHON', '/usr/bin/python')
 
 
 def system_python(code, *arguments):

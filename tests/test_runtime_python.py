@@ -1,4 +1,4 @@
-"""The shipped backend image carries only the sandboxed helper programs the native owner starts."""
+"""The shipped backend image carries no Python program of the server."""
 import ast
 import re
 from pathlib import Path
@@ -36,36 +36,38 @@ def imports(path):
     return local, external
 
 
-def test_the_image_ships_exactly_the_helper_programs_and_their_imports():
+def test_the_image_ships_no_python_program():
     names = shipped()
-    assert {"sandbox", "photo_edit_inference"} <= names
+    # The photo models were the last Python helpers; `lumen-photo-ai` (rust/photo-ai) runs them now.
+    assert not names
+    recipe = (ROOT / "deploy/Dockerfile").read_text()
+    final = recipe[recipe.rindex("\nFROM "):]
+    assert "/opt/photo-ai" not in recipe and "photo_edit_vendor" not in final and ".pth" not in final
     # Native programs start behind `lumen-backend isolate`; their Python launchers are gone.
     assert not {"speech_exec", "voice_exec", "photo_ocr_exec", "code_engine"} & names
     # Photo rasters and video previews are native (photo_raster.rs, photo_codec.rs).
-    # So is the photo analysis (rust/photo-ai, `lumen-photo-ai`); only the editing models still run in Python.
-    gone = {"photo_decode", "photo_formats", "photo_exec", "photo_video_exec",
-            "photo_inference", "photo_categories", "photo_models"}
+    gone = {"photo_decode", "photo_formats", "photo_exec", "photo_video_exec", "photo_inference", "photo_categories",
+            "photo_models", "photo_edit_inference", "photo_edit_models"}
+    assert not (SERVER / "photo_edit_vendor").exists()
     assert not gone & names and not [name for name in gone if (SERVER / (name + ".py")).exists()]
     # The PDF workshop is the native document core: its Python engine and Qt runtime left with it.
     assert not {name for name in names if name.startswith("compose_")}
     assert not [*SERVER.glob("compose_*"), *(ROOT / "deploy").glob("compose_*")]
-    # No Python package is installed into the image's own interpreter; the photo AI brings its environment.
+    # No Python package is installed into the image's own interpreter.
     assert not (ROOT / "requirements.lock").read_text().split()
     assert "==" not in (ROOT / "requirements-hashed.txt").read_text()
-    # Every Python program the native owner starts is shipped.
+    # The native owner starts no Python program of the server tree and names no photo interpreter.
     source = "\n".join(path.read_text() for path in (ROOT / "rust/src").rglob("*.rs"))
     started = set(re.findall(r'"server\.(\w+)"', source)) | set(re.findall(r"server/(\w+)\.py", source))
     started |= set(re.findall(r"from server\.(\w+) import", source))
-    # The project runtime image ships the scripts it sends to build hosts; the backend image does not.
-    started -= {"code_git_actions", "code_pull_requests", "code_ssh_agent", "code_transfer"}
-    assert started and started <= names, started - names
-    folders = {path.name for path in SERVER.iterdir() if path.is_dir()}
-    for name in sorted(names - {"__init__"}):
-        local, external = imports(SERVER / (name + ".py"))
-        # A helper imports only shipped modules (or shipped folders) and never the retired server stack.
-        siblings = {item for item in local | external if (SERVER / (item + ".py")).is_file()}
-        assert siblings <= names, (name, siblings - names)
-        assert local - siblings <= folders, (name, local - siblings - folders)
+    # The scripts the project runtime sends to build hosts, which only provide Python.
+    assert started == {"code_git_actions", "code_pull_requests", "code_ssh_agent", "code_transfer"}
+    assert "LUMEN_PHOTO_AI_PYTHON" not in source
+    # What remains under server/ besides those scripts is the sandbox the isolation tests compare with.
+    remaining = {path.stem for path in SERVER.glob("*.py")} - started - {"__init__"}
+    assert remaining == {"sandbox"}
+    for name in sorted(started | remaining):
+        _, external = imports(SERVER / (name + ".py"))
         assert not external & FORBIDDEN, (name, external & FORBIDDEN)
     final = (ROOT / "deploy/Dockerfile").read_text()
     assert "uvicorn" not in final and "COPY --chown=lumen:lumen server ./server" not in final

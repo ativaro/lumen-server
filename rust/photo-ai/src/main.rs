@@ -1,7 +1,9 @@
 //! `lumen-photo-ai analysis <dir> <models>`: faces and categories of `<dir>/analysis-source.png`
 //! (the raster step's upright sRGB picture) as one JSON line on standard output:
 //! `{"faces": [{"box": [x, y, w, h], "embedding": [128 numbers]}], "categories": [{"category", "confidence"}]}`.
-//! `lumen-photo-ai check <models>`: the encoder's numeric self-check, run by the image build.
+//! `lumen-photo-ai edit <dir> <models>`: the editing models on `<dir>/edit-source.png` (`edit.rs`).
+//! `lumen-photo-ai check <models>`: the numeric self-check of the models in that folder, run by the
+//! image build.
 //!
 //! `LUMEN_ONNX_RUNTIME` names the ONNX Runtime library, and `ORT_DISABLE_TELEMETRY=1` must be set:
 //! the 1.30 library otherwise writes a device identifier and an upload queue below HOME. lumen-backend
@@ -9,12 +11,14 @@
 //! read-only, bounded memory and time.
 #![deny(unsafe_code)]
 mod clip;
+mod edit;
 mod faces;
+mod model;
 mod pillow;
 
-use pillow::Rgb;
+use model::verified;
+use pillow::Picture;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{fs::File, io::BufReader, path::Path};
 
 /// dlib's models, pinned to the upstream bytes (`deploy/fetch_photo_models.py` fetches them).
@@ -31,21 +35,6 @@ const CLIP_SOURCE: &str = "ac4f8c4b88af6d963118cbf40ad93176d092abbedfcb752601ae1
 /// The raster step's bound.
 const PIXELS: u64 = 8_000_000;
 
-fn hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
-
-fn verified(models: &Path, (name, expected): (&str, &str)) -> Result<Vec<u8>, String> {
-    let bytes = std::fs::read(models.join(name)).map_err(|_| format!("Missing model {name}"))?;
-    if hex(&bytes) != expected {
-        return Err(format!("Model checksum mismatch: {name}"));
-    }
-    Ok(bytes)
-}
-
 struct Categories {
     encoder: clip::Encoder,
     keys: Vec<String>,
@@ -58,10 +47,6 @@ struct Categories {
 /// `clip.json` is written by the image build (`deploy/convert_photo_clip.py`): the export is not
 /// pinned upstream, so its checksum is the one recorded there, bound to the pinned weights.
 fn categories(models: &Path) -> Result<Categories, String> {
-    let runtime = std::env::var_os("LUMEN_ONNX_RUNTIME").ok_or("LUMEN_ONNX_RUNTIME is not set")?;
-    if std::env::var_os("ORT_DISABLE_TELEMETRY").is_none_or(|value| value != "1") {
-        return Err("ORT_DISABLE_TELEMETRY=1 is required".into());
-    }
     let manifest: Value = serde_json::from_slice(
         &std::fs::read(models.join("clip.json")).map_err(|_| "Missing model clip.json")?,
     )
@@ -77,7 +62,7 @@ fn categories(models: &Path) -> Result<Categories, String> {
     let text = clip::vectors(&manifest["text"], keys.len())?;
     let probe = clip::vectors(&json!([manifest["probe"]]), 1)?.remove(0);
     Ok(Categories {
-        encoder: clip::Encoder::load(Path::new(&runtime), &model)?,
+        encoder: clip::Encoder::load(&model)?,
         keys,
         text,
         probe,
@@ -85,7 +70,7 @@ fn categories(models: &Path) -> Result<Categories, String> {
 }
 
 /// 8-bit RGB of the PNG, as Pillow's `convert('RGB')`: alpha is dropped, grey repeated.
-fn picture(path: &Path) -> Result<Rgb, String> {
+fn picture(path: &Path) -> Result<Picture, String> {
     fn failed<E>(_: E) -> String {
         "Invalid picture".into()
     }
@@ -110,9 +95,10 @@ fn picture(path: &Path) -> Result<Rgb, String> {
             }
         })
         .collect();
-    Ok(Rgb {
+    Ok(Picture {
         width: width as usize,
         height: height as usize,
+        channels: 3,
         data,
     })
 }
@@ -153,8 +139,11 @@ fn analysis(directory: &Path, models: &Path) -> Result<Value, String> {
     Ok(json!({"faces": faces, "categories": clip::select(&clip.keys, &scores)}))
 }
 
-/// The exported encoder must give the features PyTorch gave the image build for the same picture.
+/// The exports in `models` must give the values PyTorch gave the image build for the same inputs.
 fn check(models: &Path) -> Result<Value, String> {
+    if models.join("edit.json").exists() {
+        return edit::check(models);
+    }
     let mut clip = categories(models)?;
     let features = clip.encoder.features(&clip::pixels(&clip::probe()))?;
     let cosine = clip::cosine(&features, &clip.probe);
@@ -171,8 +160,9 @@ fn main() {
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
     let result = match arguments[..] {
         ["analysis", directory, models] => analysis(Path::new(directory), Path::new(models)),
+        ["edit", directory, models] => edit::run(Path::new(directory), Path::new(models)),
         ["check", models] => check(Path::new(models)),
-        _ => Err("Usage: lumen-photo-ai analysis DIR MODELS | check MODELS".into()),
+        _ => Err("Usage: lumen-photo-ai analysis|edit DIR MODELS | check MODELS".into()),
     };
     match result {
         Ok(value) => println!("{value}"),

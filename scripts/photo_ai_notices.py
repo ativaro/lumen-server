@@ -28,7 +28,7 @@ def main(vendor=None):
             (NOTICES / name).write_bytes(data)
         (NOTICES / 'manifest.json').write_text(json.dumps({
             'cargo_lock_sha256': shared.digest(lock),
-            'scope': 'Every package locked for the photo analysis (lumen-photo-ai); original notice texts. '
+            'scope': 'Every package locked for the photo models (lumen-photo-ai); original notice texts. '
                      'dlib and ONNX Runtime: licenses/photos.',
             'packages': packages}, indent=2) + '\n')
     manifest = json.loads((NOTICES / 'manifest.json').read_text())

@@ -1,6 +1,5 @@
-//! Internal worker command. Every step is a child with its own budgets: native programs, the
-//! raster step and the photo analysis (`lumen-photo-ai`) behind `isolate`, the photo editing
-//! models through their Python launcher with the same sandbox.
+//! Internal worker command. Every step is a child behind `isolate` with its own budgets: the
+//! image's codec programs, the raster step and the photo models (`lumen-photo-ai`).
 use rustix::process::{Signal, getppid, set_parent_process_death_signal};
 use serde_json::{Value, json};
 use std::{
@@ -50,47 +49,6 @@ impl Job<'_> {
         println!("{stage}");
         io::stdout().flush().map_err(|_| CONFIG)
     }
-    /// One child; its standard output is the new file `output` in the job folder.
-    async fn run(
-        &self,
-        output: &str,
-        program: &Path,
-        args: &[&str],
-        seconds: u64,
-        error: i32,
-    ) -> Result<(), i32> {
-        let log = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(self.root.join(output))
-            .map_err(|_| CONFIG)?;
-        let mut child = Command::new(program)
-            .args(args)
-            .env_clear()
-            .env("PATH", "/usr/local/bin:/usr/bin:/bin")
-            .env("HOME", self.root)
-            .env("TMPDIR", self.root)
-            .env("USER", "lumen")
-            .env("LOGNAME", "lumen")
-            .env("LANG", "C.UTF-8")
-            .env("PYTHONDONTWRITEBYTECODE", "1")
-            .env("OMP_NUM_THREADS", "2")
-            .env("OPENBLAS_NUM_THREADS", "1")
-            .stdin(Stdio::null())
-            .stdout(log)
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|_| error)?;
-        match timeout(Duration::from_secs(seconds), child.wait()).await {
-            Ok(Ok(status)) if status.success() => Ok(()),
-            Ok(_) => Err(error),
-            Err(_) => {
-                let _ = child.kill().await;
-                Err(124)
-            }
-        }
-    }
     /// `isolated` without readable paths beside the job folder.
     async fn native(
         &self,
@@ -106,7 +64,7 @@ impl Job<'_> {
     }
     /// A native program behind `isolate`: offline, restricted to this job folder (and reading
     /// `read_only`) and bound to this process. `limits` are address space, file size and
-    /// processor seconds.
+    /// processor seconds. Its standard output is the new file `output` in the job folder.
     #[allow(clippy::too_many_arguments)]
     async fn isolated(
         &self,
@@ -131,11 +89,59 @@ impl Job<'_> {
             "limits": {"memory": limits[0], "file": limits[1], "cpu": limits[2]},
             "scope": {"read_only": read_only},
         }));
-        let launcher = Path::new(self.launcher);
-        self.run(
+        let log = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(self.root.join(output))
+            .map_err(|_| CONFIG)?;
+        let mut child = Command::new(self.launcher)
+            .args(request)
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(log)
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|_| error)?;
+        match timeout(Duration::from_secs(seconds), child.wait()).await {
+            Ok(Ok(status)) if status.success() => Ok(()),
+            Ok(_) => Err(error),
+            Err(_) => {
+                let _ = child.kill().await;
+                Err(124)
+            }
+        }
+    }
+    /// `lumen-photo-ai <command> <dir> <models>`: the models folder `variable` names and the ONNX
+    /// Runtime library are all it reads beside the job folder. `limits` as for `isolated`, with
+    /// 6 GiB of address space.
+    async fn models(
+        &self,
+        output: &str,
+        command: &str,
+        variable: &str,
+        limits: [u64; 2],
+        seconds: u64,
+        error: i32,
+    ) -> Result<(), i32> {
+        let paths = [
+            program("LUMEN_PHOTO_AI_BIN")?,
+            program(variable)?,
+            program("LUMEN_ONNX_RUNTIME")?,
+        ];
+        let [ai, models, runtime] = paths.each_ref().map(|path| path.to_str());
+        let (ai, models, runtime) = (
+            ai.ok_or(CONFIG)?,
+            models.ok_or(CONFIG)?,
+            runtime.ok_or(CONFIG)?,
+        );
+        self.isolated(
             output,
-            launcher,
-            &[&request[0], &request[1]],
+            &[ai, command, self.dir, models],
+            // ONNX Runtime 1.30 otherwise keeps a device identifier and an upload queue in HOME.
+            json!({"LUMEN_ONNX_RUNTIME": runtime, "ORT_DISABLE_TELEMETRY": "1"}),
+            &[models, runtime],
+            [6 << 30, limits[0], limits[1]],
             seconds,
             error,
         )
@@ -301,27 +307,27 @@ impl Job<'_> {
     }
     async fn work(&self) -> Result<(), i32> {
         let media = program("LUMEN_PHOTO_BIN")?;
-        let (dir, parent) = (self.dir, std::process::id().to_string());
+        let dir = self.dir;
+        if matches!(self.kind, "analysis" | "enhanced") {
+            // The photo models need their program, library and folder; nothing starts without them.
+            program("LUMEN_PHOTO_AI_BIN")?;
+            program("LUMEN_ONNX_RUNTIME")?;
+            program(match self.kind {
+                "analysis" => "LUMEN_PHOTO_MODELS",
+                _ => "LUMEN_PHOTO_EDIT_MODELS",
+            })?;
+        }
         if self.kind == "analysis" {
             // Faces (dlib) and categories (CLIP image encoder on ONNX Runtime) of the raster.
-            let ai = program("LUMEN_PHOTO_AI_BIN")?;
-            let models = program("LUMEN_PHOTO_MODELS")?;
-            let runtime = program("LUMEN_ONNX_RUNTIME")?;
-            let (ai, models, runtime) = (
-                ai.to_str().ok_or(CONFIG)?,
-                models.to_str().ok_or(CONFIG)?,
-                runtime.to_str().ok_or(CONFIG)?,
-            );
             self.stage("analysis_source")?;
             self.raster("decode.log", "analysis", 16).await?;
             self.stage("analysis")?;
-            self.isolated(
+            let limits = [1 << 20, 150];
+            self.models(
                 "result.json",
-                &[ai, "analysis", dir, models],
-                // ONNX Runtime 1.30 otherwise keeps a device identifier and an upload queue in HOME.
-                json!({"LUMEN_ONNX_RUNTIME": runtime, "ORT_DISABLE_TELEMETRY": "1"}),
-                &[models, runtime],
-                [6 << 30, 1 << 20, 150],
+                "analysis",
+                "LUMEN_PHOTO_MODELS",
+                limits,
                 180,
                 16,
             )
@@ -344,19 +350,14 @@ impl Job<'_> {
             }
         }
         if self.kind == "enhanced" {
-            let ai = program("LUMEN_PHOTO_AI_PYTHON")?;
-            let models = program("LUMEN_PHOTO_EDIT_MODELS")?;
+            // Cutout (U²-Net) or upscale/restore (Real-ESRGAN) of the raster: `variant.png`.
             self.stage("model")?;
-            self.run(
+            let limits = [64 << 20, 900];
+            self.models(
                 "model.json",
-                &ai,
-                &[
-                    "-m",
-                    "server.photo_edit_inference",
-                    dir,
-                    models.to_str().ok_or(CONFIG)?,
-                    &parent,
-                ],
+                "edit",
+                "LUMEN_PHOTO_EDIT_MODELS",
+                limits,
                 900,
                 11,
             )

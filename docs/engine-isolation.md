@@ -68,8 +68,8 @@ einen der vier Plätze; derselbe Prozessschlüssel startet höchstens einmal.
 `engine_trace.timing_ms` enthält Inhalts-freie Phasenzeiten des Antwortpfads.
 
 Starter ist `lumen-backend isolate` (`rust/isolate`): Landlock, seccomp, Ressourcengrenzen und Bindung an den
-startenden Prozess, danach wird er zum Zielprogramm. `server/sandbox.py` bleibt nur für die Python-Helfer, die sich
-selbst einschränken, und folgt denselben Regeln.
+startenden Prozess, danach wird er zum Zielprogramm. `server/sandbox.py` folgt denselben Regeln, wird nicht mehr
+ausgeliefert und dient nur noch den Tests als Vergleich.
 
 Prüfwege: `pytest tests/test_rust_isolate.py tests/test_sandbox.py tests/test_native_pipes.py` führt reale
 Kernel-Negativtests in einem Kindprozess durch, dieselben Szenarien hinter beiden Startern; `tests/test_engine_host.py` startet den nativen Engine-Host mit

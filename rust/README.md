@@ -423,8 +423,20 @@ into the shim `src/dlib.cpp`. Building the crate needs a C++ compiler and
 `LUMEN_DLIB_SOURCE`, the folder of the unpacked `dlib-20.0.1.tar.gz`
 (`licenses/photos/dlib-provenance.json`); nothing is downloaded during the build.
 
-Python remains only for the photo editing models (`server/photo_edit_inference.py`),
-which read the native raster.
+`lumen-photo-ai edit DIR MODELS` runs the editing models on the raster
+`edit-source.png` (8-bit RGB or RGBA, nothing else is accepted) for the recipe in
+`recipe.json`: cutout with U²-Net (`mask.png`, and the mask times the picture's
+alpha as the alpha of `variant.png`), upscale and restore with Real-ESRGAN's
+compact network over tiles of 128 pixels with a 36-pixel halo. `realesr.onnx`
+holds the parameters of both checkpoints and blends them in the graph from two
+scalar inputs, the strength and its complement, as the retired Python step
+blended the weights. `photo_codec.rs` starts it like the analysis, with 64 MiB
+file size and 900 processor seconds; its JSON line (`model.json`) names the
+upstream checkpoints with their checksums, which the worker checks and stores
+with the recipe. `u2net.onnx`, `realesr.onnx` and `edit.json` (checksums and
+PyTorch's values for fixed inputs) come from `deploy/convert_photo_edit.py` at
+image build time; `lumen-photo-ai check MODELS` covers them too. No Python
+program of the server runs in the image any more.
 
 For host-side photo tests build with `cargo build --locked --manifest-path rust/Cargo.toml`
 and set `LUMEN_RUST_TOOL_BINARY` to the absolute path of the resulting executable.

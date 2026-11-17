@@ -117,11 +117,6 @@ impl<G: Guard> Photo<'_, G> {
             .arg(mime)
             .env_clear()
             .env(
-                "LUMEN_PHOTO_AI_PYTHON",
-                std::env::var_os("LUMEN_PHOTO_AI_PYTHON")
-                    .unwrap_or_else(|| "/opt/photo-ai/bin/python".into()),
-            )
-            .env(
                 "LUMEN_PHOTO_AI_BIN",
                 program("LUMEN_PHOTO_AI_BIN", "/usr/local/bin/lumen-photo-ai")?,
             )

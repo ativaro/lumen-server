@@ -1,6 +1,6 @@
 {
   "cargo_lock_sha256": "7c8adaf08536ba76dd9ae03105ec4478325e07574abaa553dd5e78b4d8af4888",
-  "scope": "Every package locked for the photo analysis (lumen-photo-ai); original notice texts. dlib and ONNX Runtime: licenses/photos.",
+  "scope": "Every package locked for the photo models (lumen-photo-ai); original notice texts. dlib and ONNX Runtime: licenses/photos.",
   "packages": [
     {
       "name": "adler2",

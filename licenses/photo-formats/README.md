@@ -24,8 +24,8 @@ demosaic pack is part of that archive. The programs stay replaceable: build
 the two targets from a modified archive and put them at `/usr/bin/dcraw_emu`
 and `/usr/bin/raw-identify`.
 
-No Pillow, pillow-heif or pillow-jxl-plugin wheel decodes photos; Pillow remains
-only inside the separate photo AI environment (`/opt/photo-ai`).
+No Pillow, pillow-heif or pillow-jxl-plugin wheel decodes photos; the image
+carries no Pillow.
 Only normalized SDR stand-image previews are claimed. Originals, animation,
 additional pages and original high-bit-depth/HDR data remain in the source file.
 

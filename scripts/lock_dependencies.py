@@ -5,8 +5,8 @@ from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from pathlib import Path
 
-# No Python package is installed into the images' interpreter; the photo AI has its own lock
-# (deploy/photo-ai-requirements.lock).
+# No Python package is installed into the images' interpreter. The image build's model export has its own
+# lock (deploy/photo-export-requirements.lock) and never ships.
 roots = []
 # Test client, fixtures and oracles; never installed in an image.
 test_roots = ["boto3", "fastapi", "psycopg[binary,pool]", "argon2-cffi", "httpx", "cryptography", "python-multipart",

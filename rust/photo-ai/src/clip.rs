@@ -1,9 +1,11 @@
 //! Categories: the picture's CLIP ViT-B/32 image features (ONNX Runtime) against the text features
 //! of the ten fixed prompts, which the image build computed with the same weights (`clip.json`).
-use crate::pillow::{self, Rgb};
-use ort::session::{Session, builder::GraphOptimizationLevel};
+use crate::{
+    model,
+    pillow::{self, Filter, Picture},
+};
+use ort::session::Session;
 use serde_json::{Value, json};
-use std::path::Path;
 
 pub const SIDE: usize = 224;
 const DIMENSIONS: usize = 512;
@@ -40,14 +42,14 @@ pub fn select(keys: &[String], scores: &[f32]) -> Vec<Value> {
 }
 
 /// open_clip's preprocessing, first half: shorter side to 224 (bicubic), centre crop.
-pub fn crop(image: &Rgb) -> Rgb {
+pub fn crop(image: &Picture) -> Picture {
     let (w, h) = (image.width, image.height);
     let (width, height) = if w <= h {
         (SIDE, SIDE * h / w)
     } else {
         (SIDE * w / h, SIDE)
     };
-    let small = pillow::resize(image, width, height);
+    let small = pillow::resize(image, width, height, Filter::Bicubic);
     // torchvision's centre crop rounds half a pixel to the even position.
     let offset = |size: usize| ((size - SIDE) as f64 / 2.0).round_ties_even() as usize;
     let (left, top) = (offset(width), offset(height));
@@ -55,15 +57,16 @@ pub fn crop(image: &Rgb) -> Rgb {
         .flat_map(|y| &small.data[(y * width + left) * 3..(y * width + left + SIDE) * 3])
         .copied()
         .collect();
-    Rgb {
+    Picture {
         width: SIDE,
         height: SIDE,
+        channels: 3,
         data,
     }
 }
 
 /// Second half: the three colour planes, normalised.
-pub fn pixels(image: &Rgb) -> Vec<f32> {
+pub fn pixels(image: &Picture) -> Vec<f32> {
     let cropped = crop(image);
     let mut planes = vec![0f32; 3 * SIDE * SIDE];
     for (index, pixel) in cropped.data.as_chunks::<3>().0.iter().enumerate() {
@@ -76,18 +79,8 @@ pub fn pixels(image: &Rgb) -> Vec<f32> {
 }
 
 /// The fixed picture of the encoder's self-check; `deploy/convert_photo_clip.py` builds the same.
-pub fn probe() -> Rgb {
-    let data = (0..SIDE * SIDE * 3)
-        .map(|index| {
-            let (pixel, channel) = (index / 3, index % 3);
-            ((pixel / SIDE * 7 + pixel % SIDE * 13 + channel * 31) % 256) as u8
-        })
-        .collect();
-    Rgb {
-        width: SIDE,
-        height: SIDE,
-        data,
-    }
+pub fn probe() -> Picture {
+    pillow::pattern(SIDE, SIDE)
 }
 
 fn unit(mut vector: Vec<f32>) -> Vec<f32> {
@@ -103,41 +96,19 @@ pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
 pub struct Encoder(Session);
 
 impl Encoder {
-    /// `runtime`: the ONNX Runtime library; `model`: the verified bytes of `clip-image.onnx`.
-    pub fn load(runtime: &Path, model: &[u8]) -> Result<Encoder, String> {
-        let environment = ort::init_from(runtime)
-            .map_err(|e| e.to_string())?
-            .with_name("lumen-photo-ai")
-            .with_telemetry(false)
-            .build()
-            .map_err(|e| e.to_string())?;
-        (|| -> ort::Result<Session> {
-            Session::builder(&environment)?
-                .with_optimization_level(GraphOptimizationLevel::All)?
-                .with_intra_threads(2)?
-                .with_inter_threads(1)?
-                .with_execution_providers([ort::ep::CPU::default().build()])?
-                .commit_from_memory(model)
-        })()
-        .map(Encoder)
-        .map_err(|e| e.to_string())
+    /// `model`: the verified bytes of `clip-image.onnx`.
+    pub fn load(model: &[u8]) -> Result<Encoder, String> {
+        model::session(model).map(Encoder)
     }
 
     /// Normalised image features of preprocessed planes.
     pub fn features(&mut self, planes: &[f32]) -> Result<Vec<f32>, String> {
-        let input = ort::value::TensorRef::from_array_view(([1usize, 3, SIDE, SIDE], planes))
-            .map_err(|e| e.to_string())?;
-        let outputs = self
-            .0
-            .run(ort::inputs!["pixels" => input])
-            .map_err(|e| e.to_string())?;
-        let (shape, features) = outputs[0]
-            .try_extract_tensor::<f32>()
-            .map_err(|e| e.to_string())?;
-        if **shape != [1, DIMENSIONS as i64] || features.iter().any(|v| !v.is_finite()) {
+        let (shape, features) =
+            model::run(&mut self.0, &[("pixels", &[1, 3, SIDE, SIDE], planes)])?;
+        if shape != [1, DIMENSIONS as i64] || features.iter().any(|v| !v.is_finite()) {
             return Err("Invalid image features".into());
         }
-        Ok(unit(features.to_vec()))
+        Ok(unit(features))
     }
 }
 

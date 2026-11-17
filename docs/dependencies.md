@@ -3,12 +3,13 @@
 `requirements.lock` enthält die Python-Laufzeitversionen. `requirements-hashed.txt`
 ergänzt die SHA-256 aller nicht zurückgezogenen Wheels genau dieser Versionen.
 Beide sind derzeit leer: In den Interpreter der Images wird kein Python-Paket mehr
-installiert; die Fotobearbeitung bringt ihre eigene, gehashte Umgebung mit
-(`deploy/photo-ai-requirements-hashed.txt`), mit der der Image-Bau auch den
-CLIP-Bildencoder der Fotoanalyse nach ONNX überführt (Exportpakete nur im Bau:
-`deploy/photo-ai-export-requirements.txt`). Die Fotoanalyse selbst ist das
-Rust-Programm `lumen-photo-ai` mit eigenem `rust/photo-ai/Cargo.lock`; die
-Hinweistexte seiner Crates prüft und erneuert `scripts/photo_ai_notices.py`.
+installiert. Die Fotomodelle (Analyse und Bearbeitung) laufen im Rust-Programm
+`lumen-photo-ai` mit eigenem `rust/photo-ai/Cargo.lock`; die Hinweistexte seiner
+Crates prüft und erneuert `scripts/photo_ai_notices.py`. Nur der Image-Bau
+verwendet noch eine gehashte Python-Umgebung
+(`deploy/photo-export-requirements-hashed.txt`, Versionen in
+`deploy/photo-export-requirements.lock`), um die Modelle in einer Baustufe nach
+ONNX zu überführen; sie gelangt nicht ins Image.
 Docker installiert ausschließlich Wheels mit `--require-hashes`; ein unbemerkter
 Austausch eines Pakets lässt den Build scheitern. Neue Versionen werden nie beim
 Hashlauf aufgelöst. Nach einer bewussten Versionsänderung:

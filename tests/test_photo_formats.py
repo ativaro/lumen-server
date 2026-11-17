@@ -12,7 +12,7 @@ import pytest
 
 SOURCE = Path(__file__).resolve().parents[1]
 # A Python with Pillow builds the fixtures; the decoder under test is the native raster step.
-DECODER = os.environ.get("LUMEN_PHOTO_AI_PYTHON", "/usr/bin/python")
+DECODER = os.environ.get("LUMEN_TEST_PILLOW_PYTHON", "/usr/bin/python")
 
 
 def registry(name):

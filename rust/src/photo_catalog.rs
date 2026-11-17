@@ -92,23 +92,21 @@ pub(crate) fn ocr_ready() -> bool {
     std::path::Path::new(&binary).is_file()
 }
 
-/// Analysis: the native program, its library and models. Editing: the Python environment and weights.
+/// The photo models are ready with their program (`lumen-photo-ai`), its ONNX Runtime library and the
+/// model files of the analysis or of editing.
 pub(crate) fn models_ready(editing: bool) -> bool {
     use std::path::PathBuf;
-    let (variable, fallback, names): (&str, &str, &[&str]) = if editing {
+    let path = |variable: &str, fallback: &str| {
+        PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| fallback.into()))
+    };
+    let (root, names): (_, &[&str]) = if editing {
         (
-            "LUMEN_PHOTO_EDIT_MODELS",
-            "/opt/photo-edit-models",
-            &[
-                "u2net.pth",
-                "realesr-general-x4v3.pth",
-                "realesr-general-wdn-x4v3.pth",
-            ],
+            path("LUMEN_PHOTO_EDIT_MODELS", "/opt/photo-edit-models"),
+            &["u2net.onnx", "realesr.onnx", "edit.json"],
         )
     } else {
         (
-            "LUMEN_PHOTO_MODELS",
-            "/opt/photo-models",
+            path("LUMEN_PHOTO_MODELS", "/opt/photo-models"),
             &[
                 "shape_predictor_5_face_landmarks.dat",
                 "dlib_face_recognition_resnet_model_v1.dat",
@@ -117,22 +115,13 @@ pub(crate) fn models_ready(editing: bool) -> bool {
             ],
         )
     };
-    let path = |variable: &str, fallback: &str| {
-        PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| fallback.into()))
-    };
-    let programs = if editing {
-        vec![path("LUMEN_PHOTO_AI_PYTHON", "/opt/photo-ai/bin/python")]
-    } else {
-        vec![
-            path("LUMEN_PHOTO_AI_BIN", "/usr/local/bin/lumen-photo-ai"),
-            path(
-                "LUMEN_ONNX_RUNTIME",
-                "/opt/onnxruntime/libonnxruntime.so.1.30.0",
-            ),
-        ]
-    };
-    let root = path(variable, fallback);
-    programs.iter().all(|path| path.is_file()) && names.iter().all(|name| root.join(name).is_file())
+    path("LUMEN_PHOTO_AI_BIN", "/usr/local/bin/lumen-photo-ai").is_file()
+        && path(
+            "LUMEN_ONNX_RUNTIME",
+            "/opt/onnxruntime/libonnxruntime.so.1.30.0",
+        )
+        .is_file()
+        && names.iter().all(|name| root.join(name).is_file())
 }
 
 pub(crate) async fn editing(

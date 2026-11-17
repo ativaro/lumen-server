@@ -179,7 +179,38 @@ def test_cancelled_and_replaced_sources_cannot_publish_variants(monkeypatch, tmp
         assert not db.execute("SELECT 1 FROM photo_variants WHERE source_id=%s", (source["id"],)).fetchone()
 
 
+@pytest.mark.parametrize("operation", ["cutout", "restore"])
+def test_model_variant_keeps_the_reported_checkpoints(monkeypatch, tmp_path, operation):
+    """The worker publishes what the editing program wrote and stores the checkpoints it names with the recipe; a
+    report naming other checkpoints fails the task and publishes nothing."""
+    from photo_fixtures import CHECKPOINTS, edit_runtime
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    edit_runtime(monkeypatch, tmp_path)
+    owner, user = account()
+    source = upload(owner, private_owner(user))
+    assert owner.get("/api/photos/editing").json()["models_ready"]
+    route = f"/api/photos/{source['id']}/variants"
+    recipe = {"operation": operation, "strength": 0.37}
+    task = owner.post(route, json={"request_id": str(uuid4()), "recipe": recipe})
+    assert task.status_code == 200, task.text
+    execute(task.json()["id"])
+    done = owner.get("/api/tasks/" + task.json()["id"]).json()
+    assert done["state"] == "completed", done.get("error")
+    variant = owner.get(route).json()[0]
+    expected = CHECKPOINTS["cutout" if operation == "cutout" else "upscale"]
+    assert variant["recipe"]["operation"] == operation and variant["recipe"]["models"] == expected
+    assert struct.unpack(">II", owner.get("/api/files/" + variant["file_id"] + "/content").content[16:24]) == (16, 12)
+    edit_runtime(monkeypatch, tmp_path, {"u2net.pth": "0" * 64})
+    task = owner.post(route, json={"request_id": str(uuid4()), "recipe": recipe})
+    execute(task.json()["id"])
+    done = owner.get("/api/tasks/" + task.json()["id"]).json()
+    assert done["state"] == "failed" and "Modellbericht" in done["error"]
+    assert len(owner.get(route).json()) == 1
+
+
 def test_local_model_variants_use_real_weights(monkeypatch, tmp_path):
+    """The real `lumen-photo-ai` with the exported editing models (LUMEN_PHOTO_AI_BIN, LUMEN_ONNX_RUNTIME,
+    LUMEN_PHOTO_EDIT_MODELS) through the whole task: cutout, upscale and restore of the small test picture."""
     import os
     import pytest
 

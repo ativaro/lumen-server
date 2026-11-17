@@ -5,8 +5,13 @@ from pathlib import Path
 import sys
 import urllib.request
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from server.photo_edit_models import MODEL_FILES
+# Only the inputs of convert_photo_edit.py; lumen-photo-ai names the same checksums as the identity of its
+# exports (rust/photo-ai/src/edit.rs).
+MODEL_FILES = {
+    "u2net.pth": "10025a17f49cd3208afc342b589890e402ee63123d6f2d289a4a0903695cce58",
+    "realesr-general-x4v3.pth": "8dc7edb9ac80ccdc30c3a5dca6616509367f05fbc184ad95b731f05bece96292",
+    "realesr-general-wdn-x4v3.pth": "1641f8c4464b9f097c9fdda5589273713f67cf59f3d909e0bd688f0cee269dca",
+}
 
 SOURCES = {
     "u2net.pth": (

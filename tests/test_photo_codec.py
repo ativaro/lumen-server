@@ -79,3 +79,42 @@ printf '{"arguments": "%s", "outside": "%s", "models_writable": "%s", "model": "
         again = subprocess.run([binary, "photo-codec", str(job), str(os.getpid()), "analysis", "image/png"],
                                capture_output=True, timeout=30, env=partial)
         assert again.returncode == 125 and again.stdout == b""
+
+
+def test_edit_model_runs_behind_isolate(tmp_path):
+    """Cutout, upscale and restore come from the same program: it reads the editing models and the library,
+    writes `variant.png` into its job folder within the model budget, and its JSON line is `model.json`."""
+    import json
+    binary = os.getenv("LUMEN_RUST_TOOL_BINARY", "/usr/local/bin/lumen-backend")
+    job, models, program = tmp_path / "job", tmp_path / "models", tmp_path / "edit"
+    job.mkdir()
+    models.mkdir()
+    (job / "original").write_bytes(Path("tests/fixtures/photo-ocr.png").read_bytes())
+    (job / "recipe.json").write_text('{"operation": "cutout"}')
+    (models / "marker").write_text("model")
+    program.write_text(r"""#!/bin/sh
+outside=denied; cat /etc/passwd > /dev/null 2>&1 && outside=readable
+write=denied; touch "$3/new" 2> /dev/null && write=allowed
+cp "$2/edit-source.png" "$2/variant.png"
+printf '{"arguments": "%s", "recipe": %s, "outside": "%s", "models_writable": "%s", "model": "%s", "memory": "%s", "cpu": "%s", "runtime": "%s", "telemetry_off": "%s"}' \
+    "$1" "$(cat "$2/recipe.json")" "$outside" "$write" "$(cat "$3/marker")" "$(ulimit -v)" "$(ulimit -t)" "$LUMEN_ONNX_RUNTIME" "$ORT_DISABLE_TELEMETRY"
+""")
+    program.chmod(0o700)
+    env = {"LUMEN_PHOTO_BIN": "/usr/bin/true", "LUMEN_PHOTO_AI_BIN": str(program),
+           "LUMEN_PHOTO_EDIT_MODELS": str(models), "LUMEN_ONNX_RUNTIME": str(models / "marker")}
+    result = subprocess.run([binary, "photo-codec", str(job), str(os.getpid()), "enhanced", "image/png"],
+                            capture_output=True, timeout=30, env=env)
+    # The stand-in renderer reports nothing, which ends the run after the model step (15).
+    assert result.stdout.decode().splitlines() == ["edit_source", "model", "render"] and result.returncode == 15
+    assert json.loads((job / "model.json").read_text()) == {
+        "arguments": "edit", "recipe": {"operation": "cutout"}, "outside": "denied", "models_writable": "denied",
+        "model": "model", "memory": str(6 * 1024 * 1024), "cpu": "900", "runtime": str(models / "marker"),
+        "telemetry_off": "1"}
+    assert (job / "variant.png").read_bytes() == (job / "edit-source.png").read_bytes()
+    assert (job / "applied-recipe.json").exists() and not (job / "recipe.json").exists()
+    # Without the program, its library or the models the codec refuses before any step.
+    for missing in ("LUMEN_PHOTO_AI_BIN", "LUMEN_ONNX_RUNTIME", "LUMEN_PHOTO_EDIT_MODELS"):
+        partial = {key: value for key, value in env.items() if key != missing}
+        again = subprocess.run([binary, "photo-codec", str(job), str(os.getpid()), "enhanced", "image/png"],
+                               capture_output=True, timeout=30, env=partial)
+        assert again.returncode == 125 and again.stdout == b""

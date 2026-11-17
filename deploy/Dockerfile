@@ -70,27 +70,29 @@ RUN apt-get update && apt-get install -y --no-install-recommends pkg-config zlib
 COPY licenses/photo-formats/libraw/LibRaw-0.22.1.tar.gz /tmp/
 RUN echo "a789dc4e2409e2901d93793a4e0b80c7b49d0d97cf6ad71c850eb7616acfd786  /tmp/LibRaw-0.22.1.tar.gz" | sha256sum -c && tar -xzf /tmp/LibRaw-0.22.1.tar.gz -C /tmp && cd /tmp/LibRaw-0.22.1 && ./configure --disable-shared --disable-lcms --disable-jasper --disable-openmp && make -j 4 bin/dcraw_emu bin/raw-identify && strip bin/dcraw_emu bin/raw-identify
 
-FROM speech-build AS photo-ai-build
-RUN python -m venv /opt/photo-ai
-COPY deploy/photo-ai-requirements-hashed.txt /tmp/photo-ai-requirements.txt
+# The photo models: fetched by checksum, then exported to ONNX with PyTorch. The Python environment, the
+# network definitions and the upstream weights stay in this stage; the image gets the exports with their
+# manifests and dlib's two files.
+FROM python:3.14.10-slim-bookworm@sha256:3fe1a0b6c2d6b2ebb572906cdabeca75aeb558c0c17db5ffefbcf8094871c32b AS photo-models
+RUN python -m venv /build/photo/env
+COPY deploy/photo-export-requirements-hashed.txt /tmp/photo-export-requirements.txt
 COPY deploy/pip-requirements-hashed.txt /tmp/pip-requirements.txt
-RUN /opt/photo-ai/bin/pip install --no-cache-dir --require-hashes -r /tmp/pip-requirements.txt
-RUN /opt/photo-ai/bin/pip install --no-cache-dir --require-hashes --extra-index-url https://download.pytorch.org/whl/cpu -r /tmp/photo-ai-requirements.txt
-# Photo analysis models: dlib's two files as fetched; the CLIP weights only as the input of the ONNX
-# export and of the prompts' text features. The exporter's own packages stay in this stage.
-COPY deploy/photo-ai-export-requirements.txt /tmp/photo-ai-export-requirements.txt
-RUN /opt/photo-ai/bin/pip install --no-cache-dir --no-deps --require-hashes --target /build/photo/export -r /tmp/photo-ai-export-requirements.txt
-COPY deploy/fetch_photo_models.py deploy/convert_photo_clip.py /build/photo/deploy/
+RUN /build/photo/env/bin/pip install --no-cache-dir --require-hashes -r /tmp/pip-requirements.txt
+RUN /build/photo/env/bin/pip install --no-cache-dir --require-hashes --extra-index-url https://download.pytorch.org/whl/cpu -r /tmp/photo-export-requirements.txt
+COPY deploy/fetch_photo_models.py deploy/convert_photo_clip.py deploy/fetch_photo_edit_models.py deploy/convert_photo_edit.py /build/photo/deploy/
+COPY deploy/photo_edit_vendor /build/photo/deploy/photo_edit_vendor
 COPY rust/photo-ai/src/categories.json /build/photo/categories.json
+# Analysis: the CLIP image encoder and the text features of the prompts.
 RUN python /build/photo/deploy/fetch_photo_models.py /opt/photo-models && \
-    PYTHONPATH=/build/photo/export /opt/photo-ai/bin/python /build/photo/deploy/convert_photo_clip.py /opt/photo-models /build/photo/categories.json && \
+    /build/photo/env/bin/python /build/photo/deploy/convert_photo_clip.py /opt/photo-models /build/photo/categories.json && \
     rm /opt/photo-models/open_clip_model.safetensors
-COPY server/__init__.py server/photo_edit_models.py /build/photo/server/
-COPY deploy/fetch_photo_edit_models.py /build/photo/deploy/
-RUN python /build/photo/deploy/fetch_photo_edit_models.py /opt/photo-edit-models
+# Editing: U²-Net and Real-ESRGAN's compact network with both of its checkpoints.
+RUN python /build/photo/deploy/fetch_photo_edit_models.py /opt/photo-edit-models && \
+    /build/photo/env/bin/python /build/photo/deploy/convert_photo_edit.py /opt/photo-edit-models && \
+    rm /opt/photo-edit-models/*.pth
 
 FROM python:3.14.10-slim-bookworm@sha256:3fe1a0b6c2d6b2ebb572906cdabeca75aeb558c0c17db5ffefbcf8094871c32b
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 LUMEN_DATA=/data LUMEN_OPENCODE_BIN=/usr/local/bin/opencode
+ENV LUMEN_DATA=/data LUMEN_OPENCODE_BIN=/usr/local/bin/opencode
 WORKDIR /app
 RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends ripgrep ffmpeg libjxl-tools libavif-bin=0.11.1-1+deb12u1 imagemagick-6.q16 tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng fonts-liberation2 fonts-noto-core && mkdir -p /usr/local/share/lumen && dpkg-query -W > /usr/local/share/lumen/os-packages.txt && rm -rf /var/lib/apt/lists/*
 COPY deploy/pip-requirements-hashed.txt /tmp/pip-requirements.txt
@@ -104,28 +106,27 @@ COPY --from=engine-build /engine-output/opencode /usr/local/bin/opencode
 COPY --from=engine-sdk /sdk /usr/local/lib/lumen-engine-sdk
 COPY --from=engine-build /engine-output/*.txt /engine-output/*.json /engine-output/*.gz /engine-output/*.patch /app/licenses/opencode/build/
 RUN useradd --uid 10001 --create-home lumen && mkdir /data /service-keys && chown lumen:lumen /data /service-keys && chmod 700 /service-keys
-COPY --from=photo-ai-build /opt/photo-ai /opt/photo-ai
 COPY --from=memory-build --chown=10001:10001 /opt/lumen-memory /opt/lumen-memory
-COPY --from=photo-ai-build /opt/photo-models /opt/photo-models
-# The exported encoder must give PyTorch's features in this image.
-RUN ORT_DISABLE_TELEMETRY=1 LUMEN_ONNX_RUNTIME=/opt/onnxruntime/libonnxruntime.so.1.30.0 lumen-photo-ai check /opt/photo-models
-COPY --from=photo-ai-build /opt/photo-edit-models /opt/photo-edit-models
+COPY --from=photo-models /opt/photo-models /opt/photo-models
+COPY --from=photo-models /opt/photo-edit-models /opt/photo-edit-models
+# The exported models must give PyTorch's values in this image.
+RUN export ORT_DISABLE_TELEMETRY=1 LUMEN_ONNX_RUNTIME=/opt/onnxruntime/libonnxruntime.so.1.30.0 && \
+    lumen-photo-ai check /opt/photo-models && lumen-photo-ai check /opt/photo-edit-models
 COPY --from=photos-build /lumen-media /usr/local/bin/lumen-media
 # photo_raster.rs starts the image's codec programs by these paths, next to ImageMagick's convert.
 COPY --from=libraw-build /tmp/LibRaw-0.22.1/bin/dcraw_emu /tmp/LibRaw-0.22.1/bin/raw-identify /usr/bin/
 COPY --from=speech-build /build/out/bin/whisper-cli /usr/local/bin/whisper-cli
 COPY --from=speech-build /build/whisper.cpp-1.9.4/LICENSE /app/licenses/whisper.cpp/LICENSE
 COPY --from=voice-build /build/voice/bin/llama-tts /usr/local/bin/llama-tts
-# Only the sandboxed photo editing helper the native owner starts; no Python server ships.
-COPY --chown=lumen:lumen server/__init__.py server/sandbox.py \
-    server/photo_edit_inference.py server/photo_edit_models.py ./server/
-COPY --chown=lumen:lumen server/photo_edit_vendor ./server/photo_edit_vendor
+# No Python program ships; server/ holds data only.
 COPY --chown=lumen:lumen server/photo-data ./server/photo-data
 COPY --chown=lumen:lumen server/skills ./server/skills
 COPY LICENSE THIRD_PARTY_NOTICES.md ./
 COPY licenses ./licenses
 USER 10001:10001
-ENV LUMEN_RUST_LISTEN=0.0.0.0:8090
+# ONNX Runtime 1.30 (memory search in the worker, photo models) otherwise keeps a device identifier and an
+# upload queue below HOME.
+ENV LUMEN_RUST_LISTEN=0.0.0.0:8090 ORT_DISABLE_TELEMETRY=1
 EXPOSE 8090
 STOPSIGNAL SIGTERM
 CMD ["/usr/local/bin/lumen-backend","api"]

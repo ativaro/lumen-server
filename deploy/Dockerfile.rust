@@ -83,7 +83,9 @@ COPY licenses/document-core /usr/share/lumen/licenses/document-core
 COPY licenses/photo-ai /usr/share/lumen/licenses/photo-ai
 COPY licenses/photos /usr/share/lumen/licenses/photos
 COPY LICENSE THIRD_PARTY_NOTICES.md /usr/share/lumen/
-ENV LUMEN_RUST_LISTEN=0.0.0.0:8090 PYTHONDONTWRITEBYTECODE=1
+# ONNX Runtime 1.30 (memory search in the worker, photo models) otherwise keeps a device identifier and an
+# upload queue below HOME.
+ENV LUMEN_RUST_LISTEN=0.0.0.0:8090 ORT_DISABLE_TELEMETRY=1
 USER 10001:10001
 EXPOSE 8090
 STOPSIGNAL SIGTERM

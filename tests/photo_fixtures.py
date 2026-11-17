@@ -132,7 +132,6 @@ ANALYSIS_MODELS = ('shape_predictor_5_face_landmarks.dat', 'dlib_face_recognitio
 
 def installed_photo_tools(monkeypatch, root):
     """Present photo tools for request-only contracts; the native API checks their files, not their output."""
-    import sys
     tool = Path(root) / 'photo-tool'
     tool.write_text('#!/bin/sh\nexit 1\n')
     tool.chmod(0o700)
@@ -141,8 +140,7 @@ def installed_photo_tools(monkeypatch, root):
     for name in ANALYSIS_MODELS:
         (models / name).touch()
     for key, value in (('LUMEN_PHOTO_BIN', tool), ('LUMEN_PHOTO_OCR_BIN', tool), ('LUMEN_PHOTO_AI_BIN', tool),
-                       ('LUMEN_ONNX_RUNTIME', tool), ('LUMEN_PHOTO_AI_PYTHON', sys.executable),
-                       ('LUMEN_PHOTO_MODELS', models)):
+                       ('LUMEN_ONNX_RUNTIME', tool), ('LUMEN_PHOTO_MODELS', models)):
         monkeypatch.setenv(key, str(value))
 
 
@@ -160,6 +158,43 @@ def analysis_runtime(monkeypatch, root, result=None):
     monkeypatch.setenv('LUMEN_PHOTO_AI_BIN', str(runtime))
     monkeypatch.setenv('LUMEN_ONNX_RUNTIME', str(runtime))
     monkeypatch.setenv('LUMEN_PHOTO_MODELS', str(models))
+
+
+# The files `lumen-photo-ai edit` reads.
+EDIT_MODELS = ('u2net.onnx', 'realesr.onnx', 'edit.json')
+# The upstream checkpoints whose names and checksums `lumen-photo-ai edit` reports.
+CHECKPOINTS = {
+    'cutout': {'u2net.pth': '10025a17f49cd3208afc342b589890e402ee63123d6f2d289a4a0903695cce58'},
+    'upscale': {'realesr-general-x4v3.pth': '8dc7edb9ac80ccdc30c3a5dca6616509367f05fbc184ad95b731f05bece96292',
+                'realesr-general-wdn-x4v3.pth': '1641f8c4464b9f097c9fdda5589273713f67cf59f3d909e0bd688f0cee269dca'},
+}
+
+
+def edit_runtime(monkeypatch, root, models=None):
+    """A stand-in for `lumen-photo-ai edit` that keeps the raster as the variant and reports `models` (by default
+    the checkpoints of the recipe's operation); no model runs."""
+    import json
+    runtime = Path(root) / ('edit-' + uuid4().hex)
+    report = {name: json.dumps(models or CHECKPOINTS[name]) for name in ('cutout', 'upscale')}
+    runtime.write_text('#!/bin/sh\n'
+                       'cp "$2/edit-source.png" "$2/variant.png"\n'
+                       'size=$(od -An -tu1 -j16 -N8 "$2/variant.png")\n'
+                       'set -- $size\n'
+                       'width=$(( $1 * 16777216 + $2 * 65536 + $3 * 256 + $4 ))\n'
+                       'height=$(( $5 * 16777216 + $6 * 65536 + $7 * 256 + $8 ))\n'
+                       'case "$(cat recipe.json)" in *cutout*) operation=cutout models=\'' + report['cutout'] + '\' ;;\n'
+                       '  *restore*) operation=restore models=\'' + report['upscale'] + '\' ;;\n'
+                       '  *) operation=upscale models=\'' + report['upscale'] + '\' ;; esac\n'
+                       'printf \'{"operation": "%s", "models": %s, "width": %s, "height": %s}\' '
+                       '"$operation" "$models" "$width" "$height"\n')
+    runtime.chmod(0o700)
+    folder = Path(root) / 'photo-edit-models'
+    folder.mkdir(exist_ok=True)
+    for name in EDIT_MODELS:
+        (folder / name).touch()
+    monkeypatch.setenv('LUMEN_PHOTO_AI_BIN', str(runtime))
+    monkeypatch.setenv('LUMEN_ONNX_RUNTIME', str(runtime))
+    monkeypatch.setenv('LUMEN_PHOTO_EDIT_MODELS', str(folder))
 
 
 def while_decoding(monkeypatch, root, task_id, action=lambda: None, *, stage='decoder'):
