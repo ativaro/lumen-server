@@ -508,6 +508,16 @@ fn chunks(text: &str) -> Vec<String> {
     lines
 }
 
+const SYNTHESIS_CPU_SECONDS: u64 = 600;
+
+fn synthesis_budget(cpus: usize) -> (usize, Duration) {
+    let threads = cpus.clamp(1, 4);
+    (
+        threads,
+        Duration::from_secs(SYNTHESIS_CPU_SECONDS / threads as u64),
+    )
+}
+
 /// The spoken text as one mono 24 kHz WAV.
 pub(crate) async fn render(
     db: &Database,
@@ -564,6 +574,9 @@ pub(crate) async fn render(
     }
     let directory = scratch("voice-jobs", id)?;
     let started = Instant::now();
+    let (threads, chunk_budget) = synthesis_budget(
+        std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
+    );
     let parts = chunks(prompt);
     let mut samples: Vec<u8> = vec![];
     for (index, part) in parts.iter().enumerate() {
@@ -586,18 +599,18 @@ pub(crate) async fn render(
                 "root": root,
                 "binary": program,
                 "argv": [program, "-m", weights, "-mm", projector, "-f", text(&directory.0.join("text.txt"))?,
-                         "--tts-lang", language, "-t", "4", "-c", "2048", "-n", "256", "-ngl", "0",
+                         "--tts-lang", language, "-t", threads.to_string(), "-c", "2048", "-n", "256", "-ngl", "0",
                          "--no-mmproj-offload", "--seed", "123", "-o", text(&directory.0.join("audio.wav"))?],
-                "env": {"HOME": root, "LANG": "C.UTF-8", "OMP_NUM_THREADS": "4"},
+                "env": {"HOME": root, "LANG": "C.UTF-8", "OMP_NUM_THREADS": threads.to_string()},
                 "parent": std::process::id(),
                 "chdir": true,
-                "limits": {"memory": 7u64 << 30, "file": 4u64 << 20, "cpu": 300},
+                "limits": {"memory": 7u64 << 30, "file": 4u64 << 20, "cpu": SYNTHESIS_CPU_SECONDS},
                 "scope": {"read_only": [weights, projector]},
             }),
             log.into(),
             guard,
             || {
-                (chunk.elapsed() > Duration::from_secs(120)
+                (chunk.elapsed() > chunk_budget
                     || started.elapsed() > Duration::from_secs(1800))
                 .then_some("Die Vertonung hat das Zeitlimit erreicht.")
             },
@@ -674,6 +687,13 @@ fn pcm(samples: &[u8], rate: u32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn voice_budget_respects_cpu_quota_and_stays_bounded() {
+        assert_eq!(synthesis_budget(0), (1, Duration::from_secs(600)));
+        assert_eq!(synthesis_budget(2), (2, Duration::from_secs(300)));
+        assert_eq!(synthesis_budget(64), (4, Duration::from_secs(150)));
+    }
     use serde_json::json;
 
     #[test]
