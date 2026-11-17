@@ -17,6 +17,24 @@ def link(owner, project, kind, identity):
     owner.post(root+'/links',json={'revision':revision,'kind':kind,'resource_id':str(identity)}).raise_for_status()
 
 
+def test_source_decoder_uses_separate_scratch_not_persistent_data(reader):
+    import os
+    from pathlib import Path
+    from document_fixtures import pdf
+    rust,_,_,context=reader
+    owner,user=context['owner'],context['user']
+    # The persistent volume cannot host parser jobs; the dedicated scratch is available.
+    data=Path(os.environ['LUMEN_DATA']);data.mkdir(parents=True,exist_ok=True)
+    (data/'document-jobs').write_text('not a processing directory')
+    project=collection(owner)['id']
+    source=immutable_file(uuid4(),user['data_owner'],user,'Independent.pdf',pdf('Source evidence 3719'))
+    link(owner,project,'file',source['id'])
+    result=rust.post('/api/project-collections/'+project+'/source-preview',headers=auth(owner),json={'kind':'file','id':str(source['id']),'revision':1})
+    assert result.status_code==200,result.text
+    assert '3719' in result.json()['text']
+    assert list(context['scratch'].iterdir())==[]
+
+
 def test_native_project_note_and_file_preview_rechecks_scope(reader):
     rust_server,_,_,context=reader
     owner,user=context['owner'],context['user']
@@ -83,6 +101,7 @@ def test_source_revoked_during_decode_is_not_published(ready,monkeypatch,request
         +f'while not Path({str(release)!r}).exists():time.sleep(.01)')
     monkeypatch.setenv('LUMEN_READER_SANDBOX',str(barrier))
     rust=request.getfixturevalue('rust_server')
+    owner.get('/api/me').raise_for_status()  # Apply the new launcher to the already-started owner.
     path='/api/project-collections/'+project+'/source-preview'
     with ThreadPoolExecutor(max_workers=1) as pool:
         pending=pool.submit(rust.post,path,headers=auth(owner),json={'kind':'file','id':str(file['id']),'revision':file['version']},timeout=20)

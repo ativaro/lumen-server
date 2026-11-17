@@ -26,6 +26,7 @@ def ready(environment, monkeypatch, tmp_path):
     scratch = tmp_path / 'scratch'
     scratch.mkdir(mode=0o700)
     local = Path('/tmp') / ('lumen-pdf-local-' + uuid4().hex)
+    local.mkdir(mode=0o700)
     monkeypatch.setenv('LUMEN_DATA', str(local))
     monkeypatch.setenv('LUMEN_STORAGE_ROOTS', json.dumps(dict(pdf=dict(path=str(volume), marker='pdf-fixture'))))
     monkeypatch.setenv('LUMEN_COMPOSE_SCRATCH', str(scratch))

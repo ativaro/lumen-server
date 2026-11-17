@@ -262,22 +262,9 @@ pub(crate) async fn extract(
         StatusCode::SERVICE_UNAVAILABLE,
         "Die Dokumentverarbeitung ist beschäftigt. Bitte erneut versuchen.",
     ))?;
-    let (root, output) = tokio::task::spawn_blocking(|| {
-        use std::{os::unix::fs::DirBuilderExt, path::PathBuf};
-        let root = std::env::var_os("LUMEN_DATA")
-            .map_or_else(|| PathBuf::from(".runtime/data"), PathBuf::from)
-            .join("document-jobs");
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&root)?;
-        let root = root.canonicalize()?;
-        let output = tempfile::tempfile_in(&root)?;
-        Ok::<_, std::io::Error>((root, output))
-    })
-    .await
-    .map_err(|_| ApiError::from(crate::access::Error::Database))?
-    .map_err(crate::file_write::io_error)?;
+    let (root, output) = tokio::task::spawn_blocking(crate::file_content::scratch)
+        .await
+        .map_err(|_| ApiError::from(crate::access::Error::Database))??;
     let original = Object::open(location, false).await?;
     let pinned = crate::file_copy::verified(original, row, Some(output), true)
         .await?

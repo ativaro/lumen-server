@@ -383,6 +383,10 @@ fn range(
 }
 
 pub(crate) fn scratch_file() -> Result<std::fs::File, ApiError> {
+    Ok(scratch()?.1)
+}
+
+pub(crate) fn scratch() -> Result<(PathBuf, std::fs::File), ApiError> {
     let path = PathBuf::from(std::env::var_os("LUMEN_COMPOSE_SCRATCH").ok_or(DAMAGED)?);
     let data =
         PathBuf::from(std::env::var_os("LUMEN_DATA").unwrap_or_else(|| ".runtime/data".into()));
@@ -408,7 +412,8 @@ pub(crate) fn scratch_file() -> Result<std::fs::File, ApiError> {
     {
         return Err(DAMAGED);
     }
-    tempfile::tempfile_in(format!("/proc/self/fd/{}", dir.as_raw_fd())).map_err(|_| DAMAGED)
+    let file = tempfile::tempfile_in(format!("/proc/self/fd/{}", dir.as_raw_fd())).map_err(|_| DAMAGED)?;
+    Ok((path, file))
 }
 
 async fn verified(mut source: Object, row: &Value, pdf: bool) -> Result<Object, ApiError> {
